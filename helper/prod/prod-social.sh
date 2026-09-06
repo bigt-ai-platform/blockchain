@@ -102,6 +102,13 @@ READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # validator seed per host, falling back to POS_VALIDATOR_KEY for all hosts.
 POS_VALIDATOR_KEY="${POS_VALIDATOR_KEY:-}"
 POS_VALIDATOR_KEYS="${POS_VALIDATOR_KEYS:-}"
+# Single-proposer split (CSV parallel to SOCIAL_HOSTS): the FIRST entry stays
+# the proposer, later entries attest but never propose. On a 2-validator chain
+# two independent producers each extend their own branch once their views
+# diverge and (equal stake) neither ever reaches 2/3 — finality is frozen.
+# Exactly ONE producer + the rest as attest-only validators keeps one linear
+# chain both attest (2/2). Default "true,false,...".
+SOCIAL_PROPOSE_ENABLED="${SOCIAL_PROPOSE_ENABLED:-}"
 BRIDGE_VAULT_PUBKEY="${BRIDGE_VAULT_PUBKEY:-}"
 BRIDGE_L0_URL="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
 BRIDGE_ISSUANCE_PUBKEY="${BRIDGE_ISSUANCE_PUBKEY:-}"
@@ -134,6 +141,18 @@ if [ -n "$SOCIAL_REQUESTERS" ]; then
     IFS=',' read -ra RQST <<< "$SOCIAL_REQUESTERS"
     [ "${#RQST[@]}" -eq "${#HOSTS[@]}" ] || die "SOCIAL_REQUESTERS (${#RQST[@]}) must match SOCIAL_HOSTS (${#HOSTS[@]})"
 fi
+PROPOSE=()
+if [ -n "$SOCIAL_PROPOSE_ENABLED" ]; then
+    IFS=',' read -ra PROPOSE <<< "$SOCIAL_PROPOSE_ENABLED"
+    [ "${#PROPOSE[@]}" -eq "${#HOSTS[@]}" ] || die "SOCIAL_PROPOSE_ENABLED (${#PROPOSE[@]}) must match SOCIAL_HOSTS (${#HOSTS[@]})"
+fi
+propose_of() { # $1=idx → "true"/"false"; default: first host proposes, rest attest-only
+    local idx="$1"
+    if [ "${#PROPOSE[@]}" -gt 0 ]; then
+        printf '%s' "${PROPOSE[$idx]}"; return 0
+    fi
+    if [ "$idx" -eq 0 ]; then printf 'true'; else printf 'false'; fi
+}
 # requester_of $idx → this node's SOCIAL sync source. Defaults to the PEER
 # node's advertised https URL (same-chain, like L0); single-peer override via
 # L0_REQUESTER (kept for backward compat); full per-host list via
@@ -308,6 +327,7 @@ start_one() { # $1=host-index
         "--db.username=${DB_USERNAME} --db.password=${DB_PASSWORD}" \
         "--server.createtable=true" \
         "--kafka.bootstrapServers=${KAFKA_BOOTSTRAP}" \
+        "--pos.proposeEnabled=$(propose_of "$idx")" \
         "${chainl_args}" \
         ">/dev/null" \
         || die "${host}: container start failed"
