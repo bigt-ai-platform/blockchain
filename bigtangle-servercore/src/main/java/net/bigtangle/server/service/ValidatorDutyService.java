@@ -28,28 +28,24 @@ public class ValidatorDutyService {
     private static final Logger log = LoggerFactory.getLogger(ValidatorDutyService.class);
 
     /** Max epochs a validator's justified checkpoint may trail the chain epoch
-     *  before it switches to FINALITY CATCH-UP voting (see {@link #finalityVoteTarget}). */
+     *  before finality is considered lagging (logged — votes are NEVER withheld,
+     *  see {@link #isFinalityLagging} and attest()). */
     private static final long ATTEST_MAX_SOURCE_LAG = 8;
 
     /**
-     * Finality catch-up vote target. When this validator's justified checkpoint
-     * has fallen more than {@link #ATTEST_MAX_SOURCE_LAG} epochs behind the chain
-     * epoch, DO NOT abstain — that makes a stall permanent (justification needs
-     * votes; suppressing them whenever finality trailed by >LAG epochs meant a
-     * lagging mesh could never re-justify). Instead vote incrementally:
-     * {@code source -> source+1}, the one boundary every honest validator on the
-     * shared prefix agrees on, so a supermajority can form and finality climbs
-     * back toward the head one epoch at a time. Returns the chain epoch (the
-     * normal target) otherwise.
+     * True when this validator's justified checkpoint trails the chain epoch by
+     * more than {@link #ATTEST_MAX_SOURCE_LAG}. Used ONLY to log the situation:
+     * votes are never suppressed for it. Justification is evaluated only for
+     * epochs near the confirmed tip (SlotTickService.epochTick →
+     * processEpoch(chainEpoch-1) → finalizeCheckpoint), so a validator that
+     * stops voting whenever finality lags makes the stall permanent — the
+     * lagging epochs are never re-evaluated and can never recover.
      */
-    static long finalityVoteTarget(long sourceEpoch, long chainEpoch) {
-        if (sourceEpoch > 0 && sourceEpoch < chainEpoch - ATTEST_MAX_SOURCE_LAG) {
-            return sourceEpoch + 1;
-        }
-        return Math.max(0, chainEpoch);
+    static boolean isFinalityLagging(long sourceEpoch, long chainEpoch) {
+        return sourceEpoch > 0 && sourceEpoch < chainEpoch - ATTEST_MAX_SOURCE_LAG;
     }
 
-    /** Last source epoch we logged a catch-up vote for (log rate limiting). */
+    /** Last source epoch we logged a lagging-finality note for (log rate limiting). */
     private volatile long lastCatchUpLogEpoch = -1;
 
     @Autowired
@@ -455,11 +451,22 @@ public class ValidatorDutyService {
             // justify within its first two epochs (observed: mesh at epoch 14
             // with justifiedEpoch null forever, every validator abstaining).
             long sourceEpoch = justified != null ? justified.epoch : 0;
-            long targetEpoch = finalityVoteTarget(sourceEpoch, chainEpoch);
-            if (sourceEpoch > 0 && sourceEpoch < chainEpoch - ATTEST_MAX_SOURCE_LAG
-                    && lastCatchUpLogEpoch != sourceEpoch) {
+            long targetEpoch = Math.max(0, chainEpoch);
+            // FINALITY CATCH-UP: a justified checkpoint far behind the chain
+            // epoch is a stall symptom, NOT a reason to abstain — justification
+            // is only ever evaluated for epochs near the confirmed tip, so a
+            // validator that withholds its vote whenever finality lags makes
+            // the lag permanent (the old epochs are never re-evaluated). Keep
+            // voting the chain-top epoch: once the mesh is on one chain, a
+            // supermajority link from the (lagging) justified source straight
+            // to the top re-justifies the head and consecutive-epoch
+            // finalization resumes within ~2 epochs. Vote at the top is also
+            // the ONLY target the evaluation pass can count (processEpoch(chain
+            // epoch-1)); a vote to an older source+1 boundary could never be
+            // re-evaluated.
+            if (isFinalityLagging(sourceEpoch, chainEpoch) && lastCatchUpLogEpoch != sourceEpoch) {
                 lastCatchUpLogEpoch = sourceEpoch;
-                log.info("Finality catch-up: justifiedEpoch={} chainEpoch={} — voting {} -> {}",
+                log.info("Finality catch-up: justifiedEpoch={} chainEpoch={} — continuing to vote {} -> {}",
                         sourceEpoch, chainEpoch, sourceEpoch, targetEpoch);
             }
             Sha256Hash targetCheckpoint = casperService.ensureCheckpoint(targetEpoch, store).getBlockHash();

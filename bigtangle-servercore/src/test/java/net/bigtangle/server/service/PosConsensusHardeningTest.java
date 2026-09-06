@@ -290,40 +290,16 @@ public class PosConsensusHardeningTest {
         assertNull(CasperService.capAttestations(null));
     }
 
-    // ---- Finality catch-up (justified checkpoint lags the chain head) ----
+    // ---- Finality lag: votes are never withheld, whatever the justified lag ----
 
     @Test
-    public void finalityVoteTargetIsChainEpochWhenJustifiedIsFresh() {
-        // Within the lag window the vote targets the chain epoch as usual.
-        assertEquals(900, ValidatorDutyService.finalityVoteTarget(895, 900));
-        assertEquals(900, ValidatorDutyService.finalityVoteTarget(892, 900));
-        assertEquals(900, ValidatorDutyService.finalityVoteTarget(0, 900), "genesis source votes the head");
-        assertEquals(50, ValidatorDutyService.finalityVoteTarget(50, 50));
-    }
-
-    @Test
-    public void finalityVoteTargetStepsIncrementallyWhenLagging() {
-        // Justified 365 vs chain epoch 900: abstention would freeze finality
-        // forever (no votes -> no justification). Vote 365 -> 366 instead.
-        assertEquals(366, ValidatorDutyService.finalityVoteTarget(365, 900));
-        assertEquals(367, ValidatorDutyService.finalityVoteTarget(366, 900));
-        assertEquals(891, ValidatorDutyService.finalityVoteTarget(890, 900));
-        // The boundary case: exactly LAG (8) behind still votes the head.
-        assertEquals(900, ValidatorDutyService.finalityVoteTarget(892, 900));
-        assertEquals(892, ValidatorDutyService.finalityVoteTarget(891, 900));
-    }
-
-    @Test
-    public void continuesJustifiedCheckpointAcceptsOnlyForwardLinksFromOurJustified() {
-        CasperService.Checkpoint justified = new CasperService.Checkpoint(h(100), 365);
-        // The catch-up vote source == our justified checkpoint, target one past.
-        assertTrue(CasperService.continuesJustifiedCheckpoint(h(100), 366, justified));
-        // A vote from a different source cannot continue our justification.
-        assertFalse(CasperService.continuesJustifiedCheckpoint(h(200), 366, justified));
-        // Target must move FORWARD from the justified source.
-        assertFalse(CasperService.continuesJustifiedCheckpoint(h(100), 365, justified));
-        // Missing source or justified state cannot be a continuing link.
-        assertFalse(CasperService.continuesJustifiedCheckpoint(null, 366, justified));
-        assertFalse(CasperService.continuesJustifiedCheckpoint(h(100), 366, null));
+    public void finalityLaggingDetectsOnlyLargeTrail() {
+        // Justified within LAG (8) of the chain epoch: not lagging.
+        assertFalse(ValidatorDutyService.isFinalityLagging(895, 900));
+        assertFalse(ValidatorDutyService.isFinalityLagging(892, 900));
+        assertFalse(ValidatorDutyService.isFinalityLagging(0, 900), "genesis source is never lagging");
+        // Trailing by more than LAG: lagging (but votes continue — see attest()).
+        assertTrue(ValidatorDutyService.isFinalityLagging(891, 900));
+        assertTrue(ValidatorDutyService.isFinalityLagging(365, 900));
     }
 }
