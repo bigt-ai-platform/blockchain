@@ -27,8 +27,30 @@ public class ValidatorDutyService {
 
     private static final Logger log = LoggerFactory.getLogger(ValidatorDutyService.class);
 
-    /** Max epochs a validator's justified checkpoint may trail the chain epoch before it must abstain. */
+    /** Max epochs a validator's justified checkpoint may trail the chain epoch
+     *  before it switches to FINALITY CATCH-UP voting (see {@link #finalityVoteTarget}). */
     private static final long ATTEST_MAX_SOURCE_LAG = 8;
+
+    /**
+     * Finality catch-up vote target. When this validator's justified checkpoint
+     * has fallen more than {@link #ATTEST_MAX_SOURCE_LAG} epochs behind the chain
+     * epoch, DO NOT abstain — that makes a stall permanent (justification needs
+     * votes; suppressing them whenever finality trailed by >LAG epochs meant a
+     * lagging mesh could never re-justify). Instead vote incrementally:
+     * {@code source -> source+1}, the one boundary every honest validator on the
+     * shared prefix agrees on, so a supermajority can form and finality climbs
+     * back toward the head one epoch at a time. Returns the chain epoch (the
+     * normal target) otherwise.
+     */
+    static long finalityVoteTarget(long sourceEpoch, long chainEpoch) {
+        if (sourceEpoch > 0 && sourceEpoch < chainEpoch - ATTEST_MAX_SOURCE_LAG) {
+            return sourceEpoch + 1;
+        }
+        return Math.max(0, chainEpoch);
+    }
+
+    /** Last source epoch we logged a catch-up vote for (log rate limiting). */
+    private volatile long lastCatchUpLogEpoch = -1;
 
     @Autowired
     private SlotService slotService;
@@ -422,7 +444,6 @@ public class ValidatorDutyService {
             // the CHAIN epoch (deterministic from confirmed chainlength) makes
             // all nodes agree on the same checkpoint — the source of convergence.
             long chainEpoch = SlotService.currentChainEpoch(store, networkParameters.getSlotsPerEpoch());
-            long targetEpoch = Math.max(0, chainEpoch);
 
             CasperService.Checkpoint justified = casperService.getJustifiedCheckpoint();
             // BOOTSTRAP LIVENESS: with no justified checkpoint beyond genesis,
@@ -434,6 +455,13 @@ public class ValidatorDutyService {
             // justify within its first two epochs (observed: mesh at epoch 14
             // with justifiedEpoch null forever, every validator abstaining).
             long sourceEpoch = justified != null ? justified.epoch : 0;
+            long targetEpoch = finalityVoteTarget(sourceEpoch, chainEpoch);
+            if (sourceEpoch > 0 && sourceEpoch < chainEpoch - ATTEST_MAX_SOURCE_LAG
+                    && lastCatchUpLogEpoch != sourceEpoch) {
+                lastCatchUpLogEpoch = sourceEpoch;
+                log.info("Finality catch-up: justifiedEpoch={} chainEpoch={} — voting {} -> {}",
+                        sourceEpoch, chainEpoch, sourceEpoch, targetEpoch);
+            }
             Sha256Hash targetCheckpoint = casperService.ensureCheckpoint(targetEpoch, store).getBlockHash();
 
             // ABSTAIN when the epoch boundary is not yet derivable: the fallback
@@ -446,35 +474,6 @@ public class ValidatorDutyService {
                 log.debug("Abstaining from attestation slot {}: epoch-{} boundary not derivable yet "
                         + "(transient target {})", slot, targetEpoch,
                         Utils.HEX.encode(targetCheckpoint.getBytes()));
-                return;
-            }
-
-            // ABSTAIN when this validator's justified checkpoint is hopelessly
-            // behind the chain epoch. Voting from dead state poisons quorum
-            // formation for every real checkpoint (observed: sourceEpoch=0 /
-            // targetEpoch=8 votes on a live chain at epoch 663k scattered the
-            // vote set and froze finality mesh-wide). Ethereum semantics: a
-            // validator without a usable source simply skips its slot.
-            //
-            // The GENESIS-anchored state is EXEMPT (justified.epoch <= 0):
-            // genesis is the always-justified root, its votes are countable
-            // (CasperService.isJustifiedCheckpointHash) and every honest
-            // validator names the SAME deterministic target, so they cannot
-            // scatter the vote set — they are exactly how a mesh that fell
-            // >LAG epochs behind without justifying catches up. Applying the
-            // lag gate to them made a temporary stall permanent: justification
-            // needs votes, the gate suppressed them whenever finality trailed
-            // by >8 epochs, so it could never recover (observed under heavy
-            // load: whole mesh abstaining with justifiedEpoch=0 targetEpoch=88,
-            // finality frozen for 25+ minutes and never resuming). NOTE the
-            // null-check is NOT the exemption trigger: getJustifiedCheckpoint()
-            // returns the genesis checkpoint (epoch 0, born justified), so the
-            // bootstrap state has justified.epoch == 0, never null — a
-            // null-only exemption left the deadlock fully in place.
-            if (justified != null && justified.epoch > 0
-                    && sourceEpoch < targetEpoch - ATTEST_MAX_SOURCE_LAG) {
-                log.warn("Abstaining from attestation slot {}: justifiedEpoch={} targetEpoch={} "
-                        + "(catching up — will resume once synced)", slot, sourceEpoch, targetEpoch);
                 return;
             }
 

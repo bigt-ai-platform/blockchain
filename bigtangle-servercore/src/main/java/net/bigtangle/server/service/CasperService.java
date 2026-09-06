@@ -473,6 +473,23 @@ public class CasperService {
         return cp != null && cp.finalized;
     }
 
+    /**
+     * True when an attestation's source/target continue THIS node's justified
+     * checkpoint (source == our justified checkpoint, target one epoch past it).
+     * Such a vote is a legitimate FINALITY CATCH-UP link from a mesh whose
+     * justification fell behind the chain head: its target is older than the
+     * head only because finality has not caught up yet, so it must NOT be
+     * dropped as stale. A vote anchored to any other source cannot help and is
+     * still rejected.
+     */
+    static boolean continuesJustifiedCheckpoint(Sha256Hash sourceCheckpoint, long targetEpoch,
+            Checkpoint localJustified) {
+        return sourceCheckpoint != null
+                && localJustified != null
+                && localJustified.epoch < targetEpoch
+                && localJustified.getBlockHash().equals(sourceCheckpoint);
+    }
+
     /** The highest justified checkpoint (the source for the next epoch's votes). */
     public Checkpoint getJustifiedCheckpoint() {
         Checkpoint best = null;
@@ -677,9 +694,21 @@ public class CasperService {
         // they come from validators whose justification state is stale (mass
         // restart / catch-up) and can never contribute to real quorum — but
         // silently counting them hides the stall. Visible + excluded.
+        //
+        // FINALITY CATCH-UP EXCEPTION: a vote that CONTINUES this node's own
+        // justified checkpoint (its source IS our justified checkpoint) is the
+        // exact incremental link a lagging mesh needs to re-justify — the
+        // producer side (ValidatorDutyService.attest) votes source -> source+1
+        // when justified trails the chain epoch by more than ATTEST_MAX_SOURCE_LAG,
+        // and such a target is necessarily older than the chain head until
+        // finality has caught up. Dropping those votes made a justification
+        // stall permanent. Blanket stale-rejection is still applied to votes
+        // anchored anywhere else (a genuinely divergent source cannot help).
         long chainEpochNow = net.bigtangle.server.service.SlotService.currentChainEpoch(store,
                 networkParameters.getSlotsPerEpoch());
-        if (att.getTargetEpoch() < chainEpochNow - ATTEST_MAX_STALE_EPOCHS) {
+        if (att.getTargetEpoch() < chainEpochNow - ATTEST_MAX_STALE_EPOCHS
+                && !continuesJustifiedCheckpoint(att.getSourceCheckpoint(), att.getTargetEpoch(),
+                        getJustifiedCheckpoint())) {
             log.warn("Rejecting stale-epoch attestation from pubkey={} slot={} target={} (chain epoch {})",
                     vkey, att.getSlot(), att.getTargetEpoch(), chainEpochNow);
             return;

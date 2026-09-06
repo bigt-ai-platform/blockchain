@@ -36,7 +36,13 @@
 #   PG_CONTAINERS (optional comma list parallel to SOCIAL_HOSTS pinning the
 #     postgres container per host; default auto-detects the first postgres
 #     container, which is unreliable on shared hosts),
-#   L0_REQUESTER (default http://127.0.0.1:8082, the local L0 API per host),
+#   L0_REQUESTER (LEGACY single-value override of the per-host requester —
+#     DEPRECATED: default requester is the peer SOCIAL node, see below),
+#   SOCIAL_REQUESTERS (optional CSV parallel to SOCIAL_HOSTS overriding the
+#     per-host block-sync requester; default = the OTHER node's advertised
+#     https URL. The L0 node must NOT be the requester: a SOCIAL pair needs a
+#     same-chain sync source to converge its head after tip forks, exactly like
+#     the L0 pair in helper/prod/prod.sh),
 #   SOCIAL_CONSUMERIDSUFFIX (optional CSV parallel to SOCIAL_HOSTS overriding
 #     the kafka consumerIdSuffix per node; default derives the first DNS label
 #     of each SOCIAL_ADVERTISED entry, e.g. socialeu1 from socialeu1.bigtangle.org),
@@ -71,7 +77,15 @@ DB_PASSWORD="${DB_PASSWORD:-test1234}"
 # postgres container) picks the wrong DB — override explicitly via env only
 # when the inventory changes.
 PG_CONTAINERS="${PG_CONTAINERS:-social-pg,l0-pg}"
-L0_REQUESTER="${L0_REQUESTER:-http://127.0.0.1:8082}"
+# Per-host SOCIAL block-sync requester (CSV parallel to SOCIAL_HOSTS). Default
+# points each node at its PEER's public URL — the SOCIAL nodes must reconcile
+# against a same-chain source (exactly what keeps the L0 pair on one head in
+# prod.sh). Pointing requester at the local L0 (cross-chain) left a SOCIAL pair
+# with no canonical source: after any tip fork the two branches grew forever
+# and finality froze. The bridge still uses BRIDGE_L0_URL/ANCHOR_L0URL, so this
+# requester must NOT be L0. Override only with a same-chain SOCIAL API.
+SOCIAL_REQUESTERS="${SOCIAL_REQUESTERS:-}"
+L0_REQUESTER="${L0_REQUESTER:-}"  # legacy single-value override; see requester_of()
 # Per-node kafka consumer group suffix (optional CSV parallel to SOCIAL_HOSTS).
 # Defaults to the first DNS label of the matching SOCIAL_ADVERTISED entry.
 SOCIAL_CONSUMERIDSUFFIX="${SOCIAL_CONSUMERIDSUFFIX:-}"
@@ -115,6 +129,27 @@ if [ -n "$SOCIAL_CONSUMERIDSUFFIX" ]; then
     IFS=',' read -ra CSUFFIX <<< "$SOCIAL_CONSUMERIDSUFFIX"
     [ "${#CSUFFIX[@]}" -eq "${#HOSTS[@]}" ] || die "SOCIAL_CONSUMERIDSUFFIX (${#CSUFFIX[@]}) must match SOCIAL_HOSTS (${#HOSTS[@]})"
 fi
+RQST=()
+if [ -n "$SOCIAL_REQUESTERS" ]; then
+    IFS=',' read -ra RQST <<< "$SOCIAL_REQUESTERS"
+    [ "${#RQST[@]}" -eq "${#HOSTS[@]}" ] || die "SOCIAL_REQUESTERS (${#RQST[@]}) must match SOCIAL_HOSTS (${#HOSTS[@]})"
+fi
+# requester_of $idx → this node's SOCIAL sync source. Defaults to the PEER
+# node's advertised https URL (same-chain, like L0); single-peer override via
+# L0_REQUESTER (kept for backward compat); full per-host list via
+# SOCIAL_REQUESTERS. >1 host: for 2 nodes each points at the other; for more,
+# point at the next node so the mesh is connected.
+requester_of() {
+    local idx="$1" peer
+    if [ "${#RQST[@]}" -gt 0 ]; then
+        printf '%s' "${RQST[$idx]}"; return 0
+    fi
+    if [ -n "$L0_REQUESTER" ]; then
+        printf '%s' "$L0_REQUESTER"; return 0
+    fi
+    peer=$(( (idx + 1) % ${#HOSTS[@]} ))
+    printf 'https://%s' "${ADVS[$peer]}"
+}
 # Every node on the shared broker MUST get a distinct kafka consumerIdSuffix,
 # else they join ONE consumer group and partitions are served to a single
 # member (broadcast starvation → permanent head divergence, no finality).
@@ -209,7 +244,7 @@ EOF" || die "${host}: cannot write ${CADDY_SITES_DIR}/${site}"
 start_one() { # $1=host-index
     local idx="$1"
     local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}"
-    local pk="" csfx=""
+    local pk="" csfx="" req=""
     if [ "${#PKEYS[@]}" -gt 0 ]; then
         pk="${PKEYS[$idx]}"
     else
@@ -220,6 +255,7 @@ start_one() { # $1=host-index
     else
         csfx="${adv%%.*}"
     fi
+    req="$(requester_of "$idx")"
     log "${host} (${adv}): pulling ${SOCIAL_IMAGE}:${IMAGE_TAG}"
     remote "$host" "docker pull ${SOCIAL_IMAGE}:${IMAGE_TAG} >/dev/null" \
         || die "${host}: image pull failed"
@@ -227,7 +263,7 @@ start_one() { # $1=host-index
     if ! getent hosts "$adv" >/dev/null 2>&1; then
         log "WARN: ${adv} does not resolve locally — create the DNS A record"
     fi
-    log "${host} (${adv}): starting ${CONTAINER} bound to ${SOCIAL_BIND}:${SOCIAL_PORT} (requester=${L0_REQUESTER})"
+    log "${host} (${adv}): starting ${CONTAINER} bound to ${SOCIAL_BIND}:${SOCIAL_PORT} (requester=${req})"
     remote "$host" "docker rm -f ${CONTAINER} >/dev/null 2>&1 || true"
     # Secrets travel as env vars, never CLI args (visible in ps).
     # Validator mode: POS_VALIDATOR_KEY (or the per-host POS_VALIDATOR_KEYS
@@ -267,7 +303,7 @@ start_one() { # $1=host-index
         "--entrypoint java ${SOCIAL_IMAGE}:${IMAGE_TAG}" \
         "${JAVA_OPTS} --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -jar /app/app.jar" \
         "--server.port=${SOCIAL_PORT}" "--server.address=${SOCIAL_BIND}" "--server.net=${SERVER_NET}" \
-        "--server.requester=${L0_REQUESTER}" \
+        "--server.requester=${req}" \
         "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${DB_NAME}" \
         "--db.username=${DB_USERNAME} --db.password=${DB_PASSWORD}" \
         "--server.createtable=true" \
