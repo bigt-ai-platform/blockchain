@@ -71,6 +71,21 @@ public class ValidatorDutyService {
      */
     private static final long WARMUP_SLOTS = Long.getLong("pos.warmupSlots", 32);
 
+    /**
+     * Single-proposer mode for small meshes ({@code pos.proposeEnabled},
+     * default true). A node with this FALSE still attests every slot (its vote
+     * counts toward finality) but NEVER proposes. On a 2-validator chain two
+     * independent producers each build their own branch the moment their views
+     * diverge, and with equal stake neither branch ever reaches 2/3 — finality
+     * is permanently frozen above the divergence. Running ONE producer with the
+     * second validator as a pure attester gives a single linear chain that both
+     * attest (2/2), so justification/finalization resume. Deterministic on the
+     * voting side: every node computes the same election; the non-proposing
+     * node simply skips its elected slots.
+     */
+    @org.springframework.beans.factory.annotation.Value("${pos.proposeEnabled:true}")
+    private boolean proposeEnabled = true;
+
     @Autowired
     private ServerConfiguration serverConfiguration;
 
@@ -228,7 +243,7 @@ public class ValidatorDutyService {
      * refs≈1 per sweep, while every replica held its own losing copy).
      */
     public boolean isCurrentBlockBuilder() {
-        if (validatorKey == null || !dutyEnabled) {
+        if (validatorKey == null || !dutyEnabled || !proposeEnabled) {
             return false;
         }
         BlockStoreInterface store = null;
@@ -321,6 +336,9 @@ public class ValidatorDutyService {
                 StakeRecord proposer = validators.get((int) proposerIdx);
                 isProposer = java.util.Arrays.equals(proposer.getPubkey(), validatorKey.getPubKey());
             }
+            // Single-proposer mode (pos.proposeEnabled=false): never propose,
+            // but STILL attest below — the vote is what matters for finality.
+            isProposer = isProposer && proposeEnabled;
 
             // BOOTSTRAP WARMUP: while the confirmed chain is shorter than
             // WARMUP_SLOTS, only the FIRST selection validator produces
