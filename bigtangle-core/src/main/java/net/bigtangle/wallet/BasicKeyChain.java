@@ -23,6 +23,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -38,8 +39,11 @@ import org.bouncycastle.crypto.params.KeyParameter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
 
+import net.bigtangle.core.ECKey;
 import net.bigtangle.core.Key;
 import net.bigtangle.core.PQKey;
+import net.bigtangle.core.Utils;
+import com.google.protobuf.ByteString;
 import net.bigtangle.crypto.EncryptableItem;
 import net.bigtangle.crypto.EncryptedData;
 import net.bigtangle.crypto.KeyCrypter;
@@ -297,17 +301,129 @@ public class BasicKeyChain implements EncryptableKeyChain {
     //
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+    /**
+     * Serializes all the keys in this chain to their protocol-buffer form. Each element is the serialized
+     * {@link Protos.Key} for one key (an ECKey or a PQKey). Deterministic/HD keys are not managed here.
+     */
     @Override
     public List<byte[]> serializeToProtobuf() {
-        return new ArrayList<>();
+        lock.lock();
+        try {
+            List<byte[]> result = new ArrayList<byte[]>(hashToKeys.size());
+            for (Key key : hashToKeys.values()) {
+                result.add(serializeKey(key).build().toByteArray());
+            }
+            return result;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private static boolean isPQPublicKey(byte[] pub) {
+        return pub != null && pub.length > 1 && pub[0] == (byte) 0x05;
+    }
+
+    private static Protos.Key.Builder serializeKey(Key key) {
+        Protos.Key.Builder proto = Protos.Key.newBuilder();
+        if (key.getCreationTimeSeconds() > 0) {
+            proto.setCreationTimestamp(key.getCreationTimeSeconds() * 1000);
+        }
+        byte[] pub = key.getPublicKeyBytes();
+        if (key.isEncrypted()) {
+            checkState(!isPQPublicKey(pub), "encrypted PQ keys cannot be persisted in the wallet protobuf format");
+            EncryptedData data = key.getEncryptedPrivateKey();
+            if (data != null) {
+                proto.getEncryptedDataBuilder().setEncryptedPrivateKey(ByteString.copyFrom(data.encryptedBytes))
+                        .setInitialisationVector(ByteString.copyFrom(data.initialisationVector));
+            }
+            proto.setType(Protos.Key.Type.ENCRYPTED_SCRYPT_AES);
+        } else {
+            byte[] secret = null;
+            if (key.hasPrivateKey()) {
+                if (key instanceof ECKey) {
+                    secret = ((ECKey) key).getPrivKeyBytes();
+                } else if (key instanceof PQKey) {
+                    String seed = ((PQKey) key).getPrivateKeySeedAsHex();
+                    if (seed == null) {
+                        throw new IllegalStateException(
+                                "PQ key without an exportable seed cannot be persisted in the wallet protobuf format");
+                    }
+                    secret = Utils.HEX.decode(seed);
+                }
+            }
+            if (secret != null) {
+                proto.setSecretBytes(ByteString.copyFrom(secret));
+            }
+            proto.setType(Protos.Key.Type.ORIGINAL);
+        }
+        if (pub != null) {
+            proto.setPublicKey(ByteString.copyFrom(pub));
+        }
+        return proto;
     }
 
     public static BasicKeyChain fromProtobufUnencrypted(List<byte[]> keys) throws UnreadableWalletException {
-        return new BasicKeyChain();
+        BasicKeyChain chain = new BasicKeyChain();
+        chain.deserializeFromProtobuf(keys, null);
+        return chain;
     }
 
     public static BasicKeyChain fromProtobufEncrypted(List<byte[]> keys, KeyCrypter crypter) throws UnreadableWalletException {
-        return new BasicKeyChain(checkNotNull(crypter));
+        BasicKeyChain chain = new BasicKeyChain(checkNotNull(crypter));
+        chain.deserializeFromProtobuf(keys, crypter);
+        return chain;
+    }
+
+    private void deserializeFromProtobuf(List<byte[]> keys, @Nullable KeyCrypter crypter)
+            throws UnreadableWalletException {
+        lock.lock();
+        try {
+            checkState(hashToKeys.isEmpty(), "Tried to deserialize into a non-empty chain");
+            for (byte[] keyBytes : keys) {
+                Protos.Key key;
+                try {
+                    key = Protos.Key.parseFrom(keyBytes);
+                } catch (IOException e) {
+                    throw new UnreadableWalletException("Could not parse key protobuf", e);
+                }
+                if (key.getType() != Protos.Key.Type.ORIGINAL
+                        && key.getType() != Protos.Key.Type.ENCRYPTED_SCRYPT_AES) {
+                    // Deterministic/HD keys are handled by the deterministic key chains.
+                    continue;
+                }
+                boolean encrypted = key.getType() == Protos.Key.Type.ENCRYPTED_SCRYPT_AES;
+                byte[] priv = key.hasSecretBytes() ? key.getSecretBytes().toByteArray() : null;
+                if (!key.hasPublicKey()) {
+                    throw new UnreadableWalletException("Public key missing");
+                }
+                byte[] pub = key.getPublicKey().toByteArray();
+                Key outKey;
+                if (isPQPublicKey(pub)) {
+                    if (encrypted) {
+                        throw new UnreadableWalletException("encrypted PQ keys are not supported in the wallet protobuf format");
+                    }
+                    outKey = priv != null ? PQKey.fromPrivateKeyHex(Utils.HEX.encode(priv))
+                            : PQKey.fromPublicOnlyBytes(pub);
+                } else if (encrypted) {
+                    checkState(keyCrypter != null,
+                            "This wallet is encrypted but the key crypter was not supplied to deserialization");
+                    if (!key.hasEncryptedData()) {
+                        throw new UnreadableWalletException("Encrypted private key data missing");
+                    }
+                    Protos.EncryptedData proto = key.getEncryptedData();
+                    EncryptedData e = new EncryptedData(proto.getInitialisationVector().toByteArray(),
+                            proto.getEncryptedPrivateKey().toByteArray());
+                    outKey = ECKey.fromEncrypted(e, keyCrypter, pub);
+                } else {
+                    outKey = priv != null ? ECKey.fromPrivateAndPrecalculatedPublic(priv, pub)
+                            : ECKey.fromPublicOnly(pub);
+                }
+                outKey.setCreationTimeSeconds(key.getCreationTimestamp() / 1000);
+                importKeyLocked(outKey);
+            }
+        } finally {
+            lock.unlock();
+        }
     }
 
  
