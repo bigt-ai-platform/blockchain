@@ -19,4 +19,19 @@ public class SocialL1ServerStartTest {
         SocialL1ServerStart.configureZeroFee();
         assertEquals("0", System.getProperty("bigtangle.fee.default"));
     }
+
+    @Test
+    public void testConfigureZeroFeeOverwritesOtherValues() {
+        System.setProperty("bigtangle.fee.default", "100");
+        SocialL1ServerStart.configureZeroFee();
+        assertEquals("0", System.getProperty("bigtangle.fee.default"));
+    }
+
+    @Test
+    public void testConfigureZeroFeeIsIdempotent() {
+        System.clearProperty("bigtangle.fee.default");
+        SocialL1ServerStart.configureZeroFee();
+        SocialL1ServerStart.configureZeroFee();
+        assertEquals("0", System.getProperty("bigtangle.fee.default"));
+    }
 }
