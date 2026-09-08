@@ -128,6 +128,8 @@ sensitive PoS endpoints (`stakeDeposit`, `activateValidator`,
 `processWithdrawal`, `setValidatorKey`) require the key in the `X-Api-Key`
 header, and the server logs a security warning on Mainnet when it is unset.
 
+Concrete generation procedure + the production key inventory: §11.
+
 ## 4. Start the first node
 
 ### layer0-server (API + P2P sync + PoS beacon duties) — creates the schema on first start
@@ -426,3 +428,61 @@ Verify: `curl http://socialeu1.bigtangle.org:8091/` and `socialeu2` → `200`.
   `127.0.0.1` only) and `SERVER_APIKEY` is empty — set both before
   treating the social API as production.
 - No TLS on `:8091` (plain HTTP via the `socialeu*` names).
+
+## 11. Key inventory & generation (`/home/jcui/keys/validators`)
+
+All production secrets live in `/home/jcui/keys/validators` (moved from the
+old `/home/jcui/validators` path — several helpers still default to the old
+path, see the NOTE below). Secret `.env` files are `chmod 600` and are never
+committed; only variable names and public fingerprints (addresses, pubkey
+prefixes) ever appear in docs or logs.
+
+| File | Contents (names only) | Generated | Consumed by |
+|---|---|---|---|
+| `genesis-0.env`, `genesis-1.env`, `genesis-2.env` | `GENESIS_SEED` (32-byte PQ seed) + `GENESIS_PUBKEY` / `PUBKEY_HASH` / `ADDRESS` | `ValidatorKeyTool generate`, vars renamed to `GENESIS_*` (ceremony, 2026-09-05) | `genesis-payout.sh` (any 2 of the 3 seeds sign the payout); self-consistency proven by `initprodtest.sh check` (seed→pubkey re-derivation + genesis-hash match) |
+| `genesis-2of3.env` | public record: `GENESIS_PUBKEYS`, `EXPECTED_GENESIS`, `GENESIS_VALUE_SAT` | derived from the three ceremony keys | audit / genesis verification — no secrets |
+| `issuance-social.env` | `POS_VALIDATOR_KEY` + `VALIDATOR_PUBKEY` / `PUBKEY_HASH` / `ADDRESS` | `ValidatorKeyTool generate` (same 4-line output format) | `prod-social.sh` validator identity |
+| `ordermatch-0.env` (s1001), `ordermatch-1.env` (s2001) | `NODE_INDEX` / `NODE_HOST` + same 4 validator vars | `ValidatorKeyTool generate` (2026-09-08, §11.1) | `prod-order.sh` via `POS_VALIDATOR_KEYS` (CSV, same order as `ORDER_HOSTS`) |
+| `issuance-order.env` | `BRIDGE_ISSUANCE_PUBKEY` / `BRIDGE_ISSUANCE_PRIKEY` + `ISSUANCE_ADDRESS` + `SERVER_APIKEY` | `ValidatorKeyTool generate` + `openssl rand -hex 32` (2026-09-08, §11.1) | `prod-order.sh` bridge mint signer + PoS API guard |
+| `l0-social.env` | `KEYA_SEED` / `KEYB_SEED` / `KEYC_SEED` + `SERVER_APIKEY` | L0-side test seeds (predate the ceremony tooling; no repo consumer) | L0 social test setup |
+| `v1.json`, `v2.json` (+ `.wallet.json` encrypted copies) | exported PQ wallets (`keys[0].keyType=PQ`) | wallet-app export | fund source for peg-in → stake flows (`WALLET=… prod-social-fund.sh …`; order analog pending) |
+| `Database.kdbx` | offline password-database backup | manual | disaster recovery (needs its master password) |
+
+### 11.1 Generating validator / issuance keys (procedure used 2026-09-08)
+
+Tool: `net.bigtangle.tools.ValidatorKeyTool` from the local exec jar — no
+docker, no network (pure `SecureRandom` + key derivation):
+
+```bash
+JAR=layer0-server/target/layer0-server-0.6.3-exec.jar
+CPDIR=/tmp/bt-keygen/cp
+mkdir -p "$CPDIR" && unzip -o -q "$JAR" 'BOOT-INF/*' -d "$CPDIR"
+CP="$CPDIR/BOOT-INF/classes:$CPDIR/BOOT-INF/lib/*"
+java -cp "$CP" net.bigtangle.tools.ValidatorKeyTool generate
+# prints: POS_VALIDATOR_KEY=<64 hex> / VALIDATOR_PUBKEY=<PQ bundle> /
+#         PUBKEY_HASH=<…> / ADDRESS=<base58> — store in a chmod 600 .env file
+```
+
+Verify every file by re-deriving (prints only the match result, never seeds —
+the same check `initprodtest.sh` runs for the ceremony keys):
+
+```bash
+seed="$(grep '^POS_VALIDATOR_KEY=' ordermatch-0.env | cut -d= -f2-)"
+want="$(grep '^VALIDATOR_PUBKEY=' ordermatch-0.env | cut -d= -f2-)"
+got="$(java -cp "$CP" net.bigtangle.tools.ValidatorKeyTool pubkey "$seed" \
+    | grep '^VALIDATOR_PUBKEY=' | cut -d= -f2-)"
+[ "$got" = "$want" ] && echo OK || echo MISMATCH
+```
+
+API keys: `openssl rand -hex 32`. Secrets travel as env vars
+(`POS_VALIDATOR_KEY`, `SERVER_APIKEY`), never CLI args — pass them from the
+files at invocation time (example in the `prod-order.sh` header) and keep
+them out of shell history and logs.
+
+NOTE (stale path): `prod-social-fund.sh` (`WALLET`), `genesis-payout.sh` /
+`initprodtest.sh` (`GENESIS_KEYDIR` / `KEYDIR`) and `reset.md` still default
+to `/home/jcui/validators`. Until updated, override per call, e.g.
+`WALLET=/home/jcui/keys/validators/v1.json` and
+`GENESIS_KEYDIR=/home/jcui/keys/validators`.
+
+OPEN: `issuance-social.env` is mode `664` — tighten to `600` like the rest.
