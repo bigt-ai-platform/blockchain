@@ -6,6 +6,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 
+import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.ConsumerGroupDescription;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.streams.KafkaStreams;
 import org.apache.kafka.streams.StreamsBuilder;
@@ -177,12 +180,57 @@ public abstract class AbstractStreamHandler {
         return i > 0 ? key.substring(i + 1) : key;
     }
 
+    /**
+     * True when another live node already owns this stream's consumer group.
+     *
+     * <p>The application id IS the consumer-group id. Two nodes resolving the
+     * same id put all of them in one group; with single-partition chain topics
+     * Kafka serves the partition to only one member and the rest starve for
+     * blocks/attestations — the mesh then diverges and finality stalls, which
+     * used to be invisible until heads had already forked. Detect it up front:
+     * if the group already has an active member before this instance joins,
+     * this is a misconfiguration (shared kafka.consumerIdSuffix / port).
+     */
+    private boolean applicationIdInUse(String appId, String bootstrap) {
+        Properties cfg = new Properties();
+        cfg.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
+        cfg.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, 5000);
+        cfg.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, 5000);
+        try (AdminClient admin = AdminClient.create(cfg)) {
+            ConsumerGroupDescription d = admin.describeConsumerGroups(List.of(appId))
+                    .describedGroups().get(appId).get();
+            if (!d.members().isEmpty()) {
+                List<String> who = new ArrayList<>();
+                d.members().forEach(m -> who.add(m.host() + "/" + m.clientId()));
+                log.error("KAFKA APP-ID COLLISION: consumer group '{}' already has {} active member(s) {} — "
+                        + "another node shares this kafka.consumerIdSuffix/port. Every node MUST have a distinct "
+                        + "CONSUMERIDSUFFIX (shared suffix = one consumer group = partition starvation, head "
+                        + "divergence, zero finality). Refusing to start this {} stream handler.",
+                        appId, d.members().size(), who, getClass().getSimpleName());
+                return true;
+            }
+        } catch (Exception e) {
+            // Kafka unreachable, or the group does not exist yet (normal first
+            // start): never block boot on the check itself.
+            log.debug("app-id collision check skipped for {}: {}", appId, e.getMessage());
+        }
+        return false;
+    }
+
     public void runStream() {
         String bs = kafkaConfiguration.getBootstrapServers();
         if (bs == null || bs.isEmpty()) {
             bs = discoverBootstrapServers();
         }
         if (bs == null || bs.isEmpty()) return;
+        // Fail fast on a colliding application id (see getApplicationId): two
+        // nodes in ONE consumer group starve on the single-partition chain
+        // topics and silently diverge. Refuse to start while another live
+        // member owns this group id; the starter thread retries, so a node's
+        // own crash-restart stale member clears within the session timeout.
+        if (applicationIdInUse(getApplicationId(), bs)) {
+            return;
+        }
         log.info("Starting Kafka stream handler: {} topic={}", getClass().getSimpleName(), topic());
         Properties props = new Properties();
         props.put(StreamsConfig.APPLICATION_ID_CONFIG, getApplicationId());
