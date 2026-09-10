@@ -76,6 +76,8 @@
 #   POS_DUTY (default true; requires POS_VALIDATOR_KEY for beacon duties),
 #   POS_VALIDATOR_KEYS (optional CSV parallel to L0_HOSTS for a distinct key
 #     per node; falls back to POS_VALIDATOR_KEY for all),
+#   POS_WEAKSUBJECTIVITYCHECKPOINT (optional "epoch:hex-blockhash" finalized
+#     floor passed to every node; empty disables the check),
 #   BRIDGE_VAULT_PUBKEY (optional L0 vault pubkey; enables bridge peg-in
 #     validation), BRIDGE_VAULT_PRIKEY (optional; enables peg-out signing),
 #   GENESIS_CSV (default empty = code-default genesis to the ceremony 2-of-3
@@ -126,6 +128,9 @@ L0_PEER_UDP_PORTS="${L0_PEER_UDP_PORTS:-}"
 L0_PEER_TCP_PORTS="${L0_PEER_TCP_PORTS:-}"
 L0_GOSSIP_PORTS="${L0_GOSSIP_PORTS:-}"
 POS_DUTY="${POS_DUTY:-true}"
+# Optional weak-subjectivity checkpoint ("epoch:hex-blockhash") pinned on every
+# node at startup. Empty disables the check.
+POS_WEAKSUBJECTIVITYCHECKPOINT="${POS_WEAKSUBJECTIVITYCHECKPOINT:-}"
 CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/Caddyfile.d}"
 # Bridge/vault (L0 side): set BRIDGE_VAULT_PUBKEY to validate L0->L1 peg-ins
 # that lock to this vault; BRIDGE_VAULT_PRIKEY additionally allows peg-out
@@ -457,19 +462,26 @@ start_one() { # $1=host-index
         fi
         log "${host} (${adv}): bridge enabled (vault pubkey ${BRIDGE_VAULT_PUBKEY:0:16}…)"
     fi
-    # Genesis distribution: mount the staged CSV read-only; the server reads it
-    # via -Dbigtangle.genesis.csv=/genesis.csv when creating a fresh chain.
+    # Genesis distribution: a chain minted from a per-address CSV needs that
+    # file for its WHOLE lifetime, not only when the genesis block is first
+    # created — the server calls UtilGeneseBlock.createGenesis at runtime (e.g.
+    # for domain/token lookups), so a missing /genesis.csv makes the chain
+    # driver fail and fork (non-chain beacon blocks).
+    # Stage GENESIS_CSV when given, then mount the staged file whenever it is
+    # present on the host so an `up` can never silently drop the mount.
     local genesis_mount="" genesis_arg=""
-    if ensure_genesis "$host"; then
+    ensure_genesis "$host" || true
+    if remote "$host" "test -f ${L0_GENESIS_REMOTE}"; then
         genesis_mount="-v ${L0_GENESIS_REMOTE}:/genesis.csv:ro"
         genesis_arg="-Dbigtangle.genesis.csv=/genesis.csv"
-        log "${host} (${adv}): genesis distribution from ${GENESIS_CSV}"
+        log "${host} (${adv}): genesis distribution mounted from ${L0_GENESIS_REMOTE}"
     fi
     remote "$host" "docker run -d --name ${cname} --network host --restart unless-stopped" \
         "--init --stop-timeout 30" \
         "-e POS_VALIDATOR_KEY='${pk:-}'" \
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "-e SERVER_APIKEY='${SERVER_APIKEY:-}'" \
+        "-e POS_WEAKSUBJECTIVITYCHECKPOINT='${POS_WEAKSUBJECTIVITYCHECKPOINT}'" \
         "-e HEALTHCHECK_PORT=${port}" \
         "-e JAVA_OPTS='${L0_JAVA_OPTS}'" \
         "${bridge_env}" \
