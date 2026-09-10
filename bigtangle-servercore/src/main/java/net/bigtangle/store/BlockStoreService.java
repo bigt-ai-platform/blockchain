@@ -592,6 +592,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			try { return storeService.getStore(); } catch (Exception e) { return null; }
 		});
 		serviceVerifyReward.setCasperServiceProvider(casperServiceProvider);
+		serviceVerifyReward.setRandaoServiceProvider(randaoServiceProvider);
+		serviceVerifyReward.setSlotServiceProvider(slotServiceProvider);
 		long cbStart = System.currentTimeMillis();
 		if (serviceVerifyReward.getRewardInfo(block).getPrevRewardHash().equals(head.getHash())) {
 			connect(block, solidityState, store);
