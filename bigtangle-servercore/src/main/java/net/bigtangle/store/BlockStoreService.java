@@ -309,8 +309,27 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			for (java.util.Iterator<ChainBlockQueue> qit = cbs.iterator(); qit.hasNext();) {
 				ChainBlockQueue staleCb = qit.next();
 				if (staleCb.getChainlength() <= tipCl) {
-					qit.remove();
-					guardedDeleteChainQueue(staleCb, store);
+					// A queued block at/below the LOCAL confirmed tip is only
+					// dead weight when it is ALREADY connected. If it is not in
+					// the reward chain it may be an ancestor of a competing,
+					// longer branch that is about to win the fork choice —
+					// dropping it archives the bytes but never inserts its
+					// txreward row, so the branch's later beacons dangle with no
+					// reward parent and GHOST can never walk from genesis to
+					// their head (observed: a synced node never reorgs onto the
+					// winning chain). Keep unconnected entries queued so they
+					// connect (and build the reward chain) on this pass.
+					boolean connected = false;
+					try {
+						connected = store.getRewardChainLength(
+								Sha256Hash.wrap(staleCb.getHash())) >= 0;
+					} catch (Exception ignore) {
+						// treat as not connected: keep it for the connect pass
+					}
+					if (connected) {
+						qit.remove();
+						guardedDeleteChainQueue(staleCb, store);
+					}
 				}
 			}
 			if (cbs.isEmpty()) {
