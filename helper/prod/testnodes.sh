@@ -233,6 +233,10 @@ make_node_env() { # $1=index
 NODE_INDEX=${i}
 NODE_HOST=127.0.0.1
 CONTAINER_PREFIX=${CONTAINER_PREFIX}
+# Distinct per node: a shared Kafka consumer-group suffix makes all nodes
+# compete for the single-partition chain topics, so only one is served and the
+# rest starve (head divergence + zero finality). See AbstractStreamHandler.
+CONSUMERIDSUFFIX=node-${i}
 POS_VALIDATOR_KEY=${key}
 VALIDATOR_PUBKEY=${pub}
 PUBKEY_HASH=${hash}
@@ -292,6 +296,19 @@ EOF
     for i in $(seq 0 $((NNODES - 1))); do
         rm -rf "${WORKDIR}/node-${i}"; mkdir -p "${WORKDIR}/node-${i}"
         make_node_env "$i"
+    done
+    # Kafka consumer-group collision guard (mirrors prod.sh): every node MUST
+    # carry a distinct CONSUMERIDSUFFIX. A shared one puts all nodes in one
+    # consumer group; single-partition topics then serve only one member and
+    # the rest starve (permanent head divergence, zero finality).
+    local _sfx_list="" _sfx
+    for i in $(seq 0 $((NNODES - 1))); do
+        _sfx="$(grep '^CONSUMERIDSUFFIX=' "${WORKDIR}/node-${i}/validator.env" | cut -d= -f2-)"
+        [ -n "$_sfx" ] || die "node-${i}: CONSUMERIDSUFFIX missing — every node needs a distinct value"
+        case ",${_sfx_list}," in
+            *",${_sfx},"*) die "duplicate CONSUMERIDSUFFIX '${_sfx}' — shared suffix = one kafka consumer group = partition starvation" ;;
+        esac
+        _sfx_list="${_sfx_list}${_sfx_list:+,}${_sfx}"
     done
     # The /fundAddresses faucet has been removed — wallets must be funded at
     # GENESIS via a genesis distribution CSV (see UtilGeneseBlock). Every node

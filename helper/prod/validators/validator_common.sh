@@ -114,11 +114,19 @@ docker_run() { # $1=container-name  $2=image  rest=java command args
         [ -f "${GENESIS_CSV}" ] || { log "genesis CSV not found: ${GENESIS_CSV}"; return 1; }
         genesis_mount=("-v" "${GENESIS_CSV}:/genesis.csv:ro")
     fi
+    # Per-node Kafka consumer group suffix. A shared value puts every node in
+    # ONE consumer group; with single-partition chain topics only one member is
+    # served and the rest starve for blocks/attestations (head divergence, zero
+    # finality). See AbstractStreamHandler.applicationId. Callers (testnodes,
+    # prod) must supply a distinct CONSUMERIDSUFFIX per node.
+    local kafka_env=()
+    [ -n "${CONSUMERIDSUFFIX:-}" ] && kafka_env=(-e "CONSUMERIDSUFFIX=${CONSUMERIDSUFFIX}")
     docker run -d --name "${name}" \
         --network "${DOCKER_NETWORK}" \
         --init --stop-timeout 30 \
         ${DOCKER_RUN_FLAGS:-} \
         ${genesis_mount[@]+"${genesis_mount[@]}"} \
+        ${kafka_env[@]+"${kafka_env[@]}"} \
         -e POS_VALIDATOR_KEY="${POS_VALIDATOR_KEY:-}" \
         -e SERVER_APIKEY="${API_KEY:-}" \
         -e HEALTHCHECK_PORT="${HEALTHCHECK_PORT:-${SERVER_PORT}}" \
