@@ -397,14 +397,13 @@ public class ValidatorDutyService {
             if (beaconHead == null) {
                 beaconHead = ghostService.getDagRoot(store);
             }
-            // PoS fork choice: attest to the LMD-GHOST head computed FROM THE
-            // CONFIRMED TIP (see SlotService.proposeBeaconBlock — a dagRoot
-            // walk with no votes yet selects unconnectable stale branches and
-            // starves the confirmed chain). Attesting to the confirmable
-            // chain's head keeps proposal/attestation/confirmation aligned.
+            // PoS fork choice: attest to the LMD-GHOST head from the SAME root
+            // the proposer and the connect-side fork choice use
+            // (getDagRoot(), the highest justified checkpoint) so proposal,
+            // attestation and reorg-decision all name the same head.
             try {
-                Sha256Hash confirmedTip = cacheBlockService.getMaxConfirmedReward(store).getBlockHash();
-                Sha256Hash ghostHead = ghostService.executeGhost(confirmedTip, store);
+                Sha256Hash ghostRoot = ghostService.getDagRoot(store);
+                Sha256Hash ghostHead = ghostService.executeGhost(ghostRoot, store);
                 if (ghostHead != null) {
                     beaconHead = ghostHead;
                 }

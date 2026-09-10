@@ -540,17 +540,18 @@ public class SlotService {
 
         TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
         Sha256Hash prevRewardHash = maxConfirmedReward.getBlockHash();
-        // PoS fork choice: the canonical parent is the LMD-GHOST head computed
-        // FROM THE CONFIRMED TIP — never from the abstract DAG root. With no
-        // (or few) embedded votes yet, a dagRoot walk degenerates to a hash
-        // tie-break that can select an UNCONNECTABLE stale branch: proposals
-        // then never satisfy prev==tip, the confirmed chain starves, and the
-        // whole mesh livelocks (observed as proposals stuck N heights below
-        // the confirmed tip forever). Rooting GHOST at the confirmed tip makes
-        // the confirmable chain the default; genuine forks need actual votes
-        // to win, and reconciliation handles cross-branch evidence.
+        // PoS fork choice: walk LMD-GHOST from the SAME root the connect-side
+        // fork choice uses (BlockStoreService.ghostWinsForkChoice roots at
+        // getDagRoot(), the highest justified checkpoint). Rooting the proposer
+        // at the confirmed tip instead made the two walks disagree whenever the
+        // justified checkpoint trailed the confirmed tip: the proposer's beacon
+        // was never recognised as the GHOST head, so its siblings of the
+        // confirmed tip stayed non-chain (depth=-1) and the chain advanced only
+        // at confirmation rate. Falls back to the confirmed head when GHOST
+        // state is unavailable.
         try {
-            Sha256Hash ghostHead = ghostService.executeGhost(prevRewardHash, store);
+            Sha256Hash ghostRoot = ghostService.getDagRoot(store);
+            Sha256Hash ghostHead = ghostService.executeGhost(ghostRoot, store);
             if (ghostHead != null) {
                 prevRewardHash = ghostHead;
             }
