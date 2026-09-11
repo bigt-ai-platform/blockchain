@@ -511,6 +511,18 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// finalizedChainLength collapse to 0 even though an older finality is
 		// perfectly intact. A conflicting-finality reorg must go through the
 		// gated sibling-fork reconciliation instead.
+		//
+		// SCALE: the split MUST be measured in reward-chainlength units, the
+		// same scale as finLen and the same scale the unwind below operates on
+		// (it resets txreward rows by claimed chainlength). Block.getHeight()
+		// is the DAG height, which lags the chainlength whenever beacons build
+		// on stale DAG tips — comparing it against finLen misfires: a reorg
+		// splitting ABOVE finality in reward terms is refused when the split
+		// block's DAG height happens to sit at/below finLen, freezing the
+		// canonical chain while the winning branch grows unconfirmable
+		// (observed on prod L0: reward-split at cl 2272, DAG height 2263,
+		// finLen 2264 — every reorg refused, chain stalled with a 150-block
+		// unconfirmed branch).
 		try {
 			net.bigtangle.server.service.CasperService casper =
 					casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null;
@@ -518,9 +530,17 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 					casper != null ? casper.getLastFinalizedCheckpoint(store) : null;
 			if (fin != null) {
 				long finLen = store.getRewardChainLength(fin.getBlockHash());
-				if (finLen > 0 && splitPoint.getHeight() <= finLen) {
-					logger.warn("Reorg REFUSED: split at height {} would unwind finalized checkpoint epoch={} "
-							+ "(block {}, cl={})", splitPoint.getHeight(), fin.getEpoch(), fin.getBlockHash(), finLen);
+				long splitCl;
+				try {
+					splitCl = getExecuteChainlength(splitPoint);
+				} catch (RuntimeException e) {
+					// Non-beacon split carries no RewardInfo: fall back to the
+					// legacy DAG-height scale (fail-closed direction).
+					splitCl = splitPoint.getHeight();
+				}
+				if (finLen > 0 && splitCl <= finLen) {
+					logger.warn("Reorg REFUSED: reward-split at cl {} would unwind finalized checkpoint epoch={} "
+							+ "(block {}, cl={})", splitCl, fin.getEpoch(), fin.getBlockHash(), finLen);
 					return;
 				}
 			}

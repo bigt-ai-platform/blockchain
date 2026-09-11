@@ -147,7 +147,39 @@ mesh and reproduce there.
 5. Add a multi-node integration test that runs several slots with 3 validators and
    asserts the canonical chain advances ~1 block per slot with no siblings.
 
-## 8. References
+## 8. 2026-09-11 wedge: guard compared DAG height to reward chainlength (FIXED)
+
+Live L0 froze at cl 2274 / finalized epoch 283 for ~40 min while a 150-block
+unconfirmed branch (2273→2427) kept growing and every node logged
+`Reorg REFUSED: split at height 2263 would unwind finalized checkpoint`.
+
+Root cause: the monotone-finality guard in
+`ServiceVerifyReward.handleNewBestChain` compared `splitPoint.getHeight()`
+(the block DAG height, 2263) against `finLen` (the finalized REWARD
+chainlength, 2264). DAG height lags chainlength whenever beacons build on
+stale DAG tips (pre-0.6.13 blocks lack the prevReward height term), so a reorg
+splitting ABOVE finality in reward terms (split cl 2272 > finLen 2264,
+displacing only unfinalized 2273/2274) was refused forever — canonical chain
+frozen, finality frozen, winner branch unconfirmable. Restart cannot help
+(`ckpt_*` is persisted and reloaded, so fork choice re-roots at the same
+justified checkpoint).
+
+Fix (`ServiceVerifyReward.java`, image 0.6.14): compare like-for-like —
+`getExecuteChainlength(splitPoint)` (the split block's own RewardInfo
+chainlength, the same scale the unwind operates on) against `finLen`, falling
+back to DAG height only for non-beacon splits. Regression tests in
+`SyncForkTest`: `testReorgAboveFinalityAllowedDespiteLowSplitDagHeight`
+(fails on the old code, passes on the new) and
+`testReorgAtOrBelowFinalityStillRefused` (guard still refuses true
+below-finality reorgs). Suites green: SyncForkTest 6/6, PoSTest 59/59,
+DivergedSyncCutoffIT 3/3.
+
+Follow-up (not blocking): `getRewardPrevBlockHash` throws PSQLException on a
+missing txreward row instead of returning null — reachable when reconnecting a
+rowless beacon (e.g. queue replay after row archival); the per-block catch
+isolates it today, but a null-safe return would be strictly more robust.
+
+## 9. References
 
 - Code:
   - `bigtangle-servercore/.../store/BlockStoreService.java` — `updateChain`,
