@@ -717,7 +717,17 @@ public class GhostService {
     }
 
     public List<Sha256Hash> getTwoTips(BlockStoreInterface store) throws Exception {
-        Sha256Hash root = getDagRoot(store);
+        return getTwoTips(getDagRoot(store), store);
+    }
+
+    /**
+     * Two-tip fork choice from an ALREADY-CAPTURED root. Callers that also need
+     * the root (e.g. the signed {@code SlotData.dagStateRoot}) must capture the
+     * root once and use this overload: three separate {@code getDagRoot} walks
+     * in one proposal could observe a concurrent state change between calls and
+     * sign a beacon whose reward parent disagrees with its DAG parents.
+     */
+    public List<Sha256Hash> getTwoTips(Sha256Hash root, BlockStoreInterface store) throws Exception {
         Sha256Hash tip1 = executeGhost(root, store, null);
         Sha256Hash tip2 = executeGhost(root, store, tip1);
         if (tip2.equals(tip1) || tip2.equals(root)) {
@@ -733,13 +743,45 @@ public class GhostService {
         // GHOST starts at the highest JUSTIFIED checkpoint (the reward beacon of
         // that epoch boundary), never at genesis — votes below a justified
         // checkpoint cannot drag the fork choice across finalized history.
+        //
+        // LIVENESS FILTER: the justified checkpoint is per-node in-memory state
+        // (restored from ckpt_*), so after a reorg/tip-churn it can name a block
+        // that is no longer in this node's reward chain. Rooting the walk there
+        // made proposer, attester and connect-side fork choice disagree with
+        // nodes whose justified checkpoint (or reward chain) differs — a
+        // sibling factory. Only root at a LIVE justified block; otherwise fall
+        // back to the highest live FINALIZED checkpoint (already
+        // liveness-filtered and chain-derived), then genesis.
         if (casperService != null) {
             net.bigtangle.server.service.CasperService.Checkpoint justified = casperService.getJustifiedCheckpoint();
-            if (justified != null && justified.blockHash != null) {
+            if (justified != null && justified.blockHash != null
+                    && checkpointLive(justified.blockHash, store)) {
                 return justified.blockHash;
+            }
+            net.bigtangle.server.service.CasperService.Checkpoint fin = store != null
+                    ? casperService.getLastFinalizedCheckpoint(store) : null;
+            if (fin != null && fin.blockHash != null) {
+                return fin.blockHash;
             }
         }
         return UtilGeneseBlock.createGenesis(networkParameters).getHash();
+    }
+
+    /**
+     * True when {@code hash} is present in the local reward chain (txreward row
+     * with chainlength &gt;= 0). A checkpoint whose block is absent from the
+     * reward chain — reset by a reorg, or synced before its reward row — must
+     * never be used as a fork-choice root.
+     */
+    private boolean checkpointLive(Sha256Hash hash, BlockStoreInterface store) {
+        if (store == null) {
+            return false;
+        }
+        try {
+            return store.get(hash) != null && store.getRewardChainLength(hash) >= 0;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public ConcurrentHashMap<Sha256Hash, Long> getForkChoiceVotes() {

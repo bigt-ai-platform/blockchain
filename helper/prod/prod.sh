@@ -2,8 +2,9 @@
 # prod.sh — deploy the Layer-0 (layer0-server) network, streamed over the
 # 2-broker prod Kafka mirror and exposed through the system Caddy.
 #
-# The node set is the CSV overrides below, so the SAME script drives a 2-node
-# pair (default), a 3-node mesh, or N nodes — a host may appear more than once
+# The node set is the CSV overrides below, so the SAME script drives the
+# default 3-node mesh (eu1/eu2/eu3), a 2-node pair, or N nodes — a host may
+# appear more than once
 # to run co-located L0 processes (each with its own API/gossip/peer port,
 # validator key, consumer suffix and database). Nodes exchange blocks through
 # the shared Kafka cluster (topics bigtangle-{blocks,transactions,attestations}-L0,
@@ -42,8 +43,10 @@
 #
 # Env overrides:
 #   SSH_USER SSH_OPTS JUMP_HOST,
-#   L0_HOSTS (default "s1001.bigt.ai,s2001.bigt.ai"),
-#   L0_ADVERTISED (default "eu1.bigtangle.org,eu2.bigtangle.org", same order),
+#   L0_HOSTS (default "s1001.bigt.ai,s2001.bigt.ai,s2001.bigt.ai" — eu3 is
+#     co-located with eu2 on s2001),
+#   L0_ADVERTISED (default "eu1.bigtangle.org,eu2.bigtangle.org,eu3.bigtangle.org",
+#     same order),
 #   L0_CONSUMERIDSUFFIX (optional CSV parallel to L0_HOSTS overriding the kafka
 #     consumerIdSuffix per node; default derives the first DNS label of each
 #     L0_ADVERTISED entry, e.g. eu1 from eu1.bigtangle.org). Every node MUST
@@ -59,7 +62,7 @@
 #   L0_CONTAINERS (optional CSV parallel to L0_HOSTS naming the docker
 #     container per node; default l0-server for the first node on a host,
 #     l0-server-<n> for later nodes on the same host),
-#   L0_API_PORTS (default "8082,8082"), SERVER_NET (default Mainnet),
+#   L0_API_PORTS (default "8082,8082,8083"), SERVER_NET (default Mainnet),
 #   SERVER_CHAIN (default L0), STORE_DOMAIN (default core),
 #   L0_JAVA_OPTS (default -Xmx5028m ...),
 #   DB_PORT (default 5441 — loopback on every host), DB_NAME (default layer0),
@@ -93,17 +96,24 @@ JUMP_HOST="${JUMP_HOST-}"
 PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "${PROD_DIR}/../.." && pwd)"
 
-L0_HOSTS="${L0_HOSTS:-s1001.bigt.ai,s2001.bigt.ai}"
-L0_ADVERTISED="${L0_ADVERTISED:-eu1.bigtangle.org,eu2.bigtangle.org}"
+# Default node set is the ACTUAL deployed mesh: eu1 on s1001, eu2 AND eu3
+# co-located on s2001. L0_CONTAINERS / L0_DB_NAMES / gossip+peer ports for the
+# co-located eu2/eu3 are auto-derived below (l0-server / l0-server-1,
+# layer0 / layer0eu3, gossip 9195/9196, peer 30317+30318 / 30417+30418), which
+# matches the running deployment. Override L0_HOSTS/L0_ADVERTISED/L0_API_PORTS
+# for a 2-node pair or a different N-node mesh.
+L0_HOSTS="${L0_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s2001.bigt.ai}"
+L0_ADVERTISED="${L0_ADVERTISED:-eu1.bigtangle.org,eu2.bigtangle.org,eu3.bigtangle.org}"
 L0_IMAGE="${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}"
 CONTAINER="${CONTAINER:-l0-server}"
 L0_CONTAINERS="${L0_CONTAINERS:-}"
 # Per-host kafka consumer group suffix (optional CSV parallel to L0_HOSTS).
 # Defaults to the first DNS label of the matching L0_ADVERTISED entry.
 L0_CONSUMERIDSUFFIX="${L0_CONSUMERIDSUFFIX:-}"
-# Per-host L0 API listener ports. 8082 is free on both hosts (s1001 keeps 8081
-# for reg-europa; 30308 on s1001 is taken by the legacy bigtangle 0.3.5).
-L0_API_PORTS="${L0_API_PORTS:-8082,8082}"
+# Per-node L0 API listener ports. 8082 on both hosts; the co-located eu3 on
+# s2001 uses 8083 (s1001 keeps 8081 for reg-europa; 30308 on s1001 is taken by
+# the legacy bigtangle 0.3.5).
+L0_API_PORTS="${L0_API_PORTS:-8082,8082,8083}"
 SERVER_NET="${SERVER_NET:-Mainnet}"
 SERVER_CHAIN="${SERVER_CHAIN:-L0}"
 STORE_DOMAIN="${STORE_DOMAIN:-core}"
