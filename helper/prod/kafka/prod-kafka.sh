@@ -13,6 +13,11 @@
 # Usage:
 #   prod-kafka.sh up          generate/reuse CLUSTER_ID, start brokers, create topics
 #   prod-kafka.sh topics      (re)create + verify chain topics (RF=2) and topic configs
+#   prod-kafka.sh purge       DELETE + recreate the chain topics (drops ALL retained
+#                             data). Use on an L0 chain reset: the mirror keeps data
+#                             forever (retention.ms=-1), so pre-reset blocks otherwise
+#                             replay on every node and can never connect. Only the
+#                             chains in KAFKA_CHAINS/KAFKA_CHAIN are touched.
 #   prod-kafka.sh status      broker state + topic/URP overview per host
 #   prod-kafka.sh bootstrap   print the client bootstrap string for
 #                             KAFKA_BOOTSTRAP / BOOT_STRAP_SERVERS
@@ -186,6 +191,36 @@ cmd_topics() {
         | grep -E '^(Topic|.*Leader)' || true
 }
 
+cmd_purge() { # delete + recreate the chain topics (drops ALL retained data)
+    local h=""
+    for i in 0 1; do
+        if remote "$i" "docker exec ${KAFKA_CONTAINER} kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1"; then
+            h="$i"
+            break
+        fi
+    done
+    [ -n "$h" ] || die "no reachable broker (run: $0 up)"
+    log "purging ${#TOPICS[@]} topic(s) via ${HOSTS[$h]} — ALL retained data dropped:"
+    local t
+    for t in "${TOPICS[@]}"; do
+        if remote "$h" "docker exec ${KAFKA_CONTAINER} kafka-topics --bootstrap-server localhost:9092 --list 2>/dev/null | grep -qx '${t}'"; then
+            remote "$h" "docker exec ${KAFKA_CONTAINER} kafka-topics --bootstrap-server localhost:9092 --delete --topic ${t} >/dev/null" \
+                || die "delete failed for ${t}"
+            log "deleted ${t}"
+        else
+            log "topic ${t} absent — nothing to delete"
+        fi
+    done
+    # deletion is asynchronous; wait until the topics are gone before recreating.
+    for t in "${TOPICS[@]}"; do
+        for _ in $(seq 1 30); do
+            remote "$h" "docker exec ${KAFKA_CONTAINER} kafka-topics --bootstrap-server localhost:9092 --list 2>/dev/null | grep -qx '${t}'" || break
+            sleep 2
+        done
+    done
+    cmd_topics
+}
+
 cmd_status() {
     local rc=0
     for i in 0 1; do
@@ -223,6 +258,7 @@ usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
 case "${1:-}" in
     up) shift; cmd_up "$@" ;;
     topics) shift; cmd_topics "$@" ;;
+    purge) shift; cmd_purge "$@" ;;
     status) shift; cmd_status "$@" ;;
     bootstrap) shift; cmd_bootstrap "$@" ;;
     down) shift; cmd_down "$@" ;;

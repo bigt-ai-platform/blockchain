@@ -35,8 +35,9 @@
 # Usage:
 #   prod.sh up        ensure postgres, (re)start L0 nodes, wire Caddy HTTPS,
 #                     verify each https://<adv>
-#   prod.sh reset     stop nodes, wipe the L0 databases (fresh genesis), then up
-#                     with the latest image (destructive — requires --yes)
+#   prod.sh reset     stop nodes, wipe the L0 databases (fresh genesis), purge the
+#                     L0 Kafka topics (stale pre-reset blocks otherwise replay
+#                     forever), then up with the latest image (destructive — --yes)
 #   prod.sh status    per-host container + API + HTTPS state
 #   prod.sh logs [N]  tail node logs (default 50 lines)
 #   prod.sh down      stop + remove L0 containers (postgres/data kept)
@@ -614,6 +615,25 @@ reset_db() { # $1=host-index — wipe the L0 database so the chain restarts fres
     fi
 }
 
+# Delete + recreate this chain's Kafka topics so pre-reset blocks (the mirror
+# retains data forever, retention.ms=-1) cannot replay on the fresh chain. The
+# L0 nodes are already stopped when this runs; only SERVER_CHAIN topics are
+# touched, so a co-located L1 (SOCIAL) keeps its log and committed offsets.
+purge_kafka() {
+    if [ "$RUN_KAFKA" != "true" ]; then
+        log "Kafka purge skipped (RUN_KAFKA=${RUN_KAFKA})"
+        return 0
+    fi
+    local script="${PROD_DIR}/kafka/prod-kafka.sh"
+    if [ ! -x "$script" ]; then
+        log "WARN: ${script} not found — skipping Kafka purge (stale pre-reset blocks may replay)"
+        return 0
+    fi
+    log "purging Kafka topics for chain ${SERVER_CHAIN} (drops pre-reset blocks that would otherwise replay forever)"
+    KAFKA_CHAINS="${SERVER_CHAIN}" "$script" purge \
+        || log "WARN: Kafka purge failed — continuing (nodes will replay stale pre-reset blocks)"
+}
+
 cmd_reset() {
     local yes=false
     [ "${1:-}" = "--yes" ] && yes=true
@@ -631,6 +651,7 @@ cmd_reset() {
     for i in "${!HOSTS[@]}"; do
         reset_db "$i"
     done
+    purge_kafka
     log "databases reset; redeploying with ${L0_IMAGE}:${IMAGE_TAG}"
     cmd_up
 }

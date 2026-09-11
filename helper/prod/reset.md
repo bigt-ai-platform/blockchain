@@ -17,6 +17,13 @@ Per host (`prod.sh:485-525`):
 - dedicated postgres (`l0eu-pg`): drops the container **and** wipes
   `/data/<pgc>`; pinned postgres (`PG_CONTAINERS` set): drops + recreates the
   `DB_NAME` database only;
+- **purges the L0 Kafka topics** (`bigtangle-{blocks,transactions,attestations}-L0`)
+  via `kafka/prod-kafka.sh purge` — delete + recreate, dropping all retained
+  data. The mirror keeps data forever (`retention.ms=-1`), so without this the
+  pre-reset blocks replay on every node and can never connect (endless
+  `chain-connect deferral` / `Beacon isDirectlyMissing` churn). Only
+  `SERVER_CHAIN` topics are touched, so the co-located SOCIAL log and its
+  committed offsets are untouched. Skip with `RUN_KAFKA=false`;
 - runs `cmd_up`: fresh DB mints the code-default genesis (total supply to
   the ceremony 2-of-3 multisig, `MainNetParams.genesisPub` — `GENESIS_CSV`
   defaults to empty; set it explicitly for legacy prodsim-style per-address
@@ -24,8 +31,9 @@ Per host (`prod.sh:485-525`):
   afterwards — see §6.
 
 Consequences on L0: new genesis, chain height back to ~0, all L0 validator
-deposits gone — **re-staking on the fresh L0 is required** (`prod.sh:511`).
-Kafka consumer groups and topics are untouched.
+deposits gone — **re-staking on the fresh L0 is required**. The L0 Kafka topics
+are deleted + recreated (see above), so their pre-reset log is gone; the SOCIAL
+topics and every consumer group's SOCIAL offsets are untouched.
 
 ---
 

@@ -350,6 +350,9 @@ export SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -i ~/.ssh/oraclevpc.key"
 | `kafkaeu2.bigtangle.org` | `85.215.91.140` (s2001) |
 | `socialeu1.bigtangle.org` | `85.214.37.95` (s1001) |
 | `socialeu2.bigtangle.org` | `85.215.91.140` (s2001) |
+| `eu1.bigtangle.org` | `85.214.37.95` (s1001) |
+| `eu2.bigtangle.org` | `85.215.91.140` (s2001) |
+| `eu3.bigtangle.org` | `85.215.91.140` (s2001) — **MISSING (NXDOMAIN): HTTPS down** |
 
 Created with the `bigtangle.org` zone (`~/.cloudflared/token.sh` holds a
 separate `bigt.ai` zone id — use zone `d0ca017dc1d5c4c9d895eba583842936`
@@ -424,9 +427,19 @@ Verify: `curl http://socialeu1.bigtangle.org:8091/` and `socialeu2` → `200`.
 
 ### Open hardening items
 
-- `DB_PASSWORD` is still the default `test1234` (postgres bound to
-  `127.0.0.1` only) and `SERVER_APIKEY` is empty — set both before
-  treating the social API as production.
+- **`eu3.bigtangle.org` has no DNS A record (NXDOMAIN)** — `prod.sh status`
+  reports `https=-` and the Caddy cert for eu3 cannot issue (`issue_cert_eu3...`
+  lock errors in `journalctl -u caddy`). Add a Cloudflare A record
+  `eu3 → 85.215.91.140` (DNS-only, `proxied: false`) in the `bigtangle.org`
+  zone, then `systemctl reload caddy` on s2001.
+- **L0 Kafka topics are `retention.ms=-1`** — a DB-only reset leaves pre-reset
+  blocks replaying forever (see `reset.md` §1). `prod.sh reset` now purges the
+  L0 topics; a manual reset path must call
+  `kafka/prod-kafka.sh purge` (with `KAFKA_CHAINS=L0`) itself.
+- `DB_PASSWORD` is still the default `test1234` and is passed as a CLI arg
+  (`--db.password=...`, visible in `ps`/`docker inspect`) — postgres is bound
+  to `127.0.0.1` only, but override it and move it to an env var. `SERVER_APIKEY`
+  is set.
 - No TLS on `:8091` (plain HTTP via the `socialeu*` names).
 
 ## 11. Key inventory & generation (`/home/jcui/keys/validators`)

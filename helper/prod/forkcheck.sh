@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# forkcheck.sh — PoS fork-safety monitor for the deployed 3-node prod network.
+# forkcheck.sh — PoS fork-safety monitor for the deployed prod L0 network.
 #
 # Detects the failure mode that once wedged the testnet: two nodes confirming
 # DIFFERENT chains (competing beacons) that each finalize a different
@@ -8,31 +8,51 @@
 #   2. confirmed head hashes diverging at a shared chainlength
 #   3. any BLOCKTYPE_SLASHING blocks (equivocation/attack evidence)
 #
+# Topology mirrors helper/prod/prod.sh defaults:
+#   s1001.bigt.ai  eu1  API :8082  db layer0    (pg l0eu-pg :5441)
+#   s2001.bigt.ai  eu2  API :8082  db layer0    (pg l0eu-pg :5441)
+#   s2001.bigt.ai  eu3  API :8083  db layer0eu3 (same pg, co-located)
+#
 # Usage: ./forkcheck.sh [threshold_epochs]
-#   default threshold = 1 epoch (POS_SLOTS_PER_EPOCH=32)
+#   default threshold = 1 epoch (POS_SLOTS_PER_EPOCH=8)
+#
+# Env overrides: SSH_USER SSH_OPTS JUMP_HOST, L0_HOSTS L0_ADVERTISED
+#   L0_API_PORTS L0_DB_NAMES L0_DB_PORTS, PG_CONTAINERS (CSV parallel to
+#   L0_HOSTS, default l0eu-pg), DB_USERNAME DB_PASSWORD.
 #
 # Exit code: 0 = healthy, 1 = divergence detected.
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SSH_USER="${SSH_USER:-root}"
-S2001_HOST="${S2001_HOST:-10.8.0.1}"
-CUI_HOST="${CUI_HOST:-10.8.0.2}"
-JUMP_HOST="${JUMP_HOST-}"
 SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i /config/.ssh/oraclevpc.key}"
-SLOTS_PER_EPOCH="${POS_SLOTS_PER_EPOCH:-32}"
+JUMP_HOST="${JUMP_HOST-}"
+SLOTS_PER_EPOCH="${POS_SLOTS_PER_EPOCH:-8}"
 THRESHOLD="${1:-$SLOTS_PER_EPOCH}"
 DB_USERNAME="${DB_USERNAME:-root}"
 DB_PASSWORD="${DB_PASSWORD:-test1234}"
+PG_CONTAINER="${PG_CONTAINER:-l0eu-pg}"
+
+L0_HOSTS="${L0_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s2001.bigt.ai}"
+L0_ADVERTISED="${L0_ADVERTISED:-eu1.bigtangle.org,eu2.bigtangle.org,eu3.bigtangle.org}"
+L0_API_PORTS="${L0_API_PORTS:-8082,8082,8083}"
+L0_DB_NAMES="${L0_DB_NAMES:-layer0,layer0,layer0eu3}"
+L0_DB_PORTS="${L0_DB_PORTS:-5441,5441,5441}"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 
+IFS=',' read -ra HOSTS <<< "$L0_HOSTS"
+IFS=',' read -ra ADVS <<< "$L0_ADVERTISED"
+IFS=',' read -ra APORTS <<< "$L0_API_PORTS"
+IFS=',' read -ra DBS <<< "$L0_DB_NAMES"
+IFS=',' read -ra DPORTS <<< "$L0_DB_PORTS"
+N="${#HOSTS[@]}"
+
 ssh_transport() { # $1=host
     local host="$1"
-    if [ "$host" = "$S2001_HOST" ] && [ -n "${JUMP_HOST:-}" ]; then
+    if [ -n "${JUMP_HOST:-}" ]; then
         echo "ssh $SSH_OPTS -J ${JUMP_HOST} -o StrictHostKeyChecking=accept-new"
     else
-        echo "ssh $SSH_OPTS"
+        echo "ssh $SSH_OPTS -o StrictHostKeyChecking=accept-new"
     fi
 }
 
@@ -42,9 +62,9 @@ remote() { # $1=host  rest=command
     $(ssh_transport "$host") "${SSH_USER}@${host}" "$*"
 }
 
-# "chainlength headHash" for a seed.
-state_of() { # $1=host $2=seed
-    remote "$1" "curl -s -m 10 -X POST http://$2/getChainNumber -H 'Content-Type: application/json' -d '{}'" 2>/dev/null | python3 -c '
+# "chainlength headHash" for a node's API (queried on the host itself).
+state_of() { # $1=host $2=port
+    remote "$1" "curl -s -m 10 -X POST http://127.0.0.1:$2/getChainNumber -H 'Content-Type: application/json' -d '{}'" 2>/dev/null | python3 -c '
 import sys, json, base64
 try:
     d = json.load(sys.stdin)
@@ -64,13 +84,14 @@ else:
 print(f"{cl} {h}")'
 }
 
-# confirmed block hash at a chainlength from the node's DB.
+# confirmed block hash at a chainlength from the node's DB (psql runs inside
+# the postgres container — psql is not installed on the hosts).
 hash_at() { # $1=host $2=db $3=port $4=chainlength
-    remote "$1" "PGPASSWORD='${DB_PASSWORD}' psql -h localhost -p $3 -U '${DB_USERNAME}' -d $2 -t -A -c \"SELECT substring(encode(blockhash,'hex'),1,12) FROM txreward WHERE chainlength=$4 AND confirmed=true;\"" 2>/dev/null | tr -d ' '
+    remote "$1" "docker exec ${PG_CONTAINER} psql -U '${DB_USERNAME}' -d $2 -t -A -c \"SELECT substring(encode(blockhash,'hex'),1,12) FROM txreward WHERE chainlength=$4 AND confirmed=true;\"" 2>/dev/null | tr -d ' '
 }
 
-validators_of() { # $1=host $2=seed
-    remote "$1" "curl -s -m 10 -X POST http://$2/getValidators -H 'Content-Type: application/json' -d '{}'" 2>/dev/null | python3 -c '
+validators_of() { # $1=host $2=port
+    remote "$1" "curl -s -m 10 -X POST http://127.0.0.1:$2/getValidators -H 'Content-Type: application/json' -d '{}'" 2>/dev/null | python3 -c '
 import sys, json
 try:
     d = json.load(sys.stdin)
@@ -82,24 +103,19 @@ v = (t or {}).get("validators") if isinstance(t, dict) else t
 print(len(v) if isinstance(v, list) else 0)'
 }
 
-slashing_of() { # $1=host $2=db $3=port
-    remote "$1" "PGPASSWORD='${DB_PASSWORD}' psql -h localhost -p $3 -U '${DB_USERNAME}' -d $2 -t -A -c \"SELECT count(*) FROM blocks WHERE blocktype='BLOCKTYPE_SLASHING';\"" 2>/dev/null | tr -d ' '
+slashing_of() { # $1=host $2=db
+    remote "$1" "docker exec ${PG_CONTAINER} psql -U '${DB_USERNAME}' -d $2 -t -A -c \"SELECT count(*) FROM blocks WHERE blocktype='BLOCKTYPE_SLASHING';\"" 2>/dev/null | tr -d ' '
 }
-
-HOST0="$S2001_HOST"; HOST1="$S2001_HOST"; HOST2="$CUI_HOST"
-SEEDS=( "${S2001_HOST}:8081" "${S2001_HOST}:8082" "${CUI_HOST}:8083" )
-DBS=( "layer0" "layer0_1" "layer0_2" )
-PORTS=( "5432" "5432" "5433" )
-HOSTS=( "$HOST0" "$HOST1" "$HOST2" )
 
 echo "=== fork-safety check (spread threshold ${THRESHOLD}) ==="
 maxcl=0; mincl=999999999; ok=true
-for i in 0 1 2; do
-    state=$(state_of "${HOSTS[$i]}" "${SEEDS[$i]}")
+for i in $(seq 0 $((N - 1))); do
+    state=$(state_of "${HOSTS[$i]}" "${APORTS[$i]}")
     cl="${state%% *}"; head="${state##* }"
-    v=$(validators_of "${HOSTS[$i]}" "${SEEDS[$i]}")
-    sl=$(slashing_of "${HOSTS[$i]}" "${DBS[$i]}" "${PORTS[$i]}")
-    printf "  %-18s chainlength=%-4s head=%-16s validators=%s slashing=%s\n" "${SEEDS[$i]}" "$cl" "$head" "$v" "${sl:-?}"
+    v=$(validators_of "${HOSTS[$i]}" "${APORTS[$i]}")
+    sl=$(slashing_of "${HOSTS[$i]}" "${DBS[$i]}")
+    printf "  %-16s %-22s chainlength=%-4s head=%-16s validators=%s slashing=%s\n" \
+        "${HOSTS[$i]}" "${ADVS[$i]}:${APORTS[$i]}" "$cl" "$head" "$v" "${sl:-?}"
     [ "${cl:-0}" -gt "$maxcl" ] 2>/dev/null && maxcl="$cl"
     [ "${cl:-999999999}" -lt "$mincl" ] 2>/dev/null && mincl="$cl"
 done
@@ -115,9 +131,9 @@ common="$mincl"
 if [ "$common" -lt 1 ]; then common=0; fi
 echo -n "  hash agreement @ cl ${common}: "
 prev=""
-for i in 0 1 2; do
-    h=$(hash_at "${HOSTS[$i]}" "${DBS[$i]}" "${PORTS[$i]}" "$common")
-    printf "%s=%s " "${SEEDS[$i]##*:}" "${h:-MISSING}"
+for i in $(seq 0 $((N - 1))); do
+    h=$(hash_at "${HOSTS[$i]}" "${DBS[$i]}" "${DPORTS[$i]}" "$common")
+    printf "%s=%s " "${ADVS[$i]%%.*}" "${h:-MISSING}"
     if [ -n "$prev" ] && [ -n "$h" ] && [ "$h" != "$prev" ]; then
         echo -e "${RED}-> HEAD HASH DIVERGES${NC}"
         ok=false
