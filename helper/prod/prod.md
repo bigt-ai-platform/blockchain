@@ -352,7 +352,7 @@ export SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -i ~/.ssh/oraclevpc.key"
 | `socialeu2.bigtangle.org` | `85.215.91.140` (s2001) |
 | `eu1.bigtangle.org` | `85.214.37.95` (s1001) |
 | `eu2.bigtangle.org` | `85.215.91.140` (s2001) |
-| `eu3.bigtangle.org` | `85.215.91.140` (s2001) — **MISSING (NXDOMAIN): HTTPS down** |
+| `eu3.bigtangle.org` | `85.215.91.140` (s2001) |
 
 Created with the `bigtangle.org` zone (`~/.cloudflared/token.sh` holds a
 separate `bigt.ai` zone id — use zone `d0ca017dc1d5c4c9d895eba583842936`
@@ -427,11 +427,10 @@ Verify: `curl http://socialeu1.bigtangle.org:8091/` and `socialeu2` → `200`.
 
 ### Open hardening items
 
-- **`eu3.bigtangle.org` has no DNS A record (NXDOMAIN)** — `prod.sh status`
-  reports `https=-` and the Caddy cert for eu3 cannot issue (`issue_cert_eu3...`
-  lock errors in `journalctl -u caddy`). Add a Cloudflare A record
-  `eu3 → 85.215.91.140` (DNS-only, `proxied: false`) in the `bigtangle.org`
-  zone, then `systemctl reload caddy` on s2001.
+- `eu3.bigtangle.org` was missing (NXDOMAIN) until 2026-09-11 — record
+  added (`A eu3 → 85.215.91.140`, TTL 300, DNS-only) and HTTPS verified `200`.
+  If `prod.sh status` still shows `https=-` for eu3, it is a stale local
+  negative-DNS cache; the record is live globally.
 - **L0 Kafka topics are `retention.ms=-1`** — a DB-only reset leaves pre-reset
   blocks replaying forever (see `reset.md` §1). `prod.sh reset` now purges the
   L0 topics; a manual reset path must call
