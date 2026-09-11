@@ -223,4 +223,52 @@ public class DoubleBatchStatusIT extends AbstractIntegrationTest {
 		assertTrue(pending, "the recovered no-fee tx must be pending in the mempool");
 		log.info("no-fee tx {} recovered into the mempool", noFeeTx.getHash());
 	}
+
+	/**
+	 * Re-admission fix: requeueing a tx that is already pending must not queue
+	 * a second copy, or the drain batches it into twin blocks spending the same
+	 * inputs (live incident 2026-09-11: one submit, two TRANSFER blocks).
+	 */
+	@Test
+	public void testRequeueSkipsAlreadyPending() throws Exception {
+		Transaction tx = buildSpendTx("requeue-no-dup");
+		Sha256Hash txHash = tx.getHash();
+		mempoolService.submitTransaction(tx);
+		int size = mempoolService.size();
+		mempoolService.requeue(List.of(tx));
+		assertEquals(size, mempoolService.size(),
+				"requeue must skip an already-pending tx, or it drains twice into twin blocks");
+		long copies = mempoolService.getPending().stream().filter(t -> t.getHash().equals(txHash)).count();
+		assertEquals(1, copies, "the tx must be pending exactly once");
+		mempoolService.drainAll();
+	}
+
+	/**
+	 * Re-admission fix: reSubmit (reorg recovery) must refuse a tx still sealed
+	 * in a live block and only re-admit it once that block is dropped. Uses the
+	 * persistent tx status, so it holds across restarts, unlike the in-memory
+	 * seenTxIds.
+	 */
+	@Test
+	public void testReSubmitRefusesSealedTx() throws Exception {
+		Transaction tx = buildSpendTx("resubmit-sealed");
+		Sha256Hash txHash = tx.getHash();
+		mempoolService.submitTransaction(tx);
+		// Simulate the first batch: drained out of the mempool, sealed (BATCHED).
+		mempoolService.drainAll();
+		TransactionStatusRecord.mark(store, tx, TransactionStatus.BATCHED, null, null, networkParameters);
+
+		int size = mempoolService.size();
+		mempoolService.reSubmit(tx, store);
+		assertEquals(size, mempoolService.size(),
+				"reSubmit must refuse a tx still sealed in a live block, or it is batched twice");
+		assertTrue(mempoolService.getPending().stream().noneMatch(t -> t.getHash().equals(txHash)),
+				"the sealed tx must not re-enter the mempool");
+
+		// Legitimate orphan recovery still works once the block is dropped.
+		TransactionStatusRecord.mark(store, tx, TransactionStatus.DROPPED, null, null, networkParameters);
+		mempoolService.reSubmit(tx, store);
+		assertTrue(mempoolService.getPending().stream().anyMatch(t -> t.getHash().equals(txHash)),
+				"the dropped tx must re-enter the mempool for recovery");
+	}
 }

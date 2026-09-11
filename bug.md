@@ -162,3 +162,65 @@ mesh and reproduce there.
 - Tests: `layer0-server/.../SyncForkTest.java` (documented production reproduction),
   `PoSTest.java`, `DivergedSyncCutoffIT`, `NodeWedgeReorgIT`
 - Deployment: `helper/prod/prod.sh`; PR #1 `fix/pos-reward-head`.
+
+---
+
+# BUG: identical transfer tx sealed in two blocks (twin TRANSFER blocks, single submit)
+
+Status: **fix implemented, uncommitted** — mempool re-admission hardened
+(`MempoolService.reSubmit` refuses still-sealed txs, `requeue` skips
+already-pending txs) + regression tests (`MempoolDedupTest` green;
+`DoubleBatchStatusIT` additions compile but the Spring ITs cannot boot in this
+env — pre-existing, fails identically without the change). Re-admission path
+on eu2 not yet pinned; needs eu2 log check. Date: 2026-09-11. Observed on
+`eu2` (L1 payment path / mempool batching).
+
+## 1. Symptom
+
+One wallet payment produced TWO `BLOCKTYPE_TRANSFER` blocks ~10 s apart, both
+unconfirmed, both containing the byte-identical transaction. Wallets then show
+the payment + change outputs twice.
+
+- tx `83ad7b0e4c0d55dbfd940bedbb37003f77b21829fbfdfc8bc106fa158d972a5f`
+- block `55463c23…` @ 2026-09-11 19:12:31+0800 and block `7b4d6d90…` @ 19:12:41+0800,
+  each holding exactly this one tx. Both blocks fetched via `getBlockByHash`
+  (511 bytes each) and decoded: identical except prev-hash/height/time fields;
+  same tx hash, same input, same outputs.
+
+## 2. Key evidence (client submitted ONCE)
+
+App (`cc`, `WalletPayAction.pay`) logs show exactly one
+`POST https://eu2.bigtangle.org/submitTransaction` and one
+`Blockhash:83ad7b0e…` for this tx (13:12:30 CEST). A first click failed safe in
+local signing (`VerificationException: Could not decode DER`, no broadcast);
+the immediate retry submitted once. The webapp additionally serializes
+payments per wallet (DB lock) and rejects a byte-identical resubmit within
+120 s — neither produced a second submit here.
+
+## 3. Analysis
+
+The mempool already dedupes resubmissions (`MempoolService.seenTxIds`, plus the
+`spentOutpoints` guard retained after drain). For the tx to be batched twice it
+must have been re-admitted between the two blocks via a path that bypasses that
+dedup (`reSubmit` reorg recovery, `requeue` on batch-save failure), via
+`seenTxIds` loss (clear past 100k entries / restart + gossip/kafka redelivery),
+or via a second block assembly racing the first drain.
+
+## 4. Recommended fix / next steps
+
+1. Check eu2 logs 13:12:31–13:12:41 CEST for `requeue` / `reSubmit` / reorg
+   around these two blocks to pin the re-admission path.
+2. Make `requeue` dedupe (skip txs already pending/seen) and make `reSubmit`
+   refuse txs already sealed in a non-orphaned block.
+3. Consider a persistent (not only in-memory) recent-txid filter so a restart +
+   redelivery cannot re-admit an already-batched, still-unconfirmed tx.
+4. Add a regression test: submit one tx, drain into a block, then re-submit /
+   requeue / re-mempool it and assert it is NOT batched into a second block.
+
+## 5. References
+
+- `bigtangle-servercore/.../server/service/MempoolService.java` — `seenTxIds`,
+  `submitTransaction`, `reSubmit`, `requeue`, `drainAllByType`
+- `bigtangle-servercore/.../server/service/BlockSaveService.java` — `batchBlocksFromMempool`
+- `bigtangle-servercore/.../server/service/base/ServiceVerifyReward.java` — `reMempool`
+- Client guard: vmproject `WalletPayAction` pay lock + 120 s duplicate fingerprint.

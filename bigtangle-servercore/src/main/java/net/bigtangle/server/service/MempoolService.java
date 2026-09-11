@@ -37,6 +37,8 @@ import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.core.UTXO;
 import net.bigtangle.core.Utils;
 import net.bigtangle.exception.VerificationException;
+import net.bigtangle.server.data.TransactionStatus;
+import net.bigtangle.server.data.TransactionStatusRecord;
 import net.bigtangle.store.BlockStoreInterface;
 
 @Service
@@ -149,11 +151,32 @@ public class MempoolService {
         if (isPending(tx.getHash())) {
             return;
         }
+        // Refuse to re-admit a transaction already sealed in a live
+        // (non-dropped) block. reSubmit is reorg recovery for ORPHANED blocks
+        // (the caller marks DROPPED first); re-queueing a still-sealed tx would
+        // batch it into a second block, creating conflicting twins that spend
+        // the same inputs. Refusing is safe: the original sealed copy remains.
+        try {
+            TransactionStatusRecord record = store.getTransactionStatus(tx.getHash());
+            if (record != null && isSealed(record.getStatus())) {
+                log.warn("reSubmit refused: tx {} already sealed (status={}, block={}); not orphaned",
+                        tx.getHash(), record.getStatus(), record.getBlockHash());
+                return;
+            }
+        } catch (Exception e) {
+            log.warn("reSubmit status check failed for tx {}, proceeding", tx.getHash(), e);
+        }
         releaseOutpoints(tx);
         checkMempoolConflicts(tx);
         verifyTransaction(tx, store, false);
         finishCheckAndAdd(tx);
         addToPending(tx);
+    }
+
+    /** Sealed in a block that was not dropped: must not be re-admitted. */
+    private static boolean isSealed(TransactionStatus status) {
+        return status == TransactionStatus.BATCHED || status == TransactionStatus.IN_BLOCK
+                || status == TransactionStatus.SOLID || status == TransactionStatus.CONFIRMED;
     }
 
     private boolean isPending(Sha256Hash txHash) {
@@ -252,7 +275,17 @@ public class MempoolService {
         if (txs == null) {
             return;
         }
+        // Skip txs already pending: queueing a second copy would drain it into
+        // a twin block spending the same inputs.
+        Set<Sha256Hash> pending = new HashSet<>();
+        for (Transaction p : pendingTxns) {
+            pending.add(p.getHash());
+        }
         for (Transaction tx : txs) {
+            if (!pending.add(tx.getHash())) {
+                log.debug("requeue skipped already-pending tx {}", tx.getHash());
+                continue;
+            }
             pendingTxnsByType.computeIfAbsent(getTransactionType(tx),
                     k -> new ConcurrentLinkedQueue<>()).add(tx);
             pendingTxns.add(tx);
