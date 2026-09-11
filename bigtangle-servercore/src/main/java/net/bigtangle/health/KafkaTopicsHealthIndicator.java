@@ -44,6 +44,9 @@ public class KafkaTopicsHealthIndicator implements HealthIndicator {
 
     @Override
     public Health health() {
+        if (!kafkaStart()) {
+            return Health.up().withDetail("kafka", "disabled").build();
+        }
         Set<String> topicsRequired = new HashSet<String>();
         topicsRequired.add(kafkaProperties.getBlockTopic());
         topicsRequired.add(kafkaProperties.getTransactionTopic());
