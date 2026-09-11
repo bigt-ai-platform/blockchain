@@ -81,6 +81,11 @@ public class CacheBlockService {
 		return txValidatedBlocks.contains(blockHash);
 	}
 
+	/** Clears the local tx-verified bookkeeping. Test isolation only. */
+	public void clearTxValidated() {
+		txValidatedBlocks.clear();
+	}
+
 	/**
 	 * Retrieves a block's serialized data from cache if available, otherwise loads from database.
 	 * 

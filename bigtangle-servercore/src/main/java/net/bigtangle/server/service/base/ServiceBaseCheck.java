@@ -126,6 +126,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	private static final java.util.Set<Sha256Hash> BOOTSTRAP_FAIL_LOGGED =
 			java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+	/**
+	 * Clears the process-wide verification caches. Test isolation only: the
+	 * caches are keyed by block hash and a deterministic test block can carry a
+	 * stale verdict into the next test method.
+	 */
+	public static void clearVerificationCaches() {
+		PROPOSER_SIG_CACHE.clear();
+		RANDAO_CACHE.clear();
+		EMBEDDED_ATT_CACHE.clear();
+		BOOTSTRAP_FAIL_LOGGED.clear();
+	}
+
 	private void logBootstrapFailure(Sha256Hash blockHash, long slot, String reason) {
 		if (BOOTSTRAP_FAIL_LOGGED.add(blockHash)) {
 			logger.warn("Bootstrap-window beacon verification failed (slot={}, block={}): {}"

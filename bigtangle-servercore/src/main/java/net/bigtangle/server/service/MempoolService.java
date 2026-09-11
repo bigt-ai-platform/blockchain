@@ -820,6 +820,11 @@ public class MempoolService {
         pendingTxnsByType.clear();
         spentOutpoints.clear();
         txOutpoints.clear();
+        // A full reset must also forget the dedup set: otherwise a deterministic
+        // tx re-submitted after the reset (e.g. the fixed-fee tx built from the
+        // deterministic genesis coinbase) is silently dropped as a duplicate,
+        // and the next block fails the fee gate (test-harness cross-test leak).
+        seenTxIds.clear();
         mempoolSize.set(0);
     }
 

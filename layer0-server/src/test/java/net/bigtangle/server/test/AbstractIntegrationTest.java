@@ -377,6 +377,9 @@ public abstract class AbstractIntegrationTest {
 		cacheBlockService.evictAccountBalance();
 		cacheBlockService.evictMaxConfirmedReward();
 		cacheBlockService.evictBlockEvaluation();
+		cacheBlockService.evictAllTransactionOutputs();
+		cacheBlockService.evictApproverHashes();
+		net.bigtangle.server.service.base.ServiceBaseCheck.clearVerificationCaches();
 
 	}
 
