@@ -520,13 +520,21 @@ public class SlotService {
 
         byte[] reveal = proposerKey != null ? randaoService.computeReveal(proposerKey, slot) : null;
 
-        // Reference the two current GHOST fork-choice tips so the DAG blocks they
-        // approve carry the head the attestations vote for.
+        // ONE fork-choice snapshot for the whole proposal: the GHOST root, its
+        // head (the reward parent) and the two DAG tips are captured from a
+        // single walk. Reading GHOST three times (tips, reward parent, signed
+        // dagStateRoot) let a concurrent state change make them disagree — the
+        // beacon's reward parent then did not match its DAG parents, so peers
+        // whose walk could not reach prevRewardHash left it non-chain.
+        Sha256Hash ghostRoot;
+        Sha256Hash ghostHead;
         Block trunk;
         Block branch;
         try {
-            List<Sha256Hash> tips = ghostService.getTwoTips(store);
+            ghostRoot = ghostService.getDagRoot(store);
+            List<Sha256Hash> tips = ghostService.getTwoTips(ghostRoot, store);
             if (tips.isEmpty()) return null;
+            ghostHead = tips.get(0);
             trunk = store.get(tips.get(0));
             branch = tips.size() > 1 ? store.get(tips.get(1)) : trunk;
         } catch (Exception e) {
@@ -539,23 +547,28 @@ public class SlotService {
         beaconBlock.setBlockType(BlockType.BLOCKTYPE_BEACON);
 
         TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
-        Sha256Hash prevRewardHash = maxConfirmedReward.getBlockHash();
-        // PoS fork choice: the canonical parent is the LMD-GHOST head computed
-        // FROM THE CONFIRMED TIP — never from the abstract DAG root. With no
-        // (or few) embedded votes yet, a dagRoot walk degenerates to a hash
-        // tie-break that can select an UNCONNECTABLE stale branch: proposals
-        // then never satisfy prev==tip, the confirmed chain starves, and the
-        // whole mesh livelocks (observed as proposals stuck N heights below
-        // the confirmed tip forever). Rooting GHOST at the confirmed tip makes
-        // the confirmable chain the default; genuine forks need actual votes
-        // to win, and reconciliation handles cross-branch evidence.
+        // PoS fork choice: use the SAME captured GHOST head as the DAG tips
+        // above, so the reward parent and the DAG parents name one fork-choice
+        // view. The head may be an unconfirmed beacon (no txreward row yet);
+        // its chainlength is read from its own RewardInfo below.
+        Sha256Hash prevRewardHash = ghostHead != null ? ghostHead : maxConfirmedReward.getBlockHash();
+        // RECOVERY GUARD: never build BELOW the confirmed tip. When the
+        // justified/finalized checkpoints are absent or stale, the GHOST walk
+        // can wander into an old reward branch and return a head far behind the
+        // confirmed chain (observed on the prod L0 mesh: proposals at
+        // chainlength 9405 while the confirmed tip was 17328, so every proposal
+        // was built on the stale branch and could never confirm — the chain
+        // froze). Anchoring on the confirmed tip is always valid and lets the
+        // chain advance again.
         try {
-            Sha256Hash ghostHead = ghostService.executeGhost(prevRewardHash, store);
-            if (ghostHead != null) {
-                prevRewardHash = ghostHead;
+            long ghostCl = store.getRewardChainLength(prevRewardHash);
+            if (ghostCl < maxConfirmedReward.getChainLength()) {
+                log.warn("propose: GHOST head cl={} is behind the confirmed tip cl={} — building on the confirmed tip",
+                        ghostCl, maxConfirmedReward.getChainLength());
+                prevRewardHash = maxConfirmedReward.getBlockHash();
             }
         } catch (Exception e) {
-            log.debug("ghost fork choice failed, building on confirmed head: {}", e.getMessage());
+            log.debug("propose: ghost/confirmed tip comparison failed: {}", e.getMessage());
         }
         // chainlength from the parent's own RewardInfo (works for unconfirmed
         // GHOST heads that have no txreward row yet), falling back to the
@@ -703,7 +716,9 @@ public class SlotService {
 
         SlotData slotData = new SlotData(slot, epoch, proposerIdx, trunk.getHash());
         slotData.setRandaoReveal(reveal);
-        slotData.setDagStateRoot(ghostService.getDagRoot(store));
+        // The SAME captured root as the tips/reward parent above (single
+        // fork-choice snapshot), never a fresh walk.
+        slotData.setDagStateRoot(ghostRoot);
         // Inclusion commitment: commit the full attestation set the proposer
         // includes, plus a deterministic root over it in the signed SlotData.
         List<AttestationData> includedAttestations = casperService.getAttestationsForSlot(slot, store);

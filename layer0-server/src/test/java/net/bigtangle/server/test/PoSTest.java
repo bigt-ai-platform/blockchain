@@ -1505,7 +1505,10 @@ public class PoSTest extends AbstractIntegrationTest {
         assertFalse(validatorDutyService.mayPropose(slot),
                 "a restarted validator must not re-propose the same slot (self-slash)");
 
-        Sha256Hash head = cacheBlockService.getMaxConfirmedReward(store).getBlockHash();
+        // The duty attests to the LMD-GHOST head from the justified checkpoint
+        // (see ValidatorDutyService.attest); the byte-identical re-vote must
+        // therefore name that same head.
+        Sha256Hash head = ghostService.executeGhost(ghostService.getDagRoot(store), store);
         long chainEpoch = SlotService.currentChainEpoch(store, networkParameters.getSlotsPerEpoch());
         Sha256Hash targetCkpt = casperService.ensureCheckpoint(chainEpoch, store).getBlockHash();
         assertTrue(validatorDutyService.mayAttest(slot, head, targetCkpt),

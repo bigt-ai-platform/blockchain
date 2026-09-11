@@ -350,6 +350,14 @@ public class ValidatorDutyService {
             // deterministic producer grows genesis linearly until there is
             // enough confirmed chain for votes/reconciliation to be decisive.
             // Deterministic across nodes: the active set is chain-derived.
+            //
+            // NOTE: this warmup restriction is deliberately gated to a short
+            // fresh chain. Applying the "lowest pubkey" rule to the WHOLE
+            // bootstrap window on a live chain stalls the mesh (the deposit set
+            // is only eventually consistent, so nodes disagree on the chosen
+            // proposer and reject honest beacons) — observed on the 3-node prod
+            // mesh. The pre-snapshot window is instead closed by WRITING the
+            // validator snapshot (ServiceVerifyReward.processConfirmedPosState).
             if (isProposer) {
                 long tipCl = 0;
                 try {
@@ -358,15 +366,6 @@ public class ValidatorDutyService {
                     log.debug("warmup: confirmed length unavailable: {}", e.getMessage());
                 }
                 if (tipCl < WARMUP_SLOTS) {
-                    // Deterministic across nodes EVEN during the bootstrap
-                    // window, where the selection snapshot silently falls back
-                    // to each node's LIVE deposit view (order and content
-                    // differ while sync lags — observed: every node computed a
-                    // different 'first' validator, four sat idle while one
-                    // raced ahead on a solo fork). Pick the lexicographically
-                    // lowest pubkey among ALL registered deposits instead:
-                    // identical on every node as soon as the deposits have
-                    // propagated, independent of local confirmation progress.
                     boolean firstValidator = false;
                     try {
                         String myPk = Utils.HEX.encode(validatorKey.getPubKey());
@@ -433,14 +432,13 @@ public class ValidatorDutyService {
             if (beaconHead == null) {
                 beaconHead = ghostService.getDagRoot(store);
             }
-            // PoS fork choice: attest to the LMD-GHOST head computed FROM THE
-            // CONFIRMED TIP (see SlotService.proposeBeaconBlock — a dagRoot
-            // walk with no votes yet selects unconnectable stale branches and
-            // starves the confirmed chain). Attesting to the confirmable
-            // chain's head keeps proposal/attestation/confirmation aligned.
+            // PoS fork choice: attest to the LMD-GHOST head from the SAME root
+            // the proposer and the connect-side fork choice use
+            // (getDagRoot(), the highest justified checkpoint) so proposal,
+            // attestation and reorg-decision all name the same head.
             try {
-                Sha256Hash confirmedTip = cacheBlockService.getMaxConfirmedReward(store).getBlockHash();
-                Sha256Hash ghostHead = ghostService.executeGhost(confirmedTip, store);
+                Sha256Hash ghostRoot = ghostService.getDagRoot(store);
+                Sha256Hash ghostHead = ghostService.executeGhost(ghostRoot, store);
                 if (ghostHead != null) {
                     beaconHead = ghostHead;
                 }

@@ -185,4 +185,76 @@ public class SyncForkTest extends AbstractIntegrationTest {
         assertEquals(aHead.getHash(), ghostHead,
                 "GHOST must follow the branch whose deep tip carries the attestation weight");
     }
+
+    /**
+     * A queued beacon whose BYTES are already stored but which has no
+     * reward-chain row must still be connected, not deleted on the
+     * bytes-existence check. GHOST/fork choice walk the txreward chain only, so
+     * dropping the queue row there orphans the beacon and every descendant from
+     * fork choice forever (bug.md defect #4 / plan §5 D2).
+     */
+    @Test
+    public void testStoredButUnrewardedQueuedBeaconIsConnected() throws Exception {
+        List<Block> chain = new ArrayList<>();
+        Block head = buildChain(3, chain);
+        // Simulate the production state where the bytes survive but the reward
+        // row was lost (archived copy / sync without connect). Only the HEAD's
+        // row is removed so the rest of the chain stays valid and the head can
+        // be reconnected by the normal extend-head path.
+        deleteRewardRow(head.getHash());
+        // Make the head non-solid as well, so the reconnect re-runs solidifyReward
+        // and re-inserts its txreward row (the production state of a block whose
+        // bytes were synced/archived before it was ever connected).
+        store.updateBlockEvaluationSolid(head.getHash(), 0);
+        // The row was removed behind the cache's back, so the connect pass must
+        // re-derive the confirmed tip from the DB.
+        cacheBlockService.evictMaxConfirmedReward();
+        assertTrue(store.get(head.getHash()) != null, "precondition: bytes present");
+        assertTrue(store.getRewardChainLength(head.getHash()) < 0,
+                "precondition: beacon has bytes but no reward-chain row");
+
+        // The head is (re-)delivered into the chain queue as gossip/sync would.
+        blockGraph.addFromSync(head, true, store);
+        blockGraph.processChainConnected(store, false, false);
+
+        assertTrue(store.getRewardChainLength(head.getHash()) >= 0,
+                "queued beacon with pre-existing bytes must be connected, not dropped");
+        assertEquals(head.getHash(), cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
+                "the reconnected beacon must become the confirmed tip again");
+    }
+
+    /**
+     * A SHORTER competing branch must never reorg the confirmed chain. Without
+     * the monotonicity guard a GHOST walk that wanders into an old branch could
+     * "win" and revert the confirmed prefix — the live L0 mesh rolled back from
+     * chainlength 17361 to ~9415 this way.
+     */
+    @Test
+    public void shorterCompetingBranchNeverReorgsConfirmedChain() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block aHead = buildChain(6, chainA);
+        assertEquals(6L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "precondition: canonical chain confirmed at cl 6");
+
+        // A competing, SHORTER fork from genesis (different content -> different
+        // hashes) delivered through the sync/connect path.
+        List<Block> chainB = new ArrayList<>();
+        Block bHead = buildChain(3, chainB);
+        assertFalse(bHead.getHash().equals(aHead.getHash()), "fork B must differ from chain A");
+        blockGraph.addFromSync(bHead, true, store);
+        blockGraph.processChainConnected(store, false, false);
+
+        TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+        assertEquals(aHead.getHash(), tip.getBlockHash(),
+                "a shorter branch must not replace the confirmed chain");
+        assertEquals(6L, tip.getChainLength(), "confirmed chainlength must not go backwards");
+    }
+
+    private void deleteRewardRow(Sha256Hash hash) throws Exception {
+        try (java.sql.PreparedStatement ps = ((net.bigtangle.store.DatabaseFullBlockStoreBase) store)
+                .getConnection().prepareStatement("delete from txreward where blockhash = ?")) {
+            ps.setBytes(1, hash.getBytes());
+            ps.executeUpdate();
+        }
+    }
 }

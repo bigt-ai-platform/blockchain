@@ -722,6 +722,16 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		if (newRefs == 0 && !conflictingSiblings.isEmpty()) {
 			BlockWrap winner = null;
 			for (BlockWrap cw : conflictingSiblings) {
+				// NEVER reference a block at/below the cutoff. The beacon is
+				// rejected by checkRewardReferencedBlocks ("Referenced blocks are
+				// below cutoff height"), so EVERY proposed beacon fails and the
+				// confirmed chain freezes — observed on the prod L0 mesh, where
+				// the deadlock-break kept forcing one below-cutoff sibling.
+				// Skipping it leaves refs=0, which is VALID (a beacon with no
+				// references) and lets the beacon confirm and advance the chain.
+				if (cw.getBlock().getHeight() <= cutoffheight) {
+					continue;
+				}
 				if (winner == null || cw.getBlockHash().compareTo(winner.getBlockHash()) < 0) {
 					winner = cw;
 				}

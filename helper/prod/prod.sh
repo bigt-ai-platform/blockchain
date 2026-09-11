@@ -2,8 +2,9 @@
 # prod.sh — deploy the Layer-0 (layer0-server) network, streamed over the
 # 2-broker prod Kafka mirror and exposed through the system Caddy.
 #
-# The node set is the CSV overrides below, so the SAME script drives a 2-node
-# pair (default), a 3-node mesh, or N nodes — a host may appear more than once
+# The node set is the CSV overrides below, so the SAME script drives the
+# default 3-node mesh (eu1/eu2/eu3), a 2-node pair, or N nodes — a host may
+# appear more than once
 # to run co-located L0 processes (each with its own API/gossip/peer port,
 # validator key, consumer suffix and database). Nodes exchange blocks through
 # the shared Kafka cluster (topics bigtangle-{blocks,transactions,attestations}-L0,
@@ -42,8 +43,10 @@
 #
 # Env overrides:
 #   SSH_USER SSH_OPTS JUMP_HOST,
-#   L0_HOSTS (default "s1001.bigt.ai,s2001.bigt.ai"),
-#   L0_ADVERTISED (default "eu1.bigtangle.org,eu2.bigtangle.org", same order),
+#   L0_HOSTS (default "s1001.bigt.ai,s2001.bigt.ai,s2001.bigt.ai" — eu3 is
+#     co-located with eu2 on s2001),
+#   L0_ADVERTISED (default "eu1.bigtangle.org,eu2.bigtangle.org,eu3.bigtangle.org",
+#     same order),
 #   L0_CONSUMERIDSUFFIX (optional CSV parallel to L0_HOSTS overriding the kafka
 #     consumerIdSuffix per node; default derives the first DNS label of each
 #     L0_ADVERTISED entry, e.g. eu1 from eu1.bigtangle.org). Every node MUST
@@ -59,7 +62,7 @@
 #   L0_CONTAINERS (optional CSV parallel to L0_HOSTS naming the docker
 #     container per node; default l0-server for the first node on a host,
 #     l0-server-<n> for later nodes on the same host),
-#   L0_API_PORTS (default "8082,8082"), SERVER_NET (default Mainnet),
+#   L0_API_PORTS (default "8082,8082,8083"), SERVER_NET (default Mainnet),
 #   SERVER_CHAIN (default L0), STORE_DOMAIN (default core),
 #   L0_JAVA_OPTS (default -Xmx5028m ...),
 #   DB_PORT (default 5441 — loopback on every host), DB_NAME (default layer0),
@@ -76,6 +79,8 @@
 #   POS_DUTY (default true; requires POS_VALIDATOR_KEY for beacon duties),
 #   POS_VALIDATOR_KEYS (optional CSV parallel to L0_HOSTS for a distinct key
 #     per node; falls back to POS_VALIDATOR_KEY for all),
+#   POS_WEAKSUBJECTIVITYCHECKPOINT (optional "epoch:hex-blockhash" finalized
+#     floor passed to every node; empty disables the check),
 #   BRIDGE_VAULT_PUBKEY (optional L0 vault pubkey; enables bridge peg-in
 #     validation), BRIDGE_VAULT_PRIKEY (optional; enables peg-out signing),
 #   GENESIS_CSV (default empty = code-default genesis to the ceremony 2-of-3
@@ -91,17 +96,24 @@ JUMP_HOST="${JUMP_HOST-}"
 PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "${PROD_DIR}/../.." && pwd)"
 
-L0_HOSTS="${L0_HOSTS:-s1001.bigt.ai,s2001.bigt.ai}"
-L0_ADVERTISED="${L0_ADVERTISED:-eu1.bigtangle.org,eu2.bigtangle.org}"
+# Default node set is the ACTUAL deployed mesh: eu1 on s1001, eu2 AND eu3
+# co-located on s2001. L0_CONTAINERS / L0_DB_NAMES / gossip+peer ports for the
+# co-located eu2/eu3 are auto-derived below (l0-server / l0-server-1,
+# layer0 / layer0eu3, gossip 9195/9196, peer 30317+30318 / 30417+30418), which
+# matches the running deployment. Override L0_HOSTS/L0_ADVERTISED/L0_API_PORTS
+# for a 2-node pair or a different N-node mesh.
+L0_HOSTS="${L0_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s2001.bigt.ai}"
+L0_ADVERTISED="${L0_ADVERTISED:-eu1.bigtangle.org,eu2.bigtangle.org,eu3.bigtangle.org}"
 L0_IMAGE="${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}"
 CONTAINER="${CONTAINER:-l0-server}"
 L0_CONTAINERS="${L0_CONTAINERS:-}"
 # Per-host kafka consumer group suffix (optional CSV parallel to L0_HOSTS).
 # Defaults to the first DNS label of the matching L0_ADVERTISED entry.
 L0_CONSUMERIDSUFFIX="${L0_CONSUMERIDSUFFIX:-}"
-# Per-host L0 API listener ports. 8082 is free on both hosts (s1001 keeps 8081
-# for reg-europa; 30308 on s1001 is taken by the legacy bigtangle 0.3.5).
-L0_API_PORTS="${L0_API_PORTS:-8082,8082}"
+# Per-node L0 API listener ports. 8082 on both hosts; the co-located eu3 on
+# s2001 uses 8083 (s1001 keeps 8081 for reg-europa; 30308 on s1001 is taken by
+# the legacy bigtangle 0.3.5).
+L0_API_PORTS="${L0_API_PORTS:-8082,8082,8083}"
 SERVER_NET="${SERVER_NET:-Mainnet}"
 SERVER_CHAIN="${SERVER_CHAIN:-L0}"
 STORE_DOMAIN="${STORE_DOMAIN:-core}"
@@ -126,6 +138,9 @@ L0_PEER_UDP_PORTS="${L0_PEER_UDP_PORTS:-}"
 L0_PEER_TCP_PORTS="${L0_PEER_TCP_PORTS:-}"
 L0_GOSSIP_PORTS="${L0_GOSSIP_PORTS:-}"
 POS_DUTY="${POS_DUTY:-true}"
+# Optional weak-subjectivity checkpoint ("epoch:hex-blockhash") pinned on every
+# node at startup. Empty disables the check.
+POS_WEAKSUBJECTIVITYCHECKPOINT="${POS_WEAKSUBJECTIVITYCHECKPOINT:-}"
 CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/Caddyfile.d}"
 # Bridge/vault (L0 side): set BRIDGE_VAULT_PUBKEY to validate L0->L1 peg-ins
 # that lock to this vault; BRIDGE_VAULT_PRIKEY additionally allows peg-out
@@ -457,19 +472,26 @@ start_one() { # $1=host-index
         fi
         log "${host} (${adv}): bridge enabled (vault pubkey ${BRIDGE_VAULT_PUBKEY:0:16}…)"
     fi
-    # Genesis distribution: mount the staged CSV read-only; the server reads it
-    # via -Dbigtangle.genesis.csv=/genesis.csv when creating a fresh chain.
+    # Genesis distribution: a chain minted from a per-address CSV needs that
+    # file for its WHOLE lifetime, not only when the genesis block is first
+    # created — the server calls UtilGeneseBlock.createGenesis at runtime (e.g.
+    # for domain/token lookups), so a missing /genesis.csv makes the chain
+    # driver fail and fork (non-chain beacon blocks).
+    # Stage GENESIS_CSV when given, then mount the staged file whenever it is
+    # present on the host so an `up` can never silently drop the mount.
     local genesis_mount="" genesis_arg=""
-    if ensure_genesis "$host"; then
+    ensure_genesis "$host" || true
+    if remote "$host" "test -f ${L0_GENESIS_REMOTE}"; then
         genesis_mount="-v ${L0_GENESIS_REMOTE}:/genesis.csv:ro"
         genesis_arg="-Dbigtangle.genesis.csv=/genesis.csv"
-        log "${host} (${adv}): genesis distribution from ${GENESIS_CSV}"
+        log "${host} (${adv}): genesis distribution mounted from ${L0_GENESIS_REMOTE}"
     fi
     remote "$host" "docker run -d --name ${cname} --network host --restart unless-stopped" \
         "--init --stop-timeout 30" \
         "-e POS_VALIDATOR_KEY='${pk:-}'" \
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "-e SERVER_APIKEY='${SERVER_APIKEY:-}'" \
+        "-e POS_WEAKSUBJECTIVITYCHECKPOINT='${POS_WEAKSUBJECTIVITYCHECKPOINT}'" \
         "-e HEALTHCHECK_PORT=${port}" \
         "-e JAVA_OPTS='${L0_JAVA_OPTS}'" \
         "${bridge_env}" \

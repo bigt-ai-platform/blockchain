@@ -4,12 +4,15 @@
  *******************************************************************************/
 package net.bigtangle.utils;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLContext;
@@ -116,7 +119,7 @@ public class OkHttp3Util {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
 
-            byte[] resp = response.body().bytes();
+            byte[] resp = decompressIfNeeded(response.body().bytes());
             // logger.debug(resp);
             checkResponse(resp, url);
             return resp;
@@ -152,12 +155,33 @@ public class OkHttp3Util {
             if (!response.isSuccessful()) {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
-            byte[] resp = response.body().bytes();
+            byte[] resp = decompressIfNeeded(response.body().bytes());
             checkResponse(resp, url);
             return resp;
         } finally {
             response.close();
             response.body().close();
+        }
+    }
+
+    /**
+     * The PoS servers gzip their response bodies but (for compatibility with the
+     * older OkHttp client) do NOT set Content-Encoding: gzip, so OkHttp does not
+     * transparently decompress them. Sniff for the gzip magic header and
+     * decompress with the JDK gunzip before handing the body to Jackson.
+     */
+    public static byte[] decompressIfNeeded(byte[] bytes) throws IOException {
+        if (bytes == null || bytes.length <= 2 || bytes[0] != (byte) 0x1f || bytes[1] != (byte) 0x8b) {
+            return bytes;
+        }
+        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(bytes));
+                ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
         }
     }
 
@@ -213,7 +237,7 @@ public class OkHttp3Util {
             if (!response.isSuccessful()) {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
-            byte[] resp = response.body().bytes();
+            byte[] resp = decompressIfNeeded(response.body().bytes());
             checkResponse(resp, url);
             return resp;
         } finally {
@@ -302,7 +326,7 @@ public class OkHttp3Util {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
 
-            byte[] resp = response.body().bytes();
+            byte[] resp = decompressIfNeeded(response.body().bytes());
             // logger.debug(resp);
             checkResponse(resp, url);
             return resp;
@@ -326,7 +350,7 @@ public class OkHttp3Util {
             if (!response.isSuccessful()) {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
-            byte[] resp = response.body().bytes();
+            byte[] resp = decompressIfNeeded(response.body().bytes());
             checkResponse(resp, url);
             return resp;
         } finally {

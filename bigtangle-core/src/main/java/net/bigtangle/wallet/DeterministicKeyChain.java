@@ -729,7 +729,10 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
      * key rotation it can happen that there are multiple chains found.
      */
     public static List<DeterministicKeyChain> fromProtobuf(List<byte[]> keys, @Nullable KeyCrypter crypter, KeyChainFactory factory) throws UnreadableWalletException {
-        throw new UnreadableWalletException("Protobuf deserialization removed");
+        // Deterministic (HD) chain protobuf support is not restored on this branch; wallets created by
+        // Wallet.fromKeys use only the basic key chain (ECKey/PQKey), so there is nothing to reconstruct here.
+        // DETERMINISTIC_* Protos.Key entries in a legacy file are intentionally ignored.
+        return java.util.Collections.emptyList();
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////////////

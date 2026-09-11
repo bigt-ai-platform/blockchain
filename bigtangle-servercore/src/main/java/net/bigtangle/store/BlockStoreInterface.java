@@ -548,6 +548,16 @@ public interface BlockStoreInterface {
 
 	List<ChainBlockQueue> selectChainblockqueue(boolean orphan, int limit) throws BlockStoreException;
 
+	/**
+	 * Highest claimed chainlength among queued chain blocks, or {@code -1} when
+	 * the queue is empty. Used to decide whether a connect pass can extend the
+	 * confirmed chain WITHOUT relying on the ordering/limit of
+	 * {@link #selectChainblockqueue(boolean, int)}: a stale low-chainlength entry
+	 * retained for a competing branch must not make the pass believe there is no
+	 * longer chain waiting (that early return stalled the live chain).
+	 */
+	long getMaxChainblockqueueChainlength(boolean orphan) throws BlockStoreException;
+
 	void deleteChainBlockQueue(List<ChainBlockQueue> chainBlockQueues) throws BlockStoreException;
 
 	void deleteAllChainBlockQueue() throws BlockStoreException;

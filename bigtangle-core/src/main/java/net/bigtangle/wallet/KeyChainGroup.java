@@ -610,7 +610,16 @@ public class KeyChainGroup implements KeyBag {
  
     /** Returns a list of key protobufs obtained by merging the chains. */
     public List<byte[]> serializeToProtobuf() {
-        return new LinkedList<>();
+        List<byte[]> result;
+        if (basic != null) {
+            result = basic.serializeToProtobuf();
+        } else {
+            result = Lists.newArrayList();
+        }
+        for (DeterministicKeyChain chain : chains) {
+            result.addAll(chain.serializeToProtobuf());
+        }
+        return result;
     }
 
     static KeyChainGroup fromProtobufUnencrypted(NetworkParameters params, List<byte[]> keys) throws UnreadableWalletException {
@@ -618,7 +627,14 @@ public class KeyChainGroup implements KeyBag {
     }
 
     public static KeyChainGroup fromProtobufUnencrypted(NetworkParameters params, List<byte[]> keys, KeyChainFactory factory) throws UnreadableWalletException {
-        throw new UnreadableWalletException("Protobuf deserialization removed");
+        BasicKeyChain basicKeyChain = BasicKeyChain.fromProtobufUnencrypted(keys);
+        List<DeterministicKeyChain> chains = DeterministicKeyChain.fromProtobuf(keys, null, factory);
+        EnumMap<KeyChain.KeyPurpose, DeterministicKey> currentKeys = null;
+        if (!chains.isEmpty()) {
+            currentKeys = createCurrentKeysMap(chains);
+        }
+        extractFollowingKeychains(chains);
+        return new KeyChainGroup(params, basicKeyChain, chains, currentKeys, null);
     }
 
     static KeyChainGroup fromProtobufEncrypted(NetworkParameters params, List<byte[]> keys, KeyCrypter crypter) throws UnreadableWalletException {
@@ -626,7 +642,15 @@ public class KeyChainGroup implements KeyBag {
     }
 
     public static KeyChainGroup fromProtobufEncrypted(NetworkParameters params, List<byte[]> keys, KeyCrypter crypter, KeyChainFactory factory) throws UnreadableWalletException {
-        throw new UnreadableWalletException("Protobuf deserialization removed");
+        checkNotNull(crypter);
+        BasicKeyChain basicKeyChain = BasicKeyChain.fromProtobufEncrypted(keys, crypter);
+        List<DeterministicKeyChain> chains = DeterministicKeyChain.fromProtobuf(keys, crypter, factory);
+        EnumMap<KeyChain.KeyPurpose, DeterministicKey> currentKeys = null;
+        if (!chains.isEmpty()) {
+            currentKeys = createCurrentKeysMap(chains);
+        }
+        extractFollowingKeychains(chains);
+        return new KeyChainGroup(params, basicKeyChain, chains, currentKeys, crypter);
     }
  
 

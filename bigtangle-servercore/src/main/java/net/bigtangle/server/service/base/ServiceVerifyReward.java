@@ -63,6 +63,28 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		this.casperServiceProvider = p;
 	}
 
+	/**
+	 * RANDAO + validator-snapshot services for the PoS confirm path. The
+	 * per-epoch selection state (mixfinal_, validators_) is written when a
+	 * beacon CONFIRMS; in PoS mode confirmation runs here
+	 * (verifyRewardChainConfirmReferenced), not via confirmDo, so this path must
+	 * fold the reveals and freeze the epoch snapshots or proposer selection
+	 * falls back to a deterministic seed + the node-local live set.
+	 */
+	private volatile org.springframework.beans.factory.ObjectProvider<net.bigtangle.server.service.RandaoService> randaoServiceProvider;
+
+	public void setRandaoServiceProvider(
+			org.springframework.beans.factory.ObjectProvider<net.bigtangle.server.service.RandaoService> p) {
+		this.randaoServiceProvider = p;
+	}
+
+	private volatile org.springframework.beans.factory.ObjectProvider<net.bigtangle.server.service.SlotService> slotServiceProvider;
+
+	public void setSlotServiceProvider(
+			org.springframework.beans.factory.ObjectProvider<net.bigtangle.server.service.SlotService> p) {
+		this.slotServiceProvider = p;
+	}
+
 	public ServiceVerifyReward(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
 			CacheBlockService cacheBlockService, ObjectMapper jsonmapper) {
 		this(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, null);
@@ -197,6 +219,15 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 
 		confirmBlocksSorted(store, chainlength, allApprovedNewBlocks, new HashSet<>());
 
+		// PoS per-epoch selection state: fold the confirmed beacons' RANDAO
+		// reveals and freeze the just-ended epoch's mix + active-validator
+		// snapshot. This is the PoS-mode replacement for the identical block in
+		// BlockStoreService.confirmDo (which is never reached because
+		// updateChain() runs updateChain(false)). Without it proposer selection
+		// has no mixfinal_/validators_ and degrades to a deterministic seed plus
+		// each node's live validator set.
+		processConfirmedPosState(allApprovedNewBlocks, store);
+
 		int referenced = currRewardInfo.getBlocks() == null ? 0 : currRewardInfo.getBlocks().size();
 		long totalMs = System.currentTimeMillis() - perfStart;
 		if (referenced >= PERF_CONNECT_LOG_MIN_REFS || totalMs > 1000) {
@@ -207,6 +238,144 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 					totalMs);
 		}
 
+	}
+
+	/**
+	 * PoS per-epoch selection state on confirmation: fold each confirmed
+	 * beacon's RANDAO reveal into its epoch mix, and freeze the just-ended
+	 * epoch's mix + active-validator snapshot at the epoch boundary. Mirrors
+	 * BlockStoreService.confirmDo's RANDAO section; called from the PoS confirm
+	 * path because confirmDo is not reached when updateChain runs with
+	 * confirmTimebox=false. Without it proposer selection has no mixfinal_ /
+	 * validators_ and degrades to a deterministic seed plus each node's live
+	 * validator set (observed: skewed proposer schedule and ~50% forked beacons).
+	 */
+	/**
+	 * Diagnostics counters for the PoS selection-state fold (plan
+	 * plan/fix-pos-beacon-forks.md §2). They make a regression in the write path
+	 * observable instead of silently degrading proposer selection to the
+	 * node-local fallbacks.
+	 */
+	private static final java.util.concurrent.atomic.AtomicLong POS_STATE_FOLD_BEACONS =
+			new java.util.concurrent.atomic.AtomicLong();
+	private static final java.util.concurrent.atomic.AtomicLong POS_STATE_SNAPSHOTS =
+			new java.util.concurrent.atomic.AtomicLong();
+	private static final java.util.concurrent.atomic.AtomicLong POS_STATE_SLOTDATA_MISSING =
+			new java.util.concurrent.atomic.AtomicLong();
+
+	/** Confirmed beacons whose RANDAO reveal was folded. */
+	public static long posStateFoldBeacons() {
+		return POS_STATE_FOLD_BEACONS.get();
+	}
+
+	/** Epoch boundaries where mixfinal_/validators_ were (re)computed. */
+	public static long posStateSnapshots() {
+		return POS_STATE_SNAPSHOTS.get();
+	}
+
+	/** Confirmed beacons past activation with no SlotData (should stay 0). */
+	public static long posStateSlotDataMissing() {
+		return POS_STATE_SLOTDATA_MISSING.get();
+	}
+
+	private void processConfirmedPosState(java.util.Collection<BlockWrap> blocks, BlockStoreInterface store)
+			throws BlockStoreException {
+		net.bigtangle.server.service.RandaoService randaoService = randaoServiceProvider == null ? null
+				: randaoServiceProvider.getIfAvailable();
+		if (logger.isDebugEnabled()) {
+			logger.debug("PCC-POS called blocks={} randaoProvider={} randao={} slotProvider={}", blocks.size(),
+					randaoServiceProvider != null, randaoService != null, slotServiceProvider != null);
+		}
+		if (randaoService == null) {
+			return;
+		}
+		java.util.List<Object[]> chainBeacons = new java.util.ArrayList<>();
+		for (BlockWrap b : blocks) {
+			Block blk = b.getBlock();
+			if (blk.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+				continue;
+			}
+			Long chainlength = null;
+			try {
+				RewardInfo ri = new RewardInfo().parseChecked(blk.getTransactions().get(0).getData());
+				if (ri != null) {
+					chainlength = ri.getChainlength();
+				}
+			} catch (Exception e) {
+				logger.warn("Skipping beacon with unparseable reward info {}: {}", blk.getHashAsString(),
+						e.getMessage());
+			}
+			if (chainlength != null) {
+				chainBeacons.add(new Object[] { chainlength, b });
+			}
+		}
+		// Reward-chainlength order so the epoch-boundary beacon (the first
+		// confirmed beacon crossing into the next epoch) is the same chain
+		// position on every node -> identical mixfinal_/validators_ snapshot.
+		chainBeacons.sort(java.util.Comparator.comparingLong(o -> (Long) o[0]));
+		for (Object[] entry : chainBeacons) {
+			Block blk = ((BlockWrap) entry[1]).getBlock();
+			long beaconChainlength = (Long) entry[0];
+			applyRevealFromBeacon(randaoService, blk, store);
+			POS_STATE_FOLD_BEACONS.incrementAndGet();
+			net.bigtangle.core.SlotData sd = slotDataOf(blk);
+			if (logger.isDebugEnabled()) {
+				logger.debug("PCC-POS beacon={} cl={} slotData={} reveal={}", blk.getHashAsString(),
+						beaconChainlength, sd != null, sd != null && sd.getRandaoReveal() != null);
+			}
+			if (sd != null) {
+				long boundaryEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 1;
+				randaoService.finalizeEpochMix(boundaryEpoch, store);
+				net.bigtangle.server.service.SlotService slotService = slotServiceProvider == null ? null
+						: slotServiceProvider.getIfAvailable();
+				if (slotService != null) {
+					slotService.snapshotValidatorsForEpoch(boundaryEpoch, store,
+							networkParameters.getSlotsPerEpoch());
+				}
+				POS_STATE_SNAPSHOTS.incrementAndGet();
+			} else if (beaconChainlength >= NetworkParameters.posAttestationActivation()) {
+				// Past the PoS activation height every beacon MUST carry signed
+				// SlotData (verifyRandaoReveal rejects it otherwise). Reaching
+				// here means the per-epoch selection state was NOT frozen for
+				// this boundary — proposer election would fall back to the
+				// node-local set, so make it loud instead of silent.
+				POS_STATE_SLOTDATA_MISSING.incrementAndGet();
+				logger.warn("Confirmed beacon {} (cl={}) carries no SlotData past activation — "
+						+ "RANDAO mix / validator snapshot not frozen for its epoch boundary",
+						blk.getHashAsString(), beaconChainlength);
+			}
+		}
+	}
+
+	private void applyRevealFromBeacon(net.bigtangle.server.service.RandaoService randaoService, Block blk,
+			BlockStoreInterface store) throws BlockStoreException {
+		try {
+			for (Transaction tx : blk.getTransactions()) {
+				if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
+					net.bigtangle.core.SlotData sd = jsonmapper.readValue(tx.getData(),
+							net.bigtangle.core.SlotData.class);
+					if (sd != null && sd.getRandaoReveal() != null) {
+						randaoService.applyReveal(sd.getSlot(), sd.getRandaoReveal(), store);
+					}
+					break;
+				}
+			}
+		} catch (Exception e) {
+			throw new BlockStoreException("Failed to fold RANDAO reveal for beacon " + blk.getHashAsString(), e);
+		}
+	}
+
+	private net.bigtangle.core.SlotData slotDataOf(Block blk) {
+		try {
+			for (Transaction tx : blk.getTransactions()) {
+				if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
+					return jsonmapper.readValue(tx.getData(), net.bigtangle.core.SlotData.class);
+				}
+			}
+		} catch (Exception e) {
+			return null;
+		}
+		return null;
 	}
 
 	/** Max referenced blocks parsed+confirmed per beacon-connect cycle. */

@@ -1202,6 +1202,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * real staked keys can author beacons); slot-election enforcement resumes
 	 * automatically once chain-derived snapshots become available.
 	 *
+	 * <p>DO NOT tighten this to the "lowest registered pubkey" proposer: on a
+	 * live chain the deposit set is only eventually consistent across nodes
+	 * (and in-flight beacons were produced by legitimately elected proposers),
+	 * so a per-node "deterministic bootstrap proposer" disagreement rejects
+	 * honest beacons and stalls the chain — observed on the 3-node prod mesh.
+	 * The real fix is to WRITE the validator snapshot (see
+	 * {@code ServiceVerifyReward.processConfirmedPosState}) so the bootstrap
+	 * window ends and strict election takes over.
+	 *
 	 * @param reveal {@code null} when only the proposer signature is checked
 	 */
 	private boolean bootstrapProposerOk(BlockStoreInterface store, net.bigtangle.core.SlotData sd, byte[] reveal) {
@@ -2417,10 +2426,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				cacheBlockService, jsonmapper);
 		BlockWrap prevTrunkBlock = servicebase.getBlockWrap(block.getPrevBlockHash(), store);
 		BlockWrap prevBranchBlock = servicebase.getBlockWrap(block.getPrevBranchBlockHash(), store);
+		// A missing DAG parent must DEFER the block (return the missing state),
+		// not be discarded: without this return the block proceeded as if its
+		// predecessors existed, so the connect could store/skip it and later
+		// references could never be satisfied (permanent MissingReferenced).
+		// saveChainConnected turns a directly-missing state into a retryable
+		// MissingDependencyException, keeping the queue row for the sync loop.
 		if (prevTrunkBlock == null)
-			SolidityState.from(block.getPrevBlockHash(), true);
+			return SolidityState.from(block.getPrevBlockHash(), true);
 		if (prevBranchBlock == null)
-			SolidityState.from(block.getPrevBranchBlockHash(), true);
+			return SolidityState.from(block.getPrevBranchBlockHash(), true);
 
 		if (block.getLastMiningRewardBlock() != getRewardInfo(block).getChainlength()) {
 			if (throwExceptions)

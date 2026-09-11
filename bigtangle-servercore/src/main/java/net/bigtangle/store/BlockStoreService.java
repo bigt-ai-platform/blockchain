@@ -309,30 +309,86 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			for (java.util.Iterator<ChainBlockQueue> qit = cbs.iterator(); qit.hasNext();) {
 				ChainBlockQueue staleCb = qit.next();
 				if (staleCb.getChainlength() <= tipCl) {
-					qit.remove();
-					guardedDeleteChainQueue(staleCb, store);
+					// A queued block at/below the LOCAL confirmed tip is only
+					// dead weight when it is ALREADY connected. If it is not in
+					// the reward chain it may be an ancestor of a competing,
+					// longer branch that is about to win the fork choice —
+					// dropping it archives the bytes but never inserts its
+					// txreward row, so the branch's later beacons dangle with no
+					// reward parent and GHOST can never walk from genesis to
+					// their head (observed: a synced node never reorgs onto the
+					// winning chain). Keep unconnected entries queued so they
+					// connect (and build the reward chain) on this pass.
+					boolean connected = false;
+					try {
+						connected = store.getRewardChainLength(
+								Sha256Hash.wrap(staleCb.getHash())) >= 0;
+					} catch (Exception ignore) {
+						// treat as not connected: keep it for the connect pass
+					}
+					if (connected) {
+						qit.remove();
+						guardedDeleteChainQueue(staleCb, store);
+					}
 				}
 			}
 			if (cbs.isEmpty()) {
 				return;
 			}
-			ChainBlockQueue maxFromQuery = cbs.get(cbs.size() - 1);
-			if (!updatelowchain && maxConfirmedReward.getChainLength() > maxFromQuery.getChainlength()) {
-				log.info("not longest chain in  selectChainblockqueue {}  < {}", maxFromQuery, maxConfirmedReward);
-				return;
+			// Do NOT early-return when the confirmed tip is ahead of the highest
+			// queued chainlength. A sub-tip entry is RETAINED when it is not yet
+			// in the reward chain (it may be an ancestor of a competing,
+			// GHOST-winning branch — see the hygiene loop above). Returning here
+			// because those retained entries sit below the tip meant the pass
+			// never reached the connect loop, so a single stale entry (observed:
+			// maxQueuedCl=9405 against a tip of ~17k) froze the entire chain —
+			// the production stall. The per-entry loop below is safe for sub-tip
+			// entries: it reconnects stored-but-unrewarded ones and archives +
+			// removes the rest. The true queue maximum is still logged for
+			// diagnostics.
+			try {
+				long maxQueuedCl = store.getMaxChainblockqueueChainlength(false);
+				if (maxConfirmedReward.getChainLength() > maxQueuedCl) {
+					log.info("connect pass: maxQueuedCl={} < confirmed {} (continuing: retained sub-tip entries)",
+							maxQueuedCl, maxConfirmedReward.getChainLength());
+				}
+			} catch (Exception e) {
+				log.debug("queue max chainlength unavailable: {}", e.getMessage());
 			}
 			// NOTE: do NOT break on MissingDependency — sibling fork blocks can
 			// share a chainlength while only some are canonical, so later
 			// entries may still connect. Skip-and-keep queued for retry.
 			int deferred = 0;
 			for (ChainBlockQueue chainBlockQueue : cbs) {
+				// A block whose bytes were already stored (synced/archived) is
+				// re-verified when it has no reward-chain row yet. Its failure is
+				// NOT a fresh-ingest failure and must never abort the whole
+				// connect pass — a single bad stored block (e.g. an invalid
+				// filler) would otherwise stall the queue for every other block.
+				boolean alreadyStored = false;
 				try {
 					Block block = networkParameters.getDefaultSerializer().makeBlock(chainBlockQueue.getBlock());
 					// Idempotence: gossip/sync re-delivers blocks this node
-					// already stored. Skip re-verification entirely.
+					// already stored. But bytes being present is NOT enough:
+					// GHOST/fork choice walk the txreward chain, so a block whose
+					// bytes were synced or archived but which never entered the
+					// reward chain would be deleted here and could never be
+					// (re-)adopted — orphaning it and every descendant from the
+					// walk. Only skip when it is ALREADY in the reward chain;
+					// otherwise fall through to saveChainConnected so the fork
+					// choice is re-evaluated.
 					if (store.get(block.getHash()) != null) {
-						guardedDeleteChainQueue(chainBlockQueue, store);
-						continue;
+						alreadyStored = true;
+						boolean inRewardChain = false;
+						try {
+							inRewardChain = store.getRewardChainLength(block.getHash()) >= 0;
+						} catch (Exception ignore) {
+							// treat as not in the reward chain: reconnect it
+						}
+						if (inRewardChain) {
+							guardedDeleteChainQueue(chainBlockQueue, store);
+							continue;
+						}
 					}
 					saveChainConnected(block, store);
 					guardedDeleteChainQueue(chainBlockQueue, store);
@@ -347,14 +403,20 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 								e.getMessage());
 					}
 				} catch (Exception e) {
-					// Archive before the row goes away: a failed connect must
-					// never destroy the only copy of the bytes.
+					// ONE bad beacon must NEVER abort the whole connect pass.
+					// A single queue entry whose referenced blocks were purged or
+					// fall below the cutoff (e.g. a wrapped
+					// "checkRewardReferencedBlocks not completed") is re-delivered
+					// by the gossip/kafka stream every cycle; rethrowing here made
+					// every pass die before confirming the valid beacons and
+					// livelocked the chain (observed: prod frozen for minutes on
+					// both 0.6.9 and, once the bad entry existed, 0.6.6). The
+					// batch was aborted inside saveChainConnected; archive the
+					// bytes so they are never lost, drop the row, and continue.
 					archiveQueueBytes(chainBlockQueue, store);
 					deleteChainQueue(chainBlockQueue, store);
-					if (throwException) {
-						throw e;
-					}
-					log.info("saveChainConnected failed   {}", chainBlockQueue.toString(), e);
+					log.info("saveChainConnected failed (alreadyStored={})  {}", alreadyStored,
+							chainBlockQueue.toString(), e);
 				}
 			}
 			if (deferred > 0) {
@@ -573,6 +635,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			try { return storeService.getStore(); } catch (Exception e) { return null; }
 		});
 		serviceVerifyReward.setCasperServiceProvider(casperServiceProvider);
+		serviceVerifyReward.setRandaoServiceProvider(randaoServiceProvider);
+		serviceVerifyReward.setSlotServiceProvider(slotServiceProvider);
 		long cbStart = System.currentTimeMillis();
 		if (serviceVerifyReward.getRewardInfo(block).getPrevRewardHash().equals(head.getHash())) {
 			connect(block, solidityState, store);
@@ -595,6 +659,22 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// (store.put happens in connect; executeGhost reads the blocks
 			// table via getBlocksByPrevHash).
 			connect(block, solidityState, store);
+			// MONOTONICITY GUARD: a reorg must NEVER move the confirmed chain
+			// onto a SHORTER reward chain. When the justified/finalized
+			// checkpoints are missing or stale, the GHOST walk can wander into a
+			// very old branch and "win", which reverted ~8,000 confirmed blocks
+			// on the live L0 mesh (confirmed cl 17361 -> ~9415). Save such a
+			// block as an unconfirmed parallel branch and refuse the reorg —
+			// PoS may re-weight forks of EQUAL-or-greater length, but the
+			// confirmed prefix is monotone.
+			long incomingCl = block.getLastMiningRewardBlock();
+			long tipCl = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
+			if (incomingCl >= 0 && incomingCl < tipCl) {
+				log.info("fork branch: incoming cl={} < confirmed tip cl={} — saved unconfirmed, backward reorg refused",
+						incomingCl, tipCl);
+				logConnectPhase("connect+belowTip", block, cbStart);
+				return;
+			}
 			long ghostStart = System.currentTimeMillis();
 			boolean haveNewBestChain = ghostWinsForkChoice(block, store);
 			logConnectPhase("connect+ghost", block, cbStart);

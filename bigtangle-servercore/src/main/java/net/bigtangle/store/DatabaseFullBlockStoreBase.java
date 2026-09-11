@@ -545,6 +545,26 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		return conn;
 	}
 
+	/**
+	 * Highest claimed chainlength in the chain-block queue (see
+	 * {@link BlockStoreInterface#getMaxChainblockqueueChainlength(boolean)}).
+	 * Computed in SQL so it is independent of the ordering and LIMIT used by
+	 * {@code selectChainblockqueue}: retained stale/sub-tip entries must never
+	 * make a connect pass think there is no longer chain waiting.
+	 */
+	@Override
+	public long getMaxChainblockqueueChainlength(boolean orphan) throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement(
+				" select coalesce(max(chainlength), -1) from chainblockqueue where orphan = ?")) {
+			s.setBoolean(1, orphan);
+			try (ResultSet resultSet = s.executeQuery()) {
+				return resultSet.next() ? resultSet.getLong(1) : -1;
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
 	@Override
 	public void setBatchDurability(boolean asyncCommit) throws BlockStoreException {
 		// synchronous_commit is PostgreSQL-only; other drivers are left as-is (no-op).

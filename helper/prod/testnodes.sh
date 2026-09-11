@@ -10,6 +10,8 @@
 #   testnodes.sh status    tips + finalized length per node (+ container states)
 #   testnodes.sh verify    cross-node acceptance (validators, finalized root)
 #   testnodes.sh finality [MIN]   wait until finalizedChainLength >= MIN (default 33)
+#   testnodes.sh forkrate  per-node non-chain beacons, sibling heights, pos_state
+#                          selection state + checkpoint counts (fork-rate metric)
 #   testnodes.sh leave N   signed BLOCKTYPE_EXIT for node N, stop it, drop from seeds
 #   testnodes.sh join N    (re-)create node N with FRESH keys, seed it, stake it
 #   testnodes.sh transfer  submit one transfer via node-0, require visibility on all
@@ -86,7 +88,7 @@ pg_exec() { # $1=node-index  rest=psql args
     [ "${PER_NODE_PG:-0}" = "1" ] && inner=5432
     docker exec "$(pg_of "$i")" psql -p "${inner}" -U root -d postgres "$@"
 }
-PGINNER=""
+PGINNER="${PGINNER:-}"
 
 log()  { echo "[nodes] $*"; }
 die()  { echo "[nodes] FAIL: $*" >&2; exit 1; }
@@ -800,12 +802,56 @@ cmd_all() {
     log "ALL PASSED"
 }
 
+cmd_forkrate() {
+    # Per-node beacon fork-rate + PoS selection-state snapshot (plan
+    # plan/fix-pos-beacon-forks.md §1). A healthy post-warmup mesh shows
+    # nonchain/total ~ 0/0 (or a few bootstrap beacons), sibling_hts == 0, and
+    # non-zero mixfinal_/validators_ counts on every node. Sample repeatedly
+    # during a soak to get the canonical-advance rate from the cl column.
+    printf '%-8s %-7s %-10s %-13s %-11s %-9s %-10s %s\n' \
+        node cl finalized nonchain/total sibling_hts mixfinal validators ckpt
+    # Detect the postgres INNER port (a reused container may listen on a
+    # non-5432 port, e.g. 21532) exactly like ensure_pg does, so this command
+    # works standalone instead of printing "?".
+    if [ -z "$PGINNER" ]; then
+        if docker exec "${PGCONT}" psql -p "${PGPORT}" -U root -d postgres -tc 'SELECT 1' >/dev/null 2>&1; then
+            PGINNER="${PGPORT}"
+        else
+            PGINNER=5432
+        fi
+    fi
+    local i db counts sib rnd pv ck
+    for i in $(seq 0 $((NNODES - 1))); do
+        docker inspect "${CONTAINER_PREFIX}node-${i}-server" >/dev/null 2>&1 || continue
+        db="${DB_PREFIX}_${i}"
+        counts=$(pg_exec "$i" -d "$db" -t -A -c \
+            "SELECT count(*) FILTER (WHERE chainlength = -1) || '/' || count(*) FROM blocks WHERE blocktype = 'BLOCKTYPE_BEACON';" \
+            2>/dev/null || true)
+        sib=$(pg_exec "$i" -d "$db" -t -A -c \
+            "SELECT count(*) FROM (SELECT chainlength FROM txreward WHERE confirmed GROUP BY chainlength HAVING count(*) > 1) s;" \
+            2>/dev/null || true)
+        rnd=$(pg_exec "$i" -d "$db" -t -A -c \
+            "SELECT count(*) FROM pos_state WHERE service='randao' AND key LIKE 'mixfinal_%';" \
+            2>/dev/null || true)
+        pv=$(pg_exec "$i" -d "$db" -t -A -c \
+            "SELECT count(*) FROM pos_state WHERE service='posvalidators' AND key LIKE 'validators_%';" \
+            2>/dev/null || true)
+        ck=$(pg_exec "$i" -d "$db" -t -A -c \
+            "SELECT count(*) FROM pos_state WHERE service='casper' AND key LIKE 'ckpt_%';" \
+            2>/dev/null || true)
+        printf '%-8s %-7s %-10s %-13s %-11s %-9s %-10s %s\n' \
+            "node-$i" "$(cl_of "$i")" "$(fin_of "$i")" "${counts:-?}" "${sib:-?}" \
+            "${rnd:-?}" "${pv:-?}" "${ck:-?}"
+    done
+}
+
 case "${1:-}" in
     up) shift; cmd_up "$@" ;;
     stake) shift; cmd_stake "$@" ;;
     status) shift; cmd_status ;;
     verify) shift; cmd_verify "$@" ;;
     finality) shift; wait_finality "$@" ;;
+    forkrate) shift; cmd_forkrate ;;
     transfer) shift; cmd_transfer ;;
     leave) [ $# -ge 2 ] || die "leave N"; cmd_leave "$2" ;;
     join) [ $# -ge 2 ] || die "join N"; cmd_join "$2" ;;

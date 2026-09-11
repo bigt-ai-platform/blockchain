@@ -1,0 +1,164 @@
+# BUG: L0 chain forks ~50% of beacons (non-chain `BLOCKTYPE_BEACON` / `depth=-1`)
+
+Status: **open** — investigated, partial fixes attempted and reverted from production.
+Affects: `layer0-server` (PoS L0), image `ghcr.io/bigt-ai-platform/layer0-server:0.6.6`.
+Branch with attempted fixes: `fix/pos-reward-head` (PR #1) — **not safe to merge as-is**.
+
+---
+
+## 1. Symptom
+
+The block explorer `https://cc.bigtangle.org/public/blocks.jsf` lists many
+`BLOCKTYPE_BEACON` rows with `Depth = -1` (non-chain). Measured on the live mesh:
+
+- Canonical chain advances **~1 block per ~2.5 slots** (slots are 12 s → 5 slots/min,
+  but only ~2.3 canonical blocks/min).
+- `txreward` has ~10–25 % extra rows (siblings at the same `chainlength`).
+- `blocks` table: roughly **half of all beacons are non-chain** (`chainlength = -1`).
+- Example (eu2, one window): `chainlength` sequence by slot —
+  `17186@809/810`, `17187@811/812/813`, `17188@814/815` — i.e. siblings at every height.
+
+The chain still finalizes, but the canonical chain advances at confirmation speed,
+not at slot speed, and the explorer is dominated by forked beacons.
+
+## 2. Environment
+
+- 3 L0 validators, all running the same image:
+  - `eu1` = s1001.bigt.ai (`l0-server`, api :8082)
+  - `eu2` = s2001.bigt.ai (`l0-server`, api :8082)
+  - `eu3` = s2001.bigt.ai (`l0-server-1`, api :8083)
+- Deployed with `helper/prod/prod.sh up`; shared Kafka transport; full-mesh
+  requester/gossip/`pos.gossipPeers`.
+- Equal stake: 3 validators × `999999000` (`stake_deposits`, none slashed).
+- Slots: `pos.slotIntervalMs=12000` (default). `slotsPerEpoch=8`.
+- Weak-subjectivity checkpoint pinned: `POS_WEAKSUBJECTIVITYCHECKPOINT=268:462d5f4b…`.
+
+## 3. Key evidence
+
+### 3.1 `pos_state` is missing the PoS selection state
+
+On the live node the `pos_state` services are only:
+
+```
+attestation | 53217
+casper      |    19   (keys: src_<pubkey>, tgt_<pubkey>, vote_<pubkey>)
+duty        |     2
+fee         |     1
+pos         | 27289   (keys: slotsight_<slot>, wall-clock slot ~21.3M)
+slash       |     3
+```
+
+**There are no `randao` (`mixfinal_*`) and no `posvalidators` (`validators_*`) rows,
+and no `casper` `ckpt_*` checkpoints.** Those are the inputs to proposer selection
+(`SlotService.selectProposer` → `getSelectionMix` + `selectionValidators`).
+
+### 3.2 Proposer schedule is skewed
+
+With equal stake, over a 13-slot window `eu1` proposed **8** slots, `eu2` 2, `eu3` 2.
+`SlotService.proposeBeaconBlock` logs the elected index: eu1=1, eu2=2, eu3=0
+(fixed per node), so index 1 is being elected far more than 1/3.
+
+### 3.3 `confirmDo` is never called
+
+- `UpdateChainService` (the `pos-chain-driver`) calls `blockGraph.updateChain()`.
+- `BlockStoreService.updateChain()` → `updateChain(false)`.
+- `updateConfirmedTimeBoxed()` (which calls `updateConfirmed()` → `confirmDo(store)`)
+  only runs when `updateChain(true)`.
+
+So the entire `confirmDo` block that folds RANDAO reveals and freezes the epoch
+mix / validator snapshot / checkpoint **never executes**:
+
+- `BlockStoreService.confirmDo` lines ~966–1030:
+  `applyRevealFromBeacon` → `finalizeEpochMix` → `slotService.snapshotValidatorsForEpoch`.
+- In PoS mode confirmation actually runs via
+  `ServiceVerifyReward.verifyRewardChainConfirmReferenced` → `confirmBlocksSorted`.
+
+### 3.4 Restart loses finality
+
+`ckpt_*` is not persisted, so a process restart drops `justifiedEpoch` from the live
+value (e.g. 2142) to the weak-subjectivity floor (268). Observed after each restart
+during this investigation.
+
+## 4. Root cause
+
+Proposer selection has no per-epoch RANDAO mix and no immutable active-validator
+snapshot on the live mesh. `SlotService.getSelectionMix()` falls back to
+`sha256(sourceEpoch)` and `SlotService.selectionValidators()` falls back to the
+node-local live validator set (`store.getActiveStakeDeposits`). Combined with the
+proposer/attester/fork-choice walks rooting at different heads, the mesh produces
+siblings at each `chainlength` and advances only at confirmation rate.
+
+Contributing / related defects found along the way:
+
+1. **`confirmDo` dead in PoS mode** (3.3) — the per-epoch selection state is never written.
+2. **`ckpt_*` not persisted** (3.4) — restart resets finality to the weak floor.
+3. **Proposer/attester vs connect-side GHOST roots differ**:
+   `SlotService.proposeBeaconBlock` rooted GHOST at the max confirmed reward,
+   `BlockStoreService.ghostWinsForkChoice` at `getDagRoot()` (justified checkpoint).
+4. **Queue hygiene drops needed ancestors**:
+   `BlockStoreService.processChainConnected` dropped queued beacons whose claimed
+   chainlength ≤ the local confirmed tip, archiving bytes but never inserting their
+   `txreward` row → a synced competing branch's reward chain is orphaned and GHOST
+   can never reach its head (reproduced by `SyncForkTest`).
+
+## 5. Fixes attempted (branch `fix/pos-reward-head`, PR #1)
+
+| # | Commit | Change | Result |
+|---|--------|--------|--------|
+| 1 | `f5f41e78c` | Keep unconnected queued beacons ≤ confirmed tip instead of dropping them | Fixes `SyncForkTest`; **stalls the live chain** — the stale entry (`cl=9405`) becomes the queue max and `processChainConnected` hits its "not longest chain" early-return, so new beacons stop connecting |
+| 2 | `1e27146ee` | Root proposer + attester GHOST at `getDagRoot()` (match `ghostWinsForkChoice`) | Unit/integration tests green; **no measurable effect** on live fork rate |
+| 3 | `23ec98b2c` | Call `processConfirmedPosState` from `ServiceVerifyReward.verifyRewardChainConfirmReferenced` | **Never fired** — live `pos_state` still had no `randao`/`posvalidators` rows, so that is not the confirm path for locally-proposed beacons |
+
+Test results (against local `test-bigtangle-postgres`, port 21532):
+`SyncForkTest` 2/2, `PoSTest` 59/59, `DivergedSyncCutoffIT` 3/3 pass with #1–#2;
+pre-existing/flaky failures on pristine `proto`: `NodeWedgeReorgIT.testIncompleteReorgDoesNotCollapseChain`,
+`ValidatorService2Test`, `UserdataTest`, `RewardServiceTest`.
+
+Note: the `layer0-server` test module resolves `bigtangle-servercore` from the local
+Maven repo unless built with `-am`; run tests as
+`mvn -o -pl layer0-server -am test -Dtest=... -Dsurefire.failIfNoSpecifiedTests=false`.
+
+## 6. Current production state
+
+- Live image **rolled back to `0.6.6`** to stabilize.
+- Chain recovering (eu1/eu3 back to `justifiedEpoch=2149`; eu2 catching up).
+- The three commits remain on `fix/pos-reward-head` but are **not safe to merge** in
+  this form (change #1 stalls the chain).
+
+## 7. Recommended fix / next steps
+
+Do **not** iterate on the production validators. Stand up a separate 3-node L0 test
+mesh and reproduce there.
+
+1. **Write the per-epoch PoS state on the real PoS confirm path.**
+   Fold RANDAO reveals and freeze `mixfinal_` + `validators_` wherever confirmation
+   actually happens (`ServiceVerifyReward.verifyRewardChainConfirmReferenced` /
+   `confirmBlocksSorted`), not in `confirmDo`. Verify by asserting
+   `pos_state` gains `randao/mixfinal_<epoch>` and `posvalidators/validators_<epoch>`
+   after beacons confirm.
+2. **Persist and reload Casper checkpoints (`ckpt_*`)** so a restart does not reset
+   `justifiedEpoch` to the weak-subjectivity floor.
+3. **Align the GHOST root** used by proposer, attester and `ghostWinsForkChoice`
+   (change #2 is a starting point).
+4. **Rework queue hygiene**: connect/`txreward`-insert a stale queued beacon (or skip
+   it) without leaving it as the queue max that trips the "not longest chain"
+   early-return. The current `guardedDeleteChainQueue` archives bytes but never
+   connects, which both orphans competing branches (#4) and, if kept, stalls the queue.
+5. Add a multi-node integration test that runs several slots with 3 validators and
+   asserts the canonical chain advances ~1 block per slot with no siblings.
+
+## 8. References
+
+- Code:
+  - `bigtangle-servercore/.../store/BlockStoreService.java` — `updateChain`,
+    `processChainConnected`, `connectRewardBlock`, `confirmDo`, `ghostWinsForkChoice`
+  - `bigtangle-servercore/.../server/service/SlotService.java` — `proposeBeaconBlock`,
+    `selectProposerForSlot`, `selectionValidators`, `getSelectionMix`
+  - `bigtangle-servercore/.../server/service/ValidatorDutyService.java` — `performDuty`, `attest`
+  - `bigtangle-servercore/.../server/service/GhostService.java` — `executeGhost`, `getDagRoot`
+  - `bigtangle-servercore/.../server/service/RandaoService.java` — `applyReveal`, `finalizeEpochMix`, `getSelectionMix`
+  - `bigtangle-servercore/.../server/service/base/ServiceVerifyReward.java` — `verifyRewardChainConfirmReferenced`
+  - `bigtangle-servercore/.../server/service/schedule/UpdateChainService.java` — driver calls `updateChain()`
+- Tests: `layer0-server/.../SyncForkTest.java` (documented production reproduction),
+  `PoSTest.java`, `DivergedSyncCutoffIT`, `NodeWedgeReorgIT`
+- Deployment: `helper/prod/prod.sh`; PR #1 `fix/pos-reward-head`.
