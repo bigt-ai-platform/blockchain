@@ -11,10 +11,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtangle.core.Block;
+import net.bigtangle.core.BlockType;
 import net.bigtangle.core.PQKey;
 import net.bigtangle.core.TXReward;
+import net.bigtangle.core.Transaction;
 import net.bigtangle.core.UtilGeneseBlock;
 import net.bigtangle.core.Sha256Hash;
+import net.bigtangle.server.core.BlockWrap;
 import net.bigtangle.server.service.StakeService;
 import net.bigtangle.store.BlockStoreInterface;
 import net.bigtangle.core.StakeRecord;
@@ -35,8 +38,10 @@ import net.bigtangle.server.service.base.ServiceVerifyReward;
  * assertion: the confirmed chain must not drop below its pre-reorg height.
  *
  * <p>Fix: a materialize-before-unwind guard verifies the entire winning chain
- * is strictly solid locally before unwinding a single old block; an incomplete
- * winner defers the reorg (keeps the current best chain) instead of collapsing.
+ * (including each beacon's DAG parents, which are not in
+ * {@code getAllRequiredBlockHashes}) is present locally before unwinding a
+ * single old block; an incomplete winner defers the reorg (keeps the current
+ * best chain) instead of collapsing.
  */
 public class NodeWedgeReorgIT extends AbstractIntegrationTest {
 
@@ -75,13 +80,32 @@ public class NodeWedgeReorgIT extends AbstractIntegrationTest {
 	}
 
 	/**
-	 * THE WEDGE REPRO: node confirmed on fork B (cl=5). A "winning" reorg head
-	 * arrives whose reward-prev chain is stored, but one of its DAG parents /
-	 * referenced blocks is NOT solid locally. handleNewBestChain must refuse
+	 * Builds a beacon whose bytes are stored but which is NOT connected to the
+	 * reward chain (no txreward row): the state of a peer-delivered block before
+	 * the sync queue drains. Used to stage a competing branch for the reorg
+	 * without letting it win fork choice during setup.
+	 */
+	private Block buildStoredBeacon(Sha256Hash prevReward, Sha256Hash trunk, Sha256Hash branch) throws Exception {
+		BlockWrap tw = blockService.getBlockWrap(trunk, store);
+		BlockWrap bw = blockService.getBlockWrap(branch, store);
+		assertNotNull(tw, "trunk must resolve: " + trunk);
+		assertNotNull(bw, "branch must resolve: " + branch);
+		Block b = rewardService.createMiningRewardBlock(prevReward, tw, bw, false, store);
+		assertNotNull(b, "stored beacon must be created");
+		store.put(b);
+		return b;
+	}
+
+	/**
+	 * THE WEDGE REPRO: node confirmed on fork B (cl=5). A competing winning
+	 * branch C (cl=6, longer) is staged with all bytes present EXCEPT C-head's
+	 * DAG branch parent, which was never synced. handleNewBestChain must refuse
 	 * (defer) WITHOUT collapsing B's confirmed chain to ~0.
 	 */
 	@Test
 	public void testIncompleteReorgDoesNotCollapseChain() throws Exception {
+		Sha256Hash genesis = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+
 		// Node's own confirmed fork: 5 beacons.
 		List<Block> chainB = new ArrayList<>();
 		Block bHead = buildChain(5, chainB);
@@ -90,19 +114,34 @@ public class NodeWedgeReorgIT extends AbstractIntegrationTest {
 		long beforeCl = before.getChainLength();
 		assertTrue(beforeCl >= 5, "fork B must be confirmed to cl>=5, got " + beforeCl);
 
-		// A "winning" head W: reward-prev = B's cl-5 head (so findSplit resolves,
-		// getPartialChain can build the winning chain), but W's DAG `branch`
-		// parent is a FABRICATED hash that was never stored — so W is NOT solid
-		// (strict checkSolidity fails: missing predecessor). This is exactly the
-		// concurrent-sync race: the beacon arrived before its branch parent.
-		Block winnerRewardPrev = chainB.get(chainB.size() - 1);
+		// Competing branch C, 6 beacons (longer than B), bytes stored but not
+		// connected. C1 differs from B1 by its DAG branch tip (B1).
+		List<Block> chainC = new ArrayList<>();
+		Block c1 = buildStoredBeacon(genesis, genesis, chainB.get(0).getHash());
+		chainC.add(c1);
+		for (int i = 1; i < 6; i++) {
+			Block prevC = chainC.get(i - 1);
+			chainC.add(buildStoredBeacon(prevC.getHash(), prevC.getHash(), prevC.getHash()));
+		}
+		Block cHeadReal = chainC.get(5);
+
+		// The "winning" head W: same reward ancestry as C-head (so findSplit and
+		// getPartialChain resolve the competing chain), but its DAG branch parent
+		// is a FABRICATED hash that was never stored — the concurrent-sync race
+		// (the beacon arrived before its branch parent). Reusing C-head's tx
+		// keeps W's RewardInfo (reward parent = C5, chainlength 6) intact.
 		Sha256Hash missingBranch = Sha256Hash.of("never-synced-branch-parent".getBytes());
-		// W = beacon whose prevRewardHash = B-head, trunk = B-head, branch =
-		// missingBranch. makeRewardBlock requires the prev REWARD block in store
-		// (winnerRewardPrev is) — but we must craft the DAG branch ourselves.
-		Block w = makeRewardBlock(winnerRewardPrev.getHash(), winnerRewardPrev.getHash(), missingBranch);
-		assertNotNull(w, "winning head must be constructible");
-		log.info("winning head W={} prev={} (branch parent missing)", w.getHash(), winnerRewardPrev.getHash());
+		Block w = Block.setBlock7(networkParameters, cHeadReal.getPrevBlockHash(), missingBranch,
+				BlockType.BLOCKTYPE_BEACON.name(), cHeadReal.getTimeSeconds(),
+				cHeadReal.getLastMiningRewardBlock());
+		w.setBlockType(BlockType.BLOCKTYPE_BEACON);
+		w.setHeight(cHeadReal.getHeight());
+		for (Transaction tx : cHeadReal.getTransactions()) {
+			w.addTransaction(tx);
+		}
+		store.put(w);
+		assertNotNull(store.get(w.getHash()), "winning head W must be stored");
+		assertTrue(store.get(missingBranch) == null, "precondition: W's branch parent is missing");
 
 		// Drive the reorg decision path exactly like BlockStoreService does when
 		// haveNewBestChain becomes true.

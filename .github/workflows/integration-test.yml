@@ -21,7 +21,9 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_DB: info
+          # Must match the app default (layer0-server application.yml:
+          # db.dbName=${DB_NAME:layer0}); the integration tests connect to it.
+          POSTGRES_DB: layer0
           POSTGRES_USER: root
           POSTGRES_PASSWORD: test1234
         ports:
@@ -63,11 +65,17 @@ jobs:
 
 
 
-      - name: Run Maven integration tests
-        run: mvn -B package  -Dsurefire.excludes=**/performance/**  --file pom.xml
+      - name: Run Maven tests + integration tests
+        # `verify` runs surefire (*Test) AND failsafe (*IT — e.g.
+        # ReorgFinalityGuardIT, NodeWedgeReorgIT, DivergedSyncCutoffIT).
+        # `package` alone never ran the *IT suite: failsafe is bound to the
+        # integration-test/verify phases in the root pom.
+        run: mvn -B verify -Dsurefire.excludes=**/performance/** -Dfailsafe.excludes=**/performance/** --file pom.xml
         env:
           MAVEN_OPTS: -Xmx4g -Xms1g
           # Local broker (see kafka service above + helper/kafka-local.sh).
           # Streams stay OFF by default (server default); KAFKA_STREAMS=1 in a
           # manual dispatch opts the suite into streams-on.
           BOOT_STRAP_SERVERS: localhost:9092
+          # Match the postgres service above (and layer0-server's default).
+          DB_NAME: layer0

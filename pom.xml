@@ -148,6 +148,29 @@
 				<artifactId>maven-failsafe-plugin</artifactId>
 				<version>
 					3.5.3</version>
+				<configuration>
+					<excludes>
+						<exclude>
+							**/performance/**.java
+						</exclude>
+						<!-- Manual remote ITs need a live L0/L1 cluster; they are
+						     driven by helper/fulltest/remote.sh through surefire
+						     (-Dtest=...), never in the hermetic CI build. -->
+						<exclude>
+							**/remote/**.java
+						</exclude>
+					</excludes>
+					<argLine>${argLine} --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED</argLine>
+					<forkedProcessTimeoutInSeconds>1500</forkedProcessTimeoutInSeconds>
+				</configuration>
+				<executions>
+					<execution>
+						<goals>
+							<goal>integration-test</goal>
+							<goal>verify</goal>
+						</goals>
+					</execution>
+				</executions>
 			</plugin>
 
 		</plugins>

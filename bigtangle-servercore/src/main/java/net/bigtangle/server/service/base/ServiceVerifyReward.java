@@ -584,6 +584,17 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				continue;
 			}
 			try {
+				// DAG parents (trunk/branch) are NOT part of
+				// getAllRequiredBlockHashes for a beacon, but they are equally
+				// required to reconnect it: a winning beacon whose DAG parent is
+				// absent is not connectable, and unwinding for it collapses the
+				// confirmed chain to ~0 (NodeWedgeReorgIT). Defer instead.
+				if (store.get(winning.getPrevBlockHash()) == null
+						|| store.get(winning.getPrevBranchBlockHash()) == null) {
+					logger.warn("Reorg deferred: winning block {} DAG parent not yet local; "
+							+ "keeping current chain until sync delivers it", winning.getHash());
+					return;
+				}
 				for (Sha256Hash required : getAllRequiredBlockHashes(winning, true)) {
 					if (store.get(required) == null) {
 						logger.warn("Reorg deferred: winning block {} requires {} which is not yet local; "
