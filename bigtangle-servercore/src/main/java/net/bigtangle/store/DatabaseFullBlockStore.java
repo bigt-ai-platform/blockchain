@@ -3858,6 +3858,16 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		return anchor;
 	}
 
+	/**
+	 * Head length indexed for pos_state key reads. Keys are multi-KB TOAST
+	 * values, above the btree row-size limit, so the whole key cannot be
+	 * indexed; the (service, head) index narrows a prefix read to the rows
+	 * sharing the head and the exact LIKE recheck keeps it precise. Covers
+	 * att_<20-digit-slot>_ (25 chars); longer prefixes stay correct via the
+	 * recheck. Must match the pos_state_service_keyhead_idx definition.
+	 */
+	public static final int POS_STATE_KEY_HEAD_LEN = 32;
+
 	@Override
 	public void savePosState(String service, String key, byte[] value) throws BlockStoreException {
 		try (PreparedStatement s = getConnection()
@@ -3879,9 +3889,10 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		// service_key_md5, so an upsert cannot reach them and duplicates per
 		// (service, key) can exist. Latest row wins.
 		try (PreparedStatement s = getConnection()
-				.prepareStatement("SELECT value FROM pos_state WHERE service = ? AND key = ? ORDER BY id DESC LIMIT 1")) {
+				.prepareStatement("SELECT value FROM pos_state WHERE service = ? AND key = ? AND md5(key) = md5(?) ORDER BY id DESC LIMIT 1")) {
 			s.setString(1, service);
 			s.setString(2, key);
+			s.setString(3, key);
 			try (ResultSet rs = s.executeQuery()) {
 				if (rs.next()) return rs.getBytes("value");
 			}
@@ -3931,16 +3942,24 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * prefix + "\uffff"</code> range: under glibc/ICU collations (e.g.
 	 * PostgreSQL en_US.utf8) unassigned codepoints such as U+FFFF sort BEFORE
 	 * ASCII letters/digits, so the synthetic upper bound excluded every row and
-	 * prefix reads silently returned nothing.
+	 * prefix reads silently returned nothing. The redundant
+	 * <code>left(key, N) LIKE</code> predicate is sargable on the
+	 * (service, key-head) index; the full-key LIKE recheck keeps the result
+	 * exact for prefixes of any length.
 	 */
 	@Override
 	public Map<String, byte[]> getPosStateByServicePrefix(String service, String keyPrefix)
 			throws BlockStoreException {
 		Map<String, byte[]> result = new HashMap<>();
 		try (PreparedStatement s = getConnection().prepareStatement(
-				"SELECT key, value FROM pos_state WHERE service = ? AND key LIKE ? ESCAPE '\\'")) {
+				"SELECT key, value FROM pos_state WHERE service = ? AND left(key, " + POS_STATE_KEY_HEAD_LEN
+						+ ") LIKE ? ESCAPE '\\' AND key LIKE ? ESCAPE '\\'")) {
 			s.setString(1, service);
-			s.setString(2, escapeLikePattern(keyPrefix) + "%");
+			String head = keyPrefix.length() > POS_STATE_KEY_HEAD_LEN
+					? keyPrefix.substring(0, POS_STATE_KEY_HEAD_LEN)
+					: keyPrefix;
+			s.setString(2, escapeLikePattern(head) + "%");
+			s.setString(3, escapeLikePattern(keyPrefix) + "%");
 			try (ResultSet rs = s.executeQuery()) {
 				while (rs.next()) {
 					result.put(rs.getString("key"), rs.getBytes("value"));
@@ -3969,9 +3988,10 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	@Override
 	public void deletePosState(String service, String key) throws BlockStoreException {
 		try (PreparedStatement s = getConnection()
-				.prepareStatement("DELETE FROM pos_state WHERE service = ? AND key = ?")) {
+				.prepareStatement("DELETE FROM pos_state WHERE service = ? AND key = ? AND md5(key) = md5(?)")) {
 			s.setString(1, service);
 			s.setString(2, key);
+			s.setString(3, key);
 			s.executeUpdate();
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);

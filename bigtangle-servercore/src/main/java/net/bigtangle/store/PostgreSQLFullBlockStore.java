@@ -488,6 +488,13 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
       
     private static final String CREATE_TOKEN_TOKENID_TABLE_INDEX = "CREATE INDEX tokens_tokenid_idx ON tokens (md5(tokenid)) ";
     private static final String CREATE_BLOCKS_CHAINLENGTH_CONFIRMED_INDEX = "CREATE INDEX blocks_chainlength_confirmed_idx ON blocks (chainlength, confirmed)   ";
+
+    // pos_state keys are multi-KB TOAST values, above the btree row-size
+    // limit: the whole key cannot be indexed, so equality reads go through
+    // md5(key) and prefix reads through the (service, key-head) index.
+    private static final String CREATE_POS_STATE_MD5KEY_INDEX = "CREATE INDEX IF NOT EXISTS pos_state_md5key_idx ON pos_state (md5(key)) ";
+    private static final String CREATE_POS_STATE_SERVICE_KEYHEAD_INDEX = "CREATE INDEX IF NOT EXISTS pos_state_service_keyhead_idx ON pos_state (service, (left(key, "
+            + POS_STATE_KEY_HEAD_LEN + ")) text_pattern_ops) ";
     
     
   
@@ -595,6 +602,13 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
            updateTables(vaultTable);
            dbupdateversion("07");
        }
+        if("07".equals(ver)) {
+            List<String> posStateIndexes = new ArrayList<String>();
+            posStateIndexes.add(CREATE_POS_STATE_MD5KEY_INDEX);
+            posStateIndexes.add(CREATE_POS_STATE_SERVICE_KEYHEAD_INDEX);
+            updateTables(posStateIndexes);
+            dbupdateversion("08");
+        }
       
      }
     @Override
@@ -634,6 +648,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add(CREATE_MULTISIGNADDRESS_UNIQ_INDEX);
         sqlStatements.add(CREATE_MULTISIGNADDRESS_TOKENID_INDEX);
         sqlStatements.add(CREATE_BLOCKS_CHAINLENGTH_CONFIRMED_INDEX);
+        sqlStatements.add(CREATE_POS_STATE_MD5KEY_INDEX);
+        sqlStatements.add(CREATE_POS_STATE_SERVICE_KEYHEAD_INDEX);
         return sqlStatements;
     }
 

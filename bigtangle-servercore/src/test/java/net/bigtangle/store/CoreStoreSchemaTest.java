@@ -22,6 +22,7 @@ public class CoreStoreSchemaTest {
             setStoreDomain(domain);
         }
         List<String> ddl() { return getCreateTablesSQL(); }
+        List<String> indexes() { return getCreateIndexesSQL(); }
     }
 
     private String coreDdl() {
@@ -59,5 +60,15 @@ public class CoreStoreSchemaTest {
         assertTrue(ddl.contains("CREATE TABLE orders"), "order store must create orders");
         assertFalse(ddl.contains("contractevent"), "order store must not create contractevent");
         assertFalse(ddl.contains("evm_receipt"), "order store must not create evm_receipt");
+    }
+
+    @Test
+    public void posStateKeyIndexesCoverLargeKeys() {
+        String idx = String.join("\n", new Probe(BlockStoreInterface.StoreDomain.CORE).indexes());
+        assertTrue(idx.contains("pos_state_md5key_idx ON pos_state (md5(key))"),
+                "equality reads on multi-KB pos_state keys need the md5(key) index");
+        assertTrue(idx.contains("pos_state_service_keyhead_idx ON pos_state (service, (left(key, "
+                + DatabaseFullBlockStore.POS_STATE_KEY_HEAD_LEN + ")) text_pattern_ops)"),
+                "prefix reads need the (service, key-head) index with matching head length");
     }
 }
