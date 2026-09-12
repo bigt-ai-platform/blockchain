@@ -174,10 +174,30 @@ back to DAG height only for non-beacon splits. Regression tests in
 below-finality reorgs). Suites green: SyncForkTest 6/6, PoSTest 59/59,
 DivergedSyncCutoffIT 3/3.
 
-Follow-up (not blocking): `getRewardPrevBlockHash` throws PSQLException on a
-missing txreward row instead of returning null — reachable when reconnecting a
-rowless beacon (e.g. queue replay after row archival); the per-block catch
-isolates it today, but a null-safe return would be strictly more robust.
+Follow-up (FIXED): `getRewardPrevBlockHash` threw PSQLException on a missing
+txreward row instead of returning null — reachable when reconnecting a rowless
+beacon (e.g. queue replay after row archival). Now null-safe
+(`DatabaseFullBlockStore.getRewardPrevBlockHash` returns null, `confirmReward`
+skips the predecessor spend-state update). Reproduced by
+`StaleBacklogIT.testRowlessBeaconReplayReconnectsAndRebuildsRewardRow`, which
+additionally exposed (and fixed) a second recovery gap: `solidifyBlock`'s
+`solid==2` short-circuit skipped `solidifyReward`, so a SOLID beacon whose
+txreward row was archived reconnected to a no-op and stayed invisible to
+GHOST/fork choice forever; the reconnect now rebuilds the missing row.
+
+Restart-preservation IT (plan §3 item 3) landed as `FinalitySurvivesRestartIT`:
+simulated restart (store close/reopen, all caches evicted, casper/ghost
+restoreState) preserves the finalized/justified checkpoints, keeps the
+below-finality reorg guard armed, and the weak-subjectivity pin never lowers a
+restored epoch. En route it found that `restoreState` SWALLOWED the
+`IllegalStateException` of a conflicting WS anchor — the documented
+fail-closed startup guarantee was dead code; now rethrown.
+
+Long-chain/stale-backlog IT landed as `StaleBacklogIT`: deferred (missing
+prevReward) beacons stay queued without head-of-line-blocking later beacons,
+and the 2026-09-11 wedge shape is verified at production scale (150-block
+branch over a finalized checkpoint with a low-DAG-height split at cl 41
+adopts to cl 191).
 
 ## 9. References
 

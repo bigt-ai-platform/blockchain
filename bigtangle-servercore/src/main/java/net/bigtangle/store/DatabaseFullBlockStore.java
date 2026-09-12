@@ -421,8 +421,15 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				.prepareStatement(SELECT_TX_REWARD_PREVBLOCKHASH_SQL)) {
 			preparedStatement.setBytes(1, blockHash.getBytes());
 			ResultSet resultSet = preparedStatement.executeQuery();
-			resultSet.next();
-			return Sha256Hash.wrap(resultSet.getBytes(1));
+			// Null-safe on a rowless beacon: reconnecting a stored-but-archived
+			// beacon (queue replay after row archival) reaches the confirm path
+			// BEFORE its row is rebuilt. A missing row used to surface as
+			// "ResultSet not positioned properly" here, aborting the batch and
+			// rolling back the reconnect (see StaleBacklogIT).
+			if (!resultSet.next()) {
+				return null;
+			}
+			return resultSet.getBytes(1) == null ? null : Sha256Hash.wrap(resultSet.getBytes(1));
 		} catch (SQLException ex) {
 			throw new BlockStoreException(ex);
 		}

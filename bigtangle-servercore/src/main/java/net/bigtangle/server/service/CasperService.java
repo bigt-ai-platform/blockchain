@@ -203,6 +203,12 @@ public class CasperService {
             } finally {
                 store.close();
             }
+        } catch (IllegalStateException e) {
+            // FAIL-CLOSED: a conflicting/malformed weak-subjectivity anchor
+            // must actually prevent startup, as documented. Swallowing it here
+            // (the generic catch below) let an operator pin for a DIFFERENT
+            // chain boot silently and re-root finality at the wrong chain.
+            throw e;
         } catch (Exception e) {
             log.trace("No prior Casper state to restore", e);
         }

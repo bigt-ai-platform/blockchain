@@ -1,0 +1,295 @@
+package net.bigtangle.server.test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import net.bigtangle.core.Block;
+import net.bigtangle.core.PQKey;
+import net.bigtangle.core.RewardInfo;
+import net.bigtangle.core.Sha256Hash;
+import net.bigtangle.core.StakeRecord;
+import net.bigtangle.core.TXReward;
+import net.bigtangle.core.Transaction;
+import net.bigtangle.core.UtilGeneseBlock;
+import net.bigtangle.server.service.StakeService;
+import net.bigtangle.server.data.ChainBlockQueue;
+
+/**
+ * Long-chain / stale-backlog regression coverage (plan fix-pos-beacon-forks.md
+ * §5, incidents 2-4): the fresh hermetic mesh cannot reproduce the production
+ * wedges, because they all need a DIRTY queue/backlog state on a long chain —
+ * a stuck sub-tip entry, a deferred beacon whose parent never arrived, or a
+ * rowless beacon replayed after row archival. Each is staged here directly.
+ *
+ * <p>Behavior under test (all fixed in b9da5e5a0 / e8952fae6):
+ * <ul>
+ * <li>the connect pass must NOT early-return when every queued entry sits
+ * below the confirmed tip (the maxQueuedCl=9405 vs tip 17361 stall),</li>
+ * <li>a deferred beacon (missing prevReward) stays queued, retryable, and
+ * must not abort the pass for the entries behind it,</li>
+ * <li>a stored-but-rowless beacon (archived txreward row) re-delivered by
+ * sync must be reconnected with its reward row REBUILT, not dropped,</li>
+ * <li>at depth (a 150-block competing branch, the 2026-09-11 wedge scale) a
+ * reorg splitting ABOVE finality must still proceed — the DAG-height vs
+ * reward-chainlength guard misfire must not return at scale.</li>
+ * </ul>
+ *
+ * <p>Integration test (Spring context + PostgreSQL), named {@code *IT} so the
+ * failsafe plugin runs it in {@code mvn verify}.
+ */
+public class StaleBacklogIT extends AbstractIntegrationTest {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private StakeService stakeService;
+
+    private List<PQKey> validators;
+
+    @Override
+    @BeforeEach
+    public void setUp() throws Exception {
+        super.setUp();
+        ghostService.restoreState();
+        casperService.restoreState();
+        validators = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            PQKey k = PQKey.createNew();
+            validators.add(k);
+            store.saveStakeDeposit(new StakeRecord(k.getPubKey(), StakeService.MIN_STAKE, k.getPubKeyHash()));
+            stakeService.activateValidator(k.getPubKey(), 0, store);
+        }
+    }
+
+    private Block buildChain(int n, List<Block> out) throws Exception {
+        Sha256Hash prev = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+        Block head = null;
+        for (int i = 0; i < n; i++) {
+            head = makeRewardBlock(prev, prev, prev);
+            assertNotNull(head, "beacon " + i + " must be created");
+            out.add(head);
+            prev = head.getHash();
+        }
+        blockGraph.updateChain(false);
+        return head;
+    }
+
+    private Block makeUnsyncedRewardBlock(Sha256Hash prevReward, Sha256Hash tip) throws Exception {
+        net.bigtangle.server.core.BlockWrap trunkWrap = blockService.getBlockWrap(tip, store);
+        net.bigtangle.server.core.BlockWrap branchWrap = blockService.getBlockWrap(tip, store);
+        assertNotNull(trunkWrap, "tip must resolve");
+        Block block = rewardService.createMiningRewardBlock(prevReward, trunkWrap, branchWrap, false, store);
+        assertNotNull(block, "unsynced beacon must be created");
+        return block;
+    }
+
+    private void connectBranchStep(Block b) throws Exception {
+        blockGraph.addFromSync(b, true, store);
+        syncBlockService.connectingOrphans(store);
+        blockGraph.processChainConnected(store, false, false);
+        blockGraph.updateChain(false);
+    }
+
+    private void attestTo(Sha256Hash head, PQKey k) throws Exception {
+        net.bigtangle.core.AttestationData att = new net.bigtangle.core.AttestationData();
+        att.setSlot(1);
+        att.setEpoch(0);
+        att.setSourceEpoch(0);
+        att.setTargetEpoch(0);
+        att.setBeaconBlockHash(head);
+        att.setValidatorPubkey(k.getPubKey());
+        att.setBlsPubkey(net.bigtangle.server.service.RandaoService.blsPubkey(k));
+        att.setSignature(net.bigtangle.server.service.RandaoService.blsSign(k, att.getMessageHash().getBytes()));
+        ghostService.processAttestation(att, store);
+    }
+
+    /**
+     * Builds a beacon the way pre-0.6.13 proposers did: DAG height from the
+     * trunk/branch tips ONLY, without the prevReward height term — its DAG
+     * height lags its reward chainlength (the wedge shape).
+     */
+    private Block makeLegacyHeightRewardBlock(Sha256Hash prevRewardHash, Sha256Hash staleTip) throws Exception {
+        net.bigtangle.server.core.BlockWrap trunkWrap = blockService.getBlockWrap(staleTip, store);
+        net.bigtangle.server.core.BlockWrap branchWrap = blockService.getBlockWrap(staleTip, store);
+        assertNotNull(trunkWrap, "stale tip must resolve");
+        Block r1 = trunkWrap.getBlock();
+        Block r2 = branchWrap.getBlock();
+        Block prevRewardBlock = store.get(prevRewardHash);
+        assertNotNull(prevRewardBlock, "prevReward must resolve");
+        long currentTime = Math.max(System.currentTimeMillis() / 1000,
+                Math.max(prevRewardBlock.getTimeSeconds(), Math.max(r1.getTimeSeconds(), r2.getTimeSeconds())));
+        Block block = Block.createBlock(networkParameters, r1, r2);
+        block.setBlockType(net.bigtangle.core.BlockType.BLOCKTYPE_BEACON);
+        net.bigtangle.server.service.base.ServiceBaseReward serviceBase =
+                new net.bigtangle.server.service.base.ServiceBaseReward(
+                        serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+        net.bigtangle.server.service.base.ServiceBaseConnect.RewardBuilderResult result =
+                serviceBase.calcRewardInfo(trunkWrap, branchWrap, prevRewardHash, currentTime, store);
+        Transaction tx = result.getTx();
+        RewardInfo currRewardInfo = new RewardInfo().parseChecked(tx.getData());
+        block.setLastMiningRewardBlock(currRewardInfo.getChainlength());
+        block.setTime(currentTime);
+        block.addTransaction(tx);
+        tx.setData(currRewardInfo.toByteArray());
+        blockSaveService.saveBlock(block, store);
+        blockGraph.updateChain(false);
+        return block;
+    }
+
+    private boolean isQueued(Sha256Hash hash) throws Exception {
+        List<ChainBlockQueue> q = store.selectChainblockqueue(false, 5000);
+        for (ChainBlockQueue cb : q) {
+            if (Sha256Hash.wrap(cb.getHash()).equals(hash)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A deferred beacon (its prevReward was never synced) must stay QUEUED —
+     * dropping it would fork the chain — while the entries behind it still
+     * connect in the same pass. The queue must never head-of-line-block the
+     * chain (the per-entry isolation fix).
+     */
+    @Test
+    public void testMissingParentBeaconDefersWithoutBlockingLaterBeacons() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block c4 = buildChain(4, chainA);
+        assertEquals(4L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "precondition: canonical chain confirmed at cl 4");
+
+        // A valid cl-5 beacon whose prevRewardHash is rewritten to a
+        // never-stored hash: delivered by a peer before its parent. Solidity
+        // cannot resolve it — the pass must DEFER (keep queued), not drop.
+        Block deferred = makeUnsyncedRewardBlock(c4.getHash(), c4.getHash());
+        Sha256Hash missingParent = Sha256Hash.of("never-synced-parent".getBytes());
+        Transaction tx = deferred.getTransactions().get(0);
+        RewardInfo ri = new RewardInfo().parseChecked(tx.getData());
+        ri.setPrevRewardHash(missingParent);
+        tx.setData(ri.toByteArray());
+        deferred.invalidateTransactionHashes();
+        blockGraph.addFromSync(deferred, true, store);
+        blockGraph.processChainConnected(store, false, false);
+        blockGraph.updateChain(false);
+
+        assertTrue(isQueued(deferred.getHash()),
+                "a beacon with a missing prevReward must stay queued (retryable), not be dropped");
+        assertEquals(4L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "tip must not move while the parent is missing");
+
+        // Fresh beacons behind it in the queue must still connect — one bad
+        // entry must not abort the whole pass.
+        Block b5 = makeUnsyncedRewardBlock(c4.getHash(), c4.getHash());
+        assertFalse(b5.getHash().equals(deferred.getHash()), "fresh beacon must differ from the deferred one");
+        connectBranchStep(b5);
+        TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+        assertEquals(b5.getHash(), tip.getBlockHash(),
+                "a deferred entry must not head-of-line-block the beacons behind it");
+        assertEquals(5L, tip.getChainLength());
+
+        // The deferred entry survives further passes untouched.
+        blockGraph.processChainConnected(store, false, false);
+        blockGraph.updateChain(false);
+        assertTrue(isQueued(deferred.getHash()), "deferred entry must remain queued across passes");
+    }
+
+    /**
+     * A stored-but-rowless beacon re-delivered by sync (queue replay after
+     * txreward-row archival) must be RECONNECTED with its reward row rebuilt
+     * — not dropped, and without wedging the connect pass (bug.md §8
+     * follow-up: the getRewardPrevBlockHash PSQLException on a missing row).
+     */
+    @Test
+    public void testRowlessBeaconReplayReconnectsAndRebuildsRewardRow() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block c3 = buildChain(3, chainA);
+        Block b1 = makeUnsyncedRewardBlock(c3.getHash(), c3.getHash());
+        connectBranchStep(b1);
+        assertEquals(4L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "precondition: B1 connected at cl 4");
+
+        // Simulate row archival: bytes stay in the blocks table, the txreward
+        // row is gone (prod shape after queue-hygiene archival / row pruning).
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("DELETE FROM txreward WHERE blockhash = ?")) {
+            ps.setBytes(1, b1.getHash().getBytes());
+            assertEquals(1, ps.executeUpdate(), "the txreward row must exist before archival");
+        }
+        assertEquals(-1L, store.getRewardChainLength(b1.getHash()), "row must be gone after archival");
+        assertNotNull(store.get(b1.getHash()), "block bytes must survive archival");
+
+        // Peer re-delivers the archived beacon: it must be re-connected and
+        // its reward row rebuilt from the stored bytes + RewardInfo.
+        connectBranchStep(b1);
+        assertEquals(4L, store.getRewardChainLength(b1.getHash()),
+                "reconnecting a rowless beacon must rebuild its txreward row");
+        assertFalse(isQueued(b1.getHash()), "reconnected beacon must leave the queue");
+
+        // The chain keeps advancing on top of the recovered row.
+        Block b2 = makeUnsyncedRewardBlock(b1.getHash(), b1.getHash());
+        connectBranchStep(b2);
+        TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+        assertEquals(b2.getHash(), tip.getBlockHash(), "chain must extend after the reconnect");
+        assertEquals(5L, tip.getChainLength());
+    }
+
+    /**
+     * The 2026-09-11 wedge at production scale: a 150-block competing branch
+     * growing past a finalized checkpoint, its split block carrying a LOW DAG
+     * height (built the legacy way on stale tips). The reorg onto the winning
+     * branch must proceed — the guard must compare reward-chainlength to
+     * reward-chainlength at depth, not freeze the canonical chain.
+     */
+    @Test
+    public void testDeepBranchReorgAboveFinalityProceedsAtScale() throws Exception {
+        Sha256Hash genesis = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+        // Canonical chain A: 40 beacons in ONE build (buildChain roots at
+        // genesis), the split at cl 41 built the legacy way (DAG height ~1).
+        // Finalized checkpoint at cl 20 / epoch 25 — far below the split in
+        // reward terms, ABOVE the split's DAG height: the exact misfire shape
+        // (finLen > split DAG height, split cl > finLen).
+        List<Block> chainA = new ArrayList<>();
+        buildChain(40, chainA);
+        Sha256Hash finalizedHash = chainA.get(19).getHash();
+        String val = finalizedHash.toString() + ",true,true";
+        store.savePosState("casper", "ckpt_25", val.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        casperService.restoreState();
+        assertEquals(40L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "precondition: canonical chain confirmed at cl 40");
+
+        // Legacy-height split at cl 41 (ABOVE finality in reward terms) and a
+        // 150-block winning branch on top, delivered block-by-block.
+        Block a41 = makeLegacyHeightRewardBlock(chainA.get(39).getHash(), genesis);
+        assertTrue(a41.getHeight() < 20,
+                "precondition: split block DAG height below finLen (the wedge shape)");
+        List<Block> chainB = new ArrayList<>();
+        chainB.add(a41);
+        Sha256Hash prevReward = a41.getHash();
+        Block bHead = a41;
+        for (int i = 0; i < 150; i++) {
+            bHead = makeUnsyncedRewardBlock(prevReward, genesis);
+            chainB.add(bHead);
+            connectBranchStep(bHead);
+            prevReward = bHead.getHash();
+        }
+        // 2/3 attest the branch tip so it wins fork choice.
+        attestTo(bHead.getHash(), validators.get(0));
+        attestTo(bHead.getHash(), validators.get(1));
+        blockGraph.processChainConnected(store, false, false);
+        blockGraph.updateChain(false);
+
+        TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+        assertEquals(bHead.getHash(), tip.getBlockHash(),
+                "a 150-block branch splitting above finality must be adoptable despite the low split DAG height");
+        assertEquals(191L, tip.getChainLength(), "the winning branch must confirm to its full depth");
+    }
+}

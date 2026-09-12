@@ -615,8 +615,18 @@ public abstract class ServiceBase {
 			// If already set, nothing to do here... (read only the small
 			// evaluation row — avoids re-reading + decompressing the whole block)
 			BlockEvaluation storedEval = blockStore.getBlockEvaluationsByhashs(block.getHash());
-			if (storedEval != null && storedEval.getSolid() == 2)
+			if (storedEval != null && storedEval.getSolid() == 2) {
+				// EXCEPT when a solid beacon's reward row went missing behind
+				// our back (row archival / pruning while the bytes survived):
+				// the short-circuit would leave it permanently invisible to
+				// GHOST/fork choice, which walk the txreward chain only.
+				// Re-delivery of the archived beacon must rebuild the row.
+				if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+						&& blockStore.getRewardChainLength(block.getHash()) < 0) {
+					solidifyReward(block, blockStore);
+				}
 				return;
+			}
 			connectUTXOs(block, blockStore);
 			connectTypeSpecificUTXOs(block, blockStore);
 			calculateBlockOrderMatchingResult(block, blockStore);

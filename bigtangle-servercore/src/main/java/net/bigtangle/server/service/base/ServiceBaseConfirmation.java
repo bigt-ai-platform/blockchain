@@ -2358,11 +2358,17 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		// Set virtual reward tx outputs confirmed
 		confirmVirtualCoinbaseTransaction(block.getBlock(), confirm, blockStore);
 
-		if (confirm)
-			blockStore.updateRewardSpent(blockStore.getRewardPrevBlockHash(block.getBlock().getHash()), true,
-					block.getBlock().getHash());
-		else {
-			blockStore.updateRewardSpent(blockStore.getRewardPrevBlockHash(block.getBlock().getHash()), false, null);
+		// The beacon's own txreward row may be missing on a reconnect of a
+		// stored-but-archived beacon (row rebuilt by solidifyReward in the same
+		// batch): getRewardPrevBlockHash then returns null and there is no
+		// predecessor spend-state to update.
+		Sha256Hash rewardPrevBlockHash = blockStore.getRewardPrevBlockHash(block.getBlock().getHash());
+		if (rewardPrevBlockHash != null) {
+			if (confirm)
+				blockStore.updateRewardSpent(rewardPrevBlockHash, true, block.getBlock().getHash());
+			else {
+				blockStore.updateRewardSpent(rewardPrevBlockHash, false, null);
+			}
 		}
 
 		// Set own output confirmed
