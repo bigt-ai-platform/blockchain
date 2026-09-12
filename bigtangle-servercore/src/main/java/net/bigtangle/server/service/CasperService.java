@@ -43,9 +43,6 @@ import net.bigtangle.store.BlockStoreInterface;
  */
 @Service
 public class CasperService {
-	/** Votes targeting epochs this far below the chain epoch are stale-state poison. */
-	private static final long ATTEST_MAX_STALE_EPOCHS = 8;
-
     private static final Logger log = LoggerFactory.getLogger(CasperService.class);
 
     public static class Checkpoint {
@@ -309,6 +306,23 @@ public class CasperService {
     public boolean isCanonicalCheckpoint(long epoch, Sha256Hash hash) {
         Checkpoint cp = checkpoints.get(epoch);
         return cp != null && cp.blockHash != null && cp.blockHash.equals(hash);
+    }
+
+    /**
+     * The highest epoch with a canonical (cached, chain-derived) checkpoint,
+     * or -1 when none exists. Duty callers use this as a vote-target fallback
+     * when the live chain epoch's boundary is not yet derivable (stale reward
+     * cache during a finality stall) so attestation production continues at a
+     * stable boundary instead of abstaining until the cache catches up.
+     */
+    public long highestCanonicalEpoch() {
+        long best = -1;
+        for (java.util.Map.Entry<Long, Checkpoint> en : checkpoints.entrySet()) {
+            if (en.getValue() != null && en.getValue().blockHash != null && en.getKey() > best) {
+                best = en.getKey();
+            }
+        }
+        return best;
     }
 
     /**
@@ -679,15 +693,23 @@ public class CasperService {
             return;
         }
 
-        // Reject votes anchored to checkpoints hopelessly behind the chain:
-        // they come from validators whose justification state is stale (mass
-        // restart / catch-up) and can never contribute to real quorum — but
-        // silently counting them hides the stall. Visible + excluded.
-        long chainEpochNow = net.bigtangle.server.service.SlotService.currentChainEpoch(store,
-                networkParameters.getSlotsPerEpoch());
-        if (att.getTargetEpoch() < chainEpochNow - ATTEST_MAX_STALE_EPOCHS) {
-            log.warn("Rejecting stale-epoch attestation from pubkey={} slot={} target={} (chain epoch {})",
-                    vkey, att.getSlot(), att.getTargetEpoch(), chainEpochNow);
+        // Reject votes targeting checkpoints BELOW the justified checkpoint:
+        // those targets are already superseded and can never contribute to
+        // quorum. A fixed chain-epoch-relative bound must NOT be used here:
+        // once validators' chain epochs diverge (a lagging/wedged validator),
+        // a fixed lookback permanently locks the laggard's votes out of every
+        // healthy node, starves fork choice of weight, and removes the only
+        // path back to a common epoch — an unrecoverable liveness trap.
+        // Votes for older (but ≥ justified) targets still count toward their
+        // target epoch's checkpoint, so they are accepted and naturally expire.
+        long justifiedEpochFloor = 0;
+        Checkpoint justifiedNow = getJustifiedCheckpoint();
+        if (justifiedNow != null) {
+            justifiedEpochFloor = justifiedNow.epoch;
+        }
+        if (att.getTargetEpoch() < justifiedEpochFloor) {
+            log.warn("Rejecting below-justified attestation from pubkey={} slot={} target={} (justified epoch {})",
+                    vkey, att.getSlot(), att.getTargetEpoch(), justifiedEpochFloor);
             return;
         }
 

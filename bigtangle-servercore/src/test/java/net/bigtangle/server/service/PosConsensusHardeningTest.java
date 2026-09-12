@@ -187,6 +187,34 @@ public class PosConsensusHardeningTest {
         assertTrue(c.isCheckpointFinalized(0), "genesis checkpoint survives invalidation");
     }
 
+    // ---- stall liveness: canonical-epoch fallback for attestation targets ----
+
+    @Test
+    public void highestCanonicalEpochIsEmptyWhenNoCheckpoints() {
+        CasperService c = new CasperService();
+        assertEquals(-1L, c.highestCanonicalEpoch(), "no canonical checkpoint yet");
+    }
+
+    @Test
+    public void highestCanonicalEpochTracksCacheAndInvalidation() {
+        CasperService c = new CasperService();
+        c.ensureCheckpoint(4L, h(4));
+        c.ensureCheckpoint(7L, h(7));
+        assertEquals(7L, c.highestCanonicalEpoch(), "highest cached epoch wins");
+
+        c.invalidateCheckpointsFrom(7L, null);
+        assertEquals(4L, c.highestCanonicalEpoch(), "invalidated epoch no longer canonical");
+    }
+
+    @Test
+    public void canonicalCheckpointIsTheCachedHashOnly() {
+        CasperService c = new CasperService();
+        CasperService.Checkpoint cp = c.ensureCheckpoint(2L, h(2));
+        assertTrue(c.isCanonicalCheckpoint(2L, cp.getBlockHash()));
+        assertFalse(c.isCanonicalCheckpoint(2L, h(99)), "a different hash at the same epoch is not canonical");
+        assertFalse(c.isCanonicalCheckpoint(3L, cp.getBlockHash()), "uncached epoch is not canonical");
+    }
+
     // ---- Inclusion commitment: deterministic attestation root ----
 
     @Test

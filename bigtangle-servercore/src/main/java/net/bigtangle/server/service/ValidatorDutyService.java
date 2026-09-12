@@ -485,6 +485,23 @@ public class ValidatorDutyService {
                 log.info("Finality catch-up: justifiedEpoch={} chainEpoch={} — continuing to vote {} -> {}",
                         sourceEpoch, chainEpoch, sourceEpoch, targetEpoch);
             }
+            // STALL LIVENESS: the chain epoch is derived from the live confirmed
+            // tip while checkpoint derivation reads the (possibly stale) cached
+            // reward tip. When the cache lags the live tip by an epoch or more —
+            // exactly the state of a chain whose finality is stalled — the top
+            // epoch's boundary is never derivable and abstaining here freezes
+            // attestation production permanently, which in turn freezes the
+            // confirmations the cache needs to catch up. Fall back to the
+            // highest canonical (cached, chain-derived) checkpoint epoch so
+            // votes keep flowing; once confirmations resume, the top epoch
+            // becomes canonical again and the target advances.
+            if (!casperService.isCanonicalCheckpoint(targetEpoch,
+                    casperService.ensureCheckpoint(targetEpoch, store).getBlockHash())) {
+                long cachedEpoch = casperService.highestCanonicalEpoch();
+                if (cachedEpoch >= 0) {
+                    targetEpoch = cachedEpoch;
+                }
+            }
             Sha256Hash targetCheckpoint = casperService.ensureCheckpoint(targetEpoch, store).getBlockHash();
 
             // ABSTAIN when the epoch boundary is not yet derivable: the fallback
