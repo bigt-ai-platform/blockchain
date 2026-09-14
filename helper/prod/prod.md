@@ -425,17 +425,17 @@ helper/prod/prod-social.sh logs 50 # tail logs on both hosts
 
 Verify: `curl http://socialeu1.bigtangle.org:8091/` and `socialeu2` → `200`.
 
-#### pos_state indexes (applied manually 2026-09-15, ahead of the image upgrade)
+#### pos_state indexes + image upgrade (2026-09-15)
 
-The deployed `l1-social-server` (0.6.x predating commit `c39c5f505`) reads
-`pos_state` with `service = $1 AND key LIKE $2` — with no usable index that is
-a full seq scan of the table per consensus poll (~1.3 s over 137 k rows /
-1.1 GB on s1001, measured), which pinned `social-pg` at ~100 % CPU and
-~55 × 10⁹ cumulative `blks_read`. `c39c5f505` already contains the fix
-(sargable `left(key, 32) LIKE` predicate + `CREATE INDEX IF NOT EXISTS` for
-`pos_state_service_keyhead_idx` and `pos_state_md5key_idx`), but the running
-images are older, so both prod `social` databases were given the canonical
-indexes by hand (online, `CONCURRENTLY`, valid on both hosts):
+`l1-social-server` 0.6.6 read `pos_state` with `service = $1 AND key LIKE $2` —
+with no usable index that is a full seq scan of the table per consensus poll
+(~1.3 s over 137 k rows / 1.1 GB on s1001, measured), which pinned `social-pg`
+at ~100 % CPU and ~55 × 10⁹ cumulative `blks_read`. `c39c5f505` already
+contains the fix (sargable `left(key, 32) LIKE` predicate + `CREATE INDEX IF
+NOT EXISTS` for `pos_state_service_keyhead_idx` and `pos_state_md5key_idx`).
+
+Applied on 2026-09-15 (both prod `social` databases, online `CONCURRENTLY`,
+valid on s1001 + s2001):
 
 ```sql
 CREATE INDEX CONCURRENTLY IF NOT EXISTS pos_state_service_keyhead_idx
@@ -443,15 +443,22 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS pos_state_service_keyhead_idx
 CREATE INDEX CONCURRENTLY IF NOT EXISTS pos_state_md5key_idx ON pos_state (md5(key));
 ```
 
+Then rolled both nodes to **`l1-social-server:0.6.9`** (contains `c39c5f505`;
+built via `tag.sh` 0.6.8/0.6.9 and deployed per node with the exact
+`prod-social.sh` run layout: `--entrypoint java`, java-opts + `-jar` as
+separate argv, app args split individually — the image entrypoint is a
+`sh -c` wrapper that will otherwise swallow the args). Both nodes healthy and
+finalizing; after the roll `pos_state` seq_scan froze (~1,398,925) and
+`social-pg` dropped from ~112 % to < 1 % CPU.
+
 Notes:
 
 - The plain `key LIKE` query of the old image cannot use the keyhead index —
-  the CPU win lands only once `l1-social-server` is upgraded past `c39c5f505`
-  (roll forward with `prod-social.sh up`, which pins the latest versioned
-  GHCR tag). Until then the indexes are inert but correct; the upgrade then
-  becomes schema-wise a no-op (`IF NOT EXISTS` finds them).
+  the CPU win lands only once the image is past `c39c5f505` (now done). The
+  upgrade was schema-wise a no-op (`IF NOT EXISTS` found the hand-applied
+  indexes).
 - Keys reach 5.2 KB (TOAST), above the btree row-size limit — never index
-  `key` itself; the head/m5 functional indexes are the supported shape and
+  `key` itself; the head/md5 functional indexes are the supported shape and
   must stay in sync with `POS_STATE_KEY_HEAD_LEN` in
   `bigtangle-servercore` `DatabaseFullBlockStore`.
 
