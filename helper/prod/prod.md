@@ -425,6 +425,36 @@ helper/prod/prod-social.sh logs 50 # tail logs on both hosts
 
 Verify: `curl http://socialeu1.bigtangle.org:8091/` and `socialeu2` → `200`.
 
+#### pos_state indexes (applied manually 2026-09-15, ahead of the image upgrade)
+
+The deployed `l1-social-server` (0.6.x predating commit `c39c5f505`) reads
+`pos_state` with `service = $1 AND key LIKE $2` — with no usable index that is
+a full seq scan of the table per consensus poll (~1.3 s over 137 k rows /
+1.1 GB on s1001, measured), which pinned `social-pg` at ~100 % CPU and
+~55 × 10⁹ cumulative `blks_read`. `c39c5f505` already contains the fix
+(sargable `left(key, 32) LIKE` predicate + `CREATE INDEX IF NOT EXISTS` for
+`pos_state_service_keyhead_idx` and `pos_state_md5key_idx`), but the running
+images are older, so both prod `social` databases were given the canonical
+indexes by hand (online, `CONCURRENTLY`, valid on both hosts):
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS pos_state_service_keyhead_idx
+    ON pos_state (service, (left(key, 32)) text_pattern_ops);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS pos_state_md5key_idx ON pos_state (md5(key));
+```
+
+Notes:
+
+- The plain `key LIKE` query of the old image cannot use the keyhead index —
+  the CPU win lands only once `l1-social-server` is upgraded past `c39c5f505`
+  (roll forward with `prod-social.sh up`, which pins the latest versioned
+  GHCR tag). Until then the indexes are inert but correct; the upgrade then
+  becomes schema-wise a no-op (`IF NOT EXISTS` finds them).
+- Keys reach 5.2 KB (TOAST), above the btree row-size limit — never index
+  `key` itself; the head/m5 functional indexes are the supported shape and
+  must stay in sync with `POS_STATE_KEY_HEAD_LEN` in
+  `bigtangle-servercore` `DatabaseFullBlockStore`.
+
 ### Open hardening items
 
 - `eu3.bigtangle.org` was missing (NXDOMAIN) until 2026-09-11 — record
