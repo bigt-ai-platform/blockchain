@@ -292,6 +292,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			o.setDefault();
 		}
 
+		assertPayoutConservation(toBeSpentOrders, remainingOrders.values(), payouts);
+
 		// Make deterministic tx with proceeds
 		Transaction tx = createOrderPayoutTransaction(block, payouts);
 		// logger.debug(tx.toString());
@@ -334,7 +336,36 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		return hashs;
 	}
 
-	public Transaction createOrderPayoutTransaction(Block block,
+	/**
+	 * Defense-in-depth conservation invariant. The order payout transaction has a
+	 * synthetic input and therefore no UTXO-level value check, so a matching bug
+	 * could otherwise mint tokens. This independently verifies, per token, that
+	 * the proceeds never exceed the value removed from order escrow (escrowed
+	 * orders minus still-open remaining orders). Truncation dust is allowed to
+	 * stay behind, hence the inequality rather than equality.
+	 */
+	protected static void assertPayoutConservation(Collection<OrderRecord> escrowedOrders,
+			Collection<OrderRecord> remainingOrders, TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts) {
+		Map<String, BigInteger> escrowDelta = new HashMap<>();
+		for (OrderRecord o : escrowedOrders)
+			escrowDelta.merge(o.getOfferTokenid(), BigInteger.valueOf(o.getOfferValue()), BigInteger::add);
+		for (OrderRecord o : remainingOrders)
+			escrowDelta.merge(o.getOfferTokenid(), BigInteger.valueOf(o.getOfferValue()), BigInteger::subtract);
+
+		Map<String, BigInteger> paid = new HashMap<>();
+		for (TreeMap<String, BigInteger> byToken : payouts.values())
+			for (Entry<String, BigInteger> e : byToken.entrySet())
+				paid.merge(e.getKey(), e.getValue(), BigInteger::add);
+
+		for (Entry<String, BigInteger> e : paid.entrySet()) {
+			BigInteger available = escrowDelta.getOrDefault(e.getKey(), BigInteger.ZERO);
+			if (e.getValue().compareTo(available) > 0)
+				throw new InvalidTransactionDataException("Order payout conservation violated for token " + e.getKey()
+						+ ": paid " + e.getValue() + " > escrowed " + available);
+		}
+	}
+
+	protected Transaction createOrderPayoutTransaction(Block block,
 			TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts) {
 		Transaction tx = new Transaction(networkParameters);
 		for (Entry<ByteBuffer, TreeMap<String, BigInteger>> payout : payouts.entrySet()) {

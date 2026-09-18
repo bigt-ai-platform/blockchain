@@ -45,14 +45,13 @@ import net.bigtangle.script.Script;
 import net.bigtangle.server.config.ServerConfiguration;
 import net.bigtangle.server.data.Contractresult;
 import net.bigtangle.server.service.base.handler.ContractExecutorRegistry;
-import net.bigtangle.server.service.base.handler.OrderExecutorRegistry;
 import net.bigtangle.server.service.base.handler.SolidityContext;
 import net.bigtangle.server.data.Orderresult;
 import net.bigtangle.server.service.CacheBlockService;
 import net.bigtangle.store.BlockStoreInterface;
 
 public class ServiceBaseConnect extends ServiceBaseConfirmation
-		implements net.bigtangle.server.service.base.handler.OrderMatchingSupport {
+		implements net.bigtangle.server.service.base.handler.ContractConnectSupport {
 
 	private static final Logger logger = LoggerFactory.getLogger(ServiceBaseConnect.class);
 

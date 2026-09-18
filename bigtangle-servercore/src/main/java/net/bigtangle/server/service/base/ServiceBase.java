@@ -585,8 +585,9 @@ public abstract class ServiceBase {
 			txs.add(virtualTx);
 			connectUTXOs(block, txs, blockStore);
 		} catch (BlockStoreException e) {
-			// Expected after reorgs
-			// logger.warn("Probably reinserting reward: ", e);
+			// Expected after reorgs, but log at debug so genuine double-connect
+			// errors stay traceable instead of being silently dropped.
+			logger.debug("Skipped re-connecting virtual UTXO for block " + block.getHash() + ": " + e.getMessage(), e);
 		}
 	}
 

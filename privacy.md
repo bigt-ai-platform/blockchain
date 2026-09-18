@@ -33,9 +33,11 @@ The first implementation therefore requires:
 - normal UTXO ownership and value-conservation checks for every payout; and
 - confirmed service reserves sufficient for every accepted liability.
 
-The design borrows only the order payout's output aggregation behavior from
-`ServiceBaseOrder` and `OrderMatchingEngine`. Transaction creation must use
-ordinary spendable inputs.
+The design must not borrow the order payout's synthetic input or its
+per-beneficiary aggregation semantics. Only the deterministic output-ordering
+pattern is reusable. `OrderMatchingEngine` is currently unwired and must not be
+treated as production matching logic. Transaction creation must use ordinary
+spendable inputs.
 
 ## 3. Trust and Privacy Boundary
 
@@ -263,7 +265,7 @@ Without these rules, later spending can undo the privacy gained by batching.
 | --- | --- |
 | Fresh keys | `PQKey`; add wallet issuance, persistence and recovery |
 | Address validation | Reuse `ServiceBaseCheck` key/address consistency checks |
-| Output aggregation | Borrow grouping behavior from `ServiceBaseOrder` and `OrderMatchingEngine` |
+| Output aggregation | Borrow only deterministic ordering from `ServiceBaseOrder`; aggregate by denomination, not beneficiary; do **not** reuse `OrderMatchingEngine` (unwired) or the synthetic payout input |
 | Transaction creation | New standard transaction path using real signed UTXOs |
 | Private request | New service-side payload; never serialize it as `OrderOpenInfo` |
 | Accounting | Per-token asset, liability, reservation, payout and refund ledger |

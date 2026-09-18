@@ -75,7 +75,6 @@ import net.bigtangle.server.data.TransactionStatus;
 import net.bigtangle.server.data.TransactionStatusRecord;
 import net.bigtangle.server.service.base.handler.ContractConnectSupport;
 import net.bigtangle.server.service.base.handler.ContractExecutorRegistry;
-import net.bigtangle.server.service.base.handler.OrderExecutorRegistry;
 import net.bigtangle.server.service.base.handler.SolidityContext;
 import net.bigtangle.server.data.OrderMatchingResult;
 import net.bigtangle.server.data.Orderresult;
@@ -2136,7 +2135,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 		blockStore.updateOrderSpent(actualCalculationResult.getSpentOrders());
 		// Set virtual outputs confirmed
-		confirmVirtualCoinbaseTransaction(block, true, blockStore);
+		syncVirtualOutputConfirmation(block, true, blockStore);
 		// Set new orders confirmed
 
 		blockStore.updateOrderConfirmed(actualCalculationResult.getRemainingOrders(), true);
@@ -2157,7 +2156,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		}
 		blockStore.updateOrderSpent(updateOrder);
 		// Set virtual outputs unconfirmed
-		confirmVirtualCoinbaseTransaction(block, false, blockStore);
+		syncVirtualOutputConfirmation(block, false, blockStore);
 		blockStore.updateOrderConfirmed(matchingResult.getRemainingOrders(), false);
 		// Update the matching history in db
 		removeMatchingEvents(matchingResult.getOutputTx().getHash(), blockStore);
@@ -2356,7 +2355,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	public void confirmReward(BlockWrap block, boolean confirm, BlockStoreInterface blockStore)
 			throws BlockStoreException {
 		// Set virtual reward tx outputs confirmed
-		confirmVirtualCoinbaseTransaction(block.getBlock(), confirm, blockStore);
+		syncVirtualOutputConfirmation(block.getBlock(), confirm, blockStore);
 
 		// The beacon's own txreward row may be missing on a reconnect of a
 		// stored-but-archived beacon (row rebuilt by solidifyReward in the same
@@ -2576,7 +2575,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		cacheBlockService.evictBlockEvaluation(block.getHash());
 	}
 
-	private void confirmVirtualCoinbaseTransaction(Block block, boolean confirmation, BlockStoreInterface blockStore)
+	private void syncVirtualOutputConfirmation(Block block, boolean confirmation, BlockStoreInterface blockStore)
 			throws BlockStoreException {
 
 		// Output confirmation is derived from the block's confirmed state
