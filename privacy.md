@@ -1,365 +1,310 @@
-# Bigtangle Privacy: Unlinkable Payments
-
-This document specifies how to let a user **pay to another address so that the
-on-chain payment can no longer be tied back to the address that funded it** —
-i.e. break the payer → payee link — and reviews **Zcash** privacy features as
-the reference design.
-
-> Status: design proposal. Nothing in this document is implemented yet.
-> Existing privacy-relevant hooks already reserved in the codebase:
-> `bigtangle-core/src/main/java/net/bigtangle/core/Transaction.java:171` and
-> `bigtangle-core/src/wallet.proto:284` ("privacy boosting/mixing").
-
----
+# Bigtangle Private Batch Payout
 
 ## 1. Goal
 
-Today every Bigtangle transfer is fully transparent: a UTXO transaction names
-the sender's input(s) and the recipient's output address in the clear, and the
-amount is visible. Anyone can walk the transaction graph.
+This design lets a user move funds from an existing address to a fresh address
+controlled by the same wallet while reducing deterministic linkage by a
+passive chain observer.
 
-The target property is **unlinkability between the funding address and the
-destination address** for a chosen payment:
+The service combines compatible requests into ordinary, collateralized payout
+transactions. It may reuse the order engine's beneficiary aggregation pattern,
+but every payout must spend real, confirmed UTXOs with normal signatures.
 
-- The recipient (and any chain observer) cannot tell which address funded the
-  payment.
-- The payer's remaining funds (change) do not re-link to the payment.
-- The payment still verifies under the chain's post-quantum (PQ) rules.
+This is a trusted privacy service, not anonymous or trustless payment:
 
-This is *not* the same as full value privacy. We separate three properties and
-handle them in phases:
+- the service knows each deposit-to-payout mapping;
+- the chain still reveals token IDs, amounts and timing;
+- sufficiently uniform batches obscure one exact mapping but do not prevent
+   statistical analysis; and
+- the service can censor, delay or steal funds while it has custody.
 
-| Property | Meaning | Phase |
-| --- | --- | --- |
-| **Sender↔receiver unlinkability** | Payment cannot be tied to the funding address | 1–2 |
-| **Anonymity set** | Payment hides among N equal users | 3 |
-| **Value / full privacy** | Amounts and both parties hidden | 4 |
+## 2. Safety Decision
 
----
+Private payouts MUST NOT use the existing synthetic order-payout input. The
+current order payout is backed by public order state from which validators can
+derive the outputs. Validators cannot derive private payout requests, so an
+operator-authorized synthetic input would give the operator mint-like power.
 
-## 2. Current state — what leaks
+The first implementation therefore requires:
 
-- **UTXO + P2PKH.** An input reveals the spender's public key/address; an output
-  reveals the recipient address. Amounts are public (`Coin`).
-- **Change re-links.** Change outputs are sent back to the sender's own wallet
-  address, which directly joins input and output in the graph.
-- **Address reuse.** Reusing a receive address clusters all payments to it.
-- **Deterministic derivation.** `KeyChainGroup.freshAddress(...)`
-  (`bigtangle-core/.../wallet/KeyChainGroup.java:246`) exists but is used mainly
-  for change, not for per-invoice receive addresses.
-- **Post-quantum keys.** Addresses are now 35-byte `PQAddress` values committing
-  to an ML-DSA-87 `KeyBundle` (`crypto/pq/PQAddress.java`), not 20-byte
-  hash160. Any privacy scheme must work with ML-DSA, not ECDSA.
+- no consensus changes;
+- no synthetic, zero-hash or coinbase-like payout input;
+- no reuse of the public `OrderOpenInfo` payload;
+- normal UTXO ownership and value-conservation checks for every payout; and
+- confirmed service reserves sufficient for every accepted liability.
 
----
+The design borrows only the order payout's output aggregation behavior from
+`ServiceBaseOrder` and `OrderMatchingEngine`. Transaction creation must use
+ordinary spendable inputs.
 
-## 3. Zcash privacy features — review
+## 3. Trust and Privacy Boundary
 
-Reference: [ZIP index](https://zips.z.cash/) and the Zcash address/value-pool
-documentation.
+### Hidden from a passive chain observer
 
-| Zcash feature | What it does | Status |
-| --- | --- | --- |
-| **Transparent addresses (t-addr)** | Bitcoin-like; sender, receiver and value public | Shipped |
-| **Sprout shielded pool (z-addr, `zc…`)** | zk-SNARK shielded notes; legacy | Shipped, being retired |
-| **Sapling shielded pool (`zs…`)** | Groth16 zk-SNARK over BLS12-381; ~90% smaller proofs, HD support | Shipped |
-| **Orchard shielded pool** | Halo 2 recursive proofs (no trusted setup), Pallas/Vesta curves | Shipped (NU5) |
-| **Shielded notes + nullifiers** | Notes in a Merkle tree; nullifiers prevent double-spend without revealing which note | Core mechanism |
-| **Encrypted memos** | 512-byte memo attached to a shielded output (ZIP-302) | Shipped |
-| **Viewing keys** | Separate spend vs. view authority; selective disclosure / audit (ZIP-310) | Shipped |
-| **Unified Addresses / UIVKs** | One address encoding multiple receivers across pools (ZIP-316) | Active |
-| **Value pools + turnstile** | Publicly track total value per pool; reject negative pool balance (ZIP-209/211/219) | Shipped |
-| **Shielding / deshielding** | t→z reveals value at sender end; z→t reveals at receiver end | Inherent tradeoff |
-| **Sprout→Sapling migration** | Turnstile migration path (ZIP-308) | Active |
-| **Shielded coinbase** | Allow coinbase to shielded output (ZIP-213) | Shipped |
-| **Orchard temporary mitigation** | Vulnerability mitigation (NU6.2 / ZIP-257) | Active |
-| **Quantum recoverability** | Proposals to make some funds PQ-recoverable (ZIP-2005/2007) | Proposed |
+- An explicit pointer from one deposit outpoint to one payout output.
+- Reuse of the user's previous address in the payout.
+- Private request identifiers and beneficiary registration data.
 
-### 3.1 What we should borrow
+### Visible or inferable
 
-- **Shielded note + nullifier model** for full privacy (Phase 4).
-- **Value pools + turnstile** as a supply-integrity invariant — Bigtangle already
-  has a fixed supply, so a per-pool accounting check maps cleanly.
-- **Viewing keys** for auditability/compliance without giving up spend authority.
-- **Unified address** idea: one user-facing string that can route to transparent
-  or private receivers, so users do not have to choose a "privacy mode" manually.
-- **Memos** already exist as a concept in `Transaction` (`MemoInfo`), so an
-  encrypted-memo convention is natural.
+- Deposits into service-controlled addresses.
+- Payout transaction inputs, outputs, token IDs, amounts and timing.
+- Likely mappings for rare tokens, unique values or small batches.
+- Ownership revealed by later address reuse or output consolidation.
 
-### 3.2 Critical finding — Zcash privacy is not post-quantum
+### Known to the service
 
-Zcash's privacy rests on **elliptic-curve / pairing cryptography**:
+- The exact deposit outpoint and payout address.
+- Token, amount, request time and payout time.
+- Network or account metadata that the client exposes.
 
-- Sapling uses **Groth16 over BLS12-381**.
-- Orchard uses **Halo 2 over Pallas/Vesta**.
-- Stealth-style one-time addresses (see Phase 2) traditionally use **ECDH on
-  secp256k1**.
+Service compromise can disclose all retained mappings. Request records and
+logs must therefore be minimized, encrypted at rest, access-controlled and
+deleted after the payout, refund and reorganization windows expire.
 
-None of these are post-quantum. Bigtangle signs with **ML-DSA-87 (FIPS 204)**
-and deliberately offers an **SLH-DSA-SHA2-256s** backstop
-(`docs/technical.md`, "Post-Quantum Security"). A naive port of Zcash would
-introduce a non-PQ break: an attacker with a quantum computer could forge
-shielded proofs or recover one-time-address secrets, even though the signatures
-remain secure. **Any shielded design must use a PQ-friendly proof system**
-(hash-based STARKs, or a lattice-based proof) rather than Groth16/Halo 2. This
-is the single most important constraint and is why Phase 4 is explicitly
-deferred.
+## 4. Protocol
 
-Zcash itself is only beginning to address this (ZIP-2005/2007 are still
-proposals), which reinforces that this is an open problem, not a drop-in.
+### 4.1 Obtain a signed quote
 
----
+Before accepting funds, the service returns a signed quote containing:
 
-## 4. Design options (phased)
-
-### Phase 1 — Address hygiene (no consensus change)
-
-Cheapest, immediate, wallet-only:
-
-1. **One-time receive address per invoice.** Each payment request generates a
-   fresh `PQKey`/`PQAddress`; never reuse a receive address.
-2. **Fresh change address per transaction.** Route change to a new key, not the
-   input address.
-3. **Avoid exact-amount correlation** in the UI (rounding/consolidation policy).
-
-Limits: no anonymity set — a chain analyst can still cluster keys if they can
-link derivation, and the funding address is still visible as an input.
-
-### Phase 2 — One-time output addresses ("pay to another address")
-
-Make the output of a payment be a **fresh, unlinkable one-time address** derived
-by the sender for the recipient. This is the concrete meaning of "pay to another
-address to break the payment from address": the funding input and the destination
-output never share a visible address, and the destination address is not the
-recipient's published address.
-
-Classic design (DKSAP / stealth addresses):
-
-```
-recipient publishes:  scanPub, spendPub          (meta-address)
-sender:  shared   = ECDH(ephemeralPriv, scanPub)
-         oneTime  = spendPub + H(shared)·G
-         output   = P2PKH(oneTime)
-         emits    = ephemeralPub
-recipient: shared = ECDH(scanPriv, ephemeralPub)
-         oneTime  = spendPriv + H(shared)
-         -> detects and spends the output
+```text
+protocolVersion
+networkId
+serviceId
+quoteId
+depositAddress
+tokenId
+depositAmount
+payoutAmount
+fee
+minimumBatchOutputs
+expiry
 ```
 
-**PQ adaptation (required for this chain):** replace ECDH with a **KEM**
-(ML-KEM-768/1024, FIPS 203). The sender encapsulates to the recipient's KEM
-public key, derives a one-time ML-DSA key from the shared secret via
-`PQKeyDerivation`, and commits the KEM ciphertext (plus any ephemeral material)
-in the output metadata. The recipient decapsulates, derives the same one-time
-key, and detects/spends. The on-chain output is a normal P2PKH to a one-time
-`PQAddress`; the sender's input address and the recipient's published address
-never appear together.
+The quote prevents a network intermediary from substituting the deposit
+destination or payout terms. The service must reject expired or previously used
+quotes.
 
-Breaks: sender→receiver link, and receive-address reuse.
-Does not hide: amount, timing, or the funding input itself.
+### 4.2 Create and persist fresh keys
 
-### Phase 3 — CoinJoin / equal-output mixing (anonymity set)
+The wallet creates fresh payout and refund keys before broadcasting a deposit:
 
-Combine inputs from several payers into one transaction with **equal-value
-outputs**, so the mapping input→output is hidden among `N` participants:
+```text
+payoutKey      = PQKey.createNew()
+payoutPubKey   = payoutKey.getPubKey()
+payoutAddress  = payoutKey.toAddress(network)
+refundKey      = PQKey.createNew()
+refundPubKey   = refundKey.getPubKey()
+refundAddress  = refundKey.toAddress(network)
+requestNonce   = random(32 bytes)
+```
 
-- Works with the existing UTXO + ML-DSA verification (no new cryptography).
-- Coordinator-based (like Wasabi) or Chaumian blind-signature coordinator
-  (like JoinMarket).
-- `Purpose` enum already reserves a "mixing" value; add
-  `PRIVACY_MIX` to `Transaction.Purpose` and `wallet.proto`.
-- Anonymity set = number of participants; requires wallet UX, round scheduling,
-  and mempool policy (no re-admission of mixed txs — already relevant to
-  `mempool` handling).
+The wallet must persist or back up both private keys before funds leave the
+existing address. Neither fresh address may be reused for another request.
 
-### Phase 4 — Shielded pool (Zcash-style, long-term)
+### 4.3 Deposit and submit the private request
 
-Notes committed to a Merkle tree, nullifiers for double-spend prevention, and a
-proof of balance. Gives sender + receiver + value privacy. **Only viable with a
-PQ-friendly proof system**; otherwise it weakens the chain's PQ guarantee. Needs
-consensus, store and value-pool changes (turnstile accounting).
+The user sends the quoted amount to the service deposit address using a normal
+transaction. After the transaction ID is known, the wallet submits this request
+over an authenticated encrypted channel:
 
----
+```text
+protocolVersion
+networkId
+serviceId
+quoteId
+depositOutpoint
+tokenId
+depositAmount
+payoutAmount
+payoutPubKey
+payoutAddress
+refundPubKey
+refundAddress
+expiry
+requestNonce
+requestSignature
+```
 
-## 5. Recommended path
+`requestSignature` is a domain-separated signature over the canonical encoding
+of every preceding field. It must be made by a key authorized by a funding
+input. The service verifies that:
 
-| Phase | Deliverable | Consensus change | Privacy gained |
-| --- | --- | --- | --- |
-| 1 | Fresh receive + change addresses | No | Prevents clustering/reuse |
-| 2 | PQ one-time output addresses | Output format / wallet scan | Breaks payer→payee link |
-| 3 | CoinJoin rounds | Mempool + tx purpose | Anonymity set |
-| 4 | Shielded pool (PQ proofs) | Full consensus | Value + both parties |
+- the signature, network, service and quote are valid;
+- the payout and refund addresses match their public keys;
+- the finalized deposit matches the quote, token and amount;
+- the outpoint, quote and nonce have not been accepted before; and
+- the payout and refund keys differ from known funding and change keys.
 
-Ship 1 → 2 → 3. Treat 4 as a separate research track gated on a PQ proof system.
+The service returns a signed receipt over the request hash and accepted terms.
+The request, fresh keys and receipt MUST NOT appear in the deposit transaction,
+memo or any public identifier.
 
----
+### 4.4 Record a collateralized liability
 
-## 6. Risks and value review
+After the required confirmation depth, the service records exactly one pending
+liability for the deposit outpoint. Accounting is independent for every token:
 
-Assessment of each phase. Value is measured against the goal in §1; risk is
-engineering, operational, and cryptographic.
+```text
+confirmedAssets[token] >= pending[token]
+                                    + reserved[token]
+                                    + refundable[token]
+```
 
-| Feature | Value | Biggest risk | Recommendation |
-| --- | --- | --- | --- |
-| P1 Address hygiene | Low–Med (hygiene, not privacy) | False sense of privacy | Do now, label honestly |
-| P2 PQ one-time addresses | High (breaks payer→payee link) | O(chain) scan cost + metadata fingerprint | Do, but design scan/metadata first |
-| P3 CoinJoin | Highest real anonymity | Liquidity/coordination + amount fingerprinting | Do, hardest operational problem |
-| P4 Shielded pool | Highest ceiling (full privacy) | Consensus rewrite + non-PQ proofs | Defer to research track |
+A request follows one idempotent state path:
 
-### 6.1 Phase 1 — Address hygiene
+```text
+quoted -> deposited -> pending -> reserved -> paid
+                                                         |         |
+                                                         +------> refunded
+```
 
-- **Value:** Free (no consensus change). Removes address reuse and change
-  linkage, the two easiest deanonymization wins.
-- **Risks:** Anonymity set stays 1 — inputs still name the funder, amounts are
-  public, and the wallet still queries the server by address. Users may believe
-  they are "private" when they are only "not reused." Key sprawl complicates
-  backup and UX.
-- **Verdict:** Necessary hygiene, not privacy. Ship it, but do not market it as
-  anonymity.
+Database uniqueness constraints must prevent duplicate acceptance, payout and
+refund. Moving requests to `reserved` and reserving payout UTXOs occur in one
+atomic operation so concurrent batch builders cannot spend the same balance.
 
-### 6.2 Phase 2 — PQ one-time output addresses
+### 4.5 Build a payout batch
 
-- **Value:** Delivers the stated goal: the funding address and the recipient's
-  published address never co-occur, and every payment lands on a unique output.
-  ML-KEM (FIPS 203) keeps it post-quantum.
-- **Risks:**
-  - **Scanning scalability is the killer.** The recipient must trial-decapsulate
-    every output. ML-KEM-768 ciphertexts are ~1.1 KB on top of already-large
-    ML-DSA keys. That is O(chain) work per wallet and a real DoS/UX problem;
-    needs view tags or a fuzzy filter.
-  - **Metadata fingerprint.** If the KEM ciphertext/ephemeral data is visible,
-    stealth payments self-identify, shrinking the anonymity set to "stealth
-    users."
-  - **Scan-key compromise** retroactively links all incoming payments (privacy,
-    not spend authority).
-  - **Amount and timing remain public**, so the link is broken only against the
-    published address.
-  - **Derivation safety:** one-time ML-DSA keys derived from KEM secrets must be
-    strictly domain-separated to avoid key reuse.
-- **Verdict:** High value for link-breaking; the engineering risk is scan
-  scalability, not the cryptography.
+Each batch contains one token and one payout denomination. A batch is eligible
+only when:
 
-### 6.3 Phase 3 — CoinJoin
+- it has at least `MIN_BATCH_OUTPUTS` compatible requests;
+- all beneficiary outputs have the same value;
+- no change or user-specific fee output joins the anonymity set;
+- a bounded randomized delay has elapsed; and
+- enough confirmed service UTXOs have been reserved.
 
-- **Value:** The only phase that gives a genuine anonymity set, and it needs no
-  new cryptography — existing ML-DSA signatures suffice. The `Purpose` enum
-  already reserves a mixing slot.
-- **Risks:**
-  - **Liquidity/coordination:** a centralized coordinator is a trust,
-    censorship and metadata chokepoint; decentralized coordination is unsolved
-    in practice.
-  - **Amount fingerprinting** defeats it unless outputs are equal fixed
-    denominations.
-  - **PQ size blow-up:** N inputs × ~2.5 KB ML-DSA material makes rounds large
-    and verification-heavy (even at ~306 µs/verify).
-  - **Mempool policy** (mixed-tx re-admission, fees) plus griefing/DoS.
-  - Regulatory perception.
-- **Verdict:** Best real anonymity per unit of cryptography, but the blocker is
-  liquidity and coordination, not math.
+Participant count is not a guaranteed anonymity set because one party may
+control several requests. Product language must report the observable output
+count and must not claim that all participants are independent.
 
-### 6.4 Phase 4 — Shielded pool
+The payout is a standard transaction:
 
-- **Value:** Sender + receiver + value privacy; matches Zcash's strongest
-  property.
-- **Risks:** Essentially a second protocol. New commitment/nullifier stores,
-  value-pool accounting (a bug means inflation), huge audit surface, and — the
-  showstopper — **no mature post-quantum zk proof**. Groth16/Halo 2 would
-  silently downgrade the chain's PQ guarantee; hash-based STARKs are PQ but
-  large and slow. Nullifier-set growth and O(chain) wallet scanning persist.
-- **Verdict:** Highest ceiling, highest cost. Keep as a research track until a
-  PQ proof system is production-viable.
+```text
+inputs:  confirmed service-controlled UTXOs with valid signatures
+outputs: equal-value outputs to fresh beneficiary PQ public keys
+change:  service-controlled change, if unavoidable
+memo:    none
+```
 
-### 6.5 Cross-cutting risks
+Payout inputs should come from a mature pooled reserve rather than directly
+from the request's deposit when liquidity permits. Deposit sweeps and reserve
+replenishment must not preserve request order or immediately mirror one deposit
+into one payout.
 
-- **Wallet→server query leakage.** Perfect on-chain privacy is undone if the
-  server sees which addresses you query. All phases inherit this.
-- **Network layer.** Broadcast IP links a tx to a user; needs Tor/Dandelion-style
-  propagation.
-- **Post-quantum erosion.** P2/P4 both tempt EC primitives (ECDH, pairings); the
-  ML-KEM adaptation is mandatory, not optional.
-- **Anonymity-set paradox.** Early adoption makes private users *more*
-  identifiable.
-- **Compliance.** Privacy features attract AML/KYC scrutiny; viewing keys are
-  the pressure valve.
+Outputs are sorted canonically by their serialized bytes so request arrival
+order is not leaked accidentally. No deposit tag, request nonce, outpoint,
+account identifier or privacy marker may be serialized.
 
-### 6.6 Bottom line
+### 4.6 Fees
 
-- **P1 is cheap hygiene, not privacy** — ship it, but do not sell it as
-  anonymity.
-- **P2 is the right answer to the literal request**, contingent on solving scan
-  scalability and not leaking stealth metadata.
-- **P3 buys the most real anonymity per unit of cryptography**, but liquidity
-  and coordination are the gating factors.
-- **P4 stays a research track** until a PQ proof system is production-viable;
-  shipping it today would contradict the chain's core PQ claim.
+The signed quote defines a fixed fee for the denomination. The service pays the
+network transaction fee from its own reserve. For non-BIG token payouts, the
+service supplies any required BIG fee input; users must not create a separate
+fee transaction linked to their request.
 
----
+Fees, service revenue and network costs are separate ledger entries and are not
+deducted from another token's reserve.
 
-## 7. Code touch points (proposed)
+### 4.7 Finalization and reorganization
 
-| Area | File / symbol |
+A request becomes `paid` only after the payout transaction reaches the required
+confirmation depth. The stored record includes its transaction ID and output
+index.
+
+A reorganization reverses each affected transition exactly once. It releases
+reserved inputs or returns requests to `pending` without duplicating assets,
+liabilities or payouts.
+
+## 5. Expiry and Refunds
+
+Every quote has a maximum queue time. If a qualifying batch does not form, the
+user chooses between continued waiting and a refund. The service must never
+emit a one-user payout and describe it as private.
+
+The preferred deposit mechanism permits the service to spend before expiry and
+the user's fresh refund key to reclaim after expiry. This must use an existing,
+audited chain capability; a new script or consensus rule is out of scope for
+the first implementation.
+
+If Bigtangle cannot provide a user-enforceable timeout, refunds remain
+service-assisted and the product must disclose that funds can be lost or frozen
+if the service fails. A direct emergency refund may reveal the deposit-to-refund
+link; recovery of funds takes priority over privacy.
+
+## 6. Operational Controls
+
+- Cap the value accepted per request, token and service instance.
+- Keep deposit, payout, receipt and administrative keys separate.
+- Limit online payout reserves and replenish them under independent approval.
+- Use established chain-supported multisignature custody where available; do
+   not introduce custom threshold cryptography for the first release.
+- Reconcile confirmed UTXOs, pending liabilities, payouts, refunds and fees for
+   every token after each finalized block.
+- Stop accepting deposits automatically when reserves or reconciliation fail.
+- Rate-limit requests and reject dust to limit denial-of-service attacks.
+- Never log private keys, full signed requests or deposit-to-payout mappings in
+   general application logs.
+
+## 7. Wallet Rules
+
+- Generate and persist fresh payout and refund keys before deposit broadcast.
+- Watch every outstanding fresh address through backup and restore.
+- Keep payout outputs isolated from known coins through coin control.
+- Warn before combining payouts with funding, change or identity-linked UTXOs.
+- Avoid address queries that reveal all fresh addresses to one untrusted server.
+
+Without these rules, later spending can undo the privacy gained by batching.
+
+## 8. Implementation Touch Points
+
+| Area | Existing anchor / required work |
 | --- | --- |
-| Tx purpose (mixing reserved) | `bigtangle-core/.../core/Transaction.java:171`, `wallet.proto:284` |
-| Output construction | `TransactionOutput`, `Script` / `PQScriptUtils` |
-| Address type | `crypto/pq/PQAddress.java`, `crypto/pq/PQKeyDerivation.java` |
-| Wallet key mgmt | `wallet/KeyChainGroup.java:246` (`freshAddress`), `Wallet.pay(...)` |
-| KEM (new) | add ML-KEM (FIPS 203) alongside `crypto/pq/` |
-| L1 transfer path | `l1-payment-server/.../handler/TransferHandler.java` |
-| Mempool policy | mempool admission/requeue (mixed tx handling) |
+| Fresh keys | `PQKey`; add wallet issuance, persistence and recovery |
+| Address validation | Reuse `ServiceBaseCheck` key/address consistency checks |
+| Output aggregation | Borrow grouping behavior from `ServiceBaseOrder` and `OrderMatchingEngine` |
+| Transaction creation | New standard transaction path using real signed UTXOs |
+| Private request | New service-side payload; never serialize it as `OrderOpenInfo` |
+| Accounting | Per-token asset, liability, reservation, payout and refund ledger |
+| Wallet behavior | Monitoring, backup, restore and coin-control support |
 
----
+## 9. Verification Checklist
 
-## 8. Threat model and limitations
+- **No synthetic value:** every payout input references a confirmed spendable
+   UTXO and passes normal signature validation.
+- **Conservation:** input value covers outputs and network fees for each token;
+   service assets cover all outstanding liabilities.
+- **Request binding:** changing any signed request field invalidates its
+   signature; cross-network and cross-service replay fail.
+- **Idempotency:** one deposit outpoint can produce at most one payout or refund.
+- **Concurrency:** competing batch builders cannot reserve the same request or
+   UTXO.
+- **Fresh ownership:** payout and refund addresses are distinct, recoverable and
+   controlled only by the user's retained keys.
+- **No public mapping:** deposits and payouts serialize no private request field
+   or reversible identifier.
+- **Uniform batch:** advertised private payouts meet the configured output count
+   and denomination policy.
+- **No carry-over:** output order, memo and change do not encode request order.
+- **Fees:** service-funded BIG fees cannot be linked to one user's request.
+- **Recovery:** timeout and emergency-refund behavior is tested, including the
+   expected privacy loss.
+- **Reorganization:** deposits, reservations, payouts and refunds roll backward
+   and forward exactly once.
+- **Wallet hygiene:** tests detect address reuse and prohibited consolidation.
+- **Correlation:** simulations cover timing, rare tokens, Sybil requests,
+   reserve replenishment and later spends.
 
-- **Wallet–server leakage.** The server sees which addresses a wallet queries.
-  Perfect on-chain privacy can still be defeated by query patterns. Mitigate
-  with a local full node, batched/decoy queries, or PIR — this is out of scope
-  for Phase 1–3 but must be documented to users.
-- **Network-layer deanonymization.** Broadcast origin (IP) can link a tx to a
-  user; use Tor/Dandelion-style propagation.
-- **Amount correlation.** Distinctive amounts defeat address privacy; equal
-  amounts are what make CoinJoin work.
-- **Timing correlation.** Inputs spent together and tight timing link parties.
-- **Small anonymity sets.** Phase 2 alone gives an anonymity set of 1 (link
-  broken, but the payment is still singular). Only Phase 3/4 add real hiding.
-- **Memo leakage.** Memos must be encrypted; never put identity data in a
-  transparent memo.
-- **Fee fingerprinting.** Wallet-specific fee behavior can cluster users.
-- **Post-quantum regression.** As noted in §3.2, adopting EC/pairing privacy
-  primitives would break the chain's PQ story. Do not ship Phase 4 without a PQ
-  proof system.
+## 10. Launch Criteria
 
----
+The service is ready only when:
 
-## 9. Verification checklist
-
-- **Unlinkability test:** given a payment from address `A` to recipient meta-key
-  `R`, assert the on-chain output address is not `A`, not `R`, and is
-  re-derived differently for every payment.
-- **Stealth scan test:** recipient with `(scan, spend)` detects and spends a
-  one-time output; a third party with only the chain cannot.
-- **Change test:** change never returns to an input address.
-- **CoinJoin test:** for `N` participants, every input→output mapping is
-  consistent with all `N` permutations.
-- **PQ regression:** existing `PQCrossPlatformCompareTest`, `PQACVPVectorsTest`
-  and genesis-hash vectors must remain unchanged; ML-DSA verification unchanged.
-- **Supply invariant:** if a value-pool/turnstile model is added, assert total
-  pool value equals fixed supply and never goes negative.
-- **No plaintext memos** in private flows.
-
----
-
-## 10. References
-
-- Zcash ZIP index — https://zips.z.cash/
-- ZIP-224 Orchard Shielded Protocol; ZIP-205 Sapling
-- ZIP-316 Unified Addresses and Unified Viewing Keys
-- ZIP-310 Security Properties of Sapling Viewing Keys
-- ZIP-302 Standardized Memo Field Format
-- ZIP-209/211/219 Value pool / turnstile rules
-- ZIP-213 Shielded Coinbase; ZIP-308 Sprout→Sapling Migration
-- ZIP-257 Orchard temporary vulnerability mitigation (NU6.2)
-- ZIP-2005 / ZIP-2007 Quantum recoverability (proposals)
-- Zcash addresses and value pools — https://zcash.readthedocs.io/en/latest/rtd_pages/addresses.html
-- This repo: `docs/technical.md` (Post-Quantum Security),
-  `docs/eckey-to-pqkey-migration.md`, `blockchain.md`
+- payouts use ordinary UTXOs and require no consensus exception;
+- per-token reserves and liabilities reconcile under failure and reorganization
+   tests;
+- request signatures and receipts use canonical, domain-separated encodings;
+- timeout recovery is implemented and its custody limitation is disclosed;
+- wallet backup, restore, monitoring and coin-control tests pass; and
+- user-facing language says "trusted batch payout," not "anonymous,"
+   "untraceable" or "trustless."
