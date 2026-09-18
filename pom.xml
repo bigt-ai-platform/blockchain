@@ -125,6 +125,10 @@
 					<source>25</source>
 					<target>25</target>
 					<parameters>true</parameters>
+					<!-- Always recompile: stale classes left in target/ by IDE
+					     (Eclipse/VS Code) compilers cause phantom
+					     "Unresolved compilation problems" at test runtime. -->
+					<useIncrementalCompilation>false</useIncrementalCompilation>
 				</configuration>
 			</plugin>
 			<plugin>
