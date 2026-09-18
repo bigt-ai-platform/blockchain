@@ -7,7 +7,7 @@
     "java"
   ],
   "java.codeGeneration.useBlocks": false,
-  "java.configuration.updateBuildConfiguration": "interactive",
+  "java.configuration.updateBuildConfiguration": "disabled",
   "java.errors.unresolvedType": "ignore",
   "java.format.enabled": true,
   "java.format.settings.url": "",

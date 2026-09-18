@@ -8,8 +8,16 @@
 #
 # Public API per host (DNS A records): Caddy terminates TLS on 80/443 and
 # reverse-proxies to the local server bound on 127.0.0.1:ORDER_PORT:
-#   s1001.bigt.ai  →  https://ordereu1.bigtangle.org/
-#   s2001.bigt.ai  →  https://ordereu2.bigtangle.org/
+#   s1001.bigt.ai  →  https://ordereu1.bigtangle.org/ (:8086)
+#   s2001.bigt.ai  →  https://ordereu2.bigtangle.org/ (:8086)
+# A host may appear more than once in ORDER_HOSTS to run co-located ORDER
+# processes (each with its own API port, container, database, P2P ports,
+# validator key and consumer suffix) — e.g. a 3rd instance on s1001:
+#   ORDER_HOSTS="s1001.bigt.ai,s2001.bigt.ai,s1001.bigt.ai"
+#   ORDER_ADVERTISED="ordereu1.bigtangle.org,ordereu2.bigtangle.org,ordereu3.bigtangle.org"
+#   (ports/containers/databases/P2P ports for the co-located node auto-derive
+#   unless pinned via the ORDER_*_PORTS / ORDER_CONTAINERS / ORDER_DB_NAMES
+#   CSVs below).
 # Requires the system Caddy on each host (main Caddyfile imports
 # Caddyfile.d/*.caddy, reload via `systemctl reload caddy`).
 #
@@ -36,18 +44,45 @@
 #
 # Usage:
 #   prod-order.sh up        pull image, ensure DB, (re)start containers, verify API
+#   prod-order.sh reset     stop nodes, DROP the ordermatch databases (fresh genesis),
+#                           purge the ordermatch Kafka topics, then up (destructive — --yes)
 #   prod-order.sh status    container state + API health per host
 #   prod-order.sh logs [N]  tail container logs (default 50 lines)
 #   prod-order.sh down      stop + remove containers (databases kept)
+#
+# Genesis funding (the PoS bootstrap): a fresh ordermatch chain mints the
+# code-default genesis to the ceremony multisig, which cannot pay the
+# validator stake — and validators cannot be paid before the chain produces
+# blocks (payout needs finality, finality needs validators). Set
+# ORDER_GENESIS_CSV to a distribution CSV (address,pubkey,value — staged
+# byte-identical on every host, like prod.sh GENESIS_CSV) so the genesis
+# mints directly to the validator/issuance wallets; then stake+activate
+# (validator_common.sh phase_stake flow). ORDER is at cl=0 until its
+# validators are staked.
 #
 # Env overrides:
 #   SSH_USER SSH_OPTS JUMP_HOST, ORDER_HOSTS (default "s1001.bigt.ai,s2001.bigt.ai"),
 #   ORDER_ADVERTISED (default "ordereu1.bigtangle.org,ordereu2.bigtangle.org",
 #     same order as ORDER_HOSTS),
 #   ORDER_IMAGE (default ghcr.io/bigt-ai-platform/l1-order-server),
-#   IMAGE_TAG (default latest versioned GH tag, e.g. 0.6.3 — never `latest`),
+#   IMAGE_TAG (default latest versioned GH tag, e.g. 0.6.6 — never `latest`),
 #   ORDER_PORT (default 8086), ORDER_BIND (default 127.0.0.1 — the app is
 #   only reachable through Caddy; set 0.0.0.0 only when no Caddy is present),
+#   ORDER_PORTS (optional CSV parallel to ORDER_HOSTS pinning the API port per
+#     node; default derives 8086 for the first node on a host, 8086+N for
+#     later co-located nodes on the same host),
+#   ORDER_CONTAINERS (optional CSV parallel to ORDER_HOSTS naming the docker
+#     container per node; default l1-order-server for the first node on a
+#     host, l1-order-server-<n> for later co-located nodes),
+#   ORDER_DB_NAMES (optional CSV parallel to ORDER_HOSTS; default ordermatch
+#     for the first node on a host, ordermatch_<adv-label> for later ones —
+#     co-located nodes share the host postgres but need DISTINCT databases),
+#   ORDER_PEER_UDP / ORDER_PEER_TCP / ORDER_GOSSIP (default 30517/30518/9295 —
+#     MUST NOT collide with the L0 (30317/30318/9195…) or SOCIAL (30303)
+#     P2P ports on the same host; the old default (unset → 30303) crash-looped
+#     every order node with BindException),
+#   ORDER_PEER_UDP_PORTS / ORDER_PEER_TCP_PORTS / ORDER_GOSSIP_PORTS (optional
+#     CSVs parallel to ORDER_HOSTS for co-located nodes),
 #   CADDY_SITES_DIR (default /etc/caddy/Caddyfile.d — where per-domain site
 #   files are dropped; empty disables the Caddy step),
 #   SERVER_NET (default Mainnet), DB_NAME (default ordermatch — matches the
@@ -57,11 +92,19 @@
 #   PG_CONTAINERS (optional comma list parallel to ORDER_HOSTS pinning the
 #     postgres container per host; default auto-detects the first postgres
 #     container, which is unreliable on shared hosts),
-#   L0_REQUESTER (default http://127.0.0.1:8082, the local L0 API per host),
+#   L0_REQUESTER (optional override — by default each node's requester is the
+#     OTHER ORDER NODES (peer_list), which is what SyncBlockService needs; do
+#     NOT point it at an L0 server or the node syncs the L0 chain),
 #   ORDER_CONSUMERIDSUFFIX (optional CSV parallel to ORDER_HOSTS overriding
 #     the kafka consumerIdSuffix per node; default derives the first DNS label
 #     of each ORDER_ADVERTISED entry, e.g. ordereu1 from ordereu1.bigtangle.org),
 #   READINESS_TIMEOUT_MINUTES (default 3 — -Dbigtangle.readinessTimeoutMinutes),
+#   ORDER_GENESIS_CSV (optional distribution CSV staged to every host and
+#     mounted at /genesis.csv — a fresh DB then mints per-address instead of
+#     the ceremony multisig; REQUIRED for the PoS bootstrap, see header),
+#   ORDER_GENESIS_REMOTE (default /data/order-genesis.csv — staged CSV path),
+#   ORDER_KAFKA_CHAINS (default ordermatch — KAFKA_CHAINS for the purge step),
+#   RUN_KAFKA (default true — set false to skip the Kafka purge on reset),
 #   KAFKA_BOOTSTRAP (default the 2 prod mirrors), SERVER_APIKEY, JAVA_OPTS.
 set -euo pipefail
 
@@ -72,15 +115,32 @@ JUMP_HOST="${JUMP_HOST-}"
 ORDER_HOSTS="${ORDER_HOSTS:-s1001.bigt.ai,s2001.bigt.ai}"
 ORDER_ADVERTISED="${ORDER_ADVERTISED:-ordereu1.bigtangle.org,ordereu2.bigtangle.org}"
 ORDER_IMAGE="${ORDER_IMAGE:-ghcr.io/bigt-ai-platform/l1-order-server}"
-# Pin the latest versioned GH container tag (2026-09-05: 0.6.3); override to roll forward.
-IMAGE_TAG="${IMAGE_TAG:-0.6.3}"
+# Pin the latest versioned GH container tag (2026-09-12: 0.6.6); override to roll forward.
+IMAGE_TAG="${IMAGE_TAG:-0.6.6}"
 CONTAINER="${CONTAINER:-l1-order-server}"
 ORDER_PORT="${ORDER_PORT:-8086}"
+# Per-node API ports / container names / databases (CSVs parallel to
+# ORDER_HOSTS; empty = auto-derive for co-located nodes on one host).
+ORDER_PORTS="${ORDER_PORTS:-}"
+ORDER_CONTAINERS="${ORDER_CONTAINERS:-}"
+ORDER_DB_NAMES="${ORDER_DB_NAMES:-}"
+# P2P gossip ports: dedicated values so --network host order nodes never bind
+# the L0 (30317/30318/9195…) or SOCIAL (30303) ports on the same host.
+ORDER_PEER_UDP="${ORDER_PEER_UDP:-30517}"
+ORDER_PEER_TCP="${ORDER_PEER_TCP:-30518}"
+ORDER_GOSSIP="${ORDER_GOSSIP:-9295}"
+ORDER_PEER_UDP_PORTS="${ORDER_PEER_UDP_PORTS:-}"
+ORDER_PEER_TCP_PORTS="${ORDER_PEER_TCP_PORTS:-}"
+ORDER_GOSSIP_PORTS="${ORDER_GOSSIP_PORTS:-}"
 # 8086 is the l1-order yml default and is free on both hosts alongside the
 # L0 API (:8082) and l1-social (:8091) under --network host.
-# Bind loopback only: the public entrypoint is Caddy (TLS). This keeps the
-# plaintext HTTP port off the wire entirely.
-ORDER_BIND="${ORDER_BIND:-127.0.0.1}"
+# Bind all interfaces: peers reach each other's API over the host public IP
+# (SyncBlockService requestMissingReferenced / initsync pull chain data from
+# the requester list, which points at the other ORDER nodes). 127.0.0.1 makes
+# every cross-host requester fetch fail with Connection refused (observed) and
+# leaves Kafka as the only transport. Mutations require X-Api-Key, matching
+# the L0 deployment.
+ORDER_BIND="${ORDER_BIND:-0.0.0.0}"
 # Per-host system Caddy site directory (imported by the main Caddyfile).
 CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/Caddyfile.d}"
 SERVER_NET="${SERVER_NET:-Mainnet}"
@@ -88,15 +148,20 @@ DB_NAME="${DB_NAME:-ordermatch}"
 DB_PORT="${DB_PORT:-5432}"
 DB_USERNAME="${DB_USERNAME:-root}"
 DB_PASSWORD="${DB_PASSWORD:-test1234}"
-# Per-host postgres pinning (same order as ORDER_HOSTS).
-# Default reuses the live inventory (prod.md §10): s1001 dedicated social-pg,
-# s2001 shared l0-pg — the order nodes share those servers with the social
-# nodes under a different database (DB_NAME=ordermatch), so no new postgres
-# is needed. s1001 runs 8 pg containers, so auto-detect (first
-# postgres container) picks the wrong DB — override explicitly via env only
-# when the inventory changes.
-PG_CONTAINERS="${PG_CONTAINERS:-social-pg,l0-pg}"
-L0_REQUESTER="${L0_REQUESTER:-http://127.0.0.1:8082}"
+# Per-host postgres pinning (CSV parallel to ORDER_HOSTS; default derives
+# social-pg on s1001, l0-pg on s2001 — the order nodes share those servers
+# with the social nodes under a different database; a co-located 2nd node on
+# a host reuses that host's postgres with a DISTINCT database).
+# s1001 runs 8 pg containers, so auto-detect (first postgres container) picks
+# the wrong DB — override explicitly via env only when the inventory changes.
+PG_CONTAINERS="${PG_CONTAINERS:-}"
+L0_REQUESTER="${L0_REQUESTER:-}"
+# --server.requester is the node's CHAIN-DATA source (SyncBlockService pulls
+# missing blocks from it) — for an L1 chain that MUST be the other L1 nodes.
+# Defaulting it to the local L0 server makes the order nodes sync the L0 chain
+# into their own DBs (observed: L0 genesis + L0 beacons inserted at chainlength
+# 0/-1, then stake blocks built on the L0 head). The bridge talks to L0 via
+# ANCHOR_L0URL, which is independent.
 # Per-node kafka consumer group suffix (optional CSV parallel to ORDER_HOSTS).
 # Defaults to the first DNS label of the matching ORDER_ADVERTISED entry.
 ORDER_CONSUMERIDSUFFIX="${ORDER_CONSUMERIDSUFFIX:-}"
@@ -121,6 +186,17 @@ BRIDGE_ISSUANCE_PRIKEY="${BRIDGE_ISSUANCE_PRIKEY:-}"
 log() { echo "[prod-order] $*"; }
 die() { echo "[prod-order] FAIL: $*" >&2; exit 1; }
 
+PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Chain reset controls (see cmd_reset): drop the ordermatch databases, purge
+# the bigtangle-*-ordermatch Kafka topics (the mirror retains data forever —
+# pre-reset blocks would replay forever otherwise), then cmd_up.
+RUN_KAFKA="${RUN_KAFKA:-true}"
+ORDER_KAFKA_CHAINS="${ORDER_KAFKA_CHAINS:-ordermatch}"
+# Genesis distribution CSV (address,pubkey,value). Empty = code-default
+# genesis to the ceremony multisig (validators then cannot stake — see header).
+ORDER_GENESIS_CSV="${ORDER_GENESIS_CSV:-}"
+ORDER_GENESIS_REMOTE="${ORDER_GENESIS_REMOTE:-/data/order-genesis.csv}"
+
 IFS=',' read -ra HOSTS <<< "$ORDER_HOSTS"
 IFS=',' read -ra ADVS <<< "$ORDER_ADVERTISED"
 [ "${#HOSTS[@]}" -ge 1 ] || die "ORDER_HOSTS is empty"
@@ -130,6 +206,63 @@ if [ -n "$PG_CONTAINERS" ]; then
     IFS=',' read -ra PGCS <<< "$PG_CONTAINERS"
     [ "${#PGCS[@]}" -eq "${#HOSTS[@]}" ] || die "PG_CONTAINERS (${#PGCS[@]}) must match ORDER_HOSTS (${#HOSTS[@]})"
 fi
+# Per-node arrays (CSV, parallel to ORDER_HOSTS). Empty = derive: a host may
+# run N co-located nodes, so the FIRST node on a host keeps the single-value
+# defaults and later nodes on the same host auto-derive distinct
+# port/container/db/p2p values.
+read_csv() { # $1=varname $2=raw CSV
+    local __n="$1" __raw="$2"
+    if [ -n "$__raw" ]; then
+        IFS=',' read -ra "$__n" <<< "$__raw"
+    else
+        eval "$__n=()"
+    fi
+}
+read_csv APORTS "$ORDER_PORTS"
+read_csv CNAMES "$ORDER_CONTAINERS"
+read_csv DBNS "$ORDER_DB_NAMES"
+read_csv GUDP "$ORDER_PEER_UDP_PORTS"
+read_csv GTCP "$ORDER_PEER_TCP_PORTS"
+read_csv GGOSSIP "$ORDER_GOSSIP_PORTS"
+[ "${#APORTS[@]}" -eq 0 ] || [ "${#APORTS[@]}" -eq "${#HOSTS[@]}" ] || die "ORDER_PORTS (${#APORTS[@]}) must match ORDER_HOSTS (${#HOSTS[@]})"
+[ "${#CNAMES[@]}" -eq 0 ] || [ "${#CNAMES[@]}" -eq "${#HOSTS[@]}" ] || die "ORDER_CONTAINERS (${#CNAMES[@]}) must match ORDER_HOSTS (${#HOSTS[@]})"
+[ "${#DBNS[@]}" -eq 0 ] || [ "${#DBNS[@]}" -eq "${#HOSTS[@]}" ] || die "ORDER_DB_NAMES (${#DBNS[@]}) must match ORDER_HOSTS (${#HOSTS[@]})"
+[ "${#GUDP[@]}" -eq 0 ] || [ "${#GUDP[@]}" -eq "${#HOSTS[@]}" ] || die "ORDER_PEER_UDP_PORTS (${#GUDP[@]}) must match ORDER_HOSTS (${#HOSTS[@]})"
+[ "${#GTCP[@]}" -eq 0 ] || [ "${#GTCP[@]}" -eq "${#HOSTS[@]}" ] || die "ORDER_PEER_TCP_PORTS (${#GTCP[@]}) must match ORDER_HOSTS (${#HOSTS[@]})"
+[ "${#GGOSSIP[@]}" -eq 0 ] || [ "${#GGOSSIP[@]}" -eq "${#HOSTS[@]}" ] || die "ORDER_GOSSIP_PORTS (${#GGOSSIP[@]}) must match ORDER_HOSTS (${#HOSTS[@]})"
+for i in "${!HOSTS[@]}"; do
+    fst_host="${HOSTS[$i]}" first_idx=-1
+    for ((k2=0;k2<${#HOSTS[@]};k2++)); do
+        if [ "${HOSTS[$k2]}" = "$fst_host" ]; then first_idx="$k2"; break; fi
+    done
+    occ=$(( i - first_idx ))
+    if [ -z "${APORTS[$i]:-}" ]; then
+        if [ "$occ" -eq 0 ]; then APORTS[$i]="$ORDER_PORT"; else APORTS[$i]="$((ORDER_PORT + occ))"; fi
+    fi
+    if [ -z "${CNAMES[$i]:-}" ]; then
+        if [ "$occ" -eq 0 ]; then CNAMES[$i]="$CONTAINER"; else CNAMES[$i]="${CONTAINER}-${occ}"; fi
+    fi
+    if [ -z "${DBNS[$i]:-}" ]; then
+        if [ "$occ" -eq 0 ]; then DBNS[$i]="$DB_NAME"; else DBNS[$i]="${DB_NAME}_${ADVS[$i]%%.*}"; fi
+    fi
+    if [ -z "${GUDP[$i]:-}" ]; then
+        if [ "$occ" -eq 0 ]; then GUDP[$i]="$ORDER_PEER_UDP"; else GUDP[$i]="$((ORDER_PEER_UDP + occ*100))"; fi
+    fi
+    if [ -z "${GTCP[$i]:-}" ]; then
+        if [ "$occ" -eq 0 ]; then GTCP[$i]="$ORDER_PEER_TCP"; else GTCP[$i]="$((ORDER_PEER_TCP + occ*100))"; fi
+    fi
+    if [ -z "${GGOSSIP[$i]:-}" ]; then
+        if [ "$occ" -eq 0 ]; then GGOSSIP[$i]="$ORDER_GOSSIP"; else GGOSSIP[$i]="$((ORDER_GOSSIP + occ))"; fi
+    fi
+    # Postgres pinning default: co-located nodes share the host postgres.
+    if [ -z "${PGCS[$i]:-}" ]; then
+        case "${HOSTS[$i]}" in
+            s1001.bigt.ai) PGCS[$i]="social-pg" ;;
+            s2001.bigt.ai) PGCS[$i]="l0-pg" ;;
+            *) PGCS[$i]="" ;;
+        esac
+    fi
+done
 PKEYS=()
 if [ -n "$POS_VALIDATOR_KEYS" ]; then
     IFS=',' read -ra PKEYS <<< "$POS_VALIDATOR_KEYS"
@@ -177,7 +310,7 @@ remote() { # $1=host  rest=command
 pg_container_of() { # $1=host-index → running postgres container name (empty if none)
     local idx="$1"
     local host="${HOSTS[$idx]}"
-    if [ "${#PGCS[@]}" -gt 0 ]; then
+    if [ "${#PGCS[@]}" -gt 0 ] && [ -n "${PGCS[$idx]:-}" ]; then
         local want="${PGCS[$idx]}"
         if remote "$host" "docker ps --format '{{.Names}}' | grep -qx '$want'" 2>/dev/null; then
             printf '%s' "$want"
@@ -189,31 +322,59 @@ pg_container_of() { # $1=host-index → running postgres container name (empty i
     remote "$host" "docker ps --format '{{.Names}} {{.Image}}' | awk '\$2 ~ /postgres/ {print \$1; exit}'" 2>/dev/null || true
 }
 
-ensure_db() { # $1=host-index — CREATE DATABASE DB_NAME when absent
-    local idx="$1"
-    local host="${HOSTS[$idx]}" pgc
-    pgc="$(pg_container_of "$idx")"
-    [ -n "$pgc" ] || die "${host}: no running postgres container found"
-    log "${host}: ensuring database ${DB_NAME} (via ${pgc})"
-    remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -tc \"SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'\" | grep -q 1" \
-        || remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -c 'CREATE DATABASE ${DB_NAME};'" \
-        || die "${host}: cannot create database ${DB_NAME}"
+host_ip() { # $1=hostname → public IP (resolves s1001.bigt.ai -> 85.214.37.95)
+    getent hosts "$1" | awk '{print $1; exit}'
 }
 
-ensure_caddy() { # $1=host $2=advertised domain → write site file + reload system Caddy
-    local host="$1" adv="$2" site="${2}.caddy" clean
+peer_list() { # $1=my-index → http://ip:port of the other ORDER nodes
+    local me="$1" out=""
+    for j in "${!HOSTS[@]}"; do
+        [ "$j" = "$me" ] && continue
+        local ip
+        ip="$(host_ip "${HOSTS[$j]}")"
+        [ -n "$ip" ] || die "cannot resolve ${HOSTS[$j]}"
+        out="${out}${out:+,}http://${ip}:${APORTS[$j]}"
+    done
+    printf '%s' "$out"
+}
+
+peer_ips() { # $1=my-index → "ip:gossipPort" of the other ORDER nodes
+    local me="$1" out=""
+    for j in "${!HOSTS[@]}"; do
+        [ "$j" = "$me" ] && continue
+        local ip
+        ip="$(host_ip "${HOSTS[$j]}")"
+        [ -n "$ip" ] || die "cannot resolve ${HOSTS[$j]}"
+        out="${out}${out:+,}${ip}:${GGOSSIP[$j]}"
+    done
+    printf '%s' "$out"
+}
+
+ensure_db() { # $1=host-index — CREATE DATABASE DBNS[i] when absent
+    local idx="$1"
+    local host="${HOSTS[$idx]}" pgc dbn="${DBNS[$idx]}"
+    pgc="$(pg_container_of "$idx")"
+    [ -n "$pgc" ] || die "${host}: no running postgres container found"
+    log "${host}: ensuring database ${dbn} (via ${pgc})"
+    remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -tc \"SELECT 1 FROM pg_database WHERE datname='${dbn}'\" | grep -q 1" \
+        || remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -c 'CREATE DATABASE ${dbn};'" \
+        || die "${host}: cannot create database ${dbn}"
+}
+
+ensure_caddy() { # $1=host $2=advertised domain $3=api-port → write site file + reload system Caddy
+    local host="$1" adv="$2" port="$3" site="${2}.caddy" clean
     clean="${adv//./-}"
     if [ -z "$CADDY_SITES_DIR" ]; then
         log "${host}: Caddy step disabled (CADDY_SITES_DIR empty)"
         return 0
     fi
     if ! remote "$host" "command -v caddy >/dev/null 2>&1 && systemctl is-active caddy >/dev/null 2>&1"; then
-        log "WARN ${host}: no active system Caddy — leaving ${adv} on plain http://:${ORDER_PORT}"
+        log "WARN ${host}: no active system Caddy — leaving ${adv} on plain http://:${port}"
         return 0
     fi
     remote "$host" "cat > ${CADDY_SITES_DIR}/${site} <<'EOF'
 ${adv} {
-    reverse_proxy 127.0.0.1:${ORDER_PORT}
+    reverse_proxy 127.0.0.1:${port}
     header {
         Strict-Transport-Security \"max-age=31536000; includeSubDomains; preload\"
         X-Content-Type-Options \"nosniff\"
@@ -231,9 +392,33 @@ EOF" || die "${host}: cannot write ${CADDY_SITES_DIR}/${site}"
     remote "$host" "systemctl reload caddy" || die "${host}: caddy reload failed"
 }
 
+# Stage the genesis CSV byte-identical on a host (scp) for a ro mount.
+ensure_genesis() { # $1=host
+    local host="$1"
+    if [ -z "${ORDER_GENESIS_CSV:-}" ]; then
+        log "${host}: genesis distribution disabled (ORDER_GENESIS_CSV empty)"
+        return 1
+    fi
+    if [ ! -f "$ORDER_GENESIS_CSV" ]; then
+        log "WARN ${host}: genesis CSV not found: ${ORDER_GENESIS_CSV} — starting with code-default genesis"
+        return 1
+    fi
+    # shellcheck disable=SC2029
+    scp $SSH_OPTS -q -o StrictHostKeyChecking=accept-new "$ORDER_GENESIS_CSV" "${SSH_USER}@${host}:${ORDER_GENESIS_REMOTE}" \
+        || die "${host}: cannot stage genesis CSV"
+    remote "$host" "chmod 644 ${ORDER_GENESIS_REMOTE}"
+    log "${host}: staged ${ORDER_GENESIS_CSV##*/} -> ${ORDER_GENESIS_REMOTE}"
+}
+
 start_one() { # $1=host-index
     local idx="$1"
     local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}"
+    local port="${APORTS[$idx]}" cname="${CNAMES[$idx]}" dbn="${DBNS[$idx]}"
+    local gudp="${GUDP[$idx]}" gtcp="${GTCP[$idx]}" ggossip="${GGOSSIP[$idx]}"
+    local pos_peers gossip_seeds requester
+    pos_peers="$(peer_list "$idx")"
+    gossip_seeds="$(peer_ips "$idx")"
+    requester="${L0_REQUESTER:-$pos_peers}"
     local pk="" csfx=""
     if [ "${#PKEYS[@]}" -gt 0 ]; then
         pk="${PKEYS[$idx]}"
@@ -252,8 +437,8 @@ start_one() { # $1=host-index
     if ! getent hosts "$adv" >/dev/null 2>&1; then
         log "WARN: ${adv} does not resolve locally — create the DNS A record"
     fi
-    log "${host} (${adv}): starting ${CONTAINER} bound to ${ORDER_BIND}:${ORDER_PORT} (requester=${L0_REQUESTER})"
-    remote "$host" "docker rm -f ${CONTAINER} >/dev/null 2>&1 || true"
+    log "${host} (${adv}): starting ${cname} bound to ${ORDER_BIND}:${port} (db=${dbn}, p2p=${gudp}/${gtcp}/${ggossip}, requester=${requester})"
+    remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
     # Secrets travel as env vars, never CLI args (visible in ps).
     # Validator mode: POS_VALIDATOR_KEY (or the per-host POS_VALIDATOR_KEYS
     # entry) enables PoS duties (dutyEnabled defaults true once a key is set).
@@ -267,6 +452,17 @@ start_one() { # $1=host-index
     fi
     local bridge_env=""
     local chainl_args=""
+    # Genesis distribution: a chain minted from a per-address CSV needs that
+    # file for its WHOLE lifetime (the server recomputes the genesis at
+    # runtime), so stage when given and mount whenever present on the host —
+    # an `up` can never silently drop the mount.
+    local genesis_mount="" genesis_arg=""
+    ensure_genesis "$host" || true
+    if remote "$host" "test -f ${ORDER_GENESIS_REMOTE}"; then
+        genesis_mount="-v ${ORDER_GENESIS_REMOTE}:/genesis.csv:ro"
+        genesis_arg="-Dbigtangle.genesis.csv=/genesis.csv"
+        log "${host} (${adv}): genesis distribution mounted from ${ORDER_GENESIS_REMOTE}"
+    fi
     if [ -n "${BRIDGE_VAULT_PUBKEY:-}" ]; then
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${BRIDGE_VAULT_PUBKEY}' -e ANCHOR_L0URL='${BRIDGE_L0_URL:-https://eu1.bigtangle.org}'"
         # The L1 PegInWatcher only mints when chainlength scheduling is active.
@@ -281,32 +477,38 @@ start_one() { # $1=host-index
             log "WARN ${host} (${adv}): bridge enabled WITHOUT issuance keys — finalized peg-ins will be skipped"
         fi
     fi
-    remote "$host" "docker run -d --name ${CONTAINER} --network host --restart unless-stopped" \
+    remote "$host" "docker run -d --name ${cname} --network host --restart unless-stopped" \
         "--init --stop-timeout 30" \
-        "-e HEALTHCHECK_PORT=${ORDER_PORT}" \
+        "-e HEALTHCHECK_PORT=${port}" \
         "-e SERVER_APIKEY='${SERVER_APIKEY:-}'" \
         "-e JAVA_OPTS='${JAVA_OPTS}'" \
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "${validator_env}" \
         "${bridge_env}" \
+        "${genesis_mount}" \
         "--entrypoint java ${ORDER_IMAGE}:${IMAGE_TAG}" \
-        "${JAVA_OPTS} --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -jar /app/app.jar" \
-        "--server.port=${ORDER_PORT}" "--server.address=${ORDER_BIND}" "--server.net=${SERVER_NET}" \
-        "--server.requester=${L0_REQUESTER}" \
-        "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${DB_NAME}" \
+        "${JAVA_OPTS} --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} ${genesis_arg} -jar /app/app.jar" \
+        "--server.port=${port}" "--server.address=${ORDER_BIND}" "--server.net=${SERVER_NET}" \
+        "--server.requester=${requester}" \
+        "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${dbn}" \
         "--db.username=${DB_USERNAME} --db.password=${DB_PASSWORD}" \
         "--server.createtable=true" \
         "--kafka.bootstrapServers=${KAFKA_BOOTSTRAP}" \
+        "--peer.udpPort=${gudp} --peer.tcpPort=${gtcp} --gossip.port=${ggossip}" \
+        "--gossip.peers=${gossip_seeds}" \
+        "--service.schedule.chainlength=true --service.schedule.blockbatch=true" \
+        "--service.schedule.microbatch=true --service.schedule.initsync=true" \
+        "--pos.gossipPeers=${pos_peers}" \
         "${chainl_args}" \
         ">/dev/null" \
         || die "${host}: container start failed"
-    ensure_caddy "$host" "$adv"
+    ensure_caddy "$host" "$adv" "$port"
 }
 
-wait_api() { # $1=host $2=adv — up to ~4 min for first boot (schema creation)
-    local host="$1" adv="$2"
+wait_api() { # $1=host $2=adv $3=port $4=cname — up to ~4 min for first boot (schema creation)
+    local host="$1" adv="$2" port="$3" cname="$4"
     for _ in $(seq 1 80); do
-        if remote "$host" "curl -sf -m 3 http://127.0.0.1:${ORDER_PORT}/ >/dev/null 2>&1"; then
+        if remote "$host" "curl -sf -m 3 http://127.0.0.1:${port}/ >/dev/null 2>&1"; then
             log "${host}: API up"
             if [ -n "$CADDY_SITES_DIR" ]; then
                 for __ in $(seq 1 20); do
@@ -322,7 +524,7 @@ wait_api() { # $1=host $2=adv — up to ~4 min for first boot (schema creation)
         fi
         sleep 3
     done
-    die "${host}: API not up — docker logs ${CONTAINER}"
+    die "${host}: API not up — docker logs ${cname}"
 }
 
 cmd_up() {
@@ -333,7 +535,7 @@ cmd_up() {
         start_one "$i"
     done
     for i in "${!HOSTS[@]}"; do
-        wait_api "${HOSTS[$i]}" "${ADVS[$i]}"
+        wait_api "${HOSTS[$i]}" "${ADVS[$i]}" "${APORTS[$i]}" "${CNAMES[$i]}"
     done
     cmd_status
 }
@@ -342,9 +544,9 @@ cmd_status() {
     local rc=0 i host adv st api https
     for i in "${!HOSTS[@]}"; do
         host="${HOSTS[$i]}" adv="${ADVS[$i]}"
-        st="$(remote "$host" "docker inspect -f '{{.State.Status}}' ${CONTAINER} 2>/dev/null" || echo missing)"
+        st="$(remote "$host" "docker inspect -f '{{.State.Status}}' ${CNAMES[$i]} 2>/dev/null" || echo missing)"
         api="down"
-        remote "$host" "curl -sf -m 5 http://127.0.0.1:${ORDER_PORT}/ >/dev/null 2>&1" && api="up"
+        remote "$host" "curl -sf -m 5 http://127.0.0.1:${APORTS[$i]}/ >/dev/null 2>&1" && api="up"
         https="-"
         curl -fsS -m 5 "https://${adv}/" >/dev/null 2>&1 && https="up"
         printf '  %-16s %-28s container=%-10s api=%-5s https=%s\n' "$host" "$adv" "$st" "$api" "$https"
@@ -355,23 +557,81 @@ cmd_status() {
 
 cmd_logs() { # [N]
     local n="${1:-50}"
-    for host in "${HOSTS[@]}"; do
-        echo "===== ${host} ====="
-        remote "$host" "docker logs --tail=${n} ${CONTAINER} 2>&1" || true
+    for i in "${!HOSTS[@]}"; do
+        echo "===== ${HOSTS[$i]} ${CNAMES[$i]} ====="
+        remote "${HOSTS[$i]}" "docker logs --tail=${n} ${CNAMES[$i]} 2>&1" || true
     done
 }
 
 cmd_down() {
-    for host in "${HOSTS[@]}"; do
-        log "${host}: stopping ${CONTAINER} (database kept)"
-        remote "$host" "docker rm -f ${CONTAINER} >/dev/null 2>&1 || true"
+    for i in "${!HOSTS[@]}"; do
+        log "${HOSTS[$i]}: stopping ${CNAMES[$i]} (database kept)"
+        # Sweep the whole name family ("${CONTAINER}", "${CONTAINER}-<n>"):
+        # auto-derived names can drift between deploys, and a missed stale
+        # container keeps running old code against the shared DB/Kafka.
+        remote "${HOSTS[$i]}" "docker ps -aq --filter name=^/${CONTAINER}\$ --filter name=^/${CONTAINER}-[0-9]+\$ | xargs -r docker rm -f >/dev/null 2>&1 || true"
     done
+}
+
+# ORDER postgres servers are SHARED (social-pg / l0-pg also hold the social
+# chain) — reset drops the ordermatch DATABASE only, never the server or its
+# data volume.
+reset_db() { # $1=host-index — drop the node's ordermatch database
+    local idx="$1"
+    local host="${HOSTS[$idx]}" pgc dbn="${DBNS[$idx]}"
+    pgc="$(pg_container_of "$idx")"
+    [ -n "$pgc" ] || die "${host}: no running postgres container found"
+    log "${host}: dropping database ${dbn} in ${pgc} (shared server — DB only)"
+    remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -c 'DROP DATABASE IF EXISTS ${dbn} WITH (FORCE);'" \
+        || die "${host}: cannot drop database ${dbn}"
+}
+
+# Delete + recreate this chain's Kafka topics so pre-reset blocks (the mirror
+# retains data forever, retention.ms=-1) cannot replay on the fresh chain.
+purge_kafka() {
+    if [ "$RUN_KAFKA" != "true" ]; then
+        log "Kafka purge skipped (RUN_KAFKA=${RUN_KAFKA})"
+        return 0
+    fi
+    local script="${PROD_DIR}/kafka/prod-kafka.sh"
+    if [ ! -x "$script" ]; then
+        log "WARN: ${script} not found — skipping Kafka purge (stale pre-reset blocks may replay)"
+        return 0
+    fi
+    log "purging Kafka topics for chain ${ORDER_KAFKA_CHAINS} (drops pre-reset blocks that would otherwise replay forever)"
+    KAFKA_CHAINS="${ORDER_KAFKA_CHAINS}" SSH_OPTS="${SSH_OPTS}" SSH_USER="${SSH_USER}" "$script" purge \
+        || log "WARN: Kafka purge failed — continuing (nodes will replay stale pre-reset blocks)"
+}
+
+cmd_reset() {
+    local yes=false
+    [ "${1:-}" = "--yes" ] && yes=true
+    if [ "$yes" = false ]; then
+        if [ ! -t 0 ]; then
+            die "reset drops the ordermatch databases (fresh genesis; stake the validators afterwards) — pass --yes to confirm non-interactively"
+        fi
+        printf 'Drop ordermatch databases on %s and redeploy? [y/N] ' "${HOSTS[*]}" >&2
+        read -r ans
+        case "$ans" in
+            y | Y | yes) ;;
+            *) log "reset aborted"; return 0 ;;
+        esac
+    fi
+    # Stop every node first so no connection holds the databases open.
+    cmd_down
+    for i in "${!HOSTS[@]}"; do
+        reset_db "$i"
+    done
+    purge_kafka
+    log "databases reset; redeploying with ${ORDER_IMAGE}:${IMAGE_TAG}"
+    cmd_up
 }
 
 usage() { awk 'NR>=2 && /^set -euo pipefail/{exit} NR>=2' "$0" | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
     up) shift; cmd_up "$@" ;;
+    reset) shift; cmd_reset "$@" ;;
     status) shift; cmd_status "$@" ;;
     logs) shift; cmd_logs "$@" ;;
     down) shift; cmd_down "$@" ;;

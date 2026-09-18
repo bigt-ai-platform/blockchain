@@ -33,19 +33,36 @@ chain — use `l0-validator.json` for that.
   ```
 - **`<role>.enc.json`** — the app's **encrypted** wallet-file format
   (`saveKeyToFile` output: `salt/iv/data/N/r/p`, scrypt + AES-CBC). This is what
-  the **Manage Keys → Load from file** flow on `/wallet/keys` reads.
+  the **Manage Keys → Load from file** flow on `/home/keys` reads.
 
-## Loading in the app (`/wallet/keys`)
+## Loading in the app (`/home/keys`)
 
 The app's Load-from-file flow now accepts **both** formats (WalletHelper.ts
 `loadWallet`): the encrypted `.enc.json` (decrypts with the password) and the
 plain `.json` (already unencrypted; password is ignored).
 
-1. Open `http://localhost:8081/wallet/keys` → **Load from file**.
+1. Open `http://localhost:8081/home/keys` → **Load from file**.
 2. Pick e.g. `l0-validator.enc.json` (or `l0-validator.json`).
 3. For an `.enc.json` file, enter the wallet password: **`bigtangle`**
    (default; override via `node scripts/generate-test-wallets.mjs <password>`).
 4. The wallet (seed `04` / L0 validator) is imported and stored.
+
+## Legacy encrypted `.wallet` (`test.wallet`)
+
+`test.wallet` is a **legacy protobuf** wallet produced by the Java wallet code
+(`WalletProtobufSerializer` + `KeyCrypterScrypt`), not the app's JSON format. It
+is password-protected with **`bigtangle`** (scrypt `N=32768, r=8, p=6` — the
+Android/server parameters). Import it via **Manage Keys → Import Old Wallet
+(.wallet)**; the TS `importOldWalletFile` derives the AES key with the
+Java-compatible UTF-16BE password encoding (a UTF-8 fallback covers JS-SDK
+files). The same bytes are committed as the `java-encrypted.wallet` regression
+fixture in `bigtangle-ts`.
+
+| field | value |
+|---|---|
+| address | `mkzY5JpvC9hMb59rh4hHDjx3JvnFqWFBC7` |
+| pubkey | `0351dee5ce7eb0303d18a1b82d84461f1cb6ef256d7528d997df64bb3a3cd64373` |
+| private key | `02e0fbb15c9d7ea9012ff4b79857f1d171f36c70bf69a78c74d1b69f524aec9a` |
 
 ## Other import paths
 
