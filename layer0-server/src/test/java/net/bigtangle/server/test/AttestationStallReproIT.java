@@ -124,6 +124,33 @@ public class AttestationStallReproIT extends AbstractIntegrationTest {
     }
 
     /**
+     * The live L0 fork at cl 48430 happened exactly on an epoch boundary: with
+     * the target epoch derived from the LIVE tip but the checkpoint from a
+     * possibly stale per-node cache, the three validators attested different
+     * boundaries. The target must instead be a pure function of the store's
+     * confirmed tip — the same on every node that confirmed the same chain.
+     */
+    @Test
+    public void confirmableEpochIsDeterministicFromStoreTip() throws Exception {
+        registerValidator(validatorKey);
+        long sp = networkParameters.getSlotsPerEpoch();
+        List<net.bigtangle.core.Block> out = new ArrayList<>();
+
+        // Tip sits EXACTLY on the epoch-1 boundary (cl == sp): epoch 1's own
+        // boundary is not derivable yet, so the deterministic target is 0.
+        buildToChainlength((int) sp, out);
+        assertEquals(0L, casperService.highestConfirmableEpoch(store, 5),
+                "tip on the boundary must fall back to the last complete epoch");
+
+        // One block past the boundary flips the derivable epoch to 1.
+        buildToChainlength((int) sp + 1, out);
+        assertEquals(1L, casperService.highestConfirmableEpoch(store, 5),
+                "tip past the boundary makes the next epoch derivable");
+        assertEquals(1L, casperService.highestConfirmableEpoch(store, 9),
+                "the cap never raises the derivable epoch");
+    }
+
+    /**
      * Live eu1 state: a validator far behind the chain epoch must still be
      * counted. With the old fixed-window gate a vote more than 8 epochs below
      * the chain epoch was rejected on every healthy node. With the

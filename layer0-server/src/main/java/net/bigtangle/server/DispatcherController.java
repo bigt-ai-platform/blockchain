@@ -406,7 +406,7 @@ public class DispatcherController extends BaseDispatcherController {
 						.multiply(java.math.BigInteger.valueOf(3))
 						.compareTo(total.multiply(java.math.BigInteger.valueOf(2))) >= 0);
 			}
-			CasperService.Checkpoint justified = casperService.getJustifiedCheckpoint();
+			CasperService.Checkpoint justified = casperService.getJustifiedCheckpoint(store);
 			if (justified != null) {
 				resp.setJustifiedEpoch(justified.getEpoch());
 				resp.setJustifiedBlockHash(

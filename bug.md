@@ -199,6 +199,43 @@ and the 2026-09-11 wedge shape is verified at production scale (150-block
 branch over a finalized checkpoint with a low-DAG-height split at cl 41
 adopts to cl 191).
 
+## 8b. 2026-09-19 fork: node-local attestation target at an epoch boundary (FIXED)
+
+Live L0 3-way split, image `0.6.15`: all three nodes agreed through cl **48429**
+(`7ce604ec…`, 2026-09-19 13:48:47Z); eu2/eu3 then stalled ~99 min and, on resume
+at 15:29Z, produced their own cl **48430** (`a4ecfb53…`) while eu1 had produced
+`285fb1e6…` at 13:50Z. eu2/eu3 shared that branch to cl 48432 and split again at
+48433. Result: eu1 cl 50053 / eu2 cl 49274 / eu3 cl 49237, no finality, each node
+counting only its own `32000000/96000000` (1/3) vote weight.
+
+Root cause: `ValidatorDutyService.performDuty` computed the target epoch from the
+**live store tip** (`SlotService.currentChainEpoch`), but the epoch boundary hash
+came from the **memoized `CacheBlockService` tip** (`epochBoundaryHash`). With the
+confirmed tip sitting exactly on an epoch boundary (48430 is in epoch 6054) the top
+epoch's checkpoint is transient; the fallback then used
+`CasperService.highestCanonicalEpoch()`, which reads the node's in-memory
+checkpoint cache. After the stall the per-node caches sat at different epochs, so
+the three validators signed different `targetCheckpoint` values — no two-thirds
+link, the split persisted, and new confirmations only deepened it.
+
+Fix:
+- `CasperService.epochBoundaryHash` now reads the boundary tip from the **store**
+  (`store.getMaxConfirmedReward()`), the same source as `currentChainEpoch`, so
+  every node that confirmed the same chain derives the same boundary.
+- New `CasperService.highestConfirmableEpoch(store, maxEpoch)`: the highest epoch
+  whose boundary is a pure function of the confirmed tip
+  (`(cl-1)/slotsPerEpoch`), used by `ValidatorDutyService` instead of the
+  node-local `highestCanonicalEpoch()` cache fallback.
+- New liveness-filtered `CasperService.getJustifiedCheckpoint(store)` (mirrors
+  `getLastFinalizedCheckpoint(store)`); the advertised justified anchor
+  (`BlockService.getMaxConfirmedReward`) and L0 optimistic-finality reporting use
+  it so a dead reorged checkpoint is never published to peers.
+
+Tests: `PosConsensusHardeningTest.highestConfirmableEpochIsZeroCappedAndStoreSafe`
+(unit, 24/24 green) and
+`AttestationStallReproIT.confirmableEpochIsDeterministicFromStoreTip` (the cl==sp
+boundary case and the one-past case).
+
 ## 9. References
 
 - Code:

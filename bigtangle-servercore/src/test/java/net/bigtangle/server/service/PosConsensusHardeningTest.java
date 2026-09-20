@@ -206,6 +206,16 @@ public class PosConsensusHardeningTest {
         assertEquals(4L, c.highestCanonicalEpoch(), "invalidated epoch no longer canonical");
     }
 
+    // ---- deterministic store-derived attestation target ----
+
+    @Test
+    public void highestConfirmableEpochIsZeroCappedAndStoreSafe() {
+        CasperService c = new CasperService();
+        // No store / no derivable boundary: deterministic floor is genesis.
+        assertEquals(0L, c.highestConfirmableEpoch(null, 5), "no store → epoch 0");
+        assertEquals(0L, c.highestConfirmableEpoch(null, 0), "zero cap → epoch 0");
+    }
+
     @Test
     public void canonicalCheckpointIsTheCachedHashOnly() {
         CasperService c = new CasperService();

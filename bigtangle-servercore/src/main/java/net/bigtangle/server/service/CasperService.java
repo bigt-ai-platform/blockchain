@@ -326,6 +326,42 @@ public class CasperService {
     }
 
     /**
+     * The highest epoch whose boundary is DERIVABLE from the confirmed chain,
+     * capped at {@code maxEpoch}. Unlike {@link #highestCanonicalEpoch()},
+     * which reports this node's in-memory checkpoint map, this is a PURE
+     * function of the store's confirmed reward tip (the same source
+     * {@link net.bigtangle.server.service.SlotService#currentChainEpoch} and
+     * {@link #epochBoundaryHash} use), so every node that has confirmed the
+     * same chain computes the same value. It is the deterministic
+     * attestation-target fallback when the live chain epoch's boundary sits
+     * exactly on the confirmed tip and is therefore not yet derivable.
+     *
+     * <p>Derivable epoch for a tip at chainlength {@code cl} is
+     * {@code (cl-1)/slotsPerEpoch}: boundary {@code E*slots} needs
+     * {@code cl > E*slots}.
+     */
+    public long highestConfirmableEpoch(BlockStoreInterface store, long maxEpoch) {
+        if (maxEpoch <= 0) {
+            return 0;
+        }
+        try {
+            TXReward tip = store.getMaxConfirmedReward();
+            if (tip == null) {
+                return 0;
+            }
+            long slots = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 1;
+            if (slots <= 0) {
+                slots = 1;
+            }
+            long cl = tip.getChainLength();
+            long derivable = cl > 0 ? (cl - 1) / slots : 0;
+            return Math.max(0, Math.min(maxEpoch, derivable));
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
      * Chain-derived checkpoint creation. The checkpoint hash for an epoch is a
      * PURE FUNCTION of the confirmed chain: the last confirmed beacon with slot
      * &lt; epoch*32 (the epoch boundary, see {@link #epochBoundaryHash}). This
@@ -434,7 +470,14 @@ public class CasperService {
     public Sha256Hash epochBoundaryHash(long epoch, BlockStoreInterface store) {
         long boundaryChainlength = epoch * networkParameters.getSlotsPerEpoch();
         try {
-            TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+            // CONSISTENCY: derive the boundary from the SAME confirmed tip the
+            // target epoch is computed from (SlotService.currentChainEpoch reads
+            // store.getMaxConfirmedReward()). Reading the memoized
+            // CacheBlockService copy instead lets a stale-cache node derive a
+            // different (or no) boundary for the same epoch than a fresh-cache
+            // node — the two then attest different checkpoints and quorum
+            // fragments (live L0 split at cl 48430 after a ~99 min stall).
+            TXReward tip = store.getMaxConfirmedReward();
             if (tip == null) {
                 return null;
             }
@@ -499,6 +542,41 @@ public class CasperService {
         for (Checkpoint cp : checkpoints.values()) {
             if (cp.justified && (best == null || cp.epoch > best.epoch)) {
                 best = cp;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * The highest JUSTIFIED checkpoint whose block is still LIVE in the store
+     * (txreward row with chainlength &gt; 0), or {@code null} when none is
+     * live. Mirrors {@link #getLastFinalizedCheckpoint(BlockStoreInterface)}:
+     * the unfiltered lookup above is per-node in-memory state and, after a
+     * reorg or a divergent branch, can name a block this node's reward chain
+     * no longer contains. Fork choice, the advertised justified anchor and
+     * optimistic-finality reporting must not root on a dead branch.
+     */
+    public Checkpoint getJustifiedCheckpoint(BlockStoreInterface store) {
+        if (store == null) {
+            return getJustifiedCheckpoint();
+        }
+        Checkpoint best = null;
+        for (Checkpoint cp : checkpoints.values()) {
+            if (!cp.justified) {
+                continue;
+            }
+            if (best != null && cp.epoch <= best.epoch) {
+                continue;
+            }
+            try {
+                // >= 0 (not > 0): the epoch-0 genesis checkpoint is justified by
+                // definition and must stay usable as the fork-choice root.
+                if (store.getRewardChainLength(cp.blockHash) >= 0) {
+                    best = cp;
+                }
+            } catch (Exception e) {
+                log.debug("justified checkpoint liveness check failed for epoch {}: {}",
+                        cp.epoch, e.getMessage());
             }
         }
         return best;

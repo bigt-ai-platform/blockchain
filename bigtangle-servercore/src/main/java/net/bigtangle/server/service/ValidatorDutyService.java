@@ -485,23 +485,19 @@ public class ValidatorDutyService {
                 log.info("Finality catch-up: justifiedEpoch={} chainEpoch={} — continuing to vote {} -> {}",
                         sourceEpoch, chainEpoch, sourceEpoch, targetEpoch);
             }
-            // STALL LIVENESS: the chain epoch is derived from the live confirmed
-            // tip while checkpoint derivation reads the (possibly stale) cached
-            // reward tip. When the cache lags the live tip by an epoch or more —
-            // exactly the state of a chain whose finality is stalled — the top
-            // epoch's boundary is never derivable and abstaining here freezes
-            // attestation production permanently, which in turn freezes the
-            // confirmations the cache needs to catch up. Fall back to the
-            // highest canonical (cached, chain-derived) checkpoint epoch so
-            // votes keep flowing; once confirmations resume, the top epoch
-            // becomes canonical again and the target advances.
-            if (!casperService.isCanonicalCheckpoint(targetEpoch,
-                    casperService.ensureCheckpoint(targetEpoch, store).getBlockHash())) {
-                long cachedEpoch = casperService.highestCanonicalEpoch();
-                if (cachedEpoch >= 0) {
-                    targetEpoch = cachedEpoch;
-                }
-            }
+            // STALL LIVENESS + DETERMINISM: the chain epoch is computed from
+            // the live confirmed tip, but an epoch boundary is only derivable
+            // when the tip is strictly past it — with the tip sitting exactly
+            // on an epoch boundary the top epoch's checkpoint is transient and
+            // abstaining here would freeze attestation production forever.
+            // Fall back to the highest epoch whose boundary IS derivable from
+            // the CONFIRMED CHAIN (a pure function of the store tip), NOT to
+            // this node's in-memory checkpoint cache: a stale cache can sit at
+            // a different epoch on each node after a stall, so the two attest
+            // different checkpoints and quorum fragments (live L0 split at
+            // cl 48430, eu1/eu2/eu3 diverging exactly at the epoch 6054
+            // boundary).
+            targetEpoch = casperService.highestConfirmableEpoch(store, targetEpoch);
             Sha256Hash targetCheckpoint = casperService.ensureCheckpoint(targetEpoch, store).getBlockHash();
 
             // ABSTAIN when the epoch boundary is not yet derivable: the fallback

@@ -332,7 +332,10 @@ public class BlockService {
 		// downloading the longest one (which connectRewardBlock would refuse).
 		net.bigtangle.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
 		if (casper != null) {
-			net.bigtangle.server.service.CasperService.Checkpoint justified = casper.getJustifiedCheckpoint();
+			// Liveness-filtered: never advertise a justified block this node's
+			// reward chain no longer contains (its epoch/hash would make peers
+			// root fork choice on a dead branch).
+			net.bigtangle.server.service.CasperService.Checkpoint justified = casper.getJustifiedCheckpoint(store);
 			if (justified != null) {
 				response.setJustifiedBlockHash(justified.getBlockHash().toString());
 				response.setJustifiedEpoch(justified.getEpoch());
