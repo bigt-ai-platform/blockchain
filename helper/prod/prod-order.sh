@@ -49,6 +49,14 @@
 #   prod-order.sh status    container state + API health per host
 #   prod-order.sh logs [N]  tail container logs (default 50 lines)
 #   prod-order.sh down      stop + remove containers (databases kept)
+#   prod-order.sh resync NODE  resync ONE node from its peers (targeted — the other
+#                           nodes are untouched): remove that node's container, DROP
+#                           only that node's database, restart it, and let
+#                           initsync/SyncBlockService rebuild from the requester
+#                           peers. Use when a single node forked/wedged and the
+#                           others are healthy. NODE = advertised label (ordereu3),
+#                           database (ordermatch_ordereu3) or container
+#                           (l1-order-server-2).
 #
 # Genesis funding (the PoS bootstrap): a fresh ordermatch chain mints the
 # code-default genesis to the ceremony multisig, which cannot pay the
@@ -176,6 +184,9 @@ READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # sign that wrapped mint — without them finalized peg-ins are skipped.
 # POS_VALIDATOR_KEYS (optional CSV parallel to ORDER_HOSTS) sets a distinct
 # validator seed per host, falling back to POS_VALIDATOR_KEY for all hosts.
+# ALLOW_NO_VALIDATOR (default false) lets `resync` restart a node whose validator
+# key is not configured (it would return as a non-validator). Only for nodes
+# that are intentionally not validating.
 POS_VALIDATOR_KEY="${POS_VALIDATOR_KEY:-}"
 POS_VALIDATOR_KEYS="${POS_VALIDATOR_KEYS:-}"
 BRIDGE_VAULT_PUBKEY="${BRIDGE_VAULT_PUBKEY:-}"
@@ -586,6 +597,44 @@ reset_db() { # $1=host-index — drop the node's ordermatch database
         || die "${host}: cannot drop database ${dbn}"
 }
 
+# Resync ONE node (targeted recovery for a single forked/wedged node whose peers
+# are healthy). Removes only that node's container and DROPS only that node's
+# database, then restarts it so initsync/SyncBlockService rebuilds the canonical
+# chain from the requester peers. The other nodes and the shared postgres server
+# are untouched, so this is safe to run while the chain is live. The node keeps
+# its Kafka CONSUMERIDSUFFIX, so it resumes from committed offsets and backfills
+# the fresh DB from the requester peers. NODE is matched against the advertised
+# label (ordereu3), the database (ordermatch_ordereu3) or the container name
+# (l1-order-server-2).
+cmd_resync() { # $1 = node selector
+    local sel="${1:-}" idx=-1 i
+    [ -n "$sel" ] || die "resync requires a node selector (advertised label, db name, or container name)"
+    for i in "${!HOSTS[@]}"; do
+        if [ "${ADVS[$i]%%.*}" = "$sel" ] || [ "${DBNS[$i]}" = "$sel" ] || [ "${CNAMES[$i]}" = "$sel" ]; then
+            idx="$i"; break
+        fi
+    done
+    [ "$idx" -ge 0 ] || die "no ORDER node matches '${sel}' among advertised[${ADVS[*]}] db[${DBNS[*]}] container[${CNAMES[*]}]"
+    local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}" cname="${CNAMES[$idx]}" dbn="${DBNS[$idx]}" pgc
+    # Guard: a resynced validator must come back with its validator key, or it
+    # returns as a non-validator and finality cannot recover. Refuse unless the
+    # operator explicitly says this node is not a validator.
+    local pk=""
+    if [ "${#PKEYS[@]}" -gt 0 ]; then pk="${PKEYS[$idx]}"; else pk="${POS_VALIDATOR_KEY:-}"; fi
+    if [ -z "$pk" ] && [ "${ALLOW_NO_VALIDATOR:-false}" != "true" ]; then
+        die "resync ${adv}: no validator key configured (POS_VALIDATOR_KEYS/POS_VALIDATOR_KEY empty) — ${adv} would return as a non-validator. Export the deploy env (see resync-order-node.md), or set ALLOW_NO_VALIDATOR=true if this node is intentionally not a validator."
+    fi
+    pgc="$(pg_container_of "$idx")"
+    [ -n "$pgc" ] || die "${host}: no running postgres container found"
+    log "resync ${adv} (${host}): removing container ${cname} and dropping database ${dbn} in ${pgc} (peers untouched)"
+    remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
+    remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -c 'DROP DATABASE IF EXISTS ${dbn} WITH (FORCE);'" \
+        || die "${host}: cannot drop database ${dbn}"
+    start_one "$idx"
+    wait_api "$host" "$adv" "${APORTS[$idx]}" "$cname"
+    cmd_status
+}
+
 # Delete + recreate this chain's Kafka topics so pre-reset blocks (the mirror
 # retains data forever, retention.ms=-1) cannot replay on the fresh chain.
 purge_kafka() {
@@ -635,5 +684,6 @@ case "${1:-}" in
     status) shift; cmd_status "$@" ;;
     logs) shift; cmd_logs "$@" ;;
     down) shift; cmd_down "$@" ;;
+    resync) shift; cmd_resync "$@" ;;
     *) usage; exit 1 ;;
 esac
