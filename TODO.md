@@ -2,20 +2,220 @@
 
 Remaining gaps after layered architecture implementation (see LAYERING-PLAN.md, now removed).
 
+## P0 - Close the simulation gap exposed by the 2026-09-20 finality incident
+
+Status: **open**. The production incident is understood well enough to fix the
+test oracle, but the L0 alerts still need raw-response and log triage before they
+can be assigned the same root cause.
+
+### Incident review
+
+The ordermatch alerts are one failure, not four independent warnings:
+
+- `ordereu1` and `ordereu2` advanced to cl 37818/37824 while `ordereu3` stayed
+  near cl 37339. The resulting spread was 485 blocks.
+- All nodes still advertised finalized cl 37336, so the two advancing nodes had
+  finality lags of 482 and 488 blocks.
+- `ordereu3` stopped confirming new blocks and emitted 79 errors in one hour.
+- The last common confirmed block was cl 37339. At cl 37340, `ordereu3` had a
+  different confirmed hash. It received the canonical branch as unconfirmed
+  data but repeatedly failed to unwind its local branch and reconnect it.
+
+The detailed evidence is in [bug.md](bug.md) and the recovery procedure is in
+[helper/prod/resync-order-node.md](helper/prod/resync-order-node.md). The known
+runtime defect was an unsolid canonical beacon being treated as permanently
+invalid during reward-chain reconnect. The current source makes missing or not
+yet solid dependencies retryable in
+[ServiceVerifyReward.java](bigtangle-servercore/src/main/java/net/bigtangle/server/service/base/ServiceVerifyReward.java).
+That fix must be in the deployed image; source tests being green do not prove
+that a running container contains it.
+
+The L0 optimistic-finality warnings need separate investigation. In the current
+endpoint implementation, positive `headVoteWeight=96000000` and
+`totalStake=96000000` mathematically require `supermajority=true`. A report of
+`no supermajority (96000000/96000000)` is internally inconsistent. Possible
+causes are an old container image, a monitor JSON/boolean parsing defect, or
+values sampled from different requests. Do not infer an L0 consensus failure
+from that line until the raw JSON and image digest are captured. The 1/9/17 L0
+log errors also need their actual messages; counts alone are not a diagnosis.
+
+### Why the current tests can pass this failure
+
+| Test surface                             | What it currently checks                                                            | Why this incident escapes                                                                                                                                                                                                                                                                                |
+| ---------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `testnodes.sh finality`                  | The **best** finalized length among all nodes reaches a fixed absolute number.      | One healthy or stale node is enough. It does not require every node to advance. The post-join target `40` may already have been exceeded before the join, so it can return immediately without proving recovered finality.                                                                               |
+| `testnodes.sh verify`                    | Reachable nodes have enough validators and all non-empty finalized roots are equal. | It silently lowers the expected node count to the reachable count, skips nodes with no finalized root, accepts zero roots, and does not check chain spread or progress. During this incident all APIs were reachable and all nodes shared the same **stale** finalized root, so verification could pass. |
+| `testnodes.sh status`                    | Prints chain/finality/head snapshots.                                               | A divergence banner is informational and the command exits successfully. It also compares current tip hashes without first aligning nodes to a common chainlength.                                                                                                                                       |
+| `testnodes.sh transfer`                  | One transfer becomes visible before the leave/join phase.                           | It is not a continuous liveness probe and does not run while the fork/reconnect race is exercised.                                                                                                                                                                                                       |
+| `testnodes.sh forkrate` and `meshmon.sh` | Print/store diagnostic snapshots.                                                   | Neither is a required gate in `testnodes.sh all`; `meshmon.sh` never exits on a breach. Logs are collected but not judged.                                                                                                                                                                               |
+| `FullAttackSuite` V8                     | One spread snapshot and 30 seconds of chain advancement on one selected node.       | It has no per-node finality-delta assertion and is too short to expose an asynchronous reconnect loop that develops later.                                                                                                                                                                               |
+| `MeshLoad` V46                           | Implemented code samples chainlength spread and minimum-head movement.              | No normal soak script invokes V46. Its advertised finality-lag, RSS, row-count, and pool-wait checks are not implemented in V46. The recorded run is 45 minutes while the 72-hour run remains open.                                                                                                      |
+| `soak10.sh` / `soak3d.sh`                | Run load/attack waves and start `meshmon.sh`.                                       | Attack failures can be recorded as `FAIL` while the wrapper continues and ultimately exits zero. The passive monitor is not consumed as a gate, and neither wrapper continuously asserts per-node finality progress.                                                                                     |
+| Maven CI                                 | Runs one-process unit/integration tests.                                            | `.github/workflows/maven.yml` uses `-DskipTests`; `integration-test.yml` does not run for the `ordermatch` branch and its Spring tests do not create three independent processes/databases/transports.                                                                                                   |
+
+The environment also lacks production parity. `testnodes.sh` hardcodes an L0
+chain on one host with a fresh local Kafka broker and fresh databases. The
+incident happened on the long-lived ordermatch L1 at cl 37340, across two
+hosts, with two nodes co-located on an overloaded host, retained Kafka state,
+independent databases, and real network delay. The shared `servercore` code is
+the same, but the timing and state needed to trigger the race are not.
+
+### P0 - Recover and establish facts
+
+- [ ] Confirm `ordereu1` and `ordereu2` have the same confirmed hash at a
+      chainlength above the last common point before modifying `ordereu3`.
+- [ ] Build and deploy an immutable image containing `0e038c9f5` (retry unsolid
+      reorg winners) and `8986cc763` (fork-choice quarantine). Record the image
+      digest and Git commit in the incident notes.
+- [ ] Use `prod-order.sh resync ordereu3`; do not reset the whole chain or purge
+      Kafka. Verify that cl and finalized cl advance on **all three** nodes for at
+      least three epochs and that hashes agree at a common chainlength.
+- [ ] Capture the 79 ordermatch and 1/9/17 L0 error messages with timestamps,
+      image digests, CPU, DB-pool state, and the raw health endpoint responses.
+- [ ] Query raw `getOptimisticFinality` JSON on each L0 node. If it says
+      `supermajority=true`, fix the external monitor. If it says `false` with equal
+      positive weights, first verify the running binary and then add server-side
+      invariant logging.
+- [ ] Remove validator co-location as a recurring trigger: give `ordereu3`
+      dedicated CPU/DB capacity or enforce resource reservations and alert before
+      the host reaches saturation.
+
+### P0 - Make `testnodes.sh` fail closed
+
+- [ ] Replace `wait_finality MIN` with a relative, all-node gate. Snapshot each
+      node's finalized length, then require every expected node to advance by at
+      least one checkpoint within three epochs. Keep an explicit absolute-target
+      mode only for bootstrap.
+- [ ] Make `verify` require exactly `EXPECTED` reachable nodes. Intentional
+      outages must be declared with an explicit node list; never reduce the
+      expected count from observations.
+- [ ] Fail if any expected node has an empty/invalid finalized root, if no root
+      is collected, or if finalized lengths regress.
+- [ ] Add chain spread and common-height hash agreement to `verify`. Compare
+      hashes at `min(chainLength)`, not unaligned current tips.
+- [ ] Add a bounded progress window that requires **each node's** chainlength to
+      increase. A healthy majority must not hide one wedged process.
+- [ ] Enforce both per-node finality lag and mesh spread. Use the production
+      alert limits as the outer bound (`lag <= 128`, `spread <= 32`) and a tighter
+      test bound where deterministic.
+- [ ] Query `getOptimisticFinality` on every sample and independently recompute
+      `3 * headVoteWeight >= 2 * totalStake`. Report inconsistent telemetry
+      separately from a genuine lack of votes.
+- [ ] Snapshot container logs before each phase and fail on new unexpected
+      `ERROR`, reconnect loops, `checkSolidity is failed`, `backward reorg
+refused`, connection-leak warnings, or repeated quarantine of one hash.
+- [ ] Turn `forkrate` into an asserting mode and call it from `all` before and
+      after leave/join. Keep the current printable mode for diagnosis.
+- [ ] Run a post-join transfer plus relative chain/finality progress checks;
+      the existing pre-leave transfer is insufficient.
+
+### P1 - Add a deterministic regression for this reorg
+
+- [ ] Extend the Java integration test beyond
+      [ServiceVerifyRewardRetryableTest.java](bigtangle-servercore/src/test/java/net/bigtangle/server/service/base/ServiceVerifyRewardRetryableTest.java).
+      The existing test checks only state classification. Build two reward branches
+      and drive the real `handleNewBestChain` path with a winning beacon whose
+      dependency is present but not yet solid.
+- [ ] On the first reconnect attempt, assert the outcome is retryable, the
+      winner is not quarantined, the old confirmed head is not collapsed, and all
+      stores/connections are released.
+- [ ] Solidify the dependency, retry, and assert the node adopts the winning
+      branch, the losing sibling is not selected forever, and finality can advance.
+- [ ] Add a test-only synchronization hook at the solidity/reconnect boundary.
+      Do not rely on random sleeps to reproduce the race.
+- [ ] Add a three-process `MeshChaos` scenario: isolate node 2 just after a
+      common finalized point, let it confirm a sibling, let nodes 0/1 advance the
+      canonical branch, deliver the canonical dependency out of order, heal the
+      network, and require convergence plus a finality delta on every node.
+- [ ] Run the scenario once against `0.6.17` as a negative control (the health
+      oracle must detect the wedge), then against the fixed image (the node must
+      recover without a DB wipe).
+
+### P1 - Exercise the production shape
+
+- [ ] Add an ordermatch mode to the mesh harness (`SERVER_CHAIN=ordermatch`,
+      order store domain, `l1-order-server` image and production schedulers). The
+      L0-only harness is not sufficient for an L1 release.
+- [ ] Provide two required lanes: independent PostgreSQL per node for consensus
+      isolation, and a co-location stress lane matching `ordereu1`/`ordereu3` on
+      one PostgreSQL host.
+- [ ] Add deterministic latency, jitter, packet loss, reorder, process pause,
+      and CPU-pressure controls. Record the fault schedule in the test artifact.
+- [ ] Add restart-from-long-lived-state and retained-Kafka-offset cases instead
+      of always wiping databases/topics at startup.
+- [ ] Build the test image from the checked-out SHA and verify its digest before
+      starting nodes; never let `latest` make source and runtime differ silently.
+
+### P1 - Make soak and CI results authoritative
+
+- [ ] Invoke V46 from a real soak entry point and implement every advertised
+      oracle: per-node chain progress, finality delta/lag, common-height hash,
+      RSS slope, `pos_state`/orphan rows, DB pool wait/leak count, and error rate.
+- [ ] Change soak wrappers to `set -euo pipefail`, aggregate every attack/load
+      verdict, terminate the monitor cleanly, and return non-zero if any wave,
+      monitor, or final health gate fails.
+- [ ] Replace hourly tip-hash sampling with a 30-second strict health sampler.
+      Require two consecutive bad samples before aborting, but compare hashes at a
+      common chainlength to avoid transient false positives.
+- [ ] Add a short deterministic reorg smoke lane to pull requests, a 6-hour
+      ordermatch lane nightly, and the full 72-hour lane before release. Upload
+      logs, health TSV, image digest, and fault schedule even on failure.
+- [ ] Run tests on the `ordermatch` branch. Remove the test-skipping release
+      path or make publishing depend on the integration and mesh jobs.
+
+### P2 - Improve runtime detection and containment
+
+- [ ] Expose one versioned health payload containing chainlength, finalized
+      length/root, justified epoch, vote weight/total, last successful connect,
+      last proposal/attestation, sync queue age, quarantine count/reason, reconnect
+      failure count, and build commit. Sample it atomically.
+- [ ] Alert first on the causal condition (one node has stopped advancing or is
+      retrying one reorg hash), then on consequences (spread and finality lag).
+- [ ] Bound reconnect retries with backoff and emit a single structured event
+      per block/reason instead of an unbounded error loop.
+- [ ] Finish the quarantine fallback: prove it cannot repeatedly select an
+      unconnectable sibling and can repair the confirmed tip above finality.
+- [ ] Add a connection-pool regression around failed/deferred reconnects and
+      verify active connections return to baseline after every attempt.
+
+### Acceptance gates
+
+- [ ] A fixture with cl `37818,37824,37339` and finalized cl `37336,37336,37336`
+      fails the local health command within two samples, despite equal finalized
+      roots and responsive APIs.
+- [ ] A missing node, missing finalized root, unchanged post-join finality, or
+      zero collected roots can never produce `verify OK`.
+- [ ] A raw optimistic-finality fixture with `96000000/96000000` and
+      `supermajority=false` is classified as inconsistent telemetry; the equivalent
+      `true` fixture passes.
+- [ ] The deterministic old-image control reproduces the wedge and the fixed
+      image converges repeatedly without resync or DB deletion.
+- [ ] During the fixed-image chaos and soak lanes, every node advances,
+      `spread <= 32`, `lag <= 128`, finalized roots agree, no reconnect error loop
+      occurs, and DB connections/RSS return to baseline after healing.
+- [ ] Release artifacts identify the exact source SHA and container digest that
+      passed the ordermatch mesh gate.
+
 ## P1 — L1 token fixtures use gated native mint instead of bridged tokens
+
 The `signToken` endpoint on L1 is gated to reject `BLOCKTYPE_TOKEN_CREATION`, but L1 tests still create tokens locally via a gated path for setup. L1 tokens should only arrive via peg-in from L0 (bridge/wrapped tokens). Requires multi-node L0+L1 test infrastructure.
 
 ## Phase 4 — M-of-N vault multisig — DONE
+
 Peg-out releases locked L0 UTXOs from a vault. Implemented as an M-of-N P2SH vault: `vaultPubKeyHexList` (N keys) + `vaultM` (threshold) + `vaultPriKeyHexList` (the M private keys a node holds); legacy single-key mode remains when the list is empty. The peg-in binds to the vault script program (P2PKH or P2SH), and the release carries M ordered signatures + the redeem script, which passes L0 CROSSTANGLE consensus. Follow-up: true distributed M-of-N signing ceremony across N nodes (currently one node holds all M keys).
 
 ## Phase 4 — General contract model
+
 Partially done: a `ContractExecutorRegistry` + `ContractEngineRegistrar` dispatch by contract classname (default native `ContractEngine` + `EVMContractEngine`). The native engine still hardcodes only the `LotteryContract` path (`// TODO run others`) — generalize it so arbitrary native contract types can be registered/executed on `l1-contract-server`.
 
 ## Phase 4 — Anchor liveness fallback
+
 If the L1 milestone node stops posting anchors to L0, peg-out stalls. No degraded mode detects the gap, suspends peg-out, and auto-recovers when anchors resume.
 
 ## Phase 4 — Light-client sync
+
 An L1 light node should sync by downloading only L0 anchors and verifying SPV proofs, without replaying full L1 history. `MerkleProof` exists but the sync path doesn't.
 
 ## Phase 4 — Observability
+
 Per-chain metrics (sync health, anchor latency, consensus state) and seed discovery by `chainId`. Implementation plan drafted (JSON metrics endpoints + `AnchorRecord` timestamps + chainId in peer seed discovery); `spring-boot-starter-actuator` is already a dependency but no metrics endpoints exist yet.
