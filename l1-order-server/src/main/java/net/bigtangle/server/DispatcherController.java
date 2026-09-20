@@ -2,6 +2,8 @@ package net.bigtangle.server;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -83,10 +85,22 @@ public class DispatcherController extends BaseDispatcherController {
 			Integer count = (Integer) request.get("count");
 			String basetoken = (String) request.get("basetoken");
 			String interval = (String) request.get("interval");
-			Set<String> tokenids = new HashSet<>((List<String>) request.get("tokenids"));
+			// tokenids is an OPTIONAL filter: the explorer chart omits it and an
+			// unconditional new HashSet<>(null) threw a NullPointerException,
+			// surfaced to the client as "Server Error: 100" (cc chart page).
+			// Absent/null/empty means "all tokens for basetoken".
+			List<String> tokenidList = (List<String>) request.get("tokenids");
+			Set<String> tokenids = tokenidList != null ? new HashSet<>(tokenidList) : new HashSet<>();
 
 			if (count != null) {
 				AbstractResponse response = orderTickerService.getLastMatchingEvents(tokenids, basetoken, store);
+				this.outPrintJSONString(httpServletResponse, response, watch, reqCmdName);
+			} else if (tokenids.isEmpty() || startDate == null || endDate == null) {
+				// The time-series paths dereference the first tokenid / the dates,
+				// so an unfiltered or dateless request returns an empty (but
+				// valid) ticker instead of a 5xx-equivalent error code.
+				AbstractResponse response = net.bigtangle.response.OrderTickerResponse
+						.createOrderRecordResponse(new ArrayList<>(), new HashMap<>());
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmdName);
 			} else {
 				AbstractResponse response;
