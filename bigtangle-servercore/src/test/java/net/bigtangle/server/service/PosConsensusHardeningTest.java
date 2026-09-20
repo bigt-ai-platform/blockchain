@@ -206,6 +206,21 @@ public class PosConsensusHardeningTest {
         assertEquals(4L, c.highestCanonicalEpoch(), "invalidated epoch no longer canonical");
     }
 
+    // ---- invalid-sibling quarantine: fork choice must drop a block that
+    //      failed reward verification (else the same unconfirmable winner is
+    //      re-selected every tick and the confirmed chain wedges) ----
+
+    @Test
+    public void rejectedBlockIsQuarantined() {
+        GhostService g = new GhostService();
+        Sha256Hash bad = h(77);
+        assertFalse(g.isRejected(bad), "not rejected before rejectBlock");
+        g.rejectBlock(bad);
+        assertTrue(g.isRejected(bad), "rejected after rejectBlock");
+        g.rejectBlock(null);
+        assertFalse(g.isRejected(h(78)), "unrelated blocks stay selectable");
+    }
+
     // ---- deterministic store-derived attestation target ----
 
     @Test

@@ -486,9 +486,13 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 *        across cores before the serial walk; {@code null} keeps the fully
 	 *        serial path.
 	 */
-	public void handleNewBestChain(Block newChainHead, BlockStoreInterface store,
+	public Sha256Hash handleNewBestChain(Block newChainHead, BlockStoreInterface store,
 			java.util.List<BlockStoreInterface> prewarmWorkerStores)
 			throws BlockStoreException, VerificationException {
+		// Set when the chosen winning branch fails reward verification: the
+		// caller quarantines it from fork choice so this reorg is not retried
+		// forever against an unconfirmable sibling (GhostService.rejectBlock).
+		Sha256Hash rejected = null;
 		// checkState(lock.isHeldByCurrentThread());
 		// This chain has overtaken the one we currently believe is best.
 		// Reorganize is required.
@@ -500,7 +504,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		final Block splitPoint = findSplit(newChainHead, head, store);
 		if (splitPoint == null) {
 			logger.info(" splitPoint is null, the chain ist not complete: {} ", newChainHead);
-			return;
+			return null;
 		}
 
 		logger.info("Re-organize after split at height {}", splitPoint.getHeight());
@@ -541,7 +545,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				if (finLen > 0 && splitCl <= finLen) {
 					logger.warn("Reorg REFUSED: reward-split at cl {} would unwind finalized checkpoint epoch={} "
 							+ "(block {}, cl={})", splitCl, fin.getEpoch(), fin.getBlockHash(), finLen);
-					return;
+					return null;
 				}
 			}
 		} catch (Exception e) {
@@ -593,13 +597,13 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 						|| store.get(winning.getPrevBranchBlockHash()) == null) {
 					logger.warn("Reorg deferred: winning block {} DAG parent not yet local; "
 							+ "keeping current chain until sync delivers it", winning.getHash());
-					return;
+					return null;
 				}
 				for (Sha256Hash required : getAllRequiredBlockHashes(winning, true)) {
 					if (store.get(required) == null) {
 						logger.warn("Reorg deferred: winning block {} requires {} which is not yet local; "
 								+ "keeping current chain until sync delivers it", winning.getHash(), required);
-						return;
+						return null;
 					}
 				}
 			} catch (Exception e) {
@@ -674,10 +678,18 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 					+ "collapsed chain: {}",
 					cursor == null ? "?" : cursor.getHash(),
 					String.valueOf(t.getMessage()).replace('\n', ' '), t);
+			// A verification failure means the CHOSEN winner is invalid and can
+			// never connect. Hand it back so the caller quarantines it from fork
+			// choice; otherwise GHOST re-selects the same block every tick and
+			// never adopts the valid sibling (the live order-chain wedge).
+			if (t instanceof VerificationException) {
+				rejected = cursor != null ? cursor.getHash() : newChainHead.getHash();
+			}
 		}
 
 		// Update the pointer to the best known block.
 		// setChainHead(storedNewHead);
+		return rejected;
 	}
 
 	private void unconfirmBlocks(BlockStoreInterface store, List<Sha256Hash> blocksInChainlengthInterval)

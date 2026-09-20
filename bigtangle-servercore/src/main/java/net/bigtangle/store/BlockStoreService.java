@@ -765,7 +765,18 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					prewarmStores.clear();
 				}
 				try {
-					serviceVerifyReward.handleNewBestChain(block, store, prewarmStores);
+					Sha256Hash rejectedBlock = serviceVerifyReward.handleNewBestChain(block, store, prewarmStores);
+					if (rejectedBlock != null) {
+						// The chosen winner failed reward verification and can never
+						// connect. Quarantine it so GHOST stops selecting it and a
+						// valid sibling can be adopted instead of looping forever.
+						net.bigtangle.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
+						if (ghost != null) {
+							ghost.rejectBlock(rejectedBlock);
+							log.warn("fork choice: quarantined invalid block {} (reward reconnect failed); "
+									+ "falling back to a valid sibling", rejectedBlock);
+						}
+					}
 				} finally {
 					for (BlockStoreInterface s : prewarmStores) {
 						try {

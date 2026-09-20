@@ -45,6 +45,28 @@ public class GhostService {
     // between two forks (the "balancing attack, LMD edition").
     private final java.util.Set<String> equivocatingValidators = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    // Blocks proven INVALID: a reorg reconnect threw a verification error
+    // (checkSolidity / checkRewardReferencedBlocks), so the block can never be
+    // confirmed. Fork choice must not keep re-selecting it — otherwise the
+    // same unconfirmable winner is chosen every tick and the confirmed chain
+    // wedges behind an invalid sibling while a valid sibling sits ready
+    // (observed on L1 ordermatch: sibling 9fbed7ba at cl 37361 looped forever).
+    // In-memory: after one node confirms the valid sibling the heavier canonical
+    // branch wins anyway, and a restart re-evaluates from the chain.
+    private final java.util.Set<Sha256Hash> rejectedBlocks = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Quarantine a block that failed reward verification from fork choice. */
+    public void rejectBlock(Sha256Hash hash) {
+        if (hash != null) {
+            rejectedBlocks.add(hash);
+        }
+    }
+
+    /** Observability/test hook: true when a block has been quarantined. */
+    boolean isRejected(Sha256Hash hash) {
+        return hash != null && rejectedBlocks.contains(hash);
+    }
+
     // Chain-read fork-choice weights are a pure function of the CONFIRMED chain
     // tip, so they are memoized per tip hash: executeGhost runs several times
     // per slot (propose + getTwoTips + attest duty) and each uncached run walks
@@ -237,6 +259,7 @@ public class GhostService {
         if (excludeSubtree != null) {
             collectSubtree(excludeSubtree, excluded, store);
         }
+        excluded.addAll(rejectedBlocks);
         // Fork-choice weight: at/above the on-chain-attestation activation height
         // the weight is a deterministic function of the confirmed chain (LMD head
         // votes) UNIONED with the gossip-observed view; below it, the local gossip
