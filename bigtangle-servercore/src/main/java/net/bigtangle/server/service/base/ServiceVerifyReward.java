@@ -131,18 +131,29 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		perfSolidifyMs = System.currentTimeMillis() - t;
 
 		if (solidityState.notSuccessState()) {
-			// A missing predecessor means the beacon's DAG parents (prevBlockHash
-			// / prevBranchBlockHash) or a referenced block have not been synced to
-			// this node yet (multi-node gossip lag). The beacon is VALID — it will
-			// connect once the missing blocks arrive — so signal a retryable
-			// MissingDependencyException: the queue wrapper keeps the beacon queued
-			// (and requests the missing parent) instead of deleting it forever.
-			// Dropping it would fork the chain: the single slot proposer builds on
-			// the confirmed head, but nodes that dropped its beacons could never
-			// confirm them and would diverge permanently.
-			if (solidityState.isDirectlyMissing()) {
+			// A non-success solidity state means the beacon is not yet
+			// materializable on this node: a DAG parent (prevBlockHash /
+			// prevBranchBlockHash) or a referenced block is missing
+			// (MissingPredecessor), or a required predecessor is present but has
+			// not reached solid=2 yet (MissingCalculation). The beacon is VALID —
+			// it connects once its dependencies arrive/solidify — so EVERY
+			// missing-dependency state is retryable, not only the directly-missing
+			// one: the queue wrapper then keeps the beacon queued (and requests
+			// the missing parent) instead of rejecting it.
+			//
+			// Rejecting a merely-unsolid winner is the L0 wedge: a node whose
+			// winning beacon is valid but locally solid=1 (its predecessor branch
+			// not yet solidified) threw a non-retryable VerificationException; in
+			// builds carrying the fork-choice quarantine this then permanently
+			// quarantined the block and froze the node behind a beacon the rest of
+			// the mesh had already confirmed (observed: a node stuck at cl 50484
+			// with winning beacon 3ebb6b5b… solid=1 while its peers had solid=2).
+			//
+			// Only a genuine Invalid state (a real consensus failure with no
+			// missing dependency to fetch) stays non-retryable.
+			if (isRetryableMissingDependency(solidityState)) {
 				throw new net.bigtangle.exception.VerificationException.MissingDependencyException(
-						"beacon DAG parent not synced yet: " + solidityState.getMissingDependency());
+						"beacon dependency not solid yet: " + solidityState);
 			}
 			throw new VerificationException(
 					" .checkSolidity is failed: " + solidityState + "\n with block = " + newChainlengthBlock);
@@ -468,6 +479,22 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		tx.setData(rewardInfo.toByteArray());
 		tx.setMemo(new MemoInfo("Reward"));
 		return new RewardBuilderResult(tx);
+	}
+
+	/**
+	 * True when a non-success solidity state means the beacon is merely not yet
+	 * materializable on this node — a missing/unsolid dependency to fetch or wait
+	 * for — so the caller must signal a RETRYABLE
+	 * {@code MissingDependencyException} (keep queued) rather than reject the
+	 * beacon. This covers {@code MissingPredecessor} (directly or indirectly
+	 * missing DAG parent / referenced block) and {@code MissingCalculation}
+	 * (dependency present but not yet solid=2), plus any state that names a
+	 * dependency to fetch. Only a genuine {@code Invalid} (a real consensus
+	 * failure with no dependency to fetch) is non-retryable.
+	 */
+	public static boolean isRetryableMissingDependency(SolidityState solidityState) {
+		return solidityState.getState() != SolidityState.State.Invalid
+				|| solidityState.getMissingDependency() != null;
 	}
 
 	/**
