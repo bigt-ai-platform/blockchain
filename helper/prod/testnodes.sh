@@ -8,16 +8,32 @@
 #   testnodes.sh up        start pg+kafka (if needed) + 3 fresh nodes (wipe state)
 #   testnodes.sh stake     fund + stakeDeposit + activateValidator on all nodes
 #   testnodes.sh status    tips + finalized length per node (+ container states)
-#   testnodes.sh verify    cross-node acceptance (validators, finalized root)
+#   testnodes.sh verify    cross-node acceptance: exact expected membership,
+#                          per-node validators + finalized roots (all equal,
+#                          non-empty, non-regressing), chain spread + lag limits,
+#                          common-height hash agreement, vote telemetry check.
+#                          Intentional outages MUST be declared via DOWN_NODES
+#                          (csv of indices, e.g. DOWN_NODES=2); the expected
+#                          count is never reduced from observations.
 #   testnodes.sh finality [MIN]   wait until finalizedChainLength >= MIN (default 33)
-#   testnodes.sh forkrate  per-node non-chain beacons, sibling heights, pos_state
-#                          selection state + checkpoint counts (fork-rate metric)
+#   testnodes.sh relfinality [EPOCHS] [TIMEOUT]
+#                          relative gate: every expected node advances finality
+#                          past its snapshot within EPOCHS (default 3)
+#   testnodes.sh progress [SECS]   every expected node's chainlength must grow
+#                          within SECS (default 240) — a healthy majority must
+#                          not hide one wedged process
+#   testnodes.sh forkrate [--assert]  per-node non-chain beacons, sibling heights, pos_state
+#                          selection state + checkpoint counts (fork-rate metric).
+#                          --assert fails closed on sibling_hts > SIB_MAX and on
+#                          nonchain growth past NONCHAIN_DELTA_MAX vs baseline.
 #   testnodes.sh leave N   signed BLOCKTYPE_EXIT for node N, stop it, drop from seeds
 #   testnodes.sh join N    (re-)create node N with FRESH keys, seed it, stake it
 #   testnodes.sh transfer  submit one transfer via node-0, require visibility on all
 #   testnodes.sh down      stop everything, drop test databases
-#   testnodes.sh all       up → stake → finality → transfer → leave 2 → verify →
-#                          join 2 → stake 2 → finality → verify  (full regression)
+#   testnodes.sh all       up → stake → finality → transfer → forkrate --assert →
+#                          leave 2 → verify → join 2 → stake 2 → relfinality →
+#                          verify → forkrate --assert → transfer → progress
+#                          (full fail-closed regression; log gates throughout)
 #
 # Env overrides: WORKDIR (default /tmp/bt4test), IMAGE[:TAG] (server image),
 # PGPORT (local postgres port, default 21532),
@@ -33,6 +49,26 @@
 # READINESS_MIN (bigtangle.readinessTimeoutMinutes, default 10),
 # XMX (per-node JVM heap, default 3g — 3 nodes ≈ 11G RSS, sized for a 16G host;
 #   lower it on smaller machines, e.g. XMX=1200m testnodes.sh up).
+# Fail-closed health gates (2026-09-20 finality incident follow-up):
+#   DOWN_NODES (default empty) — csv of node indices INTENTIONALLY down
+#     (e.g. DOWN_NODES=2 after `leave 2`). verify requires every other node
+#     reachable and fails on any undeclared outage; the count is never
+#     lowered from observations.
+#   SPREAD_MAX (default 32) — max allowed max(cl)-min(cl) across expected nodes.
+#   LAG_MAX (default 128) — max allowed per-node cl-finalized (production
+#     alert outer bounds; tighten where deterministic).
+#   SIB_MAX (default 0) — max tolerated confirmed sibling heights in
+#     `forkrate --assert`.
+#   NONCHAIN_DELTA_MAX (default 10) — max tolerated growth of unconfirmed
+#     beacons between `forkrate --assert` baselines.
+#   QUAR_REPEAT_MAX (default 2) — fail when one block hash is quarantined more
+#     than this many times inside one log window (wedged reconnect loop).
+DOWN_NODES="${DOWN_NODES:-}"
+SPREAD_MAX="${SPREAD_MAX:-32}"
+LAG_MAX="${LAG_MAX:-128}"
+SIB_MAX="${SIB_MAX:-0}"
+NONCHAIN_DELTA_MAX="${NONCHAIN_DELTA_MAX:-10}"
+QUAR_REPEAT_MAX="${QUAR_REPEAT_MAX:-2}"
 set -euo pipefail
 
 # Use Java 25 if available (classes are compiled for class file version 69)
@@ -534,13 +570,16 @@ cmd_status() {
 }
 
 wait_finality() { # $1=min finalized length, $2=timeout-seconds
+    # ABSOLUTE-target mode — bootstrap only. Post-join flows must use
+    # wait_finality_rel: an absolute target may already be exceeded before
+    # the join, returning immediately without proving recovered finality.
     local min="${1:-33}" t="${2:-900}" waited=0 best f i
     log "waiting for finalized >= ${min} (timeout ${t}s)"
     while [ "$waited" -lt "$t" ]; do
         best=0
         for i in $(seq 0 $((NNODES - 1))); do
-            f="$(fin_of "$i")"
-            if [ "${f:-0}" -gt "$best" ] 2>/dev/null; then best="$f"; fi
+            f="$(fin_cl_of "$i")"
+            if [ -n "${f:-}" ] && [ "$f" -gt "$best" ] 2>/dev/null; then best="$f"; fi
         done
         if [ "$best" -ge "$min" ]; then log "finality OK: ${best}"; return 0; fi
         if [ $((waited % 60)) -eq 0 ]; then
@@ -553,34 +592,189 @@ wait_finality() { # $1=min finalized length, $2=timeout-seconds
     die "finality did not reach ${min} in ${t}s"
 }
 
-cmd_verify() { # reachable nodes must agree on the finalized root and see full set
-    local roots="" i f v expected="${EXPECTED:-${NNODES}}" reachable=0 down=0
+# ---- fail-closed health primitives (2026-09-20 incident) ----
+
+down_declared() { # $1=index → 0 when intentionally down
+    case ",${DOWN_NODES:-}," in *",$1,"*) return 0;; esac; return 1
+}
+
+fin_cl_of() { # numeric finalized chainlength or empty (never "-")
+    local f; f="$(fin_of "$1")"
+    case "$f" in ''|-) return 1;; *) [[ "$f" =~ ^[0-9]+$ ]] && printf '%s' "$f" || return 1;; esac
+}
+
+num_or_empty() { # cl_of output → number or empty
+    case "$1" in ''|-) return 1;; *) [[ "$1" =~ ^[0-9]+$ ]] && printf '%s' "$1" || return 1;; esac
+}
+
+hash_at_cl() { # $1=node $2=chainlength → 12-hex confirmed hash or empty
+    pg_exec "$1" -d "${DB_PREFIX}_$1" -t -A -c \
+        "SELECT substring(encode(blockhash,'hex'),1,12) FROM txreward WHERE chainlength=$2 AND confirmed=true LIMIT 1;" \
+        2>/dev/null | tr -d ' \n' || true
+}
+
+up_nodes() { # prints indices of expected-up nodes (all minus DOWN_NODES)
+    local i; for i in $(seq 0 $((NNODES - 1))); do down_declared "$i" || printf '%s\n' "$i"; done
+}
+
+wait_finality_rel() { # [$1=epochs] [$2=timeout] — every expected node must
+    # advance finality past its entry snapshot (≥1 new checkpoint each).
+    local epochs="${1:-3}" t="${2:-2400}" waited=0 i f ok
+    declare -A base
+    for i in $(up_nodes); do base[$i]="$(fin_cl_of "$i")"; done
+    log "waiting for per-node finality advance within ${epochs} epochs (timeout ${t}s)"
+    while [ "$waited" -lt "$t" ]; do
+        ok=1
+        for i in $(up_nodes); do
+            f="$(fin_cl_of "$i")"
+            [ -n "${f:-}" ] && [ -n "${base[$i]:-}" ] && [ "$f" -gt "${base[$i]}" ] 2>/dev/null || ok=0
+        done
+        [ "$ok" = 1 ] && { log "relative finality OK (every node advanced)"; return 0; }
+        sleep 15; waited=$((waited + 15))
+    done
+    die "not every node advanced finality in ${t}s"
+}
+
+cmd_progress() { # [$1=seconds] — every expected node's chainlength must grow
+    local secs="${1:-240}" waited=0 i cl ok
+    declare -A base
+    for i in $(up_nodes); do base[$i]="$(num_or_empty "$(cl_of "$i")")"; done
+    log "requiring per-node chain growth within ${secs}s"
+    while [ "$waited" -lt "$secs" ]; do
+        ok=1
+        for i in $(up_nodes); do
+            cl="$(num_or_empty "$(cl_of "$i")")"
+            [ -n "${cl:-}" ] && [ -n "${base[$i]:-}" ] && [ "$cl" -gt "${base[$i]}" ] 2>/dev/null || ok=0
+        done
+        [ "$ok" = 1 ] && { log "progress OK (every node advanced)"; return 0; }
+        sleep 15; waited=$((waited + 15))
+    done
+    die "not every node advanced its chain in ${secs}s (wedged process hidden?)"
+}
+
+telemetry_check() { # independently recompute supermajority per expected node
+    local i body
+    for i in $(up_nodes); do
+        body="$(api "$i" /getOptimisticFinality '{}')"
+        [ -n "$body" ] || die "node-${i}: getOptimisticFinality unreachable (telemetry missing)"
+        printf '%s' "$body" | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+w = int(d.get('headVoteWeight') or 0); t = int(d.get('totalStake') or 0)
+rep = bool(d.get('supermajority'))
+calc = (t > 0 and 3 * w >= 2 * t)
+if rep != calc:
+    print(f'INCONSISTENT node w={w} t={t} reported={rep} recomputed={calc}')
+    sys.exit(3)
+" || die "node-${i}: inconsistent finality telemetry (see above — monitor/server bug, not a vote count)"
+    done
+    log "telemetry consistent on every expected node"
+}
+
+spread_lag_check() { # spread ≤ SPREAD_MAX, lag ≤ LAG_MAX, hash agreement at min cl
+    local i cl fin min="" max=0
+    declare -A cls fins
+    for i in $(up_nodes); do
+        cl="$(num_or_empty "$(cl_of "$i")")" || die "node-${i}: no chainlength reading"
+        fin="$(fin_cl_of "$i")" || die "node-${i}: empty/invalid finalized root"
+        cls[$i]="$cl"; fins[$i]="$fin"
+        { [ -z "$min" ] || [ "$cl" -lt "$min" ]; } && min="$cl"
+        { [ "$cl" -gt "$max" ]; } && max="$cl"
+    done
+    [ $((max - min)) -le "$SPREAD_MAX" ] || \
+        die "chainlength spread ${min}..${max} = $((max - min)) > ${SPREAD_MAX}"
+    for i in $(up_nodes); do
+        [ $((cls[$i] - fins[$i])) -le "$LAG_MAX" ] || \
+            die "node-${i}: finality lag $((cls[$i] - fins[$i])) > ${LAG_MAX} (cl=${cls[$i]} fin=${fins[$i]})"
+    done
+    local ref="" h
+    for i in $(up_nodes); do
+        h="$(hash_at_cl "$i" "$min")" || h=""
+        [ -n "$h" ] || die "node-${i}: no confirmed hash at common height ${min}"
+        [ -z "$ref" ] && ref="$h"
+        [ "$h" = "$ref" ] || die "hash divergence at common height ${min}: ${ref} vs node-${i} ${h}"
+    done
+    log "spread/lag/hash OK (spread=$((max - min)) min-cl=${min} hash=${ref})"
+}
+
+cmd_verify() { # strict membership + roots + spread + telemetry, fail closed
     # node_down: true when the API is unreachable or answers garbage — a
-    # stopped/left node returns "-" from valcount_of, NOT 0, so the old
-    # [ "$v" = 0 ] check let dead nodes through and their empty roots were
-    # counted as a divergent checkpoint.
+    # stopped/left node returns "-" from valcount_of, NOT 0, so a plain
+    # zero-check lets dead nodes through.
     node_down() {
         local vv="$(valcount_of "$1")"
         [ -z "$vv" ] || [ "$vv" = "-" ] || [ "$vv" = "0" ] || \
             ! curl -s -m 2 -o /dev/null "http://127.0.0.1:$((8281 + $1))/"
     }
+    local i v up=0 n_down=0 roots="" f
     for i in $(seq 0 $((NNODES - 1))); do
-        if node_down "$i"; then down=$((down+1)); else reachable=$((reachable+1)); fi
+        if node_down "$i"; then
+            down_declared "$i" || die "node-${i} unreachable but not declared in DOWN_NODES"
+            n_down=$((n_down+1)); continue
+        fi
+        down_declared "$i" && die "node-${i} reachable but declared down in DOWN_NODES"
+        up=$((up+1))
     done
-    local eff=$expected
-    [ "$reachable" -lt "$expected" ] && eff=$reachable
-    for i in $(seq 0 $((NNODES - 1))); do
-        node_down "$i" && { log "node-${i} unreachable — skipped (left?)"; continue; }
+    [ "$up" -gt 0 ] || die "zero nodes reachable — verify can never pass on an empty mesh"
+    for i in $(up_nodes); do
+        node_down "$i" && die "node-${i}: membership drift (re-check raced)"
         v="$(valcount_of "$i")"
-        [ "$v" -lt "$eff" ] && die "node-${i} has ${v}/${eff} validators"
+        [ -n "$v" ] && [ "$v" != "-" ] && [ "$v" -eq "$up" ] 2>/dev/null || \
+            die "node-${i} has ${v:-?}/${up} validators"
         f="$(curl -s -m 5 -X POST "http://127.0.0.1:$((8281 + i))/getChainNumber" -H 'Content-Type: application/json' -d '{}' |
             python3 -c 'import sys,json; d=json.load(sys.stdin); f=d.get("finalizedBlockHash") or ""; print((f["bytes"] if isinstance(f,dict) else str(f)).strip())' 2>/dev/null || echo none)"
-        [ -z "$f" ] || [ "$f" = "none" ] && { down=$((down+1)); log "node-${i} gave no finalized root — skipped"; continue; }
+        { [ -z "$f" ] || [ "$f" = "none" ]; } && die "node-${i}: empty/invalid finalized root"
         roots="${roots}${f}\n"
     done
     local n; n=$(printf '%b' "$roots" | sort -u | grep -c . || true)
     [ "$n" -gt 1 ] && { printf '%b' "$roots" >&2; die "divergent finalized checkpoints"; }
-    log "verify OK: ${eff} validators on each of ${reachable} reachable node(s), one finalized root ($([ $down -gt 0 ] && echo "${down} left/down" || echo "all up"))"
+    [ "$n" -lt 1 ] && die "no finalized root collected from any node"
+    # persisted monotonicity: finalized lengths must never regress
+    local snap="${WORKDIR}/.verify_fin" prev cur
+    for i in $(up_nodes); do
+        cur="$(fin_cl_of "$i")"
+        if [ -f "$snap" ]; then
+            prev="$(grep -E "^${i}:" "$snap" 2>/dev/null | cut -d: -f2- || true)"
+            { [ -n "${prev:-}" ] && [ -n "${cur:-}" ] && [ "$cur" -lt "$prev" ]; } 2>/dev/null && \
+                die "node-${i}: finalized regressed ${prev} -> ${cur}"
+        fi
+        if [ -f "$snap" ]; then grep -v -E "^${i}:" "$snap" > "${snap}.tmp" 2>/dev/null || true; mv "${snap}.tmp" "$snap"; fi
+        echo "${i}:${cur}" >> "$snap"
+    done
+    spread_lag_check
+    telemetry_check
+    log "verify OK: ${up} up (declared down: ${n_down}), one finalized root, spread/lag/hash/telemetry clean"
+}
+
+# log-window gate: snapshot line counts, then fail on NEW suspicious lines
+LOG_FAIL_RE='ERROR|Exception|checkSolidity is failed|backward reorg refused|connection leak|quarantined invalid block|reconnect failed|UNCAUGHT|OutOfMemory|FATAL'
+LOG_IGNORE_RE='KafkaAdminClient|DnsDiscovery|service is not ready|DescribeTopicPartitions'
+snap_logs() { # $1=tag
+    local i n; for i in $(seq 0 $((NNODES - 1))); do
+        n="$(docker logs "${CONTAINER_PREFIX}node-${i}-server" 2>&1 | wc -l)"; echo "$n" > "${WORKDIR}/logmark-$1-$i"
+    done; log "log snapshot [$1] taken"
+}
+check_logs() { # $1=tag — fail on new suspicious lines since snap_logs $1
+    local i mark new bad=0 cnt h
+    for i in $(seq 0 $((NNODES - 1))); do
+        [ -f "${WORKDIR}/logmark-$1-$i" ] || continue
+        mark="$(cat "${WORKDIR}/logmark-$1-$i" | tr -dc '0-9')"
+        new="$(docker logs "${CONTAINER_PREFIX}node-${i}-server" 2>&1 | tail -n "+$((mark + 1))" | grep -E "$LOG_FAIL_RE" | grep -v -E "$LOG_IGNORE_RE" || true)"
+        if [ -n "$new" ]; then
+            bad=1; echo "--- node-${i} new suspicious lines since [$1]:" >&2
+            printf '%s\n' "$new" | head -n 15 >&2
+        fi
+        # same-hash quarantine repeat = wedged reconnect loop, not recovery
+        cnt="$(printf '%s\n' "$new" | grep -o -E 'quarantined invalid block [0-9a-f]+' | sort | uniq -c | sort -rn | head -n 1 | awk '{print $1}')"
+        { [ -n "${cnt:-}" ] && [ "$cnt" -gt "$QUAR_REPEAT_MAX" ]; } 2>/dev/null && \
+            { bad=1; echo "node-${i}: one hash quarantined ${cnt}x in window (reconnect loop)" >&2; }
+        # same failing reorg hash repeating
+        h="$(printf '%s\n' "$new" | grep -o -E 'Reorg reconnect failed at [0-9a-f]+' | sort | uniq -c | sort -rn | head -n 1 | awk '{print $1}')"
+        { [ -n "${h:-}" ] && [ "$h" -gt "$QUAR_REPEAT_MAX" ]; } 2>/dev/null && \
+            { bad=1; echo "node-${i}: one reorg hash failing ${h}x in window" >&2; }
+    done
+    [ "$bad" = 0 ] || die "log gate [$1] failed (see lines above)"
+    log "log gate [$1] clean"
 }
 
 cmd_transfer() {
@@ -788,21 +982,31 @@ cmd_all() {
     cmd_up
     cmd_stake
     wait_finality 33 2400
+    snap_logs pre
     cmd_status
     cmd_transfer
+    cmd_forkrate --assert
     log "=== leave ${last} ==="
     cmd_leave "$last"
     sleep 30
-    EXPECTED=$((NNODES - 1)) cmd_verify
+    DOWN_NODES="$last" cmd_verify
+    check_logs pre-leave
+    snap_logs post-leave
     log "=== join ${last} (fresh keys) ==="
     cmd_join "$last"
-    wait_finality 40 2400
-    EXPECTED=${NNODES} cmd_verify
+    wait_finality_rel 3 2400
+    DOWN_NODES="" cmd_verify
+    cmd_forkrate --assert
+    cmd_transfer
+    cmd_progress 240
+    check_logs post-leave
     cmd_status
     log "ALL PASSED"
 }
 
-cmd_forkrate() {
+cmd_forkrate() { # [--assert] — with --assert, fail closed on forks
+    local assert=0
+    [ "${1:-}" = "--assert" ] && assert=1
     # Per-node beacon fork-rate + PoS selection-state snapshot (plan
     # plan/fix-pos-beacon-forks.md §1). A healthy post-warmup mesh shows
     # nonchain/total ~ 0/0 (or a few bootstrap beacons), sibling_hts == 0, and
@@ -842,7 +1046,21 @@ cmd_forkrate() {
         printf '%-8s %-7s %-10s %-13s %-11s %-9s %-10s %s\n' \
             "node-$i" "$(cl_of "$i")" "$(fin_of "$i")" "${counts:-?}" "${sib:-?}" \
             "${rnd:-?}" "${pv:-?}" "${ck:-?}"
+        if [ "$assert" = 1 ]; then
+            [ -n "${sib:-}" ] && [ "$sib" != "?" ] && [ "$sib" -gt "$SIB_MAX" ] 2>/dev/null && \
+                die "node-$i: ${sib} confirmed sibling heights (fork!) > SIB_MAX=${SIB_MAX}"
+            local nc="${counts%%/*}" prev
+            if [ -f "${WORKDIR}/.forkrate_base" ]; then
+                prev="$(grep -E "^${i}:" "${WORKDIR}/.forkrate_base" 2>/dev/null | cut -d: -f2- || true)"
+                { [ -n "${prev:-}" ] && [ -n "${nc:-}" ] && [ "$nc" != "?" ] && [ "$nc" -gt $((prev + NONCHAIN_DELTA_MAX)) ]; } 2>/dev/null && \
+                    die "node-$i: unconfirmed beacons ${prev} -> ${nc} (growth > ${NONCHAIN_DELTA_MAX})"
+                grep -v -E "^${i}:" "${WORKDIR}/.forkrate_base" > "${WORKDIR}/.forkrate_base.tmp" 2>/dev/null || true
+                mv "${WORKDIR}/.forkrate_base.tmp" "${WORKDIR}/.forkrate_base"
+            fi
+            [ -n "${nc:-}" ] && [ "$nc" != "?" ] && echo "${i}:${nc}" >> "${WORKDIR}/.forkrate_base"
+        fi
     done
+    [ "$assert" = 1 ] && log "forkrate assert clean (siblings ≤ ${SIB_MAX}, nonchain delta ≤ ${NONCHAIN_DELTA_MAX})"
 }
 
 case "${1:-}" in
@@ -851,7 +1069,9 @@ case "${1:-}" in
     status) shift; cmd_status ;;
     verify) shift; cmd_verify "$@" ;;
     finality) shift; wait_finality "$@" ;;
-    forkrate) shift; cmd_forkrate ;;
+    relfinality) shift; wait_finality_rel "$@" ;;
+    progress) shift; cmd_progress "$@" ;;
+    forkrate) shift; cmd_forkrate "$@" ;;
     transfer) shift; cmd_transfer ;;
     leave) [ $# -ge 2 ] || die "leave N"; cmd_leave "$2" ;;
     join) [ $# -ge 2 ] || die "join N"; cmd_join "$2" ;;

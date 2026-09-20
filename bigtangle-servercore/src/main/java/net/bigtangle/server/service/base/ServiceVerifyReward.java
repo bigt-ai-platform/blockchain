@@ -85,6 +85,33 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		this.slotServiceProvider = p;
 	}
 
+	/**
+	 * Test-only synchronization hook for the solidity/reconnect boundary in
+	 * {@link #handleNewBestChain}: receives phase events
+	 * ({@code "materialize-probe-pass"}, {@code "deferred-unsolid:<hash>"},
+	 * {@code "unwind-start"}, {@code "reconnect-block"},
+	 * {@code "reconnect-failed:<hash>"}) so tests
+	 * can assert ordering (e.g. no unwind before the probe passes, no unwind
+	 * at all on the retryable path) without random sleeps. Null (default) =
+	 * no reporting. Never set on production nodes.
+	 */
+	private volatile java.util.function.Consumer<String> reconnectHook;
+
+	public void setReconnectHook(java.util.function.Consumer<String> hook) {
+		this.reconnectHook = hook;
+	}
+
+	private void fireReconnectHook(String event) {
+		java.util.function.Consumer<String> hook = reconnectHook;
+		if (hook != null) {
+			try {
+				hook.accept(event);
+			} catch (Exception ignored) {
+				// Test reporting must never disturb consensus.
+			}
+		}
+	}
+
 	public ServiceVerifyReward(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
 			CacheBlockService cacheBlockService, ObjectMapper jsonmapper) {
 		this(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, null);
@@ -640,6 +667,32 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			}
 		}
 		logger.debug("Reorg proceeding: winning chain ({}) inputs fully local", newBlocks.size());
+		fireReconnectHook("materialize-probe-pass");
+		// UNSOLID-WINNER DEFERRAL. The presence probe above only checks the
+		// winning blocks EXIST locally — not that they are solid. A winner
+		// whose dependency is present but not yet solid (MissingCalculation)
+		// is VALID and connects once the dependency solidifies; unwinding for
+		// it now would collapse the confirmed chain and then fail the
+		// reconnect. Defer instead: keep the current chain, let sync/solidify
+		// finish, retry on a later slot. Genuine Invalid states still proceed
+		// to the unwind+reconnect below (and then to quarantine).
+		for (Block winning : newBlocks) {
+			if (winning.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters).getHash())) {
+				continue;
+			}
+			try {
+				SolidityState st = new ServiceBaseCheck(serverConfiguration, networkParameters,
+						cacheBlockService, jsonmapper).checkSolidity(winning, false, store, false);
+				if (st != null && st.notSuccessState() && isRetryableMissingDependency(st)) {
+					logger.warn("Reorg deferred: winning block {} not yet solid ({}); "
+							+ "keeping current chain until sync solidifies it", winning.getHash(), st);
+					fireReconnectHook("deferred-unsolid:" + winning.getHash().toString());
+					return null;
+				}
+			} catch (Exception e) {
+				logger.debug("Reorg solidity probe skipped for {}: {}", winning.getHash(), e.getMessage());
+			}
+		}
 		// Parallel crypto pre-verification of the incoming beacons: proposer PQ
 		// signature + RANDAO BLS reveal are ~2 s per block serially and dominate
 		// catch-up reorgs. Fan them out first so the serial walk below reads
@@ -656,6 +709,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// Disconnect each block in the previous best chain that is no
 		// longer in the new best chain from last to begin
 		oldBlocks.sort(Comparator.comparingLong((Block w) -> w.getHeight()));
+		fireReconnectHook("unwind-start");
 		for (Block oldBlock : oldBlocks) {
 			// Sanity check:
 			if (!oldBlock.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters ).getHash())) {
@@ -676,6 +730,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		try {
 			for (Iterator<Block> it = newBlocks.descendingIterator(); it.hasNext();) {
 				cursor = it.next();
+				fireReconnectHook("reconnect-block");
 				verifyRewardChainConfirmReferenced(cursor, store);
 				// if we build a chain longer than head, do a commit, even it may be
 				// failed after this.
@@ -705,13 +760,25 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 					+ "collapsed chain: {}",
 					cursor == null ? "?" : cursor.getHash(),
 					String.valueOf(t.getMessage()).replace('\n', ' '), t);
-			// A verification failure means the CHOSEN winner is invalid and can
-			// never connect. Hand it back so the caller quarantines it from fork
-			// choice; otherwise GHOST re-selects the same block every tick and
-			// never adopts the valid sibling (the live order-chain wedge).
-			if (t instanceof VerificationException) {
-				rejected = cursor != null ? cursor.getHash() : newChainHead.getHash();
-			}
+			fireReconnectHook(
+					"reconnect-failed:" + (cursor == null ? "?" : cursor.getHash().toString()));
+		// A verification failure means the CHOSEN winner is invalid and can
+		// never connect. Hand it back so the caller quarantines it from fork
+		// choice; otherwise GHOST re-selects the same block every tick and
+		// never adopts the valid sibling (the live order-chain wedge).
+		//
+		// Retryable failures (MissingDependencyException: the winner is VALID
+		// but a dependency is missing or not yet solid) must NEVER be handed
+		// back: the caller quarantines whatever is returned, and quarantining
+		// a merely-unsolid winner permanently wedges the node behind a beacon
+		// the rest of the mesh already confirmed (observed L0: stuck at cl
+		// 50484 with winning beacon solid=1 while peers had solid=2). The
+		// queue wrapper keeps retryable winners queued and re-materializes
+		// them; quarantine is reserved for genuine consensus failures.
+		if (t instanceof VerificationException
+				&& !(t instanceof net.bigtangle.exception.VerificationException.MissingDependencyException)) {
+			rejected = cursor != null ? cursor.getHash() : newChainHead.getHash();
+		}
 		}
 
 		// Update the pointer to the best known block.

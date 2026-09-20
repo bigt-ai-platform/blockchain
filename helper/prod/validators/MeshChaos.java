@@ -608,6 +608,84 @@ public class MeshChaos {
             }
         }
 
+        // ================================================================ V71
+        // Out-of-order canonical delivery recovery (2026-09-20 L0 wedge
+        // regression): isolate node 2 past a common finalized point, let it
+        // confirm a sibling while nodes 0/1 advance the canonical branch,
+        // then deliver the canonical winner to node 2 BEFORE its dependency
+        // has solidified (tip-first submit on a syncing node) and heal.
+        // Node 2 must converge without a DB wipe and every node must show a
+        // finality delta. Negative control: run once against image 0.6.17 —
+        // the wedge must reproduce (node 2 frozen, oracle detects it) —
+        // then against the fixed image, which must recover the same way.
+        if (wanted(only, "V71")) {
+            System.out.println("============ V71: OUT-OF-ORDER RECOVERY ============");
+            try {
+                int iso = Math.min(2, nnodes - 1);
+                long cl0 = chainLength(SEED_NODE);
+                java.util.Map<String, Long> finFloor = new java.util.HashMap<>();
+                for (String u : nodeUrls) finFloor.put(u, finalizedAfterRead(u));
+                // Isolate node 2: stop it (kept DB, kept keys) past the floor.
+                docker("stop", nodeContainer(iso));
+                Thread.sleep(5000);
+                int base0 = take.applyAsInt(8);
+                String forkAddr = addrFor(seedFor(runUniqueIndex(startIndex, 71001))).toBase58();
+                // Sibling on the running quorum (stale fork block, 3 deep).
+                int wFork = fundedIdx(base0, 4, utxos);
+                Block fork = null;
+                if (wFork >= 0) {
+                    fork = staleForkBlock(nodeUrls, wFork, 3, forkAddr, payAmount);
+                    if (fork != null) {
+                        for (int j = 0; j < nnodes; j++) {
+                            if (j == iso) continue;
+                            submitBlockTo(nodeUrls[j], fork);
+                        }
+                        Thread.sleep(8000);
+                    }
+                }
+                // Canonical branch outpaces the sibling on the quorum.
+                int w2 = fundedIdx(base0 + 4, 4, utxos);
+                Block canonTip = null;
+                for (int r = 0; r < 3 && w2 >= 0; r++) {
+                    try {
+                        Block b = staleForkBlock(nodeUrls, w2, 1, forkAddr, payAmount);
+                        if (b != null) {
+                            for (int j = 0; j < nnodes; j++) {
+                                if (j == iso) continue;
+                                submitBlockTo(nodeUrls[j], b);
+                            }
+                            canonTip = b;
+                        }
+                    } catch (Exception ignore) {
+                    }
+                    Thread.sleep(5000);
+                }
+                // Heal with the winner first: restart the isolated node, then
+                // immediately submit the newest canonical tip before its
+                // history has synced — the winner-before-dependency shape.
+                docker("start", nodeContainer(iso));
+                waitApi(nodeUrls[iso], 300);
+                if (canonTip != null) submitBlockTo(nodeUrls[iso], canonTip);
+                long clAfter = chainAfterSettle(SEED_NODE, cl0, 90000);
+                java.util.Set<String> heads = headSettled(nodeUrls);
+                java.util.Set<String> fins = finRootSettled(nodeUrls);
+                boolean finAdvanced = true;
+                for (String u : nodeUrls) {
+                    if (finalizedAfterRead(u) <= finFloor.getOrDefault(u, -1L)) finAdvanced = false;
+                }
+                boolean ok = fork != null && canonTip != null
+                        && heads.size() == 1 && fins.size() == 1
+                        && clAfter > cl0 && finAdvanced;
+                verdict("V71 out-of-order recovery",
+                        ok, "fork=" + (fork == null ? "UNSTAGED" : fork.getHash().toString().substring(0, 12))
+                                + " tip=" + (canonTip == null ? "NONE" : canonTip.getHash().toString().substring(0, 12))
+                                + " heads=" + heads.size() + " finroots=" + fins.size()
+                                + " cl " + cl0 + " -> " + clAfter + " finAdvanced=" + finAdvanced);
+            } catch (Exception e) {
+                verdict("V71 out-of-order recovery", false, "error: " + shortMsg(e));
+            }
+        }
+
         // ================================================================ V66
         // Rolling restart under load: restart every validator one at a time
         // (sentinels flowing), each must rejoin past its floor, fin never

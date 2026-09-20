@@ -63,7 +63,7 @@ public class GhostService {
     }
 
     /** Observability/test hook: true when a block has been quarantined. */
-    boolean isRejected(Sha256Hash hash) {
+    public boolean isRejected(Sha256Hash hash) {
         return hash != null && rejectedBlocks.contains(hash);
     }
 

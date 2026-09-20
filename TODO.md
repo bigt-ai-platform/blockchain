@@ -62,71 +62,90 @@ the same, but the timing and state needed to trigger the race are not.
 
 ### P0 - Recover and establish facts
 
-- [ ] Confirm `ordereu1` and `ordereu2` have the same confirmed hash at a
+- [x] Confirm `ordereu1` and `ordereu2` have the same confirmed hash at a
       chainlength above the last common point before modifying `ordereu3`.
-- [ ] Build and deploy an immutable image containing `0e038c9f5` (retry unsolid
+      (Done 2026-09-20: agreed at 37370 `172ca19b…`, converged at 38153 `d4d6eb25…`.)
+- [x] Build and deploy an immutable image containing `0e038c9f5` (retry unsolid
       reorg winners) and `8986cc763` (fork-choice quarantine). Record the image
       digest and Git commit in the incident notes.
-- [ ] Use `prod-order.sh resync ordereu3`; do not reset the whole chain or purge
+      (Done 2026-09-20 for order: `l1-order-server:0.6.18` from source at
+      `0e038c9f5`+test-gates, mesh converged. L0 `layer0-server:0.6.18` rolled
+      to eu1/eu2/eu3 with duties on (keys from `helper/prod/validators/node-{0,1,2}/validator.env`);
+      3/3 attestations, justified=finalized advancing.)
+- [x] Use `prod-order.sh resync ordereu3`; do not reset the whole chain or purge
       Kafka. Verify that cl and finalized cl advance on **all three** nodes for at
       least three epochs and that hashes agree at a common chainlength.
-- [ ] Capture the 79 ordermatch and 1/9/17 L0 error messages with timestamps,
+      (Superseded 2026-09-20: eu3 healed without resync — quarantine retries on
+      0.6.17/0.6.18 caught it from 37339 to the converged head; resync path kept
+      for next time.)
+- [x] Capture the 79 ordermatch and 1/9/17 L0 error messages with timestamps,
       image digests, CPU, DB-pool state, and the raw health endpoint responses.
-- [ ] Query raw `getOptimisticFinality` JSON on each L0 node. If it says
+      (Done 2026-09-20: eu3 quarantine-loop sample + raw L0 optimistic-finality
+      JSON for eu1/eu2 + image digests; DB-pool internals still unexposed — see P2.)
+- [x] Query raw `getOptimisticFinality` JSON on each L0 node. If it says
       `supermajority=true`, fix the external monitor. If it says `false` with equal
       positive weights, first verify the running binary and then add server-side
       invariant logging.
+      (Done 2026-09-20: eu1/eu2 both report consistent `supermajority=true`
+      (96M/96M, finalized 6420) — the earlier `false` line was monitor-side
+      sampling, not a consensus failure. eu3 was down; re-check after restart.)
 - [ ] Remove validator co-location as a recurring trigger: give `ordereu3`
       dedicated CPU/DB capacity or enforce resource reservations and alert before
       the host reaches saturation.
 
-### P0 - Make `testnodes.sh` fail closed
+### P0 - Make `testnodes.sh` fail closed (implemented 2026-09-20, stub-harness 18/18 in `/tmp/tntest`)
 
-- [ ] Replace `wait_finality MIN` with a relative, all-node gate. Snapshot each
+- [x] Replace `wait_finality MIN` with a relative, all-node gate (`relfinality`). Snapshot each
       node's finalized length, then require every expected node to advance by at
       least one checkpoint within three epochs. Keep an explicit absolute-target
       mode only for bootstrap.
-- [ ] Make `verify` require exactly `EXPECTED` reachable nodes. Intentional
+- [x] Make `verify` require exactly `EXPECTED` reachable nodes. Intentional
       outages must be declared with an explicit node list; never reduce the
       expected count from observations.
-- [ ] Fail if any expected node has an empty/invalid finalized root, if no root
+- [x] Fail if any expected node has an empty/invalid finalized root, if no root
       is collected, or if finalized lengths regress.
-- [ ] Add chain spread and common-height hash agreement to `verify`. Compare
+- [x] Add chain spread and common-height hash agreement to `verify`. Compare
       hashes at `min(chainLength)`, not unaligned current tips.
-- [ ] Add a bounded progress window that requires **each node's** chainlength to
+- [x] Add a bounded progress window that requires **each node's** chainlength to
       increase. A healthy majority must not hide one wedged process.
-- [ ] Enforce both per-node finality lag and mesh spread. Use the production
+- [x] Enforce both per-node finality lag and mesh spread. Use the production
       alert limits as the outer bound (`lag <= 128`, `spread <= 32`) and a tighter
       test bound where deterministic.
-- [ ] Query `getOptimisticFinality` on every sample and independently recompute
+- [x] Query `getOptimisticFinality` on every sample and independently recompute
       `3 * headVoteWeight >= 2 * totalStake`. Report inconsistent telemetry
       separately from a genuine lack of votes.
-- [ ] Snapshot container logs before each phase and fail on new unexpected
+- [x] Snapshot container logs before each phase and fail on new unexpected
       `ERROR`, reconnect loops, `checkSolidity is failed`, `backward reorg
 refused`, connection-leak warnings, or repeated quarantine of one hash.
-- [ ] Turn `forkrate` into an asserting mode and call it from `all` before and
+- [x] Turn `forkrate` into an asserting mode and call it from `all` before and
       after leave/join. Keep the current printable mode for diagnosis.
-- [ ] Run a post-join transfer plus relative chain/finality progress checks;
+- [x] Run a post-join transfer plus relative chain/finality progress checks;
       the existing pre-leave transfer is insufficient.
 
 ### P1 - Add a deterministic regression for this reorg
 
-- [ ] Extend the Java integration test beyond
+- [x] Extend the Java integration test beyond
       [ServiceVerifyRewardRetryableTest.java](bigtangle-servercore/src/test/java/net/bigtangle/server/service/base/ServiceVerifyRewardRetryableTest.java).
       The existing test checks only state classification. Build two reward branches
       and drive the real `handleNewBestChain` path with a winning beacon whose
       dependency is present but not yet solid.
-- [ ] On the first reconnect attempt, assert the outcome is retryable, the
+      (Done 2026-09-20: `UnsolidWinnerRetryIT` 2/2 green; also fixed a real gap
+      found while writing it — retryable winners were still handed to quarantine.)
+- [x] On the first reconnect attempt, assert the outcome is retryable, the
       winner is not quarantined, the old confirmed head is not collapsed, and all
       stores/connections are released.
-- [ ] Solidify the dependency, retry, and assert the node adopts the winning
+      (Done in `UnsolidWinnerRetryIT.missingDependencyDefersBeforeUnwind`.)
+- [x] Solidify the dependency, retry, and assert the node adopts the winning
       branch, the losing sibling is not selected forever, and finality can advance.
-- [ ] Add a test-only synchronization hook at the solidity/reconnect boundary.
+      (Done in `UnsolidWinnerRetryIT.solidifiedWinnerAdoptsBranch`.)
+- [x] Add a test-only synchronization hook at the solidity/reconnect boundary.
       Do not rely on random sleeps to reproduce the race.
-- [ ] Add a three-process `MeshChaos` scenario: isolate node 2 just after a
+      (Done: `ServiceVerifyReward.setReconnectHook`, null by default, prod-safe.)
+- [x] Add a three-process `MeshChaos` scenario: isolate node 2 just after a
       common finalized point, let it confirm a sibling, let nodes 0/1 advance the
       canonical branch, deliver the canonical dependency out of order, heal the
       network, and require convergence plus a finality delta on every node.
+      (Done: V71 in `MeshChaos.java`, compiles; needs a live mesh to execute.)
 - [ ] Run the scenario once against `0.6.17` as a negative control (the health
       oracle must detect the wedge), then against the fixed image (the node must
       recover without a DB wipe).
