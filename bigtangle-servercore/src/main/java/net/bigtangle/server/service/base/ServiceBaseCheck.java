@@ -898,6 +898,34 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	/**
+	 * True when the beacon carries a SlotData transaction whose proposer signature
+	 * — and, when present, RANDAO reveal and embedded attestations — verifies
+	 * under SOME locally-registered stake deposit. Such a beacon was authored by
+	 * a real staker even if this node's node-local election state cannot confirm
+	 * it was the ELECTED proposer for its slot (the frozen epoch snapshot / RANDAO
+	 * mix has not converged to the chain-derived value on a lagging node). Used
+	 * to DEFER (retry) rather than hard-reject such a beacon.
+	 */
+	private boolean beaconAuthenticUnderLocalDeposit(Block block, BlockStoreInterface store) {
+		try {
+			net.bigtangle.core.SlotData sd = null;
+			for (Transaction tx : block.getTransactions()) {
+				if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
+					sd = Json.jsonmapper().readValue(tx.getData(), net.bigtangle.core.SlotData.class);
+					break;
+				}
+			}
+			if (sd == null) {
+				return false;
+			}
+			byte[] reveal = sd.getRandaoReveal();
+			return bootstrapProposerOk(store, sd, (reveal == null || reveal.length == 0) ? null : reveal);
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	/**
 	 * Verifies the beacon is AUTHENTICATED: the signer must be EXACTLY the
 	 * validator the deterministic proposer selection picks for the declared slot
 	 * (using the chain's RANDAO mix). There is no "any active validator"
@@ -1751,6 +1779,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (!__psok) {
 			if (throwExceptions)
 				throw new BlockStoreException("Beacon is not signed by a valid proposer");
+			if (beaconAuthenticUnderLocalDeposit(block, store)) {
+				// The strict expected proposer (frozen epoch snapshot + RANDAO
+				// mix two epochs back) disagrees with this node's node-local
+				// election state, yet the beacon IS signed by a registered
+				// staker. That is a lagging-node artifact, not a forged beacon:
+				// DEFER with a retryable missing state so it connects once the
+				// election state converges, instead of a hard Invalid that the
+				// fork-choice quarantine turns into a permanent wedge.
+				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+			}
 			return SolidityState.getFailState();
 		}
 
@@ -1774,6 +1812,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (!__rok) {
 			if (throwExceptions)
 				throw new BlockStoreException("Beacon has an invalid or missing RANDAO reveal");
+			if (beaconAuthenticUnderLocalDeposit(block, store)) {
+				// Same lagging-node election drift as the proposer-sig case:
+				// the beacon is authored by a registered staker, so DEFER rather
+				// than hard-reject (and permanently quarantine) a valid beacon.
+				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+			}
 			return SolidityState.getFailState();
 		}
 
