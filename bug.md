@@ -313,3 +313,139 @@ or via a second block assembly racing the first drain.
 - `bigtangle-servercore/.../server/service/BlockSaveService.java` — `batchBlocksFromMempool`
 - `bigtangle-servercore/.../server/service/base/ServiceVerifyReward.java` — `reMempool`
 - Client guard: vmproject `WalletPayAction` pay lock + 120 s duplicate fingerprint.
+
+---
+
+# BUG: ordermatch L1 — eu3 forked at cl 37340, wedged (reorg refused), finality frozen at 37336
+
+Status: **open** — node forked and stuck; targeted resync is the mitigation.
+Date: 2026-09-20.
+Affects: `ordermatch` L1, image `ghcr.io/bigt-ai-platform/l1-order-server:0.6.17`
+(built 2026-09-20 ~10:14 UTC). The fork-choice quarantine fix `8986cc763` is
+present in this image — the `fork choice: quarantined invalid block …` line fires
+in the live logs — yet it did not prevent or heal this wedge.
+Nodes: `ordereu1` (s1001, `l1-order-server`, db `ordermatch`, social-pg),
+`ordereu2` (s2001, `l1-order-server`, db `ordermatch`, l0-pg),
+`ordereu3` (s1001, `l1-order-server-2`, db `ordermatch_ordereu3`, social-pg).
+
+## 1. Symptom
+
+- Finality frozen at **cl 37336** on all three nodes (`finalizedEpoch=4667`)
+  while `justifiedEpoch` advanced to 4671 — the justified tracker moves, the
+  finalized epoch does not, so the finality lag grows without bound.
+- `ordereu1`/`ordereu2` keep producing/confirming (cl 37706/37717 at 14:56 UTC).
+- `ordereu3`'s **confirmed** chain is stuck at **cl 37339** for ~3 h, yet its
+  `txreward` holds **unconfirmed** rows up to cl 37720 — it has the canonical
+  blocks but refuses to unwind its confirmed fork and re-apply them.
+- `ordereu3` burns **~374 % CPU** in a reward-reconnect loop (main driver of the
+  `europa`/s1001 100 % CPU alerts).
+
+## 2. Key evidence — confirmed fork at cl 37340
+
+Confirmed `txreward.blockhash` (first 16 hex), eu1 = eu2 = canonical:
+
+| cl | eu1 / eu2 | eu3 |
+|----|-----------|-----|
+| 37336 (finalized) | `97fef27ba439926d` | `97fef27ba439926d` |
+| 37339 | `7348bf14d3f38220` | `7348bf14d3f38220` |
+| **37340** | `9896a3895778b525` | **`ff3d873419654ae0`** |
+| 37341 | `7dde2b91ee8914a0` | **`ffda04bed6d1fa37`** |
+| 37342 | `149bbb9e967ca061` | **`df6c36ab8146d303`** |
+
+The last common confirmed block is at cl **37339**; eu3 forks exactly one block
+later.
+
+## 3. Node logs (eu3, `l1-order-server-2`)
+
+```
+WARN n.b.s.s.b.ServiceVerifyReward: Reorg reconnect failed at f6900ce7… after
+  unwinding old chain; the periodic sync loop will re-materialize the winning
+  chain and retry the reorg. Do not restart with a collapsed chain:
+  .checkSolidity is failed: SolidityState [state=Invalid, missingDependency=null,
+  directlyMissing=false]  with block = hash f6900ce7… height 37337 chain length 37341
+  blocktype BLOCKTYPE_BEACON
+  at ServiceVerifyReward.verifyRewardChainConfirmReferenced(…:147)
+  at …handleNewBestChain(…:652)
+  at BlockStoreService.connectRewardBlock(…:768)
+  at …saveChainConnected(…:485) → processChainConnected(…:393) → updateChain(…:210)
+
+WARN n.b.s.BlockStoreService: fork choice: quarantined invalid block f6900ce7…
+  (reward reconnect failed); falling back to a valid sibling
+INFO n.b.s.BlockStoreService: saveChainConnected phases: verify=1ms solidify=0ms
+  check=4ms connect=53538ms total=53543ms          # 53 s per attempt
+WARN c.z.h.p.ProxyLeakTask: Connection leak detection triggered for
+  PgConnection@… on thread pos-chain-driver
+  at StoreService.getStore(…:58) → BlockStoreService.updateChainConnected(…:224)
+```
+
+Repeated at both reward heights 37337 (`BLOCKTYPE_BEACON`, 2 txs) and 37308.
+
+## 4. Analysis
+
+- The node receives the canonical branch (unconfirmed rows to cl 37720) but its
+  **confirmed** head is on a sibling at cl 37340; the reorg guard refuses the
+  backward reorg ("backward reorg refused" for incoming cl < confirmed tip), so
+  it can never re-base on the canonical chain.
+- `verifyRewardChainConfirmReferenced` rejects the canonical `BLOCKTYPE_BEACON`
+  reward block as `SolidityState[Invalid]` with `missingDependency=null`,
+  `directlyMissing=false` — i.e. not a missing-ancestor deferral, a hard
+  "invalid". The quarantine then falls back to a sibling, which does not
+  reconcile, and the loop repeats (53 s each, pegging ~4 cores).
+- This is the same failure family as the 2026-09-11 (§8) and 2026-09-19 (§8b)
+  wedges, now on the L1 ordermatch chain: a node-local divergence that the
+  monotone-finality/reorg guard will not unwind, combined with a reward-reconnect
+  path that cannot re-materialize the winning chain. Commit `8986cc763`
+  ("quarantine invalid fork-choice winner so an unconfirmable sibling cannot
+  wedge the chain") is running (the quarantine log fires) yet does not resolve
+  this case — the quarantine fallback selects a sibling that also never connects.
+- The `updateChainConnected` Hikari leak is a symptom of the 53 s connect being
+  interrupted/retried without releasing the store connection.
+- With eu3 (a validator) on a fork and not attesting to the canonical chain, the
+  finalized epoch cannot advance — hence finality pinned at 37336.
+
+Impact: ordermatch L1 finality stalled; eu3 ~374 % CPU on s1001 (co-located with
+L0-eu1, ordereu1, SOCIAL-eu1, bigtangle, bigtangle-mysql on 8 cores); the
+co-located L0 `l0-server` restart/recreate around 12:00 UTC produced transient
+`502`s that `l1-social-server` logged against eu1.
+
+## 5. Immediate mitigation
+
+Targeted resync of the single forked node (peers untouched): see
+`helper/prod/resync-order-node.md` and the new `prod-order.sh resync <node>`
+subcommand. This drops only `ordermatch_ordereu3` and lets the node rebuild from
+`ordereu1`/`ordereu2`. Confirm the peers agree before/after; if all three nodes
+diverge, escalate instead of resyncing.
+
+**Root-cause fix (upstream, 2026-09-20):** commit `0e038c9f5` — *"treat an unsolid
+reorg winner as retryable, not invalid"* — reclassifies `MissingCalculation` /
+non-directly-missing dependency states in `verifyRewardChainConfirmReferenced` as
+retryable `MissingDependencyException` instead of a hard `VerificationException`,
+which is exactly the `.checkSolidity is failed … SolidityState[Invalid]`
+misclassification in §3. **Deploy an image containing `0e038c9f5` *before*
+resyncing** — rebuilding eu3 onto `0.6.17` (which predates it) can re-wedge on the
+same beacon the rest of the mesh already has.
+
+## 6. Follow-ups
+
+1. Why does the quarantine "fall back to a valid sibling" without ever
+   reconciling to the canonical chain? The fallback sibling must not be
+   re-selected forever.
+2. Persist/repair the confirmed tip when a fork is quarantined so the node can
+   adopt the canonical branch below the fork point.
+3. `ServiceVerifyReward.verifyRewardChainConfirmReferenced` rejecting a
+   canonical BEACON as `Invalid` (not `missingDependency`) — capture the block and
+   the state that produced `SolidityState[Invalid]`.
+4. Fix the connection leak across the 53 s `updateChainConnected` retry.
+5. Resource isolation: stop co-locating four validators + bigtangle + mysql on
+   the 8-core s1001; the overload is a standing co-factor in every wedge.
+
+## 7. References
+
+- Code: `bigtangle-servercore/.../server/service/base/ServiceVerifyReward.java`
+  (`verifyRewardChainConfirmReferenced`, `handleNewBestChain`),
+  `bigtangle-servercore/.../store/BlockStoreService.java` (`saveChainConnected`,
+  `connectRewardBlock`, `updateChainConnected`, `ghostWinsForkChoice`),
+  `bigtangle-servercore/.../server/service/StoreService.java` (`getStore`).
+- Tooling: `helper/prod/prod-order.sh` (`resync`), `helper/prod/resync-order-node.md`,
+  `helper/prod/forkcheck.sh` (L0 analog), bigtai `check/checkchain.sh`.
+- Related: §8 (2026-09-11 L0 wedge), §8b (2026-09-19 L0 attestation split).
