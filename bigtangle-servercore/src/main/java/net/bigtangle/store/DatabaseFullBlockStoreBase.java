@@ -242,8 +242,16 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			+ "FROM blocks WHERE height >= ? AND height <= ? AND solid > -1 "
 			+ "AND blocktype <> 'BLOCKTYPE_BEACON' order by height asc limit ?";
 
+	// Boundary contract: checkRewardReferencedBlocks (ServiceBaseCheck) REJECTS
+	// any referenced block with height <= cutoff, and dagBlockHashesFrom skips
+	// at-or-below-cutoff blocks too. A block whose height EQUALS the cutoff must
+	// therefore never enter the candidate set: with `height >= ?` such a block
+	// was re-included by the proposer but rejected by every verifier, and since
+	// the confirmed tip (hence the cutoff) cannot advance, the same rejection
+	// repeated every slot — a permanent confirmation deadlock (observed on the
+	// prod L0 mesh, 3 stranded transfers at exactly the cutoff height).
 	protected final String SELECT_HASHES_FROM_AND_NOT_CHAINLENGTH_SQL = "SELECT hash "
-			+ "FROM blocks WHERE chainlength < 0 AND height >= ? AND solid > -1 "
+			+ "FROM blocks WHERE chainlength < 0 AND height > ? AND solid > -1 "
 			+ "AND blocktype <> 'BLOCKTYPE_BEACON' order by height desc ";
 
 	/**
