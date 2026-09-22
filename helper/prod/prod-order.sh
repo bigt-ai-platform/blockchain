@@ -189,7 +189,11 @@ L0_REQUESTER="${L0_REQUESTER:-}"
 # Defaults to the first DNS label of the matching ORDER_ADVERTISED entry.
 ORDER_CONSUMERIDSUFFIX="${ORDER_CONSUMERIDSUFFIX:-}"
 KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092}"
-JAVA_OPTS="${JAVA_OPTS:--Xmx2g}"
+# -Xmx4g: 2g OOM'd under post-upgrade catch-up storms (bulk
+# blocksFromChainLength serving + block cache + Kafka streams); L0 nodes
+# already run 5g. An OOM now also exits fast via -XX:+ExitOnOutOfMemoryError
+# (no more half-dead JVMs) and Docker restarts the container.
+JAVA_OPTS="${JAVA_OPTS:--Xmx4g}"
 # Container readiness gate (matches the live boot flag -Dbigtangle.readinessTimeoutMinutes=3).
 READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # Validator/bridge mode (all default off). POS_VALIDATOR_KEY turns this L1 node
@@ -467,6 +471,50 @@ ensure_hazelcast_firewall() { # $1=host
     remote "$host" "command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null 2>&1 || true" >/dev/null 2>&1 || true
 }
 
+# Peer-only firewall for the API + P2P ports. They stay bound to 0.0.0.0
+# (peers fetch chain data over the public IP) but only this chain's own
+# hosts — resolved once here — plus loopback may connect; everyone else gets
+# DROP while public reads go through Caddy. Idempotent via -C checks;
+# reapplied on every `up`. $1=host $2=space-separated TCP ports
+# $3=space-separated UDP ports.
+ensure_peer_firewall() {
+    local host="$1" tcp_ports="$2" udp_ports="$3"
+    local peer_ips="" h ip rules="" p a
+    for h in "${HOSTS[@]}"; do
+        ip="$(getent hosts "$h" 2>/dev/null | awk '{print $1}' | head -n 1)"
+        [ -n "$ip" ] || continue
+        case " $peer_ips " in *" $ip "*) ;; *) peer_ips="$peer_ips $ip" ;; esac
+    done
+    if [ -z "$peer_ips" ]; then
+        log "WARN ${host}: cannot resolve peer IPs — skipping API firewall (fail-open)"
+        return 0
+    fi
+    # NOTE: ACCEPTs are appended (-A) BEFORE the final DROP per port so
+    # evaluation order stays accept-then-drop (-I would invert it).
+    local proto
+    for proto in tcp udp; do
+        local ports="$tcp_ports"
+        [ "$proto" = udp ] && ports="$udp_ports"
+        # shellcheck disable=SC2086
+        for p in $ports; do
+            # shellcheck disable=SC2086
+            for a in $peer_ips; do
+                rules="$rules
+iptables -C INPUT -p $proto --dport $p -s $a -j ACCEPT 2>/dev/null || iptables -A INPUT -p $proto --dport $p -s $a -j ACCEPT"
+            done
+            rules="$rules
+iptables -C INPUT -p $proto --dport $p ! -i lo -j DROP 2>/dev/null || iptables -A INPUT -p $proto --dport $p ! -i lo -j DROP
+ip6tables -C INPUT -p $proto --dport $p ! -i lo -j DROP 2>/dev/null || ip6tables -A INPUT -p $proto --dport $p ! -i lo -j DROP 2>/dev/null || true"
+        done
+    done
+    if remote "$host" "$rules" 2>/dev/null; then
+        log "${host}: API/P2P ports restricted to peers (${peer_ips} + loopback)"
+    else
+        log "WARN ${host}: peer firewall failed"
+    fi
+    remote "$host" "command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null 2>&1 || true" >/dev/null 2>&1 || true
+}
+
 # Rolling upgrade order, one host index per line. Default is reverse index
 # order so index 0 — the primary by convention — restarts LAST: at least one
 # node keeps serving while each upgraded node must pass its health gate
@@ -638,7 +686,7 @@ start_one() { # $1=host-index
         "${keystore_mount}" \
         "${keypass_mount}" \
         "--entrypoint java ${ORDER_IMAGE}:${IMAGE_TAG}" \
-        "${JAVA_OPTS} --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} ${genesis_arg} -jar /app/app.jar" \
+        "${JAVA_OPTS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} ${genesis_arg} -jar /app/app.jar" \
         "--server.port=${port}" "--server.address=${ORDER_BIND}" "--server.net=${SERVER_NET}" \
         "--server.requester=${requester}" \
         "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${dbn}" \
@@ -654,6 +702,7 @@ start_one() { # $1=host-index
         ">/dev/null" \
         || die "${host}: container start failed"
     ensure_hazelcast_firewall "$host"
+    ensure_peer_firewall "$host" "${port} ${ggossip} ${gtcp}" "${gudp}"
     ensure_caddy "$host" "$adv" "$port"
 }
 

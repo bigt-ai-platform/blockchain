@@ -473,6 +473,50 @@ ensure_hazelcast_firewall() { # $1=host
     remote "$host" "command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null 2>&1 || true" >/dev/null 2>&1 || true
 }
 
+# Peer-only firewall for the API + P2P ports. They stay bound to 0.0.0.0
+# (peers fetch chain data over the public IP) but only this chain's own
+# hosts — resolved once here — plus loopback may connect; everyone else gets
+# DROP while public reads go through Caddy. Idempotent via -C checks;
+# reapplied on every `up`. $1=host $2=space-separated TCP ports
+# $3=space-separated UDP ports.
+ensure_peer_firewall() {
+    local host="$1" tcp_ports="$2" udp_ports="$3"
+    local peer_ips="" h ip rules="" p a
+    for h in "${HOSTS[@]}"; do
+        ip="$(getent hosts "$h" 2>/dev/null | awk '{print $1}' | head -n 1)"
+        [ -n "$ip" ] || continue
+        case " $peer_ips " in *" $ip "*) ;; *) peer_ips="$peer_ips $ip" ;; esac
+    done
+    if [ -z "$peer_ips" ]; then
+        log "WARN ${host}: cannot resolve peer IPs — skipping API firewall (fail-open)"
+        return 0
+    fi
+    # NOTE: ACCEPTs are appended (-A) BEFORE the final DROP per port so
+    # evaluation order stays accept-then-drop (-I would invert it).
+    local proto
+    for proto in tcp udp; do
+        local ports="$tcp_ports"
+        [ "$proto" = udp ] && ports="$udp_ports"
+        # shellcheck disable=SC2086
+        for p in $ports; do
+            # shellcheck disable=SC2086
+            for a in $peer_ips; do
+                rules="$rules
+iptables -C INPUT -p $proto --dport $p -s $a -j ACCEPT 2>/dev/null || iptables -A INPUT -p $proto --dport $p -s $a -j ACCEPT"
+            done
+            rules="$rules
+iptables -C INPUT -p $proto --dport $p ! -i lo -j DROP 2>/dev/null || iptables -A INPUT -p $proto --dport $p ! -i lo -j DROP
+ip6tables -C INPUT -p $proto --dport $p ! -i lo -j DROP 2>/dev/null || ip6tables -A INPUT -p $proto --dport $p ! -i lo -j DROP 2>/dev/null || true"
+        done
+    done
+    if remote "$host" "$rules" 2>/dev/null; then
+        log "${host}: API/P2P ports restricted to peers (${peer_ips} + loopback)"
+    else
+        log "WARN ${host}: peer firewall failed"
+    fi
+    remote "$host" "command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null 2>&1 || true" >/dev/null 2>&1 || true
+}
+
 # Rolling upgrade order, one host index per line. Default is reverse index
 # order so index 0 — the primary by convention — restarts LAST: at least one
 # node keeps serving while each upgraded node must pass its health gate
@@ -640,7 +684,7 @@ start_one() { # $1=host-index
         "${keystore_mount}" \
         "${keypass_mount}" \
         "--entrypoint java ${L0_IMAGE}:${IMAGE_TAG}" \
-        "${L0_JAVA_OPTS} -Dhazelcast.socket.bind.any=false ${genesis_arg} -jar /app/app.jar" \
+        "${L0_JAVA_OPTS} -XX:+ExitOnOutOfMemoryError -Dhazelcast.socket.bind.any=false ${genesis_arg} -jar /app/app.jar" \
         "--server.port=${port}" "--server.address=0.0.0.0" \
         "--server.net=${SERVER_NET}" "--server.chain=${SERVER_CHAIN}" \
         "--store.domain=${STORE_DOMAIN}" \
@@ -657,6 +701,7 @@ start_one() { # $1=host-index
         "--pos.gossipPeers=${pos_peers}" \
         ">/dev/null" || die "${host}: container start failed"
     ensure_hazelcast_firewall "$host"
+    ensure_peer_firewall "$host" "${port} ${ggossip} ${gtcp}" "${gudp}"
     ensure_caddy "$host" "$adv" "$port"
 }
 

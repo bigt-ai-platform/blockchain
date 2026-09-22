@@ -19,4 +19,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
 
 # exec so java IS pid 1: signals (docker stop/restart) reach the JVM directly
 # and the process can never outlive its container as a port-holding orphan.
-ENTRYPOINT ["sh", "-c", "exec java ${JAVA_OPTS} -Dhazelcast.socket.bind.any=false --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -jar app.jar"]
+ENTRYPOINT ["sh", "-c", "exec java ${JAVA_OPTS} -XX:+ExitOnOutOfMemoryError -Dhazelcast.socket.bind.any=false --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -jar app.jar"]
