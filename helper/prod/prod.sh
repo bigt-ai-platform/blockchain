@@ -177,6 +177,10 @@ BRIDGE_VAULT_PRIKEY="${BRIDGE_VAULT_PRIKEY:-}"
 GENESIS_CSV="${GENESIS_CSV:-}"
 L0_GENESIS_REMOTE="${L0_GENESIS_REMOTE:-/data/l0-genesis.csv}"
 L0_JAVA_OPTS="${L0_JAVA_OPTS:--Xmx5028m --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED}"
+# wait_api readiness poll budget (iterations × 3 s). Kafka Streams rebalance
+# after a node restart can exceed the old hard-coded 120 s, which aborted the
+# health gate on a node that was actually serving (DB already OK). 200 × 3 s.
+READINESS_WAIT_ITER="${READINESS_WAIT_ITER:-200}"
 
 log() { echo "[prod] $*"; }
 die() { echo "[prod] FAIL: $*" >&2; exit 1; }
@@ -800,7 +804,10 @@ start_one() { # $1=host-index
 # /readiness must report status OK (DB + Kafka). Root-page 200 alone only
 # proves the HTTP listener is up, not that the node can serve chain data.
 check_readiness() { # $1=host $2=port
-    remote "$1" "curl -sf -m 5 http://127.0.0.1:$2/readiness 2>/dev/null | grep -q '\"status\":\"OK\"'" 2>/dev/null
+    # The lifecycle JSON is pretty-printed ("status" : "OK"), so tolerate
+    # arbitrary whitespace around the colon — the exact-match pattern this
+    # replaced never matched and made the gate fail on healthy nodes.
+    remote "$1" "curl -sf -m 5 http://127.0.0.1:$2/readiness 2>/dev/null | grep -Eq '\"status\"[[:space:]]*:[[:space:]]*\"OK\"'" 2>/dev/null
 }
 
 # getChainNumber must answer with a chainLength — proves the dispatcher serves
@@ -814,19 +821,34 @@ wait_api() { # $1=host $2=adv $3=port $4=cname
     for _ in $(seq 1 80); do
         if remote "$host" "curl -sf -m 3 http://127.0.0.1:${port}/ >/dev/null 2>&1"; then
             log "${host}: API up"
-            for __ in $(seq 1 40); do
+            for __ in $(seq 1 "$READINESS_WAIT_ITER"); do
                 if check_readiness "$host" "$port"; then
                     log "${host}: readiness OK (DB + Kafka)"
                     break
                 fi
                 sleep 3
-                if [ "$__" -eq 40 ]; then
-                    die "${host}: API up but /readiness never OK — docker logs ${cname} (DB/Kafka not ready)"
+                if [ "$((__ % 20))" -eq 0 ]; then
+                    log "${host}: waiting for readiness (${__}/${READINESS_WAIT_ITER}; DB + Kafka still coming up)"
+                fi
+                if [ "$__" -eq "$READINESS_WAIT_ITER" ]; then
+                    die "${host}: API up but /readiness never OK after $((READINESS_WAIT_ITER * 3))s — docker logs ${cname} (DB/Kafka not ready; raise READINESS_WAIT_ITER if Kafka rebalance is slow)"
                 fi
             done
-            if ! check_chain "$host" "$port"; then
-                die "${host}: /readiness OK but getChainNumber does not answer — docker logs ${cname}"
-            fi
+            # /readiness can be OK (DB/Kafka up) while the dispatcher still
+            # answers 103 "service is not ready": the one-time init-sync sets
+            # serviceReady only after executing to the peers' finalized
+            # checkpoint (bounded by -Dbigtangle.readinessTimeoutMinutes).
+            # Poll the chain endpoint through that window.
+            local chain_ok=false
+            for __ in $(seq 1 "$READINESS_WAIT_ITER"); do
+                if check_chain "$host" "$port"; then chain_ok=true; break; fi
+                sleep 3
+                if [ "$((__ % 20))" -eq 0 ]; then
+                    log "${host}: waiting for chain API (init-sync; ${__}/${READINESS_WAIT_ITER})"
+                fi
+            done
+            [ "$chain_ok" = true ] \
+                || die "${host}: /readiness OK but getChainNumber never answered after $((READINESS_WAIT_ITER * 3))s — docker logs ${cname}"
             log "${host}: chain API answering (getChainNumber)"
             if [ -n "$CADDY_SITES_DIR" ]; then
                 for __ in $(seq 1 20); do

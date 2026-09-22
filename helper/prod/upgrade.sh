@@ -159,6 +159,16 @@ check_image() { # $1=host $2=container $3=image $4=tag $5=label
     log "${5}: running pinned image ${3}:${4}"
 }
 
+# True when the live container already runs exactly the pinned image (digest
+# match). Lets a re-run finish an interrupted rollout without re-restarting
+# nodes that are already on the target — set FORCE_RESTART=true to override.
+image_matches() { # $1=host $2=container $3=image $4=tag
+    local running want
+    running="$(remote "$1" "docker inspect -f '{{.Image}}' ${2} 2>/dev/null")" || return 1
+    want="$(remote "$1" "docker inspect -f '{{.Id}}' ${3}:${4} 2>/dev/null")" || return 1
+    [ -n "$running" ] && [ -n "$want" ] && [ "$running" = "$want" ]
+}
+
 upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
     local script="$1" tag="$2" need_keys="${4:-true}"
     local idx host adv port cname image
@@ -171,6 +181,11 @@ upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
     read -r pre_cl pre_fin _ <<< "$(parse_heights "$pre")" || true
     { [ -n "$pre_cl" ] && [ -n "$pre_fin" ]; } \
         || die "${label}: unparseable getChainNumber — refusing to roll blind"
+    if [ "${FORCE_RESTART:-false}" != "true" ] && image_matches "$host" "$cname" "$image" "$tag"; then
+        log "${label}: already on ${image}:${tag} (digest match) — skipping restart"
+        wait_catchup "$host" "$port" "$pre_cl" "$pre_fin" "$label"
+        return 0
+    fi
     log "${label}: pre cl=${pre_cl} fin=${pre_fin}; restarting on ${image}:${tag}"
     if [ "$need_keys" = "true" ] && [ -z "${POS_VALIDATOR_KEY:-}" ] && [ -z "${POS_VALIDATOR_KEYS:-}" ] \
         && [ -z "${POS_VALIDATOR_KEYFILE:-}" ] && [ -z "${POS_VALIDATOR_KEYFILES:-}" ]; then
