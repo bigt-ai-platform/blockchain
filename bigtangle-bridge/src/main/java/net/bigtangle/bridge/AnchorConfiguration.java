@@ -10,6 +10,13 @@ public class AnchorConfiguration {
     private int postInterval = 10;
     private boolean active = false;
     private String l0Url;
+    /**
+     * Ordered L0 API base URLs for failover ({@code anchor.l0Urls}). Every L0
+     * call tries them in order and moves to the next on error, so one down L0
+     * node (e.g. eu1) does not stall the L1 bridge. When empty the legacy
+     * single {@link #l0Url} is used.
+     */
+    private java.util.List<String> l0Urls = new java.util.ArrayList<>();
     private String priKeyHex;
     private String pubKeyHex;
     /** Optional M-of-N production keys: the posting node signs with EVERY key it
@@ -62,6 +69,61 @@ public class AnchorConfiguration {
 
     public void setL0Url(String l0Url) {
         this.l0Url = l0Url;
+    }
+
+    public java.util.List<String> getL0Urls() {
+        return l0Urls;
+    }
+
+    public void setL0Urls(java.util.List<String> l0Urls) {
+        this.l0Urls = l0Urls != null ? l0Urls : new java.util.ArrayList<>();
+    }
+
+    /** Normalized (trailing slashes stripped) base URL, or null when blank. */
+    private static String normalize(String url) {
+        if (url == null) {
+            return null;
+        }
+        String u = url.trim().replaceAll("/+$", "");
+        return u.isEmpty() ? null : u;
+    }
+
+    /**
+     * Effective ordered list of L0 base URLs used for failover: the configured
+     * {@link #l0Urls} when non-empty, otherwise the legacy {@link #l0Url}.
+     * Returns an empty list when neither is set (bridge disabled).
+     */
+    public java.util.List<String> getEffectiveL0Urls() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (l0Urls != null) {
+            for (String u : l0Urls) {
+                String n = normalize(u);
+                if (n != null && !out.contains(n)) {
+                    out.add(n);
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            String n = normalize(l0Url);
+            if (n != null) {
+                out.add(n);
+            }
+        }
+        return out;
+    }
+
+    /** True when at least one L0 endpoint is configured. */
+    public boolean hasL0() {
+        return !getEffectiveL0Urls().isEmpty();
+    }
+
+    /** Expands each base URL with {@code /<req>} so a failover array can be built. */
+    public static String[] paths(java.util.List<String> bases, String req) {
+        String[] out = new String[bases.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = bases.get(i) + "/" + req;
+        }
+        return out;
     }
 
     public String getPriKeyHex() {

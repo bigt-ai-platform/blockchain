@@ -80,8 +80,8 @@ public class AnchorWatcherService {
                 || !serverConfiguration.checkService()) {
             return;
         }
-        String l0Url = anchorConfiguration.getL0Url();
-        if (l0Url == null || l0Url.isEmpty()) {
+        java.util.List<String> l0Urls = anchorConfiguration.getEffectiveL0Urls();
+        if (l0Urls.isEmpty()) {
             return;
         }
         BlockStoreInterface store = null;
@@ -97,7 +97,7 @@ public class AnchorWatcherService {
                 return;
             }
 
-            List<AnchorRecord> l0Anchors = fetchAnchorsFromL0(l0Url, anchoredHeight + 1);
+            List<AnchorRecord> l0Anchors = fetchAnchorsFromL0(l0Urls, anchoredHeight + 1);
             for (AnchorRecord l0Anchor : l0Anchors) {
                 if (!l0Anchor.isConfirmed()) {
                     continue;
@@ -135,12 +135,13 @@ public class AnchorWatcherService {
         }
     }
 
-    private List<AnchorRecord> fetchAnchorsFromL0(String l0Url, long sinceHeight) throws Exception {
+    private List<AnchorRecord> fetchAnchorsFromL0(java.util.List<String> l0Urls, long sinceHeight) throws Exception {
         java.util.HashMap<String, Object> params = new java.util.HashMap<>();
         params.put("chainId", networkParameters.getChainId());
         params.put("sinceHeight", sinceHeight);
         params.put("limit", 100);
-        byte[] resp = OkHttp3Util.post(l0Url + "/" + ReqCmd.getAnchors.name(),
+        byte[] resp = OkHttp3Util.post(
+                net.bigtangle.bridge.AnchorConfiguration.paths(l0Urls, ReqCmd.getAnchors.name()),
                 jsonmapper.writeValueAsString(params).getBytes());
         return jsonmapper.readValue(resp, new TypeReference<List<AnchorRecord>>() {});
     }

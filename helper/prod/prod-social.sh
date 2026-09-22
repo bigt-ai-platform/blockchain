@@ -124,6 +124,9 @@ SOCIAL_PROPOSE_ENABLED="${SOCIAL_PROPOSE_ENABLED:-}"
 UPGRADE_ORDER="${UPGRADE_ORDER:-}"
 BRIDGE_VAULT_PUBKEY="${BRIDGE_VAULT_PUBKEY:-}"
 BRIDGE_L0_URL="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
+# Ordered L0 endpoints the bridge tries in turn (Spring list anchor.l0Urls via
+# ANCHOR_L0URLS). One down L0 node (e.g. eu1) must not stall the L1 bridge.
+ANCHOR_L0URLS="${ANCHOR_L0URLS:-https://eu1.bigtangle.org,https://eu2.bigtangle.org,https://eu3.bigtangle.org}"
 BRIDGE_ISSUANCE_PUBKEY="${BRIDGE_ISSUANCE_PUBKEY:-}"
 BRIDGE_ISSUANCE_PRIKEY="${BRIDGE_ISSUANCE_PRIKEY:-}"
 
@@ -478,7 +481,7 @@ start_one() { # $1=host-index
     local bridge_env=""
     local chainl_args=""
     if [ -n "$vault_pub" ]; then
-        bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}'"
+        bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
         # The L1 PegInWatcher only mints when chainlength scheduling is active.
         chainl_args="--service.schedule.chainlength=true"
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"

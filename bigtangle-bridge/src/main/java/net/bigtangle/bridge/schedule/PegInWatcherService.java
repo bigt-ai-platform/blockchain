@@ -50,7 +50,7 @@ public class PegInWatcherService {
                 || !serverConfiguration.checkService()) {
             return;
         }
-        if (anchorConfiguration.getL0Url() == null || anchorConfiguration.getL0Url().isEmpty()) {
+        if (!anchorConfiguration.hasL0()) {
             return;
         }
         BlockStoreInterface store = null;

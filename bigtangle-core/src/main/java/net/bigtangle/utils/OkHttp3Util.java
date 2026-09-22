@@ -81,7 +81,7 @@ public class OkHttp3Util {
         if (number < url.length) {
             try {
                 return post(url[number], b);
-            } catch (RuntimeException e) {
+            } catch (IOException | RuntimeException e) {
                 number += 1;
                 return post(url, b, number);
             }
@@ -99,7 +99,7 @@ public class OkHttp3Util {
         if (number < url.length) {
             try {
                 return postAndGetBlock(url[number], b);
-            } catch (RuntimeException e) {
+            } catch (IOException | RuntimeException e) {
                 number += 1;
                 return post(url, b, number);
             }
@@ -162,6 +162,26 @@ public class OkHttp3Util {
             response.close();
             response.body().close();
         }
+    }
+
+    /**
+     * {@code postString} with failover: tries each URL in order, moving to the
+     * next on any error (connect failure, non-2xx, or an error envelope). Throws
+     * only when every endpoint fails.
+     */
+    public static byte[] postString(String[] urls, String s) throws IOException {
+        return postString(urls, s, 0);
+    }
+
+    private static byte[] postString(String[] urls, String s, int number) throws IOException {
+        if (number < urls.length) {
+            try {
+                return postString(urls[number], s);
+            } catch (IOException | RuntimeException e) {
+                return postString(urls, s, number + 1);
+            }
+        }
+        throw new RuntimeException("all servers are failed:  " + Arrays.toString(urls));
     }
 
     /**

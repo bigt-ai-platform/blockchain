@@ -131,13 +131,13 @@ public class AnchorService {
         logger.info("Anchor block saved locally: {} for chain {} at height {}", b.getHashAsString(),
                 anchor.getChainId(), l1Height);
 
-        String l0Url = anchorConfiguration.getL0Url();
-        if (l0Url != null && !l0Url.isEmpty()) {
+        java.util.List<String> l0Urls = anchorConfiguration.getEffectiveL0Urls();
+        if (!l0Urls.isEmpty()) {
             try {
-                OkHttp3Util.post(l0Url + "/" + ReqCmd.batchBlock.name(), b.bitcoinSerialize());
+                OkHttp3Util.post(AnchorConfiguration.paths(l0Urls, ReqCmd.batchBlock.name()), b.bitcoinSerialize());
                 logger.info("Anchor block posted to L0: {}", b.getHashAsString());
             } catch (Exception e) {
-                logger.warn("Failed to post anchor to L0 at {}: {}", l0Url, e.getMessage());
+                logger.warn("Failed to post anchor to L0 at {}: {}", l0Urls, e.getMessage());
             }
         }
     }

@@ -596,8 +596,8 @@ public class BridgeService {
         if (!bridgeConfiguration.isActive()) {
             return;
         }
-        String l0Url = anchorConfiguration.getL0Url();
-        if (l0Url == null || l0Url.isEmpty()) {
+        java.util.List<String> l0Urls = anchorConfiguration.getEffectiveL0Urls();
+        if (l0Urls.isEmpty()) {
             return;
         }
         if (bridgeConfiguration.getVaultPubKeyHex() == null || bridgeConfiguration.getVaultPubKeyHex().isEmpty()) {
@@ -606,7 +606,7 @@ public class BridgeService {
         }
 
         PQKey vaultKey = PQKey.fromPublicOnly(Utils.HEX.decode(bridgeConfiguration.getVaultPubKeyHex()));
-        List<UTXO> outputs = getRemoteBalances(l0Url, vaultKey);
+        List<UTXO> outputs = getRemoteBalances(l0Urls, vaultKey);
         for (UTXO output : outputs) {
             try {
                 if (vaultOutpointRecorded(store, output.getBlockHash(), output.getIndex())) {
@@ -623,7 +623,7 @@ public class BridgeService {
                 // confirmed. L0 confirmation is endpoint-claimed and reversible;
                 // a reorg after minting would leave wrapped supply unbacked.
                 if (bridgeConfiguration.isRequireFinality()
-                        && !isLockFinalizedOnL0(l0Url, output.getBlockHashHex())) {
+                        && !isLockFinalizedOnL0(l0Urls, output.getBlockHashHex())) {
                     logger.debug("Vault lock {}:{} not yet finalized on L0, deferring mint",
                             output.getBlockHash(), output.getIndex());
                     continue;
@@ -632,7 +632,7 @@ public class BridgeService {
                 // N3: fetch the locking block and verify its hash matches the
                 // requested one — the block hash is a commitment to its content,
                 // so a MITM/compromised L0 cannot return a fabricated block.
-                Block remoteBlock = getRemoteBlock(l0Url, output.getBlockHashHex());
+                Block remoteBlock = getRemoteBlock(l0Urls, output.getBlockHashHex());
                 if (remoteBlock.getTransactions() == null || remoteBlock.getTransactions().isEmpty()) {
                     continue;
                 }
@@ -775,10 +775,10 @@ public class BridgeService {
         blockSaveService.saveBlockPermissive(b, store);
     }
 
-    private List<UTXO> getRemoteBalances(String l0Url, PQKey vaultKey) throws Exception {
+    private List<UTXO> getRemoteBalances(java.util.List<String> l0Urls, PQKey vaultKey) throws Exception {
         List<String> keyStrHex = new ArrayList<>();
         keyStrHex.add(Utils.HEX.encode(Utils.sha256hash160(vaultKey.getPubKey())));
-        byte[] response = OkHttp3Util.post(l0Url + "/" + ReqCmd.getBalances.name(),
+        byte[] response = OkHttp3Util.post(AnchorConfiguration.paths(l0Urls, ReqCmd.getBalances.name()),
                 Json.jsonmapper().writeValueAsString(keyStrHex).getBytes());
         GetBalancesResponse r = jsonmapper.readValue(response, GetBalancesResponse.class);
         List<UTXO> list = new ArrayList<>();
@@ -798,10 +798,10 @@ public class BridgeService {
      * content, so a MITM/compromised L0 endpoint cannot substitute a different
      * block for the requested one.
      */
-    private Block getRemoteBlock(String l0Url, String blockHashHex) throws Exception {
+    private Block getRemoteBlock(java.util.List<String> l0Urls, String blockHashHex) throws Exception {
         java.util.HashMap<String, Object> params = new java.util.HashMap<>();
         params.put("hashHex", blockHashHex);
-        byte[] data = OkHttp3Util.postAndGetBlock(l0Url + "/" + ReqCmd.getBlockByHash.name(),
+        byte[] data = OkHttp3Util.post(AnchorConfiguration.paths(l0Urls, ReqCmd.getBlockByHash.name()),
                 Json.jsonmapper().writeValueAsString(params));
         Block block = networkParameters.getDefaultSerializer().makeBlock(data);
         if (block == null || block.getHash() == null
@@ -818,18 +818,18 @@ public class BridgeService {
      * for cold-start finality adoption, so the issuance gate below is consistent
      * with the rest of the L1's view of L0.
      */
-    private long getRemoteFinalizedChainLength(String l0Url) throws Exception {
-        byte[] response = OkHttp3Util.postString(l0Url + "/" + ReqCmd.getChainNumber.name(),
+    private long getRemoteFinalizedChainLength(java.util.List<String> l0Urls) throws Exception {
+        byte[] response = OkHttp3Util.postString(AnchorConfiguration.paths(l0Urls, ReqCmd.getChainNumber.name()),
                 Json.jsonmapper().writeValueAsString(new java.util.HashMap<String, String>()));
         GetTXRewardResponse r = jsonmapper.readValue(response, GetTXRewardResponse.class);
         return r != null && r.getFinalizedChainLength() != null ? r.getFinalizedChainLength() : -1L;
     }
 
     /** The L0 confirmed chainlength of the given block hash, or -1 when unknown. */
-    private long getRemoteBlockChainLength(String l0Url, String blockHashHex) throws Exception {
+    private long getRemoteBlockChainLength(java.util.List<String> l0Urls, String blockHashHex) throws Exception {
         java.util.HashMap<String, Object> params = new java.util.HashMap<>();
         params.put("blockhashs", java.util.List.of(blockHashHex));
-        byte[] response = OkHttp3Util.postString(l0Url + "/" + ReqCmd.searchBlockByBlockHashs.name(),
+        byte[] response = OkHttp3Util.postString(AnchorConfiguration.paths(l0Urls, ReqCmd.searchBlockByBlockHashs.name()),
                 Json.jsonmapper().writeValueAsString(params));
         GetBlockEvaluationsResponse r = jsonmapper.readValue(response, GetBlockEvaluationsResponse.class);
         if (r != null && r.getEvaluations() != null) {
@@ -848,13 +848,13 @@ public class BridgeService {
      * FFG). Fails closed: any error or missing finality returns false, so a mint
      * is deferred until finality is actually observable.
      */
-    private boolean isLockFinalizedOnL0(String l0Url, String blockHashHex) {
+    private boolean isLockFinalizedOnL0(java.util.List<String> l0Urls, String blockHashHex) {
         try {
-            long finalizedLength = getRemoteFinalizedChainLength(l0Url);
+            long finalizedLength = getRemoteFinalizedChainLength(l0Urls);
             if (finalizedLength <= 0) {
                 return false;
             }
-            long lockLength = getRemoteBlockChainLength(l0Url, blockHashHex);
+            long lockLength = getRemoteBlockChainLength(l0Urls, blockHashHex);
             return lockLength > 0 && lockLength <= finalizedLength;
         } catch (Exception e) {
             logger.warn("L0 finality check for lock {} failed: {}", blockHashHex, e.getMessage());
