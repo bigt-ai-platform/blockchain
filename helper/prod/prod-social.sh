@@ -24,7 +24,7 @@
 #   SOCIAL_ADVERTISED (default "socialeu1.bigtangle.org,socialeu2.bigtangle.org",
 #     same order as SOCIAL_HOSTS),
 #   SOCIAL_IMAGE (default ghcr.io/bigt-ai-platform/l1-social-server),
-#   IMAGE_TAG (default latest versioned GH tag, e.g. 0.6.3 — never `latest`),
+#   IMAGE_TAG (default latest versioned GH tag, e.g. 0.6.20 — never `latest`),
 #   SOCIAL_PORT (default 8091), SOCIAL_BIND (default 127.0.0.1 — the app is
 #   only reachable through Caddy; set 0.0.0.0 only when no Caddy is present),
 #   CADDY_SITES_DIR (default /etc/caddy/Caddyfile.d — where per-domain site
@@ -57,8 +57,8 @@ JUMP_HOST="${JUMP_HOST-}"
 SOCIAL_HOSTS="${SOCIAL_HOSTS:-s1001.bigt.ai,s2001.bigt.ai}"
 SOCIAL_ADVERTISED="${SOCIAL_ADVERTISED:-socialeu1.bigtangle.org,socialeu2.bigtangle.org}"
 SOCIAL_IMAGE="${SOCIAL_IMAGE:-ghcr.io/bigt-ai-platform/l1-social-server}"
-# Pin the latest versioned GH container tag (2026-09-05: 0.6.3); override to roll forward.
-IMAGE_TAG="${IMAGE_TAG:-0.6.3}"
+# Pin the latest versioned GH container tag (2026-09-22: 0.6.20); override to roll forward.
+IMAGE_TAG="${IMAGE_TAG:-0.6.20}"
 CONTAINER="${CONTAINER:-l1-social-server}"
 SOCIAL_PORT="${SOCIAL_PORT:-8091}"
 # Bind loopback only: the public entrypoint is Caddy (TLS). This keeps the

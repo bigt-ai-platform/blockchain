@@ -73,7 +73,7 @@
 #   ORDER_ADVERTISED (default "ordereu1.bigtangle.org,ordereu2.bigtangle.org",
 #     same order as ORDER_HOSTS),
 #   ORDER_IMAGE (default ghcr.io/bigt-ai-platform/l1-order-server),
-#   IMAGE_TAG (default latest versioned GH tag, e.g. 0.6.6 — never `latest`),
+#   IMAGE_TAG (default latest versioned GH tag, e.g. 0.6.20 — never `latest`),
 #   ORDER_PORT (default 8086), ORDER_BIND (default 127.0.0.1 — the app is
 #   only reachable through Caddy; set 0.0.0.0 only when no Caddy is present),
 #   ORDER_PORTS (optional CSV parallel to ORDER_HOSTS pinning the API port per
@@ -123,8 +123,8 @@ JUMP_HOST="${JUMP_HOST-}"
 ORDER_HOSTS="${ORDER_HOSTS:-s1001.bigt.ai,s2001.bigt.ai}"
 ORDER_ADVERTISED="${ORDER_ADVERTISED:-ordereu1.bigtangle.org,ordereu2.bigtangle.org}"
 ORDER_IMAGE="${ORDER_IMAGE:-ghcr.io/bigt-ai-platform/l1-order-server}"
-# Pin the latest versioned GH container tag (2026-09-12: 0.6.6); override to roll forward.
-IMAGE_TAG="${IMAGE_TAG:-0.6.6}"
+# Pin the latest versioned GH container tag (2026-09-22: 0.6.20); override to roll forward.
+IMAGE_TAG="${IMAGE_TAG:-0.6.20}"
 CONTAINER="${CONTAINER:-l1-order-server}"
 ORDER_PORT="${ORDER_PORT:-8086}"
 # Per-node API ports / container names / databases (CSVs parallel to

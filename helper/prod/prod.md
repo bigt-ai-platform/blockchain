@@ -395,7 +395,7 @@ Retired during this migration (data volumes kept for rollback):
 
 ### Social servers (`helper/prod/prod-social.sh`)
 
-`l1-social-server:0.6.2` (latest versioned GH tag; never deploy `latest`),
+`l1-social-server:0.6.20` (latest versioned GH tag; never deploy `latest`),
 one `--network host` container per host on `:8091` (`Mainnet`,
 `--server.requester=http://127.0.0.1:8081`,
 `--kafka.bootstrapServers=kafkaeu1,kafkaeu2:9092`):
@@ -418,7 +418,7 @@ one `--network host` container per host on `:8091` (`Mainnet`,
 
 ```bash
 export PG_CONTAINERS="social-pg,l0-pg"
-helper/prod/prod-social.sh up      # pull 0.6.2, ensure DB, start, verify API
+helper/prod/prod-social.sh up      # pull 0.6.20, ensure DB, start, verify API
 helper/prod/prod-social.sh status  # container + API health per host/domain
 helper/prod/prod-social.sh logs 50 # tail logs on both hosts
 ```
@@ -461,6 +461,35 @@ Notes:
   `key` itself; the head/md5 functional indexes are the supported shape and
   must stay in sync with `POS_STATE_KEY_HEAD_LEN` in
   `bigtangle-servercore` `DatabaseFullBlockStore`.
+
+#### image upgrade to 0.6.20 (2026-09-22)
+
+`0.6.20` images were built from `main` at `v0.6.20` and pushed for every
+server module (`layer0-server`, `l1-order-server`, `l1-social-server`, …).
+They contain all post-incident fixes through `b4aca9b60` (Hazelcast loopback
+bind + prod firewall rule), including the reorg-winner retry/quarantine
+repairs (`0e038c9f5`, `8986cc763`, `3762e03b6`) and the lagging-proposer
+deferral (`0a9f13b6b`).
+
+- `prod.sh` needs no change: it auto-detects the latest numeric GH tag, so
+  the next `up` pulls `layer0-server:0.6.20`.
+- `prod-order.sh` / `prod-social.sh` defaults were re-pinned from
+  `0.6.6` / `0.6.3` to `0.6.20` (a bare `up` with the old pins would have
+  redeployed stale code).
+
+Rollout (from a host holding the SSH key + validator/API secrets):
+
+```bash
+helper/prod/prod.sh up          # eu1/eu2/eu3 → layer0-server:0.6.20
+helper/prod/prod-order.sh up    # ordereu1/ordereu2 → l1-order-server:0.6.20
+export PG_CONTAINERS="social-pg,l0-pg"
+helper/prod/prod-social.sh up   # socialeu1/socialeu2 → l1-social-server:0.6.20
+```
+
+`up` only recreates containers — databases and Kafka offsets are kept, so
+this is a rolling image upgrade, not a reset. Verify afterwards with each
+script's `status` plus chain/finality agreement across nodes before
+considering the upgrade done.
 
 ### Open hardening items
 
