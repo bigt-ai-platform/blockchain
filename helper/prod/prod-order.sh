@@ -421,6 +421,24 @@ ensure_genesis() { # $1=host
     log "${host}: staged ${ORDER_GENESIS_CSV##*/} -> ${ORDER_GENESIS_REMOTE}"
 }
 
+# Hazelcast runs STANDALONE per node (all joins disabled in CachingConfig) but
+# still binds *:5701 (+auto-increment 5702.. on shared --network host hosts).
+# Nothing ever connects remotely (no members/joins), so drop off-loopback TCP
+# to the whole range. Idempotent via -C check; reapplied on every `up`.
+ensure_hazelcast_firewall() { # $1=host
+    local host="$1"
+    local fw="iptables -C INPUT -p tcp --dport 5701:5710 ! -i lo -j DROP 2>/dev/null || iptables -I INPUT -p tcp --dport 5701:5710 ! -i lo -j DROP"
+    if remote "$host" "$fw" 2>/dev/null; then
+        log "${host}: Hazelcast ports 5701-5710 restricted to loopback"
+    else
+        log "WARN ${host}: iptables Hazelcast rule failed — restrict 5701:5710 manually"
+    fi
+    # Dual-stack JVMs also bind [::]:5701+ — mirror for IPv6 (best-effort).
+    remote "$host" "ip6tables -C INPUT -p tcp --dport 5701:5710 ! -i lo -j DROP 2>/dev/null || ip6tables -I INPUT -p tcp --dport 5701:5710 ! -i lo -j DROP" >/dev/null 2>&1 || true
+    # Persist across reboots when distro tooling exists (best-effort).
+    remote "$host" "command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null 2>&1 || true" >/dev/null 2>&1 || true
+}
+
 start_one() { # $1=host-index
     local idx="$1"
     local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}"
@@ -498,7 +516,7 @@ start_one() { # $1=host-index
         "${bridge_env}" \
         "${genesis_mount}" \
         "--entrypoint java ${ORDER_IMAGE}:${IMAGE_TAG}" \
-        "${JAVA_OPTS} --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} ${genesis_arg} -jar /app/app.jar" \
+        "${JAVA_OPTS} --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} ${genesis_arg} -jar /app/app.jar" \
         "--server.port=${port}" "--server.address=${ORDER_BIND}" "--server.net=${SERVER_NET}" \
         "--server.requester=${requester}" \
         "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${dbn}" \
@@ -513,6 +531,7 @@ start_one() { # $1=host-index
         "${chainl_args}" \
         ">/dev/null" \
         || die "${host}: container start failed"
+    ensure_hazelcast_firewall "$host"
     ensure_caddy "$host" "$adv" "$port"
 }
 

@@ -44,6 +44,16 @@ public class CachingConfig {
                 .addMapConfig(blocksCacheConfig);
 
         NetworkConfig networkConfig = config.getNetworkConfig();
+        // Hazelcast is a purely in-process local cache: each node runs
+        // STANDALONE (all joins disabled below) and no peer — local or
+        // remote — ever connects. The containers use --network host, so the
+        // default wildcard bind (*:5701) lands on the public IP and every
+        // internet scanner triggers WARN noise (TLS handshake probes). Bind
+        // loopback only. NOTE: this takes effect only together with
+        // -Dhazelcast.socket.bind.any=false on the java command line (set in
+        // helper/prod/prod*.sh and the Dockerfiles); with the default
+        // bind.any=true Hazelcast still binds the wildcard socket.
+        networkConfig.getInterfaces().setEnabled(true).addInterface("127.0.0.1");
         JoinConfig joinConfig = networkConfig.getJoin();
         joinConfig.getMulticastConfig().setEnabled(false);
         joinConfig.getTcpIpConfig().setEnabled(false);
