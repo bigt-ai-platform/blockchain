@@ -41,6 +41,10 @@
 #   prod.sh status    per-host container + API + HTTPS state
 #   prod.sh logs [N]  tail node logs (default 50 lines)
 #   prod.sh down      stop + remove L0 containers (postgres/data kept)
+#   prod.sh up-one IDX  restart ONE node (ensure pg/db, pull image, verify
+#                     API; secrets unset locally are reused from the live
+#                     container) — rolling-upgrade step used by upgrade.sh
+#   prod.sh nodes     list nodes as "idx host advertised api-port container image"
 #
 # Env overrides:
 #   SSH_USER SSH_OPTS JUMP_HOST,
@@ -675,6 +679,48 @@ cmd_reset() {
     cmd_up
 }
 
+# Reuse one setting from the live container's environment when the operator
+# left the matching script var unset (deploy/upgrade separation: upgrades
+# need no secrets on the workstation; explicit exports always win).
+# $1=script-var  $2=live container env name  $3=host  $4=container
+inherit_secret() {
+    if [ -z "${!1:-}" ]; then
+        local v
+        v="$(remote "$3" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $4 2>/dev/null" | sed -n "s/^$2=//p" | head -n 1)"
+        if [ -n "$v" ]; then
+            printf -v "$1" '%s' "$v"
+            log "$3: inherited $1 from live container $4"
+        fi
+    fi
+}
+
+cmd_nodes() {
+    local i
+    for i in "${!HOSTS[@]}"; do
+        printf '%s %s %s %s %s %s\n' "$i" "${HOSTS[$i]}" "${ADVS[$i]}" "${APORTS[$i]}" "${CNAMES[$i]}" "${L0_IMAGE}"
+    done
+}
+
+cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
+    local idx="${1:-}"
+    [[ "$idx" =~ ^[0-9]+$ ]] && [ "$idx" -lt "${#HOSTS[@]}" ] \
+        || die "up-one requires a node index 0..$(( ${#HOSTS[@]} - 1 ))"
+    local host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}"
+    # Deploy/upgrade separation: any setting below that the operator left
+    # unset is reused from the live container, so an upgrade never needs
+    # secrets on the deploy workstation. Explicit exports always win (use
+    # them to rotate). Fresh `up` deploys stay fully explicit.
+    inherit_secret POS_VALIDATOR_KEY POS_VALIDATOR_KEY "$host" "$cname"
+    inherit_secret SERVER_APIKEY SERVER_APIKEY "$host" "$cname"
+    inherit_secret BRIDGE_VAULT_PUBKEY BRIDGE_VAULTPUBKEYHEX "$host" "$cname"
+    inherit_secret BRIDGE_VAULT_PRIKEY BRIDGE_VAULTPRIKEYHEX "$host" "$cname"
+    inherit_secret POS_WEAKSUBJECTIVITYCHECKPOINT POS_WEAKSUBJECTIVITYCHECKPOINT "$host" "$cname"
+    ensure_pg "$idx"
+    ensure_db "$idx"
+    start_one "$idx"
+    wait_api "${HOSTS[$idx]}" "${ADVS[$idx]}" "${APORTS[$idx]}" "${CNAMES[$idx]}"
+}
+
 usage() { awk 'NR>=2 && /^set -euo pipefail/{exit} NR>=2' "$0" | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
@@ -683,5 +729,7 @@ case "${1:-}" in
     status) shift; cmd_status "$@" ;;
     logs) shift; cmd_logs "$@" ;;
     down) shift; cmd_down "$@" ;;
+    up-one) shift; cmd_up_one "$@" ;;
+    nodes) shift; cmd_nodes "$@" ;;
     *) usage; exit 1 ;;
 esac

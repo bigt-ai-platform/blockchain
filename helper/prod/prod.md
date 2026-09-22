@@ -477,14 +477,25 @@ deferral (`0a9f13b6b`).
   `0.6.6` / `0.6.3` to `0.6.20` (a bare `up` with the old pins would have
   redeployed stale code).
 
-Rollout (from a host holding the SSH key + validator/API secrets):
+Rollout — rolling, one node at a time, no downtime. Deploy and upgrade are
+separated: `up-one` (and therefore `upgrade.sh`) reuses the live
+container's validator key, API key and bridge keys for anything left
+unset, so an upgrade needs **no secrets** on the workstation — only SSH,
+the topology env and the tag. Explicit exports always win (use them to
+rotate or reconfigure); fresh `up` deploys stay fully explicit (see
+`resync-order-node.md` §2 for that env):
 
 ```bash
-helper/prod/prod.sh up          # eu1/eu2/eu3 → layer0-server:0.6.20
-helper/prod/prod-order.sh up    # ordereu1/ordereu2 → l1-order-server:0.6.20
-export PG_CONTAINERS="social-pg,l0-pg"
-helper/prod/prod-social.sh up   # socialeu1/socialeu2 → l1-social-server:0.6.20
+helper/prod/upgrade.sh --dry-run   # show plan: chains, tags, node order
+helper/prod/upgrade.sh --yes       # l0 → order → social, then status + agreement
 ```
+
+`upgrade.sh` drives each chain's `up-one` (pull the pinned image, restart
+only that container, verify its API, prove it runs the pinned image, wait
+until it catches back up) and finishes with `status` plus a finalized-root
+agreement check. A bare per-chain `up` restarts every node of that chain at
+once — that is the downtime path; prefer `upgrade.sh` (subset via
+`upgrade.sh order`, per-chain pins via `L0_TAG`/`ORDER_TAG`/`SOCIAL_TAG`).
 
 `up` only recreates containers — databases and Kafka offsets are kept, so
 this is a rolling image upgrade, not a reset. Verify afterwards with each
