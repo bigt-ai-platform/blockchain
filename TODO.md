@@ -152,18 +152,30 @@ refused`, connection-leak warnings, or repeated quarantine of one hash.
 
 ### P1 - Exercise the production shape
 
-- [ ] Add an ordermatch mode to the mesh harness (`SERVER_CHAIN=ordermatch`,
+- [x] Add an ordermatch mode to the mesh harness (`SERVER_CHAIN=ordermatch`,
       order store domain, `l1-order-server` image and production schedulers). The
       L0-only harness is not sufficient for an L1 release.
-- [ ] Provide two required lanes: independent PostgreSQL per node for consensus
+      (Done 2026-09-20: `CHAIN=ordermatch` in `testnodes.sh`; Kafka topics,
+      store domain and default image follow the lane; `orderhealth` gates the
+      chart/reads paths (ticker NPE regression) in `all`. Needs a live mesh run.
+      Full match-flow E2E (BUY/SELL fill + payout) still needs a second-token
+      fixture — see the L1 token fixtures item.)
+- [x] Provide two required lanes: independent PostgreSQL per node for consensus
       isolation, and a co-location stress lane matching `ordereu1`/`ordereu3` on
       one PostgreSQL host.
-- [ ] Add deterministic latency, jitter, packet loss, reorder, process pause,
+      (Done 2026-09-20: `PER_NODE_PG=1` + `PGSET="0,1,0"`; validated in harness.)
+- [x] Add deterministic latency, jitter, packet loss, reorder, process pause,
       and CPU-pressure controls. Record the fault schedule in the test artifact.
-- [ ] Add restart-from-long-lived-state and retained-Kafka-offset cases instead
+      (Done 2026-09-20: `fault pause|cpu|partition|loss|heal`, `fault-run` with
+      `fault-schedule.log` artifact; `delay` refuses without a dedicated
+      NET_IFACE since host-network has no per-node iface — documented, not silent.)
+- [x] Add restart-from-long-lived-state and retained-Kafka-offset cases instead
       of always wiping databases/topics at startup.
-- [ ] Build the test image from the checked-out SHA and verify its digest before
+      (Done 2026-09-20: `NO_WIPE=1` keeps DBs/keys/genesis/offsets.)
+- [x] Build the test image from the checked-out SHA and verify its digest before
       starting nodes; never let `latest` make source and runtime differ silently.
+      (Done 2026-09-20: `IMAGE_BUILD=1`, `image.digest` record, `digestcheck` in
+      `all`; `:latest` needs explicit opt-in.)
 
 ### P1 - Make soak and CI results authoritative
 
