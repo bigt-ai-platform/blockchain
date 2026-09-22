@@ -641,7 +641,8 @@ start_one() { # $1=host-index
     log "${host} (${adv}): pulling ${L0_IMAGE}:${IMAGE_TAG}"
     remote "$host" "docker pull ${L0_IMAGE}:${IMAGE_TAG} >/dev/null" || die "${host}: image pull failed"
     log "${host} (${adv}): starting ${cname} on 0.0.0.0:${port} (db=${dbn}@${pgc}:${dbp})"
-    remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
+    # NOTE: the live container is the inheritance source for everything
+    # resolved below, so it is removed only just before `docker run`.
     # Secrets as container env vars, never CLI args (visible in ps).
     local kafka_args=("--server.runKafkaStream=false")
     if [ "$RUN_KAFKA" = "true" ] && [ -n "$KAFKA_BOOTSTRAP" ]; then
@@ -651,6 +652,8 @@ start_one() { # $1=host-index
     # fresh) → live-mount reuse → explicit hex (POS_VALIDATOR_KEYS/KEY) →
     # live hex inheritance. File mode wins over hex whenever it resolves, so
     # a node can never silently come back with a different identity source.
+    # Substitutions against a missing container (fresh deploy) must fall
+    # through empty, never abort: every remote-inspect call carries `|| true`.
     local keyfile="" keypassfile="" keystore_mount="" keypass_mount=""
     local want_kf="" want_kpf=""
     if [ "${#KEYFILES[@]}" -gt 0 ]; then want_kf="${KEYFILES[$idx]}"; else want_kf="${POS_VALIDATOR_KEYFILE:-}"; fi
@@ -664,8 +667,8 @@ start_one() { # $1=host-index
         keypass_mount="-v /data/${cname}-keystore.pass:/validator-keystore.pass:ro"
     else
         local m1 m2
-        m1="$(inherit_mount /validator-keystore.json "$host" "$cname")"
-        m2="$(inherit_mount /validator-keystore.pass "$host" "$cname")"
+        m1="$(inherit_mount /validator-keystore.json "$host" "$cname")" || true
+        m2="$(inherit_mount /validator-keystore.pass "$host" "$cname")" || true
         if [ -n "$m1" ] && [ -n "$m2" ]; then
             keystore_mount="$m1"; keypass_mount="$m2"
             keyfile=/validator-keystore.json; keypassfile=/validator-keystore.pass
@@ -678,7 +681,7 @@ start_one() { # $1=host-index
         pk="${POS_VALIDATOR_KEY:-}"
     fi
     if [ -z "$keyfile" ] && [ -z "$pk" ]; then
-        pk="$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY)"
+        pk="$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY)" || true
         [ -n "$pk" ] && log "${host} (${adv}): inherited POS_VALIDATOR_KEY from live container"
     fi
     local validator_env=""
@@ -695,21 +698,21 @@ start_one() { # $1=host-index
     # a restart reproduces the running config instead of drifting to defaults.
     local server_apikey="${SERVER_APIKEY:-}"
     if [ -z "$server_apikey" ]; then
-        server_apikey="$(live_env_value "$host" "$cname" SERVER_APIKEY)"
+        server_apikey="$(live_env_value "$host" "$cname" SERVER_APIKEY)" || true
         [ -n "$server_apikey" ] && log "${host} (${adv}): inherited SERVER_APIKEY from live container"
     fi
     local vault_pub="${BRIDGE_VAULT_PUBKEY:-}" vault_pri="${BRIDGE_VAULT_PRIKEY:-}"
     if [ -z "$vault_pub" ]; then
-        vault_pub="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEX)"
+        vault_pub="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEX)" || true
         [ -n "$vault_pub" ] && log "${host} (${adv}): inherited bridge vault pubkey from live container"
     fi
     if [ -z "$vault_pri" ]; then
-        vault_pri="$(live_env_value "$host" "$cname" BRIDGE_VAULTPRIKEYHEX)"
+        vault_pri="$(live_env_value "$host" "$cname" BRIDGE_VAULTPRIKEYHEX)" || true
         [ -n "$vault_pri" ] && log "${host} (${adv}): inherited bridge vault prikey from live container"
     fi
     local wsc="${POS_WEAKSUBJECTIVITYCHECKPOINT:-}"
     if [ -z "$wsc" ]; then
-        wsc="$(live_env_value "$host" "$cname" POS_WEAKSUBJECTIVITYCHECKPOINT)"
+        wsc="$(live_env_value "$host" "$cname" POS_WEAKSUBJECTIVITYCHECKPOINT)" || true
         [ -n "$wsc" ] && log "${host} (${adv}): inherited weak-subjectivity checkpoint from live container"
     fi
     # DB password travels as env (never --db.password CLI). When the operator
@@ -758,6 +761,7 @@ start_one() { # $1=host-index
             die "${host} (${adv}): GENESIS_EXPECTED_SHA256 is set but ${L0_GENESIS_REMOTE} is absent — refusing to start with code-default genesis"
         fi
     fi
+    remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
     remote "$host" "docker run -d --name ${cname} --network host --restart unless-stopped" \
         "--init --stop-timeout 30" \
         "${validator_env}" \

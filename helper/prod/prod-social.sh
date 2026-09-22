@@ -410,7 +410,8 @@ start_one() { # $1=host-index
         log "WARN: ${adv} does not resolve locally — create the DNS A record"
     fi
     log "${host} (${adv}): starting ${CONTAINER} bound to ${SOCIAL_BIND}:${SOCIAL_PORT} (requester=${req})"
-    remote "$host" "docker rm -f ${CONTAINER} >/dev/null 2>&1 || true"
+    # NOTE: the live container is the inheritance source for everything
+    # resolved below, so it is removed only just before `docker run`.
     # Secrets travel as env vars, never CLI args (visible in ps).
     # Validator key precedence (pass.md §5): explicit keystore file (staged
     # fresh) → live-mount reuse → explicit hex (POS_VALIDATOR_KEYS/KEY) →
@@ -428,8 +429,8 @@ start_one() { # $1=host-index
         keypass_mount="-v /data/${CONTAINER}-keystore.pass:/validator-keystore.pass:ro"
     else
         local m1 m2
-        m1="$(inherit_mount /validator-keystore.json "$host" "${CONTAINER}")"
-        m2="$(inherit_mount /validator-keystore.pass "$host" "${CONTAINER}")"
+        m1="$(inherit_mount /validator-keystore.json "$host" "${CONTAINER}")" || true
+        m2="$(inherit_mount /validator-keystore.pass "$host" "${CONTAINER}")" || true
         if [ -n "$m1" ] && [ -n "$m2" ]; then
             keystore_mount="$m1"; keypass_mount="$m2"
             keyfile=/validator-keystore.json; keypassfile=/validator-keystore.pass
@@ -437,7 +438,7 @@ start_one() { # $1=host-index
         fi
     fi
     if [ -z "$keyfile" ] && [ -z "$pk" ]; then
-        pk="$(live_env_value "$host" "${CONTAINER}" POS_VALIDATOR_KEY)"
+        pk="$(live_env_value "$host" "${CONTAINER}" POS_VALIDATOR_KEY)" || true
         [ -n "$pk" ] && log "${host} (${adv}): inherited POS_VALIDATOR_KEY from live container"
     fi
     local validator_env=""
@@ -452,26 +453,26 @@ start_one() { # $1=host-index
     # a restart reproduces the running config instead of drifting to defaults.
     local server_apikey="${SERVER_APIKEY:-}"
     if [ -z "$server_apikey" ]; then
-        server_apikey="$(live_env_value "$host" "${CONTAINER}" SERVER_APIKEY)"
+        server_apikey="$(live_env_value "$host" "${CONTAINER}" SERVER_APIKEY)" || true
         [ -n "$server_apikey" ] && log "${host} (${adv}): inherited SERVER_APIKEY from live container"
     fi
     local vault_pub="${BRIDGE_VAULT_PUBKEY:-}" issue_pub="${BRIDGE_ISSUANCE_PUBKEY:-}" issue_pri="${BRIDGE_ISSUANCE_PRIKEY:-}"
     local l0url="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
     if [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
-        vault_pub="$(live_env_value "$host" "${CONTAINER}" BRIDGE_VAULTPUBKEYHEX)"
+        vault_pub="$(live_env_value "$host" "${CONTAINER}" BRIDGE_VAULTPUBKEYHEX)" || true
         [ -n "$vault_pub" ] && log "${host} (${adv}): inherited bridge vault pubkey from live container"
     fi
     if [ -z "${BRIDGE_L0_URL:-}" ]; then
         local live_url
-        live_url="$(live_env_value "$host" "${CONTAINER}" ANCHOR_L0URL)"
+        live_url="$(live_env_value "$host" "${CONTAINER}" ANCHOR_L0URL)" || true
         [ -n "$live_url" ] && l0url="$live_url" && log "${host} (${adv}): inherited anchor L0 URL from live container"
     fi
     if [ -z "${BRIDGE_ISSUANCE_PUBKEY:-}" ]; then
-        issue_pub="$(live_env_value "$host" "${CONTAINER}" BRIDGE_ISSUANCEPUBKEYHEX)"
+        issue_pub="$(live_env_value "$host" "${CONTAINER}" BRIDGE_ISSUANCEPUBKEYHEX)" || true
         [ -n "$issue_pub" ] && log "${host} (${adv}): inherited issuance pubkey from live container"
     fi
     if [ -z "${BRIDGE_ISSUANCE_PRIKEY:-}" ]; then
-        issue_pri="$(live_env_value "$host" "${CONTAINER}" BRIDGE_ISSUANCEPRIKEYHEX)"
+        issue_pri="$(live_env_value "$host" "${CONTAINER}" BRIDGE_ISSUANCEPRIKEYHEX)" || true
         [ -n "$issue_pri" ] && log "${host} (${adv}): inherited issuance prikey from live container"
     fi
     local bridge_env=""
@@ -490,6 +491,7 @@ start_one() { # $1=host-index
             log "WARN ${host} (${adv}): bridge enabled WITHOUT issuance keys — finalized peg-ins will be skipped"
         fi
     fi
+    remote "$host" "docker rm -f ${CONTAINER} >/dev/null 2>&1 || true"
     remote "$host" "docker run -d --name ${CONTAINER} --network host --restart unless-stopped" \
         "--init --stop-timeout 30" \
         "-e HEALTHCHECK_PORT=${SOCIAL_PORT}" \
