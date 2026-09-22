@@ -82,7 +82,7 @@ public abstract class LifecycleBasisController {
                 st.append(BlockStreamHandler_STREAM_HDL);
             }
             if (st.length() > 0) {
-                log.error("Kafka ndown:" + st.toString());
+                log.warn("Kafka ndown:" + st.toString());
                 status.setFailedMessage("Kafka(" + st.toString() + ")");
             } else {
                 status.setOkMessage("kafka");

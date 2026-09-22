@@ -41,6 +41,15 @@ public abstract class AbstractStreamHandler {
     private volatile boolean started;
     private final java.util.concurrent.atomic.AtomicBoolean startScheduled =
             new java.util.concurrent.atomic.AtomicBoolean(false);
+    /**
+     * When the application-id collision check first saw a non-empty consumer
+     * group (0 = currently empty). A member left over from this node's own
+     * previous session leaves within the consumer session timeout; only a
+     * genuinely shared app id keeps the group occupied longer, so the hard
+     * collision error is reported only after {@link #COLLISION_GRACE_MS}.
+     */
+    private volatile long collisionFirstSeenMs;
+    private static final long COLLISION_GRACE_MS = 120_000L;
 
     /**
      * Self-scheduling bootstrap: starts the retrying starter thread after
@@ -199,16 +208,34 @@ public abstract class AbstractStreamHandler {
         try (AdminClient admin = AdminClient.create(cfg)) {
             ConsumerGroupDescription d = admin.describeConsumerGroups(List.of(appId))
                     .describedGroups().get(appId).get();
-            if (!d.members().isEmpty()) {
-                List<String> who = new ArrayList<>();
-                d.members().forEach(m -> who.add(m.host() + "/" + m.clientId()));
-                log.error("KAFKA APP-ID COLLISION: consumer group '{}' already has {} active member(s) {} — "
+            if (d.members().isEmpty()) {
+                collisionFirstSeenMs = 0;
+                return false;
+            }
+            long now = System.currentTimeMillis();
+            if (collisionFirstSeenMs == 0) {
+                collisionFirstSeenMs = now;
+            }
+            List<String> who = new ArrayList<>();
+            d.members().forEach(m -> who.add(m.host() + "/" + m.clientId()));
+            long heldMs = now - collisionFirstSeenMs;
+            // A stale member from this node's own previous session (a restart)
+            // leaves the group within the consumer session timeout. Only a truly
+            // shared app id (another live node) keeps the group occupied, so the
+            // hard error is reported only once the membership outlives the
+            // grace window; before then retry quietly instead of spamming.
+            if (heldMs > COLLISION_GRACE_MS) {
+                log.error("KAFKA APP-ID COLLISION: consumer group '{}' has held {} active member(s) {} for {}s — "
                         + "another node shares this kafka.consumerIdSuffix/port. Every node MUST have a distinct "
                         + "CONSUMERIDSUFFIX (shared suffix = one consumer group = partition starvation, head "
                         + "divergence, zero finality). Refusing to start this {} stream handler.",
-                        appId, d.members().size(), who, getClass().getSimpleName());
-                return true;
+                        appId, d.members().size(), who, heldMs / 1000L, getClass().getSimpleName());
+            } else {
+                log.info("Kafka stream {} waiting for consumer group '{}' to release {} member(s) {} "
+                        + "(previous session leaving); retrying", getClass().getSimpleName(), appId,
+                        d.members().size(), who);
             }
+            return true;
         } catch (Exception e) {
             // Kafka unreachable, or the group does not exist yet (normal first
             // start): never block boot on the check itself.
@@ -223,6 +250,19 @@ public abstract class AbstractStreamHandler {
             bs = discoverBootstrapServers();
         }
         if (bs == null || bs.isEmpty()) return;
+        // Close any previous client FIRST: a terminal client can still hold
+        // group membership until it is closed, and the collision check below
+        // must not mistake this instance's own lingering members for a foreign
+        // node (which would refuse every retry and wedge the handler). An
+        // unclosed KafkaStreams also keeps its whole thread family (admin,
+        // producer, coordinator, stream threads).
+        if (streams != null) {
+            try {
+                streams.close(java.time.Duration.ofSeconds(10));
+            } catch (Exception e) {
+                log.debug("previous stream client close failed", e);
+            }
+        }
         // Fail fast on a colliding application id (see getApplicationId): two
         // nodes in ONE consumer group starve on the single-partition chain
         // topics and silently diverge. Refuse to start while another live
@@ -261,15 +301,6 @@ public abstract class AbstractStreamHandler {
             return;
         }
 
-        // Close any previous client first: an unclosed KafkaStreams keeps its
-        // whole thread family (admin, producer, coordinator, stream threads).
-        if (streams != null) {
-            try {
-                streams.close(java.time.Duration.ofSeconds(10));
-            } catch (Exception e) {
-                log.debug("previous stream client close failed", e);
-            }
-        }
         streams = new KafkaStreams(builder.build(), props);
         streams.setUncaughtExceptionHandler((thread, ex) -> {
             StringWriter sw = new StringWriter();
