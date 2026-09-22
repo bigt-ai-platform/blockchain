@@ -80,6 +80,10 @@
 #     same order as ORDER_HOSTS),
 #   ORDER_IMAGE (default ghcr.io/bigt-ai-platform/l1-order-server),
 #   IMAGE_TAG (default latest versioned GH tag, e.g. 0.6.20 — never `latest`),
+#   POS_VALIDATOR_KEYFILES / POS_VALIDATOR_KEY_PASSWORD_FILES (optional CSVs
+#     parallel to ORDER_HOSTS with local password-protected keystore +
+#     password files, staged per host — pass.md §5; file mode wins over hex,
+#     unset values are reused from the live container on restarts),
 #   ORDER_PORT (default 8086), ORDER_BIND (default 127.0.0.1 — the app is
 #   only reachable through Caddy; set 0.0.0.0 only when no Caddy is present),
 #   ORDER_PORTS (optional CSV parallel to ORDER_HOSTS pinning the API port per
@@ -289,6 +293,19 @@ PKEYS=()
 if [ -n "$POS_VALIDATOR_KEYS" ]; then
     IFS=',' read -ra PKEYS <<< "$POS_VALIDATOR_KEYS"
     [ "${#PKEYS[@]}" -eq "${#HOSTS[@]}" ] || die "POS_VALIDATOR_KEYS (${#PKEYS[@]}) must match ORDER_HOSTS (${#HOSTS[@]})"
+fi
+# Optional per-host validator keystore files + password files (CSV, same
+# order as ORDER_HOSTS; pass.md §5). Singular POS_VALIDATOR_KEYFILE /
+# POS_VALIDATOR_KEY_PASSWORD_FILE apply to every node when set.
+KEYFILES=()
+if [ -n "${POS_VALIDATOR_KEYFILES:-}" ]; then
+    IFS=',' read -ra KEYFILES <<< "$POS_VALIDATOR_KEYFILES"
+    [ "${#KEYFILES[@]}" -eq "${#HOSTS[@]}" ] || die "POS_VALIDATOR_KEYFILES (${#KEYFILES[@]}) must match ORDER_HOSTS (${#HOSTS[@]})"
+fi
+KEYPASSFILES=()
+if [ -n "${POS_VALIDATOR_KEY_PASSWORD_FILES:-}" ]; then
+    IFS=',' read -ra KEYPASSFILES <<< "$POS_VALIDATOR_KEY_PASSWORD_FILES"
+    [ "${#KEYPASSFILES[@]}" -eq "${#HOSTS[@]}" ] || die "POS_VALIDATOR_KEY_PASSWORD_FILES (${#KEYPASSFILES[@]}) must match ORDER_HOSTS (${#HOSTS[@]})"
 fi
 CSUFFIX=()
 if [ -n "$ORDER_CONSUMERIDSUFFIX" ]; then
@@ -520,15 +537,67 @@ start_one() { # $1=host-index
     log "${host} (${adv}): starting ${cname} bound to ${ORDER_BIND}:${port} (db=${dbn}, p2p=${gudp}/${gtcp}/${ggossip}, requester=${requester})"
     remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
     # Secrets travel as env vars, never CLI args (visible in ps).
-    # Validator mode: POS_VALIDATOR_KEY (or the per-host POS_VALIDATOR_KEYS
-    # entry) enables PoS duties (dutyEnabled defaults true once a key is set).
-    # Bridge mode (BRIDGE_VAULT_PUBKEY) turns this L1 node into the ordermatch-chain
-    # minter that watches L0 vault locks via the anchor L0 URL and mints the
-    # wrapped peg-in to the beneficiary.
+    # Validator key precedence (pass.md §5): explicit keystore file (staged
+    # fresh) → live-mount reuse → explicit hex (POS_VALIDATOR_KEYS/KEY) →
+    # live hex inheritance. File mode wins over hex whenever it resolves.
+    local keyfile="" keypassfile="" keystore_mount="" keypass_mount=""
+    local want_kf="" want_kpf=""
+    if [ "${#KEYFILES[@]}" -gt 0 ]; then want_kf="${KEYFILES[$idx]}"; else want_kf="${POS_VALIDATOR_KEYFILE:-}"; fi
+    if [ "${#KEYPASSFILES[@]}" -gt 0 ]; then want_kpf="${KEYPASSFILES[$idx]}"; else want_kpf="${POS_VALIDATOR_KEY_PASSWORD_FILE:-}"; fi
+    if [ -n "$want_kf" ]; then
+        [ -n "$want_kpf" ] || die "${host}: keystore file set without password file (POS_VALIDATOR_KEY_PASSWORD_FILE(S))"
+        stage_keyfile "$want_kf" "$host" "/data/${cname}-keystore.json"
+        stage_keyfile "$want_kpf" "$host" "/data/${cname}-keystore.pass"
+        keyfile=/validator-keystore.json; keypassfile=/validator-keystore.pass
+        keystore_mount="-v /data/${cname}-keystore.json:/validator-keystore.json:ro"
+        keypass_mount="-v /data/${cname}-keystore.pass:/validator-keystore.pass:ro"
+    else
+        local m1 m2
+        m1="$(inherit_mount /validator-keystore.json "$host" "$cname")"
+        m2="$(inherit_mount /validator-keystore.pass "$host" "$cname")"
+        if [ -n "$m1" ] && [ -n "$m2" ]; then
+            keystore_mount="$m1"; keypass_mount="$m2"
+            keyfile=/validator-keystore.json; keypassfile=/validator-keystore.pass
+            log "${host} (${adv}): reusing live keystore mounts"
+        fi
+    fi
+    if [ -z "$keyfile" ] && [ -z "$pk" ]; then
+        pk="$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY)"
+        [ -n "$pk" ] && log "${host} (${adv}): inherited POS_VALIDATOR_KEY from live container"
+    fi
     local validator_env=""
-    if [ -n "$pk" ]; then
+    if [ -n "$keyfile" ]; then
+        validator_env="-e POS_VALIDATORKEYFILE='${keyfile}' -e POS_VALIDATORKEYPASSWORDFILE='${keypassfile}'"
+        log "${host} (${adv}): validator keystore configured (${keyfile})"
+    elif [ -n "$pk" ]; then
         validator_env="-e POS_VALIDATOR_KEY='${pk}'"
         log "${host} (${adv}): validator key configured (pubkey-derived identity)"
+    fi
+    # Non-secret settings resolve the same way (explicit env, else live) so
+    # a restart reproduces the running config instead of drifting to defaults.
+    local server_apikey="${SERVER_APIKEY:-}"
+    if [ -z "$server_apikey" ]; then
+        server_apikey="$(live_env_value "$host" "$cname" SERVER_APIKEY)"
+        [ -n "$server_apikey" ] && log "${host} (${adv}): inherited SERVER_APIKEY from live container"
+    fi
+    local vault_pub="${BRIDGE_VAULT_PUBKEY:-}" issue_pub="${BRIDGE_ISSUANCE_PUBKEY:-}" issue_pri="${BRIDGE_ISSUANCE_PRIKEY:-}"
+    local l0url="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
+    if [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+        vault_pub="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEX)"
+        [ -n "$vault_pub" ] && log "${host} (${adv}): inherited bridge vault pubkey from live container"
+    fi
+    if [ -z "${BRIDGE_L0_URL:-}" ]; then
+        local live_url
+        live_url="$(live_env_value "$host" "$cname" ANCHOR_L0URL)"
+        [ -n "$live_url" ] && l0url="$live_url" && log "${host} (${adv}): inherited anchor L0 URL from live container"
+    fi
+    if [ -z "${BRIDGE_ISSUANCE_PUBKEY:-}" ]; then
+        issue_pub="$(live_env_value "$host" "$cname" BRIDGE_ISSUANCEPUBKEYHEX)"
+        [ -n "$issue_pub" ] && log "${host} (${adv}): inherited issuance pubkey from live container"
+    fi
+    if [ -z "${BRIDGE_ISSUANCE_PRIKEY:-}" ]; then
+        issue_pri="$(live_env_value "$host" "$cname" BRIDGE_ISSUANCEPRIKEYHEX)"
+        [ -n "$issue_pri" ] && log "${host} (${adv}): inherited issuance prikey from live container"
     fi
     local bridge_env=""
     local chainl_args=""
@@ -543,16 +612,16 @@ start_one() { # $1=host-index
         genesis_arg="-Dbigtangle.genesis.csv=/genesis.csv"
         log "${host} (${adv}): genesis distribution mounted from ${ORDER_GENESIS_REMOTE}"
     fi
-    if [ -n "${BRIDGE_VAULT_PUBKEY:-}" ]; then
-        bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${BRIDGE_VAULT_PUBKEY}' -e ANCHOR_L0URL='${BRIDGE_L0_URL:-https://eu1.bigtangle.org}'"
+    if [ -n "$vault_pub" ]; then
+        bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}'"
         # The L1 PegInWatcher only mints when chainlength scheduling is active.
         chainl_args="--service.schedule.chainlength=true"
-        log "${host} (${adv}): bridge enabled (vault ${BRIDGE_VAULT_PUBKEY:0:16}… → L0 ${BRIDGE_L0_URL:-https://eu1.bigtangle.org})"
-        if [ -n "${BRIDGE_ISSUANCE_PUBKEY:-}" ] && [ -n "${BRIDGE_ISSUANCE_PRIKEY:-}" ]; then
-            bridge_env="${bridge_env} -e BRIDGE_ISSUANCEPUBKEYHEX='${BRIDGE_ISSUANCE_PUBKEY}' -e BRIDGE_ISSUANCEPRIKEYHEX='${BRIDGE_ISSUANCE_PRIKEY}'"
+        log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
+        if [ -n "$issue_pub" ] && [ -n "$issue_pri" ]; then
+            bridge_env="${bridge_env} -e BRIDGE_ISSUANCEPUBKEYHEX='${issue_pub}' -e BRIDGE_ISSUANCEPRIKEYHEX='${issue_pri}'"
             log "${host} (${adv}): issuance keys configured (mint signing enabled)"
-        elif [ -n "${BRIDGE_ISSUANCE_PUBKEY:-}" ] || [ -n "${BRIDGE_ISSUANCE_PRIKEY:-}" ]; then
-            die "${host}: BRIDGE_ISSUANCE_PUBKEY and BRIDGE_ISSUANCE_PRIKEY must be set together"
+        elif [ -n "$issue_pub" ] || [ -n "$issue_pri" ]; then
+            die "${host}: bridge issuance pubkey and prikey must be set together"
         else
             log "WARN ${host} (${adv}): bridge enabled WITHOUT issuance keys — finalized peg-ins will be skipped"
         fi
@@ -560,12 +629,14 @@ start_one() { # $1=host-index
     remote "$host" "docker run -d --name ${cname} --network host --restart unless-stopped" \
         "--init --stop-timeout 30" \
         "-e HEALTHCHECK_PORT=${port}" \
-        "-e SERVER_APIKEY='${SERVER_APIKEY:-}'" \
+        "-e SERVER_APIKEY='${server_apikey}'" \
         "-e JAVA_OPTS='${JAVA_OPTS}'" \
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "${validator_env}" \
         "${bridge_env}" \
         "${genesis_mount}" \
+        "${keystore_mount}" \
+        "${keypass_mount}" \
         "--entrypoint java ${ORDER_IMAGE}:${IMAGE_TAG}" \
         "${JAVA_OPTS} --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} ${genesis_arg} -jar /app/app.jar" \
         "--server.port=${port}" "--server.address=${ORDER_BIND}" "--server.net=${SERVER_NET}" \
@@ -757,15 +828,32 @@ cmd_reset() {
 # left the matching script var unset (deploy/upgrade separation: upgrades
 # need no secrets on the workstation; explicit exports always win).
 # $1=script-var  $2=live container env name  $3=host  $4=container
-inherit_secret() {
-    if [ -z "${!1:-}" ]; then
-        local v
-        v="$(remote "$3" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $4 2>/dev/null" | sed -n "s/^$2=//p" | head -n 1)"
-        if [ -n "$v" ]; then
-            printf -v "$1" '%s' "$v"
-            log "$3: inherited $1 from live container $4"
-        fi
-    fi
+# One live-container value (deploy/upgrade separation: anything the operator
+# left unset is reused from the running container, so restarts never need
+# secrets on the workstation). $1=host $2=container $3=env-name → value/empty.
+live_env_value() {
+    remote "$1" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $2 2>/dev/null" | sed -n "s/^$3=//p" | head -n 1
+}
+
+# One bind-mount of the live container, re-applied when the operator did not
+# stage a new file (keystore upgrades stay secretless). $1=container-dest
+# $2=host $3=container → "-v src:dst:mode" or empty.
+inherit_mount() {
+    remote "$2" "docker inspect -f '{{range .Mounts}}{{println .Source .Destination .Mode}}{{end}}' $3 2>/dev/null" \
+        | awk -v dst="$1" '$2 == dst {print "-v " $1 ":" $2 ":" $3; exit}'
+}
+
+# Stage a local key file onto a host for a read-only container mount
+# (owner = container UID, mode 400 — host root can still read it, which is
+# the documented boundary in pass.md). $1=local $2=host $3=remote-path.
+stage_keyfile() {
+    [ -f "$1" ] || die "key file not found: $1"
+    # shellcheck disable=SC2029
+    scp $SSH_OPTS -q -o StrictHostKeyChecking=accept-new "$1" "${SSH_USER}@${2}:${3}" \
+        || die "$2: cannot stage $1"
+    remote "$2" "chown 10001:10001 '${3}' && chmod 400 '${3}'" \
+        || die "$2: cannot protect $3"
+    log "$2: staged ${1##*/} -> $3 (uid 10001, mode 400)"
 }
 
 cmd_nodes() {
@@ -779,17 +867,6 @@ cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
     local idx="${1:-}"
     [[ "$idx" =~ ^[0-9]+$ ]] && [ "$idx" -lt "${#HOSTS[@]}" ] \
         || die "up-one requires a node index 0..$(( ${#HOSTS[@]} - 1 ))"
-    local host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}"
-    # Deploy/upgrade separation: any setting below that the operator left
-    # unset is reused from the live container, so an upgrade never needs
-    # secrets on the deploy workstation. Explicit exports always win (use
-    # them to rotate). Fresh `up` deploys stay fully explicit.
-    inherit_secret POS_VALIDATOR_KEY POS_VALIDATOR_KEY "$host" "$cname"
-    inherit_secret SERVER_APIKEY SERVER_APIKEY "$host" "$cname"
-    inherit_secret BRIDGE_VAULT_PUBKEY BRIDGE_VAULTPUBKEYHEX "$host" "$cname"
-    inherit_secret BRIDGE_ISSUANCE_PUBKEY BRIDGE_ISSUANCEPUBKEYHEX "$host" "$cname"
-    inherit_secret BRIDGE_ISSUANCE_PRIKEY BRIDGE_ISSUANCEPRIKEYHEX "$host" "$cname"
-    inherit_secret BRIDGE_L0_URL ANCHOR_L0URL "$host" "$cname"
     start_one "$idx"
     wait_api "${HOSTS[$idx]}" "${ADVS[$idx]}" "${APORTS[$idx]}" "${CNAMES[$idx]}"
 }

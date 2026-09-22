@@ -130,6 +130,12 @@ public class StakeService {
     @org.springframework.beans.factory.annotation.Value("${pos.validatorKey:}")
     private String configuredValidatorKeyHex = "";
 
+    /** Password-protected keystore alternative (see pass.md). Only the
+     *  plaintext pubkey identity is read from it here — no password needed.
+     *  Wins over the hex property when set. */
+    @org.springframework.beans.factory.annotation.Value("${pos.validatorKeyFile:}")
+    private String validatorKeyFile = "";
+
     public long getEffectiveStake(byte[] pubkey, BlockStoreInterface store) throws Exception {
         StakeRecord stake = store.getStakeDeposit(pubkey);
         // The activation delay is enforced here too: a deposit is not yet active
@@ -629,6 +635,15 @@ public class StakeService {
     /** The node's configured validator ML-DSA pubkey (whistleblower identity),
      *  or null when no validator key is configured (test/sync-only nodes). */
     private byte[] localReporterPubkey() {
+        if (validatorKeyFile != null && !validatorKeyFile.isEmpty()) {
+            try {
+                String pubkeyHex = net.bigtangle.crypto.ValidatorKeyStore
+                        .readIdentity(java.nio.file.Path.of(validatorKeyFile)).get("pubkey");
+                return Utils.HEX.decode(pubkeyHex);
+            } catch (Exception e) {
+                return null;
+            }
+        }
         if (configuredValidatorKeyHex == null || configuredValidatorKeyHex.isEmpty()) {
             return null;
         }

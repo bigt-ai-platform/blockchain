@@ -108,6 +108,19 @@ public class ValidatorDutyService {
     private String configuredValidatorKey;
 
     /**
+     * Password-protected keystore file holding the validator seed (see
+     * pass.md). When set, it wins over {@code pos.validatorKey}: the seed is
+     * decrypted at boot with the password read from
+     * {@code pos.validatorKeyPasswordFile} and never comes from the process
+     * environment. When unset, the hex property path below applies.
+     */
+    @Value("${pos.validatorKeyFile:}")
+    private String validatorKeyFile;
+
+    @Value("${pos.validatorKeyPasswordFile:}")
+    private String validatorKeyPasswordFile;
+
+    /**
      * Whether this node performs validator duties (propose beacons, attest).
      * Disabled on the L0 HTTP server in a split-node setup so only the
      * consensus node proposes — otherwise two processes sharing the same
@@ -133,7 +146,9 @@ public class ValidatorDutyService {
 
     @PostConstruct
     public void init() {
-        if (configuredValidatorKey != null && !configuredValidatorKey.isEmpty()) {
+        if (validatorKeyFile != null && !validatorKeyFile.isEmpty()) {
+            loadKeyFromFile();
+        } else if (configuredValidatorKey != null && !configuredValidatorKey.isEmpty()) {
             try {
                 this.validatorKey = PQKey.fromPrivateKeyHex(configuredValidatorKey);
             } catch (Exception e) {
@@ -141,6 +156,34 @@ public class ValidatorDutyService {
             }
         }
         restoreDutyState();
+    }
+
+    /** Decrypts the keystore file into the duty key. Any failure leaves the key unset (non-validating), never wrong. */
+    private void loadKeyFromFile() {
+        if (validatorKeyPasswordFile == null || validatorKeyPasswordFile.isEmpty()) {
+            log.warn("pos.validatorKeyFile is set but pos.validatorKeyPasswordFile is empty — validator duties disabled");
+            return;
+        }
+        char[] password;
+        try {
+            password = new String(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(validatorKeyPasswordFile)),
+                    java.nio.charset.StandardCharsets.UTF_8).trim().toCharArray();
+        } catch (Exception e) {
+            log.warn("Cannot read pos.validatorKeyPasswordFile {} — validator duties disabled", validatorKeyPasswordFile);
+            return;
+        }
+        try {
+            byte[] seed = net.bigtangle.crypto.ValidatorKeyStore
+                    .read(java.nio.file.Path.of(validatorKeyFile), password);
+            try {
+                this.validatorKey = PQKey.fromPrivateKeyHex(Utils.HEX.encode(seed));
+                log.info("Validator key loaded from keystore file {}", validatorKeyFile);
+            } finally {
+                java.util.Arrays.fill(seed, (byte) 0);
+            }
+        } catch (Exception e) {
+            log.warn("Cannot decrypt {} (wrong password?) — validator duties disabled", validatorKeyFile);
+        }
     }
 
     /** (Re)loads the persisted slashing-protection records, replacing in-memory state. */

@@ -41,9 +41,9 @@
 # POS_DUTY (L0 only — when false, L0 validator keys are not required).
 #
 # Deploy/upgrade separation: an upgrade needs NO secrets on the workstation.
-# up-one reuses the live container's validator key, API key and bridge keys
-# for anything left unset (explicit exports always win — use them to rotate
-# or reconfigure). Only SSH access, the topology env (*_HOSTS/*_ADVERTISED,
+# up-one reuses the live container's validator key (hex or keystore mounts),
+# API key and bridge keys for anything left unset (explicit exports always
+# win — use them to rotate or reconfigure). Only SSH access, the topology env (*_HOSTS/*_ADVERTISED,
 # ports, DB credentials when non-default) and the tag are required. Fresh
 # deploys (`up`) stay fully explicit — see the prod-*.sh headers and
 # resync-order-node.md §2 for that env.
@@ -128,8 +128,8 @@ except Exception:
 }
 
 # ---- per-node gates ---------------------------------------------------------
-live_key_of() { # $1=host $2=container → live POS_VALIDATOR_KEY (empty when absent)
-    remote "$1" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $2 2>/dev/null" | sed -n 's/^POS_VALIDATOR_KEY=//p' | head -n 1
+live_env_of() { # $1=host $2=container $3=name → live env value (empty when absent)
+    remote "$1" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $2 2>/dev/null" | sed -n "s/^$3=//p" | head -n 1
 }
 wait_catchup() { # $1=host $2=port $3=pre_cl $4=pre_fin $5=label
     local host="$1" port="$2" pre_cl="$3" pre_fin="$4" label="$5"
@@ -172,12 +172,15 @@ upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
     { [ -n "$pre_cl" ] && [ -n "$pre_fin" ]; } \
         || die "${label}: unparseable getChainNumber — refusing to roll blind"
     log "${label}: pre cl=${pre_cl} fin=${pre_fin}; restarting on ${image}:${tag}"
-    if [ "$need_keys" = "true" ] && [ -z "${POS_VALIDATOR_KEY:-}" ] && [ -z "${POS_VALIDATOR_KEYS:-}" ]; then
-        # No keys on the workstation: up-one reuses the live container's, so
-        # prove it carries one — otherwise this restart would silently drop
-        # PoS duties.
-        [ -n "$(live_key_of "$host" "$cname")" ] \
-            || die "${label}: no validator key in env or live container — export POS_VALIDATOR_KEY(S) or set ALLOW_NO_VALIDATOR=true"
+    if [ "$need_keys" = "true" ] && [ -z "${POS_VALIDATOR_KEY:-}" ] && [ -z "${POS_VALIDATOR_KEYS:-}" ] \
+        && [ -z "${POS_VALIDATOR_KEYFILE:-}" ] && [ -z "${POS_VALIDATOR_KEYFILES:-}" ]; then
+        # No keys on the workstation: up-one reuses the live container's hex
+        # key or keystore mounts, so prove one of them exists — otherwise
+        # this restart would silently drop PoS duties.
+        if [ -z "$(live_env_of "$host" "$cname" POS_VALIDATOR_KEY)" ] \
+            && [ -z "$(live_env_of "$host" "$cname" POS_VALIDATORKEYFILE)" ]; then
+            die "${label}: no validator key in env or live container — export POS_VALIDATOR_KEY(S)/keystore files or set ALLOW_NO_VALIDATOR=true"
+        fi
         log "${label}: validator key continuity proven (inherited from live container)"
     fi
     IMAGE_TAG="$tag" "$script" up-one "$idx"

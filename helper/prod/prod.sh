@@ -87,6 +87,11 @@
 #   POS_DUTY (default true; requires POS_VALIDATOR_KEY for beacon duties),
 #   POS_VALIDATOR_KEYS (optional CSV parallel to L0_HOSTS for a distinct key
 #     per node; falls back to POS_VALIDATOR_KEY for all),
+#   POS_VALIDATOR_KEYFILES / POS_VALIDATOR_KEY_PASSWORD_FILES (optional CSVs
+#     parallel to L0_HOSTS with local password-protected keystore + password
+#     files, staged per host — pass.md §5; singular POS_VALIDATOR_KEYFILE /
+#     POS_VALIDATOR_KEY_PASSWORD_FILE apply to all nodes; file mode wins over
+#     hex, unset values are reused from the live container on restarts),
 #   POS_WEAKSUBJECTIVITYCHECKPOINT (optional "epoch:hex-blockhash" finalized
 #     floor passed to every node; empty disables the check),
 #   BRIDGE_VAULT_PUBKEY (optional L0 vault pubkey; enables bridge peg-in
@@ -214,6 +219,19 @@ PKEYS=()
 if [ -n "${POS_VALIDATOR_KEYS:-}" ]; then
     IFS=',' read -ra PKEYS <<< "$POS_VALIDATOR_KEYS"
     [ "${#PKEYS[@]}" -eq "${#HOSTS[@]}" ] || die "POS_VALIDATOR_KEYS (${#PKEYS[@]}) must match L0_HOSTS (${#HOSTS[@]})"
+fi
+# Optional per-host validator keystore files + password files (CSV, same
+# order as L0_HOSTS; pass.md §5). Singular POS_VALIDATOR_KEYFILE /
+# POS_VALIDATOR_KEY_PASSWORD_FILE apply to every node when set.
+KEYFILES=()
+if [ -n "${POS_VALIDATOR_KEYFILES:-}" ]; then
+    IFS=',' read -ra KEYFILES <<< "$POS_VALIDATOR_KEYFILES"
+    [ "${#KEYFILES[@]}" -eq "${#HOSTS[@]}" ] || die "POS_VALIDATOR_KEYFILES (${#KEYFILES[@]}) must match L0_HOSTS (${#HOSTS[@]})"
+fi
+KEYPASSFILES=()
+if [ -n "${POS_VALIDATOR_KEY_PASSWORD_FILES:-}" ]; then
+    IFS=',' read -ra KEYPASSFILES <<< "$POS_VALIDATOR_KEY_PASSWORD_FILES"
+    [ "${#KEYPASSFILES[@]}" -eq "${#HOSTS[@]}" ] || die "POS_VALIDATOR_KEY_PASSWORD_FILES (${#KEYPASSFILES[@]}) must match L0_HOSTS (${#HOSTS[@]})"
 fi
 CSUFFIX=()
 if [ -n "$L0_CONSUMERIDSUFFIX" ]; then
@@ -522,24 +540,78 @@ start_one() { # $1=host-index
     if [ "$RUN_KAFKA" = "true" ] && [ -n "$KAFKA_BOOTSTRAP" ]; then
         kafka_args=("--server.runKafkaStream=true" "--kafka.bootstrapServers=${KAFKA_BOOTSTRAP}")
     fi
-    # Optional bridge/vault provisioning (L0 side of the L0<->L1 peg): when
-    # BRIDGE_VAULT_PUBKEY is set the node validates peg-ins that lock to that
-    # vault script. BRIDGE_VAULT_PRIKEY enables later peg-out signing on L0.
+    # Validator key precedence (pass.md §5): explicit keystore file (staged
+    # fresh) → live-mount reuse → explicit hex (POS_VALIDATOR_KEYS/KEY) →
+    # live hex inheritance. File mode wins over hex whenever it resolves, so
+    # a node can never silently come back with a different identity source.
+    local keyfile="" keypassfile="" keystore_mount="" keypass_mount=""
+    local want_kf="" want_kpf=""
+    if [ "${#KEYFILES[@]}" -gt 0 ]; then want_kf="${KEYFILES[$idx]}"; else want_kf="${POS_VALIDATOR_KEYFILE:-}"; fi
+    if [ "${#KEYPASSFILES[@]}" -gt 0 ]; then want_kpf="${KEYPASSFILES[$idx]}"; else want_kpf="${POS_VALIDATOR_KEY_PASSWORD_FILE:-}"; fi
+    if [ -n "$want_kf" ]; then
+        [ -n "$want_kpf" ] || die "${host}: keystore file set without password file (POS_VALIDATOR_KEY_PASSWORD_FILE(S))"
+        stage_keyfile "$want_kf" "$host" "/data/${cname}-keystore.json"
+        stage_keyfile "$want_kpf" "$host" "/data/${cname}-keystore.pass"
+        keyfile=/validator-keystore.json; keypassfile=/validator-keystore.pass
+        keystore_mount="-v /data/${cname}-keystore.json:/validator-keystore.json:ro"
+        keypass_mount="-v /data/${cname}-keystore.pass:/validator-keystore.pass:ro"
+    else
+        local m1 m2
+        m1="$(inherit_mount /validator-keystore.json "$host" "$cname")"
+        m2="$(inherit_mount /validator-keystore.pass "$host" "$cname")"
+        if [ -n "$m1" ] && [ -n "$m2" ]; then
+            keystore_mount="$m1"; keypass_mount="$m2"
+            keyfile=/validator-keystore.json; keypassfile=/validator-keystore.pass
+            log "${host} (${adv}): reusing live keystore mounts"
+        fi
+    fi
     if [ "${#PKEYS[@]}" -gt 0 ]; then
         pk="${PKEYS[$idx]}"
     else
         pk="${POS_VALIDATOR_KEY:-}"
     fi
-    if [ -n "$pk" ] && [ "${#PKEYS[@]}" -gt 0 ]; then
-        log "${host} (${adv}): validator key #${idx} configured"
+    if [ -z "$keyfile" ] && [ -z "$pk" ]; then
+        pk="$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY)"
+        [ -n "$pk" ] && log "${host} (${adv}): inherited POS_VALIDATOR_KEY from live container"
+    fi
+    local validator_env=""
+    if [ -n "$keyfile" ]; then
+        validator_env="-e POS_VALIDATORKEYFILE='${keyfile}' -e POS_VALIDATORKEYPASSWORDFILE='${keypassfile}'"
+        log "${host} (${adv}): validator keystore configured (${keyfile})"
+    elif [ -n "$pk" ]; then
+        validator_env="-e POS_VALIDATOR_KEY='${pk}'"
+        if [ "${#PKEYS[@]}" -gt 0 ]; then
+            log "${host} (${adv}): validator key #${idx} configured"
+        fi
+    fi
+    # Non-secret settings resolve the same way (explicit env, else live) so
+    # a restart reproduces the running config instead of drifting to defaults.
+    local server_apikey="${SERVER_APIKEY:-}"
+    if [ -z "$server_apikey" ]; then
+        server_apikey="$(live_env_value "$host" "$cname" SERVER_APIKEY)"
+        [ -n "$server_apikey" ] && log "${host} (${adv}): inherited SERVER_APIKEY from live container"
+    fi
+    local vault_pub="${BRIDGE_VAULT_PUBKEY:-}" vault_pri="${BRIDGE_VAULT_PRIKEY:-}"
+    if [ -z "$vault_pub" ]; then
+        vault_pub="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEX)"
+        [ -n "$vault_pub" ] && log "${host} (${adv}): inherited bridge vault pubkey from live container"
+    fi
+    if [ -z "$vault_pri" ]; then
+        vault_pri="$(live_env_value "$host" "$cname" BRIDGE_VAULTPRIKEYHEX)"
+        [ -n "$vault_pri" ] && log "${host} (${adv}): inherited bridge vault prikey from live container"
+    fi
+    local wsc="${POS_WEAKSUBJECTIVITYCHECKPOINT:-}"
+    if [ -z "$wsc" ]; then
+        wsc="$(live_env_value "$host" "$cname" POS_WEAKSUBJECTIVITYCHECKPOINT)"
+        [ -n "$wsc" ] && log "${host} (${adv}): inherited weak-subjectivity checkpoint from live container"
     fi
     local bridge_env=""
-    if [ -n "${BRIDGE_VAULT_PUBKEY:-}" ]; then
-        bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${BRIDGE_VAULT_PUBKEY}'"
-        if [ -n "${BRIDGE_VAULT_PRIKEY:-}" ]; then
-            bridge_env="${bridge_env} -e BRIDGE_VAULTPRIKEYHEX='${BRIDGE_VAULT_PRIKEY}'"
+    if [ -n "$vault_pub" ]; then
+        bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}'"
+        if [ -n "$vault_pri" ]; then
+            bridge_env="${bridge_env} -e BRIDGE_VAULTPRIKEYHEX='${vault_pri}'"
         fi
-        log "${host} (${adv}): bridge enabled (vault pubkey ${BRIDGE_VAULT_PUBKEY:0:16}…)"
+        log "${host} (${adv}): bridge enabled (vault pubkey ${vault_pub:0:16}…)"
     fi
     # Genesis distribution: a chain minted from a per-address CSV needs that
     # file for its WHOLE lifetime, not only when the genesis block is first
@@ -557,14 +629,16 @@ start_one() { # $1=host-index
     fi
     remote "$host" "docker run -d --name ${cname} --network host --restart unless-stopped" \
         "--init --stop-timeout 30" \
-        "-e POS_VALIDATOR_KEY='${pk:-}'" \
+        "${validator_env}" \
         "-e CONSUMERIDSUFFIX='${csfx}'" \
-        "-e SERVER_APIKEY='${SERVER_APIKEY:-}'" \
-        "-e POS_WEAKSUBJECTIVITYCHECKPOINT='${POS_WEAKSUBJECTIVITYCHECKPOINT}'" \
+        "-e SERVER_APIKEY='${server_apikey}'" \
+        "-e POS_WEAKSUBJECTIVITYCHECKPOINT='${wsc}'" \
         "-e HEALTHCHECK_PORT=${port}" \
         "-e JAVA_OPTS='${L0_JAVA_OPTS}'" \
         "${bridge_env}" \
         "${genesis_mount}" \
+        "${keystore_mount}" \
+        "${keypass_mount}" \
         "--entrypoint java ${L0_IMAGE}:${IMAGE_TAG}" \
         "${L0_JAVA_OPTS} -Dhazelcast.socket.bind.any=false ${genesis_arg} -jar /app/app.jar" \
         "--server.port=${port}" "--server.address=0.0.0.0" \
@@ -732,19 +806,32 @@ cmd_reset() {
     cmd_up
 }
 
-# Reuse one setting from the live container's environment when the operator
-# left the matching script var unset (deploy/upgrade separation: upgrades
-# need no secrets on the workstation; explicit exports always win).
-# $1=script-var  $2=live container env name  $3=host  $4=container
-inherit_secret() {
-    if [ -z "${!1:-}" ]; then
-        local v
-        v="$(remote "$3" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $4 2>/dev/null" | sed -n "s/^$2=//p" | head -n 1)"
-        if [ -n "$v" ]; then
-            printf -v "$1" '%s' "$v"
-            log "$3: inherited $1 from live container $4"
-        fi
-    fi
+# One live-container value (deploy/upgrade separation: anything the operator
+# left unset is reused from the running container, so restarts never need
+# secrets on the workstation). $1=host $2=container $3=env-name → value/empty.
+live_env_value() {
+    remote "$1" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $2 2>/dev/null" | sed -n "s/^$3=//p" | head -n 1
+}
+
+# One bind-mount of the live container, re-applied when the operator did not
+# stage a new file (keystore upgrades stay secretless). $1=container-dest
+# $2=host $3=container → "-v src:dst:mode" or empty.
+inherit_mount() {
+    remote "$2" "docker inspect -f '{{range .Mounts}}{{println .Source .Destination .Mode}}{{end}}' $3 2>/dev/null" \
+        | awk -v dst="$1" '$2 == dst {print "-v " $1 ":" $2 ":" $3; exit}'
+}
+
+# Stage a local key file onto a host for a read-only container mount
+# (owner = container UID, mode 400 — host root can still read it, which is
+# the documented boundary in pass.md). $1=local $2=host $3=remote-path.
+stage_keyfile() {
+    [ -f "$1" ] || die "key file not found: $1"
+    # shellcheck disable=SC2029
+    scp $SSH_OPTS -q -o StrictHostKeyChecking=accept-new "$1" "${SSH_USER}@${2}:${3}" \
+        || die "$2: cannot stage $1"
+    remote "$2" "chown 10001:10001 '${3}' && chmod 400 '${3}'" \
+        || die "$2: cannot protect $3"
+    log "$2: staged ${1##*/} -> $3 (uid 10001, mode 400)"
 }
 
 cmd_nodes() {
@@ -758,16 +845,6 @@ cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
     local idx="${1:-}"
     [[ "$idx" =~ ^[0-9]+$ ]] && [ "$idx" -lt "${#HOSTS[@]}" ] \
         || die "up-one requires a node index 0..$(( ${#HOSTS[@]} - 1 ))"
-    local host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}"
-    # Deploy/upgrade separation: any setting below that the operator left
-    # unset is reused from the live container, so an upgrade never needs
-    # secrets on the deploy workstation. Explicit exports always win (use
-    # them to rotate). Fresh `up` deploys stay fully explicit.
-    inherit_secret POS_VALIDATOR_KEY POS_VALIDATOR_KEY "$host" "$cname"
-    inherit_secret SERVER_APIKEY SERVER_APIKEY "$host" "$cname"
-    inherit_secret BRIDGE_VAULT_PUBKEY BRIDGE_VAULTPUBKEYHEX "$host" "$cname"
-    inherit_secret BRIDGE_VAULT_PRIKEY BRIDGE_VAULTPRIKEYHEX "$host" "$cname"
-    inherit_secret POS_WEAKSUBJECTIVITYCHECKPOINT POS_WEAKSUBJECTIVITYCHECKPOINT "$host" "$cname"
     ensure_pg "$idx"
     ensure_db "$idx"
     start_one "$idx"
