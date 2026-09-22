@@ -10,6 +10,7 @@
 # reverse-proxies to the local server bound on 127.0.0.1:ORDER_PORT:
 #   s1001.bigt.ai  →  https://ordereu1.bigtangle.org/ (:8086)
 #   s2001.bigt.ai  →  https://ordereu2.bigtangle.org/ (:8086)
+#   s1001.bigt.ai  →  https://ordereu3.bigtangle.org/ (:8087)
 # A host may appear more than once in ORDER_HOSTS to run co-located ORDER
 # processes (each with its own API port, container, database, P2P ports,
 # validator key and consumer suffix) — e.g. a 3rd instance on s1001:
@@ -75,9 +76,10 @@
 # validators are staked.
 #
 # Env overrides:
-#   SSH_USER SSH_OPTS JUMP_HOST, ORDER_HOSTS (default "s1001.bigt.ai,s2001.bigt.ai"),
-#   ORDER_ADVERTISED (default "ordereu1.bigtangle.org,ordereu2.bigtangle.org",
-#     same order as ORDER_HOSTS),
+#   SSH_USER SSH_OPTS JUMP_HOST, ORDER_HOSTS (default
+#     "s1001.bigt.ai,s2001.bigt.ai,s1001.bigt.ai" — ordereu3 co-located on
+#     s1001), ORDER_ADVERTISED (default "ordereu1.bigtangle.org,
+#     ordereu2.bigtangle.org,ordereu3.bigtangle.org", same order as ORDER_HOSTS),
 #   ORDER_IMAGE (default ghcr.io/bigt-ai-platform/l1-order-server),
 #   IMAGE_TAG (REQUIRED: pin an explicit immutable version, e.g. IMAGE_TAG=0.6.20 —
 #     never `latest`),
@@ -144,8 +146,13 @@ SSH_USER="${SSH_USER:-root}"
 SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i /config/.ssh/oraclevpc.key}"
 JUMP_HOST="${JUMP_HOST-}"
 
-ORDER_HOSTS="${ORDER_HOSTS:-s1001.bigt.ai,s2001.bigt.ai}"
-ORDER_ADVERTISED="${ORDER_ADVERTISED:-ordereu1.bigtangle.org,ordereu2.bigtangle.org}"
+# Default node set is the ACTUAL deployed order mesh: ordereu1 and ordereu3
+# co-located on s1001, ordereu2 on s2001. The co-located ordereu3 container and
+# P2P ports are pinned below because the generic auto-derivation would pick
+# l1-order-server-1 / 30617 / 9296, which do not match the running deployment.
+# Override for a different N-node mesh.
+ORDER_HOSTS="${ORDER_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s1001.bigt.ai}"
+ORDER_ADVERTISED="${ORDER_ADVERTISED:-ordereu1.bigtangle.org,ordereu2.bigtangle.org,ordereu3.bigtangle.org}"
 ORDER_IMAGE="${ORDER_IMAGE:-ghcr.io/bigt-ai-platform/l1-order-server}"
 # IMAGE_TAG must be pinned explicitly for any mutating deploy (up/reset/resync/upgrade):
 # a baked-in default goes stale and an unpinned `up` would silently downgrade
@@ -162,17 +169,17 @@ CONTAINER="${CONTAINER:-l1-order-server}"
 ORDER_PORT="${ORDER_PORT:-8086}"
 # Per-node API ports / container names / databases (CSVs parallel to
 # ORDER_HOSTS; empty = auto-derive for co-located nodes on one host).
-ORDER_PORTS="${ORDER_PORTS:-}"
-ORDER_CONTAINERS="${ORDER_CONTAINERS:-}"
+ORDER_PORTS="${ORDER_PORTS:-8086,8086,8087}"
+ORDER_CONTAINERS="${ORDER_CONTAINERS:-l1-order-server,l1-order-server,l1-order-server-2}"
 ORDER_DB_NAMES="${ORDER_DB_NAMES:-}"
 # P2P gossip ports: dedicated values so --network host order nodes never bind
 # the L0 (30317/30318/9195…) or SOCIAL (30303) ports on the same host.
 ORDER_PEER_UDP="${ORDER_PEER_UDP:-30517}"
 ORDER_PEER_TCP="${ORDER_PEER_TCP:-30518}"
 ORDER_GOSSIP="${ORDER_GOSSIP:-9295}"
-ORDER_PEER_UDP_PORTS="${ORDER_PEER_UDP_PORTS:-}"
-ORDER_PEER_TCP_PORTS="${ORDER_PEER_TCP_PORTS:-}"
-ORDER_GOSSIP_PORTS="${ORDER_GOSSIP_PORTS:-}"
+ORDER_PEER_UDP_PORTS="${ORDER_PEER_UDP_PORTS:-30517,30517,30717}"
+ORDER_PEER_TCP_PORTS="${ORDER_PEER_TCP_PORTS:-30518,30518,30718}"
+ORDER_GOSSIP_PORTS="${ORDER_GOSSIP_PORTS:-9295,9295,9297}"
 # 8086 is the l1-order yml default and is free on both hosts alongside the
 # L0 API (:8082) and l1-social (:8091) under --network host.
 # Bind all interfaces: peers reach each other's API over the host public IP

@@ -96,7 +96,8 @@ node_json() { # $1=host $2=port → raw getChainNumber body (via host loopback)
     remote "$1" "curl -sf -m 8 -X POST http://127.0.0.1:${2}/getChainNumber -H 'Content-Type: application/json' -d '{}' 2>/dev/null"
 }
 
-# $1=json → "cl fin root" (empty when unparseable)
+# $1=json → "cl fin root" (fin/root are NA when the chain exposes no finality,
+# e.g. L1 order; empty when unparseable)
 parse_heights() {
     python3 -c '
 import sys, json, base64
@@ -119,9 +120,13 @@ try:
             root = base64.b64decode(b).hex()
     elif isinstance(f, str):
         root = f
-    if cl is None or fin is None or not root:
+    if cl is None:
         raise ValueError("incomplete")
-    print(int(cl), int(fin), root)
+    # L1 chains (e.g. order) expose no finalized height/root; mark them NA so
+    # callers can roll those chains on chainlength progress alone.
+    finv = int(fin) if fin is not None else "NA"
+    rootv = root if root else "NA"
+    print(int(cl), finv, rootv)
 except Exception:
     print("")
 ' <<< "${1:-}"
@@ -138,8 +143,13 @@ wait_catchup() { # $1=host $2=port $3=pre_cl $4=pre_fin $5=label
         if out="$(node_json "$host" "$port" 2>/dev/null)"; then
             read -r cl fin _ <<< "$(parse_heights "$out")" || true
         fi
-        if [ -n "$cl" ] && [ "$cl" -ge "$pre_cl" ] 2>/dev/null \
-            && [ -n "$fin" ] && [ "$fin" -ge "$pre_fin" ] 2>/dev/null; then
+        local fin_ok=false
+        if [ "$pre_fin" = "NA" ]; then
+            fin_ok=true
+        elif [ -n "$fin" ] && [ "$fin" -ge "$pre_fin" ] 2>/dev/null; then
+            fin_ok=true
+        fi
+        if [ -n "$cl" ] && [ "$cl" -ge "$pre_cl" ] 2>/dev/null && [ "$fin_ok" = true ]; then
             log "${label}: caught up (cl=${cl} fin=${fin})"
             return 0
         fi
@@ -179,8 +189,9 @@ upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
     pre="$(node_json "$host" "$port")" \
         || die "${label}: getChainNumber unreachable — refusing to roll a node that cannot be read"
     read -r pre_cl pre_fin _ <<< "$(parse_heights "$pre")" || true
-    { [ -n "$pre_cl" ] && [ -n "$pre_fin" ]; } \
+    [ -n "$pre_cl" ] \
         || die "${label}: unparseable getChainNumber — refusing to roll blind"
+    [ "$pre_fin" = "NA" ] && log "${label}: chain exposes no finalized root — gating on chainlength only"
     if [ "${FORCE_RESTART:-false}" != "true" ] && image_matches "$host" "$cname" "$image" "$tag"; then
         log "${label}: already on ${image}:${tag} (digest match) — skipping restart"
         wait_catchup "$host" "$port" "$pre_cl" "$pre_fin" "$label"
@@ -216,7 +227,17 @@ check_agreement() { # $1=script $2=label — one mesh, one finalized root
         [ -n "$root" ] || die "${label} ${adv}: unparseable getChainNumber in agreement check"
         roots="${roots}${root} ${adv}\n"
     done < <("$script" nodes)
-    local n
+    local n na total
+    total="$(printf '%b' "$roots" | grep -c . || true)"
+    na="$(printf '%b' "$roots" | awk '{print $1}' | grep -c '^NA$' || true)"
+    if [ "$na" -eq "$total" ]; then
+        log "WARN ${label}: chain exposes no finalized root (e.g. L1 order) — skipping finalized-root agreement; verify chain progress manually"
+        return 0
+    fi
+    if [ "$na" -gt 0 ]; then
+        printf '%b' "$roots" >&2
+        die "${label}: some nodes expose a finalized root and others do not — inconsistent, escalate"
+    fi
     n="$(printf '%b' "$roots" | awk '{print $1}' | sort -u | grep -c . || true)"
     if [ "$n" -gt 1 ]; then
         printf '%b' "$roots" >&2
