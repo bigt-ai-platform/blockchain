@@ -493,8 +493,11 @@ helper/prod/upgrade.sh --yes       # l0 → order → social, then status + agre
 `upgrade.sh` drives each chain's `up-one` (pull the pinned image, restart
 only that container, verify its API, prove it runs the pinned image, wait
 until it catches back up) and finishes with `status` plus a finalized-root
-agreement check. A bare per-chain `up` restarts every node of that chain at
-once — that is the downtime path; prefer `upgrade.sh` (subset via
+agreement check. A bare per-chain `up` is the fallback: it is also rolling
+now (pull on all hosts first, restart one host at a time proposer-last,
+per-host API gate, abort with survivors untouched — see `UPGRADE_ORDER`),
+but unlike `upgrade.sh` it needs the full secrets env and has no
+catch-up/finalized-agreement gates. Prefer `upgrade.sh` (subset via
 `upgrade.sh order`, per-chain pins via `L0_TAG`/`ORDER_TAG`/`SOCIAL_TAG`).
 
 `up` only recreates containers — databases and Kafka offsets are kept, so
