@@ -43,7 +43,8 @@
 #   WALLET=/home/jcui/keys/validators/v1.json until they are updated.
 #
 # Usage:
-#   prod-order.sh up        pull image, ensure DB, (re)start containers, verify API
+#   prod-order.sh up        rolling upgrade: pull everywhere, restart one host
+#                             at a time (index 0 last), verify API per host
 #   prod-order.sh reset     stop nodes, DROP the ordermatch databases (fresh genesis),
 #                           purge the ordermatch Kafka topics, then up (destructive — --yes)
 #   prod-order.sh status    container state + API health per host
@@ -119,6 +120,8 @@
 #   ORDER_KAFKA_CHAINS (default ordermatch — KAFKA_CHAINS for the purge step),
 #   RUN_KAFKA (default true — set false to skip the Kafka purge on reset),
 #   KAFKA_BOOTSTRAP (default the 2 prod mirrors), SERVER_APIKEY, JAVA_OPTS.
+#   UPGRADE_ORDER (CSV host indices, default reverse order so index 0
+#     restarts LAST; e.g. "1,0" or "0" for a single node).
 set -euo pipefail
 
 SSH_USER="${SSH_USER:-root}"
@@ -130,6 +133,9 @@ ORDER_ADVERTISED="${ORDER_ADVERTISED:-ordereu1.bigtangle.org,ordereu2.bigtangle.
 ORDER_IMAGE="${ORDER_IMAGE:-ghcr.io/bigt-ai-platform/l1-order-server}"
 # Pin the latest versioned GH container tag (2026-09-22: 0.6.20); override to roll forward.
 IMAGE_TAG="${IMAGE_TAG:-0.6.20}"
+# Rolling upgrade order (default reverse host index so index 0 restarts LAST).
+# Override, e.g. UPGRADE_ORDER="1,0" or UPGRADE_ORDER="0".
+UPGRADE_ORDER="${UPGRADE_ORDER:-}"
 CONTAINER="${CONTAINER:-l1-order-server}"
 ORDER_PORT="${ORDER_PORT:-8086}"
 # Per-node API ports / container names / databases (CSVs parallel to
@@ -444,6 +450,46 @@ ensure_hazelcast_firewall() { # $1=host
     remote "$host" "command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null 2>&1 || true" >/dev/null 2>&1 || true
 }
 
+# Rolling upgrade order, one host index per line. Default is reverse index
+# order so index 0 — the primary by convention — restarts LAST: at least one
+# node keeps serving while each upgraded node must pass its health gate
+# before the next is touched. Override with UPGRADE_ORDER, e.g.
+# UPGRADE_ORDER="1,0", UPGRADE_ORDER="0".
+upgrade_order() {
+    local o n="${#HOSTS[@]}" i
+    if [ -n "${UPGRADE_ORDER:-}" ]; then
+        # shellcheck disable=SC2086
+        for o in ${UPGRADE_ORDER//,/ }; do
+            case "$o" in
+                ''|*[!0-9]*)
+                    echo "upgrade_order: bad entry '${o}' (want CSV of host indices 0..$((n-1)))" >&2
+                    return 1 ;;
+            esac
+            if [ "$o" -ge "$n" ]; then
+                echo "upgrade_order: index ${o} out of range (0..$((n-1)))" >&2
+                return 1
+            fi
+            printf '%s\n' "$o"
+        done
+        return 0
+    fi
+    for (( i=n-1; i>=0; i-- )); do printf '%s\n' "$i"; done
+}
+
+# Phase 1 of a zero-downtime upgrade: fetch the image on every host BEFORE
+# anything restarts (parallel pulls; any failure aborts while everything
+# still serves the old version).
+pull_all() {
+    local i pids="" rc=0 p
+    for i in "${!HOSTS[@]}"; do
+        remote "${HOSTS[$i]}" "docker pull ${ORDER_IMAGE}:${IMAGE_TAG} >/dev/null" &
+        pids="$pids $!"
+    done
+    for p in $pids; do wait "$p" || rc=1; done
+    [ "$rc" -eq 0 ] || die "image pull failed on at least one host — aborting before any restart"
+    log "images pulled on all hosts"
+}
+
 start_one() { # $1=host-index
     local idx="$1"
     local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}"
@@ -566,11 +612,18 @@ cmd_up() {
     if [ "$DB_PASSWORD" = "test1234" ]; then
         log "WARN: default DB_PASSWORD in use — override DB_PASSWORD in prod"
     fi
-    for i in "${!HOSTS[@]}"; do
+    pull_all
+    # Rolling restart (index 0 last): at least one node keeps serving while
+    # each upgraded node must pass its health gate before the next is
+    # touched. Any failure aborts with the remaining hosts still on the old
+    # version instead of taking the whole chain down.
+    local order i
+    order="$(upgrade_order)" || die "bad UPGRADE_ORDER — aborting before any restart"
+    # shellcheck disable=SC2086
+    for i in $order; do
         start_one "$i"
-    done
-    for i in "${!HOSTS[@]}"; do
-        wait_api "${HOSTS[$i]}" "${ADVS[$i]}" "${APORTS[$i]}" "${CNAMES[$i]}"
+        wait_api "${HOSTS[$i]}" "${ADVS[$i]}" "${APORTS[$i]}" "${CNAMES[$i]}" \
+            || die "${HOSTS[$i]}: upgraded container unhealthy — aborting, remaining hosts still serve the old version"
     done
     cmd_status
 }

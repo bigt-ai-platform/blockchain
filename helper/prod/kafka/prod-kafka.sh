@@ -11,7 +11,8 @@
 #   s2001.bigt.ai  (node 2)  advertised kafkaeu2.bigtangle.org:9092
 #
 # Usage:
-#   prod-kafka.sh up          generate/reuse CLUSTER_ID, start brokers, create topics
+#   prod-kafka.sh up          rolling upgrade: pull everywhere, restart one broker
+#                             at a time with rejoin check, create topics
 #   prod-kafka.sh topics      (re)create + verify chain topics (RF=2) and topic configs
 #   prod-kafka.sh purge       DELETE + recreate the chain topics (drops ALL retained
 #                             data). Use on an L0 chain reset: the mirror keeps data
@@ -29,6 +30,8 @@
 #   KAFKA_CHAIN still works as a single-chain override), KAFKA_PARTITIONS,
 #   KAFKA_REPLICATION_FACTOR, KAFKA_MAX_MESSAGE_BYTES, KAFKA_RETENTION_MS,
 #   CLUSTER_ID (else generated once and stored next to this script).
+#   UPGRADE_ORDER (default "1 0" via reverse index — broker 2 restarts first;
+#     e.g. UPGRADE_ORDER="0" touches only broker 1).
 #
 # Prerequisites per host: docker, open TCP 9092 (clients) + 9093 (controllers),
 # DNS A records: kafkaeu1/kafkaeu2.bigtangle.org -> host public IPs.
@@ -113,8 +116,91 @@ cluster_id() {
     printf '%s' "$id"
 }
 
+UPGRADE_ORDER="${UPGRADE_ORDER:-}"
+
 quorum_voters() { # 1@adv1:9093,2@adv2:9093
     printf '1@%s:9093,2@%s:9093' "${ADVS[0]}" "${ADVS[1]}"
+}
+
+# Rolling upgrade order, one broker index per line (default reverse index).
+# Override with UPGRADE_ORDER, e.g. UPGRADE_ORDER="0".
+upgrade_order() {
+    local o n="${#HOSTS[@]}" i
+    if [ -n "${UPGRADE_ORDER:-}" ]; then
+        # shellcheck disable=SC2086
+        for o in ${UPGRADE_ORDER//,/ }; do
+            case "$o" in
+                ''|*[!0-9]*)
+                    echo "upgrade_order: bad entry '${o}' (want CSV of broker indices 0..$((n-1)))" >&2
+                    return 1 ;;
+            esac
+            if [ "$o" -ge "$n" ]; then
+                echo "upgrade_order: index ${o} out of range (0..$((n-1)))" >&2
+                return 1
+            fi
+            printf '%s\n' "$o"
+        done
+        return 0
+    fi
+    for (( i=n-1; i>=0; i-- )); do printf '%s\n' "$i"; done
+}
+
+# Phase 1 of a zero-downtime upgrade: fetch the image on both brokers BEFORE
+# anything restarts (parallel pulls; any failure aborts while both serve).
+pull_all() {
+    local i pids="" rc=0 p
+    for i in "${!HOSTS[@]}"; do
+        remote "$i" "docker pull ${KAFKA_IMAGE} >/dev/null" &
+        pids="$pids $!"
+    done
+    for p in $pids; do wait "$p" || rc=1; done
+    [ "$rc" -eq 0 ] || die "image pull failed — aborting before any restart"
+    log "images pulled on all brokers"
+}
+
+start_broker() { # $1=index $2=cluster-id $3=voters — (re)start ONE broker
+    local i="$1" cid="$2" voters="$3" adv="${ADVS[$i]}"
+    if ! getent hosts "$adv" >/dev/null 2>&1; then
+        log "WARN: ${adv} does not resolve locally — create the DNS A record"
+    fi
+    log "restarting broker $((i + 1))/2 on ${HOSTS[$i]} (advertised ${adv}:9092)"
+    remote "$i" "docker rm -f ${KAFKA_CONTAINER} >/dev/null 2>&1 || true"
+    # cp-kafka runs as appuser (1000); host dir must be writable or preflight fails.
+    remote "$i" "mkdir -p ${KAFKA_DATA_DIR} && chown -R 1000:1000 ${KAFKA_DATA_DIR} && chmod 755 ${KAFKA_DATA_DIR}"
+    remote "$i" "mkdir -p ${KAFKA_DATA_DIR} && docker run -d --name ${KAFKA_CONTAINER} --network host --restart unless-stopped" \
+        "-v ${KAFKA_DATA_DIR}:/var/lib/kafka/data" \
+        "-e CLUSTER_ID=\"$cid\"" \
+        "-e KAFKA_NODE_ID=$((i + 1))" \
+        "-e KAFKA_PROCESS_ROLES=broker,controller" \
+        "-e KAFKA_CONTROLLER_QUORUM_VOTERS=\"$voters\"" \
+        "-e KAFKA_LISTENERS=\"PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093\"" \
+        "-e KAFKA_ADVERTISED_LISTENERS=\"PLAINTEXT://${adv}:9092\"" \
+        "-e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=\"CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT\"" \
+        "-e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER" \
+        "-e KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT" \
+        "-e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=2" \
+        "-e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=2" \
+        "-e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1" \
+        "-e KAFKA_MESSAGE_MAX_BYTES=${KAFKA_MAX_MESSAGE_BYTES}" \
+        "-e KAFKA_REPLICA_FETCH_MAX_BYTES=${KAFKA_MAX_MESSAGE_BYTES}" \
+        "-e KAFKA_AUTO_CREATE_TOPICS_ENABLE=false" \
+        "$KAFKA_IMAGE >/dev/null" \
+        || die "broker start failed on ${HOSTS[$i]}"
+}
+
+wait_broker() { # $1=index — reachable AND fully caught up (no URP) before the peer restarts
+    local i="$1" urp
+    for _ in $(seq 1 60); do
+        if remote "$i" "docker exec ${KAFKA_CONTAINER} kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1"; then
+            urp="$(remote "$i" "docker exec ${KAFKA_CONTAINER} kafka-topics --bootstrap-server localhost:9092 --describe --under-replicated-partitions 2>/dev/null" || true)"
+            if [ -z "$urp" ]; then
+                log "${HOSTS[$i]}: broker rejoined, replication OK"
+                return 0
+            fi
+        fi
+        sleep 5
+    done
+    return 1
 }
 
 cmd_up() {
@@ -122,37 +208,20 @@ cmd_up() {
     cid="$(cluster_id)"
     voters="$(quorum_voters)"
     log "cluster ${cid} voters ${voters}"
-    for i in 0 1; do
-        local adv="${ADVS[$i]}"
-        if ! getent hosts "$adv" >/dev/null 2>&1; then
-            log "WARN: ${adv} does not resolve locally — create the DNS A record"
-        fi
-        log "starting broker $((i + 1))/2 on ${HOSTS[$i]} (advertised ${adv}:9092)"
-        remote "$i" "docker rm -f ${KAFKA_CONTAINER} >/dev/null 2>&1 || true"
-        # cp-kafka runs as appuser (1000); host dir must be writable or preflight fails.
-        remote "$i" "mkdir -p ${KAFKA_DATA_DIR} && chown -R 1000:1000 ${KAFKA_DATA_DIR} && chmod 755 ${KAFKA_DATA_DIR}"
-        remote "$i" "mkdir -p ${KAFKA_DATA_DIR} && docker run -d --name ${KAFKA_CONTAINER} --network host --restart unless-stopped" \
-            "-v ${KAFKA_DATA_DIR}:/var/lib/kafka/data" \
-            "-e CLUSTER_ID=\"$cid\"" \
-            "-e KAFKA_NODE_ID=$((i + 1))" \
-            "-e KAFKA_PROCESS_ROLES=broker,controller" \
-            "-e KAFKA_CONTROLLER_QUORUM_VOTERS=\"$voters\"" \
-            "-e KAFKA_LISTENERS=\"PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093\"" \
-            "-e KAFKA_ADVERTISED_LISTENERS=\"PLAINTEXT://${adv}:9092\"" \
-            "-e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=\"CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT\"" \
-            "-e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER" \
-            "-e KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT" \
-            "-e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=2" \
-            "-e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=2" \
-            "-e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1" \
-            "-e KAFKA_MESSAGE_MAX_BYTES=${KAFKA_MAX_MESSAGE_BYTES}" \
-            "-e KAFKA_REPLICA_FETCH_MAX_BYTES=${KAFKA_MAX_MESSAGE_BYTES}" \
-            "-e KAFKA_AUTO_CREATE_TOPICS_ENABLE=false" \
-            "$KAFKA_IMAGE >/dev/null" \
-            || die "broker start failed on ${HOSTS[$i]}"
+    pull_all
+    # Rolling restart, one broker at a time: with RF=2/minISR=1 the survivor
+    # keeps the data plane up while the restarted broker must fully rejoin
+    # before its peer is touched. NOTE: 2-voter KRaft loses controller
+    # majority during each single restart, so metadata writes stall briefly —
+    # only a 3rd voter would remove that window.
+    local order i
+    order="$(upgrade_order)" || die "bad UPGRADE_ORDER — aborting before any restart"
+    # shellcheck disable=SC2086
+    for i in $order; do
+        start_broker "$i" "$cid" "$voters"
+        wait_broker "$i" \
+            || die "broker on ${HOSTS[$i]} did not rejoin — aborting, peer still serves"
     done
-    log "waiting for quorum (30s)"
-    sleep 30
     cmd_topics
     log "bootstrap: $(cmd_bootstrap)"
 }
