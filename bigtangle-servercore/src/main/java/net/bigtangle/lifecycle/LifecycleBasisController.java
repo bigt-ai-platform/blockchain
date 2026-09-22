@@ -103,10 +103,13 @@ public abstract class LifecycleBasisController {
     }
 
     private BlockStoreInterface findStore() throws BeansException, BlockStoreException, SQLException {
-        
-        PostgreSQLFullBlockStore store = new PostgreSQLFullBlockStore( appContext.getBean(NetworkParameters.class),  
-                appContext.getBean(DataSource.class).getConnection());
-      
+        // By name: two pools exist since the consensus-path split
+        // (StoreService: "dataSource" for submit/API, "posDataSource" for
+        // consensus duty) and a type lookup is ambiguous. Readiness probes
+        // the primary submit/API pool.
+        PostgreSQLFullBlockStore store = new PostgreSQLFullBlockStore( appContext.getBean(NetworkParameters.class),
+                appContext.getBean("dataSource", DataSource.class).getConnection());
+
         return store;
     }
 
