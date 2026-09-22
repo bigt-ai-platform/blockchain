@@ -37,12 +37,33 @@ sync through three channels:
 
 | Channel | Config | Purpose |
 |---------|--------|---------|
-| DAG sync | `server.requester` + seed DNS (`dnsSeeds` in params) | pull blocks from a peer / the network |
-| P2P gossip | `peer.udpPort`, `peer.tcpPort`, `gossip.port` | block/broadcast gossip |
+| Kafka streams | `server.runKafkaStream=true` + `kafka.bootstrapServers` | **primary** transport for blocks/transactions/attestations |
+| DAG sync | `server.requester` + seed DNS (`dnsSeeds` in params) | pull blocks from a peer / the network (fallback) |
+| P2P gossip | `peer.udpPort`, `peer.tcpPort`, `gossip.port` | block/broadcast gossip (fallback) |
 | PoS attestation mesh | `pos.gossipPeers` (`host:port,host:port,…`) | broadcast attestations, slashing proofs, beacon hashes between validators |
 
 Every node sees the same validator set because `stakeDeposit`/`activateValidator`
 write STAKE blocks into the shared DAG.
+
+## Kafka transport (all chains)
+
+We use Kafka in production: the 2-broker KRaft mirror
+(`kafkaeu1/kafkaeu2.bigtangle.org:9092`, managed by
+`helper/prod/kafka/prod-kafka.sh`) carries every chain's blocks, transactions
+and attestations. P2P gossip and the peer requester stay as sync/fallback only.
+
+- Topics are derived per chain as `bigtangle-{blocks,transactions,attestations}-<chainId>`
+  (`KafkaConfiguration.chainTopic`), e.g. `…-L0`, `…-ordermatch`, `…-SOCIAL`.
+  Brokers run with auto-create OFF, so a chain without its topic set is fully
+  isolated — provision with `KAFKA_CHAINS="L0,ordermatch,SOCIAL" prod-kafka.sh topics`.
+- Every node MUST have a distinct `kafka.consumerIdSuffix` (`CONSUMERIDSUFFIX`):
+  a shared suffix puts nodes in ONE consumer group, partitions go to a single
+  member, and the starved peers diverge permanently. `prod.sh`/`prod-order.sh`
+  derive it from the advertised hostname and refuse duplicates.
+- Chain topics keep data forever (`retention.ms=-1`): a DB-only reset lets
+  pre-reset blocks replay forever. Always reset via `prod.sh reset` /
+  `prod-order.sh reset`, which purge that chain's topics (`prod-kafka.sh purge`
+  with `KAFKA_CHAINS=<chain>`) — the purge is fail-closed. See `reset.md` §1.
 
 ## Single-Instance Guarantee via DB Lock
 
@@ -135,19 +156,23 @@ Concrete generation procedure + the production key inventory: §11.
 ### layer0-server (API + P2P sync + PoS beacon duties) — creates the schema on first start
 
 ```bash
+DB_PASSWORD=<PROD_DB_PASSWORD> POS_VALIDATOR_KEY=<POS_VALIDATOR_KEY_0> \
+CONSUMERIDSUFFIX=node-0 SERVER_APIKEY=<API_KEY> \
 java -Xmx5028m --add-exports java.base/sun.nio.ch=ALL-UNNAMED \
   -jar layer0-server/target/layer0-server-0.6.0-exec.jar \
   --server.port=8081 --server.net=Mainnet --server.chain=L0 \
   --db.hostname=localhost --db.port=5432 --db.dbName=layer0 \
-  --db.username=root --db.password=<PROD_DB_PASSWORD> \
+  --db.username=root \
   --server.createtable=true \
   --service.schedule.chainlength=true --service.schedule.blockbatch=true \
   --service.schedule.microbatch=true --service.schedule.initsync=true \
-  --server.runKafkaStream=false \
-  --pos.dutyEnabled=true --server.apiKey=<API_KEY> \
+  --server.runKafkaStream=true \
+  --kafka.bootstrapServers=kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092 \
+  --pos.dutyEnabled=true \
   --peer.udpPort=30307 --peer.tcpPort=30308 --gossip.port=9095
-# with the validator seed supplied as an env var, not a CLI arg:
-POS_VALIDATOR_KEY=<POS_VALIDATOR_KEY_0> java -Xmx5028m ...
+# Secrets (DB_PASSWORD, POS_VALIDATOR_KEY, SERVER_APIKEY) travel as env vars,
+# never CLI args — CLI args are visible in `ps`. CONSUMERIDSUFFIX must be
+# unique per node (see "Kafka transport" below).
 ```
 
 (`--server.chain=L0` runs the shared Layer-0 chain; leave it unset for the
@@ -225,25 +250,33 @@ the host. Example for node 0:
 ```bash
 docker run -d --name l0-pg \
   -e POSTGRES_USER=root -e POSTGRES_PASSWORD=<PROD_DB_PASSWORD> -e POSTGRES_DB=layer0 \
-  -p 5432:5432 -v /data/l0-pg:/var/lib/postgresql/data postgres:16
+  -p 127.0.0.1:5432:5432 -v /data/l0-pg:/var/lib/postgresql/data postgres:16
 
 docker run -d --name l0-server --network host \
   -e POS_VALIDATOR_KEY=<POS_VALIDATOR_KEY_0> \
   -e SERVER_APIKEY=<API_KEY> \
+  -e DB_PASSWORD=<PROD_DB_PASSWORD> \
+  -e CONSUMERIDSUFFIX=node-0 \
   -e HEALTHCHECK_PORT=8081 \
   --entrypoint java ghcr.io/bigt-ai-platform/layer0-server \
   -Xmx5028m --add-exports java.base/sun.nio.ch=ALL-UNNAMED \
   --add-exports java.base/java.lang=ALL-UNNAMED -jar /app/app.jar \
   --server.port=8081 --server.net=Mainnet --server.chain=L0 \
   --db.hostname=localhost --db.port=5432 --db.dbName=layer0 \
-  --db.username=root --db.password=<PROD_DB_PASSWORD> \
+  --db.username=root \
   --server.createtable=true \
   --service.schedule.chainlength=true --service.schedule.blockbatch=true \
   --service.schedule.microbatch=true --service.schedule.initsync=true \
-  --server.runKafkaStream=false \
+  --server.runKafkaStream=true \
+  --kafka.bootstrapServers=kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092 \
   --pos.dutyEnabled=true \
   --peer.udpPort=30307 --peer.tcpPort=30308 --gossip.port=9095
 ```
+
+(Prefer `helper/prod/prod.sh up` over hand-rolled `docker run`: it pins
+`IMAGE_TAG`, enforces the credential/TLS/quorum/genesis launch gates, wires
+per-node consumer suffixes and Caddy HTTPS, and verifies `/readiness` +
+`getChainNumber` before declaring success.)
 
 Repeat for the remaining nodes with unique ports/DBs and `--pos.gossipPeers`.
 The per-validator `helper/prod/validators/` scripts automate exactly this
@@ -274,7 +307,7 @@ non-secret settings.
 | `service.schedule.syncrate` | Block sync rate | `50000` |
 | `service.schedule.initsync` | Sync on startup | `true` |
 | `service.schedule.microbatch` | Micro-batch service | `true` |
-| `server.runKafkaStream` | Kafka stream processing (unused in this deployment; leave off) | `false` |
+| `server.runKafkaStream` | Kafka stream processing — the **primary** block/tx/attestation transport in production (`true`); P2P gossip is sync/fallback only | `true` |
 | `POS_VALIDATOR_KEY` (env) | Validator private seed (64 or 128 hex). Env var only — never a CLI arg | `…` |
 | `pos.dutyEnabled` | This process proposes/attests (validator duties run on `layer0-server`) | `true` |
 | `pos.slotIntervalMs` | Slot duration | `12000` |
@@ -297,10 +330,11 @@ docker logs -f l0-server
 
 ## Security notes
 
-- `POS_VALIDATOR_KEY` is a private seed and `server.apiKey` guards the PoS
-  endpoints. Keep both in a gitignored `validator.env`, never log them, and
-  never commit them. Pass them as env vars (`POS_VALIDATOR_KEY`,
-  `SERVER_APIKEY`), never as CLI args — CLI args are visible in `ps`.
+- `POS_VALIDATOR_KEY` is a private seed, `server.apiKey` guards the PoS
+  endpoints, and `db.password` is the database credential. Keep all three in a
+  gitignored `validator.env`, never log them, and never commit them. Pass them
+  as env vars (`POS_VALIDATOR_KEY`, `SERVER_APIKEY`, `DB_PASSWORD`), never as
+  CLI args — CLI args are visible in `ps`/`docker inspect`.
 - There is no coin-minting endpoint: the `/fundAddresses` faucet was removed
   from the server. All funds originate in the genesis distribution — audit
   `GENESIS_CSV` instead of looking for a faucet flag.
@@ -312,7 +346,9 @@ docker logs -f l0-server
   `helper/prod/generate_keystore.sh`) so the API key never travels in
   cleartext.
 - On Mainnet the server logs startup warnings when the API key, TLS, or a
-  non-default DB password is missing — treat each warning as a launch blocker.
+  non-default DB password is missing — and `prod.sh`/`prod-order.sh` enforce
+  each as a launch blocker (refusing the deploy unless the corresponding
+  `ALLOW_*` opt-out is explicitly set).
 - Use one DB per node and one `layer0-server` per DB.
 - Genesis and the domain-permission root are fixed at chain launch (defined in
   the `NetworkParameters` for `server.net`).
@@ -368,9 +404,11 @@ for these names). Kafka/TCP must stay DNS-only (`proxied: false`).
   `appuser`; otherwise the container crash-loops on the
   `/var/lib/kafka/data is writable` preflight). `cmd_up` now chowns it.
 - Quorum `1@kafkaeu1.bigtangle.org:9093,2@kafkaeu2.bigtangle.org:9093`.
-- Chain topics `bigtangle-blocks-L0`, `bigtangle-transactions-L0`,
-  `bigtangle-attestations-L0`: 1 partition, RF=2, `min.insync.replicas=1`,
-  `max.message.bytes=33554432`, infinite retention.
+- Chain topics `bigtangle-{blocks,transactions,attestations}-<chainId>`
+  (`L0`, `ordermatch`, `SOCIAL`, …): 1 partition, RF=2, `min.insync.replicas=1`,
+  `max.message.bytes=33554432`, infinite retention. Provision with
+  `KAFKA_CHAINS="L0,ordermatch,SOCIAL" prod-kafka.sh topics` (auto-create is
+  OFF — a chain without its topic set is isolated and gets no block flow).
 - Internal topics RF=2, `TRANSACTION_STATE_LOG_MIN_ISR=1` (stays writable
   with one broker down; note a 2-voter KRaft quorum still needs both
   controllers for metadata writes).
@@ -515,10 +553,14 @@ considering the upgrade done.
   blocks replaying forever (see `reset.md` §1). `prod.sh reset` now purges the
   L0 topics; a manual reset path must call
   `kafka/prod-kafka.sh purge` (with `KAFKA_CHAINS=L0`) itself.
-- `DB_PASSWORD` is still the default `test1234` and is passed as a CLI arg
-  (`--db.password=...`, visible in `ps`/`docker inspect`) — postgres is bound
-  to `127.0.0.1` only, but override it and move it to an env var. `SERVER_APIKEY`
-  is set.
+- `DB_PASSWORD` is still the default `test1234` on the live hosts — low
+  severity (postgres is loopback-bound, not remotely exploitable), but worth
+  rotating when convenient: the default is repo-known, `--network host`
+  containers share loopback, and one shared postgres holds several chains.
+  `prod.sh`/`prod-order.sh` warn on the default and pass it to the app as a
+  container env var (never `--db.password`, which was visible in
+  `ps`/`docker inspect`). Rotation needs `ALTER USER` in postgres plus an app
+  restart. `SERVER_APIKEY` is set.
 - No TLS on `:8091` (plain HTTP via the `socialeu*` names).
 
 ## 11. Key inventory & generation (`/home/jcui/keys/validators`)

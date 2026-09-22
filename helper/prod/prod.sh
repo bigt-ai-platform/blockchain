@@ -61,8 +61,8 @@
 #     for votes/blocks (permanent head divergence — see
 #     AbstractStreamHandler.getApplicationId).
 #   L0_IMAGE (default ghcr.io/bigt-ai-platform/layer0-server), IMAGE_TAG
-#     (default: latest numeric GH container tag, auto-detected e.g. 0.6.3;
-#     override to pin — never use `latest`),
+#     (REQUIRED: pin an explicit immutable version, e.g. IMAGE_TAG=0.6.20 —
+#     never `latest`; run latest_image_tag to discover the newest numeric tag),
 #   UPGRADE_ORDER (CSV host indices, default reverse order so index 0
 #     restarts LAST; e.g. "2,1,0" or "0" for a single node),
 #   CONTAINER (default l0-server — a host may repeat in L0_HOSTS to run N
@@ -77,8 +77,9 @@
 #   L0_DB_PORTS / L0_DB_NAMES (optional CSVs parallel to L0_HOSTS — needed
 #     when a host runs >1 node on ONE postgres: distinct databases, e.g.
 #     "layer0,layer0,layer0eu3"), DB_USERNAME DB_PASSWORD (default root/
-#     test1234 — override in prod), PG_CONTAINERS (optional per-node pinning
-#     like "l0eu-pg,l0eu-pg"),
+#     test1234 — WARN-only on Mainnet (postgres is loopback-bound, see
+#     ensure_pg); passed to the app as a container env var, never a CLI arg),
+#   PG_CONTAINERS (optional per-node pinning like "l0eu-pg,l0eu-pg"),
 #   KAFKA_BOOTSTRAP (default the 2 prod mirrors), RUN_KAFKA (default true),
 #   L0_PEER_UDP L0_PEER_TCP L0_GOSSIP (default 30317/30318/9195),
 #   L0_PEER_UDP_PORTS / L0_PEER_TCP_PORTS / L0_GOSSIP_PORTS (optional CSVs
@@ -101,6 +102,12 @@
 #     fund via helper/prod/genesis-payout.sh — see reset.md §6),
 #   L0_SEEDS (optional "ip:port,ip:port" requester list; default derived from
 #     L0_HOSTS by excluding each node's self), SERVER_APIKEY, JAVA_OPTS.
+#   Launch gates (fail-closed on Mainnet unless noted; each accepts an explicit
+#   opt-out for test/emergency use): IMAGE_TAG (required, no default),
+#   ALLOW_NO_VALIDATOR, ALLOW_NO_APIKEY, ALLOW_PLAIN_HTTP,
+#   ALLOW_KAFKA_PURGE_SKIP, ALLOW_SINGLE_HOST_QUORUM, GENESIS_EXPECTED_SHA256
+#   (optional pinned genesis checksum). DB_PASSWORD default is WARN-only
+#   (loopback postgres, not remotely exploitable).
 set -euo pipefail
 
 SSH_USER="${SSH_USER:-root}"
@@ -197,8 +204,21 @@ if tags:
     if [ -z "$out" ]; then out="0.6.3"; fi
     printf '%s' "$out"
 }
-# Latest versioned tag at runtime; IMAGE_TAG env override pins a specific one.
-IMAGE_TAG="${IMAGE_TAG:-$(latest_image_tag)}"
+# IMAGE_TAG must be pinned explicitly for any mutating deploy (up/reset/upgrade):
+# an auto-resolved "latest numeric" tag (or the stale 0.6.3 fallback) can
+# silently downgrade production. Discover with latest_image_tag, then export
+# IMAGE_TAG=<tag> (or <tag>@sha256:<digest>). Read-only commands
+# (status/logs/down) do not require it.
+IMAGE_TAG="${IMAGE_TAG:-}"
+require_image_tag() {
+    if [ -n "$IMAGE_TAG" ]; then return 0; fi
+    local _hint=""
+    if command -v gh >/dev/null 2>&1; then
+        _hint="$(latest_image_tag || true)"
+        [ -n "$_hint" ] && _hint=" (newest numeric tag seen: ${_hint})"
+    fi
+    die "IMAGE_TAG is unset — refusing to deploy an unpinned image${_hint}. Set IMAGE_TAG=<version> explicitly, e.g. IMAGE_TAG=0.6.20 $0 up"
+}
 # Rolling upgrade order (default reverse host index so index 0 restarts LAST).
 # Override, e.g. UPGRADE_ORDER="2,1,0" or UPGRADE_ORDER="0".
 UPGRADE_ORDER="${UPGRADE_ORDER:-}"
@@ -413,6 +433,9 @@ ensure_caddy() { # $1=host $2=advertised $3=api-port
         return 0
     fi
     if ! remote "$host" "command -v caddy >/dev/null 2>&1 && systemctl is-active caddy >/dev/null 2>&1"; then
+        if [ "$SERVER_NET" = "Mainnet" ] && [ "${ALLOW_PLAIN_HTTP:-false}" != "true" ]; then
+            die "${host}: no active system Caddy — refusing to leave ${adv} on plain http://:${port} on Mainnet. Enable Caddy (TLS) or set ALLOW_PLAIN_HTTP=true to explicitly accept cleartext API"
+        fi
         log "WARN ${host}: no active system Caddy — leaving ${adv} on plain http://:${port}"
         return 0
     fi
@@ -437,6 +460,8 @@ EOF" || die "${host}: cannot write ${CADDY_SITES_DIR}/${adv}.caddy"
 }
 
 # Stage the genesis CSV byte-identical on a host (scp) for a ro mount.
+# A set-but-missing GENESIS_CSV is fatal: falling back to code-default genesis
+# while peers mint per-address would fork the chain at genesis.
 ensure_genesis() { # $1=host
     local host="$1"
     if [ -z "${GENESIS_CSV:-}" ]; then
@@ -444,14 +469,52 @@ ensure_genesis() { # $1=host
         return 1
     fi
     if [ ! -f "$GENESIS_CSV" ]; then
-        log "WARN ${host}: genesis CSV not found: ${GENESIS_CSV} — starting with code-default genesis"
-        return 1
+        die "${host}: GENESIS_CSV is set but file not found: ${GENESIS_CSV} — refusing to start with code-default genesis (peers would derive a different genesis hash). Unset GENESIS_CSV for ceremony genesis, or fix the path"
+    fi
+    local local_sum
+    local_sum="$(sha256sum "$GENESIS_CSV" | awk '{print $1}')"
+    if [ -n "${GENESIS_EXPECTED_SHA256:-}" ] && [ "$local_sum" != "$GENESIS_EXPECTED_SHA256" ]; then
+        die "local genesis CSV sha256=${local_sum} != GENESIS_EXPECTED_SHA256=${GENESIS_EXPECTED_SHA256} — refusing to stage a divergent genesis"
     fi
     # shellcheck disable=SC2029
     scp $SSH_OPTS -q -o StrictHostKeyChecking=accept-new "$GENESIS_CSV" "${SSH_USER}@${host}:${L0_GENESIS_REMOTE}" \
         || die "${host}: cannot stage genesis CSV"
     remote "$host" "chmod 644 ${L0_GENESIS_REMOTE}"
-    log "${host}: staged ${GENESIS_CSV##*/} -> ${L0_GENESIS_REMOTE}"
+    local remote_sum
+    remote_sum="$(remote "$host" "sha256sum ${L0_GENESIS_REMOTE} | awk '{print \$1}'" 2>/dev/null || true)"
+    if [ "$remote_sum" != "$local_sum" ]; then
+        die "${host}: staged genesis checksum mismatch (local=${local_sum} remote=${remote_sum:-unreadable}) — hosts would derive different genesis hashes"
+    fi
+    log "${host}: staged ${GENESIS_CSV##*/} -> ${L0_GENESIS_REMOTE} (sha256=${local_sum})"
+}
+
+# Every host that mounts a genesis CSV must mount the SAME bytes: collect the
+# staged-file checksum (or MISSING) per host and refuse a divergent layout.
+# Partial presence (some hosts mount, others mint code-default) is also fatal.
+check_genesis_agreement() {
+    local i host sums=() s
+    for i in "${!HOSTS[@]}"; do
+        host="${HOSTS[$i]}"
+        if [ -n "${GENESIS_CSV:-}" ]; then
+            ensure_genesis "$host"
+        fi
+        s="$(remote "$host" "sha256sum ${L0_GENESIS_REMOTE} 2>/dev/null | awk '{print \$1}'" 2>/dev/null || true)"
+        [ -n "$s" ] || s="MISSING"
+        sums+=("$s")
+        log "${host}: genesis ${L0_GENESIS_REMOTE} sha256=${s}"
+    done
+    local first="${sums[0]}"
+    for s in "${sums[@]}"; do
+        if [ "$s" != "$first" ]; then
+            die "genesis CSV disagreement across hosts (${sums[*]}) — refusing deploy: nodes would derive different genesis hashes. Stage one byte-identical CSV everywhere (GENESIS_CSV) or remove ${L0_GENESIS_REMOTE} from all hosts for ceremony genesis"
+        fi
+    done
+    if [ -n "${GENESIS_EXPECTED_SHA256:-}" ] && [ "$first" != "MISSING" ] && [ "$first" != "$GENESIS_EXPECTED_SHA256" ]; then
+        die "mounted genesis sha256=${first} != GENESIS_EXPECTED_SHA256=${GENESIS_EXPECTED_SHA256} — refusing deploy"
+    fi
+    if [ "$first" = "MISSING" ] && [ -n "${GENESIS_EXPECTED_SHA256:-}" ]; then
+        die "GENESIS_EXPECTED_SHA256 is set but no host stages ${L0_GENESIS_REMOTE} — refusing deploy with code-default genesis"
+    fi
 }
 
 # ---- Node ------------------------------------------------------------------
@@ -649,6 +712,17 @@ start_one() { # $1=host-index
         wsc="$(live_env_value "$host" "$cname" POS_WEAKSUBJECTIVITYCHECKPOINT)"
         [ -n "$wsc" ] && log "${host} (${adv}): inherited weak-subjectivity checkpoint from live container"
     fi
+    # DB password travels as env (never --db.password CLI). When the operator
+    # leaves the default unset, reuse the live container's value so secretless
+    # rolling upgrades never downgrade a rotated password back to test1234.
+    local db_pass="${DB_PASSWORD}"
+    if [ "$db_pass" = "test1234" ]; then
+        _live_db="$(live_env_value "$host" "$cname" DB_PASSWORD || true)"
+        if [ -n "${_live_db:-}" ]; then
+            db_pass="$_live_db"
+            log "${host} (${adv}): inherited DB_PASSWORD from live container"
+        fi
+    fi
     local bridge_env=""
     if [ -n "$vault_pub" ]; then
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}'"
@@ -669,13 +743,27 @@ start_one() { # $1=host-index
     if remote "$host" "test -f ${L0_GENESIS_REMOTE}"; then
         genesis_mount="-v ${L0_GENESIS_REMOTE}:/genesis.csv:ro"
         genesis_arg="-Dbigtangle.genesis.csv=/genesis.csv"
-        log "${host} (${adv}): genesis distribution mounted from ${L0_GENESIS_REMOTE}"
+        local gsum
+        gsum="$(remote "$host" "sha256sum ${L0_GENESIS_REMOTE} | awk '{print \$1}'" 2>/dev/null || true)"
+        if [ -n "${GENESIS_EXPECTED_SHA256:-}" ] && [ "${gsum:-}" != "$GENESIS_EXPECTED_SHA256" ]; then
+            die "${host} (${adv}): mounted genesis sha256=${gsum:-unreadable} != GENESIS_EXPECTED_SHA256 — refusing to start (genesis divergence)"
+        fi
+        if [ -z "${GENESIS_CSV:-}" ]; then
+            log "WARN ${host} (${adv}): GENESIS_CSV empty but a stale ${L0_GENESIS_REMOTE} is present (sha256=${gsum:-?}) — mounting it to avoid dropping the lifetime mount. Remove it from ALL hosts for ceremony genesis"
+        else
+            log "${host} (${adv}): genesis distribution mounted from ${L0_GENESIS_REMOTE} (sha256=${gsum:-?})"
+        fi
+    else
+        if [ -n "${GENESIS_EXPECTED_SHA256:-}" ]; then
+            die "${host} (${adv}): GENESIS_EXPECTED_SHA256 is set but ${L0_GENESIS_REMOTE} is absent — refusing to start with code-default genesis"
+        fi
     fi
     remote "$host" "docker run -d --name ${cname} --network host --restart unless-stopped" \
         "--init --stop-timeout 30" \
         "${validator_env}" \
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "-e SERVER_APIKEY='${server_apikey}'" \
+        "-e DB_PASSWORD='${db_pass}'" \
         "-e POS_WEAKSUBJECTIVITYCHECKPOINT='${wsc}'" \
         "-e HEALTHCHECK_PORT=${port}" \
         "-e JAVA_OPTS='${L0_JAVA_OPTS}'" \
@@ -689,7 +777,7 @@ start_one() { # $1=host-index
         "--server.net=${SERVER_NET}" "--server.chain=${SERVER_CHAIN}" \
         "--store.domain=${STORE_DOMAIN}" \
         "--db.hostname=localhost --db.port=${dbp} --db.dbName=${dbn}" \
-        "--db.username=${DB_USERNAME} --db.password=${DB_PASSWORD}" \
+        "--db.username=${DB_USERNAME}" \
         "--server.createtable=true" \
         "${kafka_args[@]}" \
         "--server.requester=${requester}" \
@@ -705,11 +793,37 @@ start_one() { # $1=host-index
     ensure_caddy "$host" "$adv" "$port"
 }
 
+# /readiness must report status OK (DB + Kafka). Root-page 200 alone only
+# proves the HTTP listener is up, not that the node can serve chain data.
+check_readiness() { # $1=host $2=port
+    remote "$1" "curl -sf -m 5 http://127.0.0.1:$2/readiness 2>/dev/null | grep -q '\"status\":\"OK\"'" 2>/dev/null
+}
+
+# getChainNumber must answer with a chainLength — proves the dispatcher serves
+# chain data, not just the root page / lifecycle controller.
+check_chain() { # $1=host $2=port
+    remote "$1" "curl -sf -m 10 -X POST http://127.0.0.1:$2/getChainNumber -H 'Content-Type: application/json' -d '{}' 2>/dev/null | grep -q 'chainLength'" 2>/dev/null
+}
+
 wait_api() { # $1=host $2=adv $3=port $4=cname
     local host="$1" adv="$2" port="$3" cname="$4"
     for _ in $(seq 1 80); do
         if remote "$host" "curl -sf -m 3 http://127.0.0.1:${port}/ >/dev/null 2>&1"; then
             log "${host}: API up"
+            for __ in $(seq 1 40); do
+                if check_readiness "$host" "$port"; then
+                    log "${host}: readiness OK (DB + Kafka)"
+                    break
+                fi
+                sleep 3
+                if [ "$__" -eq 40 ]; then
+                    die "${host}: API up but /readiness never OK — docker logs ${cname} (DB/Kafka not ready)"
+                fi
+            done
+            if ! check_chain "$host" "$port"; then
+                die "${host}: /readiness OK but getChainNumber does not answer — docker logs ${cname}"
+            fi
+            log "${host}: chain API answering (getChainNumber)"
             if [ -n "$CADDY_SITES_DIR" ]; then
                 for __ in $(seq 1 20); do
                     if curl -fsS -m 5 "https://${adv}/" >/dev/null 2>&1; then
@@ -718,6 +832,9 @@ wait_api() { # $1=host $2=adv $3=port $4=cname
                     fi
                     sleep 3
                 done
+                if [ "$SERVER_NET" = "Mainnet" ] && [ "${ALLOW_PLAIN_HTTP:-false}" != "true" ]; then
+                    die "${host}: API up but https://${adv}/ not answering on Mainnet — refusing to declare success (Caddy cert still issuing?). Fix TLS or set ALLOW_PLAIN_HTTP=true to explicitly accept cleartext API"
+                fi
                 log "WARN ${host}: API up but https://${adv}/ not answering (Caddy cert still issuing?)"
             fi
             return 0
@@ -727,12 +844,73 @@ wait_api() { # $1=host $2=adv $3=port $4=cname
     die "${host}: API not up — docker logs ${cname}"
 }
 
-cmd_up() {
-    if [ "$DB_PASSWORD" = "test1234" ]; then
-        log "WARN: default DB_PASSWORD in use — override DB_PASSWORD in prod"
+# A 3-validator chain needs 3 failure domains: with 2 of 3 nodes on one host
+# (the default eu2+eu3 co-location) or fewer than 3 nodes, losing one host can
+# stop finality. Fail closed on Mainnet unless explicitly accepted.
+check_quorum_layout() {
+    local distinct n
+    distinct="$(printf '%s\n' "${HOSTS[@]}" | sort -u | wc -l | tr -d ' ')"
+    n="${#HOSTS[@]}"
+    if [ "$SERVER_NET" != "Mainnet" ]; then
+        if [ "$distinct" -lt 3 ] || [ "$n" -lt 3 ]; then
+            log "WARN: reduced quorum layout (${n} nodes on ${distinct} distinct host(s)) — losing one host can stop finality"
+        fi
+        return 0
     fi
-    if [ "${POS_DUTY}" = "true" ] && [ -z "${POS_VALIDATOR_KEY:-}" ]; then
-        log "WARN: POS_DUTY=true but POS_VALIDATOR_KEY is unset — node cannot propose/attest"
+    if [ "$distinct" -lt 3 ] || [ "$n" -lt 3 ]; then
+        if [ "${ALLOW_SINGLE_HOST_QUORUM:-false}" != "true" ]; then
+            die "refusing deploy: reduced quorum layout (${n} nodes on ${distinct} distinct host(s): ${HOSTS[*]}) — losing one host can stop finality. Add a third failure domain, or set ALLOW_SINGLE_HOST_QUORUM=true to explicitly accept the risk"
+        fi
+        log "WARN: reduced quorum layout explicitly accepted (${n} nodes on ${distinct} distinct host(s)) — losing one host can stop finality"
+    fi
+}
+
+# Effective per-node secret resolution mirrors start_one (explicit env, else
+# live inheritance) so the launch gates never false-positive on secretless
+# rolling upgrades. $1=node-index → 0 when the node would start guarded.
+node_has_validator_key() { # $1=node-index
+    local idx="$1" host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}"
+    if [ "${#KEYFILES[@]}" -gt 0 ] && [ -n "${KEYFILES[$idx]:-}" ]; then return 0; fi
+    if [ -n "${POS_VALIDATOR_KEYFILE:-}" ]; then return 0; fi
+    if [ "${#PKEYS[@]}" -gt 0 ] && [ -n "${PKEYS[$idx]:-}" ]; then return 0; fi
+    if [ -n "${POS_VALIDATOR_KEY:-}" ]; then return 0; fi
+    if [ -n "$(inherit_mount /validator-keystore.json "$host" "$cname" 2>/dev/null || true)" ]; then return 0; fi
+    if [ -n "$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY 2>/dev/null || true)" ]; then return 0; fi
+    return 1
+}
+node_has_apikey() { # $1=node-index
+    if [ -n "${SERVER_APIKEY:-}" ]; then return 0; fi
+    if [ -n "$(live_env_value "${HOSTS[$1]}" "${CNAMES[$1]}" SERVER_APIKEY 2>/dev/null || true)" ]; then return 0; fi
+    return 1
+}
+
+cmd_up() {
+    require_image_tag
+    check_quorum_layout
+    if [ "$DB_PASSWORD" = "test1234" ]; then
+        # Deliberately WARN-only: postgres is loopback-bound (127.0.0.1, see
+        # ensure_pg), so the default is not remotely exploitable. Residual risk
+        # is host-local only: the default is repo-known, --network host
+        # containers share loopback, and one shared postgres holds several
+        # chains. Rotate with ALTER USER + app restart when convenient.
+        log "WARN: default DB_PASSWORD in use (loopback-only postgres, not remotely exploitable — rotate to a unique password when convenient)"
+    fi
+    if [ "${POS_DUTY}" = "true" ]; then
+        for i in "${!HOSTS[@]}"; do
+            if ! node_has_validator_key "$i"; then
+                if [ "$SERVER_NET" = "Mainnet" ] && [ "${ALLOW_NO_VALIDATOR:-false}" != "true" ]; then
+                    die "refusing deploy: ${ADVS[$i]} has no validator key from any source (keystore file, POS_VALIDATOR_KEYS/KEY, or live inheritance) with POS_DUTY=true — it cannot propose/attest. Export the validator keys, or set ALLOW_NO_VALIDATOR=true if this deploy is intentionally non-validating"
+                fi
+                log "WARN: ${ADVS[$i]} has no validator key — node cannot propose/attest"
+            fi
+        done
+    fi
+    if [ "$SERVER_NET" = "Mainnet" ] && [ "${ALLOW_NO_APIKEY:-false}" != "true" ]; then
+        for i in "${!HOSTS[@]}"; do
+            if ! node_has_apikey "$i"; then
+                die "refusing deploy: ${ADVS[$i]} has no API key from env or live inheritance on Mainnet — stakeDeposit/activateValidator/processWithdrawal/setValidatorKey would be reachable without an API key. Set SERVER_APIKEY (or ALLOW_NO_APIKEY=true to explicitly accept the risk)"
+            fi
+        done
     fi
     for i in "${!HOSTS[@]}"; do
         ensure_pg "$i"
@@ -741,6 +919,7 @@ cmd_up() {
         ensure_db "$i"
     done
     pull_all
+    check_genesis_agreement
     # Rolling restart (index 0 last): at least one node keeps serving while
     # each upgraded node must pass its health gate before the next is
     # touched. Any failure aborts with the remaining hosts still on the old
@@ -757,16 +936,23 @@ cmd_up() {
 }
 
 cmd_status() {
-    local rc=0 i host adv port cname st api https
+    local rc=0 i host adv port cname st api https ready chain restarts
     for i in "${!HOSTS[@]}"; do
         host="${HOSTS[$i]}" adv="${ADVS[$i]}" port="${APORTS[$i]}" cname="${CNAMES[$i]}"
         st="$(remote "$host" "docker inspect -f '{{.State.Status}}' ${cname} 2>/dev/null" || echo missing)"
+        restarts="$(remote "$host" "docker inspect -f '{{.RestartCount}}' ${cname} 2>/dev/null" || echo ?)"
         api="down"
         remote "$host" "curl -sf -m 5 http://127.0.0.1:${port}/ >/dev/null 2>&1" && api="up"
+        ready="down"
+        check_readiness "$host" "$port" && ready="OK"
+        chain="down"
+        check_chain "$host" "$port" && chain="up"
         https="-"
         curl -fsS -m 5 "https://${adv}/" >/dev/null 2>&1 && https="up"
-        printf '  %-16s %-26s api:%-5s container=%-9s https=%s\n' "$host" "$adv" "127.0.0.1:$port" "$st" "$https"
-        [ "$st" = "running" ] && [ "$api" = "up" ] || rc=1
+        printf '  %-16s %-26s api:%-5s container=%-9s restarts=%-4s readiness=%-4s chain=%-4s https=%s\n' "$host" "$adv" "127.0.0.1:$port" "$st" "$restarts" "$ready" "$chain" "$https"
+        if [ "$st" != "running" ] || [ "$api" != "up" ] || [ "$ready" != "OK" ] || [ "$chain" != "up" ]; then
+            rc=1
+        fi
     done
     return "$rc"
 }
@@ -786,6 +972,21 @@ cmd_down() {
         host="${HOSTS[$i]}" cname="${CNAMES[$i]}"
         log "${host}: stopping ${cname} (postgres + data kept)"
         remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
+    done
+    # Sweep the whole name family ("${CONTAINER}", "${CONTAINER}-<n>") on each
+    # distinct host: auto-derived names can drift between deploys, and a missed
+    # stale container keeps running old code against the shared DB/Kafka.
+    # Explicit CNAMES removal above already covers custom ORDER_CONTAINERS-style
+    # names; the family sweep catches drifted auto-derived ones.
+    local uhost seen_hosts=""
+    for i in "${!HOSTS[@]}"; do
+        host="${HOSTS[$i]}"
+        case " $seen_hosts " in
+            *" $host "*) continue ;;
+        esac
+        seen_hosts="${seen_hosts} ${host}"
+        uhost="$host"
+        remote "$uhost" "docker ps -aq --filter name=^/${CONTAINER}\$ --filter name=^/${CONTAINER}-[0-9]+\$ | xargs -r docker rm -f >/dev/null 2>&1 || true"
     done
 }
 
@@ -816,17 +1017,19 @@ reset_db() { # $1=host-index — wipe the L0 database so the chain restarts fres
 # touched, so a co-located L1 (SOCIAL) keeps its log and committed offsets.
 purge_kafka() {
     if [ "$RUN_KAFKA" != "true" ]; then
-        log "Kafka purge skipped (RUN_KAFKA=${RUN_KAFKA})"
+        if [ "${ALLOW_KAFKA_PURGE_SKIP:-false}" != "true" ]; then
+            die "Kafka purge skipped (RUN_KAFKA=${RUN_KAFKA}) — refusing reset: stale pre-reset blocks would replay forever. Set ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
+        fi
+        log "WARN: Kafka purge skipped by explicit operator opt-out (RUN_KAFKA=${RUN_KAFKA}, ALLOW_KAFKA_PURGE_SKIP=true) — stale blocks may replay"
         return 0
     fi
     local script="${PROD_DIR}/kafka/prod-kafka.sh"
     if [ ! -x "$script" ]; then
-        log "WARN: ${script} not found — skipping Kafka purge (stale pre-reset blocks may replay)"
-        return 0
+        die "Kafka purge helper ${script} not found or not executable — refusing reset: stale pre-reset blocks (retention.ms=-1) would replay forever. Restore the helper or set RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
     fi
     log "purging Kafka topics for chain ${SERVER_CHAIN} (drops pre-reset blocks that would otherwise replay forever)"
     KAFKA_CHAINS="${SERVER_CHAIN}" "$script" purge \
-        || log "WARN: Kafka purge failed — continuing (nodes will replay stale pre-reset blocks)"
+        || die "Kafka purge failed — refusing reset: nodes would replay stale pre-reset blocks. Fix the broker/topic state, or set RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
 }
 
 cmd_reset() {
@@ -888,6 +1091,7 @@ cmd_nodes() {
 
 cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
     local idx="${1:-}"
+    require_image_tag
     [[ "$idx" =~ ^[0-9]+$ ]] && [ "$idx" -lt "${#HOSTS[@]}" ] \
         || die "up-one requires a node index 0..$(( ${#HOSTS[@]} - 1 ))"
     ensure_pg "$idx"

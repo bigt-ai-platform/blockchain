@@ -18,6 +18,7 @@ import com.google.common.base.Stopwatch;
 import jakarta.servlet.http.HttpServletResponse;
 import net.bigtangle.core.Address;
 import net.bigtangle.core.PQKey;
+import net.bigtangle.core.StakeRecord;
 import net.bigtangle.core.UTXO;
 import net.bigtangle.core.Utils;
 import net.bigtangle.layer1.service.OrderTickerService;
@@ -42,6 +43,9 @@ import net.bigtangle.utils.Json;
  *       events (order-matching tables)</li>
  *   <li>{@code stakeDeposit}, {@code activateValidator} — the L1 order chain
  *       runs its own PoS validator set (a separate validator key from Layer 0)</li>
+ *   <li>{@code getValidators} — read-only active validator set from this
+ *       node's own store (same shape as Layer 0: {@code {"validators": [...]}});
+ *       required for post-deploy verification and monitoring</li>
  * </ul>
  */
 @RestController
@@ -171,6 +175,15 @@ public class DispatcherController extends BaseDispatcherController {
 			long epoch = Long.parseLong(request.getOrDefault("epoch", "0").toString());
 			stakeService.activateValidator(Utils.HEX.decode(pubkeyHex), epoch, store);
 			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
+			return true;
+		}
+		case getValidators: {
+			List<StakeRecord> validators = store.getActiveStakeDeposits();
+			Map<String, Object> result = new HashMap<>();
+			result.put("validators", validators);
+			this.outPrintJSONString(httpServletResponse,
+					net.bigtangle.response.GetStringResponse.create(
+							Json.jsonmapper().writeValueAsString(result)), watch, reqCmdName);
 			return true;
 		}
 		default:
