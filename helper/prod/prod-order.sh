@@ -813,7 +813,7 @@ check_chain() { # $1=host $2=port
     remote "$1" "curl -sf -m 10 -X POST http://127.0.0.1:$2/getChainNumber -H 'Content-Type: application/json' -d '{}' 2>/dev/null | grep -q 'chainLength'" 2>/dev/null
 }
 
-wait_api() { # $1=host $2=adv $3=port $4=cname — up to ~4 min for first boot (schema creation)
+wait_api() { # $1=host $2=adv $3=port $4=cname — up to READINESS_WAIT_ITER*3s (default 10 min) for first boot (schema creation + readiness)
     local host="$1" adv="$2" port="$3" cname="$4"
     for _ in $(seq 1 80); do
         if remote "$host" "curl -sf -m 3 http://127.0.0.1:${port}/ >/dev/null 2>&1"; then
@@ -1097,14 +1097,18 @@ cmd_reset() {
 # secrets on the workstation). $1=host $2=container $3=env-name → value/empty.
 live_env_value() {
     remote "$1" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $2 2>/dev/null" | sed -n "s/^$3=//p" | head -n 1
+    return 0
 }
 
 # One bind-mount of the live container, re-applied when the operator did not
 # stage a new file (keystore upgrades stay secretless). $1=container-dest
-# $2=host $3=container → "-v src:dst:mode" or empty.
+# $2=host $3=container → "-v src:dst:mode" or empty. Best-effort: always
+# returns 0 so an absent container yields empty instead of killing the script
+# silently inside $(...) under `set -euo pipefail` on fresh deploys.
 inherit_mount() {
     remote "$2" "docker inspect -f '{{range .Mounts}}{{println .Source .Destination .Mode}}{{end}}' $3 2>/dev/null" \
         | awk -v dst="$1" '$2 == dst {print "-v " $1 ":" $2 ":" $3; exit}'
+    return 0
 }
 
 # Stage a local key file onto a host for a read-only container mount

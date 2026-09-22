@@ -1083,16 +1083,23 @@ cmd_reset() {
 # One live-container value (deploy/upgrade separation: anything the operator
 # left unset is reused from the running container, so restarts never need
 # secrets on the workstation). $1=host $2=container $3=env-name → value/empty.
+# Best-effort by design (always returns 0): an absent container simply yields
+# empty, and under `set -euo pipefail` a non-zero return here would otherwise
+# kill the script silently inside $(...) on fresh deploys. Genuinely dead
+# hosts still fail fast at pull/ensure steps, and the cmd_up preflight gates
+# (node_has_*) refuse to start unguarded nodes.
 live_env_value() {
     remote "$1" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $2 2>/dev/null" | sed -n "s/^$3=//p" | head -n 1
+    return 0
 }
 
 # One bind-mount of the live container, re-applied when the operator did not
 # stage a new file (keystore upgrades stay secretless). $1=container-dest
-# $2=host $3=container → "-v src:dst:mode" or empty.
+# $2=host $3=container → "-v src:dst:mode" or empty. Best-effort (see above).
 inherit_mount() {
     remote "$2" "docker inspect -f '{{range .Mounts}}{{println .Source .Destination .Mode}}{{end}}' $3 2>/dev/null" \
         | awk -v dst="$1" '$2 == dst {print "-v " $1 ":" $2 ":" $3; exit}'
+    return 0
 }
 
 # Stage a local key file onto a host for a read-only container mount
