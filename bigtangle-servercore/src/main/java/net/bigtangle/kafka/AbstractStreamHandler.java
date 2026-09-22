@@ -228,13 +228,14 @@ public abstract class AbstractStreamHandler {
                 log.error("KAFKA APP-ID COLLISION: consumer group '{}' has held {} active member(s) {} for {}s — "
                         + "another node shares this kafka.consumerIdSuffix/port. Every node MUST have a distinct "
                         + "CONSUMERIDSUFFIX (shared suffix = one consumer group = partition starvation, head "
-                        + "divergence, zero finality). Refusing to start this {} stream handler.",
+                        + "divergence, zero finality). Starting this {} stream handler anyway; fix the "
+                        + "deployment — expect starvation/divergence until then.",
                         appId, d.members().size(), who, heldMs / 1000L, getClass().getSimpleName());
-            } else {
-                log.info("Kafka stream {} waiting for consumer group '{}' to release {} member(s) {} "
-                        + "(previous session leaving); retrying", getClass().getSimpleName(), appId,
-                        d.members().size(), who);
+                return false;
             }
+            log.info("Kafka stream {} waiting for consumer group '{}' to release {} member(s) {} "
+                    + "(previous session leaving); retrying", getClass().getSimpleName(), appId,
+                    d.members().size(), who);
             return true;
         } catch (Exception e) {
             // Kafka unreachable, or the group does not exist yet (normal first
@@ -250,6 +251,15 @@ public abstract class AbstractStreamHandler {
             bs = discoverBootstrapServers();
         }
         if (bs == null || bs.isEmpty()) return;
+        // Never replace a client that is alive: a live client heals itself, and
+        // closing/recreating it on every scheduler tick is the orphan/rebalance
+        // storm that starves the consumer group. Defensive against direct
+        // runStream() callers that bypass ensureStarted().
+        if (streams != null && !isTerminal(streams.state())) {
+            log.debug("{} runStream called with a live client (state={}) — ignoring",
+                    getClass().getSimpleName(), streams.state());
+            return;
+        }
         // Close any previous client FIRST: a terminal client can still hold
         // group membership until it is closed, and the collision check below
         // must not mistake this instance's own lingering members for a foreign

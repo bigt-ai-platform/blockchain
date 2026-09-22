@@ -39,8 +39,12 @@ public class ScheduleInitService extends AbstractScheduleInitService {
         if (scheduleConfiguration.isInitSync()) {
             initializeService();
             if (serverConfiguration.getRunKafkaStream()) {
-                blockStreamHandler.runStream();
-                transactionStreamHandler.runStream();
+                // Only create a client when none is alive: runStream() on a live
+                // client tears it down (close-before-recreate) and churns the
+                // consumer group (orphan/rebalance storm). The PostConstruct
+                // starter owns the lifecycle; this is just an idempotent kick.
+                blockStreamHandler.ensureStarted();
+                transactionStreamHandler.ensureStarted();
             }
         }
     }
