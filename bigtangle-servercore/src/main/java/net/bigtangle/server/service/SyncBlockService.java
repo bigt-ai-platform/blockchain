@@ -407,18 +407,27 @@ public class SyncBlockService {
 		}
 		long cutoffHeight = store.get(confirmedAtHeightReward.getBlockHash()).getHeight();
 
-		// Paged bulk repair: one response per page (ascending height). A full
-		// catch-up can span hundreds of MB of JSON — a single unbounded
-		// response exceeded Jackson's string limits and silently killed the
-		// whole non-chain sync, permanently stalling lagging nodes. The page
-		// walk resumes from the highest height seen until exhausted.
+		// Paged bulk repair: one response per page. A full catch-up can span
+		// hundreds of MB of JSON — a single unbounded response exceeded
+		// Jackson's string limits and silently killed the whole non-chain sync,
+		// permanently stalling lagging nodes.
+		//
+		// The remote serves non-chain blocks in ASCENDING height order
+		// (SELECT_NONCHAIN_BLOCKS_PAGE_SQL: "... order by height asc limit ?"),
+		// so pagination MUST advance the LOWER bound (cutoffHeight) past the
+		// highest height seen. The previous code kept cutoffHeight fixed and
+		// lowered maxHeight below the LOWEST height of page 1, so every page
+		// after the first matched nothing: the bulk repair fetched exactly ONE
+		// page (300 blocks) per peer. A cold or lagging node therefore never
+		// obtained the referenced transfer blocks its queued beacons depend on —
+		// init sync stuck at cl=3 and prod laggards could not rejoin.
 		final int PAGE_LIMIT = 300;
 		final int MAX_PAGES = 500;
-		long maxHeight = Long.MAX_VALUE;
+		long pageFrom = Math.max(0, cutoffHeight);
 		for (int page = 0; page < MAX_PAGES; page++) {
 			HashMap<String, String> requestParam = new HashMap<String, String>();
-			requestParam.put("cutoffHeight", cutoffHeight + "");
-			requestParam.put("maxHeight", String.valueOf(maxHeight));
+			requestParam.put("cutoffHeight", pageFrom + "");
+			requestParam.put("maxHeight", String.valueOf(Long.MAX_VALUE));
 			requestParam.put("limit", PAGE_LIMIT + "");
 			byte[] response = OkHttp3Util.postString(s.trim() + "/" + ReqCmd.blocksFromNonChainHeight,
 					Json.jsonmapper().writeValueAsString(requestParam));
@@ -448,11 +457,12 @@ public class SyncBlockService {
 					blockgraph.addBlock(block, true, store);
 				}
 			}
-			long lowest = sortedBlocks.get(0).getHeight();
-			if (lowest >= maxHeight) {
-				break; // no progress possible
+			long highest = sortedBlocks.get(sortedBlocks.size() - 1).getHeight();
+			long nextFrom = highest + 1;
+			if (nextFrom <= pageFrom) {
+				break; // no forward progress possible
 			}
-			maxHeight = lowest - 1;
+			pageFrom = nextFrom;
 		}
 
 	}
