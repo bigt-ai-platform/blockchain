@@ -659,22 +659,21 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// (store.put happens in connect; executeGhost reads the blocks
 			// table via getBlocksByPrevHash).
 			connect(block, solidityState, store);
-			// MONOTONICITY GUARD: a reorg must NEVER move the confirmed chain
-			// onto a SHORTER reward chain. When the justified/finalized
-			// checkpoints are missing or stale, the GHOST walk can wander into a
-			// very old branch and "win", which reverted ~8,000 confirmed blocks
-			// on the live L0 mesh (confirmed cl 17361 -> ~9415). Save such a
-			// block as an unconfirmed parallel branch and refuse the reorg —
-			// PoS may re-weight forks of EQUAL-or-greater length, but the
-			// confirmed prefix is monotone.
+			// MONOTONICITY: a reorg must not move the confirmed chain onto an
+			// older branch. When the justified/finalized checkpoints are missing
+			// or stale, the GHOST walk can wander into a very old branch and
+			// "win", which reverted ~8,000 confirmed blocks on the live L0 mesh
+			// (confirmed cl 17361 -> ~9415). The veto is applied AFTER fork
+			// choice below, not here: a shorter branch that WINS attestation-
+			// weighted fork choice and descends from a KNOWN justified
+			// checkpoint IS the canonical chain (e.g. the 2/3-stake branch after
+			// a node forked ahead on its own), and refusing it permanently is
+			// what let a forked node outrun the mesh. See the shorterBranch veto
+			// after the finalized/justified descent guards.
 			long incomingCl = block.getLastMiningRewardBlock();
 			long tipCl = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
-			if (incomingCl >= 0 && incomingCl < tipCl) {
-				log.info("fork branch: incoming cl={} < confirmed tip cl={} — saved unconfirmed, backward reorg refused",
-						incomingCl, tipCl);
-				logConnectPhase("connect+belowTip", block, cbStart);
-				return;
-			}
+			boolean shorterBranch = incomingCl >= 0 && incomingCl < tipCl;
+
 			long ghostStart = System.currentTimeMillis();
 			boolean haveNewBestChain = ghostWinsForkChoice(block, store);
 			logConnectPhase("connect+ghost", block, cbStart);
@@ -715,6 +714,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// not is a competing fork and is saved unconfirmed — finalized
 			// history can never be reverted ("Once finalized, never reverted").
 			net.bigtangle.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
+			boolean justifiedKnown = casper != null && casper.getJustifiedCheckpoint() != null
+					&& store.get(casper.getJustifiedCheckpoint().getBlockHash()) != null;
 			if (haveNewBestChain && casper != null) {
 				net.bigtangle.server.service.CasperService.Checkpoint finalized = casper.getLastFinalizedCheckpoint(store);
 				// Only enforce the anchor when the finalized block is actually in
@@ -748,6 +749,21 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 							justified.getEpoch(), justified.getBlockHash());
 					haveNewBestChain = false;
 				}
+			}
+			if (shorterBranch && (!haveNewBestChain || !justifiedKnown)) {
+				// No attestation-weighted win, or no known justified checkpoint
+				// to anchor it: refuse the backward reorg as before (stale-GHOST
+				// protection). The block stays stored as a parallel branch.
+				log.info("fork branch: incoming cl={} < confirmed tip cl={} — saved unconfirmed, backward reorg refused",
+						incomingCl, tipCl);
+				logConnectPhase("connect+belowTip", block, cbStart);
+				return;
+			}
+			if (shorterBranch) {
+				// Won fork choice AND anchored on a known justified checkpoint:
+				// the shorter branch is the justified canonical chain — adopt it.
+				log.info("fork branch: adopting shorter justified canonical branch (incoming cl={} < tip cl={})",
+						incomingCl, tipCl);
 			}
 			if (haveNewBestChain) {
 				log.info("Block is causing a re-organize");
