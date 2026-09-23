@@ -363,7 +363,17 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			}
 			if (sd != null) {
 				long boundaryEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 1;
-				randaoService.finalizeEpochMix(boundaryEpoch, store);
+				if (ServiceBaseCheck.isReorgElectionLenient()) {
+					// Reorg reconnect: the just-folded reveal belongs to the
+					// WINNING branch, so force the boundary snapshot to track the
+					// re-folded mix instead of keeping the abandoned branch's
+					// write-once value. Without this a node that reorged onto the
+					// majority would still elect proposers from its old mixfinal_,
+					// re-forking immediately.
+					randaoService.refreshEpochMix(boundaryEpoch, store);
+				} else {
+					randaoService.finalizeEpochMix(boundaryEpoch, store);
+				}
 				net.bigtangle.server.service.SlotService slotService = slotServiceProvider == null ? null
 						: slotServiceProvider.getIfAvailable();
 				if (slotService != null) {
@@ -541,6 +551,23 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 *        serial path.
 	 */
 	public Sha256Hash handleNewBestChain(Block newChainHead, BlockStoreInterface store,
+			java.util.List<BlockStoreInterface> prewarmWorkerStores)
+			throws BlockStoreException, VerificationException {
+		// Election-state divergence recovery. While adopting a winning branch,
+		// this node's frozen election state (mixfinal_) may differ from the
+		// winner's, so beacons that are authentic under a local deposit can fail
+		// the strict locally-elected-proposer check. The reorg is the only thing
+		// that can rebuild that state, so relax the check for the duration of the
+		// adoption (probe + unwind + reconnect) instead of deadlocking.
+		ServiceBaseCheck.setReorgElectionLenient(true);
+		try {
+			return handleNewBestChainInternal(newChainHead, store, prewarmWorkerStores);
+		} finally {
+			ServiceBaseCheck.setReorgElectionLenient(false);
+		}
+	}
+
+	private Sha256Hash handleNewBestChainInternal(Block newChainHead, BlockStoreInterface store,
 			java.util.List<BlockStoreInterface> prewarmWorkerStores)
 			throws BlockStoreException, VerificationException {
 		// Set when the chosen winning branch fails reward verification: the

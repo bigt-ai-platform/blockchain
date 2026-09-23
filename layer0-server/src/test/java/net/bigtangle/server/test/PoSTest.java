@@ -419,6 +419,49 @@ public class PoSTest extends AbstractIntegrationTest {
         assertArrayEquals(snapshot, randaoService.getSelectionMix(5 * 32, store));
     }
 
+    @Test
+    public void testReorgRefreshEpochMixRebuildsAbandonedSnapshot() throws Exception {
+        // Regression for the 2026-09 L0 three-way fork: mixfinal_ was write-once,
+        // so a node that had frozen a branch-local value could never converge
+        // after a reorg — its election state stayed permanently divergent and it
+        // kept deferring the very reorg that would have healed it. A reorg MUST
+        // be able to rebuild the snapshot from the reverted/refolded live mix.
+        final long epoch = 9;
+        final long slot = epoch * 32;
+        byte[] reveal = randaoService.computeReveal(validatorKey, slot);
+        assertNotNull(reveal);
+
+        // Branch-1 fold then freeze.
+        randaoService.applyReveal(slot, reveal, store);
+        randaoService.finalizeEpochMix(epoch, store);
+        byte[] branch1 = store.getPosState("randao", "mixfinal_" + epoch);
+        assertNotNull(branch1, "the branch-1 snapshot must exist");
+        assertArrayEquals(store.getPosState("randao", "mix_" + epoch), branch1);
+
+        // Unconfirm of the branch-1 beacon XORs its reveal back out (XOR is its
+        // own inverse). The abandoned-branch snapshot must no longer survive.
+        randaoService.applyReveal(slot, reveal, store);
+        randaoService.refreshEpochMix(epoch, store);
+        byte[] reverted = store.getPosState("randao", "mixfinal_" + epoch);
+        assertFalse(java.util.Arrays.equals(branch1, reverted),
+                "refreshEpochMix must overwrite the abandoned-branch snapshot");
+
+        // Re-fold the winning branch's reveal: the snapshot tracks it exactly.
+        randaoService.applyReveal(slot, reveal, store);
+        randaoService.refreshEpochMix(epoch, store);
+        assertArrayEquals(store.getPosState("randao", "mix_" + epoch),
+                store.getPosState("randao", "mixfinal_" + epoch),
+                "the rebuilt snapshot equals the winning branch's live mix");
+    }
+
+    @Test
+    public void testRefreshEpochMixLeavesNoStaleSnapshot() throws Exception {
+        // No confirmed reveal for epoch 11 -> refresh must not leave a stale
+        // snapshot behind (selection then falls back to the deterministic seed).
+        randaoService.refreshEpochMix(11, store);
+        assertNull(store.getPosState("randao", "mixfinal_" + 11));
+    }
+
     // ========= GHOST Tests =========
 
     @Test

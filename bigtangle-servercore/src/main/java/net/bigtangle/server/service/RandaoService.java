@@ -225,8 +225,10 @@ public class RandaoService {
      * exactly the epoch-{@code epoch} beacons confirmed before the boundary — is
      * identical everywhere. Once written it is never rewritten, so proposer
      * selection (which reads it two epochs later) is stable against late or
-     * reorged beacons. FAIL-CLOSED: a persistence failure propagates and aborts
-     * the confirming batch rather than silently diverging.
+     * reorged beacons. A reorg rebuilds it explicitly via {@link #refreshEpochMix}
+     * (forced write-through on the unconfirm/reconnect path). FAIL-CLOSED: a
+     * persistence failure propagates and aborts the confirming batch rather than
+     * silently diverging.
      */
     public void finalizeEpochMix(long epoch, BlockStoreInterface store) throws BlockStoreException {
         if (epoch < 0) {
@@ -236,6 +238,27 @@ public class RandaoService {
             byte[] live = store.getPosState("randao", "mix_" + epoch);
             byte[] value = live != null ? live : sha256(String.valueOf(epoch).getBytes());
             store.savePosState("randao", "mixfinal_" + epoch, value);
+        }
+    }
+
+    /**
+     * Rebuilds {@code mixfinal_<epoch>} from the current confirmed
+     * {@code mix_<epoch>} (or deletes it when no confirmed reveal remains). Used
+     * on reorg: unconfirm reverts the old branch's reveals and the reconnect
+     * walk re-folds the winning branch's, and each step must be able to overwrite
+     * the previously frozen snapshot — a reorg is the ONLY mechanism that can
+     * heal a fork-diverged (or fork-blocked) election state, so write-through is
+     * required regardless of the epoch's selection window.
+     */
+    public void refreshEpochMix(long epoch, BlockStoreInterface store) throws BlockStoreException {
+        if (epoch < 0) {
+            return;
+        }
+        byte[] live = store.getPosState("randao", "mix_" + epoch);
+        if (live == null) {
+            store.deletePosState("randao", "mixfinal_" + epoch);
+        } else {
+            store.savePosState("randao", "mixfinal_" + epoch, live);
         }
     }
 

@@ -127,6 +127,30 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			java.util.concurrent.ConcurrentHashMap.newKeySet();
 
 	/**
+	 * Reorg-adoption mode. During {@code handleNewBestChain} (probe + reconnect
+	 * walk) this node's frozen election state ({@code mixfinal_} /
+	 * {@code validators_}) may have diverged from the winning branch's, so the
+	 * locally-derived expected proposer disagrees with the winner's beacons even
+	 * though every one of them is authentic under a registered stake deposit.
+	 * The reorg itself is the ONLY mechanism that rebuilds the election state
+	 * (unconfirm reverts the mix, re-confirm re-freezes it), so hard-failing —
+	 * or deferring as MissingCalculation — here deadlocks the node forever.
+	 * While this flag is set, an authentic-under-local-deposit beacon is
+	 * accepted despite a local election mismatch; outside reorg adoption the
+	 * strict elected-proposer rule is enforced exactly as before.
+	 */
+	private static final ThreadLocal<Boolean> REORG_ELECTION_LENIENT =
+			ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+	public static void setReorgElectionLenient(boolean lenient) {
+		REORG_ELECTION_LENIENT.set(lenient);
+	}
+
+	public static boolean isReorgElectionLenient() {
+		return REORG_ELECTION_LENIENT.get();
+	}
+
+	/**
 	 * Clears the process-wide verification caches. Test isolation only: the
 	 * caches are keyed by block hash and a deterministic test block can carry a
 	 * stale verdict into the next test method.
@@ -1780,16 +1804,26 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (throwExceptions)
 				throw new BlockStoreException("Beacon is not signed by a valid proposer");
 			if (beaconAuthenticUnderLocalDeposit(block, store)) {
-				// The strict expected proposer (frozen epoch snapshot + RANDAO
-				// mix two epochs back) disagrees with this node's node-local
-				// election state, yet the beacon IS signed by a registered
-				// staker. That is a lagging-node artifact, not a forged beacon:
-				// DEFER with a retryable missing state so it connects once the
-				// election state converges, instead of a hard Invalid that the
-				// fork-choice quarantine turns into a permanent wedge.
-				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+				if (isReorgElectionLenient()) {
+					// Reorg adoption: the beacon is authentic under a local
+					// deposit, so accept it and let the reorg rebuild the
+					// diverged election state (mixfinal_) instead of deferring.
+					logger.info("Reorg election leniency: proposer of beacon {} is a registered "
+							+ "staker but not the locally-elected proposer; accepting during reorg adoption",
+							block.getHash());
+				} else {
+					// The strict expected proposer (frozen epoch snapshot + RANDAO
+					// mix two epochs back) disagrees with this node's node-local
+					// election state, yet the beacon IS signed by a registered
+					// staker. That is a lagging-node artifact, not a forged beacon:
+					// DEFER with a retryable missing state so it connects once the
+					// election state converges, instead of a hard Invalid that the
+					// fork-choice quarantine turns into a permanent wedge.
+					return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+				}
+			} else {
+				return SolidityState.getFailState();
 			}
-			return SolidityState.getFailState();
 		}
 
 		// RANDAO reveal is MANDATORY for every beacon carrying SlotData: the
@@ -1813,12 +1847,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (throwExceptions)
 				throw new BlockStoreException("Beacon has an invalid or missing RANDAO reveal");
 			if (beaconAuthenticUnderLocalDeposit(block, store)) {
-				// Same lagging-node election drift as the proposer-sig case:
-				// the beacon is authored by a registered staker, so DEFER rather
-				// than hard-reject (and permanently quarantine) a valid beacon.
-				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+				if (isReorgElectionLenient()) {
+					logger.info("Reorg election leniency: RANDAO/attestations of beacon {} verified under "
+							+ "a local deposit; accepting during reorg adoption", block.getHash());
+				} else {
+					// Same lagging-node election drift as the proposer-sig case:
+					// the beacon is authored by a registered staker, so DEFER rather
+					// than hard-reject (and permanently quarantine) a valid beacon.
+					return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+				}
+			} else {
+				return SolidityState.getFailState();
 			}
-			return SolidityState.getFailState();
 		}
 
 		// Every reward output must pay a KNOWN depositor's address (past or

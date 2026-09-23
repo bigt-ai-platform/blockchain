@@ -1617,6 +1617,19 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					}
 				}
 			}
+			// Rebuild every frozen selection snapshot whose live mix just moved
+			// (the XOR above reverted the unconfirmed reveals). Forced write-
+			// through, regardless of the epoch's selection window: a reorg MUST
+			// be able to overwrite a diverged mixfinal_, otherwise a node that
+			// froze a fork-local value could never converge onto the winning
+			// branch (the 2026-09 L0 three-way fork).
+			for (Long epoch : touchedUnconfirmEpochs) {
+				try {
+					randaoService.refreshEpochMix(epoch, blockStore);
+				} catch (Exception e) {
+					log.warn("Failed to refresh mixfinal for epoch {} on unconfirm: {}", epoch, e.getMessage());
+				}
+			}
 		}
 
 		// Casper: invalidate cached/persisted checkpoints at/above the epoch of
