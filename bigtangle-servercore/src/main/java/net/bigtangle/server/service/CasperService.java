@@ -1428,7 +1428,19 @@ public class CasperService {
      * finalized checkpoint, so only non-finalized checkpoints need re-deriving.
      */
     public void invalidateCheckpointsFrom(long epoch, BlockStoreInterface store) {
-        checkpoints.keySet().removeIf(e -> e >= epoch);
+        // FINALIZED checkpoints are the immutable anchor ("once finalized, never
+        // reverted"); the fork-choice rule never lets a reorg cross one, so they
+        // must survive an invalidation sweep even when the caller passes a low
+        // epoch. Dropping them (the previous behaviour) let a sweep from epoch 1
+        // wipe the whole checkpoint map down to genesis, collapsing the
+        // justified/finalized anchor.
+        java.util.Set<Long> finalized = new java.util.HashSet<>();
+        checkpoints.forEach((e, cp) -> {
+            if (cp.finalized) {
+                finalized.add(e);
+            }
+        });
+        checkpoints.keySet().removeIf(e -> e >= epoch && !finalized.contains(e));
         if (store != null) {
             try {
                 for (String key : store.getPosStateByService("casper").keySet()) {
@@ -1437,7 +1449,7 @@ public class CasperService {
                     }
                     try {
                         long e = Long.parseLong(key.substring(5));
-                        if (e >= epoch) {
+                        if (e >= epoch && !finalized.contains(e)) {
                             store.deletePosState("casper", key);
                         }
                     } catch (NumberFormatException ignore) {

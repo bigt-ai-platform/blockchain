@@ -776,7 +776,14 @@ public class GhostService {
         // back to the highest live FINALIZED checkpoint (already
         // liveness-filtered and chain-derived), then genesis.
         if (casperService != null) {
-            net.bigtangle.server.service.CasperService.Checkpoint justified = casperService.getJustifiedCheckpoint();
+            // Use the LIVENESS-FILTERED justified checkpoint: the unfiltered
+            // getter can name a block this node's reward chain no longer
+            // contains (a reorg/divergence left it on an abandoned branch),
+            // which would root the walk on a dead branch and make proposer,
+            // attester and connect-side fork choice disagree (the sibling
+            // factory). Fall back to the live finalized checkpoint, then genesis.
+            net.bigtangle.server.service.CasperService.Checkpoint justified = casperService
+                    .getJustifiedCheckpoint(store);
             if (justified != null && justified.blockHash != null
                     && checkpointLive(justified.blockHash, store)) {
                 return justified.blockHash;

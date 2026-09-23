@@ -803,12 +803,25 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				}
 				if (reconciled) {
 					// The abandoned minority branch may carry cached/persisted
-					// checkpoints; drop everything above genesis — they are
-					// chain-derived again on demand from the adopted branch.
+					// checkpoints above the justified anchor. Drop only those —
+					// NOT everything down to genesis: a sweep from epoch 1 wiped
+					// the justified checkpoint itself and collapsed fork choice
+					// back to genesis (the justifiedEpoch 7993<->0 flip). The
+					// adopted chain is guaranteed to descend from the justified
+					// checkpoint (the finalized/justified guards above), so the
+					// justified anchor is valid on the adopted branch and must be
+					// kept; invalidateCheckpointsFrom additionally never drops a
+					// finalized checkpoint.
 					try {
 						net.bigtangle.server.service.CasperService casperSvc = casperServiceProvider.getIfAvailable();
 						if (casperSvc != null) {
-							casperSvc.invalidateCheckpointsFrom(1, store);
+							long keepFrom = 1L;
+							net.bigtangle.server.service.CasperService.Checkpoint j = casperSvc
+									.getJustifiedCheckpoint();
+							if (j != null) {
+								keepFrom = j.getEpoch() + 1;
+							}
+							casperSvc.invalidateCheckpointsFrom(keepFrom, store);
 						}
 					} catch (Exception e) {
 						log.debug("checkpoint invalidation after reconciliation failed: {}", e.getMessage());

@@ -187,6 +187,22 @@ public class PosConsensusHardeningTest {
         assertTrue(c.isCheckpointFinalized(0), "genesis checkpoint survives invalidation");
     }
 
+    @Test
+    public void checkpointInvalidationNeverDropsFinalized() {
+        // A finalized checkpoint is the immutable anchor. A sweep from a low
+        // floor (e.g. epoch 1 after a fork reconciliation) must NOT drop it —
+        // dropping it collapsed the anchor to genesis (justifiedEpoch flip).
+        CasperService c = new CasperService();
+        CasperService.Checkpoint cp10 = c.ensureCheckpoint(10L, h(10));
+        cp10.finalized = true;
+
+        c.invalidateCheckpointsFrom(1L, null);
+
+        assertSame(cp10, c.ensureCheckpoint(10L, h(10)),
+                "finalized checkpoint survives a low-floor invalidation");
+        assertTrue(c.isCheckpointFinalized(10), "finalized flag preserved");
+    }
+
     // ---- stall liveness: canonical-epoch fallback for attestation targets ----
 
     @Test
