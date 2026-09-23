@@ -462,6 +462,36 @@ public class PoSTest extends AbstractIntegrationTest {
         assertNull(store.getPosState("randao", "mixfinal_" + 11));
     }
 
+    @Test
+    public void testFinalizedSeedOverridesTipLocalMixWhenActivated() throws Exception {
+        // Test net disables finalized-seeded election (activation < 0), so the
+        // instance selector still reads the tip-local mixfinal_ snapshot.
+        final long slot = 12 * 32;
+        byte[] reveal = randaoService.computeReveal(validatorKey, slot);
+        assertNotNull(reveal);
+        randaoService.applyReveal(slot, reveal, store);
+        randaoService.finalizeEpochMix(10, store); // source epoch = slot/32 - 2
+        byte[] tipMix = randaoService.getSelectionMix(slot, store);
+        assertArrayEquals(store.getPosState("randao", "mixfinal_" + 10), tipMix,
+                "with activation disabled selection uses the tip-local mixfinal_");
+
+        // Simulate the finalized checkpoint seed persisted by CasperService.
+        byte[] fseed = Sha256Hash.of("finalized-boundary".getBytes()).getBytes();
+        store.savePosState("randao", "fseed", fseed);
+
+        // Once activated, the shared finalized seed wins over mixfinal_.
+        byte[] seeded = net.bigtangle.server.service.RandaoService.selectionMixForSlot(
+                slot, networkParameters.getSlotsPerEpoch(), 0L, store);
+        assertArrayEquals(fseed, seeded,
+                "finalized seed must override the tip-local mixfinal_ once activated");
+
+        // Before activation the finalized seed must be ignored.
+        byte[] legacy = net.bigtangle.server.service.RandaoService.selectionMixForSlot(
+                slot, networkParameters.getSlotsPerEpoch(), -1L, store);
+        assertArrayEquals(tipMix, legacy,
+                "before activation selection must keep using the legacy mixfinal_");
+    }
+
     // ========= GHOST Tests =========
 
     @Test

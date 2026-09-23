@@ -188,31 +188,62 @@ public class RandaoService {
                 BLS12_381BasicScheme.sign(sk, revealMessage(slot).getBytes()));
     }
 
+    /** pos_state key holding the last FINALIZED checkpoint block hash (election seed). */
+    public static final String FINALIZED_SELECTION_SEED_KEY = "fseed";
+
     /**
-     * Mix used to select the proposer for {@code slot}: the IMMUTABLE finalized
-     * snapshot of the epoch two epochs earlier (persisted once at the epoch
-     * boundary by {@link #finalizeEpochMix}). A late-confirming beacon can never
-     * retroactively move the value blocks already validated against. Before the
-     * snapshot exists (bootstrap / a node that has not crossed the boundary) the
-     * deterministic SHA-256(epoch) seed is used — never the live accumulator.
+     * The RANDAO/selection seed used to elect the proposer for {@code slot}.
+     *
+     * <p>Once {@code activationSlot >= 0 && slot >= activationSlot} the seed is
+     * the last FINALIZED checkpoint's block hash ({@code randao/fseed}). Finality
+     * is shared by every node, so the elected proposer is a chain fact that does
+     * NOT depend on a node's local tip: a fork can no longer make two nodes elect
+     * different proposers and permanently reject each other's beacons (2026-09
+     * L0 three-way fork). Before activation / before any finality / at
+     * bootstrap, it falls back to the legacy tip-local frozen {@code mixfinal_}
+     * snapshot for the epoch two back, then to the deterministic epoch seed.
      */
-    public byte[] getSelectionMix(long slot, BlockStoreInterface store) {
-        long epoch = slot / slotsPerEpoch();
-        long sourceEpoch = epoch - 2;
+    public static byte[] selectionMixForSlot(long slot, long slotsPerEpoch, long activationSlot,
+            BlockStoreInterface store) {
+        if (activationSlot >= 0 && slot >= activationSlot && store != null) {
+            try {
+                byte[] seed = store.getPosState("randao", FINALIZED_SELECTION_SEED_KEY);
+                if (seed != null && seed.length > 0) {
+                    return seed;
+                }
+            } catch (Exception e) {
+                // fall through to the legacy snapshot
+            }
+        }
+        long sourceEpoch = slotsPerEpoch > 0 ? slot / slotsPerEpoch - 2 : -2;
         if (sourceEpoch < 0) {
             return sha256(String.valueOf(sourceEpoch).getBytes());
         }
-        byte[] finalized = null;
         if (store != null) {
             try {
-                finalized = store.getPosState("randao", "mixfinal_" + sourceEpoch);
+                byte[] finalized = store.getPosState("randao", "mixfinal_" + sourceEpoch);
+                if (finalized != null) {
+                    return finalized;
+                }
             } catch (Exception e) {
-                log.debug("Failed to read finalized RANDAO mix for epoch {}", sourceEpoch, e);
+                // fall through to the deterministic seed
             }
         }
-        // Never fall back to the live accumulator: before the immutable snapshot
-        // exists, the deterministic seed is used so every node agrees.
-        return finalized != null ? finalized : sha256(String.valueOf(sourceEpoch).getBytes());
+        return sha256(String.valueOf(sourceEpoch).getBytes());
+    }
+
+    /**
+     * Mix used to select the proposer for {@code slot}: the finalized-checkpoint
+     * seed once activated (see {@link #selectionMixForSlot}), else the immutable
+     * finalized snapshot of the epoch two epochs earlier. A late-confirming
+     * beacon can never retroactively move the value blocks already validated
+     * against. Before either snapshot exists (bootstrap / a node that has not
+     * crossed the boundary) the deterministic SHA-256(epoch) seed is used — never
+     * the live accumulator.
+     */
+    public byte[] getSelectionMix(long slot, BlockStoreInterface store) {
+        long activation = networkParameters != null ? networkParameters.getFinalizedSelectionActivationSlot() : -1L;
+        return selectionMixForSlot(slot, slotsPerEpoch(), activation, store);
     }
 
     /**

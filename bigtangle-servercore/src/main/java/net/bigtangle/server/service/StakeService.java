@@ -430,25 +430,30 @@ public class StakeService {
 
     /**
      * The expected proposer's ML-DSA pubkey for {@code slot}: deterministic
-     * selection over the epoch's validator snapshot with the immutable mix —
-     * the same inputs beacon validation uses.
+     * selection over the epoch's validator snapshot with the selection seed —
+     * the same inputs beacon validation uses. {@code activationSlot} enables the
+     * finalized-checkpoint seed (see RandaoService.selectionMixForSlot); pass the
+     * network's configured activation.
      */
-    public static byte[] expectedProposerPubkey(long slot, BlockStoreInterface store, long slotsPerEpoch)
-            throws Exception {
+    public static byte[] expectedProposerPubkey(long slot, BlockStoreInterface store, long slotsPerEpoch,
+            long activationSlot) throws Exception {
         List<StakeRecord> validators = SlotService.selectionValidators(slot, store, slotsPerEpoch);
         if (validators.isEmpty()) {
             return null;
         }
-        long mixEpoch = slot / slotsPerEpoch - 2;
-        byte[] mix = mixEpoch >= 0 ? store.getPosState("randao", "mixfinal_" + mixEpoch) : null;
-        if (mix == null) {
-            mix = sha256(String.valueOf(mixEpoch).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
+        byte[] mix = net.bigtangle.server.service.RandaoService.selectionMixForSlot(slot, slotsPerEpoch,
+                activationSlot, store);
         long idx = SlotService.selectProposerForSlot(slot, validators, mix);
         if (idx < 0 || idx >= validators.size()) {
             return null;
         }
         return validators.get((int) idx).getPubkey();
+    }
+
+    /** Legacy overload: tip-local mixfinal_ selection (no finalized seed). */
+    public static byte[] expectedProposerPubkey(long slot, BlockStoreInterface store, long slotsPerEpoch)
+            throws Exception {
+        return expectedProposerPubkey(slot, store, slotsPerEpoch, -1L);
     }
 
     private static byte[] sha256(byte[] in) {
@@ -518,7 +523,7 @@ public class StakeService {
             if (sd == null || sd.getProposerSignature() == null) {
                 return;
             }
-            byte[] proposer = expectedProposerPubkey(sd.getSlot(), store, networkParameters.getSlotsPerEpoch());
+            byte[] proposer = expectedProposerPubkey(sd.getSlot(), store, networkParameters.getSlotsPerEpoch(), networkParameters.getFinalizedSelectionActivationSlot());
             if (proposer == null
                     || !PQScriptUtils.verifyPQ(proposer, sd.getProposerSignature(), sd.getMessageHash())) {
                 return; // not signed by the elected proposer — ignore
@@ -564,7 +569,7 @@ public class StakeService {
         if (sd1 == null || sd2 == null || sd1.getSlot() != sd2.getSlot()) {
             return;
         }
-        byte[] proposer = expectedProposerPubkey(sd1.getSlot(), store, networkParameters.getSlotsPerEpoch());
+        byte[] proposer = expectedProposerPubkey(sd1.getSlot(), store, networkParameters.getSlotsPerEpoch(), networkParameters.getFinalizedSelectionActivationSlot());
         if (proposer == null || !isProposalEquivocation(sd1, sd2, proposer)) {
             return;
         }
@@ -681,7 +686,7 @@ public class StakeService {
             if (sd1 == null || sd2 == null) {
                 return;
             }
-            byte[] proposer = expectedProposerPubkey(sd1.getSlot(), store, networkParameters.getSlotsPerEpoch());
+            byte[] proposer = expectedProposerPubkey(sd1.getSlot(), store, networkParameters.getSlotsPerEpoch(), networkParameters.getFinalizedSelectionActivationSlot());
             if (proposer == null || !isProposalEquivocation(sd1, sd2, proposer)) {
                 return; // forged / unauthenticated proposal proof — ignore
             }
@@ -739,7 +744,8 @@ public class StakeService {
                 net.bigtangle.core.SlotData sd1 = Json.jsonmapper().convertValue(data.get("slotData1"),
                         net.bigtangle.core.SlotData.class);
                 return sd1 != null ? expectedProposerPubkey(sd1.getSlot(), store,
-                        networkParameters.getSlotsPerEpoch()) : null;
+                        networkParameters.getSlotsPerEpoch(),
+                        networkParameters.getFinalizedSelectionActivationSlot()) : null;
             }
         } catch (Exception e) {
             return null;

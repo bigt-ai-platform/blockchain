@@ -225,6 +225,26 @@ public abstract class NetworkParameters {
 		return slot % slotsPerEpoch;
 	}
 
+	// Slot at/after which proposer election is seeded from the FINALIZED
+	// checkpoint hash instead of the tip-local frozen RANDAO snapshot
+	// (mixfinal_). Finality is shared by every node, so the finalized seed makes
+	// the elected proposer a chain fact independent of a node's local tip fork;
+	// the old tip-local mixfinal_ made election diverge across forks and reject
+	// honest peers' beacons forever (2026-09 L0 permanent three-way fork).
+	// Negative disables (legacy/test networks). Consensus-relevant: every node of
+	// a network must derive the same value, so it lives in the per-network
+	// parameters, NOT a node-local property.
+	private long finalizedSelectionActivationSlot = -1L;
+
+	/** Slot at/after which election uses the finalized-checkpoint seed; {@code < 0} = disabled. */
+	public long getFinalizedSelectionActivationSlot() {
+		return finalizedSelectionActivationSlot;
+	}
+
+	public void setFinalizedSelectionActivationSlot(long slot) {
+		this.finalizedSelectionActivationSlot = slot;
+	}
+
 	// Reward-chainlength at which every beacon MUST carry SlotData with a valid
 	// proposer signature + RANDAO reveal. Below this height legacy beacons
 	// without SlotData are tolerated (test/pre-PoS chains); at or above it an

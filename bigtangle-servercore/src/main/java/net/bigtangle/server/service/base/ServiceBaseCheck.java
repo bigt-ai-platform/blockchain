@@ -999,15 +999,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 				return ok;
 			}
-			// FINALIZED RANDAO snapshot (pos_state mixfinal_) or the deterministic
-			// default, matching RandaoService.getSelectionMix. The snapshot is
-			// written once at the epoch boundary and is IMMUTABLE, so proposer
-			// identity is identical on every node regardless of local confirmation
-			// progress or late-confirming beacons.
-			byte[] mix = laggedEpoch >= 0 ? store.getPosState("randao", "mixfinal_" + laggedEpoch) : null;
-			if (mix == null) {
-				mix = sha256DefaultMix(laggedEpoch);
-			}
+			// Selection seed, matching RandaoService.getSelectionMix: once the
+			// network activates finalized-seeded election it is the shared
+			// FINALIZED checkpoint hash (identical on every node, independent of
+			// the local tip fork); otherwise the legacy immutable mixfinal_
+			// snapshot / deterministic epoch seed.
+			byte[] mix = net.bigtangle.server.service.RandaoService.selectionMixForSlot(
+					sd.getSlot(), networkParameters.getSlotsPerEpoch(),
+					networkParameters.getFinalizedSelectionActivationSlot(), store);
 			long expectedIdx = net.bigtangle.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
 			if (expectedIdx >= 0 && expectedIdx < active.size()
@@ -1101,13 +1100,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 				return ok;
 			}
-			// IMMUTABLE FINALIZED mix from two epochs earlier (matching
-			// RandaoService.getSelectionMix), so the expected proposer is a fixed
-			// chain fact, identical on every node and immune to late beacons.
-			byte[] mix = laggedEpoch >= 0 ? store.getPosState("randao", "mixfinal_" + laggedEpoch) : null;
-			if (mix == null) {
-				mix = sha256DefaultMix(laggedEpoch);
-			}
+			// Selection seed (see verifyProposerSignature): finalized-checkpoint
+			// hash once activated, else the legacy immutable mixfinal_ snapshot.
+			byte[] mix = net.bigtangle.server.service.RandaoService.selectionMixForSlot(
+					sd.getSlot(), networkParameters.getSlotsPerEpoch(),
+					networkParameters.getFinalizedSelectionActivationSlot(), store);
 			long expectedIdx = net.bigtangle.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
 			if (expectedIdx < 0 || expectedIdx >= active.size()) {

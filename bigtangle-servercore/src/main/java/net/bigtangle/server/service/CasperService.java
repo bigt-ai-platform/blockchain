@@ -230,6 +230,23 @@ public class CasperService {
                 // Persist is best-effort here; the in-memory anchor still boots.
             }
         }
+        // Refresh the finalized election seed on startup too: a node upgraded
+        // from a build predating it may already have a finalized checkpoint but
+        // no randao/fseed row, and finality is often stalled — waiting for the
+        // next finalization would leave election unseeded indefinitely.
+        try {
+            BlockStoreInterface store = storeService.getStore();
+            try {
+                Checkpoint fin = getLastFinalizedCheckpoint(store);
+                if (fin != null && fin.blockHash != null && fin.epoch > 0) {
+                    persistFinalizedSelectionSeed(fin, store);
+                }
+            } finally {
+                store.close();
+            }
+        } catch (Exception e) {
+            log.debug("finalized selection seed refresh on startup skipped: {}", e.getMessage());
+        }
     }
 
     /**
@@ -1409,6 +1426,9 @@ public class CasperService {
         if (store != null) {
             try {
                 store.savePosState("casper", "ckpt_" + cp.epoch, val.getBytes(StandardCharsets.UTF_8));
+                if (cp.finalized && cp.blockHash != null) {
+                    persistFinalizedSelectionSeed(cp, store);
+                }
             } catch (Exception e) {
                 log.debug("Failed to persist checkpoint", e);
             }
@@ -1416,6 +1436,36 @@ public class CasperService {
             // Store is only null during ensureCheckpoint creation; persist lazily
             // at the next store-bearing call (finalizeCheckpoint/processEpoch).
             log.debug("Checkpoint {} created (persist deferred)", cp.epoch);
+        }
+    }
+
+    /**
+     * Persists the FINALIZED checkpoint's block hash as the proposer-election
+     * seed ({@code randao/fseed}, with its epoch in {@code randao/fsep}). Every
+     * node finalizes the same checkpoint, so the seed is identical mesh-wide and
+     * election no longer depends on the local tip — see
+     * {@link net.bigtangle.server.service.RandaoService#selectionMixForSlot}.
+     * Only advances to a HIGHER finalized epoch so a transient out-of-order
+     * finalization cannot regress the seed.
+     */
+    private void persistFinalizedSelectionSeed(Checkpoint cp, BlockStoreInterface store) {
+        try {
+            long current = -1;
+            byte[] cur = store.getPosState("randao", "fsep");
+            if (cur != null) {
+                try {
+                    current = Long.parseLong(new String(cur, StandardCharsets.UTF_8));
+                } catch (NumberFormatException ignore) {
+                    // treat as unset
+                }
+            }
+            if (cp.epoch < current) {
+                return;
+            }
+            store.savePosState("randao", "fseed", cp.blockHash.getBytes());
+            store.savePosState("randao", "fsep", String.valueOf(cp.epoch).getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.debug("Failed to persist finalized selection seed at epoch {}", cp.epoch, e);
         }
     }
 
