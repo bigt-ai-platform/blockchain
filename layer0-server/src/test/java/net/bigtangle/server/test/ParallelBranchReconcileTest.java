@@ -28,10 +28,13 @@ import net.bigtangle.server.service.StakeService;
  * embedded latest-votes TIED (both branches embed the same gossip votes at
  * equal slots), so {@code shouldAdoptBranch} adopted nothing forever, and
  * losing siblings were never re-delivered. The fix: when neither side has a
- * supermajority, break the tie with a deterministic fork-sibling order (higher
- * first-divergent hash wins — same direction as GHOST's equal-weight
- * tie-break), and re-evaluate local divergent tips on an interval via
- * {@code BlockStoreService.reconcileParallelBranches}.
+ * supermajority, break the tie with a deterministic fork order — the LONGER
+ * branch wins, with the higher first-divergent hash as the equal-length
+ * tie-break — and re-evaluate local divergent tips on an interval via
+ * {@code BlockStoreService.reconcileParallelBranches}. Length-first is
+ * essential: a shorter candidate is rejected by the monotone-length rule, so a
+ * hash-only order that elected the shorter sibling left the fork permanent
+ * (2026-09 L0 tips).
  *
  * <p>Covers: order antisymmetry (exactly one side wins when order applies),
  * length guard (a shorter candidate never wins the order), and an explicit
@@ -217,6 +220,12 @@ public class ParallelBranchReconcileTest extends AbstractIntegrationTest {
         // supermajority → must NOT adopt (would discard confirmed length).
         assertFalse(ghostService.shouldAdoptBranch(store, aHead.getHash(), b1.getHash(), total),
                 "a shorter sibling must never displace the confirmed tip via order");
+        // Length-aware order (2026-09 permanent tip-fork fix): the shorter
+        // branch MUST adopt the longer candidate. A hash-only order could elect
+        // the shorter sibling, which the longer side then refuses (monotone
+        // length) while the shorter side keeps its own — neither side converges.
+        assertTrue(ghostService.shouldAdoptBranch(store, b1.getHash(), aHead.getHash(), total),
+                "the shorter branch must adopt the longer candidate (length-first order)");
         // Reverse direction: A (longer) over B (shorter) may win order — only
         // the direction that matters for monotonicity is asserted: B never
         // overtakes A.

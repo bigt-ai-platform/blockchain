@@ -740,11 +740,15 @@ public class GhostService {
      * Deterministic preference for {@code candidateTip} over {@code currentTip}
      * when no stake supermajority exists: {@code null} when no order applies
      * (equal tips, ancestor relation, walk bound, or no live finality anchor),
-     * otherwise TRUE iff the candidate's branch wins the fork-sibling order —
-     * the block each branch adds after the split with the HIGHER hash, the same
-     * direction as {@link #executeGhost}'s equal-weight tie-break (children
-     * sorted by hash descending), so GHOST and reconciliation never disagree on
-     * a tie.
+     * otherwise TRUE iff the candidate's branch wins the fork order. The order
+     * is LENGTH-FIRST — the LONGER branch wins — with the block each branch adds
+     * after the split with the HIGHER hash as the equal-length tie-break (the
+     * same direction as {@link #executeGhost}'s equal-weight tie-break, so GHOST
+     * and reconciliation never disagree on an equal-length tie). Length-first is
+     * required for convergence: a shorter candidate is rejected outright (see
+     * {@link #shouldAdoptBranch}'s monotone-length rule), so a hash-only order
+     * that elected the shorter sibling left the longer side unable to adopt it
+     * and the shorter side keeping its own — a permanent fork.
      *
      * <p>Two guards keep the order from doing anything stake-less history
      * rewrites:
@@ -808,8 +812,21 @@ public class GhostService {
             }
             long curLen = store.getRewardChainLength(currentTip);
             long candLen = store.getRewardChainLength(candidateTip);
-            if (candLen < 0 || curLen < 0 || candLen < curLen) {
+            if (candLen < 0 || curLen < 0) {
                 return null;
+            }
+            // Deterministic, LENGTH-AWARE fork order: prefer the LONGER branch,
+            // with the higher first-divergent sibling hash as the equal-length
+            // tie-break. The candidate must otherwise be rejected when shorter
+            // (the caller also enforces "never discard confirmed length"), so a
+            // hash-only order that elected the SHORTER sibling deadlocked: the
+            // longer side would not reorg down to it and the shorter side kept
+            // its own hash winner — a permanent fork (2026-09 L0 tips, eu2
+            // `candidate=0 current=2 forkOrder=false → adopt=false` forever).
+            // Length-first makes the order winner always adoptable by the other
+            // side, so the mesh converges; supermajority still overrides it.
+            if (candLen != curLen) {
+                return candLen > curLen;
             }
             return fp.candidateSibling.toString().compareTo(fp.currentSibling.toString()) > 0;
         } catch (Exception e) {
