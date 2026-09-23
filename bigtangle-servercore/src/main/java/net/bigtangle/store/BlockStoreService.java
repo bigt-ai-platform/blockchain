@@ -125,6 +125,36 @@ public class BlockStoreService {
 	}
 
 	/**
+	 * Minimum interval between automatic parallel-branch reconciles in
+	 * {@link #updateChainConnected}. {@code <= 0} disables the gated sweep
+	 * entirely (tests set it to 0 in setUp so their assertions see a frozen
+	 * confirmed chain; they still call the public
+	 * {@link #reconcileParallelBranches} directly when they want a pass).
+	 */
+	@org.springframework.beans.factory.annotation.Value("${pos.reconcileMinIntervalMs:15000}")
+	private long reconcileMinIntervalMs = 15000;
+
+	private volatile long lastReconcileMs = 0L;
+
+	/** Test/config hook: {@code <= 0} disables the automatic (gated) sweep. */
+	public void setReconcileMinIntervalMs(long ms) {
+		this.reconcileMinIntervalMs = ms;
+	}
+
+	/** Gated entry used by {@link #updateChainConnected}; honors the interval. */
+	private void maybeReconcileParallelBranches(BlockStoreInterface store) {
+		if (reconcileMinIntervalMs <= 0) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		if (now - lastReconcileMs < reconcileMinIntervalMs) {
+			return;
+		}
+		lastReconcileMs = now;
+		reconcileParallelBranches(store);
+	}
+
+	/**
 	 * Layer scoping gate: a node only accepts the block types its
 	 * {@link NetworkParameters} allow. This is the enforcement point that used to
 	 * be dead code in {@code checkBlockBeforeSave} — every ingestion path
@@ -248,6 +278,13 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// reward chainlengths.  processChainConnected still runs
 				// to connect blocks into the DAG.
 				processChainConnected(store, false, true);
+				// Fork-tip sweep while the chain lock is held: a parallel
+				// branch that arrived earlier (or whose proposer was stalled)
+				// may never see another arrival of its tip, so one-shot
+				// shouldAdoptBranch at connect time is not enough to converge
+				// after a first-wins split. Re-evaluate any local divergent
+				// tips against fork choice on an interval instead.
+				maybeReconcileParallelBranches(store);
 				store.deleteLockobject(LOCKID);
 				if (watch.elapsed(TimeUnit.MILLISECONDS) > 1000) {
 					log.info("updateChain time {} ms.", watch.elapsed(TimeUnit.MILLISECONDS));
@@ -832,6 +869,258 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			}
 
 		}
+	}
+
+	/** Confirmed blocks walked back from the tip when collecting divergent seeds. */
+	static final int RECONCILE_LOOKBACK = 64;
+
+	/** Max reward-chain steps walked from a seed to its branch tip. */
+	static final int RECONCILE_BRANCH_TIP_MAX = 256;
+
+	/**
+	 * Background sweep over local divergent reward-chain tips: after a
+	 * first-wins split, losing siblings are stored once and never re-delivered,
+	 * so a node can stay on the wrong branch indefinitely even though it has
+	 * both branches and GHOST would prefer the other. Seeds are (a) the current
+	 * GHOST head when it is not the confirmed tip, and (b) non-canonical reward
+	 * children of the last {@link #RECONCILE_LOOKBACK} confirmed blocks. Each
+	 * seed is walked to its branch tip; a tip is adopted when it is the GHOST
+	 * head or wins {@code shouldAdoptBranch}, subject to the same
+	 * finalized/justified/shorter-branch guards as {@link #connectRewardBlock}.
+	 * At most one adoption per pass. All failures are swallowed — the next
+	 * interval retries. Public so tests can invoke a pass without the gate.
+	 */
+	public void reconcileParallelBranches(BlockStoreInterface store) {
+		try {
+			net.bigtangle.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
+			net.bigtangle.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
+			if (ghost == null || casper == null || store == null) {
+				return;
+			}
+			TXReward confirmed = cacheBlockService.getMaxConfirmedReward(store);
+			if (confirmed == null) {
+				return;
+			}
+			Block head = store.get(confirmed.getBlockHash());
+			if (head == null) {
+				return;
+			}
+			long totalValidators = 0;
+			try {
+				totalValidators = store.getActiveStakeDeposits().size();
+			} catch (Exception e) {
+				log.debug("active validator count failed: {}", e.getMessage());
+			}
+			if (totalValidators <= 0) {
+				return;
+			}
+			Sha256Hash ghostHead = null;
+			try {
+				Sha256Hash root = ghost.getDagRoot(store);
+				ghostHead = ghost.executeGhost(root, store);
+			} catch (Exception e) {
+				log.debug("ghost head for reconcile failed: {}", e.getMessage());
+			}
+			java.util.LinkedHashSet<Sha256Hash> seeds = new java.util.LinkedHashSet<>();
+			if (ghostHead != null && !ghostHead.equals(head.getHash())) {
+				seeds.add(ghostHead);
+			}
+			// Divergent reward children of the recent confirmed path: at each
+			// node, skip the child we came from (the canonical continuation)
+			// and seed every sibling recorded in txreward.
+			Sha256Hash cursor = head.getHash();
+			Sha256Hash pathChild = null;
+			for (int i = 0; i <= RECONCILE_LOOKBACK && cursor != null; i++) {
+				try {
+					for (Sha256Hash child : store.getRewardChainChildren(cursor)) {
+						if (child.equals(pathChild)) {
+							continue;
+						}
+						seeds.add(child);
+					}
+					Block b = store.get(cursor);
+					if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+						break;
+					}
+					RewardInfo ri = new RewardInfo().parseChecked(b.getTransactions().get(0).getData());
+					Sha256Hash prev = ri != null ? ri.getPrevRewardHash() : null;
+					if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
+						break;
+					}
+					pathChild = cursor;
+					cursor = prev;
+				} catch (Exception e) {
+					log.debug("reconcile seed walk failed at {}: {}", cursor, e.getMessage());
+					break;
+				}
+			}
+			if (seeds.isEmpty()) {
+				return;
+			}
+			ServiceVerifyReward serviceVerifyReward = new ServiceVerifyReward(serverConfiguration,
+					networkParameters, cacheBlockService, jsonmapper, mempoolService);
+			serviceVerifyReward.setSolidifyStoreSupplier(() -> {
+				try {
+					return storeService.getStore();
+				} catch (Exception e) {
+					return null;
+				}
+			});
+			serviceVerifyReward.setCasperServiceProvider(casperServiceProvider);
+			serviceVerifyReward.setRandaoServiceProvider(randaoServiceProvider);
+			serviceVerifyReward.setSlotServiceProvider(slotServiceProvider);
+			for (Sha256Hash seed : seeds) {
+				Sha256Hash candidate = walkBranchTip(seed, store, ghost);
+				if (candidate == null || candidate.equals(head.getHash())) {
+					continue;
+				}
+				// Candidate already on the confirmed chain (ancestor/equal): nothing to adopt.
+				if (casper.descendsFrom(head.getHash(), candidate, store)) {
+					continue;
+				}
+				if (ghost.isRejected(candidate)) {
+					continue;
+				}
+				// Order/tally first: both directions are antisymmetric, so two
+				// passes cannot flip. The GHOST-head short-circuit alone is NOT
+				// safe: pass N may adopt the GHOST head while order elects the
+				// current tip, then pass N+1 adopts by order — a permanent
+				// oscillation. GHOST only breaks ties when order is inconclusive.
+				boolean adoptedViaShouldAdoptBranch = ghost.shouldAdoptBranch(
+						store, head.getHash(), candidate, totalValidators);
+				boolean adopt = adoptedViaShouldAdoptBranch;
+				if (!adopt && candidate.equals(ghostHead)) {
+					// GHOST names the candidate but order/tallies did not elect
+					// it. Adopt only when order does NOT elect the current tip
+					// over the candidate (reverse check): if it does, keep the
+					// tip — that is the deterministic order winner.
+					boolean orderKeepsCurrent = ghost.shouldAdoptBranch(
+							store, candidate, head.getHash(), totalValidators);
+					adopt = !orderKeepsCurrent;
+				}
+				if (!adopt) {
+					continue;
+				}
+				Block candBlock = store.get(candidate);
+				if (candBlock == null) {
+					continue;
+				}
+				long candCl;
+				long headCl;
+				try {
+					candCl = store.getRewardChainLength(candidate);
+					headCl = store.getRewardChainLength(head.getHash());
+				} catch (Exception e) {
+					log.debug("reconcile chainlength read failed: {}", e.getMessage());
+					continue;
+				}
+				boolean shorterBranch = candCl >= 0 && headCl >= 0 && candCl < headCl;
+				// GHOST naming a shorter tip alone must never discard confirmed
+				// length (the candidate=ghostHead path above sets adopt=true with
+				// no length check, and justified=genesis makes the veto below a
+				// no-op). Only a shouldAdoptBranch win — a stake supermajority on
+				// the shorter branch — may reorg downward; that is the attested
+				// shorter-branch case mirrored from connectRewardBlock.
+				if (shorterBranch && !adoptedViaShouldAdoptBranch) {
+					log.debug("reconcile refuse {}: cl {} < tip cl {} (ghost-head path cannot discard length)",
+							candidate, candCl, headCl);
+					continue;
+				}
+				net.bigtangle.server.service.CasperService.Checkpoint finalized = casper
+						.getLastFinalizedCheckpoint(store);
+				boolean anchorKnown = finalized != null && store.get(finalized.getBlockHash()) != null;
+				if (anchorKnown && !casper.descendsFrom(candidate, finalized.getBlockHash(), store)) {
+					log.debug("reconcile refuse {}: does not descend from finalized epoch {}",
+							candidate, finalized.getEpoch());
+					continue;
+				}
+				net.bigtangle.server.service.CasperService.Checkpoint justified = casper
+						.getJustifiedCheckpoint();
+				boolean justifiedKnown = justified != null && store.get(justified.getBlockHash()) != null;
+				if (justifiedKnown && !casper.descendsFrom(candidate, justified.getBlockHash(), store)) {
+					log.debug("reconcile refuse {}: does not descend from justified epoch {}",
+							candidate, justified.getEpoch());
+					continue;
+				}
+				if (shorterBranch && !justifiedKnown) {
+					log.debug("reconcile refuse {}: cl {} < tip cl {} without known justified checkpoint",
+							candidate, candCl, headCl);
+					continue;
+				}
+				java.util.List<BlockStoreInterface> prewarmStores = new java.util.ArrayList<>();
+				try {
+					int n = Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors() - 1));
+					for (int i = 0; i < n; i++) {
+						prewarmStores.add(storeService.getStore());
+					}
+				} catch (Exception e) {
+					log.debug("prewarm store open failed: {}", e.getMessage());
+					prewarmStores.clear();
+				}
+				try {
+					Sha256Hash rejectedBlock = serviceVerifyReward.handleNewBestChain(candBlock, store,
+							prewarmStores);
+					if (rejectedBlock != null) {
+						ghost.rejectBlock(rejectedBlock);
+						log.warn("reconcile: quarantined invalid block {} (reward reconnect failed); "
+								+ "trying next seed", rejectedBlock);
+						continue;
+					}
+				} finally {
+					for (BlockStoreInterface s : prewarmStores) {
+						try {
+							s.close();
+						} catch (Exception ignore) {
+						}
+					}
+				}
+				if (adoptedViaShouldAdoptBranch) {
+					// Mirror connectRewardBlock: drop checkpoints on the abandoned
+					// minority branch only — never below the justified anchor and
+					// never a finalized checkpoint (see CasperService).
+					try {
+						long keepFrom = 1L;
+						if (justified != null) {
+							keepFrom = justified.getEpoch() + 1L;
+						}
+						casper.invalidateCheckpointsFrom(keepFrom, store);
+					} catch (Exception e) {
+						log.debug("checkpoint invalidation after reconcile failed: {}", e.getMessage());
+					}
+				}
+				log.info("reconcile: adopted divergent tip {} (cl {}) over confirmed {} (cl {})",
+						candidate, candCl, head.getHash(), headCl);
+				return; // one adoption per pass
+			}
+		} catch (Exception e) {
+			log.debug("reconcileParallelBranches failed: {}", e.getMessage());
+		}
+	}
+
+	/**
+	 * Follow the highest-hash non-rejected reward-chain child from
+	 * {@code start} up to {@link #RECONCILE_BRANCH_TIP_MAX} steps; returns
+	 * {@code start} when it is already a tip.
+	 */
+	private Sha256Hash walkBranchTip(Sha256Hash start, BlockStoreInterface store,
+			net.bigtangle.server.service.GhostService ghost) throws BlockStoreException {
+		Sha256Hash cur = start;
+		for (int i = 0; i < RECONCILE_BRANCH_TIP_MAX; i++) {
+			// getRewardChainChildren is ORDER BY blockhash DESC: first match wins.
+			Sha256Hash best = null;
+			for (Sha256Hash c : store.getRewardChainChildren(cur)) {
+				if (ghost.isRejected(c)) {
+					continue;
+				}
+				best = c;
+				break;
+			}
+			if (best == null) {
+				return cur;
+			}
+			cur = best;
+		}
+		return cur;
 	}
 
 	private void logConnectPhase(String phase, Block block, long startMs) {

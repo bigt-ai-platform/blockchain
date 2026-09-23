@@ -551,20 +551,33 @@ public class GhostService {
         }
     }
 
-    /**
-     * TRUE LMD reconciliation decision: should the branch ending at
-     * {@code candidateTip} replace the branch ending at {@code currentTip}?
-     *
-     * <p>Per validator, the vote belongs to whichever branch carries its
-     * HIGHEST-slot attestation (latest vote wins, Ethereum LMD rule). Branch-
-     * local counting is ambiguous — a validator that switched sides leaves
-     * votes in BOTH histories, so two branches can each claim 2 of 3 voters
-     * (observed: 49 adoption reversions). Slot comparison makes the tallies
-     * globally consistent: a validator contributes to exactly one branch.
-     *
-     * @return true when the candidate holds strictly more latest-votes than
-     *         the current branch AND a strict majority of {@code totalValidators}
-     */
+	/**
+	 * TRUE LMD reconciliation decision: should the branch ending at
+	 * {@code candidateTip} replace the branch ending at {@code currentTip}?
+	 *
+	 * <p>Per validator, the vote belongs to whichever branch carries its
+	 * HIGHEST-slot attestation (latest vote wins, Ethereum LMD rule). Branch-
+	 * local counting is ambiguous — a validator that switched sides leaves
+	 * votes in BOTH histories, so two branches can each claim 2 of 3 voters
+	 * (observed: 49 adoption reversions). Slot comparison makes the tallies
+	 * globally consistent: a validator contributes to exactly one branch.
+	 *
+	 * <p>Supermajority of latest votes decides when one side holds it. When
+	 * NEITHER side does — the permanent-deadlock case after a first-wins
+	 * split: each branch carries roughly its own camp's votes, and both
+	 * branches embed the same gossip votes at equal slots, so the tallies TIE
+	 * — the old rule {@code candTally > curTally && supermajority} adopted
+	 * NOTHING and the mesh stayed forked forever (prod three-way split, each
+	 * node confirming a different sibling at chainlength 63965). The tie is
+	 * broken by a deterministic fork-sibling order every node computes
+	 * identically (see {@link #preferCandidate}), so all sides converge on the
+	 * SAME branch; supermajority above still overrides it.
+	 *
+	 * @return true when the candidate holds strictly more latest-votes than
+	 *         the current branch AND a strict majority of {@code totalValidators},
+	 *         or neither side has a supermajority and the candidate wins the
+	 *         deterministic fork order.
+	 */
     public boolean shouldAdoptBranch(BlockStoreInterface store, Sha256Hash currentTip,
             Sha256Hash candidateTip, long totalValidators) {
         Map<String, AttestationData> cur = latestEmbeddedVotes(currentTip, store);
@@ -596,10 +609,213 @@ public class GhostService {
                 curTally++;
             }
         }
-        boolean wins = candTally > curTally && candTally * 2 > totalValidators;
-        log.info("branch reconciliation check: candidate={} current={} total={} → adopt={}",
-                candTally, curTally, totalValidators, wins);
+        boolean forkOrder = false;
+        if (!supermajority(candTally, curTally, totalValidators)) {
+            // No stake supermajority either way: consult the deterministic
+            // fork order (walks back to the split — only when it can matter).
+            Boolean preferred = preferCandidate(store, currentTip, candidateTip);
+            forkOrder = preferred != null && preferred;
+        }
+        boolean wins = decideAdopt(candTally, curTally, totalValidators, forkOrder);
+        log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt={}",
+                candTally, curTally, totalValidators, forkOrder, wins);
         return wins;
+    }
+
+    /** True when either side holds a strict supermajority of {@code totalValidators}. */
+    private static boolean supermajority(int candTally, int curTally, long totalValidators) {
+        return (candTally > curTally && candTally * 2L > totalValidators)
+                || (curTally > candTally && curTally * 2L > totalValidators);
+    }
+
+    /**
+     * The adoption decision once both branches' latest-vote tallies and the
+     * (optional) deterministic fork order are known. Package-visible for unit
+     * tests.
+     *
+     * <p>Rules, in order:
+     * <ol>
+     * <li>candidate supermajority → adopt;</li>
+     * <li>current supermajority → keep;</li>
+     * <li>neither → {@code forkOrder} (the deterministic sibling order; both
+     * sides of a split compute it identically, so the mesh converges to one
+     * branch instead of staying forked).</li>
+     * </ol>
+     */
+    static boolean decideAdopt(int candTally, int curTally, long totalValidators, boolean forkOrder) {
+        if (candTally > curTally && candTally * 2L > totalValidators) {
+            return true;
+        }
+        if (curTally > candTally && curTally * 2L > totalValidators) {
+            return false;
+        }
+        return forkOrder;
+    }
+
+    /** Max reward-chain steps walked back when locating a fork point. */
+    public static final int FORK_POINT_MAX_STEPS = 4096;
+
+    /**
+     * The two reward siblings immediately after the common ancestor of two
+     * diverging branches, plus the split block itself. Public so cross-package
+     * integration tests can assert the order direction directly.
+     */
+    public static final class ForkPoint {
+        final Sha256Hash split;
+        final Sha256Hash currentSibling;
+        final Sha256Hash candidateSibling;
+
+        ForkPoint(Sha256Hash split, Sha256Hash currentSibling, Sha256Hash candidateSibling) {
+            this.split = split;
+            this.currentSibling = currentSibling;
+            this.candidateSibling = candidateSibling;
+        }
+
+        public Sha256Hash getSplit() {
+            return split;
+        }
+
+        public Sha256Hash getCurrentSibling() {
+            return currentSibling;
+        }
+
+        public Sha256Hash getCandidateSibling() {
+            return candidateSibling;
+        }
+    }
+
+    /**
+     * Locates the reward-chain split point of two tips and the first block each
+     * branch adds after it. Returns {@code null} when the tips are equal, one is
+     * an ancestor of the other (not divergent siblings), either is not in the
+     * reward chain, or the split is beyond {@code maxSteps}. Pure function over
+     * two lookup lambdas — public so tests can drive it without a store.
+     */
+    public static ForkPoint findForkPoint(Sha256Hash currentTip, Sha256Hash candidateTip,
+            java.util.function.Function<Sha256Hash, Long> chainLength,
+            java.util.function.Function<Sha256Hash, Sha256Hash> prevRewardHash,
+            int maxSteps) {
+        if (currentTip == null || candidateTip == null || currentTip.equals(candidateTip)) {
+            return null;
+        }
+        Long ca0 = chainLength.apply(currentTip);
+        Long cb0 = chainLength.apply(candidateTip);
+        if (ca0 == null || cb0 == null || ca0 < 0 || cb0 < 0) {
+            return null;
+        }
+        long ca = ca0;
+        long cb = cb0;
+        Sha256Hash a = currentTip;
+        Sha256Hash b = candidateTip;
+        int steps = 0;
+        while (ca > cb) {
+            a = prevRewardHash.apply(a);
+            if (a == null) return null;
+            ca--;
+            if (++steps > maxSteps) return null;
+        }
+        while (cb > ca) {
+            b = prevRewardHash.apply(b);
+            if (b == null) return null;
+            cb--;
+            if (++steps > maxSteps) return null;
+        }
+        Sha256Hash siblingCur = null;
+        Sha256Hash siblingCand = null;
+        while (!a.equals(b)) {
+            siblingCur = a;
+            siblingCand = b;
+            a = prevRewardHash.apply(a);
+            b = prevRewardHash.apply(b);
+            if (a == null || b == null) return null;
+            if (++steps > maxSteps) return null;
+        }
+        if (siblingCur == null || siblingCand == null) {
+            return null; // one tip is an ancestor of the other — not siblings
+        }
+        return new ForkPoint(a, siblingCur, siblingCand);
+    }
+
+    /**
+     * Deterministic preference for {@code candidateTip} over {@code currentTip}
+     * when no stake supermajority exists: {@code null} when no order applies
+     * (equal tips, ancestor relation, walk bound, or no live finality anchor),
+     * otherwise TRUE iff the candidate's branch wins the fork-sibling order —
+     * the block each branch adds after the split with the HIGHER hash, the same
+     * direction as {@link #executeGhost}'s equal-weight tie-break (children
+     * sorted by hash descending), so GHOST and reconciliation never disagree on
+     * a tie.
+     *
+     * <p>Two guards keep the order from doing anything stake-less history
+     * rewrites:
+     * <ul>
+     * <li>the split must lie at or above the live justified (else finalized)
+     * anchor, i.e. BOTH branches contain the anchor — a split below it is
+     * pre-finality history and never reordered;</li>
+     * <li>the candidate must be at least as long as the current tip — the order
+     * may pick between parallel branches, but never discards confirmed length
+     * (the monotone "shorter branch never reorgs" invariant).</li>
+     * </ul>
+     */
+    private Boolean preferCandidate(BlockStoreInterface store, Sha256Hash currentTip,
+            Sha256Hash candidateTip) {
+        try {
+            ForkPoint fp = findForkPoint(currentTip, candidateTip,
+                    h -> {
+                        try {
+                            return store.getRewardChainLength(h);
+                        } catch (Exception e) {
+                            return -1L;
+                        }
+                    },
+                    h -> {
+                        try {
+                            Block b = store.get(h);
+                            if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                                return null;
+                            }
+                            RewardInfo ri = new RewardInfo()
+                                    .parseChecked(b.getTransactions().get(0).getData());
+                            Sha256Hash prev = ri != null ? ri.getPrevRewardHash() : null;
+                            if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
+                                return null;
+                            }
+                            return prev;
+                        } catch (Exception e) {
+                            return null;
+                        }
+                    },
+                    FORK_POINT_MAX_STEPS);
+            if (fp == null) {
+                return null;
+            }
+            net.bigtangle.server.service.CasperService casper = casperService;
+            if (casper == null) {
+                return null;
+            }
+            net.bigtangle.server.service.CasperService.Checkpoint anchor = casper
+                    .getJustifiedCheckpoint(store);
+            if (anchor == null) {
+                anchor = casper.getLastFinalizedCheckpoint(store);
+            }
+            if (anchor == null || anchor.blockHash == null) {
+                return null;
+            }
+            // Both branches must contain the anchor: their common ancestor is
+            // the anchor itself or descends from it.
+            if (!casper.descendsFrom(fp.split, anchor.blockHash, store)) {
+                return null;
+            }
+            long curLen = store.getRewardChainLength(currentTip);
+            long candLen = store.getRewardChainLength(candidateTip);
+            if (candLen < 0 || curLen < 0 || candLen < curLen) {
+                return null;
+            }
+            return fp.candidateSibling.toString().compareTo(fp.currentSibling.toString()) > 0;
+        } catch (Exception e) {
+            log.debug("fork-order preference failed: {}", e.getMessage());
+            return null;
+        }
     }
 
     /**

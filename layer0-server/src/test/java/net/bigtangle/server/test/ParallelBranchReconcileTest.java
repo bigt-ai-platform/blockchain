@@ -1,0 +1,311 @@
+package net.bigtangle.server.test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import net.bigtangle.core.Block;
+import net.bigtangle.core.PQKey;
+import net.bigtangle.core.Sha256Hash;
+import net.bigtangle.core.StakeRecord;
+import net.bigtangle.core.TXReward;
+import net.bigtangle.core.UtilGeneseBlock;
+import net.bigtangle.server.service.GhostService;
+import net.bigtangle.server.service.StakeService;
+
+/**
+ * Deterministic fork-sibling order + background parallel-branch reconcile.
+ *
+ * <p>Production three-way split (2026-09-22): after a first-wins extend, each
+ * node confirmed a different sibling above a common ancestor. Supermajority of
+ * embedded latest-votes TIED (both branches embed the same gossip votes at
+ * equal slots), so {@code shouldAdoptBranch} adopted nothing forever, and
+ * losing siblings were never re-delivered. The fix: when neither side has a
+ * supermajority, break the tie with a deterministic fork-sibling order (higher
+ * first-divergent hash wins — same direction as GHOST's equal-weight
+ * tie-break), and re-evaluate local divergent tips on an interval via
+ * {@code BlockStoreService.reconcileParallelBranches}.
+ *
+ * <p>Covers: order antisymmetry (exactly one side wins when order applies),
+ * length guard (a shorter candidate never wins the order), and an explicit
+ * reconcile pass over a stored-but-unconfirmed sibling.
+ */
+public class ParallelBranchReconcileTest extends AbstractIntegrationTest {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private StakeService stakeService;
+
+    private List<PQKey> validators;
+
+    @Override
+    @BeforeEach
+    public void setUp() throws Exception {
+        super.setUp();
+        ghostService.restoreState();
+        casperService.restoreState();
+        validators = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            PQKey k = PQKey.createNew();
+            validators.add(k);
+            store.saveStakeDeposit(new StakeRecord(k.getPubKey(), StakeService.MIN_STAKE, k.getPubKeyHash()));
+            stakeService.activateValidator(k.getPubKey(), 0, store);
+        }
+    }
+
+    /** Builds a confirmed beacon chain of {@code n} beacons from genesis. */
+    private Block buildChain(int n, List<Block> out) throws Exception {
+        Sha256Hash prev = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+        Block head = null;
+        for (int i = 0; i < n; i++) {
+            head = makeRewardBlock(prev, prev, prev);
+            assertNotNull(head, "beacon " + i + " must be created");
+            out.add(head);
+            prev = head.getHash();
+        }
+        blockGraph.updateChain(false);
+        return head;
+    }
+
+    /**
+     * Builds a ONE-block sibling whose reward parent is {@code forkParent}
+     * (so it is a true reward-chain sibling of the next canonical block),
+     * using a stale DAG tip so it differs from the canonical continuation.
+     * One block keeps the length relationship exact: from A[3] the tip sits
+     * at cl 5 (equal to a 5-block A head — order-eligible), from A[2] at
+     * cl 4 (strictly shorter — order-ineligible). A 3-block builder made
+     * the "equal-length" tips longer than A, which is why the length guard
+     * refused every order comparison.
+     */
+    private List<Block> buildSiblingFrom(Block forkParent, Block staleTip) throws Exception {
+        List<Block> branch = new ArrayList<>();
+        Block b = makeRewardBlock(forkParent.getHash(), staleTip.getHash(), staleTip.getHash());
+        assertNotNull(b, "sibling beacon must be created");
+        branch.add(b);
+        blockGraph.updateChain(false);
+        return branch;
+    }
+
+    /** Casts validator attestation votes for the given beacon head (gossip view). */
+    private void attestTo(Sha256Hash head, PQKey k) throws Exception {
+        net.bigtangle.core.AttestationData att = new net.bigtangle.core.AttestationData();
+        att.setSlot(1);
+        att.setEpoch(0);
+        att.setSourceEpoch(0);
+        att.setTargetEpoch(0);
+        att.setBeaconBlockHash(head);
+        att.setValidatorPubkey(k.getPubKey());
+        att.setBlsPubkey(net.bigtangle.server.service.RandaoService.blsPubkey(k));
+        att.setSignature(net.bigtangle.server.service.RandaoService.blsSign(k, att.getMessageHash().getBytes()));
+        ghostService.processAttestation(att, store);
+    }
+
+    private long totalValidators() throws Exception {
+        return store.getActiveStakeDeposits().size();
+    }
+
+    /**
+     * Equal-length sibling: when embedded tallies cannot decide (no embedded
+     * votes / tie), the fork order must pick EXACTLY one side — never both
+     * (oscillation) and never neither (permanent split). The winner is the
+     * branch whose first block after the split has the higher hash.
+     */
+    @Test
+    public void equalLengthSiblingOrderIsAntisymmetric() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block aHead = buildChain(5, chainA);
+        assertEquals(5L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "precondition: chain A confirmed at cl 5");
+
+        // Gossip votes pin A in the in-memory fork-choice view so the equal-
+        // length sibling cannot flip the confirmed tip mid-build via the
+        // 50/50 GHOST hash tie-break; embedded tallies stay empty (votes are
+        // not yet sealed into SlotData), leaving the TIE case for order.
+        attestTo(aHead.getHash(), validators.get(0));
+        attestTo(aHead.getHash(), validators.get(1));
+
+        // Sibling of A[4]: extends A[3] (cl 4), one block at cl 5 —
+        // equal length, order-eligible (candLen >= curLen).
+        List<Block> branchB = buildSiblingFrom(chainA.get(3), chainA.get(0));
+        Block bTip = branchB.get(branchB.size() - 1);
+        assertFalse(bTip.getHash().equals(aHead.getHash()), "sibling must differ from A head");
+        assertEquals(5L, store.getRewardChainLength(bTip.getHash()),
+                "precondition: equal-length sibling tip at cl 5");
+
+        long total = totalValidators();
+        boolean adoptAB = ghostService.shouldAdoptBranch(store, aHead.getHash(), bTip.getHash(), total);
+        boolean adoptBA = ghostService.shouldAdoptBranch(store, bTip.getHash(), aHead.getHash(), total);
+
+        // Never both: that would oscillate every evaluation.
+        assertFalse(adoptAB && adoptBA,
+                "order must not prefer both sides (would oscillate): adoptAB=" + adoptAB
+                        + " adoptBA=" + adoptBA);
+
+        // Exactly one side when order applies (equal length above genesis
+        // anchor). If both are false, neither side won — permanent split.
+        assertTrue(adoptAB || adoptBA,
+                "equal-length sibling must resolve to exactly one winner via fork order");
+
+        // The winner must be the branch whose first block after the split has
+        // the higher hash — verify against findForkPoint directly.
+        GhostService.ForkPoint fp = GhostService.findForkPoint(aHead.getHash(), bTip.getHash(),
+                h -> {
+                    try {
+                        return store.getRewardChainLength(h);
+                    } catch (Exception e) {
+                        return -1L;
+                    }
+                },
+                h -> {
+                    try {
+                        Block b = store.get(h);
+                        if (b == null) {
+                            return null;
+                        }
+                        net.bigtangle.core.RewardInfo ri = new net.bigtangle.core.RewardInfo()
+                                .parseChecked(b.getTransactions().get(0).getData());
+                        Sha256Hash prev = ri != null ? ri.getPrevRewardHash() : null;
+                        return (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) ? null : prev;
+                    } catch (Exception e) {
+                        return null;
+                    }
+                },
+                GhostService.FORK_POINT_MAX_STEPS);
+        assertNotNull(fp, "tips must diverge at a split point");
+        boolean bWinsOrder = fp.getCandidateSibling().toString()
+                .compareTo(fp.getCurrentSibling().toString()) > 0;
+        assertEquals(bWinsOrder, adoptAB,
+                "shouldAdoptBranch(A→B) must match the higher-fork-sibling order");
+        assertEquals(!bWinsOrder, adoptBA,
+                "shouldAdoptBranch(B→A) must be the complement (antisymmetry)");
+    }
+
+    /**
+     * A shorter candidate (cl 4 &lt; tip cl 5) is order-ineligible: the length
+     * guard refuses the order, so the confirmed tip must never be displaced by
+     * it — even though the reverse direction (longer candidate) may prefer the
+     * confirmed tip.
+     */
+    @Test
+    public void shorterSiblingIsOrderIneligible() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block aHead = buildChain(5, chainA);
+
+        // Pin GHOST to A before building the shorter sibling: without votes,
+        // ghostWinsForkChoice's equal-weight hash tie-break is ~50/50 and
+        // can auto-adopt the shorter branch mid-build (justified=genesis),
+        // flipping the confirmed tip and inverting the order comparison.
+        attestTo(aHead.getHash(), validators.get(0));
+        attestTo(aHead.getHash(), validators.get(1));
+
+        // Sibling extending A[2] (cl 3): one block at cl 4 < tip 5.
+        List<Block> branchB = buildSiblingFrom(chainA.get(2), chainA.get(0));
+        Block b1 = branchB.get(0);
+        assertEquals(4L, store.getRewardChainLength(b1.getHash()),
+                "precondition: sibling tip sits at cl 4");
+        assertEquals(5L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "precondition: shorter sibling was not auto-adopted during build");
+
+        long total = totalValidators();
+        // Shorter candidate vs confirmed tip: order ineligible + no embedded
+        // supermajority → must NOT adopt (would discard confirmed length).
+        assertFalse(ghostService.shouldAdoptBranch(store, aHead.getHash(), b1.getHash(), total),
+                "a shorter sibling must never displace the confirmed tip via order");
+        // Reverse direction: A (longer) over B (shorter) may win order — only
+        // the direction that matters for monotonicity is asserted: B never
+        // overtakes A.
+        TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+        assertEquals(aHead.getHash(), tip.getBlockHash(), "confirmed tip unchanged after evaluation");
+        assertEquals(5L, tip.getChainLength(), "confirmed chainlength unchanged");
+    }
+
+    /**
+     * Explicit reconcile pass over a stored-but-unconfirmed equal-length
+     * sibling: the sweep must find the divergent seed (non-canonical reward
+     * child of the recent confirmed path), walk it to its tip, and adopt it
+     * when the fork order says so — or leave the tip alone when it does not.
+     * Either way the pass must complete without throwing and without
+     * discarding confirmed length.
+     */
+    @Test
+    public void reconcilePassResolvesEqualLengthSiblingWithoutLosingLength() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block aHead = buildChain(5, chainA);
+        // Pin A so the equal-length sibling cannot flip the tip mid-build
+        // (GHOST hash tie-break); the sibling stays a parallel branch.
+        attestTo(aHead.getHash(), validators.get(0));
+        attestTo(aHead.getHash(), validators.get(1));
+        List<Block> branchB = buildSiblingFrom(chainA.get(3), chainA.get(0));
+        Block bTip = branchB.get(branchB.size() - 1);
+
+        long beforeCl = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
+        assertEquals(5L, beforeCl, "precondition: confirmed at cl 5");
+
+        blockGraph.reconcileParallelBranches(store);
+
+        TXReward after = cacheBlockService.getMaxConfirmedReward(store);
+        assertTrue(after.getChainLength() >= beforeCl,
+                "reconcile must never discard confirmed length: " + after.getChainLength()
+                        + " < " + beforeCl);
+        // Tip is either still A or moved to the order-winning sibling branch
+        // (both are valid resolutions of the tie) — but it must be one of the
+        // two branch tips, never a mid-branch or unknown block.
+        boolean stillA = after.getBlockHash().equals(aHead.getHash());
+        boolean movedToB = after.getBlockHash().equals(bTip.getHash());
+        assertTrue(stillA || movedToB,
+                "reconcile tip must be A head or B tip, got " + after.getBlockHash());
+        if (movedToB) {
+            assertEquals(5L, after.getChainLength(), "equal-length adoption keeps cl 5");
+            assertFalse(getBlockEvaluation(aHead.getHash(), store).isConfirmed(),
+                    "displaced A head must be unconfirmed after adoption");
+        }
+    }
+
+    /**
+     * A ghost-pinned winning branch (2/3 gossip votes on A, equal-length
+     * sibling present) must remain adoptable through the reconcile path when
+     * GHOST names it — the sweep is a recovery mechanism, not a way to lose
+     * the attested head when order disagrees without cause. Here GHOST names
+     * A (votes), so reconcile must not require order to keep A when A is
+     * already confirmed: candidate B wins order only if its sibling hash is
+     * higher; if order picks B, that is a legitimate deterministic resolution
+     * of the tie (same on every node). Assert only the invariants: no length
+     * loss, tip is a real branch tip.
+     */
+    @Test
+    public void reconcileUnderGossipPinKeepsTipOnARealBranchTip() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block aHead = buildChain(5, chainA);
+        // Pin A before building the equal-length sibling so the confirmed tip
+        // cannot flip to a longer accidental branch mid-build (the GHOST
+        // hash tie-break is ~50/50 with no votes).
+        attestTo(aHead.getHash(), validators.get(0));
+        attestTo(aHead.getHash(), validators.get(1));
+        List<Block> branchB = buildSiblingFrom(chainA.get(3), chainA.get(0));
+        Block bTip = branchB.get(branchB.size() - 1);
+        assertEquals(5L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "precondition: confirmed stays at cl 5 after equal-length sibling build");
+        Sha256Hash ghostHead = ghostService.executeGhost(ghostService.getDagRoot(store), store);
+        assertEquals(aHead.getHash(), ghostHead, "Gossip votes pin GHOST to A's head");
+
+        long beforeCl = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
+        blockGraph.reconcileParallelBranches(store);
+        TXReward after = cacheBlockService.getMaxConfirmedReward(store);
+
+        assertTrue(after.getChainLength() >= beforeCl, "no confirmed length lost");
+        assertTrue(after.getBlockHash().equals(aHead.getHash())
+                || after.getBlockHash().equals(bTip.getHash()),
+                "tip stays on a real branch tip: " + after.getBlockHash());
+        // A second pass must be a no-op (idempotent — no oscillation).
+        Sha256Hash tipAfterFirst = after.getBlockHash();
+        blockGraph.reconcileParallelBranches(store);
+        assertEquals(tipAfterFirst, cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
+                "second reconcile pass must not flip the tip (no oscillation)");
+    }
+}

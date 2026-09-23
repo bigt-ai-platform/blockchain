@@ -89,7 +89,12 @@ public class UnsolidWinnerRetryIT extends AbstractIntegrationTest {
 
     /**
      * Builds a shorter sibling branch (3 beacons from an older point of
-     * chainA, tip below chain A's tip so the pipeline never auto-adopts it).
+     * chainA, tip at cl 5 below chain A's cl 6). The caller must pin GHOST
+     * to chain A first (attestTo aHead): without votes,
+     * ghostWinsForkChoice's equal-weight hash tie-break is ~50/50 and can
+     * auto-adopt the shorter sibling mid-build (justified=genesis opens the
+     * shorter-justified path), which would break the "sibling stays
+     * unconfirmed until driven" precondition.
      */
     private List<Block> buildSiblingBranch(List<Block> chainA) throws Exception {
         Sha256Hash staleTip = chainA.get(0).getHash();
@@ -173,6 +178,10 @@ public class UnsolidWinnerRetryIT extends AbstractIntegrationTest {
     public void solidBranchAdoptsAndStabilizes() throws Exception {
         List<Block> chainA = new ArrayList<>();
         Block aHead = buildChain(6, chainA);
+        // Pin GHOST to A during sibling build so the shorter sibling is never
+        // auto-adopted by ghostWinsForkChoice's ~50/50 equal-weight hash
+        // tie-break; it stays stored-but-unconfirmed until driven below.
+        attestTo(aHead.getHash());
         List<Block> branch = buildSiblingBranch(chainA);
         Block b3 = branch.get(2);
         assertFalse(b3.getHash().equals(aHead.getHash()), "branch B must fork from chain A");

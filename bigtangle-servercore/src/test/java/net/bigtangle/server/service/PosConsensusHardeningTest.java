@@ -371,4 +371,144 @@ public class PosConsensusHardeningTest {
         assertTrue(ValidatorDutyService.isFinalityLagging(891, 900));
         assertTrue(ValidatorDutyService.isFinalityLagging(365, 900));
     }
+
+    // ---- Adoption decision: supermajority first, then deterministic fork order ----
+
+    @Test
+    public void decideAdoptCandidateSupermajorityWins() {
+        // 2 of 3 validators: strict majority AND supermajority of total.
+        assertTrue(GhostService.decideAdopt(2, 1, 3, false),
+                "candidate supermajority adopts even when fork order disagrees");
+        assertTrue(GhostService.decideAdopt(3, 0, 3, false));
+    }
+
+    @Test
+    public void decideAdoptCurrentSupermajorityKeeps() {
+        assertFalse(GhostService.decideAdopt(1, 2, 3, true),
+                "current supermajority keeps the branch even when fork order prefers the candidate");
+        assertFalse(GhostService.decideAdopt(0, 3, 3, true));
+    }
+
+    @Test
+    public void decideAdoptTieUsesForkOrder() {
+        // The permanent-deadlock case: equal tallies, neither side supermajority.
+        assertTrue(GhostService.decideAdopt(1, 1, 3, true),
+                "tie + fork order prefers candidate → adopt (converges the mesh)");
+        assertFalse(GhostService.decideAdopt(1, 1, 3, false),
+                "tie + fork order prefers current → keep");
+        assertTrue(GhostService.decideAdopt(0, 0, 3, true),
+                "empty tie still follows fork order");
+        assertFalse(GhostService.decideAdopt(0, 0, 3, false));
+    }
+
+    @Test
+    public void decideAdoptNoSupermajorityUsesForkOrder() {
+        // cand has more votes but neither side is a supermajority of 3
+        // (1*2 = 2 <= 3): fork order decides, not the raw count.
+        assertTrue(GhostService.decideAdopt(1, 0, 3, true));
+        assertFalse(GhostService.decideAdopt(1, 0, 3, false));
+        // 2 of 3 IS a supermajority of 3 (2*2=4 > 3): order is overridden.
+        assertTrue(GhostService.decideAdopt(2, 0, 3, false));
+        assertFalse(GhostService.decideAdopt(0, 2, 3, true));
+    }
+
+    // ---- Fork-sibling order: walk to the split, higher first-divergent hash wins ----
+
+    /** Minimal reward-chain fixture: g -> a1 -> a2, g -> b1 (sibling split at g). */
+    private static java.util.function.Function<Sha256Hash, Long> lengths(
+            java.util.Map<Sha256Hash, Long> m) {
+        return m::get;
+    }
+
+    private static java.util.function.Function<Sha256Hash, Sha256Hash> prevs(
+            java.util.Map<Sha256Hash, Sha256Hash> m) {
+        return m::get;
+    }
+
+    @Test
+    public void findForkPointReturnsSplitAndSiblings() {
+        java.util.Map<Sha256Hash, Long> cl = new java.util.HashMap<>();
+        java.util.Map<Sha256Hash, Sha256Hash> prev = new java.util.HashMap<>();
+        cl.put(h(0), 0L);
+        cl.put(h(1), 1L); // a1
+        cl.put(h(2), 2L); // a2 (current tip)
+        cl.put(h(3), 1L); // b1 (candidate tip)
+        prev.put(h(1), h(0));
+        prev.put(h(2), h(1));
+        prev.put(h(3), h(0));
+
+        GhostService.ForkPoint fp = GhostService.findForkPoint(h(2), h(3), lengths(cl), prevs(prev),
+                GhostService.FORK_POINT_MAX_STEPS);
+        assertNotNull(fp, "diverging tips must yield a fork point");
+        assertEquals(h(0), fp.split, "split is the common ancestor");
+        assertEquals(h(1), fp.currentSibling, "current branch's first block after the split");
+        assertEquals(h(3), fp.candidateSibling, "candidate branch's first block after the split");
+    }
+
+    @Test
+    public void findForkPointIsAntisymmetric() {
+        java.util.Map<Sha256Hash, Long> cl = new java.util.HashMap<>();
+        java.util.Map<Sha256Hash, Sha256Hash> prev = new java.util.HashMap<>();
+        cl.put(h(0), 0L);
+        cl.put(h(1), 1L);
+        cl.put(h(2), 2L);
+        cl.put(h(3), 1L);
+        prev.put(h(1), h(0));
+        prev.put(h(2), h(1));
+        prev.put(h(3), h(0));
+
+        GhostService.ForkPoint ab = GhostService.findForkPoint(h(2), h(3), lengths(cl), prevs(prev),
+                GhostService.FORK_POINT_MAX_STEPS);
+        GhostService.ForkPoint ba = GhostService.findForkPoint(h(3), h(2), lengths(cl), prevs(prev),
+                GhostService.FORK_POINT_MAX_STEPS);
+        assertNotNull(ab);
+        assertNotNull(ba);
+        assertEquals(ab.split, ba.split, "same split from either direction");
+        assertEquals(ab.currentSibling, ba.candidateSibling, "sibling roles swap under antisymmetry");
+        assertEquals(ab.candidateSibling, ba.currentSibling);
+    }
+
+    @Test
+    public void findForkPointNullWhenEqualOrAncestor() {
+        java.util.Map<Sha256Hash, Long> cl = new java.util.HashMap<>();
+        java.util.Map<Sha256Hash, Sha256Hash> prev = new java.util.HashMap<>();
+        cl.put(h(0), 0L);
+        cl.put(h(1), 1L);
+        cl.put(h(2), 2L);
+        prev.put(h(1), h(0));
+        prev.put(h(2), h(1));
+
+        assertNull(GhostService.findForkPoint(h(2), h(2), lengths(cl), prevs(prev),
+                GhostService.FORK_POINT_MAX_STEPS), "equal tips are not a fork");
+        assertNull(GhostService.findForkPoint(h(2), h(1), lengths(cl), prevs(prev),
+                GhostService.FORK_POINT_MAX_STEPS), "ancestor relation is not a sibling fork");
+        assertNull(GhostService.findForkPoint(h(1), h(2), lengths(cl), prevs(prev),
+                GhostService.FORK_POINT_MAX_STEPS), "ancestor relation is not a sibling fork (reversed)");
+        assertNull(GhostService.findForkPoint(null, h(1), lengths(cl), prevs(prev),
+                GhostService.FORK_POINT_MAX_STEPS), "null tip yields no fork point");
+    }
+
+    @Test
+    public void findForkPointNullWhenUnknownOrBeyondBound() {
+        java.util.Map<Sha256Hash, Long> cl = new java.util.HashMap<>();
+        java.util.Map<Sha256Hash, Sha256Hash> prev = new java.util.HashMap<>();
+        cl.put(h(0), 0L);
+        cl.put(h(1), 1L);
+        prev.put(h(1), h(0));
+
+        // Unknown tip (no chainlength row).
+        assertNull(GhostService.findForkPoint(h(1), h(99), lengths(cl), prevs(prev),
+                GhostService.FORK_POINT_MAX_STEPS), "unknown candidate yields no fork point");
+
+        // Walk bound: equalize needs 10 steps but bound is 5.
+        java.util.Map<Sha256Hash, Long> cl2 = new java.util.HashMap<>();
+        java.util.Map<Sha256Hash, Sha256Hash> prev2 = new java.util.HashMap<>();
+        cl2.put(h(0), 0L);
+        for (int i = 1; i <= 10; i++) {
+            cl2.put(h(i), (long) i);
+            prev2.put(h(i), h(i - 1));
+        }
+        assertNull(GhostService.findForkPoint(h(10), h(0), lengths(cl2), prevs(prev2), 5),
+                "beyond the step bound the walk must not report a split");
+    }
 }

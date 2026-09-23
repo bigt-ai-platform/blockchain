@@ -308,6 +308,12 @@ public abstract class AbstractIntegrationTest {
 		long setupStart = System.nanoTime();
 		Utils.unsetMockClock();
 		scheduleConfiguration.setInitSync(false);
+		// Disable the automatic parallel-branch reconcile sweep: tests assert on
+		// the confirmed chain as they left it and invoke
+		// blockGraph.reconcileParallelBranches(store) explicitly when a pass is
+		// wanted. Without this, a background updateChain tick could reorg under
+		// a test mid-assertion.
+		blockGraph.setReconcileMinIntervalMs(0);
 		store = storeService.getStore();
 		resetStore();
 		// Use deterministic genesis key that matches TestParams.genesisPub

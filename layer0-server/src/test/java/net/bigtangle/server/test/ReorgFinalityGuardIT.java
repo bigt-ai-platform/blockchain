@@ -215,6 +215,14 @@ public class ReorgFinalityGuardIT extends AbstractIntegrationTest {
         attestTo(bHead.getHash(), validators.get(1));
         blockGraph.processChainConnected(store, false, false);
         blockGraph.updateChain(false);
+        // connectBranchStep already drained the queue (each B block was stored
+        // as an unconfirmed parallel branch), and the automatic reconcile sweep
+        // is disabled in tests — so processChainConnected after attestTo is a
+        // no-op. Drive one explicit reconcile pass so the 2/3 gossip votes
+        // actually re-rank the fork choice the way the production 15 s sweep
+        // would. Without this the assertion only passes when the GHOST
+        // equal-weight hash tie-break happened to prefer B during the build.
+        blockGraph.reconcileParallelBranches(store);
 
         TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
         assertEquals(bHead.getHash(), tip.getBlockHash(),
@@ -252,9 +260,12 @@ public class ReorgFinalityGuardIT extends AbstractIntegrationTest {
         assertFalse(bHead.getHash().equals(aHead.getHash()), "fork B must differ from chain A");
         attestTo(bHead.getHash(), validators.get(0));
         attestTo(bHead.getHash(), validators.get(1));
-        // Final evaluation; the guard must still refuse.
+        // Final evaluation; the guard must still refuse. Explicit reconcile
+        // mirrors the production sweep so the same fork-choice code path that
+        // would try to adopt B is exercised against the finality veto.
         blockGraph.processChainConnected(store, false, false);
         blockGraph.updateChain(false);
+        blockGraph.reconcileParallelBranches(store);
 
         TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
         assertEquals(aHead.getHash(), tip.getBlockHash(),
