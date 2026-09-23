@@ -211,17 +211,20 @@ public class SyncBlockService {
 			log.debug(" Start SyncBlockService startInit: ");
 			cleanupChainBlockQueue(store);
 			store.deleteAllLockobject();
-			syncChain(-1l, true, store);
-			// Bulk repair BEFORE the reactive walk (same ordering as
-			// startSingleProcessDo). blocksFromChainLength only serves blocks
-			// already height-assigned on the remote, so referenced transfer
-			// blocks are routinely absent after the chain pull — and
-			// requestMissingReferenced then fetched them one HTTP round-trip
-			// per hash (hours on a cold node while serviceReady stays false).
-			// The paged non-chain pull covers them in bulk; the per-hash walk
-			// below only handles the leftovers.
+			// BULK NON-CHAIN REPAIR FIRST (same ordering as
+			// startSingleProcessDo). blocksFromChainLength only serves blocks the
+			// remote has already height-assigned; the beacon-referenced transfer
+			// blocks are routinely absent after a chain pull, so pulling the chain
+			// first makes every beacon defer ("awaiting referenced blocks") and the
+			// per-page connect work pathologically slow — the non-chain bulk pass
+			// that supplies those references then only runs AFTER the whole chain
+			// download (hours on a cold node, serviceReady stuck false). Fetching
+			// the non-chain bulk first means the chain pull connects immediately;
+			// the per-hash walk below only handles the leftovers.
 			connectingOrphans(store);
 			syncNonChained(store);
+			syncChain(-1l, true, store);
+			connectingOrphans(store);
 			requestMissingReferenced(store);
 			blockgraph.updateChain();
 			log.debug(" end startInit: ");
