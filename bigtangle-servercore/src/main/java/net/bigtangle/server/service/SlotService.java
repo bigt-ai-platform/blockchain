@@ -526,12 +526,32 @@ public class SlotService {
         // dagStateRoot) let a concurrent state change make them disagree — the
         // beacon's reward parent then did not match its DAG parents, so peers
         // whose walk could not reach prevRewardHash left it non-chain.
+        // The fork-choice snapshot is rooted at the highest LIVE justified
+        // checkpoint (fallback finalized, then genesis). When justification is
+        // stalled that root is far behind the confirmed tip and the walk returns
+        // a stale head. The old code then forced the REWARD parent to the
+        // confirmed tip while keeping the stale DAG parents (trunk/branch), a
+        // reward/DAG parent mismatch peers cannot connect (the beacon lands
+        // non-chain), and consecutive slots re-proposed on the same confirmed
+        // parent as siblings (mesh fork). Re-root the WHOLE snapshot at the
+        // confirmed tip when the justified root is behind it, so the reward
+        // parent and the DAG tips come from ONE consistent view and the next
+        // beacon EXTENDS the fork-choice winner instead of forking it.
+        TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
         Sha256Hash ghostRoot;
         Sha256Hash ghostHead;
         Block trunk;
         Block branch;
         try {
             ghostRoot = ghostService.getDagRoot(store);
+            try {
+                if (ghostRoot == null
+                        || store.getRewardChainLength(ghostRoot) < maxConfirmedReward.getChainLength()) {
+                    ghostRoot = maxConfirmedReward.getBlockHash();
+                }
+            } catch (Exception e) {
+                ghostRoot = maxConfirmedReward.getBlockHash();
+            }
             List<Sha256Hash> tips = ghostService.getTwoTips(ghostRoot, store);
             if (tips.isEmpty()) return null;
             ghostHead = tips.get(0);
@@ -545,8 +565,6 @@ public class SlotService {
 
         Block beaconBlock = Block.createBlock(networkParameters, trunk, branch);
         beaconBlock.setBlockType(BlockType.BLOCKTYPE_BEACON);
-
-        TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
         // PoS fork choice: use the SAME captured GHOST head as the DAG tips
         // above, so the reward parent and the DAG parents name one fork-choice
         // view. The head may be an unconfirmed beacon (no txreward row yet);
