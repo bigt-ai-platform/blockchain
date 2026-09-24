@@ -732,6 +732,20 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			}
 		} catch (Exception e) {
 			logger.debug("crypto prewarm skipped: {}", e.getMessage());
+		} finally {
+			// Prewarm stores are only needed for the fan-out above. The serial
+			// walk below uses the main `store`. Holding the extras across a
+			// multi-minute reconnect trips Hikari leak detection (5 min) even
+			// though the caller would close them later — release them now.
+			if (prewarmWorkerStores != null) {
+				for (BlockStoreInterface s : prewarmWorkerStores) {
+					try {
+						s.close();
+					} catch (Exception ignore) {
+					}
+				}
+				prewarmWorkerStores.clear();
+			}
 		}
 		// Disconnect each block in the previous best chain that is no
 		// longer in the new best chain from last to begin

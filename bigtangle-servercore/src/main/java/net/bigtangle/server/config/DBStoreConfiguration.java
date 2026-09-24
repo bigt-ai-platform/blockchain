@@ -109,7 +109,11 @@ public class DBStoreConfiguration {
 		config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
 		config.addDataSourceProperty("reWriteBatchedInserts", "true");
 
-		config.setLeakDetectionThreshold(300000);
+		// 5 min is too aggressive: startInit / handleNewBestChain legitimately
+		// hold one pooled connection for several minutes during catch-up, which
+		// logs a false "Apparent connection leak detected". Raise to 15 min so
+		// only truly abandoned borrows still surface.
+		config.setLeakDetectionThreshold(900000);
 		logger.debug(config.getJdbcUrl());
 		return new HikariDataSource(config);
 

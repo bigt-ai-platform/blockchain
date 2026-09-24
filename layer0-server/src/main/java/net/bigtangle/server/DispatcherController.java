@@ -232,7 +232,7 @@ public class DispatcherController extends BaseDispatcherController {
 			String chainId = (String) request.get("chainId");
 			long sinceHeight = Long.parseLong(request.get("sinceHeight") + "");
 			int limit = Integer.parseInt(request.get("limit") + "");
-			List<AnchorRecord> anchors = storeService.getStore().getAnchorsByChainId(
+			List<AnchorRecord> anchors = store.getAnchorsByChainId(
 					chainId, sinceHeight, limit);
 			String json = Json.jsonmapper().writeValueAsString(anchors);
 			httpServletResponse.setCharacterEncoding("UTF-8");
