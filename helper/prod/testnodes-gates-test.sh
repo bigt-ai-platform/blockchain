@@ -75,7 +75,9 @@ case "$path" in
         w="$(eval "printf '%s' \"\${W_$i:-64000000}\"")"
         t="$(eval "printf '%s' \"\${T_$i:-96000000}\"")"
         s="$(eval "printf '%s' \"\${SUP_$i:-true}\"")"
-        printf '{"headVoteWeight":"%s","totalStake":"%s","supermajority":%s}' "$w" "$t" "$s" ;;
+        je="$(eval "printf '%s' \"\${JE_$i:-10}\"")"
+        jh="$(eval "printf '%s' \"\${JH_$i:-abcdef0123456789}\"")"
+        printf '{"headVoteWeight":"%s","totalStake":"%s","supermajority":%s,"justifiedEpoch":%s,"justifiedBlockHash":"%s"}' "$w" "$t" "$s" "$je" "$jh" ;;
     /getOrdersTicker)
         if [ "${TICKER_ERR:-0}" = 1 ]; then printf '{"errorcode" : 100, "message" : "Server Error: 100"}'
         else printf '{"duration":0,"tickers":[],"tokennames":{}}'; fi ;;
@@ -94,6 +96,7 @@ clear_fix() {
     unset W_0 W_1 W_2 T_0 T_1 T_2 SUP_0 SUP_1 SUP_2 DIVERGE_DB DIVERGE_HASH
     unset DOCKER_EXTRA_LOG DOCKER_LOGLINES SIB NONCHAIN DOWN_NODES ADVANCE_FIN
     unset SPREAD_MAX LAG_MAX SIB_MAX NONCHAIN_DELTA_MAX QUAR_REPEAT_MAX
+    unset JE_0 JE_1 JE_2 JH_0 JH_1 JH_2
     export SPREAD_MAX=32 LAG_MAX=128 SIB_MAX=0 NONCHAIN_DELTA_MAX=10 QUAR_REPEAT_MAX=2
 }
 
@@ -122,6 +125,11 @@ rc="$(cat "$wd0/rc")"; { [ "$rc" = 1 ] && echo "PASS regression (rc=1)" || { ech
 clear_fix; export CL_0=100 CL_1=100 CL_2=200; run_case spread 1 verify
 clear_fix; export W_0=96000000 W_1=96000000 W_2=96000000 SUP_0=false SUP_1=false SUP_2=false; run_case telemetry-inconsistent 1 verify
 clear_fix; export W_0=96000000 W_1=96000000 W_2=96000000 SUP_0=true SUP_1=true SUP_2=true; run_case telemetry-consistent 0 verify
+# justified-epoch agreement: default stub shares JE/JH across nodes → pass;
+# divergent justifiedEpoch must fail closed (L0 split signature).
+clear_fix; run_case justsplit-ok 0 justsplit
+clear_fix; export JE_0=10 JE_1=10 JE_2=11 JH_2=feedfacecafebeef; run_case justsplit-divergent 1 justsplit
+clear_fix; export JE_0=10 JE_1=11 JE_2=12 JH_0=aaaaaaaaaaaaaaaa JH_1=bbbbbbbbbbbbbbbb JH_2=cccccccccccccccc; run_case justsplit-verify 1 verify
 clear_fix; export SIB=2; run_case forkrate-sib 1 forkrate --assert
 clear_fix; export SIB=0; run_case forkrate-clean 0 forkrate --assert
 clear_fix; rm -f /tmp/tntest_adv_*; export ADVANCE_FIN=1; run_case relfinality-advance 0 relfinality 3 400
@@ -151,6 +159,7 @@ t_loggate() { # $1=extra-log $2=want_rc $3=name
 t_loggate "" 0 loggate-clean
 t_loggate "ERROR kaboom" 1 loggate-error
 t_loggate "$(printf 'fork choice: quarantined invalid block abcdef123456 x\n%.0s' 1 2 3)" 1 loggate-quar-repeat
+t_loggate "Reorg refused: new chain does not descend from justified checkpoint epoch 8048 (abc)" 1 loggate-just-refusal
 
 # Pure-function tests (sourced, stub PATH for anything docker-ish)
 t_func() { # $1=name $2=want_rc $3=bash-snippet (runs with funcs sourced)

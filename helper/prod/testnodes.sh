@@ -34,6 +34,26 @@
 #                          selection state + checkpoint counts (fork-rate metric).
 #                          --assert fails closed on sibling_hts > SIB_MAX and on
 #                          nonchain growth past NONCHAIN_DELTA_MAX vs baseline.
+#   testnodes.sh justsplit  justified-epoch agreement gate (getOptimisticFinality):
+#                          fail when any two expected-up nodes disagree on
+#                          justifiedEpoch or justifiedBlockHash — the L0
+#                          justified-checkpoint split signature (2026-09-23).
+#   testnodes.sh repro-justified [--mode=stagger|split|inject] [--force]
+#                          [--observe=SECS]
+#                          Reproduce the prod justified-checkpoint deadlock on
+#                          a live local mesh (must already be `up`+`staked`
+#                          with finality ≥33). Modes:
+#                            stagger — rolling NO_WIPE restarts spaced across
+#                                      epoch boundaries (prod upgrade shape);
+#                            split   — rotate quorum pairs (stop 2 → nodes 0/1
+#                                      justify, swap) then heal;
+#                            inject  — deterministic SQL: write divergent
+#                                      ckpt_<epoch> rows into pos_state and
+#                                      bounce nodes (--force implies inject).
+#                          Exit 0 = deadlock signature reproduced (divergent
+#                          justified epochs + refusal log or frozen finality),
+#                          2 = not reproduced (mesh still healthy), 1 = setup
+#                          failure. Observe window defaults to 600s.
 #   testnodes.sh leave N   signed BLOCKTYPE_EXIT for node N, stop it, drop from seeds
 #   testnodes.sh join N    (re-)create node N with FRESH keys, seed it, stake it
 #   testnodes.sh transfer  submit one transfer via node-0, require visibility on all
@@ -837,6 +857,316 @@ cmd_stake() {
     log "staked: $(for i in $(seq 0 $((NNODES - 1))); do printf '%s ' "$(valcount_of "$i")"; done)validators seen"
 }
 
+justsplit_check() { # fail closed on divergent justified epochs/hashes
+    local i ref="" jh pairs="" n=0
+    for i in $(up_nodes); do
+        jh="$(justified_of "$i")"
+        [ -n "$jh" ] || die "node-${i}: empty justified checkpoint (getOptimisticFinality)"
+        n=$((n+1))
+        [ -z "$ref" ] && ref="$jh"
+        if [ "$jh" != "$ref" ]; then
+            printf '%-8s justified=%s\n' "node-$i" "$jh" >&2
+            die "justified split: node-${i} ${jh} != first ${ref}"
+        fi
+        pairs="${pairs}${pairs:+ }${i}=${jh}"
+    done
+    [ "$n" -ge 2 ] || die "justsplit: need ≥2 expected-up nodes (got ${n})"
+    log "justsplit OK: ${n} nodes share justified ${ref} (${pairs})"
+}
+
+cmd_justsplit() { justsplit_check; }
+
+# Restart a single node in place (NO_WIPE shape: keep DB/keys, bounce container).
+restart_node() { # $1=index — stop container, start_server, wait API
+    local i="$1"
+    docker rm -f "${CONTAINER_PREFIX}node-${i}-server" >/dev/null 2>&1 || true
+    ( cd "${WORKDIR}/node-${i}" && bash -c "
+        set -euo pipefail
+        source ../common.env; source ./validator.env
+        source ../validator_common.sh
+        start_server" ) > "${WORKDIR}/node-${i}/start.log" 2>&1 &
+    local waited=0
+    while [ "$waited" -lt 600 ]; do
+        if curl -s -m 2 -o /dev/null "http://127.0.0.1:$((8281 + i))/" 2>/dev/null; then
+            log "node-${i} API back up after ${waited}s"
+            return 0
+        fi
+        sleep 5; waited=$((waited + 5))
+    done
+    die "node-${i} API did not return after restart — see ${WORKDIR}/node-${i}/start.log"
+}
+
+# Write (or overwrite) a casper ckpt_<epoch> row: value "<hashHex>,<just>,<fin>".
+inject_ckpt() { # $1=node-index $2=epoch $3=hashHex $4=justified(true|false) $5=finalized
+    local i="$1" ep="$2" hash="$3" just="${4:-true}" fin="${5:-false}"
+    local val="${hash},${just},${fin}"
+    local uuid
+    uuid="$(python3 -c '
+import hashlib, uuid, sys
+service, key = sys.argv[1], sys.argv[2]
+h = bytearray(hashlib.md5((service + "\0" + key).encode()).digest())
+h[6] = (h[6] & 0x0f) | 0x30  # version 3 (nameUUIDFromBytes)
+h[8] = (h[8] & 0x3f) | 0x80  # RFC 4122 variant
+print(uuid.UUID(bytes=bytes(h)))' casper "ckpt_${ep}")"
+    pg_exec "$i" -d "${DB_PREFIX}_${i}" -c \
+        "INSERT INTO pos_state (service, key, value, service_key_md5)
+           VALUES ('casper', 'ckpt_${ep}', convert_to('${val}', 'UTF8'), '${uuid}'::uuid)
+         ON CONFLICT (service_key_md5) DO UPDATE SET value = EXCLUDED.value;" \
+        || die "inject_ckpt node-${i} ckpt_${ep} failed"
+    log "inject node-${i}: ckpt_${ep} = ${val}"
+}
+
+# Pick a real confirmed hash at (or just below) tip on node $1 for inject anchors.
+pick_confirmed_hash() { # $1=node $2=optional chainlength → hex hash or empty
+    local i="$1" cl="${2:-}"
+    if [ -n "$cl" ]; then
+        pg_exec "$i" -d "${DB_PREFIX}_${i}" -t -A -c \
+            "SELECT encode(blockhash,'hex') FROM txreward WHERE chainlength=${cl} AND confirmed LIMIT 1;" \
+            2>/dev/null | tr -d ' \n' || true
+    else
+        pg_exec "$i" -d "${DB_PREFIX}_${i}" -t -A -c \
+            "SELECT encode(blockhash,'hex') FROM txreward WHERE confirmed ORDER BY chainlength DESC LIMIT 1;" \
+            2>/dev/null | tr -d ' \n' || true
+    fi
+}
+
+# Non-canonical / fork-block hash on node $1 (for divergent justified anchor):
+# prefer a confirmed sibling at the same height, else an unconfirmed beacon.
+pick_divergent_hash() { # $1=node → hex hash or empty
+    local i="$1" h
+    h="$(pg_exec "$i" -d "${DB_PREFIX}_${i}" -t -A -c \
+        "SELECT encode(blockhash,'hex') FROM txreward WHERE confirmed
+           AND chainlength IN (SELECT chainlength FROM txreward WHERE confirmed
+                               GROUP BY chainlength HAVING count(*) > 1)
+         ORDER BY chainlength DESC LIMIT 1;" 2>/dev/null | tr -d ' \n' || true)"
+    [ -n "$h" ] && { printf '%s' "$h"; return 0; }
+    h="$(pg_exec "$i" -d "${DB_PREFIX}_${i}" -t -A -c \
+        "SELECT encode(blockhash,'hex') FROM blocks
+           WHERE blocktype='BLOCKTYPE_BEACON' AND chainlength = -1
+           ORDER BY id DESC LIMIT 1;" 2>/dev/null | tr -d ' \n' || true)"
+    printf '%s' "$h"
+}
+
+# Poll for the prod signature: divergent justified epochs across expected nodes.
+justsplit_now() { # → 0 when any two up nodes disagree on justified "epoch hash"
+    local i ref="" jh
+    for i in $(up_nodes); do
+        jh="$(justified_of "$i")"
+        [ -n "$jh" ] || continue
+        if [ -z "$ref" ]; then ref="$jh"; continue; fi
+        [ "$jh" != "$ref" ] && return 0
+    done
+    return 1
+}
+
+wait_justsplit() { # $1=timeout-secs → 0 when split observed on 2 consecutive samples
+    local t="${1:-300}" waited=0 i j ref="" jh
+    log "watching for justified-epoch split (timeout ${t}s)"
+    while [ "$waited" -lt "$t" ]; do
+        ref=""; 
+        for i in $(up_nodes); do
+            jh="$(justified_of "$i")"
+            [ -n "$jh" ] || continue
+            if [ -z "$ref" ]; then ref="$jh"; continue; fi
+            if [ "$jh" != "$ref" ]; then
+                # Confirm: one sample can be epoch-boundary lag (node one
+                # epoch ahead while peers catch up) — require it still split
+                # after a 15s re-check before calling it a real split.
+                sleep 15; waited=$((waited + 15))
+                if justsplit_now; then
+                    log "justified split confirmed at ${waited}s:"
+                    for j in $(up_nodes); do
+                        printf '  node-%d justified=%s\n' "$j" "$(justified_of "$j")"
+                    done
+                    return 0
+                fi
+                log "justified split transient at ${waited}s — healed on re-check"
+                ref=""
+                break
+            fi
+        done
+        [ -n "$ref" ] || { sleep 15; waited=$((waited + 15)); continue; }
+        sleep 15; waited=$((waited + 15))
+    done
+    log "no persistent justified split within ${t}s (last ref='${ref}')"
+    return 1
+}
+
+# Look for "does not descend from justified" in post-snapshot docker logs.
+just_refusal_seen() { # → 0 when refusal line found on any expected node
+    local i mark new
+    for i in $(up_nodes); do
+        [ -f "${WORKDIR}/logmark-repro-$i" ] || continue
+        mark="$(tr -dc '0-9' < "${WORKDIR}/logmark-repro-$i")"
+        new="$(docker logs "${CONTAINER_PREFIX}node-${i}-server" 2>&1 | tail -n "+$((mark + 1))" \
+            | grep -F 'does not descend from justified' || true)"
+        if [ -n "$new" ]; then
+            log "refusal log on node-${i}:"
+            printf '%s\n' "$new" | head -n 5 >&2
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Frozen finality: no expected node advanced finalized length over $1 seconds.
+finality_frozen() { # $1=window-secs → 0 when frozen (deadlock signature)
+    local t="${1:-120}" i f waited=0
+    declare -A base
+    for i in $(up_nodes); do base[$i]="$(fin_cl_of "$i" || true)"; done
+    log "checking finality freeze over ${t}s"
+    while [ "$waited" -lt "$t" ]; do
+        sleep 15; waited=$((waited + 15))
+        for i in $(up_nodes); do
+            f="$(fin_cl_of "$i" || true)"
+            if [ -n "${f:-}" ] && [ -n "${base[$i]:-}" ] && [ "$f" -gt "${base[$i]}" ] 2>/dev/null; then
+                log "finality advanced on node-${i} (${base[$i]} -> ${f}) — not frozen"
+                return 1
+            fi
+        done
+    done
+    log "finality frozen for ${t}s (signature)"
+    return 0
+}
+
+cmd_repro_justified() { # [--mode=stagger|split|inject] [--force] [--observe=SECS]
+    local mode=stagger force=0 observe=600 a
+    for a in "$@"; do
+        case "$a" in
+            --mode=*) mode="${a#--mode=}" ;;
+            --force) force=1; mode=inject ;;
+            --observe=*) observe="${a#--observe=}" ;;
+            *) die "repro-justified: unknown arg '$a' (use --mode=|--force|--observe=)" ;;
+        esac
+    done
+    case "$mode" in stagger|split|inject) ;; *) die "repro-justified: bad mode '$mode'" ;; esac
+
+    # Preconditions: mesh up with finality — a cold mesh cannot form justified
+    # checkpoints to diverge.
+    local i fin_ok=0
+    for i in $(up_nodes); do
+        local f; f="$(fin_cl_of "$i" || true)"
+        [ -n "${f:-}" ] && [ "$f" -ge 33 ] 2>/dev/null && fin_ok=1
+    done
+    [ "$fin_ok" = 1 ] || die "repro-justified needs finality ≥33 on at least one node (run: up → stake → finality 33)"
+
+    snap_logs repro
+    local epoch_ms=$(( SLOT_MS * ${POS_SLOTS_PER_EPOCH:-8} ))
+    local epoch_s=$(( epoch_ms / 1000 ))
+    log "repro-justified mode=${mode} observe=${observe}s epoch≈${epoch_s}s"
+
+    case "$mode" in
+        stagger)
+            # Prod upgrade shape: bounce nodes one-by-one, spaced ~half an epoch,
+            # keeping NO_WIPE so Casper restoreState reloads diverging ckpt_ rows.
+            for i in $(seq 0 $((NNODES - 1))); do
+                docker inspect "${CONTAINER_PREFIX}node-${i}-server" >/dev/null 2>&1 || continue
+                log "stagger: bounce node-${i} (epoch-aligned ~$((epoch_s / 2))s gap)"
+                restart_node "$i"
+                sleep $(( epoch_s / 2 ))
+            done
+            ;;
+        split)
+            # Rotate quorum pairs: with equal 1/3 stake, 2/3 is exactly two nodes.
+            # Stop node 2 → 0/1 justify; then stop 0, start 2 → 1/2 may justify a
+            # different tip; heal all and observe mutual refusal on reconnect.
+            local last=$((NNODES - 1))
+            [ "$last" -ge 2 ] || die "split mode needs ≥3 nodes"
+            log "split: isolating node-${last} for one epoch (${epoch_s}s) so 0/1 justify alone"
+            docker pause "${CONTAINER_PREFIX}node-${last}-server" 2>/dev/null || \
+                docker stop "${CONTAINER_PREFIX}node-${last}-server" >/dev/null 2>&1 || true
+            fault_log "repro-split pause node=${last} secs=${epoch_s}"
+            sleep "$epoch_s"
+            log "split: swap — restore node-${last}, pause node-0 so 1/${last} form quorum"
+            docker unpause "${CONTAINER_PREFIX}node-${last}-server" 2>/dev/null || true
+            if docker inspect "${CONTAINER_PREFIX}node-${last}-server" >/dev/null 2>&1; then
+                # If pause wasn't used (stopped), bounce it back.
+                docker inspect "${CONTAINER_PREFIX}node-${last}-server" --format '{{.State.Running}}' 2>/dev/null | grep -q true || \
+                    restart_node "$last"
+            fi
+            sleep 10
+            docker pause "${CONTAINER_PREFIX}node-0-server" 2>/dev/null || \
+                docker stop "${CONTAINER_PREFIX}node-0-server" >/dev/null 2>&1 || true
+            fault_log "repro-split pause node=0 secs=${epoch_s}"
+            sleep "$epoch_s"
+            log "split: heal all"
+            fault_heal "$last" 2>/dev/null || true
+            docker unpause "${CONTAINER_PREFIX}node-0-server" 2>/dev/null || true
+            docker unpause "${CONTAINER_PREFIX}node-${last}-server" 2>/dev/null || true
+            docker inspect "${CONTAINER_PREFIX}node-0-server" --format '{{.State.Running}}' 2>/dev/null | grep -q true || restart_node 0
+            docker inspect "${CONTAINER_PREFIX}node-${last}-server" --format '{{.State.Running}}' 2>/dev/null | grep -q true || restart_node "$last"
+            sleep 30
+            ;;
+        inject)
+            # Deterministic: pin each node's highest justified ckpt_ to a DIFFERENT
+            # real block hash so getJustifiedCheckpoint() diverges after bounce.
+            # Prefer confirmed siblings / unconfirmed beacons (true fork anchors);
+            # fall back to distinct confirmed heights on the shared chain.
+            local n0=$((NNODES - 1)) ep_base
+            ep_base=$(( $(fin_cl_of 0 || echo 0) + 4 ))
+            [ "$ep_base" -lt 1 ] && ep_base=4
+            for i in $(seq 0 $((NNODES - 1))); do
+                docker inspect "${CONTAINER_PREFIX}node-${i}-server" >/dev/null 2>&1 || continue
+                local ep hash
+                ep=$(( ep_base + i ))
+                hash="$(pick_divergent_hash "$i")"
+                [ -z "$hash" ] && hash="$(pick_confirmed_hash "$i")"
+                [ -n "$hash" ] || die "inject: no block hash on node-${i}"
+                inject_ckpt "$i" "$ep" "$hash" true false
+            done
+            log "inject: bouncing every node to load diverging ckpt_ rows"
+            for i in $(seq 0 $((NNODES - 1))); do
+                docker inspect "${CONTAINER_PREFIX}node-${i}-server" >/dev/null 2>&1 || continue
+                restart_node "$i"
+                sleep 5
+            done
+            ;;
+    esac
+
+    # Exit-0 contract (header): divergent justified epochs PLUS refusal log
+    # OR frozen finality. A transient bounce-lag split/freezes within ~1 epoch
+    # (96s) then heals on 0.6.35+ (shorter justified branch adoption) — require
+    # freeze across ≥2 epoch boundaries (192s) OR refusal, and reconfirm the
+    # split is still present after the freeze window before calling reproduced.
+    local reproduced=0 corrob=0
+    if wait_justsplit "$observe"; then
+        if just_refusal_seen; then
+            corrob=1
+            log "corroboration: refusal log"
+        fi
+        if finality_frozen 192; then
+            if justsplit_now; then
+                corrob=1
+                log "corroboration: finality frozen 192s and split still present"
+            else
+                log "finality frozen 192s but split healed — bounce lag, not deadlock"
+            fi
+        fi
+        if [ "$corrob" = 1 ]; then
+            reproduced=1
+        else
+            log "split observed but healed (finality advanced / no refusal) — not deadlock"
+        fi
+    elif just_refusal_seen; then
+        reproduced=1
+        log "justified refusal log present without epoch split (partial signature)"
+    elif finality_frozen 192; then
+        # Frozen finality alone after our mutation = deadlock without visible
+        # epoch split (e.g. inject pinned same-hash different-epochs that later
+        # collapsed) — still the failure class under test.
+        reproduced=1
+    fi
+
+    if [ "$reproduced" = 1 ]; then
+        cmd_status || true
+        log "REPRODUCED: justified-checkpoint deadlock signature observed (mode=${mode})"
+        exit 0
+    fi
+    cmd_status || true
+    log "NOT REPRODUCED: mesh healthy after mode=${mode} (exit 2)"
+    exit 2
+}
+
 cmd_status() {
     local heads="" i h
     for i in $(seq 0 $((NNODES - 1))); do
@@ -893,6 +1223,22 @@ down_declared() { # $1=index → 0 when intentionally down
 fin_cl_of() { # numeric finalized chainlength or empty (never "-")
     local f; f="$(fin_of "$1")"
     case "$f" in ''|-) return 1;; *) [[ "$f" =~ ^[0-9]+$ ]] && printf '%s' "$f" || return 1;; esac
+}
+
+# justified epoch / hash from getOptimisticFinality (empty on failure).
+justified_of() { # $1=node-index → "epoch hash16" or empty
+    api "$1" /getOptimisticFinality '{}' | python3 -c '
+import sys, json
+try:
+    d = json.load(sys.stdin)
+    e = d.get("justifiedEpoch")
+    h = (d.get("justifiedBlockHash") or "").strip()
+    if e is None or not h:
+        print("")
+    else:
+        print(f"{int(e)} {h[:16]}")
+except Exception:
+    print("")' 2>/dev/null || true
 }
 
 num_or_empty() { # cl_of output → number or empty
@@ -1035,12 +1381,15 @@ cmd_verify() { # strict membership + roots + spread + telemetry, fail closed
         echo "${i}:${cur}" >> "$snap"
     done
     spread_lag_check
+    justsplit_check
     telemetry_check
-    log "verify OK: ${up} up (declared down: ${n_down}), one finalized root, spread/lag/hash/telemetry clean"
+    log "verify OK: ${up} up (declared down: ${n_down}), one finalized root, spread/lag/hash/justified/telemetry clean"
 }
 
 # log-window gate: snapshot line counts, then fail on NEW suspicious lines
-LOG_FAIL_RE='ERROR|Exception|checkSolidity is failed|backward reorg refused|connection leak|quarantined invalid block|reconnect failed|UNCAUGHT|OutOfMemory|FATAL'
+# "does not descend from justified" is the L0 prod deadlock signature (eu1/eu2/eu3
+# mutual refusal after divergent justified checkpoints).
+LOG_FAIL_RE='ERROR|Exception|checkSolidity is failed|backward reorg refused|does not descend from justified|connection leak|quarantined invalid block|reconnect failed|UNCAUGHT|OutOfMemory|FATAL'
 LOG_IGNORE_RE='KafkaAdminClient|DnsDiscovery|service is not ready|DescribeTopicPartitions'
 snap_logs() { # $1=tag
     local i n; for i in $(seq 0 $((NNODES - 1))); do
@@ -1401,11 +1750,13 @@ case "${1:-}" in
     relfinality) shift; wait_finality_rel "$@" ;;
     progress) shift; cmd_progress "$@" ;;
     forkrate) shift; cmd_forkrate "$@" ;;
+    justsplit) shift; cmd_justsplit "$@" ;;
+    repro-justified) shift; cmd_repro_justified "$@" ;;
     transfer) shift; cmd_transfer ;;
     orderhealth) shift; cmd_orderhealth ;;
     leave) [ $# -ge 2 ] || die "leave N"; cmd_leave "$2" ;;
     join) [ $# -ge 2 ] || die "join N"; cmd_join "$2" ;;
     down) shift; cmd_down ;;
     all) shift; cmd_all "$@" ;;
-    *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    *) sed -n '2,70p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
