@@ -310,9 +310,26 @@ validate_pgset() { # fail closed on bad co-location maps
 # psql against the postgres serving node i.
 pg_exec() { # $1=node-index  rest=psql args
     local i="$1"; shift
-    local inner="${PGINNER:-5432}"
-    [ "${PER_NODE_PG:-0}" = "1" ] && inner=5432
-    docker exec "$(pg_of "$i")" psql -p "${inner}" -U root -d postgres "$@"
+    local cont; cont="$(pg_of "$i")"
+    local inner="${PGINNER:-}"
+    # Inner port detection: PGINNER is only set by ensure_pg, which runs inside
+    # the `up` process — every other command is its OWN process, so an empty
+    # PGINNER silently psql'd the wrong port (the DROP DATABASE `|| true`
+    # swallowed it, making a "cold wipe" a no-op). Detect once and cache, the
+    # way cmd_forkrate already did inline.
+    if [ "${PER_NODE_PG:-0}" = "1" ]; then
+        inner=5432
+    elif [ -z "$inner" ]; then
+        if docker exec "$cont" psql -p "${PGPORT}" -U root -d postgres -tc 'SELECT 1' >/dev/null 2>&1; then
+            inner="${PGPORT}"
+        elif docker exec "$cont" psql -p 5432 -U root -d postgres -tc 'SELECT 1' >/dev/null 2>&1; then
+            inner=5432
+        else
+            inner="${PGPORT}"
+        fi
+        PGINNER="$inner"
+    fi
+    docker exec "$cont" psql -p "${inner}" -U root -d postgres "$@"
 }
 PGINNER="${PGINNER:-}"
 
@@ -1401,8 +1418,13 @@ cmd_initsync() { # [--node=N] [timeout-secs] — wipe a node, cold-restart, catc
     # fails, resurrecting stale state on the "fresh" database.
     docker rm -f "${CONTAINER_PREFIX}node-${node}-server" >/dev/null 2>&1 || true
     pg_exec "$node" -c "DROP DATABASE IF EXISTS ${DB_PREFIX}_${node};" >/dev/null 2>&1 || true
-    pg_exec "$node" -c "CREATE DATABASE ${DB_PREFIX}_${node};" >/dev/null 2>&1 || \
-        die "initsync: could not recreate ${DB_PREFIX}_${node}"
+    # CREATE must succeed: if the DROP was silently swallowed above (live
+    # connections) the database still exists and this fails — a cold start
+    # cannot be claimed on stale state.
+    local pgerr
+    if ! pgerr="$(pg_exec "$node" -c "CREATE DATABASE ${DB_PREFIX}_${node};" 2>&1)"; then
+        die "initsync: could not recreate ${DB_PREFIX}_${node}: ${pgerr}"
+    fi
     mkdir -p "${WORKDIR}/node-${node}"
     local t0="$SECONDS"
     restart_node "$node"
