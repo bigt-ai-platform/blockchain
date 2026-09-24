@@ -94,7 +94,12 @@ public class CacheBlockService {
 	 * @return Serialized block data as byte array
 	 * @throws BlockStoreException If there is an error accessing the block store
 	 */
-	@Cacheable(value = "blocksCache", key = "#blockhash")
+	// unless: a null result is a MISS for a block that may be stored moments
+	// later (sync/gossip race). Caching it poisoned the entry permanently:
+	// store.put paths do not invalidate this cache, so getBlockWrap kept
+	// returning null for a block whose row existed — which NPE'd the beacon
+	// reconnect conflict set after its unwind (collapsed confirmed chain).
+	@Cacheable(value = "blocksCache", key = "#blockhash", unless = "#result == null")
 	public byte[] getBlock(Sha256Hash blockhash, BlockStoreInterface store) throws BlockStoreException {
 		// logger.debug("read from database and no cache for: " + blockhash);
 		byte[] block = store.getByte(blockhash);
@@ -277,10 +282,17 @@ public class CacheBlockService {
 	 * @throws BlockStoreException If there is an error accessing the block store
 	 * @throws JsonProcessingException If there is an error serializing the data
 	 */
-	@Cacheable(value = "BlockEvaluation", key = "#blockhash")
+	// unless: return null (not the JSON literal "null") when the evaluation
+	// row is not there yet — otherwise the miss is cached as "null" bytes and
+	// every later wrap silently falls back to buildInitial (solid=0) even
+	// after the evaluation row is written.
+	@Cacheable(value = "BlockEvaluation", key = "#blockhash", unless = "#result == null")
 	public byte[] getBlockEvaluation(Sha256Hash blockhash, BlockStoreInterface store)
 			throws BlockStoreException, JsonProcessingException {
 		BlockEvaluation value = store.getBlockEvaluationsByhashs(blockhash);
+		if (value == null) {
+			return null;
+		}
 
 		return jsonmapper.writeValueAsBytes(value);
 	}

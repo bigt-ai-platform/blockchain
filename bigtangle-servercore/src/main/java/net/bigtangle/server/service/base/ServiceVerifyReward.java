@@ -128,6 +128,92 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	/** Log the per-beacon connect breakdown when a beacon references this many blocks. */
 	private static final int PERF_CONNECT_LOG_MIN_REFS = Integer.getInteger("perf.connectLogMinRefs", 20);
 
+	/** pos_state service holding the one-confirmed-beacon-per-slot markers. */
+	private static final String SLOTMAP_SERVICE = "slotmap";
+
+	/**
+	 * ONE CONFIRMED BEACON PER SLOT (plan/fix-pos-beacon-forks.md §6.2). Two
+	 * beacons for the same slot can only exist as equivocation: during the
+	 * pre-snapshot bootstrap window every node elects from its own deposit-view
+	 * (SlotService.selectionValidators falls back to the node-local active set
+	 * until validators_&lt;epoch&gt; is written), so parallel first-stakes let two
+	 * validators each believe they won the same slot. Both are authentic
+	 * (bootstrapProposerOk accepts any registered deposit key), both connect —
+	 * and the mesh forks from chainlength 1: each side keeps extending its own
+	 * head, reorg latency (~solidify, measured &gt; slot interval) cannot keep
+	 * up with dual production, attestations split so no finality ever forms,
+	 * and the cross-branch spend conflicts wedge the reference sweep
+	 * (skipConflict=118 / deadlock-break on a dead sibling).
+	 *
+	 * <p>The elected proposer is unknowable pre-snapshot (identity checks
+	 * stalled prod as image 0.6.8 — see bootstrapProposerOk), but slot
+	 * uniqueness is knowable: the slot is signed in the beacon's SlotData.
+	 * The rule is arrival-order independent so every node converges on the
+	 * same single confirmed beacon per slot:
+	 * <ul>
+	 * <li>no marker → this beacon may connect and records the marker;</li>
+	 * <li>marker == this → idempotent retry;</li>
+	 * <li>this &gt; marker (hex order = GhostService's equal-weight tie-break
+	 * direction, higher hash wins) → this supersedes: the old marker block is
+	 * unconfirmed in the same batch, then this records the marker;</li>
+	 * <li>this &lt; marker and the marker block is confirmed → REFUSED
+	 * (non-retryable VerificationException → fork-choice quarantine): the
+	 * losing lineage can never confirm, so its later children cannot rebuild
+	 * a parallel branch and the winner's chain grows alone. This refusal is
+	 * what converges the mesh — measured: with refusal heads unify and
+	 * finality advances (0→16); letting GHOST supersede in both directions
+	 * re-admits the loser, the branches re-flap (~55 reorgs) and finality
+	 * stalls at 0;</li>
+	 * <li>this &lt; marker but the marker block is unconfirmed/absent (stale
+	 * marker after a reorg rewind) → the slot reopens and this records.</li>
+	 * </ul>
+	 *
+	 * <p>Callers that already unwound the old chain must not hit the refusal
+	 * (it would throw mid-reconnect and collapse the confirmed chain) — the
+	 * pre-unwind probe in {@code handleNewBestChainInternal} defers such reorgs.
+	 *
+	 * @return a two-phase gate: entry-phase result held until confirm
+	 *         succeeds (see the call sites in
+	 *         {@link #verifyRewardChainConfirmReferenced})
+	 */
+	private Sha256Hash sameSlotGateEntry(Block beacon, BlockStoreInterface store)
+			throws BlockStoreException, VerificationException {
+		if (beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+			return null; // only beacons are slot-proposed; reward/mined blocks may share slot numbers
+		}
+		net.bigtangle.core.SlotData sd = slotDataOf(beacon);
+		if (sd == null || sd.getSlot() < 0) {
+			return null; // genesis / legacy SlotData-less beacon — no slot to key on
+		}
+		byte[] raw = store.getPosState(SLOTMAP_SERVICE, "beacon_" + sd.getSlot());
+		Sha256Hash mine = beacon.getHash();
+		if (raw == null || raw.length == 0) {
+			return mine;
+		}
+		Sha256Hash marker = Sha256Hash.wrap(raw);
+		if (marker.equals(mine)) {
+			return null; // already recorded — idempotent
+		}
+		int cmp = mine.toString().compareTo(marker.toString());
+		// "Confirmed" is the txreward.confirmed flag, NOT chainlength >= 0:
+		// unconfirm sets confirmed=false and blocks.chainlength=-1 but leaves
+		// txreward.chainlength (raise-only) intact. Reading chainlength here
+		// made every previously-connected marker look confirmed after a reorg
+		// rewind — the throw then fired mid-reconnect on the stale path and
+		// the stale-marker reopen never worked.
+		boolean markerConfirmed = store.getRewardConfirmed(marker);
+		if (cmp < 0 && markerConfirmed) {
+			throw new VerificationException(" .sameSlot is failed: beacon " + mine
+					+ " loses slot " + sd.getSlot() + " to confirmed " + marker);
+		}
+		if (cmp > 0 && markerConfirmed) {
+			// Supersede the lower-hash confirmed marker in the SAME batch as our
+			// confirm: never leave two confirmed rows for one slot across a commit.
+			unconfirmBlocks(store, List.of(marker));
+		}
+		return mine;
+	}
+
 	public void verifyRewardChainConfirmReferenced(Block newChainlengthBlock, BlockStoreInterface store)
 			throws BlockStoreException {
 
@@ -137,6 +223,9 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		RewardInfo currRewardInfo = new RewardInfo().parseChecked(newChainlengthBlock.getTransactions().get(0).getData());
 		Set<Sha256Hash> referrencedBlocks = currRewardInfo.getBlocks();
 		long cutoffHeight = getRewardCutoffHeight(currRewardInfo.getPrevRewardHash(), store);
+
+		// Refuse a known-losing same-slot sibling before any confirm work.
+		Sha256Hash slotMarkerToRecord = sameSlotGateEntry(newChainlengthBlock, store);
 
 		// Check all referenced blocks have their requirements
 		long t = System.currentTimeMillis();
@@ -224,10 +313,32 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		HashSet<BlockWrap> allApprovedNewBlocks = new HashSet<>();
 		for (Sha256Hash hash : oldestReferencedBlocks(referrencedBlocks, MAX_CONFIRM_PER_CYCLE, store)) {
 			BlockWrap blockWrap = getBlockWrap(hash, store);
-			allApprovedNewBlocks.add(blockWrap);
+			if (blockWrap != null) {
+				allApprovedNewBlocks.add(blockWrap);
+			} else {
+				// Never add a null wrap: it used to NPE hasSpentInputs and the
+				// conflict stream below. A block that is unreadable here is
+				// simply confirmed by a later beacon (bounded-confirm design
+				// above); nulls used to appear when a blocksCache miss cached
+				// before the row existed was served forever (see unless on
+				// CacheBlockService.getBlock).
+				logger.debug("referenced block {} unreadable at confirm; left for a later beacon", hash);
+			}
 		}
 
-		allApprovedNewBlocks.add(getBlockWrap(newChainlengthBlock.getHash(), store));
+		// The beacon itself is in hand — never re-read it through the cache for
+		// membership. If the store read comes back null anyway, build the wrap
+		// from the parsed block and the authoritative evaluation row.
+		BlockWrap beaconWrap = getBlockWrap(newChainlengthBlock.getHash(), store);
+		if (beaconWrap == null) {
+			net.bigtangle.core.BlockEvaluation eval = store
+					.getBlockEvaluationsByhashs(newChainlengthBlock.getHash());
+			if (eval == null) {
+				eval = net.bigtangle.core.BlockEvaluation.buildInitial(newChainlengthBlock);
+			}
+			beaconWrap = new BlockWrap(newChainlengthBlock, eval, networkParameters);
+		}
+		allApprovedNewBlocks.add(beaconWrap);
 
 		// If anything is already spent, remove those blocks and continue
 		// with the rest.  This handles the case where reward blocks are
@@ -256,6 +367,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		perfSolidifyBlockMs = System.currentTimeMillis() - t;
 
 		confirmBlocksSorted(store, chainlength, allApprovedNewBlocks, new HashSet<>());
+
+		// Record the per-slot marker only after this beacon actually confirmed:
+		// a failed confirm must leave the slot reopenable (see sameSlotGateEntry).
+		if (slotMarkerToRecord != null) {
+			net.bigtangle.core.SlotData gateSd = slotDataOf(newChainlengthBlock);
+			if (gateSd != null && gateSd.getSlot() >= 0) {
+				store.savePosState(SLOTMAP_SERVICE, "beacon_" + gateSd.getSlot(),
+						slotMarkerToRecord.getBytes());
+			}
+		}
 
 		// PoS per-epoch selection state: fold the confirmed beacons' RANDAO
 		// reveals and freeze the just-ended epoch's mix + active-validator
@@ -747,6 +868,65 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				prewarmWorkerStores.clear();
 			}
 		}
+		// SAME-SLOT PRE-UNWIND DEFERRAL.
+		//
+		// sameSlotGateEntry throws when the winning chain contains a beacon
+		// whose same-slot marker is confirmed and lower-hashed — but that
+		// throw is only safe BEFORE the unwind (fresh connect → quarantine,
+		// chain intact). Thrown mid-reconnect it fires AFTER the unwind
+		// committed, leaving the confirmed chain collapsed until the periodic
+		// sync loop re-materializes it (observed: "Reorg reconnect failed ...
+		// after unwinding old chain").
+		//
+		// Pre-empt it here, following the materialize/unsolid defer pattern:
+		// if a winning beacon loses its slot to a marker the unwind will NOT
+		// remove (marker not on the old chain path — an orphaned confirmed
+		// sibling), defer the whole reorg: keep the current chain, retry on a
+		// later slot once the marker goes stale. If the marker IS on the old
+		// chain (oldBlocks), the unwind unconfirms it and the stale-marker
+		// rule reopens the slot — no deferral needed. A winning beacon that
+		// supersedes (higher hash) proceeds; the gate unconfirms the marker
+		// in-batch.
+		{
+			java.util.Set<Sha256Hash> oldHashes = new java.util.HashSet<>();
+			for (Block oldB : oldBlocks) {
+				oldHashes.add(oldB.getHash());
+			}
+			for (Block winning : newBlocks) {
+				if (winning.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters).getHash())) {
+					continue;
+				}
+				net.bigtangle.core.SlotData wsd = slotDataOf(winning);
+				if (wsd == null || wsd.getSlot() < 0) {
+					continue;
+				}
+				byte[] raw = store.getPosState(SLOTMAP_SERVICE, "beacon_" + wsd.getSlot());
+				if (raw == null || raw.length == 0) {
+					continue;
+				}
+				Sha256Hash marker = Sha256Hash.wrap(raw);
+				if (marker.equals(winning.getHash())) {
+					continue; // this very block is the marker — idempotent
+				}
+				if (!store.getRewardConfirmed(marker)) {
+					continue; // stale/unconfirmed marker — slot reopens at the gate
+					// (confirmed flag, not chainlength: unconfirm leaves
+					// txreward.chainlength intact, so getRewardChainLength >= 0
+					// is not a confirmation test after a reorg rewind)
+				}
+				if (oldHashes.contains(marker)) {
+					continue; // the unwind below unconfirms it — stale rule applies
+				}
+				if (winning.getHash().toString().compareTo(marker.toString()) < 0) {
+					logger.warn("Reorg deferred: winning beacon {} loses slot {} to confirmed marker {} "
+							+ "outside the unwind set; keeping current chain until the marker goes stale",
+							winning.getHash(), wsd.getSlot(), marker);
+					fireReconnectHook("deferred-same-slot:" + winning.getHash().toString());
+					return null;
+				}
+				// winning > marker: gate supersedes the marker in-batch — safe.
+			}
+		}
 		// Disconnect each block in the previous best chain that is no
 		// longer in the new best chain from last to begin
 		oldBlocks.sort(Comparator.comparingLong((Block w) -> w.getHeight()));
@@ -831,7 +1011,10 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			throws BlockStoreException {
 		HashSet<BlockWrap> blocksToRemoveBlocks = new HashSet<>();
 		for (Sha256Hash b : blocksInChainlengthInterval) {
-			blocksToRemoveBlocks.add(getBlockWrap(b, store));
+			BlockWrap bw = getBlockWrap(b, store);
+			if (bw != null) {
+				blocksToRemoveBlocks.add(bw);
+			}
 		}
 		unconfirmBlocksSorted(store, blocksToRemoveBlocks, new HashSet<>());
 		// Dropped by reorg: mark transactions as DROPPED and put them back into

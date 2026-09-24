@@ -588,6 +588,28 @@ public class SlotService {
         } catch (Exception e) {
             log.debug("propose: ghost/confirmed tip comparison failed: {}", e.getMessage());
         }
+        // CONFIRMED-PARENT GATE. txreward.chainlength is raise-only: a beacon
+        // unwound by a reorg keeps its old (>= tip) length with confirmed=false,
+        // so the comparison above cannot distinguish a live GHOST head from an
+        // orphaned sibling. Building on an unconfirmed parent (or racing other
+        // lagging proposers to build siblings on it) is exactly the stale-head
+        // fan that starves confirmation: only one child can ever confirm, the
+        // rest become chain-queue backlog the driver must drain, and the
+        // proposer's next turn is again stale. Skip the slot instead — attesting
+        // still happens, the parent confirms within a slot or two, and the next
+        // proposer extends it linearly (measured: confirmed length 12 in 900s
+        // vs ~1 beacon per slot once proposals serialize).
+        try {
+            if (prevRewardHash != null && !store.getRewardConfirmed(prevRewardHash)) {
+                log.warn("propose: GHOST head {} is not confirmed locally yet — skipping slot {} "
+                        + "until it confirms (confirmed tip cl={})",
+                        prevRewardHash, slot, maxConfirmedReward.getChainLength());
+                return null;
+            }
+        } catch (Exception e) {
+            log.debug("propose: confirmed-head check failed: {}", e.getMessage());
+            return null;
+        }
         // chainlength from the parent's own RewardInfo (works for unconfirmed
         // GHOST heads that have no txreward row yet), falling back to the
         // confirmed-chain length.
@@ -813,6 +835,7 @@ public class SlotService {
         // sighting registry below the floor.
         pruneSlotKeys(store, "pos", "usedslot_", floor);
         pruneSlotKeys(store, "pos", "slotsight_", floor);
+        pruneSlotKeys(store, "slotmap", "beacon_", floor);
         // casper: per-epoch checkpoints below the floor (genesis is retained).
         pruneEpochKeys(store, "casper", "ckpt_", floor);
         // attestation: full signed attestations persisted per slot (chain-read).

@@ -487,11 +487,23 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 * <p>Resetting solid to 0 re-offers the block to the next beacon; a
 	 * genuinely bad block simply fails again and burns its bounded budget
 	 * ({@value #INVALID_RETRY_LIMIT} attempts), after which it stays dead.
-	 * Double-spends are not resurrected: the sweep re-checks
-	 * {@code hasSpentInputs} for every candidate regardless of solid.
+	 * Conflict-dead double-spends (inputs spent by a confirmed chain) are
+	 * parked in {@link #conflictParked} + solid=-1: permanently excluded from
+	 * both the sweep scan and rehabilitation, so war-relic candidates are
+	 * never re-parsed. Their transactions were re-pointed by
+	 * {@code reconcileInvalidatedBlock} (or re-mempool'd by the unconfirm
+	 * path), so parking loses nothing; a conflict cleared by a reorg is
+	 * re-introduced only via new batch blocks from the mempool.
 	 */
 	protected final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Integer> invalidRetryCounts = new java.util.concurrent.ConcurrentHashMap<>();
 	static final int INVALID_RETRY_LIMIT = Integer.getInteger("pos.invalidRetryLimit", 20);
+	/**
+	 * Blocks whose inputs conflicted with a confirmed spender: solid=-1 and
+	 * skipped by rehabilitation (unbounded re-offer would re-charge the full
+	 * conflict cost every slot — measured 5-7 s of a 12 s duty on ~40 relics).
+	 */
+	protected final java.util.Set<Sha256Hash> conflictParked =
+			java.util.concurrent.ConcurrentHashMap.newKeySet();
 
 	/**
 	 * Reference-set bounds for one beacon proposal. Without them the sweep
@@ -518,6 +530,9 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 			int reset = 0;
 			for (Sha256Hash hash : hashes) {
+				if (conflictParked.contains(hash)) {
+					continue; // conflict-dead: permanent, never re-offer
+				}
 				int attempts = invalidRetryCounts.merge(hash, 1, Integer::sum);
 				if (attempts <= INVALID_RETRY_LIMIT) {
 					store.updateBlockEvaluationSolid(hash, 0);
@@ -682,15 +697,18 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					// Resolves from the bulk prefetch cache — no DB round-trip.
 					checked = !hasSpentInputs(java.util.Collections.singleton(wrap), checkChainlength, store);
 					if (!checked) {
+						// Conflict with a spender that is already on a reward
+						// chain (chainlength>0 / confirmed): the outpoints are
+						// spent for good, so this candidate can NEVER be
+						// legitimately referenced. It must NOT enter the
+						// deadlock-break set below — referencing it produced
+						// the live wedge (deadlock-break on a block whose own
+						// spends double-spend the confirmed chain, beacon
+						// rejected, chain frozen with skipConflict≈80/80).
+						// Same-sweep duplicate siblings are caught by
+						// duplicatePoint above; refs=0 is a VALID beacon and
+						// lets the chain advance.
 						skipConflict++;
-						// Sibling storm: a candidate whose spends were claimed by a
-						// sibling batch block (same mempool drained by 2+ nodes)
-						// is rejected by hasSpentInputs, NOT by duplicatePoint.
-						// Collect it too so the deadlock-break below can still
-						// reference exactly one when EVERY candidate conflicts —
-						// otherwise the beacon carries 0 refs and the whole
-						// mempool strands BATCHED forever.
-						conflictingSiblings.add(wrap);
 					}
 				}
 				if (checkChainlength) {
@@ -718,6 +736,9 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		// (the beacon is only valid if all nodes agree). The unreferenced
 		// duplicates stay unconfirmed; their duplicate txs are dropped on the
 		// next sweep since the UTXOs are now spent by the winner.
+		// NOTE: only same-sweep duplicatePoint siblings are in
+		// conflictingSiblings — candidates conflicting with the CONFIRMED chain
+		// are never collected (they can never be validly referenced).
 		if (newRefs == 0 && !conflictingSiblings.isEmpty()) {
 			BlockWrap winner = null;
 			for (BlockWrap cw : conflictingSiblings) {
@@ -926,6 +947,19 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 								logger.debug("hasSpentInputs {} m={} point={} block={}", c.getBlock().getBlock().toString(),
 										m, c.getConflictPoint(), c.getBlock().getBlockHash());
 							store.updateBlockEvaluationChainlength(c.getBlock().getBlock().getHash(), -1*m);
+							// Park the conflict-dead block: solid=-1 drops it
+							// from the sweep scan (requires solid > -1) and
+							// conflictParked stops rehabilitation re-offering
+							// it — war-relic candidates were re-parsed and
+							// re-reconciled EVERY slot (measured 5-7 s of the
+							// 12 s duty on ~40 dead candidates, starving
+							// proposals). Transactions are re-pointed by
+							// reconcileInvalidatedBlock below, so parking
+							// loses nothing; a conflict cleared by a reorg
+							// re-enters via new batch blocks from the mempool.
+							conflictParked.add(c.getBlock().getBlock().getHash());
+							store.updateBlockEvaluationSolid(c.getBlock().getBlock().getHash(), -1);
+							cacheBlockService.evictBlockEvaluation(c.getBlock().getBlock().getHash());
 							// A block whose inputs are already spent by a
 							// confirmed twin is invalidated (negative
 							// chainlength) but its transactions' status

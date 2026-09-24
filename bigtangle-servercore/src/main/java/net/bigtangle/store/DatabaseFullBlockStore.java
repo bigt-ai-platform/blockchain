@@ -478,8 +478,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(SELECT_TX_REWARD_CONFIRMED_SQL)) {
 			preparedStatement.setBytes(1, hash.getBytes());
 			ResultSet resultSet = preparedStatement.executeQuery();
-			resultSet.next();
-			return resultSet.getBoolean(1);
+			// No txreward row = never entered the reward chain = not confirmed.
+			return resultSet.next() && resultSet.getBoolean(1);
 		} catch (SQLException ex) {
 			throw new BlockStoreException(ex);
 		}
