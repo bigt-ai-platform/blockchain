@@ -63,8 +63,30 @@
 #   testnodes.sh down      stop everything, drop test databases
 #   testnodes.sh all       up → stake → finality → transfer → forkrate --assert →
 #                          leave 2 → verify → join 2 → stake 2 → relfinality →
-#                          verify → forkrate --assert → transfer → progress
-#                          (full fail-closed regression; log gates throughout)
+#                          verify → forkrate --assert → transfer → progress →
+#                          initsync (full fail-closed regression; log gates
+#                          throughout)
+#   testnodes.sh initsync [--node=N] [SECS]
+#                          COLD-NODE INIT-SYNC gate — the prod observer
+#                          simulation. Wipes node N's chain database (default:
+#                          the last node, SYNC_NODE=N overrides), restarts it
+#                          empty, and requires it to catch up to the peers'
+#                          confirmed tip AND their finalized checkpoint within
+#                          SECS (default INITSYNC_TIMEOUT=900). Fail-closed on:
+#                            • timeout  — never reaches the peer tip;
+#                            • stall    — chainlength frozen while behind (the
+#                                         2026-09 wedge: a fresh node parked at
+#                                         cl=3 with finalizedChainLength=null
+#                                         because the referenced parallel-beacon
+#                                         repair ran only AFTER the whole chain
+#                                         pull and the readiness loop never
+#                                         started);
+#                            • no peer history — mesh not up/staked yet.
+#                          Env: SYNC_NODE, INITSYNC_TIMEOUT (900),
+#                          INITSYNC_POLL (5s), INITSYNC_STALL (120s without
+#                          chainlength movement), INITSYNC_LOGCHECK=1 to also
+#                          fail on new suspicious lines during the catch-up
+#                          window (cold-boot retry noise makes this opt-in).
 #
 # Env overrides: WORKDIR (default /tmp/bt4test), IMAGE (server image; default
 # PINNED per CHAIN lane — :latest needs IMAGE_ALLOW_LATEST=1),
@@ -109,6 +131,12 @@ LAG_MAX="${LAG_MAX:-128}"
 SIB_MAX="${SIB_MAX:-0}"
 NONCHAIN_DELTA_MAX="${NONCHAIN_DELTA_MAX:-10}"
 QUAR_REPEAT_MAX="${QUAR_REPEAT_MAX:-2}"
+# cold-node init-sync gate (`initsync`)
+SYNC_NODE="${SYNC_NODE:-}"
+INITSYNC_TIMEOUT="${INITSYNC_TIMEOUT:-900}"
+INITSYNC_POLL="${INITSYNC_POLL:-5}"
+INITSYNC_STALL="${INITSYNC_STALL:-120}"
+INITSYNC_LOGCHECK="${INITSYNC_LOGCHECK:-0}"
 set -euo pipefail
 
 # Use Java 25 if available (classes are compiled for class file version 69)
@@ -1290,6 +1318,105 @@ cmd_progress() { # [$1=seconds] — every expected node's chainlength must grow
     die "not every node advanced its chain in ${secs}s (wedged process hidden?)"
 }
 
+# ---- cold-node init-sync gate (prod observer simulation, 2026-09) ----
+# A node starting from an EMPTY database must pull the whole chain before any
+# confirmed reward advances, and it takes three different pulls to do it:
+#   1. blocksFromChainLength      — the canonical reward chain (the bulk pull);
+#   2. blocksFromNonChainHeight   — non-beacon blocks (pagination used to stop
+#                                   after 300/peer: `height >= ? AND ... <>'BEACON'
+#                                   ASC LIMIT` with a fixed cutoff);
+#   3. requestMissingReferenced   — the PARALLEL beacons a queued beacon's
+#                                   RewardInfo references. Those are neither
+#                                   canonical (1) nor non-beacon (2), so without
+#                                   them every page defers "awaiting referenced
+#                                   blocks" and the confirmed tip never moves.
+# The prod observer sat at cl=3 with finalizedChainLength=null for hours because
+# (3) ran only after the WHOLE pull in startInit and the readiness retry loop
+# was skipped (getMaxPeerFinalizedChainLength returned -1 while requester
+# discovery was still empty). This gate fails closed on both the timeout and a
+# stall, so that wedge class cannot regress silently.
+
+initsync_gate() { # $1=node $2=peer_cl $3=peer_fin $4=timeout-secs
+    local i="$1" pcl="$2" pfin="$3" t="${4:-${INITSYNC_TIMEOUT:-900}}"
+    local poll="${INITSYNC_POLL:-5}" stall="${INITSYNC_STALL:-120}"
+    local waited=0 last="" since=0 cl fin cl_reached=0
+    [[ "$t" =~ ^[0-9]+$ ]] || die "initsync: bad timeout '${t}'"
+    [[ "$poll" =~ ^[0-9]+$ ]] && [ "$poll" -gt 0 ] || poll=5
+    [[ "$stall" =~ ^[0-9]+$ ]] && [ "$stall" -gt 0 ] || stall=120
+    log "init-sync gate: node-${i} must reach cl>=${pcl} fin>=${pfin} (timeout ${t}s, stall ${stall}s)"
+    while [ "$waited" -lt "$t" ]; do
+        cl="$(num_or_empty "$(cl_of "$i")" || true)"
+        fin="$(fin_cl_of "$i" || true)"
+        if [ -n "${cl:-}" ] && [ "${cl:-0}" -ge "$pcl" ] 2>/dev/null; then
+            cl_reached=1
+            if [ -n "${fin:-}" ] && [ "${fin:-0}" -ge "$pfin" ] 2>/dev/null; then
+                log "init-sync OK: node-${i} cl=${cl} fin=${fin} caught up to peers in ${waited}s"
+                return 0
+            fi
+        else
+            cl_reached=0
+        fi
+        if [ "${cl:-}" != "$last" ]; then last="${cl:-}"; since="$waited"; fi
+        if [ "$waited" -gt 0 ] && [ $((waited - since)) -ge "$stall" ]; then
+            if [ "$cl_reached" = 1 ]; then
+                die "init-sync STALLED: node-${i} reached cl=${cl:-none} but advertised no finalized checkpoint (fin=${fin:-none}) after ${waited}s — cold node synced blocks but never finality"
+            fi
+            die "init-sync STALLED: node-${i} cl=${cl:-none} fin=${fin:-none} frozen for $((waited - since))s while peers are cl>=${pcl}/fin>=${pfin} — cold-node wedge (empty-DB sync stopped advancing)"
+        fi
+        if [ $((waited % 30)) -eq 0 ]; then
+            log "  node-${i} cl=${cl:-none} fin=${fin:-none} (peers cl>=${pcl}/fin>=${pfin}) ${waited}s"
+        fi
+        sleep "$poll"; waited=$((waited + poll))
+    done
+    die "init-sync TIMEOUT: node-${i} cl=${cl:-none} fin=${fin:-none} did not reach cl>=${pcl}/fin>=${pfin} in ${t}s"
+}
+
+cmd_initsync() { # [--node=N] [timeout-secs] — wipe a node, cold-restart, catch up
+    local node="${SYNC_NODE:-$((NNODES - 1))}" t="${INITSYNC_TIMEOUT:-900}" a
+    for a in "$@"; do
+        case "$a" in
+            --node=*) node="${a#--node=}" ;;
+            *) t="$a" ;;
+        esac
+    done
+    [[ "$node" =~ ^[0-9]+$ ]] || die "initsync: bad --node '${node}'"
+    [ "$node" -lt "$NNODES" ] || die "initsync: --node ${node} out of range (NNODES=${NNODES})"
+    [[ "$t" =~ ^[0-9]+$ ]] || die "initsync: bad timeout '${t}'"
+    # Peers' tip snapshot (the target excluded): a cold sync is only meaningful
+    # against a mesh that already carries history.
+    local j cl f pcl=0 pfin=0
+    for j in $(seq 0 $((NNODES - 1))); do
+        [ "$j" = "$node" ] && continue
+        docker inspect "${CONTAINER_PREFIX}node-${j}-server" >/dev/null 2>&1 || continue
+        cl="$(num_or_empty "$(cl_of "$j")" || true)"
+        f="$(fin_cl_of "$j" || true)"
+        [ -n "${cl:-}" ] && [ "${cl:-0}" -gt "$pcl" ] 2>/dev/null && pcl="$cl"
+        [ -n "${f:-}" ] && [ "${f:-0}" -gt "$pfin" ] 2>/dev/null && pfin="$f"
+    done
+    [ "$pcl" -gt 0 ] || die "initsync: no peer with chain history (peers all cl=0) — run 'up' 'stake' 'finality' first"
+    log "initsync: wiping node-${node} to a cold empty start (peers cl>=${pcl} fin>=${pfin})"
+    # Keys/identity are kept — only chain state is wiped (a validator restored
+    # from backup, or the prod co-located observer). Stop the container BEFORE
+    # dropping the DB: a live server holds the connections and the DROP silently
+    # fails, resurrecting stale state on the "fresh" database.
+    docker rm -f "${CONTAINER_PREFIX}node-${node}-server" >/dev/null 2>&1 || true
+    pg_exec "$node" -c "DROP DATABASE IF EXISTS ${DB_PREFIX}_${node};" >/dev/null 2>&1 || true
+    pg_exec "$node" -c "CREATE DATABASE ${DB_PREFIX}_${node};" >/dev/null 2>&1 || \
+        die "initsync: could not recreate ${DB_PREFIX}_${node}"
+    mkdir -p "${WORKDIR}/node-${node}"
+    local t0="$SECONDS"
+    restart_node "$node"
+    snap_logs "initsync${node}"
+    initsync_gate "$node" "$pcl" "$pfin" "$t"
+    local el=$((SECONDS - t0))
+    cl="$(num_or_empty "$(cl_of "$node")" || true)"
+    if [ "${INITSYNC_LOGCHECK:-0}" = "1" ]; then
+        check_logs "initsync${node}"
+    fi
+    [ "$el" -gt 0 ] || el=1
+    log "initsync OK: node-${node} cold-started from an empty DB and caught up to cl=${cl:-?} (peers were cl>=${pcl} fin>=${pfin}) in ${el}s"
+}
+
 telemetry_check() { # independently recompute supermajority per expected node
     local i body
     for i in $(up_nodes); do
@@ -1675,6 +1802,12 @@ cmd_all() {
     cmd_orderhealth
     cmd_progress 240
     check_logs post-leave
+    log "=== initsync (cold empty-DB node) ==="
+    # Own log window: the post-leave snapshot must not be judged against the
+    # cold boot's retry noise, and the wiped container restarts its log from 0.
+    cmd_initsync
+    DOWN_NODES="" cmd_verify
+    cmd_forkrate --assert
     cmd_status
     log "ALL PASSED"
 }
@@ -1749,6 +1882,7 @@ case "${1:-}" in
     finality) shift; wait_finality "$@" ;;
     relfinality) shift; wait_finality_rel "$@" ;;
     progress) shift; cmd_progress "$@" ;;
+    initsync) shift; cmd_initsync "$@" ;;
     forkrate) shift; cmd_forkrate "$@" ;;
     justsplit) shift; cmd_justsplit "$@" ;;
     repro-justified) shift; cmd_repro_justified "$@" ;;
@@ -1758,5 +1892,5 @@ case "${1:-}" in
     join) [ $# -ge 2 ] || die "join N"; cmd_join "$2" ;;
     down) shift; cmd_down ;;
     all) shift; cmd_all "$@" ;;
-    *) sed -n '2,70p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    *) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 1 ;;
 esac

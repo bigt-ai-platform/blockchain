@@ -97,7 +97,9 @@ clear_fix() {
     unset DOCKER_EXTRA_LOG DOCKER_LOGLINES SIB NONCHAIN DOWN_NODES ADVANCE_FIN
     unset SPREAD_MAX LAG_MAX SIB_MAX NONCHAIN_DELTA_MAX QUAR_REPEAT_MAX
     unset JE_0 JE_1 JE_2 JH_0 JH_1 JH_2
+    unset SYNC_NODE INITSYNC_TIMEOUT INITSYNC_POLL INITSYNC_STALL INITSYNC_LOGCHECK
     export SPREAD_MAX=32 LAG_MAX=128 SIB_MAX=0 NONCHAIN_DELTA_MAX=10 QUAR_REPEAT_MAX=2
+    export INITSYNC_TIMEOUT=900 INITSYNC_POLL=5 INITSYNC_STALL=120 INITSYNC_LOGCHECK=0
 }
 
 run_case() { # $1=name $2=want_rc rest=testnodes args (fixtures exported by caller)
@@ -136,6 +138,15 @@ clear_fix; rm -f /tmp/tntest_adv_*; export ADVANCE_FIN=1; run_case relfinality-a
 clear_fix; rm -f /tmp/tntest_adv_*; run_case relfinality-frozen 1 relfinality 3 40
 clear_fix; export ADVANCE_FIN=1; run_case progress-advance 0 progress 60
 clear_fix; run_case progress-frozen 1 progress 40
+
+# ---- cold-node init-sync gate (prod observer simulation) ----
+# Peers (0,1) sit at cl=100/fin=90; node 2 is the cold target.
+clear_fix; export CL_2=100 FIN_2=90; run_case initsync-caughtup 0 initsync 20
+clear_fix; export CL_0=0 CL_1=0 CL_2=0 FIN_2=0; run_case initsync-nopeer 1 initsync 20
+# frozen at cl=3 while peers are at 100 — the 2026-09 wedge signature
+clear_fix; export CL_2=3 FIN_2=0 INITSYNC_POLL=1 INITSYNC_STALL=3; run_case initsync-stalled 1 initsync 8
+# reached the tip but never advertises a finalized checkpoint (null finCl)
+clear_fix; export CL_2=100 EMPTYROOT_2=1 INITSYNC_POLL=1 INITSYNC_STALL=3; run_case initsync-nofinality 1 initsync 8
 
 # Log-gate direct test (sourced functions, stub docker)
 tn_funcs() { # $1=outfile — testnodes.sh minus the dispatch case (safe to source)
@@ -196,6 +207,8 @@ t_func orderhealth-ok 0 'CHAIN=ordermatch cmd_orderhealth >/dev/null'
 t_func orderhealth-npe 1 'CHAIN=ordermatch TICKER_ERR=1 cmd_orderhealth >/dev/null'
 t_func digestcheck-nofile 1 'cmd_digestcheck >/dev/null'
 t_func digestcheck-ok 0 'printf "IMAGE=x\nID=img1\n" > "$WORKDIR/image.digest"; printf "" >/dev/null'
+t_func initsync-badnode 1 'cmd_initsync --node=9 >/dev/null'
+t_func initsync-badtimeout 1 'cmd_initsync abc >/dev/null'
 echo "(digestcheck match + NO_WIPE guards covered by review; live mesh runs the rest)"
 
 exit $FAIL
