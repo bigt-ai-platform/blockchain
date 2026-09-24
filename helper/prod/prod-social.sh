@@ -37,6 +37,8 @@
 #     unset values are reused from the live container on restarts),
 #   SOCIAL_PORT (default 8091), SOCIAL_BIND (default 127.0.0.1 — the app is
 #   only reachable through Caddy; set 0.0.0.0 only when no Caddy is present),
+#   SOCIAL_GOSSIP_PORT (default 9094 — TCP gossip; must not clash with the
+#     co-located Kafka CONTROLLER on 9093),
 #   CADDY_SITES_DIR (default /etc/caddy/Caddyfile.d — where per-domain site
 #   files are dropped; empty disables the Caddy step),
 #   SERVER_NET (default Mainnet), DB_NAME (default social — the yml default
@@ -74,6 +76,11 @@ SOCIAL_PORT="${SOCIAL_PORT:-8091}"
 # Bind loopback only: the public entrypoint is Caddy (TLS). This keeps the
 # plaintext HTTP port off the wire entirely.
 SOCIAL_BIND="${SOCIAL_BIND:-127.0.0.1}"
+# P2P gossip TCP. Must NOT be 9093: that is the KRaft CONTROLLER port shared
+# with bt-kafka on the same --network host (s1001/s2001). The app default is
+# 9093, so leaving this unset made every social restart crash-loop Kafka
+# (BindException on 0.0.0.0:9093). 9094 is free of L0 (9195+) / order / Kafka.
+SOCIAL_GOSSIP_PORT="${SOCIAL_GOSSIP_PORT:-9094}"
 # Per-host system Caddy site directory (imported by the main Caddyfile).
 CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/Caddyfile.d}"
 SERVER_NET="${SERVER_NET:-Mainnet}"
@@ -513,12 +520,13 @@ start_one() { # $1=host-index
         "--db.username=${DB_USERNAME} --db.password=${DB_PASSWORD}" \
         "--server.createtable=true" \
         "--kafka.bootstrapServers=${KAFKA_BOOTSTRAP}" \
+        "--gossip.port=${SOCIAL_GOSSIP_PORT}" \
         "--pos.proposeEnabled=$(propose_of "$idx")" \
         "${chainl_args}" \
         ">/dev/null" \
         || die "${host}: container start failed"
     ensure_hazelcast_firewall "$host"
-    ensure_peer_firewall "$host" "" "30303"
+    ensure_peer_firewall "$host" "${SOCIAL_GOSSIP_PORT}" "30303"
     ensure_caddy "$host" "$adv"
 }
 
