@@ -707,7 +707,7 @@ public class SyncBlockService {
 	 */
 	public long getMaxPeerFinalizedChainLength() {
 		long max = -1;
-		for (String s : requesterSeedDiscovery.getRequesters()) {
+		for (String s : syncRequesters()) {
 			s = s == null ? null : s.trim();
 			if (s == null || s.isEmpty()) {
 				continue;
@@ -725,6 +725,60 @@ public class SyncBlockService {
 			}
 		}
 		return max;
+	}
+
+	/**
+	 * Highest CONFIRMED chainlength advertised by any requester, or -1. Used as a
+	 * readiness fallback when no peer reports a finalized checkpoint yet (e.g. a
+	 * freshly started mesh or a restarted observer): without it
+	 * {@code AbstractScheduleInitService} skips its sync/retry loop entirely
+	 * (target &lt;= 0) and a one-shot init sync that cannot finish leaves the node
+	 * wedged.
+	 */
+	public long getMaxPeerChainLength() {
+		long max = -1;
+		for (String s : syncRequesters()) {
+			s = s == null ? null : s.trim();
+			if (s == null || s.isEmpty()) {
+				continue;
+			}
+			try {
+				byte[] response = OkHttp3Util.postString(s + "/" + ReqCmd.getChainNumber,
+						Json.jsonmapper().writeValueAsString(new HashMap<String, String>()));
+				GetTXRewardResponse r = Json.jsonmapper().readValue(response, GetTXRewardResponse.class);
+				if (r != null && r.getTxReward() != null && r.getTxReward().getChainLength() > max) {
+					max = r.getTxReward().getChainLength();
+				}
+			} catch (Exception e) {
+				log.debug("peer chain length {}: {}", s, e.getMessage());
+			}
+		}
+		return max;
+	}
+
+	/**
+	 * Requester endpoints to sync from: the live discovery registry, falling back
+	 * to the operator-configured {@code server.requester} list when discovery has
+	 * not populated yet (its refresh thread runs independently of the init
+	 * service, so at startup {@link RequesterSeedDiscovery#getRequesters()} can
+	 * still be empty and every peer probe — including the readiness gate — would
+	 * silently see no peers).
+	 */
+	private List<String> syncRequesters() {
+		List<String> live = requesterSeedDiscovery.getRequesters();
+		if (live != null && !live.isEmpty()) {
+			return live;
+		}
+		List<String> fallback = new ArrayList<>();
+		String cfg = serverConfiguration.getRequester();
+		if (cfg != null) {
+			for (String s : cfg.split(",")) {
+				if (s != null && !s.isBlank()) {
+					fallback.add(s.trim());
+				}
+			}
+		}
+		return fallback;
 	}
 
 	/**
@@ -1330,6 +1384,23 @@ public class SyncBlockService {
 				Stopwatch watch = Stopwatch.createStarted();
 				requestBlocks(i, i + serverConfiguration.getSyncblocks() - 1, aMaxConfirmedReward.server, store);
 				if (initsync) {
+					// Fetch the referenced (parallel / non-canonical) blocks the
+					// just-queued beacons depend on BEFORE connecting. A beacon's
+					// RewardInfo.getBlocks() references the other DAG blocks in its
+					// interval — mostly beacons that are NOT on the canonical reward
+					// chain. blocksFromChainLength serves only the canonical chain
+					// and blocksFromNonChainHeight excludes beacons, so those
+					// referenced parallel beacons are reachable ONLY through
+					// requestMissingReferenced — which previously ran once, after the
+					// WHOLE chain pull. Every page therefore deferred ("awaiting
+					// referenced blocks") and a cold node confirmed ~nothing for
+					// hours. Interleaving the repair lets confirms advance per page.
+					try {
+						requestMissingReferenced(store);
+						connectingOrphans(store);
+					} catch (Exception e) {
+						log.debug("incremental referenced repair failed: {}", e.getMessage());
+					}
 					// log.debug(" updateChain " );
 
 					blockgraph.processChainConnected(store, true, false);

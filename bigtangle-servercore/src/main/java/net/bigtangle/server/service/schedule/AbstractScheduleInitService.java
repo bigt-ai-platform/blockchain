@@ -52,6 +52,15 @@ public abstract class AbstractScheduleInitService {
                 long target = -1;
                 try {
                     target = syncBlockService.getMaxPeerFinalizedChainLength();
+                    if (target <= 0) {
+                        // No peer advertises a finalized checkpoint yet (fresh mesh,
+                        // or the probe ran before requester discovery populated):
+                        // fall back to the peers' confirmed head so the sync/retry
+                        // loop below still runs. Previously target<=0 skipped the
+                        // loop entirely, leaving a one-shot init sync that cannot
+                        // finish a cold/lagging node's catch-up.
+                        target = syncBlockService.getMaxPeerChainLength();
+                    }
                 } catch (Exception e) {
                     getLogger().debug("peer finalized length probe failed", e);
                 }
