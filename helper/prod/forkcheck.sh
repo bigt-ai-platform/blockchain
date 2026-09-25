@@ -24,7 +24,7 @@
 set -u
 
 SSH_USER="${SSH_USER:-root}"
-SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i /config/.ssh/oraclevpc.key}"
+SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i ${HOME}/.ssh/oraclevpc.key}"
 JUMP_HOST="${JUMP_HOST-}"
 SLOTS_PER_EPOCH="${POS_SLOTS_PER_EPOCH:-8}"
 THRESHOLD="${1:-$SLOTS_PER_EPOCH}"

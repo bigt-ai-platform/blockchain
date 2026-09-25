@@ -143,7 +143,7 @@
 set -euo pipefail
 
 SSH_USER="${SSH_USER:-root}"
-SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i /config/.ssh/oraclevpc.key}"
+SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i ${HOME}/.ssh/oraclevpc.key}"
 JUMP_HOST="${JUMP_HOST-}"
 
 # Default node set is the ACTUAL deployed order mesh: ordereu1 and ordereu3

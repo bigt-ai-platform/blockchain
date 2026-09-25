@@ -68,8 +68,8 @@ set -a; . $k/issuance-order.env; set +a      # SERVER_APIKEY / bridge issuance k
 ```
 
 `SSH_USER`/`SSH_OPTS` must point at the deploy key (`SSH_OPTS` defaults to
-`/config/.ssh/oraclevpc.key`; override with `-i ~/.ssh/oraclevpc.key` when
-running from a dev box).
+`${HOME}/.ssh/oraclevpc.key`; override with `-i <path>` when the key lives
+elsewhere).
 
 ---
 

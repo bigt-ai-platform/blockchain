@@ -371,11 +371,11 @@ docker logs -f l0-server
 | `s1001.bigt.ai` | `85.214.37.95` | Kafka broker 1, `l1-social-server` 1, dedicated `social-pg` |
 | `s2001.bigt.ai` | `85.215.91.140` | Kafka broker 2, `l1-social-server` 2, shared `l0-pg` |
 
-SSH as `root`. The scripts default to `-i /config/.ssh/oraclevpc.key`
-(codeserver path); from other machines override per call:
+SSH as `root`. The scripts default to `-i ${HOME}/.ssh/oraclevpc.key`; to use
+another key, override per call:
 
 ```bash
-export SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -i ~/.ssh/oraclevpc.key"
+export SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -i ~/.ssh/other_key"
 ```
 
 ### DNS (Cloudflare `bigtangle.org`, DNS-only, TTL 300)

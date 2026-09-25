@@ -27,7 +27,7 @@ CUI_HOST="${CUI_HOST:-10.8.0.2}"
 JUMP_HOST="${JUMP_HOST-}"
 CHECK_HOST="${CHECK_HOST:-$CUI_HOST}"
 BUILD_DIR="${BUILD_DIR:-/tmp/build3}"   # repo checkout on the mesh host
-SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i /config/.ssh/oraclevpc.key}"
+SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i ${HOME}/.ssh/oraclevpc.key}"
 
 # ---- Benchmark parameters (defaults match a modest prod burst) --------------
 SEED="${SEED:-http://10.8.0.2:8083}"
