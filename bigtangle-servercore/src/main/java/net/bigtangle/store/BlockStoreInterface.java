@@ -766,6 +766,15 @@ public interface BlockStoreInterface {
 	Map<String, byte[]> getPosStateByServicePrefix(String service, String keyPrefix) throws BlockStoreException;
 
 	/**
+	 * Keys-only variant of {@link #getPosStateByServicePrefix}: returns just the
+	 * matching keys and never the (often multi-KB) values. The epoch prune only
+	 * needs the keys, and materializing the values cost tens of MB per service
+	 * per call (e.g. {@code posvalidators} carries ~95 MB of values for a
+	 * ~0.2 MB key set).
+	 */
+	Set<String> getPosStateKeysByServicePrefix(String service, String keyPrefix) throws BlockStoreException;
+
+	/**
 	 * Deletes every pos_state entry of {@code service} whose key is in
 	 * {@code [fromKey, beforeKey)}. Used by the epoch-boundary prune to drop
 	 * stale attestation rows in a single statement instead of per-key.

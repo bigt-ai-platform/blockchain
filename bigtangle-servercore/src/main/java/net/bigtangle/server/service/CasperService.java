@@ -1493,7 +1493,7 @@ public class CasperService {
         checkpoints.keySet().removeIf(e -> e >= epoch && !finalized.contains(e));
         if (store != null) {
             try {
-                for (String key : store.getPosStateByService("casper").keySet()) {
+                for (String key : store.getPosStateKeysByServicePrefix("casper", "ckpt_")) {
                     if (!key.startsWith("ckpt_")) {
                         continue;
                     }

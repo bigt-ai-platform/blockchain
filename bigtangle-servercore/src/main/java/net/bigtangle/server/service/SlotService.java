@@ -853,7 +853,7 @@ public class SlotService {
 
     private void pruneEpochKeys(BlockStoreInterface store, String service, String prefix, long floor)
             throws Exception {
-        for (String key : store.getPosStateByService(service).keySet()) {
+        for (String key : store.getPosStateKeysByServicePrefix(service, prefix)) {
             if (!key.startsWith(prefix)) {
                 continue;
             }
@@ -870,7 +870,7 @@ public class SlotService {
 
     private void pruneSlotKeys(BlockStoreInterface store, String service, String prefix, long floor)
             throws Exception {
-        for (String key : store.getPosStateByService(service).keySet()) {
+        for (String key : store.getPosStateKeysByServicePrefix(service, prefix)) {
             if (!key.startsWith(prefix)) {
                 continue;
             }

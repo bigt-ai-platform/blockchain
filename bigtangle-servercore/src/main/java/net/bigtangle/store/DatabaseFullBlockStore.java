@@ -3979,13 +3979,55 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public Set<String> getPosStateKeysByServicePrefix(String service, String keyPrefix) throws BlockStoreException {
+		Set<String> result = new HashSet<>();
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"SELECT key FROM pos_state WHERE service = ? AND left(key, " + POS_STATE_KEY_HEAD_LEN
+						+ ") LIKE ? ESCAPE '\\' AND key LIKE ? ESCAPE '\\'")) {
+			s.setString(1, service);
+			String head = keyPrefix.length() > POS_STATE_KEY_HEAD_LEN
+					? keyPrefix.substring(0, POS_STATE_KEY_HEAD_LEN)
+					: keyPrefix;
+			s.setString(2, escapeLikePattern(head) + "%");
+			s.setString(3, escapeLikePattern(keyPrefix) + "%");
+			try (ResultSet rs = s.executeQuery()) {
+				while (rs.next()) {
+					result.add(rs.getString("key"));
+				}
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+		return result;
+	}
+
+	/**
+	 * Range delete constrained through the {@code (service, left(key,32))}
+	 * text_pattern_ops index: pos_state keys are multi-KB, above the btree
+	 * row-size limit, so a plain {@code key >= ? AND key < ?} scan cannot be
+	 * index-backed and seq-scans the whole table. The head bounds prune via the
+	 * index and the {@code COLLATE "C"} full-key recheck keeps the range exact
+	 * (C ordering matches the key encoding, {@code att_<20-digit slot>_<...>}).
+	 */
+	@Override
 	public void deletePosStateByServiceKeyRange(String service, String fromKey, String beforeKey)
 			throws BlockStoreException {
+		String headFrom = fromKey.length() > POS_STATE_KEY_HEAD_LEN
+				? fromKey.substring(0, POS_STATE_KEY_HEAD_LEN)
+				: fromKey;
+		String headBefore = beforeKey.length() > POS_STATE_KEY_HEAD_LEN
+				? beforeKey.substring(0, POS_STATE_KEY_HEAD_LEN)
+				: beforeKey;
 		try (PreparedStatement s = getConnection().prepareStatement(
-				"DELETE FROM pos_state WHERE service = ? AND key >= ? AND key < ?")) {
+				"DELETE FROM pos_state WHERE service = ? "
+						+ "AND left(key, " + POS_STATE_KEY_HEAD_LEN + ") ~>=~ ? "
+						+ "AND left(key, " + POS_STATE_KEY_HEAD_LEN + ") ~<~ ? "
+						+ "AND key COLLATE \"C\" >= ? AND key COLLATE \"C\" < ?")) {
 			s.setString(1, service);
-			s.setString(2, fromKey);
-			s.setString(3, beforeKey);
+			s.setString(2, headFrom);
+			s.setString(3, headBefore);
+			s.setString(4, fromKey);
+			s.setString(5, beforeKey);
 			s.executeUpdate();
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);

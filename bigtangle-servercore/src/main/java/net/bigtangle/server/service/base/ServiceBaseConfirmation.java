@@ -10,8 +10,10 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.HashSet;
@@ -791,12 +793,24 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 * (PoSTest#testDutyProtectionAcrossRestart fails with a global memo).
 	 * Evaluation is still fetched fresh per call.
 	 */
-	private static final Map<Sha256Hash, Block> PARSED_BLOCK_CACHE = new ConcurrentHashMap<>();
 	// Bound by MEMORY, not ambition: a parsed 2000-tx PQ batch block is
 	// ~15-20MB live, so even 1024 entries would pin ~20GB. The memo only has
 	// to bridge from save to the NEXT sweep (<1 slot); 32 entries cover one
 	// drain window (batch.minTx=50000 drains ~25 blocks) with headroom.
 	private static final int PARSED_BLOCK_CACHE_MAX = 128;
+	// LRU, not clear-on-full: the old map emptied ALL entries the moment it hit
+	// the cap, so under a diverse working set it held almost nothing and every
+	// sweep re-read + re-parsed blocks from the DB (the hot
+	// `SELECT ... FROM blocks WHERE hash = ?`). Evicting only the eldest keeps
+	// the same memory bound but retains the hot set.
+	private static final Map<Sha256Hash, Block> PARSED_BLOCK_CACHE =
+			Collections.synchronizedMap(new LinkedHashMap<Sha256Hash, Block>(PARSED_BLOCK_CACHE_MAX, 0.75f, true) {
+				private static final long serialVersionUID = 1L;
+				@Override
+				protected boolean removeEldestEntry(Map.Entry<Sha256Hash, Block> eldest) {
+					return size() > PARSED_BLOCK_CACHE_MAX;
+				}
+			});
 
 	/**
 	 * Registers a just-built block so the next sweep skips re-parsing it (the
@@ -806,9 +820,6 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	public static void cacheParsedBlock(Block block) {
 		if (block == null || block.getHash() == null) {
 			return;
-		}
-		if (PARSED_BLOCK_CACHE.size() >= PARSED_BLOCK_CACHE_MAX) {
-			PARSED_BLOCK_CACHE.clear();
 		}
 		PARSED_BLOCK_CACHE.put(block.getHash(), block);
 	}
@@ -832,9 +843,6 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				BlockWrap fresh = getBlockWrap(hash, store);
 				if (fresh == null) {
 					return null;
-				}
-				if (PARSED_BLOCK_CACHE.size() >= PARSED_BLOCK_CACHE_MAX) {
-					PARSED_BLOCK_CACHE.clear();
 				}
 				PARSED_BLOCK_CACHE.put(hash, fresh.getBlock());
 				return fresh;
