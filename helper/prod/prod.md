@@ -47,8 +47,8 @@ write STAKE blocks into the shared DAG.
 
 ## Kafka transport (all chains)
 
-We use Kafka in production: the 2-broker KRaft mirror
-(`kafkaeu1/kafkaeu2.bigtangle.org:9092`, managed by
+We use Kafka in production: the 3-broker KRaft mirror
+(`kafkaeu1/kafkaeu2/kafkahk1.bigtangle.org:9092`, managed by
 `helper/prod/kafka/prod-kafka.sh`) carries every chain's blocks, transactions
 and attestations. P2P gossip and the peer requester stay as sync/fallback only.
 
@@ -60,8 +60,8 @@ and attestations. P2P gossip and the peer requester stay as sync/fallback only.
   a shared suffix puts nodes in ONE consumer group, partitions go to a single
   member, and the starved peers diverge permanently. `prod.sh`/`prod-order.sh`
   derive it from the advertised hostname and refuse duplicates.
-- Chain topics keep data forever (`retention.ms=-1`): a DB-only reset lets
-  pre-reset blocks replay forever. Always reset via `prod.sh reset` /
+- Chain topics keep data for 3 days (`retention.ms=259200000`): a DB-only reset
+  lets recent pre-reset blocks replay. Always reset via `prod.sh reset` /
   `prod-order.sh reset`, which purge that chain's topics (`prod-kafka.sh purge`
   with `KAFKA_CHAINS=<chain>`) — the purge is fail-closed. See `reset.md` §1.
 
@@ -167,7 +167,7 @@ java -Xmx5028m --add-exports java.base/sun.nio.ch=ALL-UNNAMED \
   --service.schedule.chainlength=true --service.schedule.blockbatch=true \
   --service.schedule.microbatch=true --service.schedule.initsync=true \
   --server.runKafkaStream=true \
-  --kafka.bootstrapServers=kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092 \
+  --kafka.bootstrapServers=kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092 \
   --pos.dutyEnabled=true \
   --peer.udpPort=30307 --peer.tcpPort=30308 --gossip.port=9095
 # Secrets (DB_PASSWORD, POS_VALIDATOR_KEY, SERVER_APIKEY) travel as env vars,
@@ -268,7 +268,7 @@ docker run -d --name l0-server --network host \
   --service.schedule.chainlength=true --service.schedule.blockbatch=true \
   --service.schedule.microbatch=true --service.schedule.initsync=true \
   --server.runKafkaStream=true \
-  --kafka.bootstrapServers=kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092 \
+  --kafka.bootstrapServers=kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092 \
   --pos.dutyEnabled=true \
   --peer.udpPort=30307 --peer.tcpPort=30308 --gossip.port=9095
 ```
@@ -368,8 +368,9 @@ docker logs -f l0-server
 
 | Host | Public IP | Roles |
 |------|-----------|-------|
-| `s1001.bigt.ai` | `85.214.37.95` | Kafka broker 1, `l1-social-server` 1, dedicated `social-pg` |
-| `s2001.bigt.ai` | `85.215.91.140` | Kafka broker 2, `l1-social-server` 2, shared `l0-pg` |
+| `s1001.bigt.ai` | `85.214.37.95` | Kafka broker+controller 1, `l1-social-server` 1, dedicated `social-pg` |
+| `s2001.bigt.ai` | `85.215.91.140` | Kafka broker+controller 2, `l1-social-server` 2, shared `l0-pg` |
+| `hk1002.bigt.ai` | `43.128.57.115` | Kafka broker 3 (mirror), `aifeeds-asia` |
 
 SSH as `root`. The scripts default to `-i ${HOME}/.ssh/oraclevpc.key`; to use
 another key, override per call:
@@ -384,6 +385,7 @@ export SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -i ~/.ssh/other_key"
 |------|--------|
 | `kafkaeu1.bigtangle.org` | `85.214.37.95` (s1001) |
 | `kafkaeu2.bigtangle.org` | `85.215.91.140` (s2001) |
+| `kafkahk1.bigtangle.org` | `43.128.57.115` (hk1002) |
 | `socialeu1.bigtangle.org` | `85.214.37.95` (s1001) |
 | `socialeu2.bigtangle.org` | `85.215.91.140` (s2001) |
 | `eu1.bigtangle.org` | `85.214.37.95` (s1001) |
@@ -396,31 +398,41 @@ for these names). Kafka/TCP must stay DNS-only (`proxied: false`).
 
 ### Kafka mirror cluster (`helper/prod/kafka/prod-kafka.sh`)
 
-2-broker KRaft (downgraded from the original 3-broker plan; `h1001` dropped):
+3-broker KRaft: `s1001`+`s2001` are combined broker+controllers (the
+controller quorum), `hk1002` is a broker-only mirror node (added 2026-09-25):
 
 - Image `confluentinc/cp-kafka:7.7.1`, container `bt-kafka`,
   `--network host`, data dir `/data/kafka` on each host.
 - The data dir **must** be owned by `1000:1000` (`cp-kafka` runs as
   `appuser`; otherwise the container crash-loops on the
   `/var/lib/kafka/data is writable` preflight). `cmd_up` now chowns it.
-- Quorum `1@kafkaeu1.bigtangle.org:9093,2@kafkaeu2.bigtangle.org:9093`.
+- Controller quorum `1@kafkaeu1.bigtangle.org:9093,2@kafkaeu2.bigtangle.org:9093`
+  (`KAFKA_CONTROLLER_IDS=0,1`). `hk1002` runs `process.roles=broker` only and
+  registers as a non-voting quorum observer. This Kafka build's
+  `kafka-metadata-quorum` has no `add-controller`, so the controller set stays
+  2 voters and metadata writes still need both controllers.
 - Chain topics `bigtangle-{blocks,transactions,attestations}-<chainId>`
-  (`L0`, `ordermatch`, `SOCIAL`, …): 1 partition, RF=2, `min.insync.replicas=1`,
-  `max.message.bytes=33554432`, infinite retention. Provision with
+  (`L0`, `ordermatch`, `SOCIAL`, …): 1 partition, RF=3 (mirrored on all three
+  brokers), `min.insync.replicas=1`, `max.message.bytes=33554432`, 3-day
+  retention (`retention.ms=259200000`, `KAFKA_RETENTION_MS`). Provision with
   `KAFKA_CHAINS="L0,ordermatch,SOCIAL" prod-kafka.sh topics` (auto-create is
   OFF — a chain without its topic set is isolated and gets no block flow).
-- Internal topics RF=2, `TRANSACTION_STATE_LOG_MIN_ISR=1` (stays writable
-  with one broker down; note a 2-voter KRaft quorum still needs both
-  controllers for metadata writes).
-- Client bootstrap: `kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092`.
+- Internal topics RF=2, `TRANSACTION_STATE_LOG_MIN_ISR=1`.
+- Client bootstrap:
+  `kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092`.
 - `CLUSTER_ID` is generated once and kept in
-  `helper/prod/kafka/.cluster_id` (local-only, never commit — both brokers
-  must share it).
+  `helper/prod/kafka/.cluster_id` (local-only, never commit — every broker
+  must share it); when absent, `add`/`up` read it back from a running broker.
+- Adding a broker: open TCP 9092 there, create its DNS A record, then
+  `KAFKA_CONTROLLER_IDS=0,1 prod-kafka.sh add <idx>`. RF growth goes through a
+  single `kafka-reassign-partitions` plan — `kafka-topics --alter
+  --replication-factor` is unsupported in this build.
 
 ```bash
-helper/prod/kafka/prod-kafka.sh up        # start brokers + create topics (RF=2)
-helper/prod/kafka/prod-kafka.sh status    # broker state + URP per host
-helper/prod/kafka/prod-kafka.sh bootstrap # print client bootstrap string
+helper/prod/kafka/prod-kafka.sh up          # rolling restart + create topics (RF=3)
+helper/prod/kafka/prod-kafka.sh add 2       # add broker 3 on a live cluster
+helper/prod/kafka/prod-kafka.sh status      # broker state + URP per host
+helper/prod/kafka/prod-kafka.sh bootstrap   # print client bootstrap string
 ```
 
 Retired during this migration (data volumes kept for rollback):
@@ -436,7 +448,7 @@ Retired during this migration (data volumes kept for rollback):
 `l1-social-server:0.6.20` (latest versioned GH tag; never deploy `latest`),
 one `--network host` container per host on `:8091` (`Mainnet`,
 `--server.requester=http://127.0.0.1:8081`,
-`--kafka.bootstrapServers=kafkaeu1,kafkaeu2:9092`):
+`--kafka.bootstrapServers=kafkaeu1,kafkaeu2,kafkahk1:9092`):
 
 | Host | Public API | Postgres | Database |
 |------|------------|----------|----------|
@@ -549,8 +561,8 @@ considering the upgrade done.
   added (`A eu3 → 85.215.91.140`, TTL 300, DNS-only) and HTTPS verified `200`.
   If `prod.sh status` still shows `https=-` for eu3, it is a stale local
   negative-DNS cache; the record is live globally.
-- **L0 Kafka topics are `retention.ms=-1`** — a DB-only reset leaves pre-reset
-  blocks replaying forever (see `reset.md` §1). `prod.sh reset` now purges the
+- **L0 Kafka topics retain 3 days (`retention.ms=259200000`)** — a DB-only reset
+  leaves recent pre-reset blocks replaying (see `reset.md` §1). `prod.sh reset` now purges the
   L0 topics; a manual reset path must call
   `kafka/prod-kafka.sh purge` (with `KAFKA_CHAINS=L0`) itself.
 - `DB_PASSWORD` is still the default `test1234` on the live hosts — low

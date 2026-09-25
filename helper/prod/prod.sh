@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # prod.sh — deploy the Layer-0 (layer0-server) network, streamed over the
-# 2-broker prod Kafka mirror and exposed through the system Caddy.
+# 3-broker prod Kafka mirror and exposed through the system Caddy.
 #
 # The node set is the CSV overrides below, so the SAME script drives the
 # default 3-node mesh (eu1/eu2/eu3), a 2-node pair, or N nodes — a host may
@@ -80,7 +80,7 @@
 #     test1234 — WARN-only on Mainnet (postgres is loopback-bound, see
 #     ensure_pg); passed to the app as a container env var, never a CLI arg),
 #   PG_CONTAINERS (optional per-node pinning like "l0eu-pg,l0eu-pg"),
-#   KAFKA_BOOTSTRAP (default the 2 prod mirrors), RUN_KAFKA (default true),
+#   KAFKA_BOOTSTRAP (default the 3 prod mirrors), RUN_KAFKA (default true),
 #   L0_PEER_UDP L0_PEER_TCP L0_GOSSIP (default 30317/30318/9195),
 #   L0_PEER_UDP_PORTS / L0_PEER_TCP_PORTS / L0_GOSSIP_PORTS (optional CSVs
 #     parallel to L0_HOSTS for co-located nodes — each process on a host needs
@@ -149,7 +149,7 @@ DB_USERNAME="${DB_USERNAME:-root}"
 DB_PASSWORD="${DB_PASSWORD:-test1234}"
 PG_CONTAINERS="${PG_CONTAINERS:-}"
 PG_IMAGE="${PG_IMAGE:-postgres:16}"
-KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092}"
+KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092}"
 RUN_KAFKA="${RUN_KAFKA:-true}"
 L0_PEER_UDP="${L0_PEER_UDP:-30317}"
 L0_PEER_TCP="${L0_PEER_TCP:-30318}"

@@ -3,8 +3,8 @@
 #
 # One container per host (--network host), each with its own SOCIAL-chain
 # database on the host's local postgres. The instances sync cross-layer via
-# the local L0 requester and stream via the 2 prod Kafka mirrors:
-#   kafkaeu1.bigtangle.org, kafkaeu2.bigtangle.org.
+# the local L0 requester and stream via the 3 prod Kafka mirrors:
+#   kafkaeu1.bigtangle.org, kafkaeu2.bigtangle.org, kafkahk1.bigtangle.org.
 #
 # Public API per host (DNS A records): Caddy terminates TLS on 80/443 and
 # reverse-proxies to the local server bound on 127.0.0.1:SOCIAL_PORT:
@@ -59,7 +59,7 @@
 #     the kafka consumerIdSuffix per node; default derives the first DNS label
 #     of each SOCIAL_ADVERTISED entry, e.g. socialeu1 from socialeu1.bigtangle.org),
 #   READINESS_TIMEOUT_MINUTES (default 3 — -Dbigtangle.readinessTimeoutMinutes),
-#   KAFKA_BOOTSTRAP (default the 2 prod mirrors), SERVER_APIKEY, JAVA_OPTS.
+#   KAFKA_BOOTSTRAP (default the 3 prod mirrors), SERVER_APIKEY, JAVA_OPTS.
 set -euo pipefail
 
 SSH_USER="${SSH_USER:-root}"
@@ -106,7 +106,7 @@ L0_REQUESTER="${L0_REQUESTER:-}"  # legacy single-value override; see requester_
 # Per-node kafka consumer group suffix (optional CSV parallel to SOCIAL_HOSTS).
 # Defaults to the first DNS label of the matching SOCIAL_ADVERTISED entry.
 SOCIAL_CONSUMERIDSUFFIX="${SOCIAL_CONSUMERIDSUFFIX:-}"
-KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092}"
+KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092}"
 JAVA_OPTS="${JAVA_OPTS:--Xmx2g}"
 # Container readiness gate (matches the live boot flag -Dbigtangle.readinessTimeoutMinutes=3).
 READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"

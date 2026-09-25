@@ -3,8 +3,8 @@
 #
 # One container per host (--network host), each with its own ordermatch-chain
 # database on the host's local postgres. The instances sync cross-layer via
-# the local L0 requester and stream via the 2 prod Kafka mirrors:
-#   kafkaeu1.bigtangle.org, kafkaeu2.bigtangle.org.
+# the local L0 requester and stream via the 3 prod Kafka mirrors:
+#   kafkaeu1.bigtangle.org, kafkaeu2.bigtangle.org, kafkahk1.bigtangle.org.
 #
 # Public API per host (DNS A records): Caddy terminates TLS on 80/443 and
 # reverse-proxies to the local server bound on 127.0.0.1:ORDER_PORT:
@@ -131,7 +131,7 @@
 #   ORDER_GENESIS_REMOTE (default /data/order-genesis.csv — staged CSV path),
 #   ORDER_KAFKA_CHAINS (default ordermatch — KAFKA_CHAINS for the purge step),
 #   RUN_KAFKA (default true — set false to skip the Kafka purge on reset),
-#   KAFKA_BOOTSTRAP (default the 2 prod mirrors), SERVER_APIKEY, JAVA_OPTS.
+#   KAFKA_BOOTSTRAP (default the 3 prod mirrors), SERVER_APIKEY, JAVA_OPTS.
 #   UPGRADE_ORDER (CSV host indices, default reverse order so index 0
 #     restarts LAST; e.g. "1,0" or "0" for a single node).
 #   Launch gates (fail-closed on Mainnet unless noted; each accepts an explicit
@@ -213,7 +213,7 @@ L0_REQUESTER="${L0_REQUESTER:-}"
 # Per-node kafka consumer group suffix (optional CSV parallel to ORDER_HOSTS).
 # Defaults to the first DNS label of the matching ORDER_ADVERTISED entry.
 ORDER_CONSUMERIDSUFFIX="${ORDER_CONSUMERIDSUFFIX:-}"
-KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092}"
+KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092}"
 # -Xmx4g: 2g OOM'd under post-upgrade catch-up storms (bulk
 # blocksFromChainLength serving + block cache + Kafka streams); L0 nodes
 # already run 5g. An OOM now also exits fast via -XX:+ExitOnOutOfMemoryError
