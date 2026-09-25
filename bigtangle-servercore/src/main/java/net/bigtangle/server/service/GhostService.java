@@ -324,6 +324,29 @@ public class GhostService {
                 * networkParameters.getSlotsPerEpoch();
     }
 
+    /**
+     * Fork-convergence lead (in reward-chain blocks): when the deterministic,
+     * length-first fork order names the candidate AND the candidate is at least
+     * this many blocks longer than the current tip, adopt it even over the
+     * current branch's embedded-vote supermajority.
+     *
+     * <p>Why the override: after a first-wins split, each camp's confirmed
+     * chain embeds its OWN camp's attestations, so the latest-vote supermajority
+     * is self-referential — a shorter branch can hold 2 of 3 votes purely
+     * because the third validator's branch out-ran it. In that state the vote
+     * supermajority keeps the SHORTER branch forever and the mesh never
+     * converges onto the genuinely progressed chain (observed 2026-09-25 L0:
+     * eu1/eu2 confirmed 64694 while eu3 advanced to 65121; eu1/eu2 saw
+     * candidate=1 current=2 total=3 and never reorged up). A MATERIAL length
+     * lead is the only signal the branches have truly diverged, so it breaks the
+     * vote deadlock. {@link #preferCandidate} still enforces the finalized-anchor
+     * and monotone-length guards, so pre-finality history is never reordered and
+     * the longer branch never reorgs down.
+     */
+    private long forkOrderLengthLead() {
+        return Long.getLong("pos.forkOrderLengthLead", 128L);
+    }
+
     private long subtreeWeight(Sha256Hash hash, Map<Sha256Hash, Long> weights,
             Map<Sha256Hash, Long> memo, Set<Sha256Hash> inProgress, BlockStoreInterface store, int depth)
             throws Exception {
@@ -610,10 +633,33 @@ public class GhostService {
             }
         }
         boolean forkOrder = false;
+        // Always consult the deterministic, length-first fork order. It is NOT
+        // gated behind "no supermajority": after a first-wins split the current
+        // branch's vote supermajority is self-referential (each camp's chain
+        // embeds its own attestations), so it can pin the node onto a SHORTER
+        // branch forever (2026-09-25 L0: eu1/eu2 at 64694, eu3 at 65121). A
+        // MATERIAL length lead breaks that deadlock — see forkOrderLengthLead.
+        Boolean preferred = preferCandidate(store, currentTip, candidateTip);
+        long curLen = -1L;
+        long candLen = -1L;
+        try {
+            curLen = store.getRewardChainLength(currentTip);
+            candLen = store.getRewardChainLength(candidateTip);
+        } catch (Exception ignore) {
+            // length lookup failed — fall through to vote-supermajority logic
+        }
+        boolean materialLead = preferred != null && preferred && curLen >= 0 && candLen >= 0
+                && (candLen - curLen) >= forkOrderLengthLead();
+        if (materialLead) {
+            // The candidate is materially longer AND wins the length-first order:
+            // converge onto it even over the current branch's vote supermajority.
+            log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt=true (material length lead {} → {})",
+                    candTally, curTally, totalValidators, preferred, curLen, candLen);
+            return true;
+        }
         if (!supermajority(candTally, curTally, totalValidators)) {
-            // No stake supermajority either way: consult the deterministic
-            // fork order (walks back to the split — only when it can matter).
-            Boolean preferred = preferCandidate(store, currentTip, candidateTip);
+            // No stake supermajority either way: use the deterministic fork
+            // order (walks back to the split — only when it can matter).
             forkOrder = preferred != null && preferred;
         }
         boolean wins = decideAdopt(candTally, curTally, totalValidators, forkOrder);
