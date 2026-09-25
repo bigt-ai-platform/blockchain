@@ -884,22 +884,51 @@ public class GhostService {
         return total;
     }
 
+    // latestEmbeddedVotes(tip) is a pure function of the tip's (immutable)
+    // reward ancestry, and reconcileParallelBranches re-evaluates the same
+    // tips across seeds and passes: the current confirmed tip for every seed
+    // and each divergent candidate once per pass. Uncached, every check paid
+    // the full lookback walk twice — on the order chain's slow store that was
+    // ~10 s per candidate, so one reconcile pass monopolized the chain driver
+    // for tens of minutes (queues grew, nothing confirmed). Memoize only
+    // COMPLETE walks: a walk that stopped at a missing ancestor (sync race)
+    // must be retried once the block arrives.
+    private final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Map<String, AttestationData>> embeddedVotesCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int EMBEDDED_VOTES_CACHE_MAX =
+            Integer.getInteger("pos.embeddedVotesCacheMax", 4096);
+
     /**
      * Latest-slot embedded attestation per validator pubkey along the reward
      * chain ending at {@code startHash}, walked backwards up to the lookback.
      */
     private Map<String, AttestationData> latestEmbeddedVotes(Sha256Hash startHash,
             BlockStoreInterface store) {
+        if (startHash == null) {
+            return new HashMap<>();
+        }
+        Map<String, AttestationData> cached = embeddedVotesCache.get(startHash);
+        if (cached != null) {
+            return cached;
+        }
         Map<String, AttestationData> latest = new HashMap<>();
+        boolean complete = false;
         try {
             Sha256Hash cursor = startHash;
             Set<Sha256Hash> visited = new HashSet<>();
             int count = 0;
-            while (cursor != null && visited.add(cursor)
-                    && count < attestationLookbackSlots()) {
+            while (cursor != null && visited.add(cursor)) {
+                if (count >= attestationLookbackSlots()) {
+                    complete = true;
+                    break;
+                }
                 count++;
                 Block b = store.get(cursor);
-                if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                if (b == null) {
+                    break; // partial ancestry (sync race) — do not cache
+                }
+                if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    complete = true;
                     break;
                 }
                 for (AttestationData att : embeddedAttestationsOf(b)) {
@@ -914,6 +943,12 @@ public class GhostService {
             }
         } catch (Exception e) {
             log.debug("Failed to collect embedded votes", e);
+        }
+        if (complete) {
+            if (embeddedVotesCache.size() >= EMBEDDED_VOTES_CACHE_MAX) {
+                embeddedVotesCache.clear();
+            }
+            embeddedVotesCache.put(startHash, latest);
         }
         return latest;
     }

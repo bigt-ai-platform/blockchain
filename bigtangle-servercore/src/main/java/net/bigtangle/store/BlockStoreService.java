@@ -136,6 +136,12 @@ public class BlockStoreService {
 
 	private volatile long lastReconcileMs = 0L;
 
+	/**
+	 * Rotating start index into the reconcile seed list so a work-budgeted
+	 * pass still covers every divergent seed over successive intervals.
+	 */
+	private volatile int reconcileSeedOffset = 0;
+
 	/** Test/config hook: {@code <= 0} disables the automatic (gated) sweep. */
 	public void setReconcileMinIntervalMs(long ms) {
 		this.reconcileMinIntervalMs = ms;
@@ -969,7 +975,29 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			serviceVerifyReward.setCasperServiceProvider(casperServiceProvider);
 			serviceVerifyReward.setRandaoServiceProvider(randaoServiceProvider);
 			serviceVerifyReward.setSlotServiceProvider(slotServiceProvider);
-			for (Sha256Hash seed : seeds) {
+			// WORK-BUDGETED SEED SWEEP. This pass runs on the chain driver
+			// (updateChainConnected); one candidate measured ~10 s on the order
+			// chain, so an unbudgeted pass over ~100 divergent seeds held the
+			// driver for tens of minutes while the connect queue grew and no
+			// block confirmed (the 2026-09 ordermatch stall). Seeds are
+			// chain-derived and stable within a pass, so a rotating start
+			// offset covers every seed over successive intervals; memoized
+			// latestEmbeddedVotes makes already-evaluated candidates free.
+			java.util.List<Sha256Hash> seedList = new java.util.ArrayList<>(seeds);
+			int seedCount = seedList.size();
+			long reconcileBudgetMs = Long.getLong("pos.reconcileMaxMs", 3000L);
+			long reconcileStartedMs = System.currentTimeMillis();
+			int seedBegin = (int) Math.floorMod(reconcileSeedOffset, seedCount);
+			int seedsProcessed = 0;
+			for (int seedIdx = 0; seedIdx < seedCount; seedIdx++) {
+				if (reconcileBudgetMs > 0 && seedIdx > 0
+						&& System.currentTimeMillis() - reconcileStartedMs > reconcileBudgetMs) {
+					log.info("reconcile: work budget {}ms reached after {} of {} seeds; remainder next interval",
+							reconcileBudgetMs, seedsProcessed, seedCount);
+					break;
+				}
+				Sha256Hash seed = seedList.get((seedBegin + seedIdx) % seedCount);
+				seedsProcessed++;
 				Sha256Hash candidate = walkBranchTip(seed, store, ghost);
 				if (candidate == null || candidate.equals(head.getHash())) {
 					continue;
@@ -1092,6 +1120,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						candidate, candCl, head.getHash(), headCl);
 				return; // one adoption per pass
 			}
+			reconcileSeedOffset = (seedBegin + seedsProcessed) % seedCount;
 		} catch (Exception e) {
 			log.debug("reconcileParallelBranches failed: {}", e.getMessage());
 		}
