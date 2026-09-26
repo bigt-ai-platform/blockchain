@@ -313,6 +313,15 @@ public class SyncForkTest extends AbstractIntegrationTest {
                         + shortHead.getHash());
         assertFalse(shortHead.getHash().equals(after.getBlockHash()),
                 "the branch carrying the stale justified checkpoint must no longer be confirmed");
+        // The adoption abandoned the branch that carried the local justified
+        // checkpoint. Leaving it justified would keep validators voting from an
+        // off-chain source, which peers cannot count (finality froze at 32M/64M
+        // after the 2026-09-26 L0 convergence) — it must be demoted, with the
+        // finalized anchor untouched.
+        assertEquals(forkPoint, casperService.getJustifiedCheckpoint(store).getBlockHash(),
+                "the orphaned branch-local justified checkpoint must be demoted after the reorg");
+        assertEquals(forkPoint, casperService.getLastFinalizedCheckpoint(store).getBlockHash(),
+                "finality must survive the demotion");
     }
 
     @Test

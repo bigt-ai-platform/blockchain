@@ -644,6 +644,49 @@ public class CasperService {
     }
 
     /**
+     * Demote JUSTIFIED checkpoints whose block is no longer CONFIRMED on this
+     * node's current reward chain — orphaned by a reorg that crossed them.
+     *
+     * <p>A reorg may legitimately abandon a branch that carried this node's
+     * justified checkpoint: the justified-descent veto is overridden by a
+     * material length lead or by the deterministic fork order. Leaving the
+     * orphan justified is not benign — validators keep voting with it as their
+     * source, peers cannot recognize that source as justified, and 2/3
+     * justification can never form. After the 2026-09-26 L0 convergence each
+     * node counted only its own 32M of the 64M needed, and finality stayed
+     * frozen below the split. Demoting falls back to the highest checkpoint
+     * that IS on the confirmed chain (normally the finalized anchor), which
+     * every node shares, so votes realign and justification resumes.
+     *
+     * <p>FINALIZED checkpoints are never demoted ("once finalized, never
+     * reverted"), nor is genesis (epoch 0). Demotions are persisted so a
+     * restart cannot resurrect them.
+     *
+     * @return the highest surviving justified checkpoint
+     */
+    public Checkpoint demoteOrphanedJustified(BlockStoreInterface store) {
+        if (store == null) {
+            return getJustifiedCheckpoint();
+        }
+        for (Checkpoint cp : checkpoints.values()) {
+            if (!cp.justified || cp.finalized || cp.epoch == 0 || cp.blockHash == null) {
+                continue;
+            }
+            try {
+                if (!store.getRewardConfirmed(cp.blockHash)) {
+                    cp.justified = false;
+                    persistCheckpoint(cp, store);
+                    log.info("Justified checkpoint epoch={} demoted: block {} is not on the confirmed chain",
+                            cp.epoch, cp.blockHash);
+                }
+            } catch (Exception e) {
+                log.debug("justified demotion check failed for epoch {}: {}", cp.epoch, e.getMessage());
+            }
+        }
+        return getJustifiedCheckpoint();
+    }
+
+    /**
      * Cold-start anchor adoption for a node whose Casper state begins empty
      * (fresh rejoin or first sync after the mesh moved on): back-justifying
      * history is impossible by construction, because embedded votes live only

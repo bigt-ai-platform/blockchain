@@ -892,6 +892,17 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			} else {
 				// parallel chain, save as unconfirmed
 			}
+			// A reorg may have abandoned the branch that carried this node's
+			// justified checkpoint (material lead / fork-order adoption). Demote
+			// it now so validators stop voting from an off-chain source; the
+			// finalized anchor below it survives and is shared by both sides.
+			if (haveNewBestChain && casper != null) {
+				try {
+					casper.demoteOrphanedJustified(store);
+				} catch (Exception e) {
+					log.debug("justified demotion after reorg failed: {}", e.getMessage());
+				}
+			}
 
 		}
 	}
@@ -921,6 +932,16 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			net.bigtangle.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
 			if (ghost == null || casper == null || store == null) {
 				return;
+			}
+			// Heal an orphaned justified checkpoint from an earlier reorg
+			// before weighing candidates: a justified checkpoint whose block
+			// is no longer confirmed would pin fork choice and fragment the
+			// validators' vote sources (peers cannot recognize an off-chain
+			// source as justified, so 2/3 can never form).
+			try {
+				casper.demoteOrphanedJustified(store);
+			} catch (Exception e) {
+				log.debug("justified demotion sweep failed: {}", e.getMessage());
 			}
 			TXReward confirmed = cacheBlockService.getMaxConfirmedReward(store);
 			if (confirmed == null) {
