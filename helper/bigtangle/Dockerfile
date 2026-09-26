@@ -1,4 +1,4 @@
-ARG BIGTANGLEVERSION=0.6.42
+ARG BIGTANGLEVERSION=0.6.43
 
 FROM eclipse-temurin:25-jre-jammy
 
