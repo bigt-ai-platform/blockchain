@@ -97,30 +97,72 @@ boolean materialLead = preferred != null && preferred && curLen >= 0 && candLen 
 if (materialLead) { return true; }
 ```
 
-## 4. Why it still does not converge (open)
+## 4. Why it still does not converge (root cause found, fix applied)
 
 After both fixes are deployed to all three nodes, the confirmed tips remain:
 
 - `eu1` = 64695, `eu2` = 64694, `eu3` = 65130 — still split, `eu1`/`eu2` stuck.
 
-The material-length-lead override **cannot engage** because of a separate, deeper
-problem in the sync/adoption path:
+The material-length-lead override **cannot engage** because the diverged nodes
+never obtain the fork-gap ancestors below their split, so `shouldAdoptBranch` is
+never presented with `eu3`'s tip as a candidate:
 
 - `eu1`'s sync worker correctly observes `eu3` at 65130 and calls
   `blocksFromChainLength` / `requestBlocks` (log: `remote chain length 65130 …
   my chain length 64695`, `start sync … to: 65130`).
-- But `eu1`'s store never gains those blocks: `SELECT count(*) FROM blocks WHERE
-  chainlength > 64695` → **0**; `max(chainlength)` stays 64695.
-- The Kafka block stream does log `connected received chain block 65131`, but the
-  received blocks are not persisted into `eu1`'s `blocks` table, so
-  `shouldAdoptBranch` is never presented with `eu3`'s tip as a candidate. No
-  fork-choice change can converge a branch the node never stores.
+- `requestBlocks` only pulls from `min(myLength, remoteLength)` upward, so the
+  blocks that matter for the fork (everything between the split at 64695 and
+  `eu3`'s tip) are below the requested range. Those ancestors are reachable only
+  through `requestMissingReferenced`, which walks down from the queued beacons.
+- `SELECT count(*) FROM blocks WHERE chainlength > 64695` → **0** and
+  `max(chainlength)` stays 64695: `blocks.chainlength` is the *reward-chain*
+  length (initial `-1`, written on connect), so this only proves the reward
+  chain never extended — the bytes are absent too, not merely unconnected.
 
-Investigation needed: why the blocks pulled via `blocksFromChainLength` are not
-written to the local store (block-storage / connect path in
-`SyncBlockService`/`BlockStoreService`), so the fetched longer branch never
-becomes locally adoptable. Until that is fixed, the only way to rejoin the mesh
-is a manual resync of the lagging nodes onto the authoritative (longer) chain.
+### 4.1 The defect: batch fetch stopped at the first peer that *answered*
+
+`SyncBlockService.requestBlocksByHashes` iterated the requester list and
+**broke out of the requester loop after the first peer that answered HTTP 200**,
+even when that peer had served **none** of the requested hashes.
+
+- `BlockService.getBlocksByHashList` returns `200` with an empty (or partial)
+  list for hashes it does not hold — it never throws for an absent block.
+- The requester list is `peer_list()` (the other nodes in `HOSTS` order, self
+  excluded), so on `eu1`/`eu2` the first responder is `eu2`/`eu1` — the *other*
+  node on the same fork — which holds nothing below the split.
+- The peer that actually holds the gap (`eu3`) was therefore never asked.
+  Every round of `requestMissingReferenced` fetched nothing, `missing` never
+  drained, and no branch could ever connect: the permanent fork.
+
+The legacy per-hash path (`requestBlock`) had no such hole: an absent block made
+`makeBlock` throw → `badserver` → the next requester was tried.
+
+### 4.2 Two contributing defects in the walk
+
+1. **Post-fetch expansion read the store, not the fetched map.** A just-fetched
+   block lives *only* in `chainblockqueue` until it connects
+   (`saveChainBlockQueue` does not `store.put`), so
+   `blockService.getBlock(h, store)` returned `null` for it and its ancestors
+   were never expanded — the backward walk advanced **one ancestor per sync
+   tick** instead of per round.
+2. **That expansion lacked the `queuedLocal` guard**, so hashes already pending
+   locally were re-listed as missing and re-downloaded every round, burning the
+   round budget on no progress.
+
+### 4.3 Fix
+
+- `requestBlocksByHashes` now keeps a per-chunk `pending` set that shrinks as
+  requesters answer and loops over **all** requesters until `pending` is empty;
+  a null block list is a `continue`, not a `break`; self is skipped by port
+  (same rule as `requestBlock`); the legacy per-hash walk is only used when no
+  requester supports the batch endpoint. Returns the fetched blocks so the
+  caller can expand them directly.
+- The round loop uses that returned map for expansion (fix 1) and applies the
+  same `queuedLocal` guard as the pre-fetch walk (fix 2).
+
+Regression test: `SyncForkTest#testBatchFetchFallsThroughRequesterThatHoldsNothing`
+two in-process batch peers, the first listed one serving nothing — fails on the
+pre-fix code, passes after (verified red/green).
 
 ## 5. Deployment / mitigation status
 
@@ -132,9 +174,13 @@ is a manual resync of the lagging nodes onto the authoritative (longer) chain.
   (`ParallelBranchReconcileTest`, `PosConsensusHardeningTest`) require a local
   postgres on :5432 and could not be executed in this environment; they should be
   run in CI before relying on 0.6.40 for future convergence behavior.
-- **Remaining:** resync `eu1`/`eu2` onto `eu3` (longest chain) via the documented
-  resync path to restore a single canonical chain, then continue the sync/
-  persistence investigation above.
+- **Section 4 fix (batch-fetch fall-through) is applied in the working tree but
+  not yet built or deployed.** It must ship before `pos.forkOrderLengthLead` can
+  ever engage on `eu1`/`eu2`, because the diverged nodes have to obtain `eu3`'s
+  fork-gap ancestors before `shouldAdoptBranch` gets a candidate.
+- **Remaining:** deploy the section 4 fix to `eu1`/`eu2`, let sync converge, then
+  verify `max(chainlength)` rises past 64695 on both. If it still does not, a
+  manual resync onto the authoritative (longer) chain remains the fallback.
 
 ## 6. Config knobs added
 

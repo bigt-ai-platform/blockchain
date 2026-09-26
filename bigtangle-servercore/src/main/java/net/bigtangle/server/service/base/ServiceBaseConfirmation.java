@@ -825,6 +825,17 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	}
 
 	/**
+	 * Drops every memoized parsed instance. Used when the underlying store is
+	 * discarded: the memo is keyed by block hash only, so a block parsed before
+	 * the reset would otherwise still be served from memory while its bytes are
+	 * gone, making "does this hash resolve locally" answers inconsistent within
+	 * a single store generation.
+	 */
+	public static void clearParsedBlockCache() {
+		PARSED_BLOCK_CACHE.clear();
+	}
+
+	/**
 	 * Returns the cached parsed instance for {@code hash}, or null. Callers
 	 * must treat the returned block as shared/read-only — the cache exists so
 	 * beacon-connect can skip re-decompressing multi-MB batch blocks.

@@ -9,8 +9,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,7 +26,11 @@ import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.StakeRecord;
 import net.bigtangle.core.TXReward;
 import net.bigtangle.core.UtilGeneseBlock;
+import net.bigtangle.core.Utils;
+import net.bigtangle.params.ReqCmd;
+import net.bigtangle.response.GetBlockListResponse;
 import net.bigtangle.server.service.GhostService;
+import net.bigtangle.server.service.RequesterSeedDiscovery;
 import net.bigtangle.server.service.StakeService;
 import net.bigtangle.store.BlockStoreInterface;
 import net.bigtangle.utils.Json;
@@ -43,6 +52,8 @@ public class SyncForkTest extends AbstractIntegrationTest {
     private StakeService stakeService;
     @org.springframework.beans.factory.annotation.Autowired
     private net.bigtangle.server.service.CasperService casperService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private RequesterSeedDiscovery requesterSeedDiscovery;
 
     private List<PQKey> validators;
 
@@ -75,6 +86,19 @@ public class SyncForkTest extends AbstractIntegrationTest {
         }
         blockGraph.updateChain(false);
         return head;
+    }
+
+    /**
+     * Reward blocks carry a second-granularity wall-clock timestamp and are
+     * otherwise derived from the same genesis and validator set, so two chains
+     * built from genesis inside the SAME second are byte-identical — not a
+     * competing fork at all, and the "remote" gap ancestors turn out to be
+     * locally confirmed. Crossing the second boundary first makes the branch
+     * genuinely diverge instead of only sometimes.
+     */
+    private void awaitNextSecond() throws InterruptedException {
+        long now = System.currentTimeMillis();
+        Thread.sleep(1000 - (now % 1000) + 5);
     }
 
     /** Serializes a chain so it can be replayed as if synced from a remote node. */
@@ -124,8 +148,11 @@ public class SyncForkTest extends AbstractIntegrationTest {
         // while LMD-GHOST subtree accumulation correctly prefers A (2 votes deep).
         resetStore();
         List<Block> chainB = new ArrayList<>();
+        awaitNextSecond();
         Block bHead = buildChain(3, chainB);
         assertFalse(bHead.getHash().equals(aHead.getHash()), "fork B must differ from chain A");
+        assertFalse(chainB.get(0).getHash().equals(chainA.get(0).getHash()),
+                "chainB must genuinely diverge from chainA at the first beacon");
         attestTo(bHead.getHash(), validators.get(2));
         // B's own fork is locally confirmed.
         TXReward before = cacheBlockService.getMaxConfirmedReward(store);
@@ -244,6 +271,202 @@ public class SyncForkTest extends AbstractIntegrationTest {
         assertEquals(aHead.getHash(), tip.getBlockHash(),
                 "a shorter branch must not replace the confirmed chain");
         assertEquals(6L, tip.getChainLength(), "confirmed chainlength must not go backwards");
+    }
+
+    /**
+     * bug1.md: the fork-gap ancestors below a split were never fetched.
+     *
+     * <p>{@code requestBlocks} only pulls from {@code min(myLength,
+     * remoteLength)} upward, so the diverged node holds the remote chain's TAIL
+     * and is missing everything between the split and its own tip. Those
+     * ancestors are reachable only through {@code requestMissingReferenced},
+     * whose batch fetch asked requesters in order and stopped at the FIRST one
+     * that answered — but a peer on the other fork answers 200 with an empty
+     * list for hashes it does not hold. The peer that actually HOLDS the gap
+     * was therefore never asked, every round fetched nothing, and no branch
+     * could ever connect: the permanent fork described in bug1.md.
+     *
+     * <p>The batch fetch must fall through to the next requester, and the walk
+     * must then continue through the WHOLE gap in one pass (a just-fetched
+     * block is still only in the pending-connect queue, so expanding it from
+     * the store alone advanced a single ancestor per sync tick).
+     */
+    @Test
+    public void testBatchFetchFallsThroughRequesterThatHoldsNothing() throws Exception {
+        // ---- The remote canonical chain (what the OTHER nodes hold). ----
+        List<Block> chainA = new ArrayList<>();
+        buildChain(6, chainA);
+        Map<String, byte[]> holdings = new HashMap<>();
+        for (Block b : chainA) {
+            holdings.put(Utils.HEX.encode(b.getHash().getBytes()), b.unsafeBitcoinSerialize());
+        }
+
+        // ---- This node diverged and confirmed its OWN 3-beacon fork. ----
+        resetStore();
+        List<Block> chainB = new ArrayList<>();
+        awaitNextSecond();
+        Block bHead = buildChain(3, chainB);
+        assertFalse(bHead.getHash().equals(chainA.get(5).getHash()), "fork B must differ from chain A");
+        assertFalse(chainB.get(0).getHash().equals(chainA.get(0).getHash()),
+                "chainB must genuinely diverge from chainA at the first beacon");
+        assertEquals(3L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "precondition: local fork confirmed at chainlength 3");
+
+        // requestBlocks pulls chainlength >= min(3, 6) = 3, so A3..A6 are
+        // delivered while A1/A2 — the fork gap — stay absent locally.
+        for (int i = 2; i < chainA.size(); i++) {
+            blockGraph.addFromSync(chainA.get(i), true, store);
+        }
+        assertTrue(queuedHashes().contains(chainA.get(2).getHash()), "precondition: remote tail A3 queued");
+        assertFalse(queuedHashes().contains(chainA.get(1).getHash()), "precondition: gap ancestor A2 absent");
+
+        // First peer ANSWERS the batch endpoint but holds nothing (it is on
+        // fork A); the second peer HOLDS the missing ancestors.
+        com.sun.net.httpserver.HttpServer decoy = startBatchPeer(new HashMap<String, byte[]>());
+        com.sun.net.httpserver.HttpServer holder = startBatchPeer(holdings);
+        String originalRequester = serverConfiguration.getRequester();
+        try {
+            serverConfiguration.setRequester(batchPeerUrl(decoy) + "," + batchPeerUrl(holder));
+            requesterSeedDiscovery.refresh();
+            assertEquals(List.of(batchPeerUrl(decoy), batchPeerUrl(holder)),
+                    requesterSeedDiscovery.getRequesters(), "test setup: decoy must be asked first");
+
+            // Mirror the production entry query so a silent early return of
+            // requestMissingReferenced is never mistaken for a fetch failure.
+            List<net.bigtangle.server.data.ChainBlockQueue> prodCbs = store
+                    .selectChainblockqueue(false, serverConfiguration.getSyncblocks());
+            assertFalse(prodCbs.isEmpty(),
+                    "precondition: production queue query sees pending beacons, syncblocks="
+                            + serverConfiguration.getSyncblocks());
+            for (net.bigtangle.server.data.ChainBlockQueue cbq : prodCbs) {
+                assertEquals(net.bigtangle.core.BlockType.BLOCKTYPE_BEACON,
+                        networkParameters.getDefaultSerializer().makeBlock(cbq.getBlock()).getBlockType(),
+                        "precondition: queued block is a beacon");
+            }
+
+            syncBlockService.requestMissingReferenced(store);
+
+            Set<Sha256Hash> queued = queuedHashes();
+            String diag = diagnostic(bHead, chainA, queued, prodCbs);
+            assertTrue(queued.contains(chainA.get(1).getHash()),
+                    "A2 must be fetched from the peer that HOLDS it, not from the first peer that merely ANSWERS"
+                            + diag);
+            assertTrue(queued.contains(chainA.get(0).getHash()),
+                    "the walk must continue past the first ancestor and pull the rest of the gap in one pass" + diag);
+        } finally {
+            serverConfiguration.setRequester(originalRequester);
+            decoy.stop(0);
+            holder.stop(0);
+            requesterSeedDiscovery.refresh();
+        }
+    }
+
+    /** In-process peer serving {@code getBlocksByHashList} from {@code holdings}. */
+    private com.sun.net.httpserver.HttpServer startBatchPeer(final Map<String, byte[]> holdings) throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer
+                .create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/" + ReqCmd.getBlocksByHashList, exchange -> {
+            byte[] resp;
+            try {
+                String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                @SuppressWarnings("unchecked")
+                Map<String, Object> request = Json.jsonmapper().readValue(body, Map.class);
+                @SuppressWarnings("unchecked")
+                List<String> hexs = (List<String>) request.get("hashHexs");
+                List<byte[]> out = new ArrayList<>();
+                if (hexs != null) {
+                    for (String hex : hexs) {
+                        byte[] data = holdings.get(hex);
+                        if (data != null) {
+                            out.add(data);
+                        }
+                    }
+                }
+                resp = Json.jsonmapper().writeValueAsBytes(GetBlockListResponse.create(out));
+            } catch (Exception e) {
+                resp = new byte[0];
+            }
+            try {
+                exchange.sendResponseHeaders(200, resp.length == 0 ? -1 : resp.length);
+                if (resp.length > 0) {
+                    exchange.getResponseBody().write(resp);
+                }
+            } catch (Exception ignore) {
+                // client gave up — nothing to do
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        return server;
+    }
+
+    private String batchPeerUrl(com.sun.net.httpserver.HttpServer server) {
+        return "http://127.0.0.1:" + server.getAddress().getPort();
+    }
+
+    private Set<Sha256Hash> queuedHashes() throws Exception {
+        Set<Sha256Hash> out = new HashSet<>();
+        for (net.bigtangle.server.data.ChainBlockQueue cb : store.selectChainblockqueue(false, 10_000)) {
+            out.add(Sha256Hash.wrap(cb.getHash()));
+        }
+        return out;
+    }
+
+    /**
+     * Reproduces the inputs {@code requestMissingReferenced} derives, so that a
+     * silent early return (nothing listed as missing) can be explained from the
+     * failure message alone.
+     */
+    private String diagnostic(Block bHead, List<Block> chainA, Set<Sha256Hash> queued,
+            List<net.bigtangle.server.data.ChainBlockQueue> prodCbs) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+        sb.append(" [confirmedTip=").append(Utils.HEX.encode(tip.getBlockHash().getBytes()));
+        sb.append(" cl=").append(tip.getChainLength());
+        sb.append(" bHead=").append(Utils.HEX.encode(bHead.getHash().getBytes())).append(']');
+        Set<Sha256Hash> confirmed = new HashSet<>();
+        List<String> chain = new ArrayList<>();
+        Sha256Hash cur = tip.getBlockHash();
+        int guard = 0;
+        while (cur != null && confirmed.add(cur) && guard++ < 100) {
+            chain.add(Utils.HEX.encode(cur.getBytes()).substring(0, 8));
+            Block b = store.get(cur);
+            if (b == null) {
+                chain.add("<no-bytes>");
+                break;
+            }
+            if (b.getBlockType() == net.bigtangle.core.BlockType.BLOCKTYPE_INITIAL) {
+                chain.add("<initial>");
+                break;
+            }
+            try {
+                cur = new net.bigtangle.core.RewardInfo().parseChecked(b.getTransactions().get(0).getData())
+                        .getPrevRewardHash();
+            } catch (Exception e) {
+                chain.add("<parse-fail:" + e.getMessage() + ">");
+                break;
+            }
+        }
+        sb.append(" [confirmedChain=").append(chain).append(']');
+        sb.append(" [A2InConfirmed=").append(confirmed.contains(chainA.get(1).getHash())).append(']');
+        sb.append(" [queuedLocal=").append(shortHexes(queued)).append(']');
+        List<String> prod = new ArrayList<>();
+        for (net.bigtangle.server.data.ChainBlockQueue cb : prodCbs) {
+            Sha256Hash h = Sha256Hash.wrap(cb.getHash());
+            prod.add(Utils.HEX.encode(h.getBytes()).substring(0, 8) + (confirmed.contains(h) ? "*" : "")
+                    + (h.equals(chainA.get(1).getHash()) ? "!" : ""));
+        }
+        sb.append(" [prodCbs=").append(prod).append(']');
+        return sb.toString();
+    }
+
+    private String shortHexes(Set<Sha256Hash> set) {
+        List<String> out = new ArrayList<>();
+        for (Sha256Hash h : set) {
+            out.add(Utils.HEX.encode(h.getBytes()).substring(0, 8));
+        }
+        return out.toString();
     }
 
     private void deleteRewardRow(Sha256Hash hash) throws Exception {

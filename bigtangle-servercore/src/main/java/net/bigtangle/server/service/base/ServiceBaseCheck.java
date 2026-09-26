@@ -160,6 +160,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		RANDAO_CACHE.clear();
 		EMBEDDED_ATT_CACHE.clear();
 		BOOTSTRAP_FAIL_LOGGED.clear();
+		// Parsed instances outlive the store rows they were read from, so a
+		// reset must drop them too — otherwise getBlock() keeps answering for
+		// hashes whose bytes no longer exist and the sync walk sees a half
+		// populated DAG.
+		ServiceBaseConfirmation.clearParsedBlockCache();
 	}
 
 	private void logBootstrapFailure(Sha256Hash blockHash, long slot, String reason) {

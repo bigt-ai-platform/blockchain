@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -616,14 +617,14 @@ public class SyncBlockService {
 		// ---- Batched rounds until no progress ------------------------------
 		int rounds = 0;
 		while (!missing.isEmpty() && rounds++ < 100) {
-			Set<Sha256Hash> fetched = requestBlocksByHashes(missing, store);
+			Map<Sha256Hash, Block> fetched = requestBlocksByHashes(missing, store);
 			if (fetched.isEmpty()) {
 				break;
 			}
-			missing.removeAll(fetched);
+			missing.removeAll(fetched.keySet());
 			// Requirements of newly arrived blocks may themselves be missing:
 			// push them through the same recursive expansion.
-			for (Sha256Hash h : fetched) {
+			for (Sha256Hash h : fetched.keySet()) {
 				if (visited.add(h)) {
 					expand.push(h);
 				}
@@ -631,17 +632,32 @@ public class SyncBlockService {
 			while (!expand.isEmpty() && expansions++ < 50000) {
 				Sha256Hash h = expand.pop();
 				try {
-					Block local = blockService.getBlock(h, store);
+					// A just-fetched block lives ONLY in the pending-connect
+					// queue (its blocks row appears when it connects), so the
+					// store lookup alone returns null and its ancestors would
+					// never be expanded: the backward walk then advanced one
+					// ancestor per sync TICK instead of per round.
+					Block local = fetched.get(h);
+					if (local == null) {
+						local = blockService.getBlock(h, store);
+					}
 					if (local == null || local.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
 						continue;
 					}
 					for (Sha256Hash req : serviceBase.getAllRequiredBlockHashes(local)) {
-						if (confirmed.contains(req)) {
+						if (confirmed.contains(req) || visited.contains(req)) {
 							continue;
 						}
 						Block reqLocal = blockService.getBlock(req, store);
 						if (reqLocal == null) {
-							missing.add(req);
+							// Same rule as the pre-fetch walk: bytes already
+							// pending locally count as present. Re-listing a
+							// queued hash made every round re-download blocks we
+							// already hold while the real blocker was connect
+							// order, burning the round budget on no progress.
+							if (!queuedLocal.contains(req)) {
+								missing.add(req);
+							}
 						} else if (visited.add(req)) {
 							expand.push(req);
 						}
@@ -815,48 +831,66 @@ public class SyncBlockService {
 	}
 
 	/**
-	 * Pull the given hashes via the getBlocksByHashList batch endpoint, trying
-	 * each requester in order; the first requester answering without error
-	 * serves the whole chunk. Blocks are added with {@code blockgraph
-	 * .addFromSync(block, true, store)} exactly like the legacy path. Returns
-	 * the subset of requested hashes that was fetched and added.
+	 * Pull the given hashes via the getBlocksByHashList batch endpoint, asking
+	 * requesters in order until the chunk is fully served. A requester that
+	 * answers without error but does not HOLD one of the hashes — it sits on a
+	 * different fork, or simply lags — returns a partial or empty list; the
+	 * previous "first responder serves the whole chunk" rule therefore handed
+	 * every chunk to one peer and, whenever that peer was not the holder, the
+	 * fork-gap ancestors below the split were never fetched at all (the gap
+	 * stayed unservable forever and no branch could ever connect). The legacy
+	 * per-hash walk never had this hole: an absent block made the parse throw,
+	 * so it fell through to the next requester. Blocks are added with
+	 * {@code blockgraph.addFromSync(block, true, store)} exactly like the legacy
+	 * path. Returns the fetched blocks by hash (the parsed copies are handed to
+	 * the caller because a just-fetched block is not readable from the store
+	 * until it connects).
 	 */
-	private Set<Sha256Hash> requestBlocksByHashes(Set<Sha256Hash> hashes, BlockStoreInterface store) {
-		Set<Sha256Hash> fetched = new HashSet<>();
+	private Map<Sha256Hash, Block> requestBlocksByHashes(Set<Sha256Hash> hashes, BlockStoreInterface store) {
+		Map<Sha256Hash, Block> fetched = new HashMap<>();
 		List<Sha256Hash> list = new ArrayList<>(hashes);
+		// Never HTTP-ask ourselves (same rule as requestBlock): the local store
+		// was already checked and a self-request only burns a Tomcat worker.
+		// Peers are matched by port — unique per node in the mesh.
+		String ownPort = ":" + serverConfiguration.getPort();
 		List<String> re = requesterSeedDiscovery.getRequesters();
 		for (int from = 0; from < list.size(); from += HASHLIST_CHUNK) {
 			List<Sha256Hash> chunk = list.subList(from, Math.min(from + HASHLIST_CHUNK, list.size()));
-			HashMap<String, Object> requestParam = new HashMap<>();
-			List<String> hexs = new ArrayList<>();
-			for (Sha256Hash h : chunk) {
-				hexs.add(Utils.HEX.encode(h.getBytes()));
-			}
-			requestParam.put("hashHexs", hexs);
+			// Still unserved for this chunk; shrinks as requesters answer.
+			LinkedHashSet<Sha256Hash> pending = new LinkedHashSet<>(chunk);
 			boolean served = false;
 			for (String s : re) {
+				if (pending.isEmpty()) {
+					break;
+				}
 				s = s == null ? null : s.trim();
-				if (s == null || s.isEmpty()) {
+				if (s == null || s.isEmpty() || s.endsWith(ownPort)) {
 					continue;
 				}
+				HashMap<String, Object> requestParam = new HashMap<>();
+				List<String> hexs = new ArrayList<>();
+				for (Sha256Hash h : pending) {
+					hexs.add(Utils.HEX.encode(h.getBytes()));
+				}
+				requestParam.put("hashHexs", hexs);
 				try {
 					byte[] response = OkHttp3Util.postString(s + "/" + ReqCmd.getBlocksByHashList,
 							Json.jsonmapper().writeValueAsString(requestParam));
 					GetBlockListResponse blocklist = Json.jsonmapper().readValue(response, GetBlockListResponse.class);
 					served = true;
 					if (blocklist.getBlockbytelist() == null) {
-						break;
+						continue;
 					}
 					for (byte[] data : blocklist.getBlockbytelist()) {
 						try {
 							Block block = networkParameters.getDefaultSerializer().makeBlock(data);
 							blockgraph.addFromSync(block, true, store);
-							fetched.add(block.getHash());
+							fetched.put(block.getHash(), block);
+							pending.remove(block.getHash());
 						} catch (Exception e) {
 							log.debug("batch fetch parse {}: {}", s, e.getMessage());
 						}
 					}
-					break;
 				} catch (Exception e) {
 					log.debug("batch fetch from {}: {}", s, e.getMessage());
 				}
@@ -868,7 +902,8 @@ public class SyncBlockService {
 					try {
 						byte[] data = requestBlock(h, store);
 						if (data != null) {
-							fetched.add(h);
+							Block block = networkParameters.getDefaultSerializer().makeBlock(data);
+							fetched.put(block.getHash(), block);
 						}
 					} catch (Exception e) {
 						log.debug("legacy fetch {}: {}", h, e.getMessage());
