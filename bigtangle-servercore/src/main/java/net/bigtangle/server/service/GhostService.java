@@ -343,7 +343,7 @@ public class GhostService {
      * and monotone-length guards, so pre-finality history is never reordered and
      * the longer branch never reorgs down.
      */
-    private long forkOrderLengthLead() {
+    public static long forkOrderLengthLead() {
         return Long.getLong("pos.forkOrderLengthLead", 128L);
     }
 
@@ -873,10 +873,28 @@ public class GhostService {
             if (casper == null) {
                 return null;
             }
-            net.bigtangle.server.service.CasperService.Checkpoint anchor = casper
-                    .getJustifiedCheckpoint(store);
-            if (anchor == null) {
+            long curLen = store.getRewardChainLength(currentTip);
+            long candLen = store.getRewardChainLength(candidateTip);
+            if (candLen < 0 || curLen < 0) {
+                return null;
+            }
+            // MATERIAL LEAD anchors on FINALITY, not on the local justified
+            // checkpoint. Justification is pre-finality and always revertible,
+            // so a branch-local justified checkpoint sitting on the LOSING side
+            // must not veto convergence: the split is below it while the
+            // finalized anchor is shared by both branches. Observed 2026-09-26
+            // L0 — split cl 63957, finalized cl 63952, eu1's justified cl 64688
+            // on its own branch returned null here, so materialLead never fired
+            // and eu1 stayed 440 blocks behind eu2/eu3 indefinitely.
+            boolean materialLead = (candLen - curLen) >= forkOrderLengthLead();
+            net.bigtangle.server.service.CasperService.Checkpoint anchor;
+            if (materialLead) {
                 anchor = casper.getLastFinalizedCheckpoint(store);
+            } else {
+                anchor = casper.getJustifiedCheckpoint(store);
+                if (anchor == null) {
+                    anchor = casper.getLastFinalizedCheckpoint(store);
+                }
             }
             if (anchor == null || anchor.blockHash == null) {
                 return null;
@@ -884,11 +902,6 @@ public class GhostService {
             // Both branches must contain the anchor: their common ancestor is
             // the anchor itself or descends from it.
             if (!casper.descendsFrom(fp.split, anchor.blockHash, store)) {
-                return null;
-            }
-            long curLen = store.getRewardChainLength(currentTip);
-            long candLen = store.getRewardChainLength(candidateTip);
-            if (candLen < 0 || curLen < 0) {
                 return null;
             }
             // Deterministic, LENGTH-AWARE fork order: prefer the LONGER branch,

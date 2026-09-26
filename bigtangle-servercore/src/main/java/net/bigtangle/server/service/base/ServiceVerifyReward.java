@@ -710,13 +710,23 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		}
 
 		logger.info("Re-organize after split at height {}", splitPoint.getHeight());
-		// MONOTONE FINALITY GUARD: never unwind chain history at or below the
+		// MONOTONE FINALITY GUARD: never unwind chain history BELOW the
 		// highest LIVE finalized checkpoint. resetChainlengthSolid + unconfirm
 		// on a finalized block zeroes its reward-chain row, which (a) violates
 		// "once finalized, never reverted" and (b) makes the advertised
 		// finalizedChainLength collapse to 0 even though an older finality is
 		// perfectly intact. A conflicting-finality reorg must go through the
 		// gated sibling-fork reconciliation instead.
+		//
+		// A split exactly AT the finalized checkpoint is safe and must be
+		// allowed: getPartialChain(head, splitPoint) includes the head and each
+		// block down to (but NOT including) the split point, so the finalized
+		// block itself is never reset — only unfinalized descendants of the
+		// losing branch are. Refusing splitCl == finLen pinned a node whose
+		// local justified checkpoint sat on the losing branch at the shared
+		// finalized block (2026-09-26 L0); the material-lead convergence could
+		// decide but never execute. Only splitCl < finLen actually unwinds
+		// finalized history.
 		//
 		// SCALE: the split MUST be measured in reward-chainlength units, the
 		// same scale as finLen and the same scale the unwind below operates on
@@ -744,7 +754,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 					// legacy DAG-height scale (fail-closed direction).
 					splitCl = splitPoint.getHeight();
 				}
-				if (finLen > 0 && splitCl <= finLen) {
+				if (finLen > 0 && splitCl < finLen) {
 					logger.warn("Reorg REFUSED: reward-split at cl {} would unwind finalized checkpoint epoch={} "
 							+ "(block {}, cl={})", splitCl, fin.getEpoch(), fin.getBlockHash(), finLen);
 					return null;

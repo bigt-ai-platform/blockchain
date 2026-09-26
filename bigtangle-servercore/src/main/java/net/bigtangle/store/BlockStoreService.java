@@ -773,8 +773,24 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// stake-weighted via Casper). A longer fork that does NOT descend
 				// from the highest justified checkpoint cannot win — this is what
 				// gives attestations influence over which reward chain is best.
+				//
+				// ...unless the decision already came from shouldAdoptBranch
+				// (reconciled=true) or the incoming chain is materially longer.
+				// Justification is pre-finality and revertible, and after a split
+				// the local justified checkpoint can live on the LOSING branch,
+				// where this veto pins the node forever (2026-09-26 L0: split cl
+				// 63957, finalized cl 63952 shared, eu1 justified cl 64688 on its
+				// own branch → "Reorg refused … epoch 8086" every ~24 s while
+				// eu2/eu3 ran 400+ blocks ahead). shouldAdoptBranch already
+				// enforces the stake supermajority, the material-shortfall guard
+				// and a complete ancestry walk; the FINALIZED veto above is
+				// untouched and still protects finality.
 				net.bigtangle.server.service.CasperService.Checkpoint justified = casper.getJustifiedCheckpoint();
-				if (haveNewBestChain && justified != null && store.get(justified.getBlockHash()) != null
+				boolean materialLead = incomingCl >= 0 && tipCl >= 0
+						&& (incomingCl - tipCl) >= net.bigtangle.server.service.GhostService
+								.forkOrderLengthLead();
+				if (haveNewBestChain && justified != null && !reconciled && !materialLead
+						&& store.get(justified.getBlockHash()) != null
 						&& !casper.descendsFrom(
 								serviceVerifyReward.getRewardInfo(block).getPrevRewardHash(),
 								justified.getBlockHash(), store)) {
@@ -1068,7 +1084,17 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				net.bigtangle.server.service.CasperService.Checkpoint justified = casper
 						.getJustifiedCheckpoint();
 				boolean justifiedKnown = justified != null && store.get(justified.getBlockHash()) != null;
-				if (justifiedKnown && !casper.descendsFrom(candidate, justified.getBlockHash(), store)) {
+				// Same override as connectRewardBlock: a stake-weighted
+				// shouldAdoptBranch win, or a candidate at least
+				// forkOrderLengthLead blocks longer, is judged against finality
+				// alone — a branch-local justified checkpoint on the losing side
+				// must not veto convergence (the finalized gate above always
+				// still applies).
+				boolean materialLead = candCl >= 0 && headCl >= 0
+						&& (candCl - headCl) >= net.bigtangle.server.service.GhostService
+								.forkOrderLengthLead();
+				if (justifiedKnown && !materialLead && !adoptedViaShouldAdoptBranch
+						&& !casper.descendsFrom(candidate, justified.getBlockHash(), store)) {
 					log.debug("reconcile refuse {}: does not descend from justified epoch {}",
 							candidate, justified.getEpoch());
 					continue;
