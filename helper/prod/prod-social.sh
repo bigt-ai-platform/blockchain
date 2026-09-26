@@ -39,6 +39,11 @@
 #   only reachable through Caddy; set 0.0.0.0 only when no Caddy is present),
 #   SOCIAL_GOSSIP_PORT (default 9094 — TCP gossip; must not clash with the
 #     co-located Kafka CONTROLLER on 9093),
+#   SOCIAL_PORTS / SOCIAL_CONTAINERS / SOCIAL_DB_NAMES / SOCIAL_GOSSIP_PORTS
+#     (optional CSVs parallel to SOCIAL_HOSTS for co-located nodes — each node
+#     on a host needs a distinct API port, container name, database and gossip
+#     port; empty = derive like prod.sh: first node on a host keeps the
+#     single-value default, later ones increment / suffix with the adv label),
 #   CADDY_SITES_DIR (default /etc/caddy/Caddyfile.d — where per-domain site
 #   files are dropped; empty disables the Caddy step),
 #   SERVER_NET (default Mainnet), DB_NAME (default social — the yml default
@@ -85,6 +90,14 @@ SOCIAL_GOSSIP_PORT="${SOCIAL_GOSSIP_PORT:-9094}"
 CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/Caddyfile.d}"
 SERVER_NET="${SERVER_NET:-Mainnet}"
 DB_NAME="${DB_NAME:-social}"
+# Per-node CSVs parallel to SOCIAL_HOSTS (co-located nodes need a distinct
+# container name, API port, gossip port and DATABASE on the shared host
+# postgres — same derivation as prod.sh/order). Empty = derive: the first node
+# on a host keeps the single-value defaults, later co-located nodes increment.
+SOCIAL_PORTS="${SOCIAL_PORTS:-}"
+SOCIAL_CONTAINERS="${SOCIAL_CONTAINERS:-}"
+SOCIAL_DB_NAMES="${SOCIAL_DB_NAMES:-}"
+SOCIAL_GOSSIP_PORTS="${SOCIAL_GOSSIP_PORTS:-}"
 DB_PORT="${DB_PORT:-5432}"
 DB_USERNAME="${DB_USERNAME:-root}"
 DB_PASSWORD="${DB_PASSWORD:-test1234}"
@@ -182,6 +195,29 @@ if [ -n "$SOCIAL_PROPOSE_ENABLED" ]; then
     IFS=',' read -ra PROPOSE <<< "$SOCIAL_PROPOSE_ENABLED"
     [ "${#PROPOSE[@]}" -eq "${#HOSTS[@]}" ] || die "SOCIAL_PROPOSE_ENABLED (${#PROPOSE[@]}) must match SOCIAL_HOSTS (${#HOSTS[@]})"
 fi
+# Per-node arrays (CSV parallel to SOCIAL_HOSTS). Empty = derive: the first
+# node on a host keeps the single-value defaults, later co-located nodes get
+# distinct container/port/gossip/database values.
+read_csv() { local __n="$1" __raw="$2"; if [ -n "$__raw" ]; then IFS=',' read -ra "$__n" <<< "$__raw"; else eval "$__n=()"; fi; }
+read_csv SPORTS "$SOCIAL_PORTS"
+read_csv SCNames "$SOCIAL_CONTAINERS"
+read_csv SDBNS "$SOCIAL_DB_NAMES"
+read_csv SGOSSIP "$SOCIAL_GOSSIP_PORTS"
+[ "${#SPORTS[@]}" -eq 0 ] || [ "${#SPORTS[@]}" -eq "${#HOSTS[@]}" ] || die "SOCIAL_PORTS (${#SPORTS[@]}) must match SOCIAL_HOSTS (${#HOSTS[@]})"
+[ "${#SCNames[@]}" -eq 0 ] || [ "${#SCNames[@]}" -eq "${#HOSTS[@]}" ] || die "SOCIAL_CONTAINERS (${#SCNames[@]}) must match SOCIAL_HOSTS (${#HOSTS[@]})"
+[ "${#SDBNS[@]}" -eq 0 ] || [ "${#SDBNS[@]}" -eq "${#HOSTS[@]}" ] || die "SOCIAL_DB_NAMES (${#SDBNS[@]}) must match SOCIAL_HOSTS (${#HOSTS[@]})"
+[ "${#SGOSSIP[@]}" -eq 0 ] || [ "${#SGOSSIP[@]}" -eq "${#HOSTS[@]}" ] || die "SOCIAL_GOSSIP_PORTS (${#SGOSSIP[@]}) must match SOCIAL_HOSTS (${#HOSTS[@]})"
+for i in "${!HOSTS[@]}"; do
+    first_host="${HOSTS[$i]}" first_idx=-1
+    for ((k=0;k<${#HOSTS[@]};k++)); do
+        if [ "${HOSTS[$k]}" = "$first_host" ]; then first_idx="$k"; break; fi
+    done
+    occ=$(( i - first_idx ))
+    [ -n "${SCNames[$i]:-}" ] || { if [ "$occ" -eq 0 ]; then SCNames[$i]="$CONTAINER"; else SCNames[$i]="${CONTAINER}-${occ}"; fi; }
+    [ -n "${SPORTS[$i]:-}" ]  || { if [ "$occ" -eq 0 ]; then SPORTS[$i]="$SOCIAL_PORT"; else SPORTS[$i]="$((SOCIAL_PORT + occ))"; fi; }
+    [ -n "${SGOSSIP[$i]:-}" ] || { if [ "$occ" -eq 0 ]; then SGOSSIP[$i]="$SOCIAL_GOSSIP_PORT"; else SGOSSIP[$i]="$((SOCIAL_GOSSIP_PORT + occ))"; fi; }
+    [ -n "${SDBNS[$i]:-}" ]   || { if [ "$occ" -eq 0 ]; then SDBNS[$i]="$DB_NAME"; else SDBNS[$i]="${DB_NAME}_${ADVS[$i]%%.*}"; fi; }
+done
 propose_of() { # $1=idx → "true"/"false"; default: first host proposes, rest attest-only
     local idx="$1"
     if [ "${#PROPOSE[@]}" -gt 0 ]; then
@@ -254,31 +290,31 @@ pg_container_of() { # $1=host-index → running postgres container name (empty i
     remote "$host" "docker ps --format '{{.Names}} {{.Image}}' | awk '\$2 ~ /postgres/ {print \$1; exit}'" 2>/dev/null || true
 }
 
-ensure_db() { # $1=host-index — CREATE DATABASE DB_NAME when absent
-    local idx="$1"
+ensure_db() { # $1=host-index — CREATE DATABASE when absent
+    local idx="$1" db="${SDBNS[$1]}"
     local host="${HOSTS[$idx]}" pgc
     pgc="$(pg_container_of "$idx")"
     [ -n "$pgc" ] || die "${host}: no running postgres container found"
-    log "${host}: ensuring database ${DB_NAME} (via ${pgc})"
-    remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -tc \"SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'\" | grep -q 1" \
-        || remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -c 'CREATE DATABASE ${DB_NAME};'" \
-        || die "${host}: cannot create database ${DB_NAME}"
+    log "${host}: ensuring database ${db} (via ${pgc})"
+    remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -tc \"SELECT 1 FROM pg_database WHERE datname='${db}'\" | grep -q 1" \
+        || remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -c 'CREATE DATABASE ${db};'" \
+        || die "${host}: cannot create database ${db}"
 }
 
-ensure_caddy() { # $1=host $2=advertised domain → write site file + reload system Caddy
-    local host="$1" adv="$2" site="${2}.caddy" clean
+ensure_caddy() { # $1=host $2=advertised domain $3=api-port → site file + reload
+    local host="$1" adv="$2" port="${3:-$SOCIAL_PORT}" site="${2}.caddy" clean
     clean="${adv//./-}"
     if [ -z "$CADDY_SITES_DIR" ]; then
         log "${host}: Caddy step disabled (CADDY_SITES_DIR empty)"
         return 0
     fi
     if ! remote "$host" "command -v caddy >/dev/null 2>&1 && systemctl is-active caddy >/dev/null 2>&1"; then
-        log "WARN ${host}: no active system Caddy — leaving ${adv} on plain http://:${SOCIAL_PORT}"
+        log "WARN ${host}: no active system Caddy — leaving ${adv} on plain http://:${port}"
         return 0
     fi
     remote "$host" "cat > ${CADDY_SITES_DIR}/${site} <<'EOF'
 ${adv} {
-    reverse_proxy 127.0.0.1:${SOCIAL_PORT}
+    reverse_proxy 127.0.0.1:${port}
     header {
         Strict-Transport-Security \"max-age=31536000; includeSubDomains; preload\"
         X-Content-Type-Options \"nosniff\"
@@ -400,6 +436,10 @@ pull_all() {
 start_one() { # $1=host-index
     local idx="$1"
     local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}"
+    # Shadow the single-value globals with this node's per-index values so the
+    # rest of the function (and the docker run args) stays single-node-shaped.
+    local CONTAINER="${SCNames[$idx]}" SOCIAL_PORT="${SPORTS[$idx]}" \
+        DB_NAME="${SDBNS[$idx]}" SOCIAL_GOSSIP_PORT="${SGOSSIP[$idx]}"
     local pk="" csfx="" req=""
     if [ "${#PKEYS[@]}" -gt 0 ]; then
         pk="${PKEYS[$idx]}"
@@ -527,13 +567,13 @@ start_one() { # $1=host-index
         || die "${host}: container start failed"
     ensure_hazelcast_firewall "$host"
     ensure_peer_firewall "$host" "${SOCIAL_GOSSIP_PORT}" "30303"
-    ensure_caddy "$host" "$adv"
+    ensure_caddy "$host" "$adv" "${SOCIAL_PORT}"
 }
 
-wait_api() { # $1=host $2=adv — up to ~4 min for first boot (schema creation)
-    local host="$1" adv="$2"
+wait_api() { # $1=host $2=adv $3=api-port — up to ~4 min for first boot
+    local host="$1" adv="$2" port="${3:-$SOCIAL_PORT}"
     for _ in $(seq 1 80); do
-        if remote "$host" "curl -sf -m 3 http://127.0.0.1:${SOCIAL_PORT}/ >/dev/null 2>&1"; then
+        if remote "$host" "curl -sf -m 3 http://127.0.0.1:${port}/ >/dev/null 2>&1"; then
             log "${host}: API up"
             if [ -n "$CADDY_SITES_DIR" ]; then
                 for __ in $(seq 1 20); do
@@ -566,7 +606,7 @@ cmd_up() {
     # shellcheck disable=SC2086
     for i in $order; do
         start_one "$i"
-        wait_api "${HOSTS[$i]}" "${ADVS[$i]}" \
+        wait_api "${HOSTS[$i]}" "${ADVS[$i]}" "${SPORTS[$i]}" \
             || die "${HOSTS[$i]}: upgraded container unhealthy — aborting, remaining hosts still serve the old version"
     done
     cmd_status
@@ -576,9 +616,9 @@ cmd_status() {
     local rc=0 i host adv st api https
     for i in "${!HOSTS[@]}"; do
         host="${HOSTS[$i]}" adv="${ADVS[$i]}"
-        st="$(remote "$host" "docker inspect -f '{{.State.Status}}' ${CONTAINER} 2>/dev/null" || echo missing)"
+        st="$(remote "$host" "docker inspect -f '{{.State.Status}}' ${SCNames[$i]} 2>/dev/null" || echo missing)"
         api="down"
-        remote "$host" "curl -sf -m 5 http://127.0.0.1:${SOCIAL_PORT}/ >/dev/null 2>&1" && api="up"
+        remote "$host" "curl -sf -m 5 http://127.0.0.1:${SPORTS[$i]}/ >/dev/null 2>&1" && api="up"
         https="-"
         curl -fsS -m 5 "https://${adv}/" >/dev/null 2>&1 && https="up"
         printf '  %-16s %-28s container=%-10s api=%-5s https=%s\n' "$host" "$adv" "$st" "$api" "$https"
@@ -588,17 +628,18 @@ cmd_status() {
 }
 
 cmd_logs() { # [N]
-    local n="${1:-50}"
-    for host in "${HOSTS[@]}"; do
-        echo "===== ${host} ====="
-        remote "$host" "docker logs --tail=${n} ${CONTAINER} 2>&1" || true
+    local n="${1:-50}" i
+    for i in "${!HOSTS[@]}"; do
+        echo "===== ${HOSTS[$i]} (${ADVS[$i]}) ====="
+        remote "${HOSTS[$i]}" "docker logs --tail=${n} ${SCNames[$i]} 2>&1" || true
     done
 }
 
 cmd_down() {
-    for host in "${HOSTS[@]}"; do
-        log "${host}: stopping ${CONTAINER} (database kept)"
-        remote "$host" "docker rm -f ${CONTAINER} >/dev/null 2>&1 || true"
+    local i
+    for i in "${!HOSTS[@]}"; do
+        log "${HOSTS[$i]}: stopping ${SCNames[$i]} (database kept)"
+        remote "${HOSTS[$i]}" "docker rm -f ${SCNames[$i]} >/dev/null 2>&1 || true"
     done
 }
 
@@ -637,7 +678,7 @@ stage_keyfile() {
 cmd_nodes() {
     local i
     for i in "${!HOSTS[@]}"; do
-        printf '%s %s %s %s %s %s\n' "$i" "${HOSTS[$i]}" "${ADVS[$i]}" "${SOCIAL_PORT}" "${CONTAINER}" "${SOCIAL_IMAGE}"
+        printf '%s %s %s %s %s %s\n' "$i" "${HOSTS[$i]}" "${ADVS[$i]}" "${SPORTS[$i]}" "${SCNames[$i]}" "${SOCIAL_IMAGE}"
     done
 }
 
@@ -646,7 +687,7 @@ cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
     [[ "$idx" =~ ^[0-9]+$ ]] && [ "$idx" -lt "${#HOSTS[@]}" ] \
         || die "up-one requires a node index 0..$(( ${#HOSTS[@]} - 1 ))"
     start_one "$idx"
-    wait_api "${HOSTS[$idx]}" "${ADVS[$idx]}"
+    wait_api "${HOSTS[$idx]}" "${ADVS[$idx]}" "${SPORTS[$idx]}"
 }
 
 usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; }
