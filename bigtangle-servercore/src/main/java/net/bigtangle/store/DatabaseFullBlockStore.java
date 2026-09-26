@@ -4008,6 +4008,11 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * index-backed and seq-scans the whole table. The head bounds prune via the
 	 * index and the {@code COLLATE "C"} full-key recheck keeps the range exact
 	 * (C ordering matches the key encoding, {@code att_<20-digit slot>_<...>}).
+	 * The head upper bound is inclusive ({@code ~<=~}): truncating
+	 * {@code beforeKey} to the head length makes an exclusive head bound drop
+	 * every key that shares the truncated head while still being
+	 * {@code < beforeKey} (they would leak); the full-key recheck below keeps
+	 * the delete exact either way, and a truncated head can only over-select.
 	 */
 	@Override
 	public void deletePosStateByServiceKeyRange(String service, String fromKey, String beforeKey)
@@ -4021,7 +4026,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		try (PreparedStatement s = getConnection().prepareStatement(
 				"DELETE FROM pos_state WHERE service = ? "
 						+ "AND left(key, " + POS_STATE_KEY_HEAD_LEN + ") ~>=~ ? "
-						+ "AND left(key, " + POS_STATE_KEY_HEAD_LEN + ") ~<~ ? "
+						+ "AND left(key, " + POS_STATE_KEY_HEAD_LEN + ") ~<=~ ? "
 						+ "AND key COLLATE \"C\" >= ? AND key COLLATE \"C\" < ?")) {
 			s.setString(1, service);
 			s.setString(2, headFrom);
