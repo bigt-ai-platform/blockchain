@@ -1728,6 +1728,7 @@ public class CasperService {
             stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), StakeService.effectiveBalance(v));
         }
         BigInteger voted = BigInteger.ZERO;
+        Map<Sha256Hash, Boolean> countableSource = new HashMap<>();
         for (AttestationData att : included.values()) {
             if (att.getTargetEpoch() != target.epoch) {
                 continue;
@@ -1739,12 +1740,49 @@ public class CasperService {
                 if (!requiredSource.equals(att.getSourceCheckpoint())) {
                     continue;
                 }
-            } else if (att.getSourceCheckpoint() == null || !isJustifiedCheckpointHash(att.getSourceCheckpoint())) {
-                continue;
+            } else {
+                Sha256Hash src = att.getSourceCheckpoint();
+                if (src == null) {
+                    continue;
+                }
+                Boolean ok = countableSource.get(src);
+                if (ok == null) {
+                    ok = isCountableJustificationSource(target, src, store);
+                    countableSource.put(src, ok);
+                }
+                if (!ok) {
+                    continue;
+                }
             }
             voted = voted.add(stakeByPubkey.getOrDefault(Utils.HEX.encode(att.getValidatorPubkey()), BigInteger.ZERO));
         }
         return voted;
+    }
+
+    /**
+     * Whether a vote's SOURCE checkpoint may count toward {@code target}'s
+     * justification. Normally the source must be a checkpoint this node has
+     * itself justified. But a node that fell behind on justification — e.g. its
+     * branch-local justified checkpoint was demoted back to the shared
+     * finalized anchor by a reorg — never justified the source the
+     * supermajority is now voting from, so requiring local justification makes
+     * it count only its OWN weight and re-justify never (the 2026-09-26 L0
+     * stall: eu1/eu2 read 32M/96M while eu3 justified at 64M/96M, freezing
+     * finality at the demotion epoch). Accept a source that is an ANCESTOR of
+     * the target on the confirmed chain: fork safety is preserved because the
+     * target is this node's own chain-derived epoch boundary and
+     * {@code canSwitchJustification} still gates the switch against the
+     * locally justified anchor.
+     */
+    private boolean isCountableJustificationSource(Checkpoint target, Sha256Hash source,
+            BlockStoreInterface store) {
+        if (source == null) {
+            return false;
+        }
+        if (isJustifiedCheckpointHash(source)) {
+            return true;
+        }
+        return descendsFrom(target.blockHash, source, store);
     }
 
     private BigInteger votedStakeFromGossip(Checkpoint target, Sha256Hash requiredSource,

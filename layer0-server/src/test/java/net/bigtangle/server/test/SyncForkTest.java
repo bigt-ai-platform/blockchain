@@ -20,11 +20,15 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import net.bigtangle.core.AttestationData;
 import net.bigtangle.core.Block;
+import net.bigtangle.core.BlockType;
 import net.bigtangle.core.PQKey;
+import net.bigtangle.core.RewardInfo;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.StakeRecord;
 import net.bigtangle.core.TXReward;
+import net.bigtangle.core.Transaction;
 import net.bigtangle.core.UtilGeneseBlock;
 import net.bigtangle.core.Utils;
 import net.bigtangle.params.ReqCmd;
@@ -322,6 +326,110 @@ public class SyncForkTest extends AbstractIntegrationTest {
                 "the orphaned branch-local justified checkpoint must be demoted after the reorg");
         assertEquals(forkPoint, casperService.getLastFinalizedCheckpoint(store).getBlockHash(),
                 "finality must survive the demotion");
+    }
+
+    /**
+     * A node whose justified checkpoint is BEHIND the supermajority's must still
+     * count the supermajority's votes when their SOURCE checkpoint is a canonical
+     * ANCESTOR of the target — even though this node never justified that source
+     * itself.
+     *
+     * <p>Reproduces the 2026-09-26 L0 stall: eu1/eu2 justified at epoch 7994
+     * (the shared finalized anchor, after their branch-local justified
+     * checkpoints were demoted) while eu3 justified at 8194. eu2/eu3's votes for
+     * 8194 carried source=8193, which eu1/eu2 had not justified, so the
+     * chain-read vote sum counted only their own 32M of the 64M needed and
+     * finality stayed frozen. The source must count as an ancestor of the
+     * target, not only as a locally justified checkpoint.
+     */
+    @Test
+    public void laggingNodeCountsVotesSourcedFromCanonicalAncestor() throws Exception {
+        String prop = "net.bigtangle.pos.attestationActivation";
+        String original = System.getProperty(prop);
+        try {
+            System.setProperty(prop, "0"); // read votes from the confirmed chain
+
+            Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+            // Anchor A (epoch-1 boundary): the source the supermajority votes from
+            // and a block this node has NOT justified.
+            Block anchor = confirmedBeacon(genesis, genesis.getHash(), 1L, null, List.of());
+            // Target T (epoch-2 boundary), descending from A on the same chain.
+            Block target = confirmedBeacon(anchor, anchor.getHash(), 2L, null, List.of());
+
+            long targetEpoch = 2;
+            long slot = targetEpoch * networkParameters.getSlotsPerEpoch();
+            AttestationData v0 = signedVote(validators.get(0), slot, 1, targetEpoch,
+                    anchor.getHash(), target.getHash());
+            AttestationData v1 = signedVote(validators.get(1), slot, 1, targetEpoch,
+                    anchor.getHash(), target.getHash());
+            // Vote beacon V carries the supermajority votes for T (2 of 3).
+            confirmedBeacon(target, target.getHash(), 3L, slot, List.of(v0, v1));
+
+            assertTrue(net.bigtangle.server.service.CasperService.onChainAttestationActive(store),
+                    "chain-read must be active at the lowered activation height");
+            assertFalse(casperService.isCheckpointJustified(1),
+                    "precondition: the source checkpoint must NOT be locally justified");
+
+            casperService.ensureCheckpoint(targetEpoch, target.getHash());
+            casperService.finalizeCheckpoint(targetEpoch, store);
+
+            assertTrue(casperService.isCheckpointJustified(targetEpoch),
+                    "votes whose source is a canonical ancestor must count even though this node "
+                            + "never justified that source (lagging-node finality recovery)");
+        } finally {
+            if (original != null) {
+                System.setProperty(prop, original);
+            } else {
+                System.clearProperty(prop);
+            }
+        }
+    }
+
+    /** Persists and confirms a BEACON, optionally carrying SlotData attestations. */
+    private Block confirmedBeacon(Block prev, Sha256Hash prevRewardHash, long chainlength,
+            Long slot, List<AttestationData> attestations) throws Exception {
+        Block b = Block.createBlock(networkParameters, prev, prev);
+        b.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction rtx = new Transaction(networkParameters);
+        RewardInfo ri = new RewardInfo();
+        ri.setChainlength(chainlength);
+        ri.setPrevRewardHash(prevRewardHash);
+        ri.setBlocks(new HashSet<>());
+        rtx.setData(ri.toByteArray());
+        b.addTransaction(rtx);
+        if (slot != null) {
+            net.bigtangle.core.SlotData sd = new net.bigtangle.core.SlotData(slot,
+                    slot / networkParameters.getSlotsPerEpoch(), 0, prev.getHash());
+            sd.setAttestations(attestations);
+            sd.setAttestationRoot(
+                    net.bigtangle.server.service.CasperService.computeAttestationRoot(attestations));
+            Transaction slotTx = new Transaction(networkParameters);
+            slotTx.setDataClassName("SlotData");
+            slotTx.setData(Json.jsonmapper().writeValueAsBytes(sd));
+            b.addTransaction(slotTx);
+        }
+        store.put(b);
+        store.insertReward(b.getHash(), prevRewardHash, chainlength);
+        store.updateRewardConfirmed(b.getHash(), true);
+        return b;
+    }
+
+    /** Signs a checkpoint vote with the validator's derived BLS key (on-chain scheme). */
+    private AttestationData signedVote(PQKey key, long slot, long sourceEpoch, long targetEpoch,
+            Sha256Hash source, Sha256Hash target) {
+        AttestationData att = new AttestationData();
+        att.setSlot(slot);
+        att.setEpoch(slot / networkParameters.getSlotsPerEpoch());
+        att.setSourceEpoch(sourceEpoch);
+        att.setTargetEpoch(targetEpoch);
+        att.setBeaconBlockHash(target);
+        att.setSourceCheckpoint(source);
+        att.setTargetCheckpoint(target);
+        att.setValidatorPubkey(key.getPubKey());
+        att.setBlsPubkey(net.bigtangle.server.service.RandaoService.blsPubkey(key));
+        att.setSignature(
+                net.bigtangle.server.service.RandaoService.blsSign(key, att.getMessageHash().getBytes()));
+        return att;
     }
 
     @Test
