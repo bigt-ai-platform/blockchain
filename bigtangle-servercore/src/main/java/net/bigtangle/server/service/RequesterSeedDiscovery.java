@@ -91,12 +91,29 @@ public class RequesterSeedDiscovery implements DisposableBean {
                 add(found, s);
             }
         } else {
-            // HTTP seed servers from the network params ("host:port").
+            // Discovery registries (bigtangle-seeds): per-chain live node URLs.
+            // Registry entries are hints only — each URL is still health-checked
+            // and ranked by the sync path (SyncBlockService.syncChain).
+            for (String registry : registrySeeds()) {
+                if (registry == null || registry.isBlank()) {
+                    continue;
+                }
+                try {
+                    for (String url : ServerInfoClient.activeUrlsForChain(
+                            ServerInfoClient.list(registry.trim()), serverConfiguration.getChain())) {
+                        add(found, url);
+                    }
+                } catch (Exception e) {
+                    log.debug("seed registry {} failed: {}", registry, e.getMessage());
+                }
+            }
+            // Chain API seeds from the network params. Scheme-aware: a full URL
+            // is kept as-is, a bare "host:port" gets the legacy http:// prefix.
             String[] seeds = networkParameters.serverSeeds();
             if (seeds != null) {
                 for (String seed : seeds) {
                     if (seed != null && !seed.isBlank()) {
-                        add(found, "http://" + seed.trim());
+                        add(found, toUrl(seed));
                     }
                 }
             }
@@ -148,6 +165,25 @@ public class RequesterSeedDiscovery implements DisposableBean {
         if (url != null && !url.isBlank()) {
             set.add(url.trim());
         }
+    }
+
+    /**
+     * Registry base URLs: the {@code server.seeds} override (comma-separated)
+     * when set, otherwise the network parameters' registry seeds.
+     */
+    String[] registrySeeds() {
+        String cfg = serverConfiguration.getSeeds() != null ? serverConfiguration.getSeeds().getUrls() : null;
+        if (cfg != null && !cfg.isBlank()) {
+            return cfg.split(",");
+        }
+        String[] fromParams = networkParameters.registrySeeds();
+        return fromParams != null ? fromParams : new String[0];
+    }
+
+    /** Keep a full URL as-is; prefix a bare {@code host:port} with {@code http://}. */
+    static String toUrl(String seed) {
+        String s = seed.trim();
+        return s.contains("://") ? s : "http://" + s;
     }
 
     /**

@@ -94,4 +94,26 @@ public class PeerScoreTest {
         PeerScore score = new PeerScore(id);
         assertEquals(0, score.getAgeHours());
     }
+
+    @Test
+    public void testStakeIncreasesScore() {
+        NodeId id1 = new NodeId(new byte[32]);
+        NodeId id2 = new NodeId(new byte[32]);
+        id2.getBytes()[0] = 0x01;
+
+        PeerScore noStake = new PeerScore(id1);
+        PeerScore staked = new PeerScore(id2);
+        staked.setStakeScore(1.0);
+
+        assertTrue(staked.compute(100) > noStake.compute(100));
+    }
+
+    @Test
+    public void testStakeScoreClamped() {
+        PeerScore score = new PeerScore(new NodeId(new byte[32]));
+        score.setStakeScore(5.0);
+        assertEquals(1.0, score.getStakeScore(), 0.0001);
+        score.setStakeScore(-1.0);
+        assertEquals(0.0, score.getStakeScore(), 0.0001);
+    }
 }

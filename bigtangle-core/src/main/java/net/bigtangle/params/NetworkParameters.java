@@ -404,6 +404,16 @@ public abstract class NetworkParameters {
 	// return other servers
 	public abstract String[] serverSeeds();
 
+	/**
+	 * Bootstrap discovery-registry URLs (bigtangle-seeds {@code /serverinfolist}).
+	 * Distinct from {@link #serverSeeds()}: these are registries that map a chain
+	 * to live node URLs, not chain API endpoints. Empty means no registry
+	 * discovery. Overridable by {@code server.seeds}.
+	 */
+	public String[] registrySeeds() {
+		return new String[0];
+	}
+
 	public List<PermissionDomainname> getPermissionDomainnameList() {
 		ArrayList<PermissionDomainname> rootPermission = new ArrayList<>();
 		for (String s : permissionDomainname) {

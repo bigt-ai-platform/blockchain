@@ -23,6 +23,8 @@ import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+
+import net.bigtangle.p2p.PeerManager;
 import org.springframework.stereotype.Service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -90,6 +92,9 @@ public class SyncBlockService {
 	protected ServerConfiguration serverConfiguration;
 	@Autowired
 	protected RequesterSeedDiscovery requesterSeedDiscovery;
+	/** Optional: scores requester observations so UDP-peer ranking sees chain quality. */
+	@Autowired(required = false)
+	protected PeerManager peerManager;
 	private static final Logger log = LoggerFactory.getLogger(SyncBlockService.class);
 	private static final String LOCKID = "sync";
 
@@ -713,9 +718,7 @@ public class SyncBlockService {
 				continue;
 			}
 			try {
-				byte[] response = OkHttp3Util.postString(s + "/" + ReqCmd.getChainNumber,
-						Json.jsonmapper().writeValueAsString(new HashMap<String, String>()));
-				GetTXRewardResponse r = Json.jsonmapper().readValue(response, GetTXRewardResponse.class);
+				GetTXRewardResponse r = getMaxConfirmedRewardResponse(s);
 				if (r != null && r.getFinalizedChainLength() != null
 						&& r.getFinalizedChainLength() > max) {
 					max = r.getFinalizedChainLength();
@@ -743,9 +746,7 @@ public class SyncBlockService {
 				continue;
 			}
 			try {
-				byte[] response = OkHttp3Util.postString(s + "/" + ReqCmd.getChainNumber,
-						Json.jsonmapper().writeValueAsString(new HashMap<String, String>()));
-				GetTXRewardResponse r = Json.jsonmapper().readValue(response, GetTXRewardResponse.class);
+				GetTXRewardResponse r = getMaxConfirmedRewardResponse(s);
 				if (r != null && r.getTxReward() != null && r.getTxReward().getChainLength() > max) {
 					max = r.getTxReward().getChainLength();
 				}
@@ -893,11 +894,39 @@ public class SyncBlockService {
 
 		HashMap<String, String> requestParam = new HashMap<String, String>();
 
-		byte[] response = OkHttp3Util.postString(server.trim() + "/" + ReqCmd.getChainNumber,
-				Json.jsonmapper().writeValueAsString(requestParam));
+		long start = System.currentTimeMillis();
+		try {
+			byte[] response = OkHttp3Util.postString(server.trim() + "/" + ReqCmd.getChainNumber,
+					Json.jsonmapper().writeValueAsString(requestParam));
+			GetTXRewardResponse parsed = Json.jsonmapper().readValue(response, GetTXRewardResponse.class);
+			long chainLength = parsed != null && parsed.getTxReward() != null
+					? parsed.getTxReward().getChainLength() : 0;
+			recordPeerObservation(server, chainLength, System.currentTimeMillis() - start, true);
+			return parsed;
+		} catch (IOException | RuntimeException e) {
+			recordPeerObservation(server, 0, System.currentTimeMillis() - start, false);
+			throw e;
+		}
+	}
 
-		return Json.jsonmapper().readValue(response, GetTXRewardResponse.class);
-
+	/**
+	 * Feed a requester probe into {@link PeerManager}'s peer scores, matched by
+	 * the requester's host:port. This is the missing input that made
+	 * {@code PeerScore.compute}'s chain/rtt/success terms dead: chain quality is
+	 * observed exactly here, on the sync path, so the UDP-discovered peers can be
+	 * ranked by it (best chain first) instead of by age alone.
+	 */
+	private void recordPeerObservation(String server, long chainLength, long latencyMs, boolean success) {
+		if (peerManager == null || server == null) return;
+		try {
+			java.net.URI uri = java.net.URI.create(server.trim());
+			String host = uri.getHost();
+			int port = uri.getPort();
+			if (host == null || port <= 0) return;
+			peerManager.recordObservation(host, port, chainLength, latencyMs, success);
+		} catch (Exception e) {
+			log.debug("peer observation {}: {}", server, e.getMessage());
+		}
 	}
 	public TXReward getMaxConfirmedReward(String server) throws JsonProcessingException, IOException {
 		return getMaxConfirmedRewardResponse(server).getTxReward();

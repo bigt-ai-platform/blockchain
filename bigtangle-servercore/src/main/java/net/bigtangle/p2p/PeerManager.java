@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +18,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+
+import net.bigtangle.params.NetworkParameters;
 
 @Service
 public class PeerManager {
@@ -31,6 +34,10 @@ public class PeerManager {
     private final byte[] privateKey;
     private DiscoveryService discoveryService;
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
+
+    /** Network seed source; absent in the plain unit-test constructor. */
+    @Autowired(required = false)
+    NetworkParameters networkParameters;
 
     @Autowired
     public PeerManager(PeerConfiguration config) {
@@ -103,8 +110,23 @@ public class PeerManager {
         }
     }
 
+    /**
+     * DNS seeds to bootstrap from: the {@code peer.dnsSeeds} override when set,
+     * otherwise the network parameters' seeds ({@code NetworkParameters.getDnsSeeds()}).
+     * Without the fallback the routing table stayed empty whenever the operator
+     * did not explicitly set {@code peer.dnsSeeds}, so {@code /getPeers} always
+     * returned no peers.
+     */
+    List<String> dnsSeedsForBootstrap() {
+        List<String> seeds = new ArrayList<>(config.getDnsSeeds());
+        if (seeds.isEmpty() && networkParameters != null && networkParameters.getDnsSeeds() != null) {
+            seeds.addAll(Arrays.asList(networkParameters.getDnsSeeds()));
+        }
+        return seeds;
+    }
+
     private void bootstrapFromDns() {
-        List<String> seeds = config.getDnsSeeds();
+        List<String> seeds = dnsSeedsForBootstrap();
         if (seeds.isEmpty()) {
             log.info("No DNS seeds configured, skipping DNS bootstrap");
             return;
@@ -176,6 +198,24 @@ public class PeerManager {
 
     public PeerScore getScore(NodeId nodeId) {
         return scores.get(nodeId);
+    }
+
+    /**
+     * Record a requester/peer observation (chain length, latency, success) into
+     * the matching routing-table peer's score, matched by host:tcpPort. This is
+     * what makes {@link PeerScore}'s chain/rtt/success terms live: the sync path
+     * observes them on every {@code getChainNumber} probe. Unknown host:port
+     * (e.g. operator-configured seeds not in the DHT) is ignored.
+     */
+    public void recordObservation(String host, int port, long chainLength, long latencyMs, boolean success) {
+        if (host == null) return;
+        for (NodeRecord record : routingTable.getAllEntries()) {
+            if (!host.equals(record.getHost()) || record.getTcpPort() != port) continue;
+            PeerScore score = scores.computeIfAbsent(record.getNodeId(), PeerScore::new);
+            if (chainLength > 0) score.updateChainLength(chainLength);
+            if (latencyMs >= 0) score.recordResponse(latencyMs);
+            score.recordRequest(success);
+        }
     }
 
     public NodeRecord getSelfRecord() { return selfRecord; }

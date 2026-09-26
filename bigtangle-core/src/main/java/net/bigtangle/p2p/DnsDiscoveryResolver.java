@@ -30,6 +30,12 @@ public class DnsDiscoveryResolver {
         if (url.startsWith("enrtree://")) {
             return resolveEnrTree(url);
         }
+        if (url.startsWith("srv://")) {
+            return resolveSrv(url.substring("srv://".length()));
+        }
+        if (url.startsWith("txt://")) {
+            return resolveTxt(url.substring("txt://".length()), 80);
+        }
 
         String[] parts = url.split(":");
         if (parts.length == 2) {
@@ -97,6 +103,99 @@ public class DnsDiscoveryResolver {
         return records;
     }
 
+    /**
+     * Resolve seeds from plain TXT records at {@code domain}: each value is a
+     * {@code host[:port]} (a bare host uses {@code defaultPort}). This is the
+     * operator-friendly alternative to the signed enrtree — publish
+     * {@code _bigtangle-l0.<domain> TXT "eu1.bigtangle.org:8082"} and nothing
+     * else has to be maintained.
+     */
+    public static List<NodeRecord> resolveTxt(String domain, int defaultPort) {
+        return toNodeRecords(parseTxtEndpoints(queryTxt(domain), defaultPort));
+    }
+
+    /** Resolve seeds from SRV records at {@code srvName} (e.g. {@code _bigtangle-l0._tcp.<domain>}). */
+    public static List<NodeRecord> resolveSrv(String srvName) {
+        return toNodeRecords(parseSrvEndpoints(querySrv(srvName)));
+    }
+
+    /** Parse {@code host[:port]} TXT values (scheme/path stripped), skipping non-host records. */
+    static List<String> parseTxtEndpoints(List<String> txts, int defaultPort) {
+        List<String> out = new ArrayList<>();
+        if (txts == null) return out;
+        for (String txt : txts) {
+            String hp = hostPort(txt, defaultPort);
+            if (hp != null) out.add(hp);
+        }
+        return out;
+    }
+
+    /** Parse SRV records ({@code priority weight port target.}) into {@code host:port}. */
+    static List<String> parseSrvEndpoints(List<String> records) {
+        List<String> out = new ArrayList<>();
+        if (records == null) return out;
+        for (String record : records) {
+            String[] parts = record.trim().split("\\s+");
+            if (parts.length < 4) continue;
+            String target = parts[3];
+            if (target.endsWith(".")) target = target.substring(0, target.length() - 1);
+            int port;
+            try {
+                port = Integer.parseInt(parts[2]);
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (port <= 0 || port > 65535 || !isHostname(target)) continue;
+            out.add(target + ":" + port);
+        }
+        return out;
+    }
+
+    /** Normalize a TXT value to {@code host:port}, or null when it is not a host. */
+    static String hostPort(String value, int defaultPort) {
+        if (value == null) return null;
+        String v = value.trim();
+        if (v.isEmpty() || v.contains(" ") || v.contains("=")) return null;
+        int scheme = v.indexOf("://");
+        if (scheme >= 0) v = v.substring(scheme + 3);
+        int slash = v.indexOf('/');
+        if (slash >= 0) v = v.substring(0, slash);
+        String host = v;
+        int port = defaultPort;
+        int colon = v.lastIndexOf(':');
+        if (colon > 0 && v.indexOf(':') == colon) {
+            host = v.substring(0, colon);
+            try {
+                port = Integer.parseInt(v.substring(colon + 1));
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        if (!isHostname(host) || port <= 0 || port > 65535) return null;
+        return host + ":" + port;
+    }
+
+    private static boolean isHostname(String host) {
+        return host != null && host.contains(".") && host.matches("[a-zA-Z0-9.-]+");
+    }
+
+    private static List<NodeRecord> toNodeRecords(List<String> endpoints) {
+        List<NodeRecord> records = new ArrayList<>();
+        if (endpoints.isEmpty()) return records;
+        NodeRecord.KeyPair ephemeral = NodeRecord.generateKeyPair();
+        for (String endpoint : endpoints) {
+            int colon = endpoint.lastIndexOf(':');
+            String host = endpoint.substring(0, colon);
+            int port = Integer.parseInt(endpoint.substring(colon + 1));
+            records.add(NodeRecord.createSelf(ephemeral, host, port, port, 0));
+        }
+        return records;
+    }
+
+    static List<String> querySrv(String domain) {
+        return queryRecords(domain, "SRV");
+    }
+
     private static void resolveEnrTreeRecursive(String domain, String hash,
                                                   byte[] expectedPubKey,
                                                   List<NodeRecord> result,
@@ -126,6 +225,10 @@ public class DnsDiscoveryResolver {
     }
 
     static List<String> queryTxt(String domain) {
+        return queryRecords(domain, "TXT");
+    }
+
+    static List<String> queryRecords(String domain, String type) {
         List<String> records = new ArrayList<>();
         try {
             Hashtable<String, String> env = new Hashtable<>();
@@ -133,11 +236,11 @@ public class DnsDiscoveryResolver {
             env.put("java.naming.provider.url", "dns:");
 
             DirContext ctx = new InitialDirContext(env);
-            Attributes attrs = ctx.getAttributes(domain, new String[]{"TXT"});
+            Attributes attrs = ctx.getAttributes(domain, new String[]{type});
             if (attrs != null) {
-                Attribute txt = attrs.get("TXT");
-                if (txt != null) {
-                    NamingEnumeration<?> ne = txt.getAll();
+                Attribute attr = attrs.get(type);
+                if (attr != null) {
+                    NamingEnumeration<?> ne = attr.getAll();
                     while (ne.hasMore()) {
                         Object val = ne.next();
                         String str = val.toString();
@@ -150,7 +253,7 @@ public class DnsDiscoveryResolver {
             }
             ctx.close();
         } catch (Exception e) {
-            log.debug("DNS TXT query failed for {}: {}", domain, e.getMessage());
+            log.debug("DNS {} query failed for {}: {}", type, domain, e.getMessage());
         }
         return records;
     }

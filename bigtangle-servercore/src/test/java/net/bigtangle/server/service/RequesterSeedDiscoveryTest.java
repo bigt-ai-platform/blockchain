@@ -85,4 +85,36 @@ public class RequesterSeedDiscoveryTest {
         assertNotNull(d.getRequesters());
         assertTrue(d.getRequesters().isEmpty());
     }
+
+    @Test
+    public void toUrlKeepsSchemePrefixesBareHostPort() {
+        assertEquals("https://eu1.bigtangle.org", RequesterSeedDiscovery.toUrl(" https://eu1.bigtangle.org "));
+        assertEquals("http://5.6.7.8:8081", RequesterSeedDiscovery.toUrl("5.6.7.8:8081"));
+    }
+
+    @Test
+    public void registrySeedsComeFromConfigWhenSet() throws Exception {
+        RequesterSeedDiscovery d = discovery(null, params(new String[0], new String[0]));
+        ServerConfiguration c = new ServerConfiguration();
+        c.getSeeds().setUrls("http://reg1:8089, http://reg2:8089");
+        inject(d, "serverConfiguration", c);
+        assertEquals(2, d.registrySeeds().length);
+    }
+
+    @Test
+    public void registrySeedsFallBackToParams() throws Exception {
+        NetworkParameters p = new NetworkParameters() {
+            @Override
+            public String[] serverSeeds() {
+                return new String[0];
+            }
+
+            @Override
+            public String[] registrySeeds() {
+                return new String[] { "http://reg.example:8089" };
+            }
+        };
+        RequesterSeedDiscovery d = discovery(null, p);
+        assertEquals(1, d.registrySeeds().length);
+    }
 }

@@ -118,7 +118,14 @@ public class ServerConfiguration {
      * Used in peer-to-peer communication and seed synchronization.
      */
     private String requester;
-    
+
+    /**
+     * bigtangle-seeds discovery registry settings ({@code server.seeds.*}). When
+     * {@code server.requester} is blank the node discovers peers per chain from
+     * these registries and can self-register here.
+     */
+    private Seeds seeds = new Seeds();
+
     /**
      * Network port the server listens on for incoming connections.
      * Default is typically 8088 for testnet, 8080 for mainnet.
@@ -290,6 +297,65 @@ public class ServerConfiguration {
      */
     public void setRequester(String requester) {
         this.requester = requester;
+    }
+
+    /** Registry base URLs ({@code server.seeds}); blank falls back to params. */
+    public Seeds getSeeds() {
+        return seeds;
+    }
+
+    public void setSeeds(Seeds seeds) {
+        this.seeds = seeds;
+    }
+
+    /**
+     * {@code server.seeds.*} — discovery registry config.
+     *
+     * <ul>
+     * <li>{@code urls} — comma-separated registry bases; blank falls back to
+     * {@link net.bigtangle.params.NetworkParameters#registrySeeds()}.</li>
+     * <li>{@code register} — self-register this node (heartbeat).</li>
+     * <li>{@code interval} — re-register period in seconds.</li>
+     * <li>{@code servertype} — label sent as {@code servertype} on register.</li>
+     * </ul>
+     */
+    public static class Seeds {
+        private String urls;
+        private boolean register = true;
+        private long interval = 60L;
+        private String servertype = "bigtangle";
+
+        public String getUrls() {
+            return urls;
+        }
+
+        public void setUrls(String urls) {
+            this.urls = urls;
+        }
+
+        public boolean isRegister() {
+            return register;
+        }
+
+        public void setRegister(boolean register) {
+            this.register = register;
+        }
+
+        public long getInterval() {
+            return interval;
+        }
+
+        public void setInterval(long interval) {
+            this.interval = interval;
+        }
+
+        public String getServertype() {
+            return servertype;
+        }
+
+        public void setServertype(String servertype) {
+            this.servertype = servertype;
+        }
     }
 
     /**

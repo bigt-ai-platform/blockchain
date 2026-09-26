@@ -45,6 +45,43 @@ sync through three channels:
 Every node sees the same validator set because `stakeDeposit`/`activateValidator`
 write STAKE blocks into the shared DAG.
 
+### Seed DNS contract
+
+DNS is only a **bootstrap** for the seed set; nodes then learn the rest from the
+seeds (requester lists / p2p peers). `PeerManager` now bootstraps from
+`NetworkParameters.getDnsSeeds()` when the operator has not set `peer.dnsSeeds`,
+so `POST /getPeers` (and `GET /discover`) populate without extra config.
+
+`DnsDiscoveryResolver` accepts, in `peer.dnsSeeds` / params `dnsSeeds`:
+
+| Form | Meaning |
+|------|---------|
+| `enrtree://<pubkey>@<domain>` | signed enrtree (needs a real Ed25519 pubkey + records; the shipped all-zero key does not verify) |
+| `srv://_bigtangle-l0._tcp.<domain>` | SRV records → `host:port` (recommended, no signing) |
+| `txt://_bigtangle-l0.<domain>` | TXT records, one `host[:port]` per value (default port 80) |
+| `host:port` | A-record(s) of `host`, using `port` |
+
+Publish per chain, e.g. in the `bigtangle.org` zone:
+
+```
+_bigtangle-l0._tcp    SRV 0 0 8082 eu1.bigtangle.org.
+_bigtangle-l0._tcp    SRV 0 0 8082 eu2.bigtangle.org.
+_bigtangle-l0._tcp    SRV 0 0 8083 eu3.bigtangle.org.
+_bigtangle-l1._tcp    SRV 0 0 8086 ordereu1.bigtangle.org.
+```
+
+Note the raw `serverSeeds()` IPs (`92.5.34.128`, …) are plain-HTTP and mostly
+stale; prefer SRV/TXT pointing at the TLS hosts. The enrtree path additionally
+uses a non-standard hex signature and the domains `seeds.bigtangle.org` /
+`testseeds.bigtangle.org` currently have no TXT records, so it resolves to
+nothing — publishing SRV/TXT is the working path.
+
+Requester probes (`getChainNumber`) on the sync path now feed `PeerManager`'s
+`PeerScore` (chain length, latency, success), so UDP-discovered peers are ranked
+by chain quality instead of age alone. The authoritative source choice is still
+`SyncBlockService.syncChain` (LMD-GHOST fork-choice weight of the peer's head,
+tie-break chain length, shared by L0 and all L1 servers).
+
 ## Kafka transport (all chains)
 
 We use Kafka in production: the 3-broker KRaft mirror
@@ -296,7 +333,9 @@ non-secret settings.
 | `server.port` | HTTP listen port | `8081` |
 | `server.net` | `Mainnet` / `Test` (selects NetworkParameters) | `Mainnet` |
 | `server.chain` | Chain id; `L0` for the shared Layer-0 chain | `L0` |
-| `server.requester` | Peer node URL for DAG sync | `https://peer.bigtangle.org:8088` |
+| `server.requester` | Peer node URL for DAG sync (operator override, used alone) | `https://peer.bigtangle.org:8088` |
+| `server.seeds.urls` | bigtangle-seeds registry URLs for discovery when `server.requester` is blank | `NetworkParameters.registrySeeds()` (3 hosts :8089) |
+| `server.seeds.register` / `.interval` / `.servertype` | self-register this node (heartbeat seconds / label) | `true` / `60` / `bigtangle` |
 | `server.createtable` | Auto-create schema (`true` server only, first start) | `false` |
 | `server.apiKey` | API key guarding the sensitive PoS endpoints (`stakeDeposit`/`activateValidator`/`processWithdrawal`/`setValidatorKey`); send via `X-Api-Key` header. **Required on Mainnet** (env: `SERVER_APIKEY`) | `<openssl rand -hex 32>` |
 | `server.corsAllowedOrigins` | Comma-separated CORS origin allow-list (default: CORS disabled) | `https://app.bigtangle.org` |

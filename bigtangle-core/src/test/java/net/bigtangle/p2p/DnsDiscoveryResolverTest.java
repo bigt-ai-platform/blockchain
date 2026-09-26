@@ -114,4 +114,31 @@ public class DnsDiscoveryResolverTest {
         assertTrue(result.isEmpty());
     }
 
+    @Test
+    public void testParseTxtEndpoints() {
+        List<String> out = DnsDiscoveryResolver.parseTxtEndpoints(
+                List.of("eu1.bigtangle.org:8082", "eu2.bigtangle.org",
+                        "https://eu3.bigtangle.org/", "google-site-verification=abc",
+                        "not a host"),
+                80);
+        assertEquals(List.of("eu1.bigtangle.org:8082", "eu2.bigtangle.org:80",
+                "eu3.bigtangle.org:80"), out);
+    }
+
+    @Test
+    public void testParseSrvEndpoints() {
+        List<String> out = DnsDiscoveryResolver.parseSrvEndpoints(
+                List.of("0 0 443 eu1.bigtangle.org.", "10 5 8082 eu2.bigtangle.org", "garbage"));
+        assertEquals(List.of("eu1.bigtangle.org:443", "eu2.bigtangle.org:8082"), out);
+    }
+
+    @Test
+    public void testHostPort() {
+        assertEquals("h.example.com:9", DnsDiscoveryResolver.hostPort("h.example.com:9", 80));
+        assertEquals("h.example.com:80", DnsDiscoveryResolver.hostPort("h.example.com", 80));
+        assertNull(DnsDiscoveryResolver.hostPort("nodot", 0));
+        assertNull(DnsDiscoveryResolver.hostPort("x=1.example.com", 80));
+        assertNull(DnsDiscoveryResolver.hostPort(null, 80));
+    }
+
 }

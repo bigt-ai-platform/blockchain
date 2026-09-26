@@ -13,6 +13,8 @@ public class PeerScore {
     private final AtomicInteger totalRequests = new AtomicInteger(0);
     private final AtomicLong firstSeen = new AtomicLong(System.currentTimeMillis());
     private final AtomicLong lastComputed = new AtomicLong(0);
+    /** Optional stake/vouch signal in [0,1]; 0 until a caller sets it. */
+    private final AtomicReference<Double> stakeScore = new AtomicReference<>(0.0);
     private final AtomicReference<double[]> weights = new AtomicReference<>(
             new double[]{0.3, 0.3, 0.2, 0.1, 0.1}
     );
@@ -42,6 +44,15 @@ public class PeerScore {
         chainLength.set(length);
     }
 
+    /** Set the stake/vouch signal in [0,1] used by the 5th score weight. */
+    public void setStakeScore(double value) {
+        stakeScore.set(Math.max(0.0, Math.min(1.0, value)));
+    }
+
+    public double getStakeScore() {
+        return stakeScore.get();
+    }
+
     public void setWeights(double chainWeight, double rttWeight, double successWeight, double ageWeight, double stakeWeight) {
         double sum = chainWeight + rttWeight + successWeight + ageWeight + stakeWeight;
         if (sum <= 0) sum = 1;
@@ -67,7 +78,10 @@ public class PeerScore {
         double ageHours = (now - firstSeen.get()) / 3600000.0;
         double ageScore = Math.min(1.0, ageHours / AGE_MAX_HOURS);
 
-        double combined = w[0] * chainScore + w[1] * rttScore + w[2] * successScore + w[3] * ageScore;
+        double stake = Math.max(0.0, Math.min(1.0, stakeScore.get()));
+
+        double combined = w[0] * chainScore + w[1] * rttScore + w[2] * successScore
+                + w[3] * ageScore + w[4] * stake;
 
         lastComputed.set(now);
         return combined;
