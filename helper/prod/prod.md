@@ -446,10 +446,19 @@ controller quorum), `hk1002` is a broker-only mirror node (added 2026-09-25):
   `appuser`; otherwise the container crash-loops on the
   `/var/lib/kafka/data is writable` preflight). `cmd_up` now chowns it.
 - Controller quorum `1@kafkaeu1.bigtangle.org:9093,2@kafkaeu2.bigtangle.org:9093`
-  (`KAFKA_CONTROLLER_IDS=0,1`). `hk1002` runs `process.roles=broker` only and
+  (indices `KAFKA_CONTROLLER_IDS=0,1`). `hk1002` runs `process.roles=broker` only and
   registers as a non-voting quorum observer. This Kafka build's
   `kafka-metadata-quorum` has no `add-controller`, so the controller set stays
   2 voters and metadata writes still need both controllers.
+  `prod-kafka.sh` takes the controller set from the **running** cluster
+  (`KAFKA_CONTROLLER_QUORUM_VOTERS`) before `up`/`add`/`restart`, and records
+  it in `helper/prod/kafka/.controllers`, so a broker-only mirror is never
+  promoted to a voter by an ordinary restart — `down` removes the containers,
+  and the recorded set is what restores them.
+  Set `KAFKA_CONTROLLER_IDS` only to *change* the set — that is refused unless
+  `ALLOW_QUORUM_CHANGE=1`, because rewriting `quorum.voters` needs one
+  coordinated restart of every broker; the check compares node ids **and**
+  advertised addresses, so renaming a controller also needs the flag.
 - Chain topics `bigtangle-{blocks,transactions,attestations}-<chainId>`
   (`L0`, `ordermatch`, `SOCIAL`, …): 1 partition, RF=3 (mirrored on all three
   brokers), `min.insync.replicas=1`, `max.message.bytes=33554432`, 3-day
@@ -462,8 +471,14 @@ controller quorum), `hk1002` is a broker-only mirror node (added 2026-09-25):
 - `CLUSTER_ID` is generated once and kept in
   `helper/prod/kafka/.cluster_id` (local-only, never commit — every broker
   must share it); when absent, `add`/`up` read it back from a running broker.
+- The controller set is recorded the same way, in
+  `helper/prod/kafka/.controllers` (0-based CSV, local-only). When there is no
+  running broker *and* no record — a cluster that predates the probe — `up`
+  refuses to start instead of promoting every host, and the set is stated once
+  explicitly (`KAFKA_CONTROLLER_IDS=0,1`) and recorded from then on.
 - Adding a broker: open TCP 9092 there, create its DNS A record, then
-  `KAFKA_CONTROLLER_IDS=0,1 prod-kafka.sh add <idx>`. RF growth goes through a
+  `prod-kafka.sh add <idx>` (controller set auto-probed, so a broker-only
+  mirror stays broker-only). RF growth goes through a
   single `kafka-reassign-partitions` plan — `kafka-topics --alter
   --replication-factor` is unsupported in this build.
 

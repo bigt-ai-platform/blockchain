@@ -33,9 +33,15 @@
 # Env overrides:
 #   SSH_USER SSH_OPTS JUMP_HOST, KAFKA_HOSTS, KAFKA_ADVERTISED,
 #   KAFKA_CONTROLLER_IDS (0-based CSV of nodes that run a controller; default
-#     all hosts. Set e.g. "0,1" so extra mirror brokers are broker-only — in
-#     this Kafka build `kafka-metadata-quorum` has no add-controller, so growing
-#     the static controller quorum needs a coordinated restart), KAFKA_IMAGE,
+#     probe the running cluster's KAFKA_CONTROLLER_QUORUM_VOTERS so a
+#     broker-only mirror node stays broker-only, else the set recorded in
+#     .controllers by the last approved start (so `down`+`up`, which removes
+#     the containers, keeps the same set), else all hosts on a fresh cluster.
+#     Set e.g. "0,1" to pin the set explicitly — in this Kafka build
+#     `kafka-metadata-quorum` has no add-controller, so growing the static
+#     controller quorum needs a coordinated restart and an explicit set that
+#     differs from the live one (node ids or advertised addresses) is refused
+#     unless ALLOW_QUORUM_CHANGE=1), KAFKA_IMAGE,
 #   KAFKA_CONTAINER, KAFKA_DATA_DIR, KAFKA_CHAINS (default "L0,SOCIAL";
 #   KAFKA_CHAIN still works as a single-chain override), KAFKA_PARTITIONS,
 #   KAFKA_REPLICATION_FACTOR (default min(#hosts,3)), KAFKA_MAX_MESSAGE_BYTES,
@@ -55,9 +61,11 @@ JUMP_HOST="${JUMP_HOST-}"
 
 KAFKA_HOSTS="${KAFKA_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,hk1002.bigt.ai}"
 KAFKA_ADVERTISED="${KAFKA_ADVERTISED:-kafkaeu1.bigtangle.org,kafkaeu2.bigtangle.org,kafkahk1.bigtangle.org}"
-# 0-based indices of the hosts that also run a KRaft controller. Empty = all.
-# Only set this when adding broker-only mirror nodes to a live cluster: this
-# Kafka build cannot add a controller online.
+# 0-based indices of the hosts that also run a KRaft controller. Empty = take
+# the set from the running cluster (see resolve_controllers), else all hosts.
+# Only set this when intentionally pinning the controller set: this Kafka
+# build cannot add a controller online, and an explicit set that differs from
+# the live quorum needs ALLOW_QUORUM_CHANGE=1.
 KAFKA_CONTROLLER_IDS="${KAFKA_CONTROLLER_IDS:-}"
 KAFKA_IMAGE="${KAFKA_IMAGE:-confluentinc/cp-kafka:7.7.1}"
 KAFKA_CONTAINER="${KAFKA_CONTAINER:-bt-kafka}"
@@ -84,6 +92,9 @@ KAFKA_MAX_MESSAGE_BYTES="${KAFKA_MAX_MESSAGE_BYTES:-33554432}"
 KAFKA_RETENTION_MS="${KAFKA_RETENTION_MS:-259200000}"
 KAFKA_RETENTION_MS="${KAFKA_RETENTION_MS// /}"
 CLUSTER_FILE="${SCRIPT_DIR}/.cluster_id"
+# Controller set last approved for a start (0-based CSV, e.g. "0,1"). Needed
+# because cmd_down removes the containers, so nothing can be probed afterwards.
+CONTROLLERS_FILE="${SCRIPT_DIR}/.controllers"
 
 log() { echo "[prod-kafka] $*"; }
 die() { echo "[prod-kafka] FAIL: $*" >&2; exit 1; }
@@ -94,19 +105,28 @@ N="${#HOSTS[@]}"
 [ "$N" -ge 1 ] || die "KAFKA_HOSTS is empty"
 [ "${#ADVS[@]}" -eq "$N" ] || die "KAFKA_ADVERTISED must list $N names (got ${#ADVS[@]})"
 
-# Controller membership (0-based). Unset -> every host is a controller.
+# Controller membership (0-based). An explicit KAFKA_CONTROLLER_IDS wins (and
+# is validated right away); otherwise the set is resolved lazily from the
+# running cluster before any container is (re)created, so a broker-only mirror
+# is never silently promoted to a controller voter.
 CONTROLLERS=()
+CONTROLLERS_MODE="auto"
 if [ -n "${KAFKA_CONTROLLER_IDS:-}" ]; then
     IFS=',' read -ra CONTROLLERS <<< "$KAFKA_CONTROLLER_IDS"
-else
-    for (( i=0; i<N; i++ )); do CONTROLLERS+=("$i"); done
+    CONTROLLERS_MODE="explicit"
 fi
-for c in "${CONTROLLERS[@]}"; do
-    case "$c" in
-        ''|*[!0-9]*) die "KAFKA_CONTROLLER_IDS: bad entry '${c}' (want CSV of indices 0..$((N-1)))" ;;
-    esac
-    [ "$c" -lt "$N" ] || die "KAFKA_CONTROLLER_IDS: index ${c} out of range (0..$((N-1)))"
-done
+validate_controllers() {
+    local c
+    [ "${#CONTROLLERS[@]}" -gt 0 ] \
+        || die "controller set is empty — set KAFKA_CONTROLLER_IDS to a CSV of 0..$((N-1))"
+    for c in "${CONTROLLERS[@]}"; do
+        case "$c" in
+            ''|*[!0-9]*) die "bad controller index '${c}' — set KAFKA_CONTROLLER_IDS to a CSV of 0..$((N-1))" ;;
+        esac
+        [ "$c" -lt "$N" ] || die "controller index ${c} out of range (0..$((N-1)))"
+    done
+}
+if [ "$CONTROLLERS_MODE" = "explicit" ]; then validate_controllers; fi
 is_controller() { local x="$1" c; for c in "${CONTROLLERS[@]}"; do [ "$c" = "$x" ] && return 0; done; return 1; }
 
 KAFKA_REPLICATION_FACTOR="${KAFKA_REPLICATION_FACTOR:-$(( N < 3 ? N : 3 ))}"
@@ -168,6 +188,107 @@ quorum_voters() { # 1@adv1:9093,2@adv2:9093 (controllers only)
         out="${out}${out:+,}$((c + 1))@${ADVS[$c]}:9093"
     done
     printf '%s' "$out"
+}
+
+# KAFKA_CONTROLLER_QUORUM_VOTERS of an already-running broker
+# ("1@adv1:9093,2@adv2:9093"); empty when no broker container exists (docker
+# inspect also answers for a stopped one).
+running_quorum_voters() {
+    local i v
+    for i in "${!HOSTS[@]}"; do
+        v="$(remote "$i" "docker inspect ${KAFKA_CONTAINER} --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | sed -n 's/^KAFKA_CONTROLLER_QUORUM_VOTERS=//p'" 2>/dev/null | tr -d ' \n' || true)"
+        if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+    done
+}
+
+# "1@adv1:9093,2@adv2:9093" -> CONTROLLERS (node id == host index + 1).
+parse_running_voters() { # $1 = voters string
+    local live="$1" ent id
+    local IFS=','
+    for ent in $live; do
+        id="${ent%%@*}"
+        case "$id" in
+            ''|*[!0-9]*) die "cannot parse running KAFKA_CONTROLLER_QUORUM_VOTERS '$live'" ;;
+        esac
+        [ "$id" -ge 1 ] && [ "$id" -le "$N" ] \
+            || die "running voter node id ${id} outside 1..${N} — KAFKA_HOSTS reordered? Set KAFKA_CONTROLLER_IDS explicitly."
+        CONTROLLERS+=("$((id - 1))")
+    done
+}
+
+# Remember the set for runs with nothing to probe: cmd_down removes the
+# containers, and without this record the next `up` would fall back to "every
+# host is a controller" and silently promote a broker-only mirror.
+save_controllers() {
+    local out="" c
+    for c in "${CONTROLLERS[@]}"; do out="${out}${out:+,}$c"; done
+    printf '%s\n' "$out" > "$CONTROLLERS_FILE"
+    chmod 600 "$CONTROLLERS_FILE"
+}
+
+# Resolve CONTROLLERS when KAFKA_CONTROLLER_IDS is unset: reuse the live
+# cluster's controller set, so a broker-only mirror node stays broker-only
+# across restarts instead of silently becoming a voter. Source order is the
+# running cluster -> the recorded set -> every host (fresh cluster only).
+resolve_controllers() {
+    if [ "$CONTROLLERS_MODE" = "explicit" ]; then return 0; fi
+    if [ "${#CONTROLLERS[@]}" -gt 0 ]; then return 0; fi
+    local live saved chk i
+    live="$(running_quorum_voters)"
+    if [ -n "$live" ]; then
+        parse_running_voters "$live"
+        log "controller set probed from running cluster: ${CONTROLLERS[*]}"
+    elif [ -s "$CONTROLLERS_FILE" ]; then
+        saved="$(tr -d '[:space:]' < "$CONTROLLERS_FILE")"
+        IFS=',' read -ra CONTROLLERS <<< "$saved"
+        log "controller set read from ${CONTROLLERS_FILE##*/}: ${CONTROLLERS[*]}"
+    else
+        # Nothing to probe, nothing recorded: restarting now would make every
+        # host a controller. Refuse when the hosts already hold cluster data
+        # (a cluster predating this probe), otherwise treat it as a fresh one.
+        for i in "${!HOSTS[@]}"; do
+            chk="$(remote "$i" "if [ -f ${KAFKA_DATA_DIR}/meta.properties ]; then printf HASDATA; else printf NODATA; fi" 2>/dev/null || true)"
+            case "$chk" in
+                HASDATA)
+                    die "no running broker and no ${CONTROLLERS_FILE}, but ${HOSTS[$i]} already has ${KAFKA_DATA_DIR}/meta.properties — restarting would turn every host into a controller. Set KAFKA_CONTROLLER_IDS to the existing 0-based controller set (e.g. KAFKA_CONTROLLER_IDS=0,1) and re-run." ;;
+                NODATA) ;;
+                *) log "WARN: could not check ${KAFKA_DATA_DIR} on ${HOSTS[$i]} (unreachable)" ;;
+            esac
+        done
+        for (( i=0; i<N; i++ )); do CONTROLLERS+=("$i"); done
+        log "no running broker found — defaulting all ${N} host(s) to controllers"
+    fi
+    validate_controllers
+}
+
+# Stable form of a voters string: "id@host:port" entries sorted by node id,
+# so the comparison ignores only the entry order (an explicit
+# KAFKA_CONTROLLER_IDS="1,0" is the same quorum) and still catches a changed
+# advertised address.
+norm_voters() {
+    printf '%s' "$1" | tr ',' '\n' | sed -n '/^[0-9][0-9]*@/p' | sort -t@ -k1,1n | tr '\n' ','
+}
+
+# Approve the voter set about to be written, then record it. Rewriting
+# quorum.voters on a running cluster splits the controller set unless every
+# broker moves in one coordinated restart, so an explicit set that disagrees
+# with the live one needs ALLOW_QUORUM_CHANGE=1.
+assert_quorum_change_allowed() { # $1 = voters string about to be written
+    if [ "$CONTROLLERS_MODE" = "explicit" ]; then
+        local live live_norm want_norm
+        live="$(running_quorum_voters)"
+        if [ -n "$live" ]; then
+            live_norm="$(norm_voters "$live")"
+            want_norm="$(norm_voters "$1")"
+            if [ "$live_norm" != "$want_norm" ]; then
+                if [ "${ALLOW_QUORUM_CHANGE:-0}" != "1" ]; then
+                    die "KAFKA_CONTROLLER_IDS=${KAFKA_CONTROLLER_IDS} yields voters '$1' but the running cluster has '$live' — restarting would rewrite the controller set (node ids or advertised addresses). Plan the change first, then re-run with ALLOW_QUORUM_CHANGE=1 (helper/prod/prod.md)."
+                fi
+                log "quorum change requested: ${live} -> $1 (ALLOW_QUORUM_CHANGE=1)"
+            fi
+        fi
+    fi
+    save_controllers
 }
 
 # Rolling upgrade order, one broker index per line (default reverse index).
@@ -271,8 +392,10 @@ wait_broker() { # $1=index — reachable AND fully caught up (no URP) before the
 
 cmd_up() {
     local cid voters
+    resolve_controllers
     cid="$(cluster_id)"
     voters="$(quorum_voters)"
+    assert_quorum_change_allowed "$voters"
     log "cluster ${cid} voters ${voters}"
     pull_all
     # Rolling restart, one broker at a time: with RF>=2/minISR=1 the survivor
@@ -300,8 +423,10 @@ cmd_add() { # $1=index — start ONE new broker on a live cluster (no peer resta
     esac
     [ "$idx" -lt "$N" ] || die "add: index ${idx} out of range (0..$((N-1)))"
     local cid voters
+    resolve_controllers
     cid="$(cluster_id)"
     voters="$(quorum_voters)"
+    assert_quorum_change_allowed "$voters"
     log "cluster ${cid} voters ${voters}"
     log "adding broker $((idx + 1))/${N} on ${HOSTS[$idx]}"
     remote "$idx" "docker pull ${KAFKA_IMAGE} >/dev/null"
@@ -364,8 +489,10 @@ cmd_restart() { # $1=index — recreate ONE broker in place (no topic changes)
     esac
     [ "$idx" -lt "$N" ] || die "restart: index ${idx} out of range (0..$((N-1)))"
     local cid voters
+    resolve_controllers
     cid="$(cluster_id)"
     voters="$(quorum_voters)"
+    assert_quorum_change_allowed "$voters"
     remote "$idx" "docker pull ${KAFKA_IMAGE} >/dev/null"
     start_broker "$idx" "$cid" "$voters"
     wait_reachable "$idx" || die "broker on ${HOSTS[$idx]} did not come back"
@@ -481,7 +608,9 @@ cmd_down() { # [--wipe]
     done
 }
 
-usage() { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; }
+# Everything above the "set -euo pipefail" line is the header; keep usage in
+# step with it automatically so a grown comment cannot truncate the help.
+usage() { sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d;s/^# \{0,1\}//'; }
 
 case "${1:-}" in
     up) shift; cmd_up "$@" ;;
