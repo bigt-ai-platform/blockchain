@@ -549,6 +549,31 @@ public interface BlockStoreInterface {
 	List<ChainBlockQueue> selectChainblockqueue(boolean orphan, int limit) throws BlockStoreException;
 
 	/**
+	 * Queued chain blocks that are NOT yet in the reward chain, ascending by
+	 * chainlength (so a parent is always offered before its child).
+	 *
+	 * <p>This is the only window that can make progress: a queued row already
+	 * present in {@code txreward} can never extend the confirmed tip, and on a
+	 * lagging node those rows dominate the head of the plain
+	 * {@link #selectChainblockqueue(boolean, int)} ordering (observed 2026-09-26
+	 * L0 eu2: the first 1000 rows by chainlength were 1000/1000 connected, so
+	 * every connect and every missing-referenced fetch pruned the same dead
+	 * prefix and never reached the 5059 queued rows that would have extended
+	 * the chain — a permanent head-of-line livelock). Selecting unrewarded rows
+	 * also keeps the fork ancestors a competing branch needs: those rows sit
+	 * below the local tip precisely because they belong to another branch, and
+	 * they must connect before their descendants can.
+	 */
+	List<ChainBlockQueue> selectChainblockqueueUnrewarded(boolean orphan, int limit) throws BlockStoreException;
+
+	/**
+	 * Queued chain blocks already present in the reward chain — dead weight that
+	 * the caller should archive (if {@code blocks} lacks the bytes) and delete.
+	 * See {@link #selectChainblockqueueUnrewarded(boolean, int)}.
+	 */
+	List<ChainBlockQueue> selectChainblockqueueConnected(boolean orphan, int limit) throws BlockStoreException;
+
+	/**
 	 * Highest claimed chainlength among queued chain blocks, or {@code -1} when
 	 * the queue is empty. Used to decide whether a connect pass can extend the
 	 * confirmed chain WITHOUT relying on the ordering/limit of

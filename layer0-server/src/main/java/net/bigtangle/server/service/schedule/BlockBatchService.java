@@ -138,7 +138,11 @@ public class BlockBatchService {
         BlockStoreInterface store = null;
         try {
             store = storeService.getStore();
-            return store.selectChainblockqueue(false, maxConnectQueueDepth).size() >= maxConnectQueueDepth;
+            // Unrewarded depth only: rows already in the reward chain are dead
+            // weight that no connect pass can drain, so counting them made the
+            // probe report a permanently full queue (2026-09-26 L0 eu2) and
+            // paused the producer forever.
+            return store.selectChainblockqueueUnrewarded(false, maxConnectQueueDepth).size() >= maxConnectQueueDepth;
         } catch (Exception e) {
             // Advisory guard only: on lookup failure keep producing rather
             // than stall the pipeline because the probe itself failed.

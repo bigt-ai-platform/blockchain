@@ -493,7 +493,13 @@ public class SyncBlockService {
 	 * the legacy per-hash walk.
 	 */
 	public void requestMissingReferenced(BlockStoreInterface store) throws BlockStoreException {
-		List<ChainBlockQueue> cbs = store.selectChainblockqueue(false, serverConfiguration.getSyncblocks());
+		// Unrewarded rows only: a queued block already in the reward chain has
+		// nothing left to fetch, and a window full of such dead rows (the same
+		// head-of-line livelock the connect pass hit, observed on 2026-09-26 L0
+		// eu2) made this walk prune-free but useless — it never saw the queued
+		// beacons whose referenced blocks are actually missing.
+		List<ChainBlockQueue> cbs = store.selectChainblockqueueUnrewarded(false,
+				serverConfiguration.getSyncblocks());
 		if (cbs == null || cbs.isEmpty()) {
 			return;
 		}

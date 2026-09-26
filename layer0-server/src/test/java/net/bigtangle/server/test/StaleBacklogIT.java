@@ -292,4 +292,75 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
                 "a 150-block branch splitting above finality must be adoptable despite the low split DAG height");
         assertEquals(191L, tip.getChainLength(), "the winning branch must confirm to its full depth");
     }
+
+    /**
+     * 2026-09-26 L0 eu2 head-of-line livelock: the connect pass takes the queue
+     * in chainlength order under a hard limit, and on a lagging node the head of
+     * that window is nothing but rows the node has ALREADY confirmed (sync
+     * re-delivers blocks it holds). Every pass pruned that dead prefix and
+     * returned before it ever looked at a row that could extend the chain — on
+     * eu2 the first 1000 rows were 1000/1000 connected while 5059 queued rows
+     * above the tip were never examined, so the node froze at its own tip and
+     * the batch producer paused behind the "full" backlog.
+     *
+     * <p>The work window must be built from rows NOT yet in the reward chain
+     * (connected rows are pruned on a separate pass), so a rowless beacon
+     * sitting behind a full prefix of dead weight is still reconnected.
+     */
+    @Test
+    public void testConnectedQueueDeadWeightNeverStarvesTheConnectWindow() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block c3 = buildChain(3, chainA);
+        Block b1 = makeUnsyncedRewardBlock(c3.getHash(), c3.getHash());
+        connectBranchStep(b1);
+        assertEquals(4L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "precondition: B1 connected at cl 4");
+
+        // Rowless beacon: bytes present, txreward row gone — the entry that has
+        // to reach the connect window.
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("DELETE FROM txreward WHERE blockhash = ?")) {
+            ps.setBytes(1, b1.getHash().getBytes());
+            assertEquals(1, ps.executeUpdate(), "the txreward row must exist before archival");
+        }
+        assertEquals(-1L, store.getRewardChainLength(b1.getHash()), "row must be gone after archival");
+
+        // Re-delivery of the blocks this node ALREADY confirmed. They sort
+        // first by chainlength, so with a plain ascending window-limited select
+        // they are all the pass ever sees.
+        store.deleteAllChainBlockQueue();
+        int previousLimit = serverConfiguration.getSyncblocks();
+        serverConfiguration.setSyncblocks(3);
+        try {
+            for (Block b : chainA) {
+                store.insertChainBlockQueue(new ChainBlockQueue(b.getHash().getBytes(),
+                        b.unsafeBitcoinSerialize(), store.getRewardChainLength(b.getHash()), false,
+                        System.currentTimeMillis()));
+            }
+            store.insertChainBlockQueue(new ChainBlockQueue(b1.getHash().getBytes(),
+                    b1.unsafeBitcoinSerialize(), 4L, false, System.currentTimeMillis()));
+            assertEquals(3, store.selectChainblockqueue(false, serverConfiguration.getSyncblocks()).size(),
+                    "precondition: the plain ascending window is filled with connected rows");
+            assertEquals(3, store.selectChainblockqueueConnected(false, serverConfiguration.getSyncblocks()).size(),
+                    "precondition: those window rows are exactly the connected ones");
+            assertEquals(1, store.selectChainblockqueueUnrewarded(false, serverConfiguration.getSyncblocks()).size(),
+                    "precondition: the unrewarded window holds only the rowless beacon");
+
+            blockGraph.processChainConnected(store, false, false);
+
+            assertEquals(4L, store.getRewardChainLength(b1.getHash()),
+                    "a rowless beacon behind a full prefix of connected rows must still be reconnected");
+            assertFalse(isQueued(b1.getHash()), "reconnected beacon must leave the queue");
+            TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+            assertEquals(b1.getHash(), tip.getBlockHash(), "the confirmed tip must be rebuilt");
+            assertEquals(4L, tip.getChainLength(), "confirmed chainlength must be rebuilt");
+
+            // The dead prefix is pruned out of the queue on its own pass.
+            assertEquals(0, store.selectChainblockqueueConnected(false, 100).size(),
+                    "connected rows must be pruned from the queue");
+        } finally {
+            serverConfiguration.setSyncblocks(previousLimit);
+            store.deleteAllChainBlockQueue();
+        }
+    }
 }

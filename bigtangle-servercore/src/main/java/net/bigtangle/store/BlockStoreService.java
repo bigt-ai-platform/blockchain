@@ -334,54 +334,44 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 */
 	public void processChainConnected(BlockStoreInterface store, boolean updatelowchain, boolean throwException)
 			throws VerificationException, BlockStoreException {
-		List<ChainBlockQueue> cbs = store.selectChainblockqueue(false, serverConfiguration.getSyncblocks());
+		int limit = serverConfiguration.getSyncblocks();
+		// DEAD-WEIGHT PRUNE FIRST. A queued row that is ALREADY in the reward
+		// chain can never extend the confirmed tip, and on a lagging node those
+		// rows dominate the head of the queue (observed 2026-09-26 L0 eu2: the
+		// first 1000 rows by chainlength were 1000/1000 connected, so every pass
+		// pruned that same dead prefix and never reached the 5059 queued rows
+		// ABOVE the tip — the queue looked full, the batch producer paused behind
+		// it, and neither this connect pass nor the missing-referenced fetch ever
+		// touched a block that would advance the chain). Archive their bytes
+		// before deleting: the queue row is often the ONLY mesh-wide copy (peers
+		// purge independently at the same height), and later beacons still
+		// reference purged hashes.
+		try {
+			for (ChainBlockQueue staleCb : store.selectChainblockqueueConnected(false, limit)) {
+				guardedDeleteChainQueue(staleCb, store);
+			}
+		} catch (Exception e) {
+			log.debug("connected queue rows could not be pruned: {}", e.getMessage());
+		}
+		// Work window: rows NOT yet in the reward chain, ascending by chainlength
+		// (a parent is therefore always offered before its child). Sub-tip
+		// unrewarded entries are retained — a block at/below the confirmed tip is
+		// only dead weight when it is ALREADY connected; when it is not, it may
+		// be an ancestor of a competing, GHOST-winning branch about to win the
+		// fork choice, and dropping it would leave that branch's later beacons
+		// dangling with no reward parent so GHOST can never walk from genesis to
+		// their head (observed: a synced node never reorgs onto the winning
+		// chain). They connect on this pass, in ascending order.
+		List<ChainBlockQueue> cbs = store.selectChainblockqueueUnrewarded(false, limit);
 		if (cbs != null && !cbs.isEmpty()) {
 			Stopwatch watch = Stopwatch.createStarted();
 			log.info("selectChainblockqueue with size  {}", cbs.size());
 			// check only do add if there is longer chain as saved in database
 			TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
-			// Queue hygiene: entries at or below the confirmed tip can never
-			// extend it — they are dead weight that would otherwise clog the
-			// queue forever (observed as a 4k-row livelock once one low-cl row
-			// topped the ordered select). Drop them — but ARCHIVE their bytes
-			// into the blocks table first: the queue row is often the ONLY
-			// mesh-wide copy (peers purge independently at the same height),
-			// and later beacons still reference purged hashes (permanent
-			// MissingReferenced with no recovery source).
-			final long tipCl = maxConfirmedReward.getChainLength();
-			for (java.util.Iterator<ChainBlockQueue> qit = cbs.iterator(); qit.hasNext();) {
-				ChainBlockQueue staleCb = qit.next();
-				if (staleCb.getChainlength() <= tipCl) {
-					// A queued block at/below the LOCAL confirmed tip is only
-					// dead weight when it is ALREADY connected. If it is not in
-					// the reward chain it may be an ancestor of a competing,
-					// longer branch that is about to win the fork choice —
-					// dropping it archives the bytes but never inserts its
-					// txreward row, so the branch's later beacons dangle with no
-					// reward parent and GHOST can never walk from genesis to
-					// their head (observed: a synced node never reorgs onto the
-					// winning chain). Keep unconnected entries queued so they
-					// connect (and build the reward chain) on this pass.
-					boolean connected = false;
-					try {
-						connected = store.getRewardChainLength(
-								Sha256Hash.wrap(staleCb.getHash())) >= 0;
-					} catch (Exception ignore) {
-						// treat as not connected: keep it for the connect pass
-					}
-					if (connected) {
-						qit.remove();
-						guardedDeleteChainQueue(staleCb, store);
-					}
-				}
-			}
-			if (cbs.isEmpty()) {
-				return;
-			}
 			// Do NOT early-return when the confirmed tip is ahead of the highest
 			// queued chainlength. A sub-tip entry is RETAINED when it is not yet
 			// in the reward chain (it may be an ancestor of a competing,
-			// GHOST-winning branch — see the hygiene loop above). Returning here
+			// GHOST-winning branch — see the work window above). Returning here
 			// because those retained entries sit below the tip meant the pass
 			// never reached the connect loop, so a single stale entry (observed:
 			// maxQueuedCl=9405 against a tip of ~17k) froze the entire chain —
@@ -793,7 +783,20 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					haveNewBestChain = false;
 				}
 			}
-			if (shorterBranch && (!haveNewBestChain || !justifiedKnown)) {
+			// A shorter branch may displace the confirmed tip ONLY when it ALSO
+			// wins the attestation-weighted fork choice on its own embedded
+			// votes. haveNewBestChain on its own is not proof: GHOST falls back
+			// to a hash tie-break when both branches weigh the same, and that
+			// 50/50 coin flipped a 3-block sibling over a 6-block confirmed
+			// chain (SyncForkTest.shorterCompetingBranchNeverReorgsConfirmedChain,
+			// intermittent) — while a lagging branch that merely embedded fresher
+			// gossip attestations rolled 2026-09-26 L0 eu1 back 440 blocks
+			// (cl 65139 → 64699). shouldAdoptBranch is the strict test: stake
+			// supermajority, refusal of a material length shortfall, and a
+			// complete ancestry walk. The finalized/justified anchors above still
+			// veto whatever survives it.
+			if (shorterBranch && (!haveNewBestChain || !justifiedKnown
+					|| !shorterBranchWinsVotes(store, head.getHash(), block.getHash()))) {
 				// No attestation-weighted win, or no known justified checkpoint
 				// to anchor it: refuse the backward reorg as before (stale-GHOST
 				// protection). The block stays stored as a parallel branch.
@@ -1168,6 +1171,37 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 * longest-chain rule when GHOST state is unavailable (no attestation
 	 * service), which keeps pre-PoS / test behavior intact.
 	 */
+	/**
+	 * TRUE only when the candidate branch beats {@code currentTip} on the
+	 * attestation-weighted fork choice by itself — i.e.
+	 * {@link net.bigtangle.server.service.GhostService#shouldAdoptBranch} for a
+	 * strictly shorter candidate, which reduces to a stake supermajority of the
+	 * embedded latest-votes plus the material-length and ancestry-completeness
+	 * guards. Used as the extra condition for a BACKWARD reorg, so a GHOST hash
+	 * tie-break (equal weights, 50/50) can never move the confirmed chain down.
+	 *
+	 * @return false when the answer is unknown (no ghost service, no active
+	 *         validators, evaluation error): a backward reorg is refused rather
+	 *         than guessed.
+	 */
+	private boolean shorterBranchWinsVotes(BlockStoreInterface store, Sha256Hash currentTip,
+			Sha256Hash candidateTip) {
+		net.bigtangle.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
+		if (ghost == null) {
+			return false;
+		}
+		try {
+			long totalValidators = store.getActiveStakeDeposits().size();
+			if (totalValidators <= 0) {
+				return false;
+			}
+			return ghost.shouldAdoptBranch(store, currentTip, candidateTip, totalValidators);
+		} catch (Exception e) {
+			log.debug("shorter-branch vote check failed: {}", e.getMessage());
+			return false;
+		}
+	}
+
 	private boolean ghostWinsForkChoice(Block block, BlockStoreInterface store) throws BlockStoreException {
 		net.bigtangle.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
 		if (ghost == null) {

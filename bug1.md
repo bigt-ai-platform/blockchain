@@ -166,23 +166,105 @@ pre-fix code, passes after (verified red/green).
 
 ## 5. Deployment / mitigation status
 
-- Root-cause fix 0.6.39 and the 0.6.40 material-lead override are built, pushed
-  to `ghcr.io/bigt-ai-platform/layer0-server:{0.6.39,0.6.40}`, and deployed to
-  all three nodes via `helper/prod/prod.sh up-one` (idx 2, 1, 0). All nodes are
-  on `0.6.40`, readiness OK, no crash-looping.
-- The 0.6.40 change compiles cleanly. The fork-specific integration tests
-  (`ParallelBranchReconcileTest`, `PosConsensusHardeningTest`) require a local
-  postgres on :5432 and could not be executed in this environment; they should be
-  run in CI before relying on 0.6.40 for future convergence behavior.
-- **Section 4 fix (batch-fetch fall-through) is applied in the working tree but
-  not yet built or deployed.** It must ship before `pos.forkOrderLengthLead` can
-  ever engage on `eu1`/`eu2`, because the diverged nodes have to obtain `eu3`'s
-  fork-gap ancestors before `shouldAdoptBranch` gets a candidate.
-- **Remaining:** deploy the section 4 fix to `eu1`/`eu2`, let sync converge, then
-  verify `max(chainlength)` rises past 64695 on both. If it still does not, a
-  manual resync onto the authoritative (longer) chain remains the fallback.
+- 0.6.39, 0.6.40 (material-lead override) and 0.6.41 (section 4 fix) were built
+  with `tag.sh` and pushed to `ghcr.io/bigt-ai-platform/layer0-server:{0.6.39,0.6.40,0.6.41}`;
+  **all three nodes now run `0.6.41`** (`prod.sh up-one` for eu2, then
+  `helper/prod/upgrade.sh --yes l0` with `ALLOW_NO_VALIDATOR=true` for eu1/eu3 —
+  eu1 has no validator key).
+- The section 4 fix is confirmed working in production: eu3 logs
+  `requestMissingReferenced: fetching 1165 missing block(s)` and correctly falls
+  through to the requester that actually holds them
+  (`http://85.214.37.95:8082/getBlocksByHashList`). Diverged nodes can now
+  obtain the fork-gap ancestors, so `shouldAdoptBranch` finally receives the
+  other branch's tip as a candidate and the material-lead override engages
+  (log: `branch reconciliation check: … adopt=true (material length lead 64709 → …)`).
+- **The 0.6.41 rollout itself exposed two further defects** — see section 7.
+  They are fixed in 0.6.42, which is what this tree builds.
+- Test gate for 0.6.42: full `layer0-server` suite 230 tests → 1 failure
+  (`PoSTest#testDutyProtectionAcrossRestart`, a slot-boundary race in the test
+  that also fails on a clean `0.6.40` worktree) + 2 environmental
+  `service is not ready` errors (`RewardService2Test`, `TokenTest`).
+  `SyncForkTest#shorterCompetingBranchNeverReorgsConfirmedChain`, previously
+  flaky ~10-25%, passed 8/8 in isolation plus both full runs after the fix.
 
 ## 6. Config knobs added
 
 - `pos.forkOrderLengthLead` (int, default 128) — the reward-chain length lead
-  required for the length-first order to override a vote supermajority.
+  required for the length-first order to override a vote supermajority, and
+  (since 0.6.42) the symmetric maximum backward reorg a vote supermajority may
+  justify.
+
+## 7. Two follow-on defects found after the 0.6.41 rollout (fixed in 0.6.42)
+
+### 7.1 A materially shorter branch could still roll the confirmed chain backward
+
+Rolling eu1 onto the shorter branch (0.6.41 rollout, `08:05:59`):
+
+```
+branch reconciliation check: candidate=3 current=0 total=3 forkOrder=false → adopt=true
+fork branch: adopting shorter justified canonical branch (incoming cl=64699 < tip cl=65139)
+Reorg proceeding: winning chain (742) inputs fully local
+```
+
+`shouldAdoptBranch` compares each validator's **highest-slot attestation
+embedded in each branch's blocks**. A branch embeds whatever its proposer
+gossiped, so a lagging branch can hold every validator's "latest" slot merely by
+including fresher attestations about the *other* branch — the tally is not
+evidence that anyone endorses it. `connectRewardBlock` then honoured that tally
+through the "shorter justified canonical branch" escape hatch, and eu1 rolled its
+confirmed chain from `65139` back to `64699`; the 0.6.40 material-lead rule only
+fired *afterwards* (`64699 → 65144`, a 1187-block reorg) and had to undo it.
+
+There was a second, cheaper path to the same rollback: `ghostWinsForkChoice`
+falls back to a **hash tie-break when both branches weigh the same**, so a
+shorter sibling could win `haveNewBestChain` on a 50/50 coin. That is the
+intermittent `SyncForkTest#shorterCompetingBranchNeverReorgsConfirmedChain`
+failure (the test asserts exactly "confirmed chainlength must not go backwards").
+
+**Fix**
+
+- `GhostService.shouldAdoptBranch` refuses a candidate that is at least
+  `pos.forkOrderLengthLead` blocks *behind* the current tip (the symmetric side
+  of the existing `materialLead` rule), and refuses to decide at all when the
+  current tip's ancestry walk stopped early — a broken walk yields an
+  under-count, observed as a bare `current=0`, which makes any candidate look
+  like a supermajority winner. Both checks run *after* `materialLead`, so
+  forward convergence is unaffected.
+- `BlockStoreService.connectRewardBlock` now additionally requires
+  `shouldAdoptBranch` to agree before a **backward** reorg is applied: a
+  shorter branch must win on stake supermajority, never on a GHOST hash
+  tie-break. Anything shorter stays stored as an unconfirmed parallel branch.
+
+### 7.2 Queue head-of-line livelock: the connect window never reached the rows above the tip
+
+`processChainConnected` and `requestMissingReferenced` both selected the queue
+with `… order by chainlength asc limit syncblocks`, then dropped the rows that
+were already in the reward chain. On eu2 the head of that window was 1000/1000
+connected rows while 5059 queued rows sat above the tip:
+
+| eu2 `chainblockqueue` at 09:38 | rows |
+| --- | --- |
+| sub-tip (`chainlength <= tip 64708`) | 1721 (1720 of them already in `txreward`) |
+| above the tip (the chain that would win fork choice) | 5059 |
+
+Every pass pruned that dead prefix and returned (`selectChainblockqueue with
+size 1000` with no following `saveChainConnected time`), so nothing above the
+tip was ever connected or fetched — the node froze below its own tip, the batch
+producer paused behind the "full" backlog, and the material-lead rule never even
+saw a candidate to adopt.
+
+**Fix**
+
+- New store methods `selectChainblockqueueUnrewarded` / `…Connected`
+  (`not exists` / `exists` against `txreward`), so the work window is built from
+  rows that can still make progress, ascending — a parent is always offered
+  before its child, and sub-tip rows that are *not* yet in the reward chain
+  (fork-gap ancestors) are still kept.
+- `processChainConnected` prunes connected rows on a separate bounded pass
+  first, then works the unrewarded window; `requestMissingReferenced` and
+  `BlockBatchService.connectQueueSaturated` use the unrewarded window too (the
+  latter so dead rows can never report a permanently full backlog).
+- Regression test: `StaleBacklogIT#testConnectedQueueDeadWeightNeverStarvesTheConnectWindow`
+  — a rowless beacon behind a full prefix of connected rows must still be
+  reconnected (fails on the pre-fix window).
+

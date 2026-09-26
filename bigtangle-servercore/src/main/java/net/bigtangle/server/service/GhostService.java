@@ -603,7 +603,8 @@ public class GhostService {
 	 */
     public boolean shouldAdoptBranch(BlockStoreInterface store, Sha256Hash currentTip,
             Sha256Hash candidateTip, long totalValidators) {
-        Map<String, AttestationData> cur = latestEmbeddedVotes(currentTip, store);
+        boolean[] currentWalkComplete = new boolean[1];
+        Map<String, AttestationData> cur = latestEmbeddedVotes(currentTip, store, currentWalkComplete);
         Map<String, AttestationData> cand = latestEmbeddedVotes(candidateTip, store);
         // EXCLUDE this node's own vote: right after a stall the minority node
         // has just attested its own (stale) tip, so its self-vote can briefly
@@ -656,6 +657,35 @@ public class GhostService {
             log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt=true (material length lead {} → {})",
                     candTally, curTally, totalValidators, preferred, curLen, candLen);
             return true;
+        }
+        // MATERIAL SHORTFALL — the symmetric side of materialLead above. The
+        // tallies compare each validator's HIGHEST-slot attestation EMBEDDED in
+        // each branch, and a branch embeds whatever its proposer gossiped, so a
+        // lagging branch can hold every validator's "latest" slot merely by
+        // including fresher attestations about the OTHER branch. A candidate at
+        // least forkOrderLengthLead blocks behind the confirmed tip therefore
+        // must not win on votes alone: rolling the confirmed chain backward is
+        // always a net loss (observed 2026-09-26 L0 eu1: candidate=3 current=0
+        // adopted cl=64699 over its confirmed 65139 tip → 742-block rollback,
+        // which the forward material-lead rule then had to undo with a
+        // 1187-block reorg). Shortfalls BELOW the lead stay admissible — that
+        // is the "node forked ahead on its own" escape hatch.
+        if (curLen >= 0 && candLen >= 0 && (curLen - candLen) >= forkOrderLengthLead()) {
+            log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt=false (material length shortfall {} → {})",
+                    candTally, curTally, totalValidators, preferred, curLen, candLen);
+            return false;
+        }
+        if (!currentWalkComplete[0]) {
+            // The current tip's ancestry walk stopped early (a missing ancestor
+            // while syncing). Its tally is then an UNDER-count — observed as a
+            // bare zero right after a restart — and a zero tally makes ANY
+            // candidate look like a stake-supermajority winner, so the node
+            // would roll its confirmed chain onto a branch it cannot weigh.
+            // Defer to the next pass, when the walk reaches genesis or the
+            // finalized anchor and the comparison is meaningful again.
+            log.info("branch reconciliation check: candidate={} current={} → adopt=false (current-tip ancestry incomplete at {})",
+                    candTally, curTally, currentTip);
+            return false;
         }
         if (!supermajority(candTally, curTally, totalValidators)) {
             // No stake supermajority either way: use the deterministic fork
@@ -950,11 +980,30 @@ public class GhostService {
      */
     private Map<String, AttestationData> latestEmbeddedVotes(Sha256Hash startHash,
             BlockStoreInterface store) {
+        return latestEmbeddedVotes(startHash, store, null);
+    }
+
+    /**
+     * @param completeOut one-element flag set to {@code true} only when the
+     *        walk reached genesis/the finalized anchor or the full lookback —
+     *        i.e. when the returned map is a fair sample of the branch's votes.
+     *        A walk that stops at a missing ancestor (sync race, purge) yields
+     *        an UNDER-count, which a caller must not treat as consensus.
+     */
+    private Map<String, AttestationData> latestEmbeddedVotes(Sha256Hash startHash,
+            BlockStoreInterface store, boolean[] completeOut) {
         if (startHash == null) {
+            if (completeOut != null) {
+                completeOut[0] = false;
+            }
             return new HashMap<>();
         }
         Map<String, AttestationData> cached = embeddedVotesCache.get(startHash);
         if (cached != null) {
+            if (completeOut != null) {
+                // only complete walks are ever cached
+                completeOut[0] = true;
+            }
             return cached;
         }
         Map<String, AttestationData> latest = new HashMap<>();
@@ -995,6 +1044,9 @@ public class GhostService {
                 embeddedVotesCache.clear();
             }
             embeddedVotesCache.put(startHash, latest);
+        }
+        if (completeOut != null) {
+            completeOut[0] = complete;
         }
         return latest;
     }

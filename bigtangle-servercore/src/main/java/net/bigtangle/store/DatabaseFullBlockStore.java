@@ -2728,12 +2728,39 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	@Override
 	public List<ChainBlockQueue> selectChainblockqueue(boolean orphan, int limit) throws BlockStoreException {
+		return selectChainblockqueue(orphan, limit, null);
+	}
 
+	@Override
+	public List<ChainBlockQueue> selectChainblockqueueUnrewarded(boolean orphan, int limit)
+			throws BlockStoreException {
+		return selectChainblockqueue(orphan, limit, Boolean.FALSE);
+	}
+
+	@Override
+	public List<ChainBlockQueue> selectChainblockqueueConnected(boolean orphan, int limit)
+			throws BlockStoreException {
+		return selectChainblockqueue(orphan, limit, Boolean.TRUE);
+	}
+
+	/**
+	 * @param inRewardChain {@code null} selects every queued row; otherwise the
+	 *        window is restricted to rows present ({@code TRUE}) or absent
+	 *        ({@code FALSE}) in {@code txreward}.
+	 */
+	private List<ChainBlockQueue> selectChainblockqueue(boolean orphan, int limit, Boolean inRewardChain)
+			throws BlockStoreException {
+
+		String rewardFilter = inRewardChain == null ? ""
+				: (inRewardChain.booleanValue()
+						? " and exists (select 1 from txreward t where t.blockhash = chainblockqueue.hash) "
+						: " and not exists (select 1 from txreward t where t.blockhash = chainblockqueue.hash) ");
 		PreparedStatement s = null;
 		List<ChainBlockQueue> list = new ArrayList<>();
 		try {
 			s = getConnection().prepareStatement(
-					SELECT_CHAINBLOCKQUEUE + " where orphan =? " + " order by chainlength asc" + " limit " + limit);
+					SELECT_CHAINBLOCKQUEUE + " where orphan =? " + rewardFilter + " order by chainlength asc"
+							+ " limit " + limit);
 			s.setBoolean(1, orphan);
 			ResultSet resultSet = s.executeQuery();
 			while (resultSet.next()) {
