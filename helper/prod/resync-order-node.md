@@ -122,7 +122,7 @@ ssh -i ~/.ssh/oraclevpc.key root@85.214.37.95 \
    \"SELECT max(chainlength) FROM txreward WHERE confirmed=true;\""
 ```
 
-Then re-check finality across the chain with `checkchain.sh` (bigtai repo) or by
+Then re-check finality across the chain with `checkchains.sh` (bigtai repo) or by
 polling `getChainNumber`: finalized length should start advancing past 37336
 within a few epochs once eu3 attests again.
 

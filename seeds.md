@@ -184,7 +184,7 @@ Tests: `ServerInfoClientTest` (3), `RequesterSeedDiscoveryTest` (7),
   whose `getChainNumber` answers, assert `RequesterSeedDiscovery.getRequesters()`
   contains it and that `server.requester` still wins when set.
 - **Live**: `curl` the registry's `/serverinfolist` per chain and compare
-  against `checkchain.sh`; a client discovers L0 and `ordermatch` without any
+  against `checkchains.sh`; a client discovers L0 and `ordermatch` without any
   hardcoded chain URL.
 
 ## Risks / open questions

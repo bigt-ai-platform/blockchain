@@ -447,5 +447,5 @@ same beacon the rest of the mesh already has.
   `connectRewardBlock`, `updateChainConnected`, `ghostWinsForkChoice`),
   `bigtangle-servercore/.../server/service/StoreService.java` (`getStore`).
 - Tooling: `helper/prod/prod-order.sh` (`resync`), `helper/prod/resync-order-node.md`,
-  `helper/prod/forkcheck.sh` (L0 analog), bigtai `check/checkchain.sh`.
+  `helper/prod/forkcheck.sh` (L0 analog), bigtai `check/checkchains.sh`.
 - Related: §8 (2026-09-11 L0 wedge), §8b (2026-09-19 L0 attestation split).
