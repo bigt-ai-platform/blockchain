@@ -829,9 +829,12 @@ public class GhostService {
      * <p>Two guards keep the order from doing anything stake-less history
      * rewrites:
      * <ul>
-     * <li>the split must lie at or above the live justified (else finalized)
-     * anchor, i.e. BOTH branches contain the anchor — a split below it is
-     * pre-finality history and never reordered;</li>
+     * <li>the split must lie at or above a SHARED checkpoint — the live
+     * justified checkpoint when the split descends from it, else the last
+     * finalized checkpoint. A branch-local justified checkpoint (above the
+     * split, on the losing side) does not apply: justification is revertible
+     * and must not block the deterministic tie-break. A split below finality
+     * is never reordered;</li>
      * <li>the candidate must be at least as long as the current tip — the order
      * may pick between parallel branches, but never discards confirmed length
      * (the monotone "shorter branch never reorgs" invariant).</li>
@@ -878,23 +881,25 @@ public class GhostService {
             if (candLen < 0 || curLen < 0) {
                 return null;
             }
-            // MATERIAL LEAD anchors on FINALITY, not on the local justified
-            // checkpoint. Justification is pre-finality and always revertible,
-            // so a branch-local justified checkpoint sitting on the LOSING side
-            // must not veto convergence: the split is below it while the
-            // finalized anchor is shared by both branches. Observed 2026-09-26
-            // L0 — split cl 63957, finalized cl 63952, eu1's justified cl 64688
-            // on its own branch returned null here, so materialLead never fired
-            // and eu1 stayed 440 blocks behind eu2/eu3 indefinitely.
-            boolean materialLead = (candLen - curLen) >= forkOrderLengthLead();
+            // Anchor the order on the highest checkpoint BOTH branches share.
+            // Prefer the justified checkpoint while the split descends from it;
+            // a branch-local justified checkpoint — above the split, on the
+            // losing side — must not veto the order. Justification is
+            // revertible, and after a first-wins split each branch's local
+            // tally is self-referential, so a 1-1 vote tie has no other way to
+            // converge (2026-09-26 L0: three tips within 52 blocks, justified
+            // epochs 7994/8086/8129 each on its own branch,
+            // `candidate=1 current=1 forkOrder=false → adopt=false` forever
+            // even after the material-lead fix unpinned the 440-block case).
+            // Fall back to the last FINALIZED checkpoint: shared by both
+            // branches whenever the split descends from it, and never unwound
+            // by the reorg. A split below finality still returns null —
+            // pre-finality history is never reordered by order alone.
             net.bigtangle.server.service.CasperService.Checkpoint anchor;
-            if (materialLead) {
+            anchor = casper.getJustifiedCheckpoint(store);
+            if (anchor == null || anchor.blockHash == null
+                    || !casper.descendsFrom(fp.split, anchor.blockHash, store)) {
                 anchor = casper.getLastFinalizedCheckpoint(store);
-            } else {
-                anchor = casper.getJustifiedCheckpoint(store);
-                if (anchor == null) {
-                    anchor = casper.getLastFinalizedCheckpoint(store);
-                }
             }
             if (anchor == null || anchor.blockHash == null) {
                 return null;

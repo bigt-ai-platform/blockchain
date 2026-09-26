@@ -213,13 +213,19 @@ public class SyncForkTest extends AbstractIntegrationTest {
 
     /**
      * A node whose HIGHEST JUSTIFIED checkpoint lives on its own losing branch
-     * must still adopt a materially LONGER branch that shares finality.
+     * must still adopt a LONGER branch that shares finality — with a material
+     * length lead AND with no material lead at all, where only the
+     * deterministic fork order can break a vote tie.
      *
      * <p>Reproduces the 2026-09-26 L0 state: split cl 63957, finalized cl 63952
      * (shared by both branches), but the pinned node's justified checkpoint sat
      * at cl 64688 on its own branch — so every gate refused the longer chain
      * ("Reorg refused … justified checkpoint epoch 8086" every ~24 s) and eu1
-     * stayed ~440 blocks behind eu2/eu3 indefinitely.
+     * stayed ~440 blocks behind eu2/eu3 indefinitely. After the material-lead
+     * fix unpinned that case, the mesh still deadlocked with three tips within
+     * 52 blocks and justified epochs 7994/8086/8129 on three different
+     * branches: the tallies tied 1-1 and `forkOrder=false` forever because the
+     * order was still anchored on the branch-local justified checkpoint.
      */
     @Test
     public void branchLocalJustifiedCheckpointDoesNotPinTheShorterNode() throws Exception {
@@ -265,50 +271,48 @@ public class SyncForkTest extends AbstractIntegrationTest {
         assertEquals(forkPoint, casperService.getLastFinalizedCheckpoint(store).getBlockHash(),
                 "finality must stay on the shared prefix");
 
-        // The LONG branch arrives block by block while the pin is in force —
-        // with the default 128-block lead it must be stored as a parallel
-        // branch, NOT adopted (the local justified checkpoint still vetoes).
+        // The LONG branch (cl 9) arrives. Default pos.forkOrderLengthLead is
+        // 128, so this is NOT a material lead: only the deterministic fork
+        // order (length-first, anchored on the shared FINALIZED checkpoint) can
+        // prefer it over the branch carrying the local justified checkpoint.
         awaitNextSecond();
         List<Block> chainLong = new ArrayList<>();
         Block longHead = buildChainFrom(forkPoint, 6, chainLong);
         assertFalse(longHead.getHash().equals(shortHead.getHash()), "branches must diverge");
-        assertEquals(6L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
-                "the pinned node must stay on its own branch while the pin holds");
         assertEquals(9L, store.getRewardChainLength(longHead.getHash()),
                 "the competing branch must be stored with its own chainlength");
 
-        System.setProperty("pos.forkOrderLengthLead", "3");
-        try {
-            assertTrue(ghostService.shouldAdoptBranch(store, shortHead.getHash(), longHead.getHash(), 3),
-                    "a materially longer branch sharing finality must win the fork order even when the "
-                            + "local justified checkpoint is branch-local");
+        // The order must be decisive and antisymmetric even though the local
+        // justified checkpoint is branch-local and no material lead applies.
+        assertTrue(ghostService.shouldAdoptBranch(store, shortHead.getHash(), longHead.getHash(), 3),
+                "a longer branch sharing finality must win the fork order even when the "
+                        + "local justified checkpoint is branch-local");
+        assertFalse(ghostService.shouldAdoptBranch(store, longHead.getHash(), shortHead.getHash(), 3),
+                "the order must never prefer the shorter branch back");
 
-            // One more block on the winning branch, pushed through the sync /
-            // connect path — this is the path that logged
-            // "Reorg refused: … justified checkpoint epoch 8086" in prod.
-            Block tip = makeRewardBlock(longHead.getHash(), longHead.getHash(), longHead.getHash());
-            blockGraph.addFromSync(tip, true, store);
-            syncBlockService.connectingOrphans(store);
-            syncBlockService.requestMissingReferenced(store);
-            blockGraph.processChainConnected(store, false, false);
-            blockGraph.updateChain(false);
-            // updateChain only sweeps every pos.reconcileMinIntervalMs (15 s
-            // default), so drive the parallel-branch sweep directly here.
-            blockGraph.reconcileParallelBranches(store);
+        // One more block on the winning branch, pushed through the sync /
+        // connect path — this is the path that logged
+        // "Reorg refused: … justified checkpoint epoch 8086" in prod.
+        Block tip = makeRewardBlock(longHead.getHash(), longHead.getHash(), longHead.getHash());
+        blockGraph.addFromSync(tip, true, store);
+        syncBlockService.connectingOrphans(store);
+        syncBlockService.requestMissingReferenced(store);
+        blockGraph.processChainConnected(store, false, false);
+        blockGraph.updateChain(false);
+        // updateChain only sweeps every pos.reconcileMinIntervalMs (15 s
+        // default), so drive the parallel-branch sweep directly here.
+        blockGraph.reconcileParallelBranches(store);
 
-            TXReward after = cacheBlockService.getMaxConfirmedReward(store);
-            assertTrue(after.getChainLength() >= 9,
-                    "the node must reorg onto the materially longer branch instead of pinning on its own "
-                            + "justified checkpoint (cl was " + after.getChainLength() + ")");
-            assertTrue(after.getBlockHash().equals(longHead.getHash())
-                            || after.getBlockHash().equals(tip.getHash()),
-                    "the confirmed head must be on the materially longer branch, not "
-                            + shortHead.getHash());
-            assertFalse(shortHead.getHash().equals(after.getBlockHash()),
-                    "the branch carrying the stale justified checkpoint must no longer be confirmed");
-        } finally {
-            System.clearProperty("pos.forkOrderLengthLead");
-        }
+        TXReward after = cacheBlockService.getMaxConfirmedReward(store);
+        assertTrue(after.getChainLength() >= 9,
+                "the node must reorg onto the longer branch instead of pinning on its own "
+                        + "justified checkpoint (cl was " + after.getChainLength() + ")");
+        assertTrue(after.getBlockHash().equals(longHead.getHash())
+                        || after.getBlockHash().equals(tip.getHash()),
+                "the confirmed head must be on the longer branch, not "
+                        + shortHead.getHash());
+        assertFalse(shortHead.getHash().equals(after.getBlockHash()),
+                "the branch carrying the stale justified checkpoint must no longer be confirmed");
     }
 
     @Test
