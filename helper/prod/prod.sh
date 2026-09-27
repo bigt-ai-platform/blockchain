@@ -616,7 +616,10 @@ upgrade_order() {
 pull_all() {
     local i pids="" rc=0 p
     for i in "${!HOSTS[@]}"; do
-        remote "${HOSTS[$i]}" "docker pull ${L0_IMAGE}:${IMAGE_TAG} >/dev/null" &
+        # Skip the pull when the (immutable) tag is already on the host: a
+        # no-op pull still opens a registry session, and N co-located nodes
+        # against one host tripped the SSH/registry timeout on a cached image.
+        remote "${HOSTS[$i]}" "docker image inspect ${L0_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1 || docker pull ${L0_IMAGE}:${IMAGE_TAG} >/dev/null" &
         pids="$pids $!"
     done
     for p in $pids; do wait "$p" || rc=1; done
@@ -895,7 +898,8 @@ check_quorum_layout() {
 # live inheritance) so the launch gates never false-positive on secretless
 # rolling upgrades. $1=node-index → 0 when the node would start guarded.
 node_has_validator_key() { # $1=node-index
-    local idx="$1" host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}"
+    local idx="$1"
+    local host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}"
     if [ "${#KEYFILES[@]}" -gt 0 ] && [ -n "${KEYFILES[$idx]:-}" ]; then return 0; fi
     if [ -n "${POS_VALIDATOR_KEYFILE:-}" ]; then return 0; fi
     if [ "${#PKEYS[@]}" -gt 0 ] && [ -n "${PKEYS[$idx]:-}" ]; then return 0; fi
