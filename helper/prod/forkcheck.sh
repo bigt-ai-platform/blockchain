@@ -12,6 +12,8 @@
 #   s1001.bigt.ai  eu1  API :8082  db layer0    (pg l0eu-pg :5441)
 #   s2001.bigt.ai  eu2  API :8082  db layer0    (pg l0eu-pg :5441)
 #   s2001.bigt.ai  eu3  API :8083  db layer0eu3 (same pg, co-located)
+#   s1001.bigt.ai  eu4  API :8083  db layer0eu4 (same pg, co-located)
+#   s2001.bigt.ai  eu5  API :8084  db layer0eu5 (same pg, co-located)
 #
 # Usage: ./forkcheck.sh [threshold_epochs]
 #   default threshold = 1 epoch (POS_SLOTS_PER_EPOCH=8)
@@ -32,11 +34,11 @@ DB_USERNAME="${DB_USERNAME:-root}"
 DB_PASSWORD="${DB_PASSWORD:-test1234}"
 PG_CONTAINER="${PG_CONTAINER:-l0eu-pg}"
 
-L0_HOSTS="${L0_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s2001.bigt.ai}"
-L0_ADVERTISED="${L0_ADVERTISED:-eu1.bigtangle.org,eu2.bigtangle.org,eu3.bigtangle.org}"
-L0_API_PORTS="${L0_API_PORTS:-8082,8082,8083}"
-L0_DB_NAMES="${L0_DB_NAMES:-layer0,layer0,layer0eu3}"
-L0_DB_PORTS="${L0_DB_PORTS:-5441,5441,5441}"
+L0_HOSTS="${L0_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s2001.bigt.ai,s1001.bigt.ai,s2001.bigt.ai}"
+L0_ADVERTISED="${L0_ADVERTISED:-eu1.bigtangle.org,eu2.bigtangle.org,eu3.bigtangle.org,eu4.bigtangle.org,eu5.bigtangle.org}"
+L0_API_PORTS="${L0_API_PORTS:-8082,8082,8083,8083,8084}"
+L0_DB_NAMES="${L0_DB_NAMES:-layer0,layer0,layer0eu3,layer0eu4,layer0eu5}"
+L0_DB_PORTS="${L0_DB_PORTS:-5441,5441,5441,5441,5441}"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 
