@@ -218,7 +218,7 @@ KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtang
 # blocksFromChainLength serving + block cache + Kafka streams); L0 nodes
 # already run 5g. An OOM now also exits fast via -XX:+ExitOnOutOfMemoryError
 # (no more half-dead JVMs) and Docker restarts the container.
-JAVA_OPTS="${JAVA_OPTS:--Xmx4g}"
+JAVA_OPTS="${JAVA_OPTS:--Xmx4g -Xlog:gc:stdout:time,uptime,level,tags}"
 # Container readiness gate (matches the live boot flag -Dbigtangle.readinessTimeoutMinutes=3).
 READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # wait_api readiness poll budget (iterations × 3 s). Kafka Streams rebalance

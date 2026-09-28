@@ -176,7 +176,7 @@ BRIDGE_VAULT_PRIKEY="${BRIDGE_VAULT_PRIKEY:-}"
 # node so all derive the same genesis hash. Staged per host at L0_GENESIS_REMOTE.
 GENESIS_CSV="${GENESIS_CSV:-}"
 L0_GENESIS_REMOTE="${L0_GENESIS_REMOTE:-/data/l0-genesis.csv}"
-L0_JAVA_OPTS="${L0_JAVA_OPTS:--Xmx5028m --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED}"
+L0_JAVA_OPTS="${L0_JAVA_OPTS:--Xmx5028m --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Xlog:gc:stdout:time,uptime,level,tags}"
 # wait_api readiness poll budget (iterations × 3 s). Kafka Streams rebalance
 # after a node restart can exceed the old hard-coded 120 s, which aborted the
 # health gate on a node that was actually serving (DB already OK). 200 × 3 s.
