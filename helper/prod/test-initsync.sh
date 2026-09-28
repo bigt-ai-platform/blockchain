@@ -20,7 +20,8 @@
 #                   container name, or exact advertised domain (required to wipe)
 #   --check         read-only mesh check; never wipes (default sample 30s)
 #   --timeout S     catch-up budget for the wiped node (default 3600)
-#   --stall S       fail when cl+fin stay unchanged this long (default 240)
+#   --stall S       fail when the DB confirmed tip stays unchanged this long
+#                   (default 240; API 103 while init-sync runs is not a stall)
 #   --poll S        poll interval (default 10)
 #   --yes, -y       confirm the destructive wipe non-interactively
 #   --allow-no-validator  allow wiping a node with no validator key source
@@ -281,20 +282,31 @@ cmd_wipe() {
     ok "database ${dbn} dropped"
 
     IMAGE_TAG="$tag" "$SCRIPT" up-one "$idx" || die "up-one failed for ${adv} (${host})"
-    gate "$idx" "$pcl" "$pfin"
+    gate "$idx" "$pcl" "$pfin" "$pgc" "$dbn" "$dbu"
 }
 
-gate() { # $1=index $2=pcl $3=pfin
-    local idx="$1" pcl="$2" pfin="$3"
+db_cl_of() { # $1=host $2=pg_container $3=db $4=db_user -> confirmed chainlength or -1
+    local v
+    v="$(remote "$1" "docker exec $2 psql -U '$4' -d $3 -tA -c 'SELECT COALESCE(max(chainlength),-1) FROM txreward WHERE confirmed'")"
+    [[ "$v" =~ ^-?[0-9]+$ ]] && printf '%s' "$v" || printf '%s' "-1"
+}
+
+gate() { # $1=index $2=pcl $3=pfin $4=pgc $5=dbn $6=dbu
+    # Progress is measured on the DATABASE, not the API: a cold-syncing node
+    # answers getChainNumber with 103 (serviceReady=false) until init-sync
+    # completes, so API-only polling cannot distinguish "still replaying
+    # 65k blocks" from a wedge (and would false-stall on a healthy replay).
+    local idx="$1" pcl="$2" pfin="$3" pgc="$4" dbn="$5" dbu="$6"
     local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}" port="${APORTS[$idx]}" cname="${CNAMES[$idx]}"
-    local waited=0 last="" since=0 st cl fin head fh ready cur
-    log "init-sync gate: ${adv} must reach cl>=${pcl} fin>=${pfin} (timeout ${TIMEOUT}s, stall ${STALL}s)"
+    local waited=0 last="" since=0 st cl fin head fh ready dbcl="" lastdb="" since_db=0
+    log "init-sync gate: ${adv} must reach cl>=${pcl} fin>=${pfin} (timeout ${TIMEOUT}s, stall ${STALL}s of no DB progress)"
     while [ "$waited" -lt "$TIMEOUT" ]; do
         st="$(state_of "$host" "$port")"
         IFS='|' read -r cl fin head fh ready <<<"$st"
+        dbcl="$(db_cl_of "$host" "$pgc" "$dbn" "$dbu")"
         if [ "$ready" = 1 ] && [ -n "$cl" ] && [ "${cl:-0}" -ge "$pcl" ] 2>/dev/null \
            && [ -n "$fin" ] && [ "${fin:-0}" -ge "$pfin" ] 2>/dev/null; then
-            log "init-sync OK: ${adv} cl=${cl} fin=${fin} in ${waited}s"
+            log "init-sync OK: ${adv} cl=${cl} (db=${dbcl}) fin=${fin} in ${waited}s"
             # Finalized-root agreement with a peer at the same finalized length.
             local i st2 cl2 fin2 fh2
             for i in $(seq 0 $((N - 1))); do
@@ -308,23 +320,27 @@ gate() { # $1=index $2=pcl $3=pfin
             echo -e "\n${GREEN}initsync PASS: ${CHAIN} ${adv} cold-synced to cl=${cl} fin=${fin}${NC}"
             return 0
         fi
-        if [ "$ready" = 1 ]; then cur="${cl}/$( [ -n "$fin" ] && echo "$fin" || echo none )"; else cur="not-ready"; fi
-        if [ "$cur" != "$last" ]; then last="$cur"; since="$waited"; fi
-        if [ "$waited" -gt 0 ] && [ $((waited - since)) -ge "$STALL" ]; then
+        # Stall = the confirmed DB tip has not moved (API not-ready is expected
+        # while init-sync runs; a slow replay must never be reported as a wedge).
+        if [ "$dbcl" != "$lastdb" ]; then lastdb="$dbcl"; since_db="$waited"; fi
+        if [ "$waited" -gt 0 ] && [ $((waited - since_db)) -ge "$STALL" ]; then
             echo -e "\n${RED}--- ${adv} last log lines ---${NC}"
             remote "$host" "docker logs --since ${STALL}s ${cname} 2>&1" | grep -viE '^\s+at |DEBUG' \
                 | grep -iE 'ERROR|WARN|Missing|defer|refus|invalid|stall|sync' | tail -12
-            die "STALLED: ${adv} stuck at ${cur} (peers cl>=${pcl} fin>=${pfin}) — cold-node wedge"
+            die "STALLED: ${adv} DB confirmed tip frozen at cl=${dbcl} for $((waited - since_db))s (ready=${ready}, peers cl>=${pcl} fin>=${pfin}) — cold-node wedge"
         fi
         if [ $((waited % 30)) -eq 0 ]; then
-            log "  ${adv} cl=${cl:-none} fin=${fin:-none} (peers cl>=${pcl} fin>=${pfin}) ${waited}s"
+            log "  ${adv} db_cl=${dbcl} api_cl=${cl:-none} fin=${fin:-none} ready=${ready} (peers cl>=${pcl} fin>=${pfin}) ${waited}s"
         fi
         sleep "$POLL"; waited=$((waited + POLL))
     done
     echo -e "\n${RED}--- ${adv} last log lines ---${NC}"
     remote "$host" "docker logs --since 5m ${cname} 2>&1" | grep -viE '^\s+at |DEBUG' \
         | grep -iE 'ERROR|WARN|Missing|defer|refus|invalid|stall|sync' | tail -12
-    die "TIMEOUT: ${adv} still ${cl:-none}/${fin:-none} after ${TIMEOUT}s (peers cl>=${pcl} fin>=${pfin})"
+    if [ "$dbcl" != "$lastdb" ] || [ "$dbcl" -gt 0 ] 2>/dev/null; then
+        die "TIMEOUT: ${adv} still syncing (db_cl=${dbcl}, api_cl=${cl:-none} fin=${fin:-none}) after ${TIMEOUT}s — progress made; raise --timeout for a large cold replay"
+    fi
+    die "TIMEOUT: ${adv} not ready after ${TIMEOUT}s (db_cl=${dbcl}, api_cl=${cl:-none} fin=${fin:-none}; peers cl>=${pcl} fin>=${pfin})"
 }
 
 if [ "$CHECK" = 1 ]; then
