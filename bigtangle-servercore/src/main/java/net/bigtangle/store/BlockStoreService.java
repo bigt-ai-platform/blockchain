@@ -498,7 +498,26 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// forking the network. Throw MissingDependencyException instead so
 				// the queue wrapper keeps the beacon queued, requests the missing
 				// parent from a peer, and retries on the next tick.
-				log.info("Beacon isDirectlyMissing ({}), deferring for sync: {}", solidityState, block.getHash());
+				//
+				// Log whether the dependency is actually present locally: a
+				// deferral on a block the store already holds (present-local)
+				// points at the sync walk, not at a genuinely absent block, and
+				// was indistinguishable in the old log line (2026-09-28 social
+				// cold-start triage).
+				Sha256Hash dep = solidityState.getMissingDependency();
+				String depInfo = "dependency=absent-local";
+				if (dep != null) {
+					try {
+						Block depBlock = new ServiceBaseConnect(serverConfiguration, networkParameters,
+								cacheBlockService, jsonmapper).getBlock(dep, store);
+						depInfo = depBlock == null ? "dependency=absent-local"
+								: "dependency=present-local type=" + depBlock.getBlockType();
+					} catch (Exception e) {
+						depInfo = "dependency=unreadable-local " + e.getMessage();
+					}
+				}
+				log.info("Beacon isDirectlyMissing ({}), deferring for sync: {} [{}]", solidityState,
+						block.getHash(), depInfo);
 				throw new MissingDependencyException(
 						"beacon parent/reference not synced yet: " + block.getHash());
 			}

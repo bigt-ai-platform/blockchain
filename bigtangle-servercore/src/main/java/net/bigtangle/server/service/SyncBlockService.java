@@ -562,12 +562,22 @@ public class SyncBlockService {
 				Sha256Hash prev = ri.getPrevRewardHash();
 				guard = 0;
 				while (prev != null && guard++ < 10000) {
-					if (confirmed.contains(prev) || queuedLocal.contains(prev) || !missing.add(prev)) {
+					if (confirmed.contains(prev) || queuedLocal.contains(prev) || visited.contains(prev)) {
 						break;
 					}
 					Block local = blockService.getBlock(prev, store);
 					if (local == null) {
-						break; // unknown — fetched in a later round
+						// Unknown ancestor: fetch it; its own ancestors are
+						// picked up after it arrives, in a later round. The
+						// local-presence check MUST precede the missing.add:
+						// adding first (the previous shape) re-listed blocks
+						// that were already stored, so a cold-start replay
+						// re-fetched the 578 KB cross-chain genesis every
+						// cycle forever (2026-09-28 social resync livelock).
+						if (!queuedLocal.contains(prev)) {
+							missing.add(prev);
+						}
+						break;
 					}
 					if (visited.add(prev)) {
 						expand.push(prev);
