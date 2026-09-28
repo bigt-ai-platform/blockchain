@@ -120,7 +120,7 @@ L0_REQUESTER="${L0_REQUESTER:-}"  # legacy single-value override; see requester_
 # Defaults to the first DNS label of the matching SOCIAL_ADVERTISED entry.
 SOCIAL_CONSUMERIDSUFFIX="${SOCIAL_CONSUMERIDSUFFIX:-}"
 KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092}"
-JAVA_OPTS="${JAVA_OPTS:--Xmx2g -Xlog:gc:stdout:time,uptime,level,tags}"
+JAVA_OPTS="${JAVA_OPTS:--Xmx3g -Xlog:gc:stdout:time,uptime,level,tags}"
 # Container readiness gate (matches the live boot flag -Dbigtangle.readinessTimeoutMinutes=3).
 READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # Validator/bridge mode (all default off). POS_VALIDATOR_KEY turns this L1 node

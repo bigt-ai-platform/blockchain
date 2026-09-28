@@ -72,7 +72,7 @@
 #     l0-server-<n> for later nodes on the same host),
 #   L0_API_PORTS (default "8082,8082,8083"), SERVER_NET (default Mainnet),
 #   SERVER_CHAIN (default L0), STORE_DOMAIN (default core),
-#   L0_JAVA_OPTS (default -Xmx5028m ...),
+#   L0_JAVA_OPTS (default -Xmx3g ...),
 #   DB_PORT (default 5441 — loopback on every host), DB_NAME (default layer0),
 #   L0_DB_PORTS / L0_DB_NAMES (optional CSVs parallel to L0_HOSTS — needed
 #     when a host runs >1 node on ONE postgres: distinct databases, e.g.
@@ -176,7 +176,7 @@ BRIDGE_VAULT_PRIKEY="${BRIDGE_VAULT_PRIKEY:-}"
 # node so all derive the same genesis hash. Staged per host at L0_GENESIS_REMOTE.
 GENESIS_CSV="${GENESIS_CSV:-}"
 L0_GENESIS_REMOTE="${L0_GENESIS_REMOTE:-/data/l0-genesis.csv}"
-L0_JAVA_OPTS="${L0_JAVA_OPTS:--Xmx5028m --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Xlog:gc:stdout:time,uptime,level,tags}"
+L0_JAVA_OPTS="${L0_JAVA_OPTS:--Xmx3g --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Xlog:gc:stdout:time,uptime,level,tags}"
 # wait_api readiness poll budget (iterations × 3 s). Kafka Streams rebalance
 # after a node restart can exceed the old hard-coded 120 s, which aborted the
 # health gate on a node that was actually serving (DB already OK). 200 × 3 s.
