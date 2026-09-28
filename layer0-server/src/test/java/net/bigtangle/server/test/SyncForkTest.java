@@ -191,6 +191,30 @@ public class SyncForkTest extends AbstractIntegrationTest {
     }
 
     /**
+     * A FOREIGN chain's INITIAL block (cross-chain anchor — e.g. the L0 genesis
+     * that social beacons reference) must be persisted by addFromSync: connect
+     * needs it as a predecessor, but it is never on the local reward chain.
+     * Reproduces the fixture behind the 2026-09-28 social cold-start wedge.
+     */
+    @Test
+    public void foreignInitialBlockFromSyncIsStored() throws Exception {
+        Block foreign = UtilGeneseBlock.createGenesis(net.bigtangle.params.MainNetParams.get());
+        if (foreign.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters).getHash())) {
+            foreign = UtilGeneseBlock.createGenesis(net.bigtangle.params.TestParams.get());
+        }
+        assertFalse(foreign.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters).getHash()),
+                "fixture must differ from the local genesis");
+        assertEquals(BlockType.BLOCKTYPE_INITIAL, foreign.getBlockType());
+
+        blockGraph.addFromSync(foreign, true, store);
+        assertNotNull(store.get(foreign.getHash()), "foreign INITIAL from sync must be stored");
+        assertEquals(2, getBlockEvaluation(foreign.getHash(), store).getSolid(),
+                "foreign INITIAL must be marked solid=2");
+        assertTrue(getBlockEvaluation(foreign.getHash(), store).isConfirmed(),
+                "foreign INITIAL must be confirmed");
+    }
+
+    /**
      * Persists a checkpoint the way the live node does (pos_state
      * service='casper', key='ckpt_&lt;epoch&gt;', value "hash,justified,finalized")
      * and reloads the in-memory Casper state from it.
