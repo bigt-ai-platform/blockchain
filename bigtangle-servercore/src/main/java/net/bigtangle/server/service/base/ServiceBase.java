@@ -408,6 +408,17 @@ public abstract class ServiceBase {
 				// Predecessor not synced yet — cutoff undeterminable. Defer.
 				return -1;
 			}
+			// Any INITIAL block is a chain root: the local genesis, or a FOREIGN
+			// chain's genesis referenced as the reward parent by cross-chain
+			// anchoring (the first SOCIAL beacon's prevRewardHash is the L0
+			// genesis). The walk terminates here — parsing a coinbase as a
+			// RewardInfo returned null/zero, the next lookup missed and the
+			// sentinel -1 deferred the beacon forever, so a cold start could
+			// never replay past chainlength 1 (2026-09-28 social wedge; a
+			// long-running node never re-validates genesis-era beacons).
+			if (currRewardBlock.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+				return 0;
+			}
 			RewardInfo currRewardInfo = new RewardInfo()
 					.parseChecked(currRewardBlock.getTransactions().get(0).getData());
 			currPrevRewardHash = currRewardInfo.getPrevRewardHash();
