@@ -594,6 +594,26 @@ public class SyncBlockService {
 						expand.push(h);
 					}
 				}
+				// The DAG parents are required by connect (checkChainSolidity
+				// reads prevBlockHash/prevBranchBlockHash) but are NOT part of
+				// RewardInfo.getBlocks(): a parallel-branch parent that never
+				// appeared in the chain-length pages left every dependent
+				// beacon deferring with "dependency=absent-local" forever
+				// (2026-09-28 social cold-start wedge).
+				for (Sha256Hash parent : new Sha256Hash[] { block.getPrevBlockHash(),
+						block.getPrevBranchBlockHash() }) {
+					if (parent == null || Sha256Hash.ZERO_HASH.equals(parent)) {
+						continue;
+					}
+					Block local = blockService.getBlock(parent, store);
+					if (local == null) {
+						if (!queuedLocal.contains(parent)) {
+							missing.add(parent);
+						}
+					} else if (visited.add(parent)) {
+						expand.push(parent);
+					}
+				}
 			} catch (Exception e) {
 				log.debug("requestMissingReferenced {} : {}", block.getHash(), e.getMessage());
 			}
@@ -607,7 +627,7 @@ public class SyncBlockService {
 				if (local == null || local.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
 					continue;
 				}
-				for (Sha256Hash req : serviceBase.getAllRequiredBlockHashes(local)) {
+				for (Sha256Hash req : requiredAndParents(serviceBase, local)) {
 					if (confirmed.contains(req) || visited.contains(req)) {
 						continue;
 					}
@@ -660,7 +680,7 @@ public class SyncBlockService {
 					if (local == null || local.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
 						continue;
 					}
-					for (Sha256Hash req : serviceBase.getAllRequiredBlockHashes(local)) {
+					for (Sha256Hash req : requiredAndParents(serviceBase, local)) {
 						if (confirmed.contains(req) || visited.contains(req)) {
 							continue;
 						}
@@ -929,6 +949,24 @@ public class SyncBlockService {
 		}
 		return fetched;
 	}
+
+
+    /**
+     * getAllRequiredBlockHashes plus the DAG parents: connect
+     * (checkChainSolidity) requires prevBlockHash/prevBranchBlockHash, but
+     * RewardInfo.getBlocks() does not carry them — so a parallel-branch parent
+     * that never appeared in the chain-length pages was never fetched and
+     * every dependent beacon deferred forever (2026-09-28 cold-start wedge).
+     */
+    private static Set<Sha256Hash> requiredAndParents(ServiceBaseCheck serviceBase, Block block) {
+        Set<Sha256Hash> req = new HashSet<>(serviceBase.getAllRequiredBlockHashes(block));
+        for (Sha256Hash p : serviceBase.getPredecessors(block)) {
+            if (p != null && !Sha256Hash.ZERO_HASH.equals(p)) {
+                req.add(p);
+            }
+        }
+        return req;
+    }
 
 	private Sha256Hash rewardParent(Block b) {
 		if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
