@@ -214,7 +214,18 @@ public class BlockStoreService {
 			return;
 		}
 		if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-			addChain(block, store);
+			// Sync ingest queues BYTES ONLY (header-validated). addChain runs
+			// verifyTransactions against the local UTXO set, which rejects a
+			// legitimate PARALLEL beacon whose inputs are unknown/already spent
+			// on this node's branch — observed on a cold social replay: the
+			// ancestor beacons at cl 184/185 were served by the peer yet every
+			// fetch dropped them (swallowed at debug), so every descendant
+			// deferred with dependency=absent-local and the replay froze at
+			// cl 386. Connect re-validates each beacon in context (fork choice
+			// decides canonical vs parallel), so queueing unverified is safe
+			// and is what this path's "speedup of sync" contract intends.
+			block.verifyHeader();
+			saveChainBlockQueue(block, store, false);
 		} else {
 			addNonChain(block, allowUnsolid, store, true);
 		}
