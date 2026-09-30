@@ -33,6 +33,16 @@ public abstract class AbstractScheduleInitService {
         try {
             getLogger().debug("AbstractScheduleInitService starting: " + scheduleConfiguration.toString());
 
+            // Arm the readiness budget FIRST. The deadline below used to be
+            // computed only after startInit() returned, and startInit() is an
+            // unbounded bulk pre-sync, so on a node thousands of blocks behind the
+            // deadline was never reached and setServiceReady(true) never ran. This
+            // method runs exactly once (fixedDelay=MAX_VALUE), so the node then
+            // answered every command with 103 "service is not ready" for as long as
+            // the pre-sync took (observed: 7h40m inside startInit()'s chain pass).
+            long timeoutMs = 1000L * 60 * Long.getLong("bigtangle.readinessTimeoutMinutes", 30);
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            armReadinessWatchdog(deadline);
 
             if (scheduleConfiguration.isChainlength_active()) {
                 try {
@@ -65,8 +75,6 @@ public abstract class AbstractScheduleInitService {
                     getLogger().debug("peer finalized length probe failed", e);
                 }
                 if (target > 0) {
-                    long timeoutMs = 1000L * 60 * Long.getLong("bigtangle.readinessTimeoutMinutes", 30);
-                    long deadline = System.currentTimeMillis() + timeoutMs;
                     long lastLog = 0;
                     while (System.currentTimeMillis() < deadline) {
                         long local = -1;
@@ -129,5 +137,46 @@ public abstract class AbstractScheduleInitService {
         } catch (Exception e) {
             getLogger().error("AbstractScheduleInitService failed", e);
         }
+    }
+
+    /**
+     * Enforces {@code bigtangle.readinessTimeoutMinutes} independently of the init
+     * thread, so the documented policy — "availability beats an eternal 'service is
+     * not ready'; a timeout emits a WARN and goes ready anyway" — is reached even
+     * when the init thread never returns from the bulk pre-sync.
+     *
+     * <p>{@link SyncBlockService#startInit()} is unbounded: it pulls the whole chain
+     * plus non-chain data and only then connects it. A node that restarts thousands of
+     * blocks behind is inside that call for hours. Because it ran BEFORE the readiness
+     * loop, the loop's own deadline was dead code and the node refused every command
+     * with errorcode 103 for the whole catch-up (social-eu2, 2026-09-30).
+     *
+     * <p>The watchdog only flips readiness. The init thread stays the sole sync
+     * driver, so this changes what the node answers while catching up, not how it
+     * catches up.
+     */
+    private void armReadinessWatchdog(final long deadline) {
+        long budget = deadline - System.currentTimeMillis();
+        if (budget <= 0) {
+            getLogger().warn("readiness budget already spent before init began: going ready immediately");
+            serverConfiguration.setServiceReady(true);
+            return;
+        }
+        Thread watchdog = new Thread(() -> {
+            try {
+                Thread.sleep(budget);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (!Boolean.TRUE.equals(serverConfiguration.getServiceReady())) {
+                getLogger().warn("readiness timeout: init still blocked after " + budget
+                        + " ms — going ready anyway so the node stays readable; "
+                        + "reads may be stale until the pre-sync completes");
+                serverConfiguration.setServiceReady(true);
+            }
+        }, "readiness-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
     }
 }
