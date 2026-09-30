@@ -55,10 +55,17 @@ public abstract class AbstractStreamHandler {
     private static final long COLLISION_GRACE_MS = 120_000L;
 
     /**
-     * Self-scheduling bootstrap: starts the retrying starter thread after
-     * bean wiring, gated only by {@code server.runKafkaStream}. Deliberately
-     * independent of the shared @Scheduled infrastructure, whose one-shot
-     * starter died with early-boot failures and left nodes without consumers.
+     * Self-scheduling bootstrap: starts the retrying starter thread once the
+     * context is fully up, gated by {@code server.runKafkaStream} and held off
+     * while the one-time init sync runs. Deliberately independent of the shared
+     * @Scheduled infrastructure, whose one-shot starter died with early-boot
+     * failures and left nodes without consumers.
+     *
+     * <p>Triggered on {@code ApplicationReadyEvent} rather than
+     * {@code @PostConstruct} so that {@code AbstractScheduleInitService}'s own
+     * {@code @PostConstruct} (which opens the init-sync window) has ALWAYS run
+     * before the first start attempt; a @PostConstruct here races it and the
+     * consumer could start during the window.
      *
      * <p>The loop only ever CREATES a client when none exists or the previous
      * one reached a terminal state. A live client in CREATED/REBALANCING/
@@ -69,7 +76,7 @@ public abstract class AbstractStreamHandler {
      * threads per handler per node) whose starving groups never delivered
      * attestations — hence zero finality — at ~100% CPU.
      */
-    @jakarta.annotation.PostConstruct
+    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
     public void startWhenReady() {
         if (!serverConfiguration.getRunKafkaStream()) {
             return;

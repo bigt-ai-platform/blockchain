@@ -7,6 +7,8 @@ package net.bigtangle.server.service.schedule;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import jakarta.annotation.PostConstruct;
+
 import net.bigtangle.server.config.ScheduleConfiguration;
 import net.bigtangle.server.config.ServerConfiguration;
 import net.bigtangle.server.service.SyncBlockService;
@@ -28,6 +30,28 @@ public abstract class AbstractScheduleInitService {
     protected SyncBlockService syncBlockService;
 
     protected abstract Logger getLogger();
+
+    /**
+     * Open the init-sync window at context startup, before any Kafka consumer
+     * can start.
+     *
+     * <p>The stream handlers start on {@code ApplicationReadyEvent}, i.e. once
+     * every bean's {@code @PostConstruct} has run, so this flag is already set
+     * when they make their first start attempt: the consumer cannot slip in
+     * during the window. Only nodes configured to run the init sync set it —
+     * modules with no init service never do, so their consumers still start
+     * normally.
+     *
+     * <p>{@link #initializeService()} re-asserts it and clears it in a
+     * {@code finally} when the window closes.
+     */
+    @PostConstruct
+    public void openInitSyncWindow() {
+        if (scheduleConfiguration.isInitSync()) {
+            scheduleConfiguration.setInitSyncRunning(true);
+            getLogger().debug("init sync window opened; stream consumers held off until it completes");
+        }
+    }
 
     protected void initializeService() {
         // Mark the init-sync window OPEN before any sync work and close it in

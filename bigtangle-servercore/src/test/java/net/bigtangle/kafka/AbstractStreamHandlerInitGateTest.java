@@ -2,9 +2,13 @@ package net.bigtangle.kafka;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.lang.reflect.Method;
 
 import org.apache.kafka.streams.kstream.KStream;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.event.EventListener;
 
 import net.bigtangle.server.config.ScheduleConfiguration;
 
@@ -59,5 +63,22 @@ public class AbstractStreamHandlerInitGateTest {
     public void flagDefaultsOffSoModulesWithoutInitServiceStillStart() {
         assertFalse(new ScheduleConfiguration().isInitSyncRunning(),
                 "initSyncRunning must default to false so modules with no init service still start");
+    }
+
+    /**
+     * The start must not be a {@code @PostConstruct}: that runs during context
+     * refresh and can beat {@code AbstractScheduleInitService}'s own
+     * {@code @PostConstruct} that opens the init-sync window, so the first
+     * consumer starts mid-window (observed on socialeu2 with the first cut of
+     * this fix). {@code ApplicationReadyEvent} fires only after every bean is
+     * constructed, so the window is always open first.
+     */
+    @Test
+    public void startWaitsForApplicationReadyNotPostConstruct() throws Exception {
+        Method start = AbstractStreamHandler.class.getMethod("startWhenReady");
+        assertFalse(start.isAnnotationPresent(jakarta.annotation.PostConstruct.class),
+                "starting Kafka at @PostConstruct races the init-sync window open");
+        assertTrue(start.isAnnotationPresent(EventListener.class),
+                "stream start must wait for ApplicationReadyEvent so the init window is already open");
     }
 }

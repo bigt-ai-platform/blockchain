@@ -56,4 +56,25 @@ public class AbstractScheduleInitServiceTest {
         assertTrue(schedule.running.contains(Boolean.FALSE), "initSyncRunning must be cleared while initializing");
         assertFalse(schedule.isInitSync(), "initSync must be handed over to the periodic scheduler");
     }
+
+    @Test
+    public void startupOpensWindowOnlyWhenInitSyncConfigured() {
+        ProbeInitService service = new ProbeInitService();
+        RecordingScheduleConfiguration schedule = new RecordingScheduleConfiguration();
+        service.scheduleConfiguration = schedule;
+        service.serverConfiguration = new ServerConfiguration();
+
+        schedule.setInitSync(true);
+        service.openInitSyncWindow();
+        assertTrue(schedule.isInitSyncRunning(),
+                "window must be open at context startup so consumers cannot start during init sync");
+
+        RecordingScheduleConfiguration off = new RecordingScheduleConfiguration();
+        ProbeInitService noInit = new ProbeInitService();
+        noInit.scheduleConfiguration = off;
+        off.setInitSync(false);
+        noInit.openInitSyncWindow();
+        assertFalse(off.isInitSyncRunning(),
+                "window must stay closed when no init sync is configured");
+    }
 }
