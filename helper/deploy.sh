@@ -16,7 +16,7 @@ OWNER="${OWNER:-bigt-ai-platform}"
 PUSH=false
 VERSION="${TAG:-latest}"
 JAVA_VERSION="${JAVA_VERSION:-25}"
-MVN_VERSION="0.6.54"
+MVN_VERSION="0.6.55"
 
 # Modules to build (layer0 + L1 servers)
 declare -A MODULES
