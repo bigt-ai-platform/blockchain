@@ -3,6 +3,7 @@ package net.bigtangle.server.test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -17,8 +18,10 @@ import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.StakeRecord;
 import net.bigtangle.core.TXReward;
 import net.bigtangle.core.UtilGeneseBlock;
+import net.bigtangle.exception.VerificationException;
 import net.bigtangle.server.service.GhostService;
 import net.bigtangle.server.service.StakeService;
+import net.bigtangle.server.service.base.ServiceVerifyReward;
 
 /**
  * Deterministic fork-sibling order + background parallel-branch reconcile.
@@ -316,5 +319,67 @@ public class ParallelBranchReconcileTest extends AbstractIntegrationTest {
         blockGraph.reconcileParallelBranches(store);
         assertEquals(tipAfterFirst, cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
                 "second reconcile pass must not flip the tip (no oscillation)");
+    }
+
+    /**
+     * PER-CHAINLENGTH GATE. The same-slot gate keys on {@code SlotData.slot}, so
+     * it cannot see two beacons at the same REWARD HEIGHT that occupy different
+     * slots (a proposer builds on the confirmed tip it last saw before the
+     * previous slot's beacon solidifies). Each node then confirmed whichever
+     * sibling it received first — the "head hash mismatch at cl=N" symptom.
+     *
+     * <p>Build a canonical chain to cl 5 (marker recorded), then find a
+     * lower-hash sibling at cl 5 and confirm it directly (no unwind of the
+     * marker in the batch): the per-chainlength gate must refuse it with the
+     * {@code .sameChainlength} verification error, leaving the canonical head as
+     * the only confirmed block at that height. The higher-hash supersede path is
+     * covered by {@code SameChainlengthGateTest}.
+     */
+    @Test
+    public void lowerHashSameChainlengthSiblingIsRefused() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block aHead = buildChain(5, chainA);
+        // Pin GHOST to A so a sibling cannot be auto-adopted during its build.
+        attestTo(aHead.getHash(), validators.get(0));
+        attestTo(aHead.getHash(), validators.get(1));
+
+        TXReward marker = store.getRewardConfirmedAtHeight(5);
+        assertNotNull(marker, "precondition: cl 5 has a confirmed marker");
+        assertEquals(aHead.getHash(), marker.getBlockHash(), "the marker is the canonical head");
+
+        // Build same-height siblings WITHOUT running the chain (no updateChain),
+        // so the confirmed marker cannot move under us while we look for a
+        // lower-hash loser. Skipping updateChain leaves no txreward row, which is
+        // fine: the verifier takes the chainlength from the embedded RewardInfo
+        // and the gate reads the marker before any dependency work.
+        Block loser = null;
+        for (int i = 0; i < 32 && loser == null; i++) {
+            net.bigtangle.server.core.BlockWrap forkParent = blockService.getBlockWrap(chainA.get(3).getHash(), store);
+            net.bigtangle.server.core.BlockWrap staleTip = blockService.getBlockWrap(chainA.get(i % 4).getHash(), store);
+            Block b = rewardService.createMiningRewardBlock(chainA.get(3).getHash(), forkParent, staleTip, null,
+                    false, store);
+            if (b == null) {
+                continue;
+            }
+            blockSaveService.saveBlock(b, store);
+            if (b.getHash().toString().compareTo(marker.getBlockHash().toString()) < 0) {
+                loser = b;
+            }
+        }
+        assertNotNull(loser, "expected a lower-hash sibling at cl 5");
+
+        ServiceVerifyReward verifier = new ServiceVerifyReward(serverConfiguration, networkParameters,
+                cacheBlockService, jsonmapper, mempoolService);
+        Block finalLoser = loser;
+        VerificationException ex = assertThrows(VerificationException.class,
+                () -> verifier.verifyRewardChainConfirmReferenced(finalLoser, store),
+                "a lower-hash same-chainlength sibling must be refused");
+        assertTrue(ex.getMessage() != null && ex.getMessage().contains("sameChainlength"),
+                "refusal must come from the per-chainlength gate, got: " + ex.getMessage());
+
+        assertEquals(aHead.getHash(), store.getRewardConfirmedAtHeight(5).getBlockHash(),
+                "the confirmed marker at cl 5 must be unchanged");
+        assertFalse(store.getRewardConfirmed(finalLoser.getHash()),
+                "the losing sibling must never become a second confirmed head at cl 5");
     }
 }

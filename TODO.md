@@ -62,6 +62,35 @@ is safe (already-upgraded nodes are skipped by image digest) and finishes the
 roll. Consider raising that gate or treating a still-healthy container as a
 retryable condition.
 
+## P0 - One confirmed beacon per chainlength (2026-10-01) — fixed, tests green
+
+Status: **code fix implemented; unit + integration tests green**.
+
+The `head hash mismatch at cl=N` symptom: two beacons at the same reward HEIGHT
+but different slots. A proposer builds on the confirmed tip it last saw before
+the previous slot's beacon has solidified, so two adjacent-slot beacons carry
+the same `prevRewardHash` and therefore the same `chainlength`. The existing
+one-beacon-per-slot gate (`ServiceVerifyReward.sameSlotGateEntry`) keys on
+`SlotData.slot`, so it cannot see them; each node confirmed whichever sibling it
+received first via the extend-head fast path, and two nodes reported different
+confirmed heads at that height until the 15 s reconcile sweep converged them.
+
+Fix ([ServiceVerifyReward.java](bigtangle-servercore/src/main/java/net/bigtangle/server/service/base/ServiceVerifyReward.java)):
+a `pos_state` `chainlen/cl_<chainlength>` marker mirrors the slot gate — first
+confirmed beacon wins, the higher hash supersedes a confirmed lower-hash marker
+in-batch, and the lower-hash sibling is refused (fork-choice quarantine). A
+stale/unconfirmed marker (after a reorg rewind) reopens the height. The marker
+is recorded only after the beacon confirms; markers below the finalized floor
+are pruned in [SlotService.java](bigtangle-servercore/src/main/java/net/bigtangle/server/service/SlotService.java)
+`prunePosState`. The same-slot pre-unwind deferral in `handleNewBestChain` is
+mirrored so a reorg that would collide with a marker outside the unwind set is
+deferred rather than throwing mid-reconnect.
+
+Tests: `SameChainlengthGateTest` (decision table, antisymmetry) and
+`ParallelBranchReconcileTest.lowerHashSameChainlengthSiblingIsRefused` (a real
+cl-5 sibling is refused and the canonical marker is unchanged). Regression
+suites green: servercore 117, layer0 fork/finality 116.
+
 ## P0 - Close the simulation gap exposed by the 2026-09-20 finality incident
 
 Status: **open**. The production incident is understood well enough to fix the

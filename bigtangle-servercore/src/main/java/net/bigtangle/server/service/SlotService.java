@@ -836,6 +836,10 @@ public class SlotService {
         pruneSlotKeys(store, "pos", "usedslot_", floor);
         pruneSlotKeys(store, "pos", "slotsight_", floor);
         pruneSlotKeys(store, "slotmap", "beacon_", floor);
+        // chainlen: one-confirmed-beacon-per-chainlength markers (cross-slot
+        // reward-height gate). Keyed by reward chainlength; pruneSlotKeys maps
+        // it to an epoch via chainlength / slotsPerEpoch, the same scale.
+        pruneSlotKeys(store, "chainlen", "cl_", floor);
         // casper: per-epoch checkpoints below the floor (genesis is retained).
         pruneEpochKeys(store, "casper", "ckpt_", floor);
         // attestation: full signed attestations persisted per slot (chain-read).

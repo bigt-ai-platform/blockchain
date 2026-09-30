@@ -214,6 +214,98 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		return mine;
 	}
 
+	/** pos_state service holding the one-confirmed-beacon-per-chainlength markers. */
+	private static final String CHAINLENMAP_SERVICE = "chainlen";
+
+	/** Key prefix for a chainlength marker (the reward height, a positive number). */
+	private static final String CHAINLEN_KEY_PREFIX = "cl_";
+
+	// sameHeightGateDecision outcomes.
+	static final int HEIGHT_GATE_IDEMPOTENT = 0;
+	static final int HEIGHT_GATE_RECORD = 1;
+	static final int HEIGHT_GATE_SUPERSEDE = 2;
+	static final int HEIGHT_GATE_REFUSE = 3;
+
+	/**
+	 * ONE CONFIRMED BEACON PER CHAINLENGTH (reward height). The same-slot gate
+	 * ({@link #sameSlotGateEntry}) keys on {@code SlotData.slot}, so it cannot
+	 * see two beacons that sit at the SAME reward height but occupy DIFFERENT
+	 * slots — exactly what happens when a proposer builds on the confirmed tip
+	 * it last saw while the previous slot's beacon has not solidified yet: both
+	 * beacons carry the same {@code prevRewardHash} and therefore the same
+	 * {@code chainlength}. Each node then confirms whichever it received first
+	 * (the extend-head fast path), so two nodes report different confirmed heads
+	 * at the same chainlength ("head hash mismatch at cl=N").
+	 *
+	 * <p>The rule is the same deterministic, arrival-order-independent order
+	 * used by the slot gate and GHOST's equal-weight tie-break — the HIGHER hash
+	 * wins — so every node converges on the same single confirmed beacon per
+	 * height:
+	 * <ul>
+	 * <li>no marker → this beacon may connect and records the marker;</li>
+	 * <li>marker == this → idempotent retry;</li>
+	 * <li>this &gt; marker and the marker block is confirmed → supersede: the old
+	 * marker is unconfirmed in the same batch, then this records;</li>
+	 * <li>this &lt; marker and the marker block is confirmed → REFUSED
+	 * (non-retryable VerificationException → fork-choice quarantine), so the
+	 * losing sibling can never become a second confirmed head at this height;</li>
+	 * <li>this &lt; marker but the marker block is unconfirmed/absent (stale
+	 * marker after a reorg rewind) → the height reopens and this records.</li>
+	 * </ul>
+	 *
+	 * @return the block hash to record once this beacon confirms, or null when
+	 *         nothing must be recorded (non-beacon, genesis/heightless beacon, or
+	 *         an idempotent re-confirm).
+	 */
+	private Sha256Hash sameChainlengthGateEntry(Block beacon, long chainlength, BlockStoreInterface store)
+			throws BlockStoreException, VerificationException {
+		if (beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+			return null; // only beacons are slot-proposed reward blocks
+		}
+		if (chainlength <= 0) {
+			return null; // genesis / heightless (non-chain) beacon — no height to key on
+		}
+		byte[] raw = store.getPosState(CHAINLENMAP_SERVICE, CHAINLEN_KEY_PREFIX + chainlength);
+		Sha256Hash mine = beacon.getHash();
+		if (raw == null || raw.length == 0) {
+			return mine;
+		}
+		Sha256Hash marker = Sha256Hash.wrap(raw);
+		boolean markerConfirmed = store.getRewardConfirmed(marker);
+		switch (sameHeightGateDecision(mine, marker, markerConfirmed)) {
+		case HEIGHT_GATE_REFUSE:
+			throw new VerificationException(" .sameChainlength is failed: beacon " + mine
+					+ " loses chainlength " + chainlength + " to confirmed " + marker);
+		case HEIGHT_GATE_SUPERSEDE:
+			// Supersede the lower-hash confirmed marker in the SAME batch as our
+			// confirm: never leave two confirmed rows for one height across a commit.
+			unconfirmBlocks(store, List.of(marker));
+			return mine;
+		case HEIGHT_GATE_RECORD:
+			return mine;
+		default:
+			return null; // HEIGHT_GATE_IDEMPOTENT
+		}
+	}
+
+	/**
+	 * Pure decision core of {@link #sameChainlengthGateEntry}, split out so it can
+	 * be unit-tested without a store. Direction matches the slot gate and GHOST's
+	 * equal-weight tie-break: the HIGHER hash wins. A marker that is not on the
+	 * confirmed chain (stale after a reorg rewind) is reopenable in either
+	 * direction.
+	 */
+	static int sameHeightGateDecision(Sha256Hash mine, Sha256Hash marker, boolean markerConfirmed) {
+		if (marker == null || mine == null || marker.equals(mine)) {
+			return HEIGHT_GATE_IDEMPOTENT;
+		}
+		boolean mineHigher = mine.toString().compareTo(marker.toString()) > 0;
+		if (mineHigher) {
+			return markerConfirmed ? HEIGHT_GATE_SUPERSEDE : HEIGHT_GATE_RECORD;
+		}
+		return markerConfirmed ? HEIGHT_GATE_REFUSE : HEIGHT_GATE_RECORD;
+	}
+
 	public void verifyRewardChainConfirmReferenced(Block newChainlengthBlock, BlockStoreInterface store)
 			throws BlockStoreException {
 
@@ -224,8 +316,25 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		Set<Sha256Hash> referrencedBlocks = currRewardInfo.getBlocks();
 		long cutoffHeight = getRewardCutoffHeight(currRewardInfo.getPrevRewardHash(), store);
 
+		// The reward chainlength for this beacon is authoritative from its own
+		// embedded RewardInfo (verified proposer signature + solidity). Reading
+		// the stored txreward row alone is dangerous: a row corrupted low by an
+		// earlier out-of-order solidify (see solidifyReward raise-to-embedded
+		// repair) makes the reconnect confirm the WHOLE winning chain at the
+		// collapsed value, so the head can never advance — the live-lock wedge.
+		// Take the max of the embedded claim and any stored row, never a lower
+		// stored value that would drag the adopted chain backwards.
+		long storedChainlength = store.getRewardChainLength(newChainlengthBlock.getHash());
+		long chainlength = Math.max(currRewardInfo.getChainlength(), storedChainlength);
+
 		// Refuse a known-losing same-slot sibling before any confirm work.
 		Sha256Hash slotMarkerToRecord = sameSlotGateEntry(newChainlengthBlock, store);
+
+		// Refuse a known-losing same-CHAINLENGTH sibling before any confirm work
+		// (cross-slot proposer race on one reward parent). See
+		// sameChainlengthGateEntry — this is what makes an equal-height split
+		// structurally impossible instead of relying on the reconcile sweep.
+		Sha256Hash chainlenMarkerToRecord = sameChainlengthGateEntry(newChainlengthBlock, chainlength, store);
 
 		// Check all referenced blocks have their requirements
 		long t = System.currentTimeMillis();
@@ -274,17 +383,6 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			throw new VerificationException(
 					" .checkSolidity is failed: " + solidityState + "\n with block = " + newChainlengthBlock);
 		}
-
-		// The reward chainlength for this beacon is authoritative from its own
-		// embedded RewardInfo (verified proposer signature + solidity). Reading
-		// the stored txreward row alone is dangerous: a row corrupted low by an
-		// earlier out-of-order solidify (see solidifyReward raise-to-embedded
-		// repair) makes the reconnect confirm the WHOLE winning chain at the
-		// collapsed value, so the head can never advance — the live-lock wedge.
-		// Take the max of the embedded claim and any stored row, never a lower
-		// stored value that would drag the adopted chain backwards.
-		long storedChainlength = store.getRewardChainLength(newChainlengthBlock.getHash());
-		long chainlength = Math.max(currRewardInfo.getChainlength(), storedChainlength);
 
 		// Reuse the proposal's conflict resolutions when the confirmed head is
 		// unchanged (same token) so the batched prefetch does not re-read the
@@ -376,6 +474,13 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				store.savePosState(SLOTMAP_SERVICE, "beacon_" + gateSd.getSlot(),
 						slotMarkerToRecord.getBytes());
 			}
+		}
+		// Record the per-chainlength marker only after this beacon actually
+		// confirmed, for the same reason: a failed confirm must leave the height
+		// reopenable (see sameChainlengthGateEntry).
+		if (chainlenMarkerToRecord != null && chainlength > 0) {
+			store.savePosState(CHAINLENMAP_SERVICE, CHAINLEN_KEY_PREFIX + chainlength,
+					chainlenMarkerToRecord.getBytes());
 		}
 
 		// PoS per-epoch selection state: fold the confirmed beacons' RANDAO
@@ -950,6 +1055,46 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 							+ "outside the unwind set; keeping current chain until the marker goes stale",
 							winning.getHash(), wsd.getSlot(), marker);
 					fireReconnectHook("deferred-same-slot:" + winning.getHash().toString());
+					return null;
+				}
+				// winning > marker: gate supersedes the marker in-batch — safe.
+			}
+			// SAME-CHAINLENGTH PRE-UNWIND DEFERRAL (mirror of the same-slot block
+			// above). A winning beacon whose reward height already has a confirmed
+			// marker OUTSIDE the unwind set cannot record: sameChainlengthGateEntry
+			// would throw after the unwind committed and collapse the confirmed
+			// chain. Defer the reorg instead and let the stale-marker rule reopen
+			// the height once the marker goes stale. A marker on the old chain
+			// (oldBlocks) is unconfirmed by the unwind, so the height reopens and
+			// no deferral is needed.
+			for (Block winning : newBlocks) {
+				if (winning.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters).getHash())) {
+					continue;
+				}
+				net.bigtangle.core.RewardInfo wri = getRewardInfo(winning);
+				long wcl = wri != null ? wri.getChainlength() : -1L;
+				if (wcl <= 0) {
+					continue;
+				}
+				byte[] craw = store.getPosState(CHAINLENMAP_SERVICE, CHAINLEN_KEY_PREFIX + wcl);
+				if (craw == null || craw.length == 0) {
+					continue;
+				}
+				Sha256Hash clMarker = Sha256Hash.wrap(craw);
+				if (clMarker.equals(winning.getHash())) {
+					continue; // this very block is the marker — idempotent
+				}
+				if (!store.getRewardConfirmed(clMarker)) {
+					continue; // stale/unconfirmed marker — height reopens at the gate
+				}
+				if (oldHashes.contains(clMarker)) {
+					continue; // the unwind below unconfirms it — stale rule applies
+				}
+				if (winning.getHash().toString().compareTo(clMarker.toString()) < 0) {
+					logger.warn("Reorg deferred: winning beacon {} loses chainlength {} to confirmed marker {} "
+							+ "outside the unwind set; keeping current chain until the marker goes stale",
+							winning.getHash(), wcl, clMarker);
+					fireReconnectHook("deferred-same-chainlength:" + winning.getHash().toString());
 					return null;
 				}
 				// winning > marker: gate supersedes the marker in-batch — safe.
