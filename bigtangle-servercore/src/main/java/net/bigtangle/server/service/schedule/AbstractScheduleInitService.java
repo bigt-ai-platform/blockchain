@@ -30,6 +30,14 @@ public abstract class AbstractScheduleInitService {
     protected abstract Logger getLogger();
 
     protected void initializeService() {
+        // Mark the init-sync window OPEN before any sync work and close it in
+        // the finally below. Kafka stream consumers wait on this signal: run
+        // concurrently, they ingest blocks into chainblockqueue while
+        // requestMissingReferenced is walking it, so the walk's queuedLocal
+        // snapshot counts the not-yet-stored references as present and fetches
+        // nothing — every connect pass then defers and the cold node wedges at
+        // its starting chainlength (socialeu2, 2026-09-30).
+        scheduleConfiguration.setInitSyncRunning(true);
         try {
             getLogger().debug("AbstractScheduleInitService starting: " + scheduleConfiguration.toString());
 
@@ -136,6 +144,10 @@ public abstract class AbstractScheduleInitService {
 
         } catch (Exception e) {
             getLogger().error("AbstractScheduleInitService failed", e);
+        } finally {
+            // Init-sync window CLOSED: the Kafka stream starter/watchdog can now
+            // bring the consumers up (it polls this flag).
+            scheduleConfiguration.setInitSyncRunning(false);
         }
     }
 

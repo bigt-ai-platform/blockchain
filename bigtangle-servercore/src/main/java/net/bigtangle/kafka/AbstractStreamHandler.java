@@ -35,6 +35,9 @@ public abstract class AbstractStreamHandler {
     @Autowired
     protected net.bigtangle.server.config.ServerConfiguration serverConfiguration;
 
+    @Autowired
+    protected net.bigtangle.server.config.ScheduleConfiguration scheduleConfiguration;
+
     protected KafkaStreams streams;
     private static final Logger log = LoggerFactory.getLogger(AbstractStreamHandler.class);
 
@@ -75,7 +78,23 @@ public abstract class AbstractStreamHandler {
             return;
         }
         Thread t = new Thread(() -> {
-            for (int attempt = 1; attempt <= 120 && !started; attempt++) {
+            int attempt = 0;
+            while (attempt < 120 && !started) {
+                // Hold off — WITHOUT spending the attempt budget — while the
+                // one-time init sync runs. A consumer ingesting blocks into
+                // chainblockqueue concurrently makes requestMissingReferenced
+                // treat the not-yet-stored references as present and fetch
+                // nothing, so every connect pass defers (socialeu2 cold start).
+                if (initSyncInProgress()) {
+                    try {
+                        Thread.sleep(15000);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    continue;
+                }
+                attempt++;
                 try {
                     if (streams == null || isTerminal(streams.state())) {
                         runStream();
@@ -115,6 +134,12 @@ public abstract class AbstractStreamHandler {
                 }
                 try {
                     if (!isRunning()) {
+                        if (initSyncInProgress()) {
+                            // Init sync still running: do NOT (re)start consumers
+                            // now; the watchdog's next tick starts them once the
+                            // init-sync window closes.
+                            continue;
+                        }
                         log.warn("{} consumer not RUNNING (state={}) — restarting",
                                 getClass().getSimpleName(), streams == null ? "null" : streams.state());
                         ensureStarted();
@@ -153,9 +178,31 @@ public abstract class AbstractStreamHandler {
      * healthy client every tick and caused the orphan/rebalance storm above.
      */
     public void ensureStarted() {
+        if (initSyncInProgress()) {
+            log.debug("{} stream start held off: init sync in progress", getClass().getSimpleName());
+            return;
+        }
         if (streams == null || isTerminal(streams.state())) {
             runStream();
         }
+    }
+
+    /**
+     * True while the node's one-time init sync is running. Consumers must not
+     * run then: they ingest blocks into {@code chainblockqueue} concurrently
+     * with {@code requestMissingReferenced}, whose {@code queuedLocal} snapshot
+     * then counts the freshly-queued (but not yet stored) referenced blocks as
+     * present, so the walk materializes nothing and every connect pass defers —
+     * the cold-start wedge. The hermetic init-sync test starts no Kafka consumer
+     * and therefore never reproduced it.
+     *
+     * <p>Uses {@code ScheduleConfiguration#isInitSyncRunning()}, not
+     * {@code isInitSync()}: the latter is a config flag left {@code true} on
+     * modules with no init service, and gating on it would permanently disable
+     * their consumers.
+     */
+    protected boolean initSyncInProgress() {
+        return scheduleConfiguration != null && scheduleConfiguration.isInitSyncRunning();
     }
 
     protected abstract String topic();

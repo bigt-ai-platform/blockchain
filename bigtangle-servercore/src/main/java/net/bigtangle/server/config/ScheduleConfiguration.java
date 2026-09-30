@@ -71,6 +71,37 @@ public class ScheduleConfiguration {
 		this.initSync = initSync;
 	}
 
+	/**
+	 * True only while this node's one-time init sync
+	 * ({@link net.bigtangle.server.service.schedule.AbstractScheduleInitService#initializeService()})
+	 * is actually executing.
+	 *
+	 * <p>Deliberately NOT the same as {@link #initSync}: that is the config flag
+	 * that selects the init path and is left {@code true} forever on modules
+	 * that have no init service, so it cannot be used to decide whether an init
+	 * sync is running. This flag is false by default and is cleared in a
+	 * {@code finally}, so it is a reliable "init sync is running right now"
+	 * signal.
+	 *
+	 * <p>Kafka stream consumers must be held off while it is set. They ingest
+	 * blocks into {@code chainblockqueue} concurrently with the init-sync repair
+	 * walk ({@code SyncBlockService.requestMissingReferenced}), whose
+	 * {@code queuedLocal} snapshot then treats the freshly-queued (but not yet
+	 * stored) references as already present and materializes nothing, so every
+	 * connect pass defers and the node wedges at its starting chainlength. The
+	 * hermetic init-sync test runs without Kafka, which is why it never showed
+	 * the fault.
+	 */
+	private volatile boolean initSyncRunning = false;
+
+	public boolean isInitSyncRunning() {
+		return initSyncRunning;
+	}
+
+	public void setInitSyncRunning(boolean initSyncRunning) {
+		this.initSyncRunning = initSyncRunning;
+	}
+
     public boolean isMicroBatch_active() {
         return microBatch_active;
     }
@@ -96,6 +127,7 @@ public class ScheduleConfiguration {
 		return "ScheduleConfiguration [chainlength_active=" + chainlength_active
 				+ ", blockBatchService_active=" + blockBatchService_active + ", blockbatchrate=" + blockbatchrate
 				+ ", syncrate=" + syncrate + ", initSync=" + initSync
+				+ ", initSyncRunning=" + initSyncRunning
 				+ ", microBatch_active=" + microBatch_active + "]";
 	}
 
