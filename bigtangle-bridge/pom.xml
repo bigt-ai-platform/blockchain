@@ -5,7 +5,7 @@
 	<parent>
 		<artifactId>bigtangle</artifactId>
 		<groupId>net.bigtangle</groupId>
-		<version>0.6.52</version>
+		<version>0.6.53</version>
 	</parent>
 
 	<artifactId>bigtangle-bridge</artifactId>
