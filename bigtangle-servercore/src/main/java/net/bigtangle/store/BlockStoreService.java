@@ -777,8 +777,14 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// not is a competing fork and is saved unconfirmed — finalized
 			// history can never be reverted ("Once finalized, never reverted").
 			net.bigtangle.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
-			boolean justifiedKnown = casper != null && casper.getJustifiedCheckpoint() != null
-					&& store.get(casper.getJustifiedCheckpoint().getBlockHash()) != null;
+			// The justified anchor must be on THIS node's CONFIRMED chain: a
+			// boundary sibling that lost the race keeps its block bytes (so a
+			// bare store.get() presence check passes) yet sits on no chain —
+			// which would both admit a shorter reorg against a dead anchor and
+			// veto every forward one that does not descend from it.
+			net.bigtangle.server.service.CasperService.Checkpoint justified = casper != null
+					? casper.getJustifiedCheckpoint(store) : null;
+			boolean justifiedKnown = justified != null && store.get(justified.getBlockHash()) != null;
 			if (haveNewBestChain && casper != null) {
 				net.bigtangle.server.service.CasperService.Checkpoint finalized = casper.getLastFinalizedCheckpoint(store);
 				// Only enforce the anchor when the finalized block is actually in
@@ -815,7 +821,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// enforces the stake supermajority, the material-shortfall guard
 				// and a complete ancestry walk; the FINALIZED veto above is
 				// untouched and still protects finality.
-				net.bigtangle.server.service.CasperService.Checkpoint justified = casper.getJustifiedCheckpoint();
 				boolean materialLead = incomingCl >= 0 && tipCl >= 0
 						&& (incomingCl - tipCl) >= net.bigtangle.server.service.GhostService
 								.forkOrderLengthLead();
@@ -928,6 +933,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// finalized anchor below it survives and is shared by both sides.
 			if (haveNewBestChain && casper != null) {
 				try {
+					// The adopted chain may have changed WHICH sibling sits at
+					// an epoch boundary: re-root any checkpoint (including a
+					// finalized one) that now names an orphaned sibling, then
+					// demote the justified ones below it.
+					casper.repairStaleCheckpoints(store);
 					casper.demoteOrphanedJustified(store);
 				} catch (Exception e) {
 					log.debug("justified demotion after reorg failed: {}", e.getMessage());
@@ -969,6 +979,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// validators' vote sources (peers cannot recognize an off-chain
 			// source as justified, so 2/3 can never form).
 			try {
+				casper.repairStaleCheckpoints(store);
 				casper.demoteOrphanedJustified(store);
 			} catch (Exception e) {
 				log.debug("justified demotion sweep failed: {}", e.getMessage());
@@ -1133,7 +1144,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					continue;
 				}
 				net.bigtangle.server.service.CasperService.Checkpoint justified = casper
-						.getJustifiedCheckpoint();
+						.getJustifiedCheckpoint(store);
 				boolean justifiedKnown = justified != null && store.get(justified.getBlockHash()) != null;
 				// Same override as connectRewardBlock: a stake-weighted
 				// shouldAdoptBranch win, or a candidate at least

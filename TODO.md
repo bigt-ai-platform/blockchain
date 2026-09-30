@@ -2,6 +2,49 @@
 
 Remaining gaps after layered architecture implementation (see LAYERING-PLAN.md, now removed).
 
+## P0 - Boundary-sibling finality wedge (2026-09-30) — fixed, awaiting deploy
+
+Status: **code fix implemented and covered by tests**; production remediation
+(rolling restart / redeploy of the ordermatch image) still to do.
+
+Two beacons raced at an epoch boundary (same parent, same chainlength, different
+hash). Every node confirmed one sibling (`72758436…`, cl 10960) but one node had
+cached the other (`36fdb5c5…`) as checkpoint epoch 1370, justified it from still-
+readable historical votes and finalized it. Because the finalized anchor was on
+no one's confirmed chain, every later reorg was refused ("Reorg refused: new
+chain does not descend from finalized checkpoint epoch 1370"), all justification
+was blocked by the same anchor, branches fragmented, and `targetCheckpoint`
+votes never reached 2/3. Finality froze at epoch 1370 and lag grew past 128 on
+all five nodes. There is no self-heal: the inactivity leak only penalizes
+validators absent from an epoch's voter set, and all five attest every slot.
+
+Root cause: a cached checkpoint was never re-validated against the confirmed
+chain, and the anchor lookups accepted a checkpoint whose `txreward` row merely
+existed (a lost sibling keeps a row) rather than one that was **confirmed**.
+
+Fix ([CasperService.java](bigtangle-servercore/src/main/java/net/bigtangle/server/service/CasperService.java)):
+
+- [x] `repairStaleCheckpoint` re-roots a cached checkpoint whose block is not
+      confirmed onto the chain-derived epoch boundary, keeping its
+      justified/finalized flags (the siblings share parent and chainlength, so
+      this is an identity correction, not a new finality claim). Run from
+      `ensureCheckpoint`, from `restoreState` (heals on deploy/restart, before
+      the weak-subjectivity check), and from the reorg sweeps in
+      [BlockStoreService.java](bigtangle-servercore/src/main/java/net/bigtangle/store/BlockStoreService.java).
+- [x] `getJustifiedCheckpoint(store)` / `getLastFinalizedCheckpoint(store)` and
+      the fork-choice guards now require `getRewardConfirmed`, not row presence.
+- [x] `finalizeCheckpoint` refuses to justify/finalize a target that is not on
+      the confirmed chain (gated on on-chain attestation mode); its justified
+      source is store-aware in that mode. `ValidatorDutyService` publishes a
+      store-aware source too.
+- [x] Regression tests in
+      [StaleCheckpointRepairTest.java](bigtangle-servercore/src/test/java/net/bigtangle/server/service/StaleCheckpointRepairTest.java)
+      (re-root, anchor filtering, finalize refusal); each fails with the fix
+      disabled. `PoSTest`, the servercore suite and the L0 reorg/finality ITs
+      pass.
+- [ ] Roll the ordermatch nodes (or restart) onto a build containing this fix
+      and confirm finality resumes (lag back under 128, spread converging).
+
 ## P0 - Close the simulation gap exposed by the 2026-09-20 finality incident
 
 Status: **open**. The production incident is understood well enough to fix the

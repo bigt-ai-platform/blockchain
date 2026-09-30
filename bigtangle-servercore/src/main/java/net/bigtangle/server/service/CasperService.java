@@ -46,7 +46,10 @@ public class CasperService {
     private static final Logger log = LoggerFactory.getLogger(CasperService.class);
 
     public static class Checkpoint {
-        Sha256Hash blockHash;
+        // volatile: repairStaleCheckpoint re-roots a live checkpoint object in
+        // place (see ensureCheckpoint), so readers on other threads must not
+        // keep seeing the dead sibling hash.
+        volatile Sha256Hash blockHash;
         long epoch;
         boolean justified;
         boolean finalized;
@@ -196,6 +199,10 @@ public class CasperService {
                         }
                     }
                 }
+                // Heal BEFORE the weak-subjectivity check: a stale (wrong
+                // sibling) stored hash would otherwise fail-closed startup
+                // against an operator anchor this node's own chain agrees with.
+                repairStaleCheckpoints(store);
                 applyWeakSubjectivityCheckpoint(store);
             } finally {
                 store.close();
@@ -394,7 +401,7 @@ public class CasperService {
     public Checkpoint ensureCheckpoint(long epoch, BlockStoreInterface store) {
         Checkpoint existing = checkpoints.get(epoch);
         if (existing != null) {
-            return existing;
+            return repairStaleCheckpoint(existing, store);
         }
         Sha256Hash boundaryHash = epochBoundaryHash(epoch, store);
         if (boundaryHash == null) {
@@ -430,6 +437,97 @@ public class CasperService {
             log.debug("Failed to persist checkpoint at creation", ex);
         }
         return cp;
+    }
+
+    /**
+     * Repairs a cached checkpoint whose block this node's CONFIRMED reward
+     * chain no longer contains, by re-rooting it to the chain-derived boundary
+     * for the same epoch (which is always on the confirmed chain).
+     *
+     * <p>Why this exists: two beacons can share the same parent and the same
+     * chainlength (a proposer race at the epoch boundary). The fork-choice
+     * winner is confirmed, its sibling is not — but the sibling may already
+     * have been cached as this node's checkpoint for that epoch. Everything
+     * downstream then keys off a hash that is on no one's chain: attestation
+     * targets fragment, {@code descendsFrom} refuses every later reorg
+     * ("Reorg refused: new chain does not descend from finalized checkpoint
+     * epoch N"), a supermajority of historical votes can still be read for the
+     * dead sibling so {@link #finalizeCheckpoint} finalizes an off-chain anchor
+     * permanently, and later justification is blocked by the same anchor
+     * (production 2026-09-30: epoch 1370 = block 36fdb5c5... finalized while
+     * every node confirmed its sibling 72758436... — finality froze, lag
+     * 128+).
+     *
+     * <p>The sibling shares the same parent and chainlength as the confirmed
+     * boundary, so re-rooting is an identity correction of WHICH sibling the
+     * checkpoint names, not a new finality claim: justified/finalized flags are
+     * kept (dropping them would strand finality — the votes that justified the
+     * dead sibling are older than the attestation lookback, so it could never
+     * re-justify). Returns the checkpoint unchanged when it is already on the
+     * confirmed chain, when it is genesis, or when the boundary is not
+     * derivable yet (lagging node: refuse rather than guess — see the
+     * confirmed-target guard in {@link #finalizeCheckpoint}).
+     */
+    private Checkpoint repairStaleCheckpoint(Checkpoint cp, BlockStoreInterface store) {
+        if (cp == null || store == null || cp.blockHash == null || cp.epoch <= 0) {
+            return cp;
+        }
+        try {
+            if (store.getRewardConfirmed(cp.blockHash)) {
+                return cp;
+            }
+        } catch (Exception e) {
+            log.debug("checkpoint liveness check failed for epoch {}: {}", cp.epoch, e.getMessage());
+            return cp;
+        }
+        Sha256Hash derived = null;
+        try {
+            derived = epochBoundaryHash(cp.epoch, store);
+        } catch (Exception e) {
+            log.debug("epoch boundary derivation failed for epoch {}: {}", cp.epoch, e.getMessage());
+        }
+        if (derived == null || derived.equals(cp.blockHash)) {
+            return cp;
+        }
+        log.error("Checkpoint epoch={} block={} is not on this node's confirmed chain; "
+                + "re-rooting to chain-derived boundary {} (justified={} finalized={})",
+                cp.epoch, cp.blockHash, derived, cp.justified, cp.finalized);
+        cp.blockHash = derived;
+        persistCheckpoint(cp, store);
+        return cp;
+    }
+
+    /**
+     * Repairs every cached checkpoint (see {@link #repairStaleCheckpoint}).
+     * Runs from {@link #restoreState()} so a node wedged by a sibling race
+     * heals on deploy/restart instead of waiting for the next epoch boundary.
+     * Bounded: only a handful of {@code ckpt_} rows survive pruning.
+     */
+    public void repairStaleCheckpoints(BlockStoreInterface store) {
+        if (store == null) {
+            return;
+        }
+        for (Checkpoint cp : checkpoints.values()) {
+            repairStaleCheckpoint(cp, store);
+        }
+    }
+
+    /**
+     * True unless {@code hash} is known to be OFF this node's confirmed reward
+     * chain. Fail-open on store errors: an unreadable store is not evidence of
+     * an orphan, and refusing finality on a transient DB error would stall the
+     * mesh where the callers below only need a sanity check.
+     */
+    private boolean notOnConfirmedChain(BlockStoreInterface store, Sha256Hash hash) {
+        if (store == null || hash == null) {
+            return false;
+        }
+        try {
+            return !store.getRewardConfirmed(hash);
+        } catch (Exception e) {
+            log.debug("confirmed-chain check failed for {}: {}", hash, e.getMessage());
+            return false;
+        }
     }
 
     /**
@@ -565,13 +663,18 @@ public class CasperService {
     }
 
     /**
-     * The highest JUSTIFIED checkpoint whose block is still LIVE in the store
-     * (txreward row with chainlength &gt; 0), or {@code null} when none is
-     * live. Mirrors {@link #getLastFinalizedCheckpoint(BlockStoreInterface)}:
-     * the unfiltered lookup above is per-node in-memory state and, after a
-     * reorg or a divergent branch, can name a block this node's reward chain
-     * no longer contains. Fork choice, the advertised justified anchor and
+     * The highest JUSTIFIED checkpoint whose block is still on this node's
+     * CONFIRMED reward chain, or {@code null} when none is. Mirrors
+     * {@link #getLastFinalizedCheckpoint(BlockStoreInterface)}: the unfiltered
+     * lookup above is per-node in-memory state and, after a reorg or a
+     * divergent branch, can name a block this node's reward chain no longer
+     * contains. Fork choice, the advertised justified anchor and
      * optimistic-finality reporting must not root on a dead branch.
+     *
+     * <p>CONFIRMED, not merely present: a sibling that lost the boundary race
+     * keeps a txreward row (chainlength &gt;= 0) but is not on the confirmed
+     * chain — checking row presence alone let a dead sibling be used as the
+     * justification source, which is exactly the wedge this guards against.
      */
     public Checkpoint getJustifiedCheckpoint(BlockStoreInterface store) {
         if (store == null) {
@@ -586,9 +689,7 @@ public class CasperService {
                 continue;
             }
             try {
-                // >= 0 (not > 0): the epoch-0 genesis checkpoint is justified by
-                // definition and must stay usable as the fork-choice root.
-                if (store.getRewardChainLength(cp.blockHash) >= 0) {
+                if (store.getRewardConfirmed(cp.blockHash)) {
                     best = cp;
                 }
             } catch (Exception e) {
@@ -611,8 +712,8 @@ public class CasperService {
     }
 
     /**
-     * The highest FINALIZED checkpoint whose block is still LIVE in the store
-     * (txreward row present with chainlength &gt; 0).
+     * The highest FINALIZED checkpoint whose block is still on this node's
+     * CONFIRMED reward chain.
      *
      * <p>During tip churn a newer-epoch checkpoint can end up on a branch that
      * later lost support; reorg bookkeeping then resets that block's chainlength
@@ -622,6 +723,12 @@ public class CasperService {
      * dead branch — masking real, still-confirmed finality underneath and
      * stalling sync peers. Filtering keeps the anchor monotone and grounded:
      * a checkpoint whose block is gone can never be the anchor of anything.
+     *
+     * <p>CONFIRMED, not "row present with chainlength &gt; 0": an equivocating
+     * sibling that LOST the boundary race keeps a live txreward row (with the
+     * chainlength it would have had), so presence alone does not prove the
+     * checkpoint is on this chain — production 2026-09-30 anchored every
+     * reorg on exactly such a sibling and refused all of them.
      */
     public Checkpoint getLastFinalizedCheckpoint(BlockStoreInterface store) {
         Checkpoint best = null;
@@ -633,7 +740,7 @@ public class CasperService {
                 continue;
             }
             try {
-                if (store.getRewardChainLength(cp.blockHash) > 0) {
+                if (store.getRewardConfirmed(cp.blockHash)) {
                     best = cp;
                 }
             } catch (Exception e) {
@@ -1395,6 +1502,24 @@ public class CasperService {
             // instead of the epoch boundary.
             return;
         }
+        // On-chain attestations are the source of truth only above the
+        // activation height; below it (bootstrap/young chain, tests) checkpoints
+        // are synthetic by construction and cannot be "confirmed" in the reward
+        // chain — the same pre-fork allowance canSwitchJustification documents.
+        boolean onChain = onChainAttestationActive(store);
+        // FINALITY MUST BE ANCHORED ON THIS NODE'S OWN CHAIN: never justify or
+        // finalize a checkpoint whose block is not confirmed. ensureCheckpoint
+        // derives (and repairs) boundaries from the confirmed chain, but a
+        // cached boundary sibling can survive a race when its epoch is no
+        // longer derivable here (lagging tip) — and the historical votes that
+        // endorsed the sibling are still readable, so without this refusal the
+        // supermajority would finalize an off-chain anchor that no later chain
+        // descends from, permanently. Epoch 0 (genesis) is the root of trust.
+        if (onChain && epoch > 0 && notOnConfirmedChain(store, target.blockHash)) {
+            log.warn("Checkpoint epoch={} block={} is not on the confirmed chain; "
+                    + "skipping justification/finalization", epoch, target.blockHash);
+            return;
+        }
         ensureCheckpoint(epoch - 1, store);
         Checkpoint parent = checkpoints.get(epoch - 1);
 
@@ -1402,7 +1527,7 @@ public class CasperService {
         // finalization rules read the same confirmed tip, so the 320-slot walk
         // must not repeat per vote sum (memoized per tip — see
         // {@link #includedAttestations}).
-        Map<String, AttestationData> included = onChainAttestationActive(store)
+        Map<String, AttestationData> included = onChain
                 ? includedAttestations(store, networkParameters.getSlotsPerEpoch()) : null;
 
         BigInteger totalStake = leakedTotalStake(store, epoch);
@@ -1412,7 +1537,12 @@ public class CasperService {
         BigInteger twoThirds = justificationThreshold(totalStake);
 
         if (!target.justified) {
-            Checkpoint justifySource = getJustifiedCheckpoint();
+            // Store-aware source (on-chain mode): a justified checkpoint this
+            // node no longer confirms is not a valid base for the next
+            // justification step (descendsFrom would refuse it anyway — this
+            // avoids the attempt). Bootstrap mode keeps the synthetic source.
+            Checkpoint justifySource = onChain ? getJustifiedCheckpoint(store)
+                    : getJustifiedCheckpoint();
             if (justifySource != null && justifySource.epoch < target.epoch) {
                 // A vote for the target counts if it came from ANY justified
                 // source, so an advancing justified checkpoint cannot orphan
