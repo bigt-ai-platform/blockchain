@@ -181,7 +181,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return cached;
 		}
 		boolean ok = verify.getAsBoolean();
-		if (cache.size() > 4096) {
+		if (cache.size() > 262144) {
 			cache.clear();
 		}
 		// Cache POSITIVE verdicts only. A false is NOT deterministic on this
@@ -203,11 +203,20 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	// ~1.7 s RANDAO BLS verify PER beacon, so a 40-block catch-up reorg takes
 	// minutes; fanning the pure-crypto checks out across cores before the walk
 	// turns that into batch-depth/parallelism.
+	//
+	// CORE == MAX on purpose. A ThreadPoolExecutor only grows past its core
+	// size once the work queue is FULL, so the previous core=2 / queue=1024
+	// shape ran a 1000-beacon window on ~2 threads while the rest of the CPU
+	// sat idle — JFR attributed 87% of init-sync samples to this pool at only
+	// ~2.2 cores of utilisation. With core == max every submitted beacon is
+	// picked up by a worker immediately; the queue is only a safety bound.
+	private static final int CRYPTO_PREWARM_WORKERS =
+			Math.max(4, Runtime.getRuntime().availableProcessors() - 1);
 	private static final java.util.concurrent.ThreadPoolExecutor CRYPTO_PREWARM_POOL =
 			new java.util.concurrent.ThreadPoolExecutor(
-					2, Math.max(4, Runtime.getRuntime().availableProcessors()),
+					CRYPTO_PREWARM_WORKERS, CRYPTO_PREWARM_WORKERS,
 					60L, java.util.concurrent.TimeUnit.SECONDS,
-					new java.util.concurrent.LinkedBlockingQueue<>(1024),
+					new java.util.concurrent.LinkedBlockingQueue<>(4096),
 					r -> {
 						Thread t = new Thread(r, "beacon-crypto-prewarm");
 						t.setDaemon(true);
@@ -446,8 +455,23 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// input/output-conservation and script checks ONLY in the first
 				// beacon of an epoch; anywhere else a zero-input value tx is
 				// rejected exactly like any other.
-				boolean mintTx = beaconAtEpochStart
+				//
+				// CROSSTANGLE peg-ins are a protocol mint as well: a cross-chain
+				// value message carries ZERO inputs and one freshly minted
+				// wrapped-token output (IssueWrappedToken), authorised by the
+				// cross-chain anchor verification in the bridge, not by UTXO
+				// conservation. The generic conservation check cannot hold for
+				// them, so without this exemption every peg-in is a fail state —
+				// and because CROSSTANGLE fail states are hard-rejected
+				// regardless of allowUnsolid, the cold-init-sync repair path
+				// dropped each one. The block is referenced by every later
+				// beacon, so the node then wedged with "dependency=absent-local"
+				// at exactly the peg-in height (reproduced: social cold start
+				// frozen at cl 2923 on the peg-in CROSSTANGLE block 3b93ec07).
+				boolean crossChainMint = BlockType.BLOCKTYPE_CROSSTANGLE == block.getBlockType()
 						&& !isCoinBase && tx.getInputs().isEmpty();
+				boolean mintTx = (beaconAtEpochStart
+						&& !isCoinBase && tx.getInputs().isEmpty()) || crossChainMint;
 				if (isCoinBase) {
 					// coinbaseValue = valueOut;
 				} else if (!mintTx) {
@@ -1253,11 +1277,48 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 deposit view, so the elected proposer is not a chain fact: nodes with
 	 * different local confirmation progress compute different expected signers
 	 * and permanently reject honest foreign beacons — the bootstrap fork.
+	 *
+	 * <p>The snapshot alone does NOT end the window: strict election also needs
+	 * {@code randao/fseed} to be a chain fact, and that seed only moves when a
+	 * checkpoint actually finalizes. Below the on-chain-attestation activation
+	 * chainlength justification is gossip-fed, so a cold-start node replaying
+	 * history confirms the epoch boundary (writing the snapshot) while its own
+	 * finality stays parked at the genesis checkpoint. Enforcing strict election
+	 * against that node-local seed rejects every honest foreign beacon and
+	 * wedges the node permanently — it can never confirm far enough for
+	 * finality to start. Until the seed is chain-derived we are in exactly the
+	 * same "election is not a chain fact" situation, so deposit authentication
+	 * applies. Observed as a rejoining observer stuck at chainlength 386
+	 * ({"@class":"SolidityState","state":"MissingCalculation"}) and reproduced
+	 * identically on the prod observer node.
 	 */
 	private boolean bootstrapWindow(BlockStoreInterface store, long sourceEpoch) {
 		java.util.List<StakeRecord> snap = net.bigtangle.server.service.SlotService
 				.getValidatorSnapshot(sourceEpoch, store);
-		return snap == null || snap.isEmpty();
+		if (snap == null || snap.isEmpty()) {
+			return true;
+		}
+		return !finalizedSelectionSeedIsChainFact(store);
+	}
+
+	/**
+	 * True once {@code randao/fsep} names a checkpoint beyond the genesis one,
+	 * i.e. the election seed {@link net.bigtangle.server.service.RandaoService#selectionMixForSlot}
+	 * reads was produced by real chain finality instead of node-local state.
+	 * Fail-closed: any unreadable / absent / non-positive value keeps the
+	 * bootstrap window open rather than enforcing a seed we cannot trust.
+	 */
+	private boolean finalizedSelectionSeedIsChainFact(BlockStoreInterface store) {
+		try {
+			byte[] fsep = store.getPosState("randao",
+					net.bigtangle.server.service.RandaoService.FINALIZED_SELECTION_EPOCH_KEY);
+			if (fsep == null || fsep.length == 0) {
+				return false;
+			}
+			return Long.parseLong(new String(fsep, java.nio.charset.StandardCharsets.UTF_8).trim()) > 0;
+		} catch (Exception e) {
+			return false;
+		}
 	}
 
 	/**

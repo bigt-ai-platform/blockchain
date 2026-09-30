@@ -399,10 +399,61 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			} catch (Exception e) {
 				log.debug("queue max chainlength unavailable: {}", e.getMessage());
 			}
+			// PARALLEL CRYPTO PREWARM FOR THIS WINDOW. The connect walk below is
+			// serial and every beacon pays the proposer-PQ (~0.3-0.9s) plus
+			// RANDAO-BLS (~0.1-0.4s) checks; on a cold replay that dominated
+			// init-sync (measured: extendHead verifyReferenced≈1.4s per beacon,
+			// with check/connect at ~1-3ms — ~40 min per 1000-entry window).
+			// SyncBlockService warms the blocks a page just FETCHED, but this
+			// pass connects the queue's OLDEST window, which is a different set,
+			// and the bounded positive-verdict caches have long since evicted it
+			// — so nearly every beacon was re-verified serially here. Warm the
+			// exact window first, in parallel, so the walk hits the caches.
+			try {
+				List<Block> windowBeacons = new ArrayList<>();
+				for (ChainBlockQueue cb : cbs) {
+					try {
+						Block b = networkParameters.getDefaultSerializer().makeBlock(cb.getBlock());
+						if (b.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+							windowBeacons.add(b);
+						}
+					} catch (Exception ignore) {
+						// malformed entry: isolated (and archived) by the loop below
+					}
+				}
+				if (!windowBeacons.isEmpty()) {
+					int workers = Math.max(1,
+							Math.min(8, Runtime.getRuntime().availableProcessors() - 1));
+					List<BlockStoreInterface> prewarmStores = new ArrayList<>(workers);
+					for (int i = 0; i < workers; i++) {
+						try {
+							prewarmStores.add(storeService.getStore());
+						} catch (Exception e2) {
+							break;
+						}
+					}
+					try {
+						if (!prewarmStores.isEmpty()) {
+							new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
+									jsonmapper).prewarmBeaconCrypto(windowBeacons, prewarmStores);
+						}
+					} finally {
+						for (BlockStoreInterface ws : prewarmStores) {
+							try {
+								ws.close();
+							} catch (Exception ignore) {
+							}
+						}
+					}
+				}
+			} catch (Exception e) {
+				log.debug("window crypto prewarm skipped: {}", e.getMessage());
+			}
 			// NOTE: do NOT break on MissingDependency — sibling fork blocks can
 			// share a chainlength while only some are canonical, so later
 			// entries may still connect. Skip-and-keep queued for retry.
 			int deferred = 0;
+			int evictedStale = 0;
 			for (ChainBlockQueue chainBlockQueue : cbs) {
 				// A block whose bytes were already stored (synced/archived) is
 				// re-verified when it has no reward-chain row yet. Its failure is
@@ -441,6 +492,37 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					// The beacon references DAG blocks this node has not synced
 					// yet. Dropping it would fork the chain: keep it queued and
 					// let SyncBlockService request the missing parents.
+					//
+					// EXCEPT when the entry can never extend the confirmed tip:
+					// a parallel-branch beacon whose reward-chainlength is more
+					// than CHAINLENGTH_CUTOFF below the confirmed tip is not on
+					// (and cannot become) the canonical reward chain — this is
+					// the same staleness rule tryConnectingOrphans already
+					// prunes by. Such rows are NOT transient, but they sit at
+					// the LOWEST chainlengths, so — because the work window is
+					// "unrewarded ORDER BY chainlength ASC LIMIT syncblocks" —
+					// they permanently occupy the head of the queue. Once they
+					// fill the window the connect pass examines only dead rows
+					// and the chain freezes (observed on the social cold start:
+					// a dead parallel beacon at chainlength 2924 whose
+					// prevBranchBlockHash exists on NO mesh node, while the
+					// deferral count climbed 118→945 of 1000 as the tip passed
+					// 3867). Archive the bytes (they are still referenced) and
+					// evict the row so the window reaches the live entries.
+					Block stale = networkParameters.getDefaultSerializer()
+							.makeBlock(chainBlockQueue.getBlock());
+					long tipChainlength = maxConfirmedReward.getChainLength();
+					long staleChainlength = stale.getLastMiningRewardBlock();
+					if (staleChainlength >= 0
+							&& staleChainlength < tipChainlength - NetworkParameters.CHAINLENGTH_CUTOFF) {
+						archiveQueueBytes(chainBlockQueue, store);
+						deleteChainQueue(chainBlockQueue, store);
+						evictedStale++;
+						log.info("chain-connect evicted stale parallel beacon {} (cl={} < tip {} - {})",
+								stale.getHash(), staleChainlength, tipChainlength,
+								NetworkParameters.CHAINLENGTH_CUTOFF);
+						continue;
+					}
 					deferred++;
 					if (deferred <= 3) {
 						log.info("chain-connect deferral sample {}: {}", Sha256Hash.wrap(chainBlockQueue.getHash()),
@@ -463,9 +545,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 							chainBlockQueue.toString(), e);
 				}
 			}
-			if (deferred > 0) {
-				log.info("chain-connect deferred {} of {} queue entries awaiting referenced blocks", deferred,
-						cbs.size());
+			if (deferred > 0 || evictedStale > 0) {
+				log.info("chain-connect deferred {} of {} queue entries awaiting referenced blocks"
+						+ " (evicted {} stale parallel)", deferred, cbs.size(), evictedStale);
 			}
 			log.info("saveChainConnected time {} ms.", watch.elapsed(TimeUnit.MILLISECONDS));
 		}
@@ -545,12 +627,17 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				log.debug("Block isFailState. remove it from ChainBlockQueue.{}", block);
 				return;
 			}
+			long connectStart = System.currentTimeMillis();
 			connectRewardBlock(block, solidityState, store);
+			long connectRewardMs = System.currentTimeMillis() - connectStart;
 			store.commitDatabaseBatchWrite();
+			long commitMs = System.currentTimeMillis() - connectStart - connectRewardMs;
 			long totalMs = System.currentTimeMillis() - phaseStart;
 			if (totalMs > 1000) {
-				log.info("saveChainConnected phases: verify={}ms solidify={}ms check={}ms connect={}ms total={}ms",
-						verifyMs, solidifyMs, checkMs, totalMs - verifyMs - solidifyMs - checkMs, totalMs);
+				log.info("saveChainConnected phases: verify={}ms solidify={}ms check={}ms connect={}ms"
+						+ " (connectReward={}ms commit={}ms) total={}ms",
+						verifyMs, solidifyMs, checkMs, totalMs - verifyMs - solidifyMs - checkMs,
+						connectRewardMs, commitMs, totalMs);
 			}
 		} catch (Exception e) {
 			store.abortDatabaseBatchWrite();

@@ -347,7 +347,8 @@ public class SyncBlockService {
 		// connections first; addFromSync then hits memoized verdicts.
 		try {
 			if (!sortedBlocks.isEmpty()) {
-				int workers = Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors() - 1));
+				int workers = Math.max(1,
+						Math.min(8, Runtime.getRuntime().availableProcessors() - 1));
 				java.util.List<BlockStoreInterface> prewarmStores = new ArrayList<BlockStoreInterface>(workers);
 				for (int i = 0; i < workers; i++) {
 					try {

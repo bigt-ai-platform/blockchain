@@ -192,6 +192,14 @@ public class RandaoService {
     public static final String FINALIZED_SELECTION_SEED_KEY = "fseed";
 
     /**
+     * pos_state key holding the epoch of the checkpoint that produced
+     * {@link #FINALIZED_SELECTION_SEED_KEY}. {@code 0} (or absent) means finality
+     * has never advanced past the genesis checkpoint, so the seed is still
+     * node-local rather than a chain fact.
+     */
+    public static final String FINALIZED_SELECTION_EPOCH_KEY = "fsep";
+
+    /**
      * The RANDAO/selection seed used to elect the proposer for {@code slot}.
      *
      * <p>Once {@code activationSlot >= 0 && slot >= activationSlot} the seed is

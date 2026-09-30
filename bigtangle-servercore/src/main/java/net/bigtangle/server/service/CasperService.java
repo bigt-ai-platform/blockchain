@@ -1624,7 +1624,8 @@ public class CasperService {
     private void persistFinalizedSelectionSeed(Checkpoint cp, BlockStoreInterface store) {
         try {
             long current = -1;
-            byte[] cur = store.getPosState("randao", "fsep");
+            byte[] cur = store.getPosState("randao",
+                    RandaoService.FINALIZED_SELECTION_EPOCH_KEY);
             if (cur != null) {
                 try {
                     current = Long.parseLong(new String(cur, StandardCharsets.UTF_8));
@@ -1635,8 +1636,10 @@ public class CasperService {
             if (cp.epoch < current) {
                 return;
             }
-            store.savePosState("randao", "fseed", cp.blockHash.getBytes());
-            store.savePosState("randao", "fsep", String.valueOf(cp.epoch).getBytes(StandardCharsets.UTF_8));
+            store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
+                    cp.blockHash.getBytes());
+            store.savePosState("randao", RandaoService.FINALIZED_SELECTION_EPOCH_KEY,
+                    String.valueOf(cp.epoch).getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {
             log.debug("Failed to persist finalized selection seed at epoch {}", cp.epoch, e);
         }

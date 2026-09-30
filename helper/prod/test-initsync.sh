@@ -1,36 +1,66 @@
 #!/usr/bin/env bash
 # test-initsync.sh — cold-start init-sync gate for the prod chains (l0 | social | order).
 #
-# Wipes ONE node's chain DATABASE (container/validator keys kept) and proves it
-# re-syncs from its peers: confirmed AND finalized chainlength must catch up to
-# the peer tip, and the node must expose the peers' finalized checkpoint. This
-# is the regression gate for the 2026-09-25..28 social wedge (a node whose
-# projection froze for days and could not rebuild) and for the cold-start work
-# on the L0/social/order initsync paths.
+# Two ways to exercise a cold start:
+#
+#   --local   build a LOCAL cold instance on THIS machine and prove it
+#             init-syncs FROM a prod peer. Prod is read-only: the local node
+#             is a fresh database + fresh container that pulls the whole
+#             history over the peer's public HTTPS API. Use this to reproduce
+#             the 2026-09-25..28 social wedge (a node whose projection froze
+#             for days and could not rebuild) without touching the mesh.
+#
+#   --node N  (no --local) DESTRUCTIVE: wipes ONE prod node's chain DATABASE
+#             (container/validator keys kept) and proves it re-syncs from its
+#             peers: confirmed AND finalized chainlength must catch up to the
+#             peer tip, and the node must expose the peers' finalized
+#             checkpoint.
 #
 # --check is read-only: it samples every node twice and fails when the mesh is
 # not ready, disagrees on the finalized root, or is not advancing.
 #
 # Usage:
 #   test-initsync.sh <chain> --check [--sample SECS]
+#   test-initsync.sh <chain> --local [--node SRC] [--yes] [--timeout S] [--stall S] [--poll S] [--dry-run]
+#   test-initsync.sh <chain> --local --down [--yes]      tear the local instance down
 #   test-initsync.sh <chain> --node N [--yes] [--timeout S] [--stall S] [--poll S] [--dry-run]
 #
 #   chain: l0 | social | order   (aliases: layer0, l1, l1-social, ordermatch)
-#   --node SEL      target: index, advertised first label (eu1/socialeu2/...),
-#                   container name, or exact advertised domain (required to wipe)
+#   --local         cold-start a LOCAL instance and gate its catch-up; prod is
+#                   never written to. Requires a local postgres container.
+#   --down          remove the local instance (container + database)
+#   --node SEL      --local: the prod peer to sync FROM (index, advertised
+#                   first label, container name, or exact domain; default 0).
+#                   otherwise: the prod node to WIPE (required).
 #   --check         read-only mesh check; never wipes (default sample 30s)
-#   --timeout S     catch-up budget for the wiped node (default 3600)
+#   --timeout S     catch-up budget for the cold node (default 3600)
 #   --stall S       fail when the DB confirmed tip stays unchanged this long
 #                   (default 240; API 103 while init-sync runs is not a stall)
 #   --poll S        poll interval (default 10)
-#   --yes, -y       confirm the destructive wipe non-interactively
-#   --allow-no-validator  allow wiping a node with no validator key source
+#   --yes, -y       confirm the destructive action non-interactively
+#   --allow-no-validator  allow wiping a prod node with no validator key source
 #   --force         proceed even when peers advertise no finalized checkpoint
 #   --dry-run       print the plan; touch nothing
 #   -h | --help
 #
 # Env: SSH_USER SSH_OPTS JUMP_HOST, IMAGE_TAG (restart tag; default: the tag the
-#      target container runs now), SPREAD_MAX (--check chainlength spread; 64).
+#      prod source container runs now), SPREAD_MAX (--check chainlength spread; 64).
+#
+# --local env:
+#      LOCAL_CONTAINER       container name (default test-initsync-<chain>)
+#      LOCAL_DB              database name (default initsync_<chain>)
+#      LOCAL_PORT            API port (default <prod port> + 10000, e.g. 18091)
+#      LOCAL_GOSSIP_PORT     gossip port (default 19094; never 9093/KRaft)
+#      LOCAL_PEER_UDP/TCP    peer ports (default 30313/30314)
+#      LOCAL_PG_CONTAINER    postgres container (default: first of
+#                            test-bigtangle-postgres, bt-test-pg-5432 that runs)
+#      LOCAL_PG_USER/PASSWORD  (default root / test1234)
+#      LOCAL_REQUESTER       --server.requester override (comma list); default
+#                            https://<advertised domain of --node SRC>
+#      LOCAL_KAFKA=1         also attach the local node to prod Kafka
+#                            (default 0 = hermetic, no shared consumer groups)
+#      LOCAL_XMX             JVM heap (default 3g)
+#      LOCAL_READINESS_MIN   -Dbigtangle.readinessTimeoutMinutes (default 180)
 #
 # Exit: 0 healthy, 1 failed gate, 2 usage.
 set -uo pipefail
@@ -51,10 +81,12 @@ die() { echo -e "[initsync] ${RED}FAIL${NC}: $*" >&2; exit 1; }
 
 # ---- arguments --------------------------------------------------------------
 CHAIN=""; NODE_SEL=""; CHECK=0; SAMPLE=30; TIMEOUT=3600; STALL=240; POLL=10
-YES=0; ALLOW_NOVAL=0; FORCE=0; DRY=0
+YES=0; ALLOW_NOVAL=0; FORCE=0; DRY=0; LOCAL=0; DOWN=0
 for a in "$@"; do
     case "$a" in
         --check) CHECK=1 ;;
+        --local) LOCAL=1 ;;
+        --down) DOWN=1 ;;
         --node=*) NODE_SEL="${a#--node=}" ;;
         --sample=*) SAMPLE="${a#--sample=}" ;;
         --timeout=*) TIMEOUT="${a#--timeout=}" ;;
@@ -82,6 +114,25 @@ for v in SAMPLE TIMEOUT STALL POLL SPREAD_MAX; do
     [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || die "$v must be a positive integer (got '$n')"
 done
 [ "$CHECK" = 1 ] && [ -n "$NODE_SEL" ] && die "--check takes no --node"
+[ "$CHECK" = 1 ] && [ "$LOCAL" = 1 ] && die "--check takes no --local"
+[ "$DOWN" = 1 ] && [ "$LOCAL" != 1 ] && die "--down requires --local"
+[ "$LOCAL" = 1 ] && [ "$ALLOW_NOVAL" = 1 ] && die "--allow-no-validator only applies to a prod wipe (a local node is always an observer)"
+
+# ---- local instance defaults (resolved after CHAIN) -------------------------
+LOCAL_HOST="local"
+LOCAL_CONTAINER="${LOCAL_CONTAINER:-test-initsync-${CHAIN}}"
+LOCAL_DB="${LOCAL_DB:-initsync_${CHAIN}}"
+LOCAL_GOSSIP_PORT="${LOCAL_GOSSIP_PORT:-19094}"
+LOCAL_PEER_UDP="${LOCAL_PEER_UDP:-30313}"
+LOCAL_PEER_TCP="${LOCAL_PEER_TCP:-30314}"
+LOCAL_PG_CONTAINER="${LOCAL_PG_CONTAINER:-}"
+LOCAL_PG_USER="${LOCAL_PG_USER:-root}"
+LOCAL_PG_PASSWORD="${LOCAL_PG_PASSWORD:-test1234}"
+LOCAL_REQUESTER="${LOCAL_REQUESTER:-}"
+LOCAL_KAFKA="${LOCAL_KAFKA:-0}"
+LOCAL_XMX="${LOCAL_XMX:-3g}"
+LOCAL_READINESS_MIN="${LOCAL_READINESS_MIN:-180}"
+LOCAL_PORT="${LOCAL_PORT:-}"
 
 # ---- transport --------------------------------------------------------------
 ssh_transport() {
@@ -91,10 +142,17 @@ ssh_transport() {
         echo "ssh $SSH_OPTS -o StrictHostKeyChecking=accept-new"
     fi
 }
+# $1=local runs the command on this machine (the --local instance); any other
+# value is an ssh host. Everything above (state_of, db_cl_of, gate, log tails)
+# is transport-agnostic through this one function.
 remote() { # $1=host  rest=command
     local host="$1"; shift
-    # shellcheck disable=SC2086
-    $(ssh_transport) "${SSH_USER}@${host}" "$*" 2>/dev/null
+    if [ "$host" = "$LOCAL_HOST" ]; then
+        bash -c "$*" 2>/dev/null
+    else
+        # shellcheck disable=SC2086
+        $(ssh_transport) "${SSH_USER}@${host}" "$*" 2>/dev/null
+    fi
 }
 
 # "cl|fin|head|finHash|ready" for a node's loopback API (ready=0 => 103/error)
@@ -285,6 +343,177 @@ cmd_wipe() {
     gate "$idx" "$pcl" "$pfin" "$pgc" "$dbn" "$dbu"
 }
 
+# ---- local cold-start: prod is read-only ------------------------------------
+local_pg_name() {
+    if [ -n "$LOCAL_PG_CONTAINER" ]; then printf '%s' "$LOCAL_PG_CONTAINER"; return 0; fi
+    local c
+    for c in test-bigtangle-postgres bt-test-pg-5432; do
+        docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$c" && { printf '%s' "$c"; return 0; }
+    done
+    return 1
+}
+
+local_pg_port() { docker port "$1" 5432/tcp 2>/dev/null | head -1 | sed 's/.*://'; }
+
+local_down() {
+    log "tearing down the local ${CHAIN} instance (prod untouched)"
+    docker rm -f "$LOCAL_CONTAINER" >/dev/null 2>&1 && ok "removed container ${LOCAL_CONTAINER}" \
+        || warn "container ${LOCAL_CONTAINER} was not running"
+    local pgc
+    if pgc="$(local_pg_name)"; then
+        if docker exec "$pgc" psql -U "$LOCAL_PG_USER" -d postgres -tA \
+            -c "SELECT 1 FROM pg_database WHERE datname='${LOCAL_DB}'" 2>/dev/null | grep -q 1; then
+            docker exec "$pgc" psql -U "$LOCAL_PG_USER" -d postgres \
+                -c "DROP DATABASE IF EXISTS ${LOCAL_DB} WITH (FORCE);" >/dev/null \
+                || die "${pgc}: cannot drop ${LOCAL_DB}"
+            ok "dropped database ${LOCAL_DB}"
+        else
+            warn "database ${LOCAL_DB} does not exist"
+        fi
+    else
+        warn "no local postgres found — skipped the database drop"
+    fi
+}
+
+cmd_local() {
+    command -v docker >/dev/null || die "docker is required for --local"
+    command -v curl >/dev/null || die "curl is required for --local"
+
+    # --node selects the prod peer we cold-sync FROM (default: index 0).
+    local src=0
+    if [ -n "$NODE_SEL" ]; then
+        src="$(resolve_idx "$NODE_SEL")" \
+            || die "no ${CHAIN} peer matches '${NODE_SEL}' (index 0..$((N - 1)), labels: ${ADVS[*]})"
+    fi
+    local src_adv="${ADVS[$src]}" src_host="${HOSTS[$src]}" src_port="${APORTS[$src]}" src_cname="${CNAMES[$src]}"
+
+    # The source must be healthy: it is the only history/finality the local
+    # node will ever see. Same precondition as a wipe, but scoped to the source.
+    local st cl fin ready
+    st="$(snapshot "$src")"
+    IFS='|' read -r cl fin _ _ ready <<<"$st"
+    [ "$ready" = 1 ] || die "sync source ${src_adv} does not serve getChainNumber — pick another --node"
+    [ "${cl:-0}" -gt 0 ] 2>/dev/null || die "sync source ${src_adv} advertises no chain history (cl=0) — nothing to sync"
+    if [ -z "$fin" ] || [ "${fin:-0}" -eq 0 ] 2>/dev/null; then
+        [ "$FORCE" = 1 ] || die "sync source ${src_adv} advertises no finalized checkpoint (fin=none) — pass --force to test a pre-finality chain"
+    fi
+
+    # The exact binary prod runs, unless IMAGE_TAG overrides it.
+    local srccmd img tag
+    srccmd="$(remote "$src_host" "docker inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' $src_cname")"
+    img="$(remote "$src_host" "docker inspect -f '{{.Config.Image}}' $src_cname")"
+    [ -n "$srccmd" ] && [ -n "$img" ] || die "${src_adv}: cannot inspect the running container ${src_cname}"
+    tag="${IMAGE_TAG:-${img##*:}}"
+    [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || die "cannot derive IMAGE_TAG from '${img}' — export IMAGE_TAG explicitly"
+    local image="${IMAGES[$src]}:${tag}"
+
+    # Chain identity must match the source (Mainnet vs Test), never a default.
+    local net
+    net="$(sed -n 's/^--server.net=//p' <<<"$srccmd" | head -1)"
+    net="${LOCAL_NET:-${net:-Mainnet}}"
+
+    # Local postgres: a dedicated empty database, so the cold start is real.
+    local pgc pgport
+    pgc="$(local_pg_name)" \
+        || die "no local postgres container running — start one (docker compose -f helper/docker-compose-base.yml up -d) or set LOCAL_PG_CONTAINER"
+    pgport="$(local_pg_port "$pgc")"
+    [ -n "$pgport" ] || die "${pgc}: cannot determine its published postgres port"
+
+    local lport="${LOCAL_PORT:-$(( ${APORTS[$src]} + 10000 ))}"
+    local requester="${LOCAL_REQUESTER:-https://${ADVS[$src]}}"
+    local jvm="-Xmx${LOCAL_XMX} -Xlog:gc:stdout:time,uptime,level,tags"
+    local runkafka=0 kafkabs=""
+    if [ "$LOCAL_KAFKA" = 1 ]; then
+        kafkabs="$(sed -n 's/^--kafka.bootstrapServers=//p' <<<"$srccmd" | head -1)"
+        [ -n "$kafkabs" ] || die "${src_adv}: no --kafka.bootstrapServers to inherit — drop LOCAL_KAFKA=1"
+        runkafka=1
+    fi
+
+    log "plan: build a LOCAL ${CHAIN} instance that cold-syncs from ${src_adv} (prod is read-only)"
+    log "  from   ${requester}  (cl=${cl} fin=${fin:-none})"
+    log "  image  ${image}"
+    log "  api    127.0.0.1:${lport}  gossip ${LOCAL_GOSSIP_PORT}  peer ${LOCAL_PEER_UDP}/${LOCAL_PEER_TCP}  net ${net}"
+    log "  db     ${pgc}:${pgport}/${LOCAL_DB} (dropped and recreated empty)"
+    log "  kafka  $([ "$runkafka" = 1 ] && echo "attached (${kafkabs})" || echo "disabled (hermetic — no shared consumer group)")"
+    log "  gate   cl>=${cl} fin>=${fin:-0}, timeout ${TIMEOUT}s, stall ${STALL}s, poll ${POLL}s"
+    if [ "$DRY" = 1 ]; then log "dry run — nothing touched"; return 0; fi
+
+    if [ "$YES" != 1 ]; then
+        if [ ! -t 0 ]; then
+            die "refusing to run non-interactively without --yes"
+        fi
+        printf 'Build local %s (%s) and cold-sync from %s? [y/N] ' "$LOCAL_CONTAINER" "$LOCAL_DB" "$src_adv" >&2
+        read -r ans || ans=""
+        case "$ans" in y | Y | yes) ;; *) log "aborted"; return 0 ;; esac
+    fi
+
+    # Re-read the source now that the plan is approved: the gate target is the
+    # tip as of the moment the cold node starts, exactly like a prod wipe.
+    st="$(snapshot "$src")"
+    IFS='|' read -r cl fin _ _ ready <<<"$st"
+    [ "$ready" = 1 ] || die "sync source ${src_adv} went away before the start"
+
+    log "resetting the local container and database (peers untouched)"
+    docker rm -f "$LOCAL_CONTAINER" >/dev/null 2>&1 || true
+    docker exec "$pgc" psql -U "$LOCAL_PG_USER" -d postgres \
+        -c "DROP DATABASE IF EXISTS ${LOCAL_DB} WITH (FORCE);" >/dev/null \
+        || die "${pgc}: cannot drop ${LOCAL_DB}"
+    docker exec "$pgc" psql -U "$LOCAL_PG_USER" -d postgres \
+        -c "CREATE DATABASE ${LOCAL_DB};" >/dev/null \
+        || die "${pgc}: cannot create ${LOCAL_DB}"
+    ok "database ${LOCAL_DB} created empty"
+
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+        log "pulling ${image}"
+        docker pull "$image" || die "cannot pull ${image} — set IMAGE_TAG to a locally available tag"
+    fi
+
+    log "starting ${LOCAL_CONTAINER}"
+    # shellcheck disable=SC2086
+    docker run -d --name "$LOCAL_CONTAINER" --network host --init --stop-timeout 30 \
+        -e "HEALTHCHECK_PORT=${lport}" \
+        -e "JAVA_OPTS=${jvm}" \
+        -e "CONSUMERIDSUFFIX=local-${CHAIN}-${lport}" \
+        -e "RUNKAFKASTREAM=${runkafka}" \
+        -e "BOOT_STRAP_SERVERS=${kafkabs}" \
+        --entrypoint java "$image" \
+        $jvm -XX:+ExitOnOutOfMemoryError \
+        --add-exports java.base/sun.nio.ch=ALL-UNNAMED \
+        --add-exports java.base/java.lang=ALL-UNNAMED \
+        -Dhazelcast.socket.bind.any=false \
+        "-Dbigtangle.readinessTimeoutMinutes=${LOCAL_READINESS_MIN}" \
+        -jar /app/app.jar \
+        "--server.port=${lport}" \
+        "--server.address=127.0.0.1" \
+        "--server.net=${net}" \
+        "--server.requester=${requester}" \
+        "--db.hostname=localhost" \
+        "--db.port=${pgport}" \
+        "--db.dbName=${LOCAL_DB}" \
+        "--db.username=${LOCAL_PG_USER}" \
+        "--db.password=${LOCAL_PG_PASSWORD}" \
+        "--server.createtable=true" \
+        "--gossip.port=${LOCAL_GOSSIP_PORT}" \
+        "--peer.udpPort=${LOCAL_PEER_UDP}" \
+        "--peer.tcpPort=${LOCAL_PEER_TCP}" \
+        "--pos.proposeEnabled=false" \
+        "--service.schedule.chainlength=true" \
+        "--service.schedule.initsync=true" \
+        || die "local container start failed"
+
+    # Append the local instance to the topology so the generic gate/snapshot
+    # helpers treat it as one more node. N stays the PROD node count, which is
+    # exactly the peer set the gate compares against.
+    HOSTS+=("$LOCAL_HOST")
+    ADVS+=("local")
+    APORTS+=("$lport")
+    CNAMES+=("$LOCAL_CONTAINER")
+    IMAGES+=("$image")
+    local lidx="$N"
+
+    gate "$lidx" "$cl" "${fin:-0}" "$pgc" "$LOCAL_DB" "$LOCAL_PG_USER"
+}
+
 db_cl_of() { # $1=host $2=pg_container $3=db $4=db_user -> confirmed chainlength or -1
     local v
     v="$(remote "$1" "docker exec $2 psql -U '$4' -d $3 -tA -c 'SELECT COALESCE(max(chainlength),-1) FROM txreward WHERE confirmed'")"
@@ -345,7 +574,21 @@ gate() { # $1=index $2=pcl $3=pfin $4=pgc $5=dbn $6=dbu
 
 if [ "$CHECK" = 1 ]; then
     cmd_check
+elif [ "$LOCAL" = 1 ]; then
+    if [ "$DOWN" = 1 ]; then
+        if [ "$YES" != 1 ]; then
+            if [ ! -t 0 ]; then
+                die "refusing to tear down non-interactively without --yes"
+            fi
+            printf 'Remove local %s and drop %s? [y/N] ' "$LOCAL_CONTAINER" "$LOCAL_DB" >&2
+            read -r ans || ans=""
+            case "$ans" in y | Y | yes) ;; *) log "aborted"; exit 0 ;; esac
+        fi
+        local_down
+    else
+        cmd_local
+    fi
 else
-    [ -n "$NODE_SEL" ] || die "--node is required to test a wipe (or use --check)"
+    [ -n "$NODE_SEL" ] || die "--node is required to test a wipe (or use --check / --local)"
     cmd_wipe
 fi
