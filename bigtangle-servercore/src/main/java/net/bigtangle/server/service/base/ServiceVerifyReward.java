@@ -708,6 +708,24 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			logger.info(" splitPoint is null, the chain ist not complete: {} ", newChainHead);
 			return null;
 		}
+		// NO-OP REORG GUARD.
+		// findSplit returns a block that is an ancestor-or-self of newChainHead.
+		// When it returns newChainHead itself, the "winning" branch is ALREADY
+		// the confirmed chain: either the caller's haveNewBestChain decision
+		// went stale while another chain driver (pos-chain-driver vs. the cold
+		// pre-sync worker) connected it, or the incoming block is an ancestor of
+		// the current tip. getPartialChain's strict "higher > lower"
+		// precondition below would then compare a block against itself and abort
+		// with IllegalArgumentException "higher and lower are reversed"
+		// (observed ~400x/hour on social-eu2 during catch-up, aborting
+		// connectRewardBlock before anything was unwound). Nothing to unwind and
+		// nothing to reconnect, so report "no reorg" exactly like the
+		// splitPoint==null path above.
+		if (splitPoint.getHash().equals(newChainHead.getHash())) {
+			logger.info("reorg no-op: split point {} is already the confirmed chain tip; nothing to unwind",
+					newChainHead.getHash());
+			return null;
+		}
 
 		logger.info("Re-organize after split at height {}", splitPoint.getHeight());
 		// MONOTONE FINALITY GUARD: never unwind chain history BELOW the
