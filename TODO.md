@@ -2,10 +2,11 @@
 
 Remaining gaps after layered architecture implementation (see LAYERING-PLAN.md, now removed).
 
-## P0 - Boundary-sibling finality wedge (2026-09-30) — fixed, awaiting deploy
+## P0 - Boundary-sibling finality wedge (2026-09-30) — fixed, deployed, verified
 
-Status: **code fix implemented and covered by tests**; production remediation
-(rolling restart / redeploy of the ordermatch image) still to do.
+Status: **resolved**. Fix shipped as `l1-order-server:0.6.52` and rolled onto
+all five ordermatch nodes; finality resumed and the mesh reconverged (see the
+verified deploy note below).
 
 Two beacons raced at an epoch boundary (same parent, same chainlength, different
 hash). Every node confirmed one sibling (`72758436…`, cl 10960) but one node had
@@ -42,8 +43,24 @@ Fix ([CasperService.java](bigtangle-servercore/src/main/java/net/bigtangle/serve
       (re-root, anchor filtering, finalize refusal); each fails with the fix
       disabled. `PoSTest`, the servercore suite and the L0 reorg/finality ITs
       pass.
-- [ ] Roll the ordermatch nodes (or restart) onto a build containing this fix
-      and confirm finality resumes (lag back under 128, spread converging).
+- [x] Roll the ordermatch nodes onto a build containing this fix and confirm
+      finality resumes. Deployed 2026-09-30 as `l1-order-server:0.6.52`
+      (commit `854ee2e41`, tag `v0.6.52`) via `helper/prod/upgrade.sh order` with
+      the genesis5 5-node topology. On restart each node re-rooted the stale
+      cached checkpoint 1370 from `36fdb5c5…` to the confirmed boundary
+      `7275843640dc…`; once all five were on 0.6.52 the finalized root agreed,
+      `FINALITY RECONCILE` churn stopped, `Reorg refused` dropped to zero, and
+      finality advanced from the frozen cl 10960 (epoch 1370) to cl 11352
+      (epoch 1419) and continued epoch-by-epoch with lag 8-16 (well under the
+      128 gate) and an identical finalized root on every node.
+
+Deploy note: `upgrade.sh`'s per-node init-sync gate (600 s) is too short for a
+node that must replay a large `FINALITY RECONCILE` adoption (eu2, eu4): the
+container comes back healthy and catches up, but `up-one` reports "getChainNumber
+never answered" and `upgrade.sh` aborts that run. Re-running `upgrade.sh order`
+is safe (already-upgraded nodes are skipped by image digest) and finishes the
+roll. Consider raising that gate or treating a still-healthy container as a
+retryable condition.
 
 ## P0 - Close the simulation gap exposed by the 2026-09-20 finality incident
 
