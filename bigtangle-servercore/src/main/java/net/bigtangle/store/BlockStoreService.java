@@ -70,6 +70,12 @@ public class BlockStoreService {
 
 	private static final Logger log = LoggerFactory.getLogger(BlockStoreService.class);
 
+	// DIAGNOSTIC (init-sync throughput): counts connectRewardBlock calls so the
+	// branch decision (cheap extendHead vs full connect+ghost fork choice) can be
+	// sampled in production. Temporary; remove once the branch cause is known.
+	private static final java.util.concurrent.atomic.AtomicLong CRB_BRANCH_DEBUG =
+			new java.util.concurrent.atomic.AtomicLong();
+
 	@Autowired
 	protected NetworkParameters networkParameters;
 
@@ -788,7 +794,31 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		serviceVerifyReward.setRandaoServiceProvider(randaoServiceProvider);
 		serviceVerifyReward.setSlotServiceProvider(slotServiceProvider);
 		long cbStart = System.currentTimeMillis();
-		if (serviceVerifyReward.getRewardInfo(block).getPrevRewardHash().equals(head.getHash())) {
+		// DIAGNOSTIC: sample the branch decision. The extendHead path requires the
+		// incoming block's reward parent to equal the confirmed head; during bulk
+		// replay that is apparently never true, so every beacon pays the full
+		// connect+ghost fork choice (~2.3s). Log the inputs to see why.
+		RewardInfo __dbgReward = serviceVerifyReward.getRewardInfo(block);
+		Sha256Hash __dbgPrev = __dbgReward.getPrevRewardHash();
+		long __dbgHeadCl = -1;
+		try {
+			__dbgHeadCl = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
+		} catch (Exception ignore) {
+			// head chainlength is diagnostic only
+		}
+		long __dbgN = CRB_BRANCH_DEBUG.incrementAndGet();
+		if (__dbgN <= 12 || __dbgN % 200 == 0) {
+			long __dbgHeadBlockCl = -1;
+			try {
+				__dbgHeadBlockCl = head == null ? -1 : head.getLastMiningRewardBlock();
+			} catch (Exception ignore) {
+			}
+			log.info("connectRewardBlock branch#{}: incomingCl={} prevReward={} headCl={} headBlockCl={} head={} extendsHead={}",
+					__dbgN, block.getLastMiningRewardBlock(), __dbgPrev, __dbgHeadCl, __dbgHeadBlockCl,
+					head == null ? "null" : head.getHash(),
+					head != null && __dbgPrev.equals(head.getHash()));
+		}
+		if (__dbgPrev.equals(head.getHash())) {
 			connect(block, solidityState, store);
 			long connectMs = System.currentTimeMillis() - cbStart;
 			serviceVerifyReward.verifyRewardChainConfirmReferenced(block, store);
