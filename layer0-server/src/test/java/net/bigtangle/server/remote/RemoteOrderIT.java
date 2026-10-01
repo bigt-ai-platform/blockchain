@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -113,21 +114,24 @@ public class RemoteOrderIT extends RemoteTestBase {
                 NetworkParameters.BIGTANGLE_TOKENID_STRING, true);
         Thread.sleep(3000);
 
-        // 5. Verify sell order is open via L1 order API
+        // 5. Verify sell order is open via L1 order API. The chain is shared and
+        // long-lived, so only THIS test's token orders are relevant — a stale
+        // order for another token would otherwise keep the global book non-empty
+        // and fail the "all matched" assertion below regardless of this trade.
         HashMap<String, Object> requestParam = new HashMap<>();
         OrderdataResponse ordersBefore = null;
+        List<OrderRecord> sellOrders = new ArrayList<>();
         for (int i = 0; i < 40; i++) {
             byte[] resp = OkHttp3Util.post(l1Url + ReqCmd.getOrders.name(),
                     Json.jsonmapper().writeValueAsString(requestParam).getBytes());
             ordersBefore = Json.jsonmapper().readValue(resp, OrderdataResponse.class);
-            if (ordersBefore.getAllOrdersSorted() != null && !ordersBefore.getAllOrdersSorted().isEmpty())
+            sellOrders = ordersForToken(ordersBefore, tokenId);
+            if (!sellOrders.isEmpty())
                 break;
             Thread.sleep(2000);
         }
         assertNotNull(ordersBefore, "Order query should return a response");
-        List<OrderRecord> sellOrders = ordersBefore.getAllOrdersSorted();
-        assertNotNull(sellOrders, "Sell orders list should not be null");
-        assertTrue(sellOrders.size() >= 1, "At least one sell order should be open");
+        assertTrue(!sellOrders.isEmpty(), "At least one sell order for this token should be open");
         log.info("Sell order confirmed: {} open", sellOrders.size());
 
         // 6. Create a matching buy order
@@ -150,20 +154,19 @@ public class RemoteOrderIT extends RemoteTestBase {
                 NetworkParameters.BIGTANGLE_TOKENID_STRING, false);
         Thread.sleep(5000);
 
-        // 7. Wait for order matching and verify
+        // 7. Wait for order matching and verify THIS token's orders are gone
         OrderdataResponse ordersAfter = null;
-        for (int i = 0; i < 40; i++) {
+        List<OrderRecord> remainingOrders = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
             byte[] resp = OkHttp3Util.post(l1Url + ReqCmd.getOrders.name(),
                     Json.jsonmapper().writeValueAsString(requestParam).getBytes());
             ordersAfter = Json.jsonmapper().readValue(resp, OrderdataResponse.class);
-            List<OrderRecord> remaining = ordersAfter.getAllOrdersSorted();
-            if (remaining == null || remaining.isEmpty())
+            remainingOrders = ordersForToken(ordersAfter, tokenId);
+            if (remainingOrders.isEmpty())
                 break;
             Thread.sleep(2000);
         }
-        List<OrderRecord> remainingOrders = ordersAfter.getAllOrdersSorted();
-        assertTrue(remainingOrders == null || remainingOrders.isEmpty(),
-                "All orders should be matched");
+        assertTrue(remainingOrders.isEmpty(), "All orders for this token should be matched");
 
 		// 8. Verify issuer received BC from the trade. The matcher's payout
 		// output confirms on its own schedule AFTER the order book empties, so
@@ -184,6 +187,18 @@ public class RemoteOrderIT extends RemoteTestBase {
 		}
 		assertTrue(hasBcTrade, "Issuer should have BC from the sell order");
 		log.info("Buy/sell trade test completed successfully");
+    }
+
+    /** Orders that involve THIS token as either side (shared, long-lived chain). */
+    private static List<OrderRecord> ordersForToken(OrderdataResponse resp, String tokenId) {
+        List<OrderRecord> out = new ArrayList<>();
+        if (resp == null || resp.getAllOrdersSorted() == null)
+            return out;
+        for (OrderRecord o : resp.getAllOrdersSorted()) {
+            if (tokenId.equals(o.getOfferTokenid()) || tokenId.equals(o.getTargetTokenid()))
+                out.add(o);
+        }
+        return out;
     }
 
     private Token getToken(String idcom) throws Exception {
