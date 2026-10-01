@@ -10,7 +10,11 @@
 # Usage:
 #   ./prodtest.sh [TestClassPattern]      # default: net.bigtangle.server.remote.Remote*IT
 # Env overrides:
-#   PROD_URL       default http://10.8.0.1:8081/
+#   PROD_URL       L0 URL      default http://10.8.0.1:8081/
+#   PROD_L1_URL    L1-order URL, default $PROD_URL. Set it to the deployed
+#                  l1-order node (e.g. https://ordereu1.bigtangle.org/) so
+#                  RemoteOrderIT hits the order chain instead of L0.
+#   NET_PARAMS     default main (MainNet prod); -Dnet.params for the test client
 #   GENESIS_FUND_UTXOS  default 64
 #   YUAN_FUND_UTXOS     default 8
 set -euo pipefail
@@ -20,7 +24,9 @@ ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "$ROOT"
 
 PROD_URL="${PROD_URL:-http://10.8.0.1:8081/}"
+PROD_L1_URL="${PROD_L1_URL:-$PROD_URL}"
 PROD_BASE="${PROD_URL%/}"
+PROD_L1_BASE="${PROD_L1_URL%/}"
 TEST_CLASS="${1:-net.bigtangle.server.remote.Remote*IT}"
 
 # Use Java 25 if available
@@ -62,7 +68,8 @@ if [ -z "$GENESIS_PUBKEY" ] || [ -z "$YUAN_PUBKEY" ]; then
     exit 1
 fi
 
-echo "Targeting prod L0: $PROD_URL"
+echo "Targeting prod L0:       $PROD_URL"
+echo "Targeting prod L1-order: $PROD_L1_URL"
 echo "genesis wallet pubkey: ${GENESIS_PUBKEY:0:24}..."
 echo "yuan wallet pubkey:    ${YUAN_PUBKEY:0:24}..."
 
@@ -91,6 +98,15 @@ else
 fi
 
 echo ""
+echo "=== Pre-check: $PROD_L1_BASE/getTip ==="
+if curl -s -m 5 -o /dev/null -w '%{http_code}' -X POST "$PROD_L1_BASE/getTip" -H 'Content-Type: application/json' -d '{}' | grep -q 200; then
+    echo "prod L1-order is up"
+else
+    echo "ERROR: prod L1-order not reachable at $PROD_L1_BASE" >&2
+    exit 1
+fi
+
+echo ""
 echo "=== Genesis wallet (seed 0x01) ==="
 # The /fundAddresses faucet has been removed: the genesis + yuan wallets must
 # be funded inside the genesis block via a genesis distribution CSV
@@ -102,10 +118,10 @@ echo "=== Yuan wallet (seed 0x03) ==="
 echo "yuan wallet funded via genesis CSV (no faucet)"
 
 echo ""
-echo "=== Run remote tests against $PROD_URL ==="
+echo "=== Run remote tests against L0=$PROD_URL L1=$PROD_L1_URL ==="
 mvn test -pl layer0-server \
     -Dtest="$TEST_CLASS" \
     -Dserver.url="$PROD_URL" \
-    -Dl1.url="$PROD_URL" \
+    -Dl1.url="$PROD_L1_URL" \
     -Dnet.params="${NET_PARAMS:-main}" \
     -Dsurefire.failIfNoSpecifiedTests=false
