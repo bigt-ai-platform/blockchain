@@ -17,7 +17,10 @@
 #   MASTER_PASSWORD_FILE  default $KEYDIR/pass.txt
 #   L0_SOURCE_KS   default $KEYDIR/l0-0-keystore.json
 #   ORDER_SOURCE_KS default $KEYDIR/order-0-keystore.json
-#   AMOUNT_SAT     amount per test wallet, default 200000000 (2e8)
+#   AMOUNT_SAT     amount per funding UTXO, default 50000000 (5e7)
+#   FUND_UTXOS     UTXOs to create per test wallet, default 8 — the remote
+#                  suite spends back-to-back and cannot reuse one UTXO until its
+#                  change confirms, so it needs several (the local harness mints 64)
 #   FUND_L0 / FUND_L1  set to 0 to skip a chain (default 1)
 #
 # NOTE: the source validator must have a *confirmed, non-spendpending* bc UTXO.
@@ -35,8 +38,10 @@ L1_URL="${L1_URL:-https://ordereu1.bigtangle.org/}"
 KEYDIR="${KEYDIR:-/home/jcui/keys/validators}"
 MASTER_PASSWORD_FILE="${MASTER_PASSWORD_FILE:-${KEYDIR}/pass.txt}"
 L0_SOURCE_KS="${L0_SOURCE_KS:-${KEYDIR}/l0-0-keystore.json}"
+L0_YUAN_SOURCE_KS="${L0_YUAN_SOURCE_KS:-${KEYDIR}/l0-1-keystore.json}"
 ORDER_SOURCE_KS="${ORDER_SOURCE_KS:-${KEYDIR}/order-0-keystore.json}"
-AMOUNT_SAT="${AMOUNT_SAT:-200000000}"
+AMOUNT_SAT="${AMOUNT_SAT:-50000000}"
+FUND_UTXOS="${FUND_UTXOS:-8}"
 FUND_L0="${FUND_L0:-1}"
 FUND_L1="${FUND_L1:-1}"
 
@@ -99,22 +104,46 @@ decrypt_pass() { # $1 = keystore path -> echoes path to plaintext password file
     chmod 600 "$enc"; printf '%s' "$enc"
 }
 
+wait_source() { # $1 = api url, $2 = source pubkey hash; wait for confirmed change
+    local url="$1" src="$2" i
+    [ -n "$src" ] || return 1
+    sleep 5
+    for i in $(seq 1 80); do
+        if curl -s -m 10 -X POST "${url%/}/getOutputs" -H 'Content-Type: application/json' -d "[\"$src\"]" \
+                | grep -q '"blockHash"'; then
+            return 0
+        fi
+        sleep 3
+    done
+    return 1
+}
+
 fund() { # $1 = label, $2 = api url, $3 = source keystore, $4 = target hash
     local label="$1" url="$2" ks="$3" to="$4"
     if [ ! -f "$ks" ]; then echo "SKIP $label: source keystore not found: $ks" >&2; return 0; fi
     local pw
     if ! pw="$(decrypt_pass "$ks")"; then echo "FAIL $label: cannot decrypt $ks" >&2; return 1; fi
-    echo "--- $label: ${ks##*/} -> $to ($AMOUNT_SAT sat) @ $url"
-    "$JAVA_HOME/bin/java" -cp "$CP" "$TOOL" "$ks" "$pw" "$to" "$AMOUNT_SAT" "$url" || {
-        echo "FAIL $label (see NO_CANDIDATES above — node has no confirmed spendable UTXO)" >&2
-        return 1
-    }
+    local i out tx src
+    for i in $(seq 1 "$FUND_UTXOS"); do
+        echo "--- $label [$i/$FUND_UTXOS]: ${ks##*/} -> $to ($AMOUNT_SAT sat) @ $url"
+        if ! out="$("$JAVA_HOME/bin/java" -cp "$CP" "$TOOL" "$ks" "$pw" "$to" "$AMOUNT_SAT" "$url" 2>/dev/null)"; then
+            echo "FAIL $label at UTXO $i: source has no confirmed spendable output (NO_CANDIDATES)" >&2
+            return 1
+        fi
+        tx="$(printf '%s\n' "$out" | sed -n 's/^TXID=//p')"
+        src="$(printf '%s\n' "$out" | sed -n 's/^SRC_HASH=//p')"
+        echo "    TXID=$tx"
+        [ -n "$tx" ] || { echo "FAIL $label: no TXID returned" >&2; return 1; }
+        if [ "$i" -lt "$FUND_UTXOS" ]; then
+            wait_source "$url" "$src" || { echo "FAIL $label: source change not confirmed after UTXO $i" >&2; return 1; }
+        fi
+    done
 }
 
 rc=0
 if [ "$FUND_L0" = "1" ]; then
     fund "L0 genesis" "$L0_URL" "$L0_SOURCE_KS" "$GENESIS_HASH" || rc=1
-    fund "L0 yuan"    "$L0_URL" "$L0_SOURCE_KS" "$YUAN_HASH"    || rc=1
+    fund "L0 yuan"    "$L0_URL" "$L0_YUAN_SOURCE_KS" "$YUAN_HASH" || rc=1
 fi
 if [ "$FUND_L1" = "1" ] && [ -n "$L1_URL" ]; then
     fund "L1 genesis" "$L1_URL" "$ORDER_SOURCE_KS" "$GENESIS_HASH" || rc=1

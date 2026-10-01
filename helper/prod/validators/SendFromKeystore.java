@@ -80,6 +80,7 @@ public class SendFromKeystore {
         OkHttp3Util.post(url + "submitTransactions", baos.toByteArray());
         System.out.println("TXID=" + tx.getHashAsString());
         System.out.println("FROM=" + key.toAddress(params));
+        System.out.println("SRC_HASH=" + Utils.HEX.encode(key.getPubKeyHash()));
         System.out.println("TO=" + to.toBase58());
         System.out.println("AMOUNT=" + args[3]);
     }
