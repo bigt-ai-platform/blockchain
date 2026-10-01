@@ -289,6 +289,34 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	}
 
 	/**
+	 * True when the one-confirmed-beacon-per-chainlength gate would REFUSE this
+	 * beacon: a DIFFERENT, already-CONFIRMED beacon with a higher hash owns
+	 * {@code chainlength}. Side-effect free and cheap (one {@code pos_state} read
+	 * + a hash compare + a confirmed lookup).
+	 *
+	 * <p>Used to skip the full {@code connect+GHOST} fork choice for a losing
+	 * sibling during replay: a REFUSED beacon can never become a confirmed head,
+	 * so the fork-choice walk (measured ~2.35 s per beacon, invoked for every one
+	 * of the dozens of siblings a storm height carries) is pure waste. The block's
+	 * bytes are stored by the caller regardless, so nothing is lost.
+	 */
+	public boolean chainlengthGateRefuses(Block beacon, long chainlength, BlockStoreInterface store)
+			throws BlockStoreException {
+		if (beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON || chainlength <= 0) {
+			return false;
+		}
+		byte[] raw = store.getPosState(CHAINLENMAP_SERVICE, CHAINLEN_KEY_PREFIX + chainlength);
+		if (raw == null || raw.length == 0) {
+			return false;
+		}
+		Sha256Hash marker = Sha256Hash.wrap(raw);
+		if (marker.equals(beacon.getHash())) {
+			return false;
+		}
+		return sameHeightGateDecision(beacon.getHash(), marker, store.getRewardConfirmed(marker)) == HEIGHT_GATE_REFUSE;
+	}
+
+	/**
 	 * Pure decision core of {@link #sameChainlengthGateEntry}, split out so it can
 	 * be unit-tested without a store. Direction matches the slot gate and GHOST's
 	 * equal-weight tie-break: the HIGHER hash wins. A marker that is not on the

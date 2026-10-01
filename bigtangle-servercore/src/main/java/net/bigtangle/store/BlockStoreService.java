@@ -70,12 +70,6 @@ public class BlockStoreService {
 
 	private static final Logger log = LoggerFactory.getLogger(BlockStoreService.class);
 
-	// DIAGNOSTIC (init-sync throughput): counts connectRewardBlock calls so the
-	// branch decision (cheap extendHead vs full connect+ghost fork choice) can be
-	// sampled in production. Temporary; remove once the branch cause is known.
-	private static final java.util.concurrent.atomic.AtomicLong CRB_BRANCH_DEBUG =
-			new java.util.concurrent.atomic.AtomicLong();
-
 	@Autowired
 	protected NetworkParameters networkParameters;
 
@@ -794,31 +788,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		serviceVerifyReward.setRandaoServiceProvider(randaoServiceProvider);
 		serviceVerifyReward.setSlotServiceProvider(slotServiceProvider);
 		long cbStart = System.currentTimeMillis();
-		// DIAGNOSTIC: sample the branch decision. The extendHead path requires the
-		// incoming block's reward parent to equal the confirmed head; during bulk
-		// replay that is apparently never true, so every beacon pays the full
-		// connect+ghost fork choice (~2.3s). Log the inputs to see why.
-		RewardInfo __dbgReward = serviceVerifyReward.getRewardInfo(block);
-		Sha256Hash __dbgPrev = __dbgReward.getPrevRewardHash();
-		long __dbgHeadCl = -1;
-		try {
-			__dbgHeadCl = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
-		} catch (Exception ignore) {
-			// head chainlength is diagnostic only
-		}
-		long __dbgN = CRB_BRANCH_DEBUG.incrementAndGet();
-		if (__dbgN <= 12 || __dbgN % 200 == 0) {
-			long __dbgHeadBlockCl = -1;
-			try {
-				__dbgHeadBlockCl = head == null ? -1 : head.getLastMiningRewardBlock();
-			} catch (Exception ignore) {
-			}
-			log.info("connectRewardBlock branch#{}: incomingCl={} prevReward={} headCl={} headBlockCl={} head={} extendsHead={}",
-					__dbgN, block.getLastMiningRewardBlock(), __dbgPrev, __dbgHeadCl, __dbgHeadBlockCl,
-					head == null ? "null" : head.getHash(),
-					head != null && __dbgPrev.equals(head.getHash()));
-		}
-		if (__dbgPrev.equals(head.getHash())) {
+		RewardInfo rewardInfo = serviceVerifyReward.getRewardInfo(block);
+		if (rewardInfo.getPrevRewardHash().equals(head.getHash())) {
 			connect(block, solidityState, store);
 			long connectMs = System.currentTimeMillis() - cbStart;
 			serviceVerifyReward.verifyRewardChainConfirmReferenced(block, store);
@@ -853,6 +824,29 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			long incomingCl = block.getLastMiningRewardBlock();
 			long tipCl = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
 			boolean shorterBranch = incomingCl >= 0 && incomingCl < tipCl;
+
+			// LOSING-SIBLING SHORT-CIRCUIT. The one-confirmed-beacon-per-
+			// chainlength gate (ServiceVerifyReward.sameChainlengthGateEntry)
+			// REFUSES a beacon whose hash is lower than an already-CONFIRMED
+			// sibling at the same reward height: such a beacon can never become a
+			// confirmed head, so the full connect+GHOST fork choice below is pure
+			// waste. In the sibling-storm heights this is ~75% of replay time
+			// (measured ~2.35s per beacon, only ~1 winner per height). The bytes
+			// are already stored by connect() above, so just stop here. The
+			// supersede case (this hash HIGHER than the marker) is NOT
+			// short-circuited and still runs fork choice.
+			if (incomingCl > 0) {
+				try {
+					long gateCl = Math.max(rewardInfo.getChainlength(),
+							store.getRewardChainLength(block.getHash()));
+					if (serviceVerifyReward.chainlengthGateRefuses(block, gateCl, store)) {
+						logConnectPhase("refusedSibling", block, cbStart);
+						return;
+					}
+				} catch (Exception e) {
+					log.debug("chainlength-gate short-circuit skipped: {}", e.getMessage());
+				}
+			}
 
 			long ghostStart = System.currentTimeMillis();
 			boolean haveNewBestChain = ghostWinsForkChoice(block, store);
