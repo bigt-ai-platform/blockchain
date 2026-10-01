@@ -20,7 +20,8 @@
 #
 # Env overrides: SSH_USER SSH_OPTS JUMP_HOST, L0_HOSTS L0_ADVERTISED
 #   L0_API_PORTS L0_DB_NAMES L0_DB_PORTS, PG_CONTAINERS (CSV parallel to
-#   L0_HOSTS, default l0eu-pg), DB_USERNAME DB_PASSWORD.
+#   L0_HOSTS, default l0eu-pg), DB_USERNAME DB_PASSWORD, HEAD_RECHECK_S
+#   (seconds a head-hash divergence must persist before FAIL, default 60).
 #
 # Exit code: 0 = healthy, 1 = divergence detected.
 set -u
@@ -33,6 +34,7 @@ THRESHOLD="${1:-$SLOTS_PER_EPOCH}"
 DB_USERNAME="${DB_USERNAME:-root}"
 DB_PASSWORD="${DB_PASSWORD:-test1234}"
 PG_CONTAINER="${PG_CONTAINER:-l0eu-pg}"
+HEAD_RECHECK_S="${HEAD_RECHECK_S:-60}"
 
 L0_HOSTS="${L0_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s2001.bigt.ai,s1001.bigt.ai,s2001.bigt.ai}"
 L0_ADVERTISED="${L0_ADVERTISED:-eu1.bigtangle.org,eu2.bigtangle.org,eu3.bigtangle.org,eu4.bigtangle.org,eu5.bigtangle.org}"
@@ -129,20 +131,38 @@ if [ "$spread" -gt "$THRESHOLD" ]; then
 fi
 
 # Confirmed-hash agreement at a chainlength every node has reached.
+# A divergence only FAILs after it survives HEAD_RECHECK_S: two beacons can
+# race at one reward height and each node confirms whichever it received
+# first, with the reorg converging them within seconds (2026-10-01, ORDER
+# cl=19650 — self-healed in <1 min). A real confirmed fork does not converge.
 common="$mincl"
 if [ "$common" -lt 1 ]; then common=0; fi
 echo -n "  hash agreement @ cl ${common}: "
-prev=""
+declare -A HH=()
 for i in $(seq 0 $((N - 1))); do
     h=$(hash_at "${HOSTS[$i]}" "${DBS[$i]}" "${DPORTS[$i]}" "$common")
     printf "%s=%s " "${ADVS[$i]%%.*}" "${h:-MISSING}"
-    if [ -n "$prev" ] && [ -n "$h" ] && [ "$h" != "$prev" ]; then
-        echo -e "${RED}-> HEAD HASH DIVERGES${NC}"
-        ok=false
-    fi
-    [ -n "$h" ] && prev="$h"
+    [ -n "$h" ] && HH[$h]="${HH[$h]:-}${ADVS[$i]%%.*} "
 done
 echo
+if [ "${#HH[@]}" -ge 2 ]; then
+    if [ "$HEAD_RECHECK_S" -gt 0 ] 2>/dev/null; then sleep "$HEAD_RECHECK_S"; fi
+    unset HH; declare -A HH=()
+    for i in $(seq 0 $((N - 1))); do
+        h=$(hash_at "${HOSTS[$i]}" "${DBS[$i]}" "${DPORTS[$i]}" "$common")
+        [ -n "$h" ] && HH[$h]="${HH[$h]:-}${ADVS[$i]%%.*} "
+    done
+    detail=""
+    for k in "${!HH[@]}"; do detail+="${k}(${HH[$k]}) "; done
+    if [ "${#HH[@]}" -ge 2 ]; then
+        echo -e "${RED}  -> HEAD HASH DIVERGES (still, after ${HEAD_RECHECK_S}s): ${detail%}${NC}"
+        ok=false
+    elif [ "${#HH[@]}" -eq 1 ]; then
+        echo -e "${YELLOW}  -> transient head divergence at cl ${common}, converged within ${HEAD_RECHECK_S}s${NC}"
+    else
+        echo -e "${YELLOW}  -> no confirmed row at cl ${common} after ${HEAD_RECHECK_S}s${NC}"
+    fi
+fi
 
 if [ "$ok" = true ]; then
     echo -e "${GREEN}OK: ${maxcl} confirmed, spread ${spread} <= ${THRESHOLD}, hashes agree, no slashing${NC}"

@@ -86,6 +86,22 @@ are pruned in [SlotService.java](bigtangle-servercore/src/main/java/net/bigtangl
 mirrored so a reorg that would collide with a marker outside the unwind set is
 deferred rather than throwing mid-reconnect.
 
+Scope of the guarantee (2026-10-01, ORDER cl=19650): the monitor sampled the
+race window — one node's API head was `7f247bc4e59b` (the **higher** sibling),
+the other two `6b5bafda84cb` (the lower), with siblings also at 19651/19653;
+every DB converged on `6b5bafda84cb` within ~1 min, no `CONFIRMED FORK`, no
+`sameChainlength is failed` line. The tie-break did not choose the winner
+because it only arbitrates *concurrent confirms on one node*: where the lower
+sibling confirmed first, the higher never won GHOST on that node so it never
+superseded; on the node that had the higher sibling as tip, the follow-up
+reorg unconfirmed it (`oldHashes.contains(marker)` → stale → height reopened)
+and fork choice recorded the lower sibling. So the gate enforces **at most one
+CONFIRMED row per height**; across a reorg the winner is GHOST's, not the
+hash comparison. `bigtai/check/checkchains.sh` therefore debounces
+`head hash mismatch at cl=N` over `HEAD_RECHECK_S` (60 s) before FAILing and
+report a converged race as a warning; `helper/prod/forkcheck.sh` (the L0
+shared-chainlength check) got the same treatment.
+
 Tests: `SameChainlengthGateTest` (decision table, antisymmetry) and
 `ParallelBranchReconcileTest.lowerHashSameChainlengthSiblingIsRefused` (a real
 cl-5 sibling is refused and the canonical marker is unchanged). Regression
