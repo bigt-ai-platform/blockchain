@@ -177,7 +177,31 @@ public class ServerConfiguration {
      * process requests until initialization is complete.
      */
     private volatile Boolean serviceReady = false;
-    
+
+    /**
+     * Highest FINALIZED reward-chain length advertised by any sync peer, or -1
+     * when unknown. Refreshed by
+     * {@code SyncBlockService.getMaxPeerFinalizedChainLength()} during
+     * init/readiness probing.
+     *
+     * <p>Used by proposer-election bootstrap: while this node's CONFIRMED tip is
+     * below the peers' finalized checkpoint the node has not caught up, so its
+     * locally finalized selection seed is NOT the mesh's seed (finality has not
+     * converged) and strict finalized-seeded election would reject every honest
+     * foreign beacon while replaying history. {@code ServiceBaseCheck
+     * .finalizedSelectionSeedIsChainFact} keeps the bootstrap window open until
+     * the local tip reaches this value.
+     */
+    private volatile long peerFinalizedChainLength = -1;
+
+    public long getPeerFinalizedChainLength() {
+        return peerFinalizedChainLength;
+    }
+
+    public void setPeerFinalizedChainLength(long peerFinalizedChainLength) {
+        this.peerFinalizedChainLength = peerFinalizedChainLength;
+    }
+
     /** 
      * Whether to create database tables on startup.
      * Set to false in production to prevent accidental schema changes.

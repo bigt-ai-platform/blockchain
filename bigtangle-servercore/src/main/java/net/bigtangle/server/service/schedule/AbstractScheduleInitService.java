@@ -76,6 +76,19 @@ public abstract class AbstractScheduleInitService {
             long deadline = System.currentTimeMillis() + timeoutMs;
             armReadinessWatchdog(deadline);
 
+            // Probe the peers' finalized checkpoint BEFORE the (unbounded)
+            // startInit() below. During history replay the election bootstrap
+            // guard needs to know this node has not yet reached mesh finality, so
+            // it keeps deposit authentication on instead of enforcing the
+            // finalized-selection seed this node has not converged to (the
+            // frozen-at-tip wedge: a lagging node's seed elects a different
+            // proposer than the mesh and rejects every honest beacon).
+            try {
+                syncBlockService.getMaxPeerFinalizedChainLength();
+            } catch (Exception e) {
+                getLogger().debug("peer finalized length probe failed", e);
+            }
+
             if (scheduleConfiguration.isChainlength_active()) {
                 try {
                     getLogger().debug("syncBlockService startInit");

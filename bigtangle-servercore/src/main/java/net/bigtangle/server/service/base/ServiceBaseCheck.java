@@ -1309,16 +1309,72 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * bootstrap window open rather than enforcing a seed we cannot trust.
 	 */
 	private boolean finalizedSelectionSeedIsChainFact(BlockStoreInterface store) {
+		long epoch;
 		try {
 			byte[] fsep = store.getPosState("randao",
 					net.bigtangle.server.service.RandaoService.FINALIZED_SELECTION_EPOCH_KEY);
 			if (fsep == null || fsep.length == 0) {
 				return false;
 			}
-			return Long.parseLong(new String(fsep, java.nio.charset.StandardCharsets.UTF_8).trim()) > 0;
+			epoch = Long.parseLong(new String(fsep, java.nio.charset.StandardCharsets.UTF_8).trim());
 		} catch (Exception e) {
 			return false;
 		}
+		if (epoch <= 0) {
+			return false;
+		}
+		// Finality must have CONVERGED with the mesh, not merely exist. The seed
+		// selectionMixForSlot returns is THIS node's latest finalized checkpoint
+		// hash; while the node is still replaying history its finalized
+		// checkpoint is behind the peers', so the seed differs from the mesh's
+		// and the locally elected proposer never matches the beacons actually
+		// produced at those heights. Strict election then rejects every honest
+		// foreign beacon and the node freezes at its tip forever (eu2 stuck at
+		// cl 39000: next beacon deferred as "MissingCalculation" on a dependency
+		// that was in fact the solid confirmed tip). Keep the bootstrap window
+		// open (deposit authentication) until this node's confirmed tip reaches
+		// the peers' finalized checkpoint, exactly like a node that has not
+		// finalized at all. The same-chainlength gate bounds any fork this
+		// leniency could admit.
+		long local = -1;
+		long peerFinalized = -1;
+		try {
+			peerFinalized = serverConfiguration.getPeerFinalizedChainLength();
+			if (peerFinalized > 0) {
+				local = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
+			}
+		} catch (Exception e) {
+			// Fall through to the pre-existing behaviour on any lookup failure:
+			// treat finality as converged.
+			peerFinalized = -1;
+		}
+		return finalizedSeedConverged(epoch, local, peerFinalized);
+	}
+
+	/**
+	 * Decision core for {@link #finalizedSelectionSeedIsChainFact}: the
+	 * finalized-seeded election may only be enforced once the node's finality has
+	 * CONVERGED with the mesh.
+	 *
+	 * @param fsep                finalized selection epoch ({@code randao/fsep});
+	 *                            {@code <=0} means "no finalized seed yet"
+	 * @param localConfirmed      this node's confirmed reward-chain length
+	 * @param peerFinalized       peers' advertised finalized chainlength, or
+	 *                            {@code <=0} when unknown (then convergence cannot
+	 *                            be disproved and the seed is trusted)
+	 * @return true when strict finalized-seeded election may be enforced
+	 */
+	static boolean finalizedSeedConverged(long fsep, long localConfirmed, long peerFinalized) {
+		if (fsep <= 0) {
+			return false;
+		}
+		if (peerFinalized > 0 && localConfirmed < peerFinalized) {
+			// Still replaying history: this node's finalized checkpoint (and thus
+			// its selection seed) is behind the mesh's, so its elected proposer
+			// cannot match the beacons produced at these heights.
+			return false;
+		}
+		return true;
 	}
 
 	/**

@@ -780,6 +780,10 @@ public class SyncBlockService {
 				log.debug("peer finalized length {}: {}", s, e.getMessage());
 			}
 		}
+		// Cache for the election-bootstrap guard (ServiceBaseCheck): a node whose
+		// confirmed tip is below this has not converged with the mesh's finality
+		// and must not enforce finalized-seeded proposer election.
+		serverConfiguration.setPeerFinalizedChainLength(max);
 		return max;
 	}
 
