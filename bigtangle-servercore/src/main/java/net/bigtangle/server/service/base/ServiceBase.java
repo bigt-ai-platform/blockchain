@@ -607,6 +607,18 @@ public abstract class ServiceBase {
 		switch (solidityState.getState()) {
 		case MissingCalculation:
 			blockStore.updateBlockEvaluationSolid(block.getHash(), 1);
+			// Connect the block's own transaction outputs even when
+			// calculation metadata is missing. A block's outputs do NOT depend
+			// on input/predecessor availability — they are derived solely from
+			// the block's own transactions — so they can always be indexed here.
+			// Omitting connectUTXOs let a TRANSFER block solidified as
+			// MissingCalculation (input UTXO not yet spendable when first
+			// received) confirm WITHOUT its change/output rows: the confirming
+			// beacon never re-runs connectUTXOs, so those outputs were
+			// permanently invisible to getOpenTransactionOutputs (the token
+			// payment change in RemoteTokenIT.testCreateAndPayToken). Idempotent
+			// against the later Success re-solidify (duplicate key is swallowed).
+			connectUTXOs(block, blockStore);
 			// Connect type-specific data (orders, tokens) even when
 			// calculation metadata is missing. The block content is valid —
 			// only difficulty/PoW data is absent.
