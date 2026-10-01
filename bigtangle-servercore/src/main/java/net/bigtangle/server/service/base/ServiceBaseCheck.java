@@ -1336,19 +1336,28 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// the peers' finalized checkpoint, exactly like a node that has not
 		// finalized at all. The same-chainlength gate bounds any fork this
 		// leniency could admit.
-		long local = -1;
+		// Compare the node's OWN FINALIZED chainlength — not its confirmed tip —
+		// against the peers': the confirmed tip can be at the head while finality
+		// is still frozen far behind (a node replaying history does not consume
+		// the attestations that advance finality until it is caught up), and it is
+		// the finalized checkpoint that the election seed is taken from.
+		long localFinalized = -1;
 		long peerFinalized = -1;
 		try {
 			peerFinalized = serverConfiguration.getPeerFinalizedChainLength();
 			if (peerFinalized > 0) {
-				local = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
+				byte[] seed = store.getPosState("randao",
+						net.bigtangle.server.service.RandaoService.FINALIZED_SELECTION_SEED_KEY);
+				if (seed != null && seed.length > 0) {
+					localFinalized = store.getRewardChainLength(net.bigtangle.core.Sha256Hash.wrap(seed));
+				}
 			}
 		} catch (Exception e) {
 			// Fall through to the pre-existing behaviour on any lookup failure:
 			// treat finality as converged.
 			peerFinalized = -1;
 		}
-		return finalizedSeedConverged(epoch, local, peerFinalized);
+		return finalizedSeedConverged(epoch, localFinalized, peerFinalized);
 	}
 
 	/**
@@ -1358,17 +1367,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 *
 	 * @param fsep                finalized selection epoch ({@code randao/fsep});
 	 *                            {@code <=0} means "no finalized seed yet"
-	 * @param localConfirmed      this node's confirmed reward-chain length
+	 * @param localFinalized      chainlength of this node's finalized checkpoint
+	 *                            (the block whose hash IS the election seed)
 	 * @param peerFinalized       peers' advertised finalized chainlength, or
 	 *                            {@code <=0} when unknown (then convergence cannot
 	 *                            be disproved and the seed is trusted)
 	 * @return true when strict finalized-seeded election may be enforced
 	 */
-	static boolean finalizedSeedConverged(long fsep, long localConfirmed, long peerFinalized) {
+	static boolean finalizedSeedConverged(long fsep, long localFinalized, long peerFinalized) {
 		if (fsep <= 0) {
 			return false;
 		}
-		if (peerFinalized > 0 && localConfirmed < peerFinalized) {
+		if (peerFinalized > 0 && localFinalized < peerFinalized) {
 			// Still replaying history: this node's finalized checkpoint (and thus
 			// its selection seed) is behind the mesh's, so its elected proposer
 			// cannot match the beacons produced at these heights.

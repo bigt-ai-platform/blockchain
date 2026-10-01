@@ -23,27 +23,36 @@ public class FinalizedSelectionSeedGuardTest {
 
     @Test
     public void noFinalizedSeedKeepsWindowOpen() {
-        assertFalse(ServiceBaseCheck.finalizedSeedConverged(0, 39000, 66072),
+        assertFalse(ServiceBaseCheck.finalizedSeedConverged(0, 38992, 66072),
                 "fsep<=0 means no finalized seed: never enforce strict election");
     }
 
     @Test
-    public void laggingNodeKeepsWindowOpen() {
-        // eu2 at the wedge: tip 39000, peers finalized 66072.
-        assertFalse(ServiceBaseCheck.finalizedSeedConverged(4874, 39000, 66072),
-                "confirmed tip below peers' finalized checkpoint must stay lenient");
+    public void laggingFinalityKeepsWindowOpen() {
+        // eu2 at the wedge: its finalized checkpoint is cl 38992 (fsep 4874)
+        // while the mesh has finalized 66072 — the confirmed tip being at the
+        // head does not matter, the SEED comes from the finalized checkpoint.
+        assertFalse(ServiceBaseCheck.finalizedSeedConverged(4874, 38992, 66072),
+                "finalized checkpoint behind the peers' must stay lenient");
+    }
+
+    @Test
+    public void tipAtPeersFinalizedButOwnFinalityBehindStaysLenient() {
+        // The exact trap the confirmed-tip test would have missed.
+        assertFalse(ServiceBaseCheck.finalizedSeedConverged(4874, 38992, 66072),
+                "tip reaching the peer finalized height must not enable strict election while own finality lags");
     }
 
     @Test
     public void convergedNodeEnforcesElection() {
-        assertTrue(ServiceBaseCheck.finalizedSeedConverged(8259, 73032, 66072),
-                "tip at/after peers' finalized checkpoint enforces strict election");
+        assertTrue(ServiceBaseCheck.finalizedSeedConverged(8259, 66072, 66072),
+                "finalized checkpoint at/after the peers' enforces strict election");
     }
 
     @Test
     public void unknownPeerFinalityDoesNotDisableElection() {
         // Without a peer reference we cannot disprove convergence: trust the seed.
-        assertTrue(ServiceBaseCheck.finalizedSeedConverged(8259, 73032, -1),
+        assertTrue(ServiceBaseCheck.finalizedSeedConverged(8259, 66072, -1),
                 "unknown peer finalized length must not permanently relax election");
     }
 }
