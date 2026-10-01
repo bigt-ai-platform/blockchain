@@ -47,6 +47,13 @@ public class OutputService {
 
 	private static final Logger logger = LoggerFactory.getLogger(OutputService.class);
 
+	/**
+	 * A spend-pending claim older than this is stale (its spender block never
+	 * confirmed) and must stop hiding the output. Matches the timeout the
+	 * wallet and block validator already apply in {@code checkSpendpending}.
+	 */
+	private static final long SPEND_PENDING_TIMEOUT_MS = 300_000L;
+
 	@Autowired
 	private NetworkParameters networkParameters;
 	@Autowired
@@ -115,10 +122,14 @@ public class OutputService {
 					continue;
 				// A spend-pending claim held by a still-unconfirmed block makes
 				// the outpoint unavailable: handing it out again lets wallets
-				// build conflicting double-spends once the client-side pending
-				// timeout (2 min) expires. Claims are released on unconfirm
-				// (updateTransactionOutputSpent), so this cannot strand funds.
-				if (output.isSpendPending())
+				// build conflicting double-spends. Claims are normally released
+				// when the spender confirms or is unconfirmed
+				// (updateTransactionOutputSpent), but a spender that never lands
+				// leaves the claim set forever and would strand the output from
+				// every balance/spend path. Expire stale claims the same way the
+				// wallet/validator checkSpendpending does.
+				if (output.isSpendPending()
+						&& (System.currentTimeMillis() - output.getSpendPendingTime()) <= SPEND_PENDING_TIMEOUT_MS)
 					continue;
 				candidates.add(new FreeStandingTransactionOutput(networkParameters, output));
 
