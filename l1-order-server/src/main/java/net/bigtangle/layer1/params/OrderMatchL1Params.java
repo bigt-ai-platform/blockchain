@@ -26,6 +26,7 @@ public class OrderMatchL1Params extends MainNetParams {
                 BlockType.BLOCKTYPE_TRANSFER,
                 BlockType.BLOCKTYPE_BEACON,
                 BlockType.BLOCKTYPE_CROSSTANGLE,
+                BlockType.BLOCKTYPE_TOKEN_CREATION,
                 BlockType.BLOCKTYPE_ORDER_OPEN,
                 BlockType.BLOCKTYPE_ORDER_CANCEL,
                 BlockType.BLOCKTYPE_STAKE,
