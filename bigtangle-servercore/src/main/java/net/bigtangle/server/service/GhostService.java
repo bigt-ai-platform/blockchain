@@ -578,23 +578,33 @@ public class GhostService {
 	 * TRUE LMD reconciliation decision: should the branch ending at
 	 * {@code candidateTip} replace the branch ending at {@code currentTip}?
 	 *
-	 * <p>Per validator, the vote belongs to whichever branch carries its
-	 * HIGHEST-slot attestation (latest vote wins, Ethereum LMD rule). Branch-
-	 * local counting is ambiguous — a validator that switched sides leaves
-	 * votes in BOTH histories, so two branches can each claim 2 of 3 voters
-	 * (observed: 49 adoption reversions). Slot comparison makes the tallies
-	 * globally consistent: a validator contributes to exactly one branch.
+	 * <p>Per validator, its HIGHEST-slot embedded attestation across both
+	 * branches is taken (latest vote wins, Ethereum LMD rule; a validator that
+	 * switched sides leaves copies in BOTH histories, so counting branch-
+	 * locally would let two branches each claim 2 of 3 voters). The vote then
+	 * counts for the branch it NAMES — its {@code beaconBlockHash} relative to
+	 * the reward-chain split ({@link #voteBranchSide}) — NOT for the branch
+	 * carrying the freshest COPY. A proposer embeds whatever gossip it hears,
+	 * so copy-slot attribution let a branch claim every validator by embedding
+	 * their attestations about the OTHER branch: a fake supermajority that
+	 * flip-flopped as embeds starved and re-extended (2026-10-02 ORDER:
+	 * `candidate=0 current=4` and `candidate=4 current=0` on the same node
+	 * minutes apart, confirmed tips oscillating across siblings, finality
+	 * frozen at epoch 2527 with checkpoint attempts at 32–64M of 106.7M).
+	 * A vote targeting shared history, a third branch, or an unknown block
+	 * supports neither side and counts for neither; when the fork point itself
+	 * is not computable (equal/ancestor tips, missing rows, walk bound) the
+	 * historical copy-slot comparison is kept as fallback.
 	 *
 	 * <p>Supermajority of latest votes decides when one side holds it. When
-	 * NEITHER side does — the permanent-deadlock case after a first-wins
-	 * split: each branch carries roughly its own camp's votes, and both
-	 * branches embed the same gossip votes at equal slots, so the tallies TIE
-	 * — the old rule {@code candTally > curTally && supermajority} adopted
-	 * NOTHING and the mesh stayed forked forever (prod three-way split, each
-	 * node confirming a different sibling at chainlength 63965). The tie is
-	 * broken by a deterministic fork-sibling order every node computes
-	 * identically (see {@link #preferCandidate}), so all sides converge on the
-	 * SAME branch; supermajority above still overrides it.
+	 * NEITHER side does — e.g. both branches embed the same gossip votes and
+	 * the tallies TIE — the old rule {@code candTally > curTally &&
+	 * supermajority} adopted NOTHING and the mesh stayed forked forever (prod
+	 * three-way split, each node confirming a different sibling at
+	 * chainlength 63965). The tie is broken by a deterministic fork-sibling
+	 * order every node computes identically (see {@link #preferCandidate}), so
+	 * all sides converge on the SAME branch; supermajority above still
+	 * overrides it.
 	 *
 	 * @return true when the candidate holds strictly more latest-votes than
 	 *         the current branch AND a strict majority of {@code totalValidators},
@@ -615,6 +625,7 @@ public class GhostService {
         if (duty != null && duty.getValidatorKey() != null) {
             selfPk = Utils.HEX.encode(duty.getValidatorKey().getPubKey());
         }
+        ForkPoint fp = forkPointOf(store, currentTip, candidateTip);
         int candTally = 0;
         int curTally = 0;
         java.util.Set<String> all = new java.util.HashSet<>(cur.keySet());
@@ -627,20 +638,55 @@ public class GhostService {
             AttestationData u = cur.get(pk);
             long cs = c != null ? c.getSlot() : Long.MIN_VALUE;
             long us = u != null ? u.getSlot() : Long.MIN_VALUE;
+            // The validator's latest copy — the MAXIMUM slot is independent of
+            // argument order, so both directions of the comparison pick the
+            // same attestation (antisymmetry of the two-pass reconcile).
+            AttestationData latest;
             if (cs > us) {
-                candTally++;
+                latest = c;
             } else if (us > cs) {
+                latest = u;
+            } else if (c != null && u != null) {
+                // Equal slots: the same vote embedded on both branches (the
+                // common gossip case) → either copy, direction decides. Two
+                // DIFFERENT votes at the same slot are equivocation-flavoured
+                // and support neither branch deterministically — count for
+                // neither rather than let copy position break symmetry.
+                Sha256Hash ch = c.getBeaconBlockHash();
+                latest = (ch != null && ch.equals(u.getBeaconBlockHash())) ? c : null;
+            } else {
+                latest = c != null ? c : u;
+            }
+            if (latest == null || latest.getBeaconBlockHash() == null) {
+                continue;
+            }
+            int side;
+            if (fp != null) {
+                side = voteBranchSide(latest.getBeaconBlockHash(), fp, store);
+            } else {
+                // No computable split (equal/ancestor tips, missing rows, or
+                // the walk hit its bound): keep the historical copy-slot
+                // attribution for this pass.
+                side = cs > us ? 1 : (us > cs ? -1 : 0);
+            }
+            if (side > 0) {
+                candTally++;
+            } else if (side < 0) {
                 curTally++;
             }
+            // side == 0: the vote names shared history, a third branch, or an
+            // unknown block — it supports neither side, so the tie (if any)
+            // falls to the deterministic fork order below.
         }
         boolean forkOrder = false;
         // Always consult the deterministic, length-first fork order. It is NOT
-        // gated behind "no supermajority": after a first-wins split the current
-        // branch's vote supermajority is self-referential (each camp's chain
-        // embeds its own attestations), so it can pin the node onto a SHORTER
-        // branch forever (2026-09-25 L0: eu1/eu2 at 64694, eu3 at 65121). A
-        // MATERIAL length lead breaks that deadlock — see forkOrderLengthLead.
-        Boolean preferred = preferCandidate(store, currentTip, candidateTip);
+        // gated behind "no supermajority": direction attribution (above) removed
+        // the copy-freshness self-reference, but the tallies can still tie at
+        // zero when votes name shared history or embeds are partial — and a
+        // TIE must not pin the node onto a SHORTER branch forever (2026-09-25
+        // L0: eu1/eu2 at 64694, eu3 at 65121). A MATERIAL length lead breaks
+        // that deadlock — see forkOrderLengthLead.
+        Boolean preferred = preferCandidate(store, currentTip, candidateTip, fp);
         long curLen = -1L;
         long candLen = -1L;
         try {
@@ -658,18 +704,17 @@ public class GhostService {
                     candTally, curTally, totalValidators, preferred, curLen, candLen);
             return true;
         }
-        // MATERIAL SHORTFALL — the symmetric side of materialLead above. The
-        // tallies compare each validator's HIGHEST-slot attestation EMBEDDED in
-        // each branch, and a branch embeds whatever its proposer gossiped, so a
-        // lagging branch can hold every validator's "latest" slot merely by
-        // including fresher attestations about the OTHER branch. A candidate at
-        // least forkOrderLengthLead blocks behind the confirmed tip therefore
-        // must not win on votes alone: rolling the confirmed chain backward is
-        // always a net loss (observed 2026-09-26 L0 eu1: candidate=3 current=0
-        // adopted cl=64699 over its confirmed 65139 tip → 742-block rollback,
-        // which the forward material-lead rule then had to undo with a
-        // 1187-block reorg). Shortfalls BELOW the lead stay admissible — that
-        // is the "node forked ahead on its own" escape hatch.
+        // MATERIAL SHORTFALL — the symmetric side of materialLead above. A
+        // candidate at least forkOrderLengthLead blocks behind the confirmed
+        // tip must not win on votes alone: rolling the confirmed chain backward
+        // is always a net loss (observed 2026-09-26 L0 eu1: candidate=3
+        // current=0 adopted cl=64699 over its confirmed 65139 tip → 742-block
+        // rollback, which the forward material-lead rule then had to undo with
+        // a 1187-block reorg). Direction attribution removed the copy-freshness
+        // distortion that used to inflate the tallies here, but partial walks
+        // and the fp==null slot fallback can still favour a stale shorter
+        // candidate — the guard stays. Shortfalls BELOW the lead stay
+        // admissible — that is the "node forked ahead on its own" escape hatch.
         if (curLen >= 0 && candLen >= 0 && (curLen - candLen) >= forkOrderLengthLead()) {
             log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt=false (material length shortfall {} → {})",
                     candTally, curTally, totalValidators, preferred, curLen, candLen);
@@ -812,6 +857,104 @@ public class GhostService {
         return new ForkPoint(a, siblingCur, siblingCand);
     }
 
+    /** Store-backed chainlength lookup for {@link #findForkPoint}: -1 when unknown. */
+    private static long chainLengthOf(BlockStoreInterface store, Sha256Hash hash) {
+        try {
+            return store.getRewardChainLength(hash);
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
+    /**
+     * Store-backed reward-parent lookup for {@link #findForkPoint}: the previous
+     * reward-chain block, or {@code null} at genesis / on a read failure.
+     */
+    private static Sha256Hash prevRewardOf(BlockStoreInterface store, Sha256Hash hash) {
+        try {
+            Block b = store.get(hash);
+            if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return null;
+            }
+            RewardInfo ri = new RewardInfo().parseChecked(b.getTransactions().get(0).getData());
+            Sha256Hash prev = ri != null ? ri.getPrevRewardHash() : null;
+            if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
+                return null;
+            }
+            return prev;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The reward-chain fork point of two tips over a store (see {@link #findForkPoint}). */
+    private static ForkPoint forkPointOf(BlockStoreInterface store, Sha256Hash currentTip,
+            Sha256Hash candidateTip) {
+        return findForkPoint(currentTip, candidateTip, h -> chainLengthOf(store, h),
+                h -> prevRewardOf(store, h), FORK_POINT_MAX_STEPS);
+    }
+
+    /**
+     * Which side of the split {@code fp} the vote target {@code target} lies
+     * on: {@code 1} = descends from the candidate's first sibling,
+     * {@code -1} = from the current branch's, {@code 0} = indeterminate (the
+     * target IS the split or a shared ancestor, lives on a third branch, is
+     * absent from the reward chain, or the walk failed).
+     *
+     * <p>This is the DIRECTION of a validator's latest vote — the branch the
+     * vote actually names — as opposed to which branch's history carries the
+     * freshest COPY of it. Attesting to the other camp's head while sitting on
+     * this branch is normal gossip (a proposer embeds whatever it hears), so
+     * copy-slot attribution counted those votes for the embedding branch and
+     * produced fake supermajorities that flip-flopped as embeds starved and
+     * re-extended (2026-10-02 ORDER: same node logging
+     * `candidate=0 current=4` and `candidate=4 current=0` minutes apart while
+     * confirmed tips oscillated across siblings and finality stayed frozen).
+     */
+    private int voteBranchSide(Sha256Hash target, ForkPoint fp, BlockStoreInterface store) {
+        if (target == null || fp == null) {
+            return 0;
+        }
+        if (target.equals(fp.candidateSibling)) {
+            return 1;
+        }
+        if (target.equals(fp.currentSibling)) {
+            return -1;
+        }
+        if (target.equals(fp.split)) {
+            return 0;
+        }
+        long splitLen = chainLengthOf(store, fp.split);
+        long targetLen = chainLengthOf(store, target);
+        if (splitLen < 0 || targetLen < 0) {
+            return 0;
+        }
+        // At/below the split the target is SHARED history: it supports
+        // neither branch. Checked before walking so a stale vote for an old
+        // canonical block does not walk all the way to genesis.
+        if (targetLen <= splitLen) {
+            return 0;
+        }
+        int bound = (int) Math.min(targetLen - splitLen, FORK_POINT_MAX_STEPS) + 1;
+        Sha256Hash cursor = target;
+        for (int steps = 0; steps < bound; steps++) {
+            cursor = prevRewardOf(store, cursor);
+            if (cursor == null) {
+                return 0;
+            }
+            if (cursor.equals(fp.candidateSibling)) {
+                return 1;
+            }
+            if (cursor.equals(fp.currentSibling)) {
+                return -1;
+            }
+            if (cursor.equals(fp.split)) {
+                return 0;
+            }
+        }
+        return 0;
+    }
+
     /**
      * Deterministic preference for {@code candidateTip} over {@code currentTip}
      * when no stake supermajority exists: {@code null} when no order applies
@@ -841,34 +984,8 @@ public class GhostService {
      * </ul>
      */
     private Boolean preferCandidate(BlockStoreInterface store, Sha256Hash currentTip,
-            Sha256Hash candidateTip) {
+            Sha256Hash candidateTip, ForkPoint fp) {
         try {
-            ForkPoint fp = findForkPoint(currentTip, candidateTip,
-                    h -> {
-                        try {
-                            return store.getRewardChainLength(h);
-                        } catch (Exception e) {
-                            return -1L;
-                        }
-                    },
-                    h -> {
-                        try {
-                            Block b = store.get(h);
-                            if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                                return null;
-                            }
-                            RewardInfo ri = new RewardInfo()
-                                    .parseChecked(b.getTransactions().get(0).getData());
-                            Sha256Hash prev = ri != null ? ri.getPrevRewardHash() : null;
-                            if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
-                                return null;
-                            }
-                            return prev;
-                        } catch (Exception e) {
-                            return null;
-                        }
-                    },
-                    FORK_POINT_MAX_STEPS);
             if (fp == null) {
                 return null;
             }
