@@ -51,6 +51,9 @@ public class ValidatorDutyService {
     /** Throttles the degenerate source/target abstention log (per epoch pair). */
     private volatile String lastDegenerateLinkLog = "";
 
+    /** Throttles the same-epoch-conflict abstention log (per epoch/checkpoint pair). */
+    private volatile String lastSameEpochAbstainLog = "";
+
     @Autowired
     private SlotService slotService;
 
@@ -260,6 +263,29 @@ public class ValidatorDutyService {
         return targetEpoch > sourceEpoch;
     }
 
+    /**
+     * Guard rule: within the SAME target epoch neither the target checkpoint
+     * nor the source epoch may change. A boundary reorg can make this node
+     * derive a different checkpoint for an epoch it already signed; that vote
+     * would be equivocation and must be refused/abstained.
+     */
+    static boolean sameEpochConflict(AttestationData previous, AttestationData att) {
+        return previous != null && att != null
+                && att.getTargetEpoch() == previous.getTargetEpoch()
+                && (!java.util.Objects.equals(att.getTargetCheckpoint(), previous.getTargetCheckpoint())
+                    || att.getSourceEpoch() != previous.getSourceEpoch());
+    }
+
+    /**
+     * Guard rule: within the SAME source epoch the source checkpoint may not
+     * change (a reorged justified checkpoint must not be silently re-voted).
+     */
+    static boolean sameSourceEpochConflict(AttestationData previous, AttestationData att) {
+        return previous != null && att != null
+                && att.getSourceEpoch() == previous.getSourceEpoch()
+                && !java.util.Objects.equals(att.getSourceCheckpoint(), previous.getSourceCheckpoint());
+    }
+
     synchronized boolean reserveAttestation(AttestationData att, BlockStoreInterface store) {
         if (att == null || att.getValidatorPubkey() == null || att.getValidatorPubkey().length == 0
                 || att.getBeaconBlockHash() == null || att.getSourceCheckpoint() == null
@@ -281,11 +307,8 @@ public class ValidatorDutyService {
                         || att.getSlot() < previous.getSlot()
                         || att.getSourceEpoch() < previous.getSourceEpoch()
                         || att.getTargetEpoch() < previous.getTargetEpoch()
-                        || (att.getSourceEpoch() == previous.getSourceEpoch()
-                            && !att.getSourceCheckpoint().equals(previous.getSourceCheckpoint()))
-                        || (att.getTargetEpoch() == previous.getTargetEpoch()
-                            && (!att.getTargetCheckpoint().equals(previous.getTargetCheckpoint())
-                                || att.getSourceEpoch() != previous.getSourceEpoch()))
+                        || sameSourceEpochConflict(previous, att)
+                        || sameEpochConflict(previous, att)
                         || (att.getSlot() == previous.getSlot()
                             && !att.getMessageHash().equals(previous.getMessageHash()))) {
                     log.error("Refusing conflicting attestation: slot={} sourceEpoch={} targetEpoch={}",
@@ -299,6 +322,18 @@ public class ValidatorDutyService {
         } catch (Exception e) {
             log.error("Refusing to sign: cannot persist attestation safety record", e);
             return false;
+        }
+    }
+
+    /** The last signed attestation recorded by the guard, or null (read-only preview). */
+    private AttestationData lastSignedAttestation(BlockStoreInterface store) {
+        try {
+            byte[] saved = store.getPosState("duty",
+                    "attestation_guard_" + Sha256Hash.of(validatorKey.getPubKey()));
+            return saved == null ? null : Json.jsonmapper().readValue(saved, AttestationData.class);
+        } catch (Exception e) {
+            // Treat as absent: reserveAttestation remains the authority.
+            return null;
         }
     }
 
@@ -656,6 +691,27 @@ public class ValidatorDutyService {
             // in the STAKE deposit) so attestations verify against the on-chain
             // key and can be aggregated.
             att.setBlsPubkey(RandaoService.blsPubkey(validatorKey));
+
+            // SAME-EPOCH REORG ABSTENTION: a boundary reorg can make this node
+            // derive a different target checkpoint for a target epoch it has
+            // already signed (or move the justified source within the epoch).
+            // The guard MUST refuse that vote — re-signing it would be
+            // equivocation — so pre-screen against the last signed record and
+            // abstain quietly until the epoch advances instead of emitting a
+            // guard error every slot for the rest of the epoch.
+            AttestationData lastSigned = lastSignedAttestation(store);
+            if (lastSigned != null
+                    && (sameEpochConflict(lastSigned, att) || sameSourceEpochConflict(lastSigned, att))) {
+                String pair = att.getSourceEpoch() + "->" + att.getTargetEpoch() + ":"
+                        + Utils.HEX.encode(targetCheckpoint.getBytes());
+                if (!pair.equals(lastSameEpochAbstainLog)) {
+                    lastSameEpochAbstainLog = pair;
+                    log.info("Abstaining from attestation slot {}: the epoch {}-{} link conflicts with the "
+                            + "last signed record (boundary/source changed by a reorg) — waiting for the "
+                            + "epoch to advance", slot, att.getSourceEpoch(), att.getTargetEpoch());
+                }
+                return;
+            }
 
             if (!reserveAttestation(att, store)) {
                 return;

@@ -88,6 +88,34 @@ public class PosConsensusHardeningTest {
         assertFalse(ValidatorDutyService.linkIsSignable(0, 0));
     }
 
+    @Test
+    public void sameEpochConflictDetectsChangedTargetOrSource() {
+        AttestationData previous = signingVote(100, 2, 3, 7); // sourceCheckpoint = h(2)
+        // Identical link content: no conflict.
+        assertFalse(ValidatorDutyService.sameEpochConflict(previous, signingVote(101, 2, 3, 7)));
+        // Same target epoch, different target checkpoint: conflict (boundary reorg).
+        assertTrue(ValidatorDutyService.sameEpochConflict(previous, signingVote(102, 2, 3, 8)));
+        // Same target epoch, source advanced within the epoch: conflict.
+        assertTrue(ValidatorDutyService.sameEpochConflict(previous, signingVote(103, 3, 3, 7)));
+        // Different target epoch is never a same-epoch conflict.
+        assertFalse(ValidatorDutyService.sameEpochConflict(previous, signingVote(104, 3, 4, 9)));
+    }
+
+    @Test
+    public void sameSourceEpochConflictDetectsChangedSourceCheckpoint() {
+        AttestationData previous = signingVote(100, 2, 3, 7); // sourceCheckpoint = h(2)
+        AttestationData same = signingVote(101, 2, 3, 7);     // sourceCheckpoint = h(2)
+        assertFalse(ValidatorDutyService.sameSourceEpochConflict(previous, same));
+        // Same source epoch, reorged justified source checkpoint: conflict.
+        AttestationData changed = signingVote(102, 2, 4, 9);
+        changed.setSourceCheckpoint(h(5));
+        assertTrue(ValidatorDutyService.sameSourceEpochConflict(previous, changed));
+        // A later source epoch is not the same-source rule.
+        AttestationData later = signingVote(103, 3, 4, 9);
+        later.setSourceCheckpoint(h(5));
+        assertFalse(ValidatorDutyService.sameSourceEpochConflict(previous, later));
+    }
+
     private static AttestationData signingVote(long slot, long sourceEpoch, long targetEpoch, int target) {
         AttestationData vote = att(slot, sourceEpoch, targetEpoch, h((int) slot), h(target));
         vote.setSourceCheckpoint(h((int) sourceEpoch));
