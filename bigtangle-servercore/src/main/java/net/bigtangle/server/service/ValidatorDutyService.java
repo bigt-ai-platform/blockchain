@@ -246,6 +246,48 @@ public class ValidatorDutyService {
         }
     }
 
+    synchronized boolean reserveAttestation(AttestationData att, BlockStoreInterface store) {
+        if (att == null || att.getValidatorPubkey() == null || att.getValidatorPubkey().length == 0
+                || att.getBeaconBlockHash() == null || att.getSourceCheckpoint() == null
+                || att.getTargetCheckpoint() == null || att.getSlot() < 0 || att.getSourceEpoch() < 0
+                || att.getTargetEpoch() < att.getSourceEpoch()) {
+            return false;
+        }
+        String key = "attestation_guard_" + Sha256Hash.of(att.getValidatorPubkey());
+        try {
+            byte[] saved = store.getPosState("duty", key);
+            if (saved == null) {
+                if (store.getPosState("duty", "attested") != null) {
+                    log.error("Refusing to sign: legacy duty history requires epoch-level signing-history migration");
+                    return false;
+                }
+            } else {
+                AttestationData previous = Json.jsonmapper().readValue(saved, AttestationData.class);
+                if (!java.util.Arrays.equals(previous.getValidatorPubkey(), att.getValidatorPubkey())
+                        || att.getSlot() < previous.getSlot()
+                        || att.getSourceEpoch() < previous.getSourceEpoch()
+                        || att.getTargetEpoch() < previous.getTargetEpoch()
+                        || (att.getSourceEpoch() == previous.getSourceEpoch()
+                            && !att.getSourceCheckpoint().equals(previous.getSourceCheckpoint()))
+                        || (att.getTargetEpoch() == previous.getTargetEpoch()
+                            && (!att.getTargetCheckpoint().equals(previous.getTargetCheckpoint())
+                                || att.getSourceEpoch() != previous.getSourceEpoch()))
+                        || (att.getSlot() == previous.getSlot()
+                            && !att.getMessageHash().equals(previous.getMessageHash()))) {
+                    log.error("Refusing conflicting attestation: slot={} sourceEpoch={} targetEpoch={}",
+                            att.getSlot(), att.getSourceEpoch(), att.getTargetEpoch());
+                    return false;
+                }
+            }
+            store.savePosState("duty", key, Json.jsonmapper().writeValueAsBytes(att));
+            store.commitDatabaseBatchWrite();
+            return true;
+        } catch (Exception e) {
+            log.error("Refusing to sign: cannot persist attestation safety record", e);
+            return false;
+        }
+    }
+
     private void recordAttested(long slot, Sha256Hash head, Sha256Hash target, BlockStoreInterface store) {
         lastAttestedSlot = slot;
         lastAttestedHead = head;
@@ -569,9 +611,6 @@ public class ValidatorDutyService {
                 log.warn("Slashing protection: refusing to re-attest slot {} with different content", slot);
                 return;
             }
-            // Record BEFORE signing (same crash-safety rationale as proposals).
-            recordAttested(slot, beaconHead, targetCheckpoint, store);
-
             AttestationData att = new AttestationData();
             att.setSlot(slot);
             att.setEpoch(epoch);
@@ -586,6 +625,11 @@ public class ValidatorDutyService {
             // in the STAKE deposit) so attestations verify against the on-chain
             // key and can be aggregated.
             att.setBlsPubkey(RandaoService.blsPubkey(validatorKey));
+
+            if (!reserveAttestation(att, store)) {
+                return;
+            }
+            recordAttested(slot, beaconHead, targetCheckpoint, store);
 
             // BLS signature covers the FULL attestation message (slot, epoch,
             // checkpoints, head, pubkeys), so it is verifiable end-to-end.

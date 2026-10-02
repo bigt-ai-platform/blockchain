@@ -1,3 +1,211 @@
+# 2026-10-02: ORDER rollout stopped on conflicting finalized roots
+
+Status: **blocked on a consensus-safety decision**. Do not reset databases,
+clear checkpoints, or force a reorg across finalized history to finish this rollout.
+
+## Confirmed Signing Defect: 2026-10-02
+
+Read-only queries of `pos_state` service `attestation` on ordereu1 and ordereu3
+found records from all five validators targeting BOTH conflicting epoch-2528
+roots at different slots. Counts alone are not validated quorum certificates.
+Two actual votes from the SAME validator were extracted and cryptographically
+verified using `AttestationData.verifySignature()`:
+
+| Slot | Source Epoch | Target Epoch | Target Root |
+| --- | --- | --- | --- |
+| 21502434 | 2527 | 2528 | `9a89f5d97b725c7d079722091ef4e1f8f3bd007cf201d6eb0d804e9df215af2a` |
+| 21502656 | 2527 | 2528 | `2cd905fd1123497154b27a6fc135c9daf02e8ef853f3d1d7c30629aa34f21e03` |
+
+Both signatures verified, both public validator identities match, and both BLS
+keys match the currently registered key of that validator (activatedEpoch=0).
+Evidence files: `/tmp/order-conflicting-votes-735a9853.json` and
+`/tmp/order-registered-validators-735a9853.json`. These contain public signed
+votes and public validator records, not private keys. This proves that an
+actual validator signed conflicting target roots, but does not establish the
+full historical quorum/inclusion sequence that finalized each branch.
+
+Cause: `ValidatorDutyService.mayAttest` restricted slot reuse, but allowed
+changing a target checkpoint in a later slot of the SAME target epoch.
+`SlashingService` intentionally disables cross-slot same-target-epoch and
+surround-vote detection, so these conflicts did not produce slashing alerts.
+Changing those consensus slashing rules now could slash existing validators;
+they are not changed by this fix.
+
+Local prevention: `reserveAttestation` now durably reserves the full unsigned
+message before signing, keyed by validator identity. It refuses target changes
+within an epoch, source/target epoch regressions, changed content in a reused
+slot, inconsistent source roots, and storage read/write/commit failures.
+It permits subsequent heads voting the same source/target and forward epoch
+progression. Legacy validators with only a slot-level duty record fail closed:
+their signing history must be migrated before enabling this version. Do NOT
+erase duty records to bypass this requirement or deploy this as an automatic
+recovery of the existing production split. Multiple processes sharing a
+validator key/database are not supported by this service-level guard.
+
+Validation: 38 `PosConsensusHardeningTest` tests passed after a clean build;
+the PostgreSQL reconnect regression passed; the combined checkpoint, validator
+duty, restart, vote-direction and reorg suite passed 56 tests. Logs:
+`/tmp/order-signing-guard-clean.log`, `/tmp/order-signing-guard-postgres.log`,
+`/tmp/order-signing-neighbors.log`. The first test draft failed because the new
+guard API did not exist, then a fixture exception package was corrected; those
+runs are not claimed as a behavioral red/green reproduction. The signed live
+vote pair is the direct evidence of the original behavior.
+
+This signing patch is local only, not in the earlier test/deployed images.
+Its production migration and full multi-node runtime gate remain outstanding.
+Repairing the live network requires an explicitly agreed recovery checkpoint,
+backups, and preservation/migration of signing history; neither root can be
+selected solely by process count or the presence of some valid signatures.
+
+## Latest Live Check: 2026-10-02 11:32 UTC
+
+Reran `../bigtai/check/checkchains.sh`. L0 and SOCIAL progress and agree;
+Kafka is healthy. ORDER remains stalled in finality at 20224. The checker
+omitted two deployed ORDER validators; its built-in registry now includes:
+
+- ordereu4: s1001:8088, `l1-order-server-1`, social-pg database
+  `ordermatch_ordereu4`.
+- ordereu5: s2001:8087, `l1-order-server-1`, l0-pg database
+  `ordermatch_ordereu5`.
+
+The actual five-validator split is ordereu1/2/4 finalized on `9a89f5d9...`,
+versus ordereu3/5 on `2cd905fd...` (full hashes below). All five advertise the
+same five active, unslashed validators. Recent Casper logs show
+`votedStake=64000000/160000000 (need 106666666)`. Even all three validators
+on one side provide only 96000000, below the four-validator quorum. Sync logs
+explicitly refuse the conflicting finalized root. More restarts alone cannot
+resolve this safety conflict; a majority of node processes is not a certificate.
+
+Validation of the registry correction: `bash -n` passed; the ORDER-only rerun
+checked all five APIs and databases successfully, then correctly failed with
+7 critical findings and 6 warnings. Confirmed heights were 20255..20393;
+ordereu4 was also 73 blocks behind. The full check additionally reported
+s2001 disk usage at 85%. Log: `/tmp/order-five-node-check-735a9853.log`.
+Six hours of retained container logs did not reveal the epoch-2528 finalization
+or rewrite event. No production containers, checkpoints, or databases were
+modified during this follow-up. Recovery remains blocked on validating the
+canonical finalized history, not on Kafka or API availability.
+
+## Changes And Validation
+
+- Upstream `b2d3301f3` attributes reconciliation votes to the branch named by
+  the attestation, not the branch embedding its freshest copy.
+- Local `ServiceBaseConfirmation.checkSum()` now gates the full token-output
+  audit on TRACE rather than DEBUG. The earlier live chain-driver stack was
+  blocked in this audit's PostgreSQL query.
+- `VoteDirectionReconcileTest`: 2 tests passed using a disposable PostgreSQL
+  database. `ServiceBaseConfirmationAuditTest`: 1 test passed, proving DEBUG
+  skips the audit and TRACE invokes it.
+- Published `ghcr.io/bigt-ai-platform/l1-order-server:fix-order-b2d3301-trace-20261002`.
+  Registry digest: `sha256:00d1e081602e5362df3775c1e39f870e51e13abb924800731668ada0e326f0e0`.
+  Running image ID: `sha256:c7930a3c2fa502503f78e81a8934ba0faf1441f1d9f6b5caff22545c12a31dd9`.
+- Rolled out to ordereu1, then ordereu2, via `prod-order.sh up-one`, preserving
+  JVM options, validator keystore mounts, API credentials, genesis and databases.
+  Both passed readiness, HTTPS, image verification and pre-restart height catch-up.
+  ordereu1 temporarily reorganized to 20218 before catching up to 20274.
+- ordereu3 was **not upgraded** and remains on `0.6.64`. No database reset,
+  checkpoint edit, Kafka purge or finality override was performed.
+
+## Observed Safety Blocker
+
+Before rollout all three APIs reported finalized height 20216 with root
+`0a72b8483765e15400bd7b7c9dfbd938e7fadf8a1944b4d3aac376c0d80dd002`.
+After the second node's rollout, repeated API reads showed:
+
+| Node | Confirmed Height | Finalized Height | Finalized Root |
+| --- | --- | --- | --- |
+| ordereu1 | 20277 | 20224 | `9a89f5d97b725c7d079722091ef4e1f8f3bd007cf201d6eb0d804e9df215af2a` |
+| ordereu2 | 20277 | 20224 | `9a89f5d97b725c7d079722091ef4e1f8f3bd007cf201d6eb0d804e9df215af2a` |
+| ordereu3 | 20241 | 20224 | `2cd905fd1123497154b27a6fc135c9daf02e8ef853f3d1d7c30629aa34f21e03` |
+
+Direct `txreward` reads from s1001/social-pg databases `ordermatch` and
+`ordermatch_ordereu3` confirmed those different hashes are locally confirmed at
+20224; both databases still agree at 20216. This is not merely different tip
+heights or a transient API response. The cause of conflicting finalization has
+not yet been established; the passing vote-direction tests do not prove Casper
+finality safety.
+
+The rollout is stopped, consistent with the finalized-root agreement gate in
+`helper/prod/upgrade.sh`. Preserve both histories and investigate checkpoint
+certificates, validator votes and finalization rules before choosing a recovery
+checkpoint. Majority node count alone is not proof of a valid finalized root.
+
+## Local Root-Cause Reproduction And Prevention
+
+`CasperService.repairStaleCheckpoint()` could replace a checkpoint's block hash
+with a confirmed sibling while retaining `justified=true,finalized=true`.
+Finality votes for one hash do not authorize another hash. The store-aware
+finalized lookup could also hide the conflicting anchor by selecting an older
+confirmed checkpoint. These are reproduced code defects; the available live
+logs did not establish that this exact path caused the production 20224 split.
+
+The local patch refuses to rewrite finalized checkpoints, retains their anchor
+even when off-chain, clears justification when replacing an unfinalized
+checkpoint, and blocks further on-chain finalization while its finalized anchor
+is unconfirmed. This prevents unsafe state transfer; it does not automatically
+recover an already-conflicting finalized history. It is NOT deployed or pushed.
+
+Validation on 2026-10-02:
+
+- Two deterministic sibling-repair regressions failed before the fix and passed
+  afterward. The completed `StaleCheckpointRepairTest` has six passing tests,
+  including refusal to finalize a confirmed child across conflicting finality.
+- `FinalitySurvivesRestartIT.testRestartCannotTransferFinalityToConfirmedSibling`
+  uses PostgreSQL checkpoint persistence, conflicting stored sibling rows, and
+  repeated restore. It preserves the original finalized hash. This is a stored
+  conflict fixture, not a simulation of independently formed quorum certificates.
+- Neighboring restart, reorg-guard, vote-direction, and consensus-hardening tests
+  passed (48 consensus tests across the focused runs).
+- A local-only ORDER image, `test-finality-735a9853`, contains the safety patch.
+  Image ID: `sha256:8792aada0b4a817a4ac5f79e626ff64d9ba62355c6fad74b761007ca7a91243a`.
+- The first mesh run replayed stale ORDER Kafka traffic and the trade failed
+  during funding. `testnodes.sh` sourced Kafka's L0 default before selecting the
+  ORDER lane. The harness now selects the lane first. A clean rerun created all
+  three ORDER topics and `RemoteOrderIT#testCreateTokenAndTrade` passed, including
+  token issuance, matching orders, and seller payout.
+- Three nodes, PostgreSQL mapping `0,1,0`, 12-second slots, and 640 MB heaps:
+  retained-state restart preserved finalized blocks at heights 8 and 16 on all
+  nodes. `relfinality 3 360` passed for every node. All then reported confirmed
+  height 33, finalized height 24, root
+  `3fca47deac57b2caa70ce2cf63e128fdfa77ebd2555be18cb8ded03fe8e0a715`.
+  Old checkpoint rows are normally pruned below finalized epoch minus one;
+  retained rows and the original confirmed block hashes were checked separately.
+- Full `testnodes.sh verify` is NOT green: ORDER does not expose
+  `getOptimisticFinality` (errorcode 100), so justified/vote telemetry validation
+  remains blocked. Root agreement and spread/common-height hash checks passed
+  before that gate failed. No threshold was relaxed or gate disabled.
+
+Reproduction commands (local test environment only):
+
+```bash
+TAG=test-finality-735a9853 helper/deploy.sh --module l1-order-server
+export CHAIN=ordermatch
+export IMAGE=ghcr.io/bigt-ai-platform/l1-order-server:test-finality-735a9853
+export WORKDIR=/tmp/finality-mesh-735a9853 CONTAINER_PREFIX=finality735-
+export DB_PREFIX=finality735 PER_NODE_PG=1 PGSET=0,1,0 PG_PORT_BASE=24533 XMX=640m
+export TESTWALLET_SEED=0101010101010101010101010101010101010101010101010101010101010101
+# Fresh up wipes only this mesh's test databases and local ORDER Kafka topics.
+helper/prod/testnodes.sh up
+helper/prod/testnodes.sh stake
+mvn -B -pl layer0-server -am -Dtest=RemoteOrderIT#testCreateTokenAndTrade \
+  -Dsurefire.failIfNoSpecifiedTests=false -Dnet.params=main \
+  -Dserver.url=http://127.0.0.1:8281/ -Dl1.url=http://127.0.0.1:8281/ test
+helper/prod/testnodes.sh finality 16 420
+NO_WIPE=1 helper/prod/testnodes.sh up
+helper/prod/testnodes.sh relfinality 3 360
+helper/prod/testnodes.sh verify
+```
+
+Logs: `/tmp/checkpoint-root-repro.log`, `/tmp/checkpoint-root-fixed.log`,
+`/tmp/checkpoint-guard.log`, `/tmp/checkpoint-restart.log`,
+`/tmp/checkpoint-neighbors.log`, `/tmp/finality-remoteorder-clean.log`, and
+`/tmp/finality-mesh-*.log`. The disposable mesh's keys/genesis and checkpoint
+snapshots remain under `/tmp/finality-mesh-735a9853`; databases are retained in
+the stopped `finality735-pg-0` and `finality735-pg-1` containers. Start those
+containers before using `NO_WIPE=1` to resume this retained run.
+
+---
+
 # BUG: L0 chain forks ~50% of beacons (non-chain `BLOCKTYPE_BEACON` / `depth=-1`)
 
 Status: **open** — investigated, partial fixes attempted and reverted from production.

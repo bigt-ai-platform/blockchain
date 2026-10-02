@@ -429,13 +429,13 @@ ensure_kafka() {
     # but the broker config is a mounted server.properties — the old
     # `--override` CLI flags are rejected by the image entrypoint and the
     # 1 MB broker default used to silently drop full batch blocks (mesh fork).
-    # shellcheck disable=SC1091
-    source "${ROOT}/helper/kafka-local.sh"
     export KAFKA_CONTAINER="${KAFKA_CONTAINER:-bt4-kafka}" KAFKA_HOST_PORT=9092
     case "${CHAIN:-L0}" in
         ordermatch) export KAFKA_CHAINS="${KAFKA_CHAINS:-ordermatch}" ;;
         *) export KAFKA_CHAINS="${KAFKA_CHAINS:-L0}" ;;
     esac
+    # shellcheck disable=SC1091
+    source "${ROOT}/helper/kafka-local.sh"
     # Retained-state mode keeps offsets (restart-from-long-lived-state);
     # default recreates topics so each run starts hermetic.
     export KAFKA_FRESH_TOPICS="$([ "${NO_WIPE:-0}" = "1" ] && echo 0 || echo 1)"

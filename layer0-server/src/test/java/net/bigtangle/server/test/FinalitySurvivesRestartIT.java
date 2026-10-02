@@ -156,6 +156,51 @@ public class FinalitySurvivesRestartIT extends AbstractIntegrationTest {
      * the restored state.
      */
     @Test
+    public void testRestartCannotTransferFinalityToConfirmedSibling() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        Block previous = genesis;
+        Sha256Hash originalBoundary = null;
+        Sha256Hash confirmedBoundary = null;
+        long boundaryLength = networkParameters.getSlotsPerEpoch();
+        for (long chainLength = 1; chainLength <= boundaryLength + 1; chainLength++) {
+            Block confirmed = Block.createBlock(networkParameters, previous, previous);
+            confirmed.setBlockType(net.bigtangle.core.BlockType.BLOCKTYPE_BEACON);
+            net.bigtangle.core.RewardInfo reward = new net.bigtangle.core.RewardInfo(
+                    previous.getHash(), new java.util.HashSet<>(), chainLength);
+            net.bigtangle.core.Transaction transaction = new net.bigtangle.core.Transaction(networkParameters);
+            transaction.setData(reward.toByteArray());
+            confirmed.addTransaction(transaction);
+            store.put(confirmed);
+            store.insertReward(confirmed.getHash(), previous.getHash(), chainLength);
+            store.updateRewardConfirmed(confirmed.getHash(), true);
+            if (chainLength == boundaryLength) {
+                confirmedBoundary = confirmed.getHash();
+                Block sibling = Block.createBlock(networkParameters, previous, genesis);
+                sibling.setBlockType(net.bigtangle.core.BlockType.BLOCKTYPE_BEACON);
+                sibling.addTransaction(transaction);
+                store.put(sibling);
+                store.insertReward(sibling.getHash(), previous.getHash(), chainLength);
+                originalBoundary = sibling.getHash();
+            }
+            previous = confirmed;
+        }
+        assertNotNull(originalBoundary);
+        assertTrue(!originalBoundary.equals(confirmedBoundary));
+        String checkpoint = originalBoundary + ",true,true";
+        store.savePosState("casper", "ckpt_1", checkpoint.getBytes(StandardCharsets.UTF_8));
+        store.commitDatabaseBatchWrite();
+
+        restartNode();
+        assertCheckpoint(casperService.getLastFinalizedCheckpoint(store), 1, originalBoundary);
+        assertEquals(checkpoint, new String(store.getPosState("casper", "ckpt_1"), StandardCharsets.UTF_8));
+        assertEquals(confirmedBoundary, casperService.epochBoundaryHash(1, store));
+
+        restartNode();
+        assertCheckpoint(casperService.getLastFinalizedCheckpoint(store), 1, originalBoundary);
+        assertEquals(checkpoint, new String(store.getPosState("casper", "ckpt_1"), StandardCharsets.UTF_8));
+    }
+
+    @Test
     public void testFinalizedCheckpointSurvivesRestart() throws Exception {
         List<Block> chainA = new ArrayList<>();
         Block aHead = buildChain(6, chainA);

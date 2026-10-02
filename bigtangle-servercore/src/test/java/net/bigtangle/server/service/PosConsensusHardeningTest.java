@@ -22,6 +22,81 @@ import net.bigtangle.core.StakeRecord;
 
 public class PosConsensusHardeningTest {
 
+    @Test
+    public void signingGuardRetainsTargetAcrossSlotsAndRestart() {
+        DutyStore store = new DutyStore();
+        ValidatorDutyService duty = new ValidatorDutyService();
+        assertTrue(duty.reserveAttestation(signingVote(100, 2, 3, 7), store.proxy()));
+        assertTrue(duty.reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
+        assertFalse(duty.reserveAttestation(signingVote(102, 2, 3, 8), store.proxy()));
+        ValidatorDutyService restarted = new ValidatorDutyService();
+        assertFalse(restarted.reserveAttestation(signingVote(103, 2, 3, 8), store.proxy()));
+        assertTrue(restarted.reserveAttestation(signingVote(104, 3, 4, 9), store.proxy()));
+    }
+
+    @Test
+    public void signingGuardRejectsEpochRegressionAndChangedSlotContent() {
+        DutyStore store = new DutyStore();
+        ValidatorDutyService duty = new ValidatorDutyService();
+        AttestationData original = signingVote(100, 2, 3, 7);
+        assertTrue(duty.reserveAttestation(original, store.proxy()));
+        assertTrue(duty.reserveAttestation(original, store.proxy()));
+        assertFalse(duty.reserveAttestation(signingVote(100, 1, 3, 7), store.proxy()));
+        assertFalse(duty.reserveAttestation(signingVote(101, 1, 4, 8), store.proxy()));
+        assertFalse(duty.reserveAttestation(signingVote(101, 2, 2, 8), store.proxy()));
+        assertFalse(duty.reserveAttestation(signingVote(99, 2, 3, 7), store.proxy()));
+    }
+
+    @Test
+    public void signingGuardFailsClosedOnStorageErrors() {
+        for (String operation : List.of("getPosState", "savePosState", "commitDatabaseBatchWrite")) {
+            DutyStore store = new DutyStore();
+            store.failedOperation = operation;
+            assertFalse(new ValidatorDutyService().reserveAttestation(signingVote(100, 2, 3, 7), store.proxy()),
+                    operation + " must not permit signing");
+        }
+    }
+
+    @Test
+    public void signingGuardRequiresMigrationOfLegacyDutyHistory() {
+        DutyStore store = new DutyStore();
+        store.records.put("duty/attested", "100:old-head:old-target".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertFalse(new ValidatorDutyService().reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
+    }
+
+    private static AttestationData signingVote(long slot, long sourceEpoch, long targetEpoch, int target) {
+        AttestationData vote = att(slot, sourceEpoch, targetEpoch, h((int) slot), h(target));
+        vote.setSourceCheckpoint(h((int) sourceEpoch));
+        vote.setValidatorPubkey(new byte[] { 1, 2, 3 });
+        return vote;
+    }
+
+    private static class DutyStore implements java.lang.reflect.InvocationHandler {
+        private final java.util.Map<String, byte[]> records = new java.util.HashMap<>();
+        private String failedOperation;
+
+        net.bigtangle.store.BlockStoreInterface proxy() {
+            return (net.bigtangle.store.BlockStoreInterface) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] { net.bigtangle.store.BlockStoreInterface.class }, this);
+        }
+
+        @Override
+        public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] arguments) throws Throwable {
+            if (method.getName().equals(failedOperation)) {
+                throw new IllegalStateException("storage unavailable");
+            }
+            return switch (method.getName()) {
+                case "getPosState" -> records.get(arguments[0] + "/" + arguments[1]);
+                case "savePosState" -> {
+                    records.put(arguments[0] + "/" + arguments[1], (byte[]) arguments[2]);
+                    yield null;
+                }
+                case "commitDatabaseBatchWrite" -> null;
+                default -> throw new UnsupportedOperationException(method.getName());
+            };
+        }
+    }
+
     private static AttestationData att(long slot, long sourceEpoch, long targetEpoch,
             Sha256Hash head, Sha256Hash target) {
         AttestationData a = new AttestationData();

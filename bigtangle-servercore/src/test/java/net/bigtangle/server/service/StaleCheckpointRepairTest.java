@@ -39,9 +39,8 @@ import net.bigtangle.store.BlockStoreInterface;
  * anchor. Nothing on the confirmed chain descends from it, so every subsequent
  * reorg and justification was refused and finality froze (lag 128+).
  *
- * <p>These tests pin the three parts of the fix: repair of a stale checkpoint,
- * confirmed-chain filtering of the anchor lookups, and the refusal to
- * justify/finalize a checkpoint that is not on the confirmed chain.
+ * <p>Stale unfinalized checkpoints can be repaired only with fresh justification.
+ * Finalized hashes remain immutable, and conflicting finality blocks progress.
  */
 public class StaleCheckpointRepairTest {
 
@@ -71,13 +70,73 @@ public class StaleCheckpointRepairTest {
     // ---- repair: a cached boundary sibling is re-rooted to the confirmed one
 
     @Test
+    public void finalizedCheckpointCannotBeTransferredToASibling() {
+        store.useBranch("a", 2 * spe, 3 * spe);
+        CasperService.Checkpoint checkpoint = casper.ensureCheckpoint(2L, bs);
+        checkpoint.justified = true;
+        checkpoint.finalized = true;
+        store.posState.put("casper/ckpt_2", (staleBoundary + ",true,true")
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        store.useBranch("b", 2 * spe, 3 * spe);
+        casper.repairStaleCheckpoints(bs);
+
+        assertEquals(staleBoundary, checkpoint.getBlockHash(),
+            "finality is bound to a hash, not merely an epoch or chainlength");
+        assertEquals(staleBoundary + ",true,true", new String(store.posState.get("casper/ckpt_2"),
+            java.nio.charset.StandardCharsets.UTF_8));
+        assertSame(checkpoint, casper.getLastFinalizedCheckpoint(bs),
+            "the reorg guard must retain the recorded finalized anchor");
+    }
+
+    @Test
+    public void replacementBoundaryNeedsItsOwnJustification() {
+        store.useBranch("a", 2 * spe, 3 * spe);
+        CasperService.Checkpoint checkpoint = casper.ensureCheckpoint(2L, bs);
+        checkpoint.justified = true;
+
+        store.useBranch("b", 2 * spe, 3 * spe);
+        CasperService.Checkpoint replacement = casper.ensureCheckpoint(2L, bs);
+
+        assertEquals(confirmedBoundary, replacement.getBlockHash());
+        assertFalse(replacement.justified, "votes for the old hash cannot justify the replacement");
+        assertFalse(replacement.finalized);
+    }
+
+    @Test
+    public void conflictingFinalizedAnchorBlocksFurtherFinalization() throws Exception {
+        String activation = System.getProperty("net.bigtangle.pos.attestationActivation");
+        System.setProperty("net.bigtangle.pos.attestationActivation", "1");
+        try {
+            store.useBranch("a", 2 * spe, 3 * spe);
+            CasperService.Checkpoint parent = casper.ensureCheckpoint(2L, bs);
+            parent.justified = true;
+            parent.finalized = true;
+            store.useBranch("b", 2 * spe, 4 * spe);
+            CasperService.Checkpoint target = casper.ensureCheckpoint(3L, bs);
+            target.justified = true;
+
+            casper.finalizeCheckpoint(3L, bs);
+
+            assertFalse(target.finalized, "a confirmed target cannot bypass conflicting finalized history");
+            assertEquals(staleBoundary, parent.getBlockHash());
+            assertSame(parent, casper.getLastFinalizedCheckpoint(bs));
+        } finally {
+            if (activation == null) {
+                System.clearProperty("net.bigtangle.pos.attestationActivation");
+            } else {
+                System.setProperty("net.bigtangle.pos.attestationActivation", activation);
+            }
+        }
+    }
+
+    @Test
     public void staleCachedCheckpointIsReRootedToConfirmedBoundary() {
         // Phase A: the node confirmed branch A (the sibling won the race here).
         store.useBranch("a", 2 * spe, 3 * spe);
         CasperService.Checkpoint cp = casper.ensureCheckpoint(2L, bs);
         assertEquals(staleBoundary, cp.getBlockHash(), "boundary derived from branch A");
         cp.justified = true;
-        cp.finalized = true;
 
         // Phase B: fork choice adopted branch B, whose block at the same
         // chainlength is a DIFFERENT sibling. Branch A is no longer confirmed.
@@ -87,14 +146,8 @@ public class StaleCheckpointRepairTest {
         assertSame(cp, repaired, "repair mutates the cached checkpoint, it does not replace it");
         assertEquals(confirmedBoundary, repaired.getBlockHash(),
                 "checkpoint must name the boundary this node confirms");
-        assertTrue(repaired.justified, "justified flag survives the re-root");
-        assertTrue(repaired.finalized, "finalized flag survives the re-root (no finality regression)");
-
-        // Fork choice must now root on the confirmed boundary.
-        CasperService.Checkpoint anchor = casper.getLastFinalizedCheckpoint(bs);
-        assertEquals(2L, anchor.getEpoch());
-        assertEquals(confirmedBoundary, anchor.getBlockHash(),
-                "the finalized anchor must never be the orphaned sibling");
+        assertFalse(repaired.justified, "replacement requires new votes");
+        assertFalse(repaired.finalized, "repair cannot create finality");
 
         // ...and the repair is persisted, so a restart cannot resurrect it.
         byte[] savedBytes = store.posState.get("casper/ckpt_2");
@@ -104,11 +157,10 @@ public class StaleCheckpointRepairTest {
                 "persisted ckpt_2 was: " + saved);
     }
 
-    // ---- anchor lookups: never return an off-chain checkpoint, even before
-    //      (or without) the repair being able to derive a replacement
+    // ---- anchor lookups: retain finalized history even across a conflict
 
     @Test
-    public void anchorLookupsSkipAnOffChainFinalizedCheckpoint() {
+    public void finalizedAnchorIsRetainedEvenWhenOffChain() {
         // Epoch 2 really finalized on the confirmed chain.
         store.useBranch("b", 2 * spe, 3 * spe);
         CasperService.Checkpoint cp2 = casper.ensureCheckpoint(2L, bs);
@@ -127,21 +179,21 @@ public class StaleCheckpointRepairTest {
         cp3.finalized = true;
 
         CasperService.Checkpoint finalized = casper.getLastFinalizedCheckpoint(bs);
-        assertEquals(2L, finalized.getEpoch(),
-                "an orphaned finalized checkpoint must not be the fork-choice anchor");
-        assertEquals(confirmedBoundary, finalized.getBlockHash());
+        assertEquals(3L, finalized.getEpoch(),
+            "a conflicting chain must not lower the recorded finality floor");
+        assertEquals(orphan, finalized.getBlockHash());
 
         CasperService.Checkpoint justified = casper.getJustifiedCheckpoint(bs);
         assertEquals(2L, justified.getEpoch(),
                 "an orphaned justified checkpoint must not be the vote source");
 
-        // Once the chain moves past the boundary, the sweep re-roots it.
+        // A derivable replacement still cannot change finalized history.
         store.useBranch("b", 2 * spe, 4 * spe);
         casper.repairStaleCheckpoints(bs);
         CasperService.Checkpoint healed = casper.getLastFinalizedCheckpoint(bs);
         assertEquals(3L, healed.getEpoch());
-        assertEquals(hashOf("b", 3 * spe), healed.getBlockHash(),
-                "re-rooted onto the block this node confirms at that chainlength");
+        assertEquals(orphan, healed.getBlockHash(),
+            "finality cannot move to the replacement boundary");
     }
 
     // ---- finality guard: never justify/finalize an off-chain target

@@ -2384,7 +2384,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		// Debug-only audit: a full open-output/order/contract scan per call is
 		// wasted on every beacon confirm. Only run when trace-level diagnostics
 		// are requested.
-		if (!logger.isDebugEnabled()) {
+		if (!logger.isTraceEnabled()) {
 			return;
 		}
 		try {

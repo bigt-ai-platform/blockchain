@@ -458,12 +458,10 @@ public class CasperService {
      * every node confirmed its sibling 72758436... — finality froze, lag
      * 128+).
      *
-     * <p>The sibling shares the same parent and chainlength as the confirmed
-     * boundary, so re-rooting is an identity correction of WHICH sibling the
-     * checkpoint names, not a new finality claim: justified/finalized flags are
-     * kept (dropping them would strand finality — the votes that justified the
-     * dead sibling are older than the attestation lookback, so it could never
-     * re-justify). Returns the checkpoint unchanged when it is already on the
+        * <p>Finality belongs to a specific block hash and must never transfer to
+        * a sibling. A finalized checkpoint is retained unchanged on a conflict;
+        * an unfinalized replacement must earn its own justification. Returns the
+        * checkpoint unchanged when it is already on the
      * confirmed chain, when it is genesis, or when the boundary is not
      * derivable yet (lagging node: refuse rather than guess — see the
      * confirmed-target guard in {@link #finalizeCheckpoint}).
@@ -489,10 +487,16 @@ public class CasperService {
         if (derived == null || derived.equals(cp.blockHash)) {
             return cp;
         }
+        if (cp.finalized) {
+            log.error("Finalized checkpoint conflict: epoch={} finalized={} confirmedBoundary={}; "
+                + "refusing to replace finalized hash", cp.epoch, cp.blockHash, derived);
+            return cp;
+        }
         log.error("Checkpoint epoch={} block={} is not on this node's confirmed chain; "
                 + "re-rooting to chain-derived boundary {} (justified={} finalized={})",
                 cp.epoch, cp.blockHash, derived, cp.justified, cp.finalized);
         cp.blockHash = derived;
+        cp.justified = false;
         persistCheckpoint(cp, store);
         return cp;
     }
@@ -712,42 +716,12 @@ public class CasperService {
     }
 
     /**
-     * The highest FINALIZED checkpoint whose block is still on this node's
-     * CONFIRMED reward chain.
-     *
-     * <p>During tip churn a newer-epoch checkpoint can end up on a branch that
-     * later lost support; reorg bookkeeping then resets that block's chainlength
-     * row to 0 while the checkpoint object lingers. The unfiltered lookup above
-     * still returns it (highest epoch wins), so the advertised
-     * finalizedChainLength reads 0 and the finalized-anchor reorg guard walks a
-     * dead branch — masking real, still-confirmed finality underneath and
-     * stalling sync peers. Filtering keeps the anchor monotone and grounded:
-     * a checkpoint whose block is gone can never be the anchor of anything.
-     *
-     * <p>CONFIRMED, not "row present with chainlength &gt; 0": an equivocating
-     * sibling that LOST the boundary race keeps a live txreward row (with the
-     * chainlength it would have had), so presence alone does not prove the
-     * checkpoint is on this chain — production 2026-09-30 anchored every
-     * reorg on exactly such a sibling and refused all of them.
+        * The highest recorded FINALIZED checkpoint, including an off-chain anchor.
+        * A conflicting confirmed chain must not silently lower the finality floor.
+        * Callers must resolve the conflict without replacing the finalized hash.
      */
     public Checkpoint getLastFinalizedCheckpoint(BlockStoreInterface store) {
-        Checkpoint best = null;
-        for (Checkpoint cp : checkpoints.values()) {
-            if (!cp.finalized) {
-                continue;
-            }
-            if (best != null && cp.epoch <= best.epoch) {
-                continue;
-            }
-            try {
-                if (store.getRewardConfirmed(cp.blockHash)) {
-                    best = cp;
-                }
-            } catch (Exception e) {
-                log.debug("checkpoint liveness check failed for epoch {}: {}", cp.epoch, e.getMessage());
-            }
-        }
-        return best;
+        return getLastFinalizedCheckpoint();
     }
 
     /**
@@ -1507,6 +1481,13 @@ public class CasperService {
         // are synthetic by construction and cannot be "confirmed" in the reward
         // chain — the same pre-fork allowance canSwitchJustification documents.
         boolean onChain = onChainAttestationActive(store);
+        Checkpoint finalizedAnchor = getLastFinalizedCheckpoint();
+        if (onChain && finalizedAnchor != null && finalizedAnchor.epoch > 0
+            && !store.getRewardConfirmed(finalizedAnchor.blockHash)) {
+            log.error("Refusing finalization: finalized checkpoint epoch={} hash={} is not confirmed",
+                finalizedAnchor.epoch, finalizedAnchor.blockHash);
+            return;
+        }
         // FINALITY MUST BE ANCHORED ON THIS NODE'S OWN CHAIN: never justify or
         // finalize a checkpoint whose block is not confirmed. ensureCheckpoint
         // derives (and repairs) boundaries from the confirmed chain, but a

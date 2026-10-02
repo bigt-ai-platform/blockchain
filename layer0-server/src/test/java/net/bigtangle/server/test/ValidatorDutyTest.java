@@ -1,6 +1,7 @@
 package net.bigtangle.server.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -10,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import net.bigtangle.core.PQKey;
+import net.bigtangle.core.AttestationData;
+import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.StakeRecord;
 import net.bigtangle.core.Utils;
 import net.bigtangle.params.NetworkParameters;
@@ -44,6 +47,33 @@ public class ValidatorDutyTest extends AbstractIntegrationTest {
         mcmcService.calcNewBlockPrototype(store);
         validatorKey = PQKey.createNew();
     }
+
+	@Test
+	public void testAttestationSafetyRecordSurvivesStoreReconnect() throws Exception {
+		AttestationData vote = new AttestationData();
+		vote.setSlot(100);
+		vote.setEpoch(3);
+		vote.setSourceEpoch(2);
+		vote.setTargetEpoch(3);
+		vote.setSourceCheckpoint(Sha256Hash.of(new byte[] { 2 }));
+		vote.setTargetCheckpoint(Sha256Hash.of(new byte[] { 3 }));
+		vote.setBeaconBlockHash(Sha256Hash.of(new byte[] { 4 }));
+		vote.setValidatorPubkey(validatorKey.getPubKey());
+		vote.setBlsPubkey(net.bigtangle.server.service.RandaoService.blsPubkey(validatorKey));
+		assertTrue(Boolean.TRUE.equals(org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+				validatorDutyService, "reserveAttestation", vote, store)));
+
+		store.close();
+		store = storeService.getStore();
+		ValidatorDutyService restarted = new ValidatorDutyService();
+		vote.setSlot(101);
+		vote.setTargetCheckpoint(Sha256Hash.of(new byte[] { 5 }));
+		assertFalse(Boolean.TRUE.equals(org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+				restarted, "reserveAttestation", vote, store)));
+		vote.setTargetCheckpoint(Sha256Hash.of(new byte[] { 3 }));
+		assertTrue(Boolean.TRUE.equals(org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+				restarted, "reserveAttestation", vote, store)));
+	}
 
 	@Test
 	public void testValidatorKeySetAndGet() {
