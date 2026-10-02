@@ -48,6 +48,9 @@ public class ValidatorDutyService {
     /** Last source epoch we logged a lagging-finality note for (log rate limiting). */
     private volatile long lastCatchUpLogEpoch = -1;
 
+    /** Throttles the degenerate source/target abstention log (per epoch pair). */
+    private volatile String lastDegenerateLinkLog = "";
+
     @Autowired
     private SlotService slotService;
 
@@ -246,11 +249,22 @@ public class ValidatorDutyService {
         }
     }
 
+    /**
+     * A vote must link two DISTINCT checkpoints: the source epoch strictly
+     * behind the target epoch. After a finality catch-up the justified epoch
+     * can reach the chain-top epoch, making source == target; such a vote is
+     * degenerate (it would justify an epoch from itself) and would be refused
+     * by the signing guard — it must never be built in the first place.
+     */
+    static boolean linkIsSignable(long sourceEpoch, long targetEpoch) {
+        return targetEpoch > sourceEpoch;
+    }
+
     synchronized boolean reserveAttestation(AttestationData att, BlockStoreInterface store) {
         if (att == null || att.getValidatorPubkey() == null || att.getValidatorPubkey().length == 0
                 || att.getBeaconBlockHash() == null || att.getSourceCheckpoint() == null
                 || att.getTargetCheckpoint() == null || att.getSlot() < 0 || att.getSourceEpoch() < 0
-                || att.getTargetEpoch() < att.getSourceEpoch()) {
+                || !linkIsSignable(att.getSourceEpoch(), att.getTargetEpoch())) {
             return false;
         }
         String key = "attestation_guard_" + Sha256Hash.of(att.getValidatorPubkey());
@@ -590,6 +604,23 @@ public class ValidatorDutyService {
             // cl 48430, eu1/eu2/eu3 diverging exactly at the epoch 6054
             // boundary).
             targetEpoch = casperService.highestConfirmableEpoch(store, targetEpoch);
+
+            // DEGENERATE LINK: after a finality catch-up the justified epoch can
+            // reach the chain-top epoch (source == target). A vote must link two
+            // distinct checkpoints; signing this one is refused by the guard
+            // (source changed within the same target epoch vs the last signed
+            // record — potential equivocation), so abstain and wait for the
+            // chain epoch to advance instead of emitting a refusal every slot.
+            if (!linkIsSignable(sourceEpoch, targetEpoch)) {
+                String pair = sourceEpoch + "->" + targetEpoch;
+                if (!pair.equals(lastDegenerateLinkLog)) {
+                    lastDegenerateLinkLog = pair;
+                    log.info("Abstaining from attestation slot {}: source epoch {} is not behind "
+                            + "target epoch {} — waiting for the chain epoch to advance",
+                            slot, sourceEpoch, targetEpoch);
+                }
+                return;
+            }
             Sha256Hash targetCheckpoint = casperService.ensureCheckpoint(targetEpoch, store).getBlockHash();
 
             // ABSTAIN when the epoch boundary is not yet derivable: the fallback

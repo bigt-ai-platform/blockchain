@@ -64,6 +64,30 @@ public class PosConsensusHardeningTest {
         assertFalse(new ValidatorDutyService().reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
     }
 
+    @Test
+    public void signingGuardRejectsDegenerateSourceTargetLink() {
+        DutyStore store = new DutyStore();
+        ValidatorDutyService duty = new ValidatorDutyService();
+        // source == target: a degenerate link (justifying an epoch from itself).
+        assertFalse(duty.reserveAttestation(signingVote(100, 2, 2, 7), store.proxy()));
+        // source > target: an epoch regression.
+        assertFalse(duty.reserveAttestation(signingVote(100, 3, 2, 7), store.proxy()));
+        // A clean strictly-forward link still signs.
+        assertTrue(duty.reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
+        // The degenerate link stays refused even after valid history, and does
+        // not corrupt the record: the next forward link still signs.
+        assertFalse(duty.reserveAttestation(signingVote(102, 3, 3, 8), store.proxy()));
+        assertTrue(duty.reserveAttestation(signingVote(103, 3, 4, 9), store.proxy()));
+    }
+
+    @Test
+    public void linkSignabilityRequiresStrictlyForwardEpochs() {
+        assertTrue(ValidatorDutyService.linkIsSignable(2, 3));
+        assertFalse(ValidatorDutyService.linkIsSignable(2, 2));
+        assertFalse(ValidatorDutyService.linkIsSignable(3, 2));
+        assertFalse(ValidatorDutyService.linkIsSignable(0, 0));
+    }
+
     private static AttestationData signingVote(long slot, long sourceEpoch, long targetEpoch, int target) {
         AttestationData vote = att(slot, sourceEpoch, targetEpoch, h((int) slot), h(target));
         vote.setSourceCheckpoint(h((int) sourceEpoch));
