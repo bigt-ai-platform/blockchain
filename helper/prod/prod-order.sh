@@ -146,13 +146,17 @@ SSH_USER="${SSH_USER:-root}"
 SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i ${HOME}/.ssh/oraclevpc.key}"
 JUMP_HOST="${JUMP_HOST-}"
 
-# Default node set is the ACTUAL deployed order mesh: ordereu1 and ordereu3
-# co-located on s1001, ordereu2 on s2001. The co-located ordereu3 container and
-# P2P ports are pinned below because the generic auto-derivation would pick
-# l1-order-server-1 / 30617 / 9296, which do not match the running deployment.
-# Override for a different N-node mesh.
-ORDER_HOSTS="${ORDER_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s1001.bigt.ai}"
-ORDER_ADVERTISED="${ORDER_ADVERTISED:-ordereu1.bigtangle.org,ordereu2.bigtangle.org,ordereu3.bigtangle.org}"
+# Default node set is the ACTUAL deployed order mesh (5 nodes):
+#   eu1, eu3, eu4 on s1001   eu2, eu5 on s2001
+# The co-located containers, API ports and P2P ports are pinned below because
+# the generic auto-derivation would not reproduce the running deployment:
+# eu3 is the SECOND l1-order-server-2 container on s1001 (occ 2) but uses the
+# occ-1 API port, and eu4 mixes an occ-2 API port with the occ-1 container and
+# occ-4 peer UDP/TCP. eu3 and eu4 also share gossip 9297 on s1001 — a
+# pre-existing clash kept here for fidelity; fixing it needs a coordinated
+# re-roll of all five nodes. Override for a different N-node mesh.
+ORDER_HOSTS="${ORDER_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s1001.bigt.ai,s1001.bigt.ai,s2001.bigt.ai}"
+ORDER_ADVERTISED="${ORDER_ADVERTISED:-ordereu1.bigtangle.org,ordereu2.bigtangle.org,ordereu3.bigtangle.org,ordereu4.bigtangle.org,ordereu5.bigtangle.org}"
 ORDER_IMAGE="${ORDER_IMAGE:-ghcr.io/bigt-ai-platform/l1-order-server}"
 # IMAGE_TAG must be pinned explicitly for any mutating deploy (up/reset/resync/upgrade):
 # a baked-in default goes stale and an unpinned `up` would silently downgrade
@@ -169,17 +173,18 @@ CONTAINER="${CONTAINER:-l1-order-server}"
 ORDER_PORT="${ORDER_PORT:-8086}"
 # Per-node API ports / container names / databases (CSVs parallel to
 # ORDER_HOSTS; empty = auto-derive for co-located nodes on one host).
-ORDER_PORTS="${ORDER_PORTS:-8086,8086,8087}"
-ORDER_CONTAINERS="${ORDER_CONTAINERS:-l1-order-server,l1-order-server,l1-order-server-2}"
+ORDER_PORTS="${ORDER_PORTS:-8086,8086,8087,8088,8087}"
+ORDER_CONTAINERS="${ORDER_CONTAINERS:-l1-order-server,l1-order-server,l1-order-server-2,l1-order-server-1,l1-order-server-1}"
 ORDER_DB_NAMES="${ORDER_DB_NAMES:-}"
 # P2P gossip ports: dedicated values so --network host order nodes never bind
 # the L0 (30317/30318/9195…) or SOCIAL (30303) ports on the same host.
 ORDER_PEER_UDP="${ORDER_PEER_UDP:-30517}"
 ORDER_PEER_TCP="${ORDER_PEER_TCP:-30518}"
 ORDER_GOSSIP="${ORDER_GOSSIP:-9295}"
-ORDER_PEER_UDP_PORTS="${ORDER_PEER_UDP_PORTS:-30517,30517,30717}"
-ORDER_PEER_TCP_PORTS="${ORDER_PEER_TCP_PORTS:-30518,30518,30718}"
-ORDER_GOSSIP_PORTS="${ORDER_GOSSIP_PORTS:-9295,9295,9297}"
+ORDER_PEER_UDP_PORTS="${ORDER_PEER_UDP_PORTS:-30517,30517,30717,30917,30717}"
+ORDER_PEER_TCP_PORTS="${ORDER_PEER_TCP_PORTS:-30518,30518,30718,30918,30718}"
+# eu3/eu4 share 9297 on s1001 (pre-existing; see the header note).
+ORDER_GOSSIP_PORTS="${ORDER_GOSSIP_PORTS:-9295,9295,9297,9297,9296}"
 # 8086 is the l1-order yml default and is free on both hosts alongside the
 # L0 API (:8082) and l1-social (:8091) under --network host.
 # Bind all interfaces: peers reach each other's API over the host public IP

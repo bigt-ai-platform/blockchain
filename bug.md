@@ -347,10 +347,13 @@ SOCIAL 3). The migration runs per node at startup via
 `order.count=1` and `order.count=5` (all buyers hold exactly the bought
 amount, issuer payout 995,000 = baseline + 500k − fees), then
 `helper/prod/prodorderloop.sh` 10×5 PASS (10/10, ~2 min/iter). Finalized roots
-agreed at rollout end: ORDER 26032, L0 43600, SOCIAL 82920. Note: ORDER
-eu4/eu5 and L0 eu4/eu5 are missing from the `prod-order.sh`/`prod.sh` default
-host lists (they still describe a 3-node layout), so those four rolled with
-their exact live container config (image swap only).
+agreed at rollout end: ORDER 26032, L0 43600, SOCIAL 82920. Note: the initial
+roll covered only the 3 nodes in the `prod-order.sh`/`prod.sh` defaults; the
+four extra live nodes (ORDER eu4/eu5, L0 eu4/eu5) were rolled with their exact
+live container config (image swap only), then the defaults were extended to
+the full 5-node meshes (`prod-order.sh` pins containers/ports/P2P ports,
+`prod.sh` pins containers/P2P ports and derives DB names) so `upgrade.sh`
+covers every node.
 
 ---
 

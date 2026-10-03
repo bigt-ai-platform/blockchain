@@ -116,24 +116,24 @@ JUMP_HOST="${JUMP_HOST-}"
 PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "${PROD_DIR}/../.." && pwd)"
 
-# Default node set is the ACTUAL deployed mesh: eu1 on s1001, eu2 AND eu3
-# co-located on s2001. L0_CONTAINERS / L0_DB_NAMES / gossip+peer ports for the
-# co-located eu2/eu3 are auto-derived below (l0-server / l0-server-1,
-# layer0 / layer0eu3, gossip 9195/9196, peer 30317+30318 / 30417+30418), which
-# matches the running deployment. Override L0_HOSTS/L0_ADVERTISED/L0_API_PORTS
-# for a 2-node pair or a different N-node mesh.
-L0_HOSTS="${L0_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s2001.bigt.ai}"
-L0_ADVERTISED="${L0_ADVERTISED:-eu1.bigtangle.org,eu2.bigtangle.org,eu3.bigtangle.org}"
+# Default node set is the ACTUAL deployed mesh (5 nodes):
+#   eu1, eu4 on s1001   eu2, eu3, eu5 on s2001
+# Databases auto-derive to the running layout (layer0 / layer0euN); containers
+# and gossip+peer ports are pinned because the positional auto-derivation only
+# matches co-located nodes that are listed contiguously (eu4/eu5 are not).
+# Override L0_HOSTS/L0_ADVERTISED/L0_API_PORTS for a different N-node mesh.
+L0_HOSTS="${L0_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s2001.bigt.ai,s1001.bigt.ai,s2001.bigt.ai}"
+L0_ADVERTISED="${L0_ADVERTISED:-eu1.bigtangle.org,eu2.bigtangle.org,eu3.bigtangle.org,eu4.bigtangle.org,eu5.bigtangle.org}"
 L0_IMAGE="${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}"
 CONTAINER="${CONTAINER:-l0-server}"
-L0_CONTAINERS="${L0_CONTAINERS:-}"
+L0_CONTAINERS="${L0_CONTAINERS:-l0-server,l0-server,l0-server-1,l0-server-1,l0-server-2}"
 # Per-host kafka consumer group suffix (optional CSV parallel to L0_HOSTS).
 # Defaults to the first DNS label of the matching L0_ADVERTISED entry.
 L0_CONSUMERIDSUFFIX="${L0_CONSUMERIDSUFFIX:-}"
-# Per-node L0 API listener ports. 8082 on both hosts; the co-located eu3 on
-# s2001 uses 8083 (s1001 keeps 8081 for reg-europa; 30308 on s1001 is taken by
-# the legacy bigtangle 0.3.5).
-L0_API_PORTS="${L0_API_PORTS:-8082,8082,8083}"
+# Per-node L0 API listener ports. 8082 on both hosts; co-located nodes use
+# 8083 (eu4 on s1001, eu3 on s2001) and 8084 (eu5 on s2001). s1001 keeps 8081
+# for reg-europa; 30308 on s1001 is taken by the legacy bigtangle 0.3.5.
+L0_API_PORTS="${L0_API_PORTS:-8082,8082,8083,8083,8084}"
 SERVER_NET="${SERVER_NET:-Mainnet}"
 SERVER_CHAIN="${SERVER_CHAIN:-L0}"
 STORE_DOMAIN="${STORE_DOMAIN:-core}"
@@ -154,9 +154,9 @@ RUN_KAFKA="${RUN_KAFKA:-true}"
 L0_PEER_UDP="${L0_PEER_UDP:-30317}"
 L0_PEER_TCP="${L0_PEER_TCP:-30318}"
 L0_GOSSIP="${L0_GOSSIP:-9195}"
-L0_PEER_UDP_PORTS="${L0_PEER_UDP_PORTS:-}"
-L0_PEER_TCP_PORTS="${L0_PEER_TCP_PORTS:-}"
-L0_GOSSIP_PORTS="${L0_GOSSIP_PORTS:-}"
+L0_PEER_UDP_PORTS="${L0_PEER_UDP_PORTS:-30317,30317,30417,30417,30617}"
+L0_PEER_TCP_PORTS="${L0_PEER_TCP_PORTS:-30318,30318,30418,30418,30618}"
+L0_GOSSIP_PORTS="${L0_GOSSIP_PORTS:-9195,9195,9196,9196,9197}"
 POS_DUTY="${POS_DUTY:-true}"
 # Optional weak-subjectivity checkpoint ("epoch:hex-blockhash") pinned on every
 # node at startup. Empty disables the check.
