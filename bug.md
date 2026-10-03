@@ -357,6 +357,35 @@ covers every node.
 
 ---
 
+## RESOLVED — wallet chart "1m" window broke on PostgreSQL 2026-10-04
+
+The chart's 30-day interval (interval=43200) routes to
+`OrderTickerService.getTimeAVBGBetweenMatchingEvents` →
+`getTimeAVGBetweenMatchingEvents`, whose SQL aggregated `matchingdaily` with
+MySQL-only `datediff(curdate(), str_to_date(matchday,'%Y-%m-%d'))` — on
+PostgreSQL this fails with `function curdate() does not exist` and the wallet
+rendered "no data"/error 101. `matchingdaily` also has no writer in this
+server (`batchAddAvgPrice` has no callers), so even valid SQL returned empty.
+The shorter intervals (1d/1w) aggregate the raw `matching` table and worked;
+the chart also only shows tokens with a match inside the selected window, so
+stale tokens look empty on the default 1d view.
+
+Fix (0.6.75, `bfb270e92`): `PostgreSQLFullBlockStore` overrides
+`getTimeAVGBetweenMatchingEvents` to aggregate the raw `matching` rows per UTC
+day over the trailing 30 days (avg price, summed quantity), same result shape.
+Test `MatchingMonthlyAggregateDbTest`. Rolled to all five ORDER nodes
+2026-10-04 (`ordereu1..5` on 0.6.75, roots agreeing); verified live: the
+month endpoint returns points and the chart's "1m" button renders a polyline
+for a token whose last match is two days old.
+
+Separate open gap found while probing the wallet: the Order/exchange page
+calls `POST /l0/euN/getMarketPrices`, but `ReqCmd` has no `getMarketPrices`
+(only `getOrders`/`getOrdersTicker`), so the page shows "No order data
+available" after 5 x HTTP 400. Not addressed here — needs a decision whether
+to implement the L0 command or move the wallet to the ticker endpoint.
+
+---
+
 ## References
 
 - Code: `bigtangle-servercore/.../store/BlockStoreService.java` (`updateChain`,
@@ -380,10 +409,11 @@ covers every node.
   `helper/prod/prod-order.sh resync`, `helper/prod/resync-order-node.md`,
   bigtai `check/checkchains.sh`.
 - Registry: `ghcr.io/bigt-ai-platform/{l1-order-server,layer0-server,l1-social-server}`
-  tags `0.6.65`–`0.6.74`; 0.6.74 digests: order
+  tags `0.6.65`–`0.6.75`; 0.6.75 order
+  `sha256:08fdb2f372ae5f8b14d1da64ebf0ec41202d9e0295c19879f1d0d0714508f533`;
+  0.6.74: order
   `sha256:4c76135c6c3b37a0a8ee769933e713954815ddd5ecf911abeed75e080dd91321`,
   L0 `sha256:9eaddf317c838d3bdce7f36026e0da181a4537b286b9e240478f107bcf217d6b`,
   social `sha256:cd1a3c9d2c3eb4efee08b2dd6ff06c2f86f9d4a02bcb1bcc189252450992f909`.
-- Version map: all three chains run 0.6.74 (ORDER/L0/SOCIAL, rolled
-  2026-10-04); this includes the unique-outputs migration on every chain DB.
-  Previous fleet version 0.6.73 (0.6.64 for L0/SOCIAL before 2026-10-03).
+- Version map: ORDER on 0.6.75 (2026-10-04, chart monthly-window fix); L0 and
+  SOCIAL on 0.6.74 (unique-outputs fix only).
