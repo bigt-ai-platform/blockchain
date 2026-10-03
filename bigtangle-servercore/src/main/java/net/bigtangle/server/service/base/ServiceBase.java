@@ -617,7 +617,9 @@ public abstract class ServiceBase {
 			// beacon never re-runs connectUTXOs, so those outputs were
 			// permanently invisible to getOpenTransactionOutputs (the token
 			// payment change in RemoteTokenIT.testCreateAndPayToken). Idempotent
-			// against the later Success re-solidify (duplicate key is swallowed).
+			// against the later Success re-solidify: outputs are keyed by
+			// (hash, outputindex, blockhash) and already-indexed outpoints are
+			// skipped on the way in, so the second connect adds no phantom copies.
 			connectUTXOs(block, blockStore);
 			// Connect type-specific data (orders, tokens) even when
 			// calculation metadata is missing. The block content is valid —

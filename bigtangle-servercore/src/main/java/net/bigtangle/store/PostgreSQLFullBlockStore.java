@@ -6,6 +6,8 @@
 package net.bigtangle.store;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -469,6 +471,22 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
     // (outputs.hash, outputs.outputindex, outputs.blockhash) IN (...), so the
     // conflict prefetch and confirm reads use the index instead of a seq scan.
     private static final String CREATE_OUTPUTS_HASH_INDEX = "CREATE INDEX IF NOT EXISTS outputs_hash_blockhash_idx ON outputs (hash, outputindex, blockhash) ";
+    // `outputs` is the only table without a primary key, so duplicateInsert()'s
+    // "ON CONFLICT DO NOTHING" was a silent no-op there: every re-connect of an
+    // already-indexed block appended another copy of the same outpoint and every
+    // balance/spend-candidate query summed the copies (2026-10-03 prod audit of
+    // the ORDER chain: 62132 duplicated outpoints, up to 204 copies, 13944 extra
+    // spendable BC rows). One row per (hash, outputindex, blockhash) makes the
+    // conflict clause real; blockhash is NOT NULL in the table DDL.
+    private static final String CREATE_OUTPUTS_UNIQUE_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS outputs_hash_outputindex_blockhash_uniq ON outputs (hash, outputindex, blockhash) ";
+    // One-time cleanup that has to run BEFORE the unique index can be built on
+    // an existing database. Keep one copy per outpoint, preferring the copy that
+    // shows the outpoint consumed (spent / spend-pending / spender known) so the
+    // migration can never resurrect a spent output as spendable. The copies are
+    // otherwise byte-identical (verified against prod: 62131 of 62132 groups).
+    private static final String DEDUPE_OUTPUTS_SQL = "DELETE FROM outputs WHERE ctid IN (SELECT ctid FROM (SELECT ctid, row_number() OVER ("
+            + " PARTITION BY hash, outputindex, blockhash ORDER BY spent DESC, spendpending DESC,"
+            + " (spenderblockhash IS NOT NULL) DESC, ctid) rn FROM outputs) ranked WHERE rn > 1) ";
     private static final String CREATE_OUTPUTS_TOADDRESS_INDEX = "CREATE INDEX outputs_toaddress_idx ON outputs (toaddress) ";
     
     private static final String CREATE_PREVBRANCH_HASH_INDEX = "CREATE INDEX blocks_prevbranchblockhash_idx ON blocks (prevbranchblockhash) ";
@@ -609,8 +627,46 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             updateTables(posStateIndexes);
             dbupdateversion("08");
         }
-      
+        ensureOutputsUniqueIndex();
+
      }
+
+    /**
+     * Dedupe + uniquely index {@code outputs} on databases that predate the
+     * constraint. Deliberately keyed off the index's presence rather than the
+     * settings version: the version chain above advances one step per startup,
+     * and a half-applied migration must retry on the next start instead of
+     * leaving {@code outputs} unconstrained (where duplicateInsert() silently
+     * does nothing again). No-op once the index exists — the probe is a
+     * pg_indexes lookup.
+     */
+    protected void ensureOutputsUniqueIndex() throws BlockStoreException, SQLException {
+        if (indexExists("outputs_hash_outputindex_blockhash_uniq")) {
+            return;
+        }
+        updateTables(outputsMigrationSQL());
+        log.info("outputs: removed duplicated outpoint rows and created "
+                + "outputs_hash_outputindex_blockhash_uniq");
+    }
+
+    protected boolean indexExists(String indexName) throws SQLException {
+        try (PreparedStatement ps = getConnection().prepareStatement(
+                "SELECT 1 FROM pg_indexes WHERE indexname = ?")) {
+            ps.setString(1, indexName);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    /** Dedupe first, then the unique index — order matters: the index build fails on duplicates. */
+    protected List<String> outputsMigrationSQL() {
+        List<String> sql = new ArrayList<String>();
+        sql.add(DEDUPE_OUTPUTS_SQL);
+        sql.add(CREATE_OUTPUTS_UNIQUE_INDEX);
+        return sql;
+    }
+
     @Override
     protected List<String> getCreateIndexesSQL() {
         List<String> sqlStatements = new ArrayList<String>();
@@ -623,6 +679,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         List<String> sqlStatements = new ArrayList<String>();
         sqlStatements.add(CREATE_OUTPUTS_BRIN_INDEX);
         sqlStatements.add(CREATE_OUTPUTS_HASH_INDEX); 
+        sqlStatements.add(CREATE_OUTPUTS_UNIQUE_INDEX);
         sqlStatements.add(CREATE_BLOCKS_HEIGHT_INDEX);
         sqlStatements.add(CREATE_BLOCKS_SOLID_HEIGHT_INDEX);
         sqlStatements.add(CREATE_OUTPUTS_TOADDRESS_INDEX);

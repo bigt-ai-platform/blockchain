@@ -1473,11 +1473,110 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 
 	@Override
 	public void addUnspentTransactionOutput(List<UTXO> utxos) throws BlockStoreException {
-		if (USE_PG_COPY.get() && conn instanceof PGConnection) {
-			addUnspentTransactionOutputCopy(utxos);
+		// A block's outputs get connected more than once over a node's life: a
+		// beacon solidifies at solid=1 first and re-runs the whole Success body
+		// for solid=2, a TRANSFER solidified as MissingCalculation is re-connected
+		// by the confirming beacon, forks unconfirm/re-confirm, and batch
+		// re-ingest replays blocks. (hash, outputindex, blockhash) identifies
+		// exactly one row, so skip what is already indexed rather than appending
+		// another copy — every balance/spend-candidate query sums the copies.
+		List<UTXO> pending = filterAlreadyIndexed(utxos);
+		if (pending.isEmpty()) {
 			return;
 		}
-		addUnspentTransactionOutputBatch(utxos);
+		if (USE_PG_COPY.get() && conn instanceof PGConnection) {
+			try {
+				addUnspentTransactionOutputCopy(pending);
+				return;
+			} catch (BlockStoreException e) {
+				// Lost a race with a concurrent connect of the same block: COPY
+				// aborts the whole statement on a unique violation, so re-filter
+				// and retry the remainder through the conflict-tolerant batch.
+				pending = filterAlreadyIndexed(pending);
+				if (pending.isEmpty()) {
+					return;
+				}
+			}
+		}
+		addUnspentTransactionOutputBatch(pending);
+	}
+
+	/**
+	 * Drops outpoints that already have a row in {@code outputs}, plus repeats
+	 * inside {@code utxos} itself (first occurrence wins, order preserved).
+	 * Grouped by blockhash so the lookup rides outputs_hash_blockhash_idx, and
+	 * chunked so a 2k-tx batch block never builds one unbounded IN list.
+	 */
+	private List<UTXO> filterAlreadyIndexed(List<UTXO> utxos) throws BlockStoreException {
+		if (utxos.isEmpty()) {
+			return utxos;
+		}
+		Map<Sha256Hash, List<UTXO>> byBlock = new HashMap<>();
+		for (UTXO out : utxos) {
+			if (out.getBlockHash() == null) {
+				continue;
+			}
+			byBlock.computeIfAbsent(out.getBlockHash(), k -> new ArrayList<>()).add(out);
+		}
+		Set<String> existing = new HashSet<>();
+		try {
+			for (Map.Entry<Sha256Hash, List<UTXO>> entry : byBlock.entrySet()) {
+				Set<Sha256Hash> txHashes = new LinkedHashSet<>();
+				for (UTXO out : entry.getValue()) {
+					txHashes.add(out.getTxHash());
+				}
+				List<Sha256Hash> chunk = new ArrayList<>(512);
+				for (Sha256Hash txHash : txHashes) {
+					chunk.add(txHash);
+					if (chunk.size() >= 512) {
+						loadIndexedOutpoints(entry.getKey(), chunk, existing);
+						chunk.clear();
+					}
+				}
+				if (!chunk.isEmpty()) {
+					loadIndexedOutpoints(entry.getKey(), chunk, existing);
+				}
+			}
+		} catch (SQLException ex) {
+			throw new BlockStoreException(ex);
+		}
+		List<UTXO> pending = new ArrayList<>(utxos.size());
+		Set<String> seen = new HashSet<>();
+		for (UTXO out : utxos) {
+			// blockhash is NOT NULL in the table, so a null one cannot match an
+			// existing row (and the insert itself will reject it); keep the
+			// in-batch dedupe only.
+			String key = out.getBlockHash() == null
+					? "noblock:" + Utils.HEX.encode(out.getTxHash().getBytes()) + ":" + out.getIndex()
+					: outpointKey(out.getTxHash(), out.getBlockHash(), out.getIndex());
+			if (existing.contains(key) || !seen.add(key)) {
+				continue;
+			}
+			pending.add(out);
+		}
+		return pending;
+	}
+
+	private void loadIndexedOutpoints(Sha256Hash blockHash, List<Sha256Hash> txHashes, Set<String> existing)
+			throws SQLException {
+		StringBuilder sql = new StringBuilder("SELECT hash, outputindex FROM outputs WHERE blockhash = ? AND hash IN (?");
+		for (int i = 1; i < txHashes.size(); i++) {
+			sql.append(",?");
+		}
+		sql.append(')');
+		try (PreparedStatement s = getConnection().prepareStatement(sql.toString())) {
+			s.setBytes(1, blockHash.getBytes());
+			int idx = 2;
+			for (Sha256Hash txHash : txHashes) {
+				s.setBytes(idx++, txHash.getBytes());
+			}
+			try (ResultSet results = s.executeQuery()) {
+				while (results.next()) {
+					existing.add(
+							outpointKey(Sha256Hash.wrap(results.getBytes("hash")), blockHash, results.getLong("outputindex")));
+				}
+			}
+		}
 	}
 
 	private void addUnspentTransactionOutputBatch(List<UTXO> utxos) throws BlockStoreException {
