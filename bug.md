@@ -16,12 +16,14 @@ length-first / material-lead fork-order fixes).
 | Chain / area | State | Version | Open items |
 |---|---|---|---|
 | ORDER (ordermatch L1) | **healthy** — recovered 2026-10-03 | `l1-order-server:0.6.73` on all 5 nodes | watch: cumulative non-chain beacon metric (24% history) and fork-rate sampling |
-| L0 (layer0-server) | operating; fork-rate investigation open | see L0 section | selection state on confirm path, GHOST-root alignment (below) |
-| SOCIAL (l1-social-server) | progressing, no open incident | — | — |
+| L0 (layer0-server) | **healthy** — upgraded 2026-10-03; fork-rate fix ported | `layer0-server:0.6.73` on all 5 nodes | watch: cumulative non-chain history (21%); resource isolation on s1001 |
+| SOCIAL (l1-social-server) | **healthy** — upgraded 2026-10-03 | `l1-social-server:0.6.73` on both nodes | — |
 | Mempool twin-transfer | **resolved** (commits below) | ≥0.6.64 | — |
 | ordermatch 2026-09-20 wedge | **resolved** (0e038c9f5 + resync) | ≥0.6.17 | resource isolation recommendation stands |
 
-Deployed ORDER safety stack (all in `main`, all images pushed to GHCR):
+Deployed safety stack (all in `main`, images pushed to GHCR, rolled out to ORDER,
+L0 and SOCIAL on 2026-10-03; L0/SOCIAL duty records migrated before the rollout —
+5 guard rows per L0 DB, 2 per SOCIAL DB):
 
 | Tag | Commit(s) | Purpose |
 |---|---|---|
@@ -159,11 +161,29 @@ Multiple processes sharing one validator key are not supported.
 
 ---
 
-## OPEN — L0 forks ~50% of beacons (non-chain `BLOCKTYPE_BEACON` / `depth=-1`)
+## RESOLVED — L0 forks ~50% of beacons (non-chain `BLOCKTYPE_BEACON` / `depth=-1`)
 
-Status: investigated; several defects fixed (below); the remaining gap is
-proposer-side sibling fan and selection-state quality. Deep fork-convergence
-detail lives in `bug1.md`.
+Status: **resolved 2026-10-03** — the chain-agnostic ORDER fix stack (notably
+0.6.70 target-checkpoint reconciliation and 0.6.72/0.6.73 bounded proposal
+serialization) was ported to L0 together with the rest of the safety stack.
+The historical investigation is retained below. Deep fork-convergence detail
+lives in `bug1.md`.
+
+### Resolution (2026-10-03)
+
+- Built/pushed `layer0-server:0.6.73` and `l1-social-server:0.6.73`; `pos_state`
+  backups for all 7 DBs (`/data/recovery-backup-20261003/`); duty-guard records
+  migrated per chain (L0: 5 validators, SOCIAL: 2), so no validator stopped
+  signing when the 0.6.66+ signing guard activated.
+- Rolling upgrade with the finalized-root agreement gates: L0 0.6.64 → 0.6.73
+  on all 5 nodes (roots agreed, converged, zero guard refusals);
+  SOCIAL 0.6.64 → 0.6.73 on both nodes (roots agreed, forks 0/100).
+- **Fork overhead on L0: 36% (cl 41903–42002, 136 rows/100 heights) → 2.6%
+  (cl 42003–42040, 39/38, one sibling height)** — the same-parent sibling fan
+  was the dominant source; see the 0.6.72/0.6.73 entries in the stack table.
+- Remaining watch: the cumulative non-chain beacon history metric (21%) drains
+  slowly as the new rate dominates; the s1001 co-location (four validators +
+  bigtangle + mysql on 8 cores) remains a standing overload co-factor.
 
 ### Symptom
 
@@ -202,16 +222,16 @@ on the real confirm path); `ckpt_*` restart persistence; queue hygiene
   reconciliation and 0.6.72/0.6.73 bounded proposal serialization target the
   same-parent fan directly and cut ORDER fork overhead from ~29% to ~7%.
 
-### Remaining recommendations (do not iterate on production validators)
+### Remaining follow-ups (post-port)
 
-1. Stand up a separate L0 test mesh and reproduce there first.
-2. Ensure the per-epoch PoS state (`mixfinal_`, `validators_`) is written on
-   whatever path actually confirms locally-proposed beacons, and assert it in an
-   IT.
-3. Align the GHOST root used by proposer, attester and `ghostWinsForkChoice`.
-4. Port the proposal-serialization gate (0.6.72/0.6.73) and the ingest
-   self-heal (0.6.71) to L0; both are chain-agnostic servercore changes.
-5. Multi-node IT asserting ~1 canonical block per slot with no siblings.
+1. Watch the fork/non-chain metrics over the coming days; the 0.6.73 port cut
+   fork overhead to ~3% but the cumulative history drains slowly.
+2. If forks recur around epoch boundaries, add the selection-state write-path
+   IT (`mixfinal_`/`validators_` on the real confirm path) and align the GHOST
+   root used by proposer, attester and `ghostWinsForkChoice`.
+3. Add a multi-node IT asserting ~1 canonical block per slot with no siblings.
+4. Resource isolation on s1001 (four validators + bigtangle + mysql on 8 cores)
+   — a standing overload co-factor.
 
 ---
 
@@ -316,5 +336,6 @@ in every wedge.
   bigtai `check/checkchains.sh`.
 - Registry: `ghcr.io/bigt-ai-platform/l1-order-server` tags `0.6.65`–`0.6.73`
   (`0.6.73` digest `sha256:74af245f67361fcc8d3e994b598437d57fbf22ef56769c73696d1679c4b5f229`).
-- Version map: current ORDER = 0.6.73; recommended L0 port targets in the L0
-  section above.
+- Version map: all three chains run 0.6.73 (ORDER/L0/SOCIAL, rolled out
+  2026-10-03); L0/SOCIAL came from 0.6.64 with duty-guard migration and
+  pre-rollout `pos_state` backups.
