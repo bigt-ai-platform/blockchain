@@ -17,6 +17,9 @@
 #   NET_PARAMS     default main (MainNet prod); -Dnet.params for the test client
 #   GENESIS_FUND_UTXOS  default 64
 #   YUAN_FUND_UTXOS     default 8
+#   EXTRA_ARGS     extra arguments appended to the mvn command line, e.g.
+#                  EXTRA_ARGS="-Dorder.count=5 -Dorder.amount=100 -Dorder.price=1000"
+#                  (order load knobs read by RemoteOrderIT)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -28,6 +31,8 @@ PROD_L1_URL="${PROD_L1_URL:-$PROD_URL}"
 PROD_BASE="${PROD_URL%/}"
 PROD_L1_BASE="${PROD_L1_URL%/}"
 TEST_CLASS="${1:-net.bigtangle.server.remote.Remote*IT}"
+# Extra mvn args (order load knobs, timeouts, ...) appended verbatim.
+EXTRA_ARGS="${EXTRA_ARGS:-}"
 
 # Use Java 25 if available
 if [ -x /tmp/opencode/jdk25/bin/java ]; then
@@ -119,9 +124,12 @@ echo "yuan wallet funded via genesis CSV (no faucet)"
 
 echo ""
 echo "=== Run remote tests against L0=$PROD_URL L1=$PROD_L1_URL ==="
+if [ -n "$EXTRA_ARGS" ]; then echo "extra args: $EXTRA_ARGS"; fi
+# shellcheck disable=SC2086  # EXTRA_ARGS is intentionally word-split
 mvn test -pl layer0-server \
     -Dtest="$TEST_CLASS" \
     -Dserver.url="$PROD_URL" \
     -Dl1.url="$PROD_L1_URL" \
     -Dnet.params="${NET_PARAMS:-main}" \
-    -Dsurefire.failIfNoSpecifiedTests=false
+    -Dsurefire.failIfNoSpecifiedTests=false \
+    $EXTRA_ARGS
