@@ -243,6 +243,47 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
     }
 
     /**
+     * The KAFKA/GOSSIP re-delivery shape of the same archival: bytes exist, the
+     * txreward row is gone, so ingest used to skip the block entirely — no queue
+     * row, invisible to GHOST and to the connect pass, and no path ever
+     * re-requested it. This is the 2026-10-03 ORDER rollout stall: peers logged
+     * "connected received chain block" for the height while a node sat frozen
+     * below it until a restart replayed the sync path. Ingest must re-queue the
+     * stored-but-rowless beacon (idempotent; duplicate queue inserts are
+     * ignored) and the connect pass must rebuild the reward row.
+     */
+    @Test
+    public void testRowlessBeaconKafkaReDeliveryRequeuesAndReconnects() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block c3 = buildChain(3, chainA);
+        Block b1 = makeUnsyncedRewardBlock(c3.getHash(), c3.getHash());
+        connectBranchStep(b1);
+        assertEquals(4L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "precondition: B1 connected at cl 4");
+
+        // Row archival: bytes stay, txreward row deleted.
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("DELETE FROM txreward WHERE blockhash = ?")) {
+            ps.setBytes(1, b1.getHash().getBytes());
+            assertEquals(1, ps.executeUpdate(), "the txreward row must exist before archival");
+        }
+        assertNotNull(store.get(b1.getHash()), "block bytes must survive archival");
+        assertFalse(isQueued(b1.getHash()), "no queue entry after the row is archived");
+
+        // Kafka re-delivers the stored bytes (the production stall path).
+        blockService.addConnectedFromKafka(b1.getHash().getBytes(), b1.bitcoinSerialize());
+        assertTrue(isQueued(b1.getHash()),
+                "re-delivered rowless beacon must be re-queued instead of skipped");
+
+        // The chain driver pass rebuilds the archived reward row.
+        blockGraph.processChainConnected(store, false, false);
+        blockGraph.updateChain(false);
+        assertEquals(4L, store.getRewardChainLength(b1.getHash()),
+                "connect pass must rebuild the archived reward row from the re-queued bytes");
+        assertFalse(isQueued(b1.getHash()), "reconnected beacon must leave the queue");
+    }
+
+    /**
      * The 2026-09-11 wedge at production scale: a 150-block competing branch
      * growing past a finalized checkpoint, its split block carrying a LOW DAG
      * height (built the legacy way on stale tips). The reorg onto the winning

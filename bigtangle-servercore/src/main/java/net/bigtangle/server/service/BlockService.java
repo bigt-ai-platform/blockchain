@@ -277,25 +277,58 @@ public class BlockService {
 							}
 						}
 						blockgraph.addBlock(block, allowUnsolid, store);
-						// Feed the gossip-observed fork-choice view so GHOST
-						// weighs majority attestations as soon as they ARRIVE
-						// (kafka stream or gossip), not only after confirmation.
-						net.bigtangle.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
-						if (ghost != null) {
-							try {
-								ghost.observeBeacon(block);
-							} catch (Exception e1) {
-								logger.debug("observeBeacon failed: {}", e1.getMessage());
-							}
-						}
+						observeBeaconSafely(block);
 						// removeBlockPrototype(block,store);
 						return Optional.of(block);
 					} catch (UnsolidException e) {
 						return Optional.empty();
 					} catch (Exception e) {
+						// LOCAL-UTXO VERIFICATION IS NOT THE AUTHORITY OVER A
+						// PARALLEL BEACON. A legitimate sibling whose inputs are
+						// unknown or already spent on this node's branch fails
+						// verifyTransactions at KAFKA/gossip ingest, and it used
+						// to be dropped silently (debug log only) — repeating on
+						// every re-delivery, so the block never confirmed here
+						// while peers advanced (the 2026-10-03 ORDER rollout
+						// stalls: only a restart replayed it through the sync
+						// path). The sync ingest contract already queues
+						// header-validated bytes and lets the connect pass
+						// re-validate in context — apply the same rule here.
+						// Junk still dies at addFromSync's header check or in
+						// the connect pass.
+						if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+							try {
+								blockgraph.addFromSync(block, allowUnsolid, store);
+								observeBeaconSafely(block);
+								return Optional.of(block);
+							} catch (Exception e2) {
+								logger.debug(" cannot queue beacon for contextual validation: Blockhash={} {}",
+										block.getHashAsString(), e2.getMessage());
+								return Optional.empty();
+							}
+						}
 						logger.debug(" cannot add block: Blockhash={} height ={} block: {}", block.getHashAsString(),
 								block.getHeight(), block, e);
 						return Optional.empty();
+					}
+				}
+				// RE-DELIVERY OF A STORED BEACON THAT IS NOT IN THE REWARD CHAIN.
+				// Its bytes are present (synced or archived) but GHOST and the
+				// connect pass walk txreward rows: with no reward row and no
+				// queue row the block is invisible and no path ever
+				// re-requests it — the production stall that only a restart
+				// healed. Re-queue header-validated bytes (idempotent:
+				// duplicate queue inserts are ignored) and let the connect
+				// pass rebuild the reward row.
+				if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+					try {
+						boolean inRewardChain = store.getRewardChainLength(block.getHash()) >= 0;
+						if (!inRewardChain) {
+							blockgraph.addFromSync(block, allowUnsolid, store);
+						}
+					} catch (Exception e) {
+						logger.debug(" rowless beacon re-queue failed: Blockhash={} {}",
+								block.getHashAsString(), e.getMessage());
 					}
 				}
 			} finally {
@@ -303,6 +336,18 @@ public class BlockService {
 			}
 		}
 		return Optional.empty();
+	}
+
+	/** Gossip fork-choice observation; failures must never affect ingest. */
+	private void observeBeaconSafely(Block block) {
+		net.bigtangle.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
+		if (ghost != null) {
+			try {
+				ghost.observeBeacon(block);
+			} catch (Exception e1) {
+				logger.debug("observeBeacon failed: {}", e1.getMessage());
+			}
+		}
 	}
 
 	/*
