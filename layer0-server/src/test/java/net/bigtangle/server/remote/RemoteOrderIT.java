@@ -50,10 +50,22 @@ public class RemoteOrderIT extends RemoteTestBase {
 
     // Load knobs, set as JVM properties on the mvn command line (see
     // helper/prod/prodorderloop.sh / helper/prod/prodtest.sh EXTRA_ARGS).
-    // The defaults keep the original single sell + single buy behaviour.
+    // order.amount/order.price are the fixed base values; each run trades ONE
+    // random value inside ±jitterPct% of the base (one draw per run, so both
+    // sides stay matchable and every buyer can still be asserted exactly).
     static final int ORDER_COUNT = Math.max(1, Integer.getInteger("order.count", 1));
-    static final long ORDER_AMOUNT = Long.getLong("order.amount", 100L);
-    static final long ORDER_PRICE = Long.getLong("order.price", 1000L);
+    static final long ORDER_AMOUNT = Math.max(1, Long.getLong("order.amount", 100L));
+    static final long ORDER_PRICE = Math.max(1, Long.getLong("order.price", 1000L));
+    static final int ORDER_AMOUNT_JITTER_PCT = Math.max(0, Integer.getInteger("order.amountJitterPct", 20));
+    static final int ORDER_PRICE_JITTER_PCT = Math.max(0, Integer.getInteger("order.priceJitterPct", 10));
+    // The order test no longer mints a fresh "tradetoken" every run. It trades
+    // the yuan token (issuer = the fixed seed 0x03 key, the same key family as
+    // RemoteFromAddressIT) and creates it on the order chain only once; later
+    // runs detect it and reuse it. Mint more of the SAME token if the sell side
+    // needs more supply.
+    static final String ORDER_TOKEN_NAME = System.getProperty("order.tokenName", "yuan");
+    static final BigInteger ORDER_TOKEN_SUPPLY = new BigInteger(
+            System.getProperty("order.tokenSupply", "100000000"));
     // Stagger between consecutive order submissions. The L1 micro-batcher
     // (service.schedule.microbatchrate, 100ms) packs every ORDER_OPEN tx it
     // drains into ONE block, but a block only survives solidity / only yields an
@@ -69,31 +81,41 @@ public class RemoteOrderIT extends RemoteTestBase {
     }
 
     @Test
-    public void testCreateTokenAndTrade() throws Exception {
+    public void testOrderMatching() throws Exception {
         final int orderCount = ORDER_COUNT;
-        final long orderAmount = ORDER_AMOUNT;
-        final long orderPrice = ORDER_PRICE;
+        // One random draw per run: both sides trade the same amount/price, so
+        // the matcher still pairs them 1:1 and every buyer can be asserted
+        // exactly. The next run draws fresh values inside the same base ±%.
+        final long orderAmount = jitter(ORDER_AMOUNT, ORDER_AMOUNT_JITTER_PCT);
+        final long orderPrice = jitter(ORDER_PRICE, ORDER_PRICE_JITTER_PCT);
         final BigInteger orderCost = BigInteger.valueOf(orderPrice).multiply(BigInteger.valueOf(orderAmount));
-        log.info("Order load: {} order(s)/side, amount={} price={}", orderCount, orderAmount, orderPrice);
+        log.info("Order load: {} order(s)/side, amount={} price={} (bases {} / {}, jitter {}% / {}%)",
+                orderCount, orderAmount, orderPrice, ORDER_AMOUNT, ORDER_PRICE,
+                ORDER_AMOUNT_JITTER_PCT, ORDER_PRICE_JITTER_PCT);
 
-        // 1. Create keys: one issuer plus one buyer key per buy order. Every
-        // buyer key gets its own confirmed BC UTXO, so all buys can be fired
-        // concurrently instead of waiting for change between them.
-        PQKey issuer = PQKey.createNew();
+        // 1. The issuer is the FIXED yuan key (seed 0x03), so every run trades
+        // the SAME token instead of minting a fresh "tradetoken". One buyer key
+        // per buy order; each buyer gets its own confirmed BC UTXO so all buys
+        // can be fired concurrently instead of waiting for change between them.
+        PQKey issuer = yuanKey();
+        final String tokenId = yuanTokenPub;
         List<PQKey> buyerKeys = new ArrayList<>();
         for (int i = 0; i < orderCount; i++)
             buyerKeys.add(PQKey.createNew());
 
-        // 2. Fund issuer and buyers with BC (before token creation). One split
-        // transaction funds every wallet, so a single confirmation covers them
-        // all; if the server rejects the multi-output tx, fall back to the
-        // original one-pay-per-wallet path.
-        BigInteger issuerFunds = Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(500));
+        // 2. Fund the buyers with BC, and the fixed issuer only when its balance
+        // no longer covers the sell-side fees (it earns BC from every match and
+        // keeps it across runs). One split transaction funds everyone; if the
+        // server rejects the multi-output tx, fall back to one pay per wallet.
         BigInteger buyerFunds = orderCost.add(Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(100)));
+        BigInteger issuerMargin = Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(500));
         List<PQKey> recipients = new ArrayList<>();
         List<BigInteger> values = new ArrayList<>();
-        recipients.add(issuer);
-        values.add(issuerFunds);
+        final boolean fundIssuer = totalBc(issuer).compareTo(issuerMargin) < 0;
+        if (fundIssuer) {
+            recipients.add(issuer);
+            values.add(issuerMargin);
+        }
         for (PQKey buyerKey : buyerKeys) {
             recipients.add(buyerKey);
             values.add(buyerFunds);
@@ -102,7 +124,8 @@ public class RemoteOrderIT extends RemoteTestBase {
             payBigSplit(recipients, values);
         } catch (Exception e) {
             log.warn("split funding failed ({}), falling back to one pay per wallet", e.toString());
-            payBigTo(issuer, issuerFunds, null);
+            if (fundIssuer)
+                payBigTo(issuer, issuerMargin, null);
             for (PQKey buyerKey : buyerKeys)
                 payBigTo(buyerKey, buyerFunds, null);
         }
@@ -114,44 +137,10 @@ public class RemoteOrderIT extends RemoteTestBase {
         }
         log.info("Issuer and {} buyer wallet(s) funded with BC", buyerKeys.size());
 
-        // 3. Create a custom token
-        String tokenName = "tradetoken";
-        BigInteger supply = BigInteger.valueOf(10000000L);
-        Block block = createToken(issuer, tokenName, 0, "", "token for buy/sell test",
-                supply, true, null,
-                TokenType.token.ordinal(), issuer.getPublicKeyAsHex(), wallet);
-        assertNotNull(block, "createToken should return a block");
-
-        String tokenId = issuer.getPublicKeyAsHex();
-        Block signed = wallet.multiSign(tokenId, wallet.walletKeys(null).get(0), aesKey);
-        if (signed != null)
-            log.info("Token multi-signed");
-
-        Token foundToken = null;
-        for (int i = 0; i < 30; i++) {
-            foundToken = getToken(tokenId);
-            if (foundToken != null)
-                break;
-            Thread.sleep(2000);
-        }
-        assertNotNull(foundToken, "Token should exist");
-        log.info("Token {} created: {}", tokenName, tokenId);
-
-        // Wait for token UTXOs to be confirmed
-        byte[] tokenBytes = Utils.HEX.decode(tokenId);
-        boolean hasToken = false;
-        for (int i = 0; i < 60; i++) {
-            List<UTXO> utxos = getBalance(false, issuer);
-            for (UTXO u : utxos) {
-                if (Arrays.equals(tokenBytes, u.getValue().getTokenid())
-                        && u.getValue().getValue().compareTo(BigInteger.ZERO) > 0)
-                    hasToken = true;
-            }
-            if (hasToken)
-                break;
-            Thread.sleep(2000);
-        }
-        assertTrue(hasToken, "Issuer should have confirmed token UTXOs");
+        // 3. Reuse the yuan token on the order chain: create it once when
+        // missing, and only mint more of the SAME token when the sell side
+        // needs more supply. The chain's token list never grows per run.
+        ensureOrderToken(issuer, tokenId, orderAmount * orderCount);
 
         HashMap<String, Object> requestParam = new HashMap<>();
 
@@ -194,7 +183,7 @@ public class RemoteOrderIT extends RemoteTestBase {
             buyFutures.add(pool.submit(() -> {
                 if (staggerMs > 0)
                     Thread.sleep(staggerMs);
-                log.info("Buy {}/{}: {} {} @ price {} (staggered {} ms)", idx, orderCount, orderAmount, tokenName,
+                log.info("Buy {}/{}: {} {} @ price {} (staggered {} ms)", idx, orderCount, orderAmount, ORDER_TOKEN_NAME,
                         orderPrice, staggerMs);
                 placeBuy(buyerKey, buyerWallet, tokenId, orderAmount, orderPrice, idx, orderCount);
                 return null;
@@ -275,7 +264,7 @@ public class RemoteOrderIT extends RemoteTestBase {
             }
         }
         BigInteger issuerTokens = tokenBalance(issuer, tokenId);
-        log.info("Issuer holding {} of {} minted tokens after trading", issuerTokens, supply);
+        log.info("Issuer holding {} of the reusable {} token after trading", issuerTokens, ORDER_TOKEN_NAME);
         for (UTXO u : getBalance(false, issuer)) {
             if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid()))
                 log.info("  issuer BC UTXO: value {} tx {} key {}", u.getValue().getValue(), u.getTxHash(),
@@ -288,6 +277,73 @@ public class RemoteOrderIT extends RemoteTestBase {
                             + " of the bought token, holds " + held);
         }
         log.info("Buy/sell trade test completed successfully: {} order pair(s)", orderCount);
+    }
+
+    /** Base value ± {@code pct}%, never below 1. */
+    private static long jitter(long base, int pct) {
+        if (pct <= 0)
+            return base;
+        long span = Math.max(1L, base * pct / 100);
+        return Math.max(1L, base - span + (long) (Math.random() * (2 * span + 1)));
+    }
+
+    /** The fixed yuan key (ML-DSA seed 0x03); issues the reusable order token. */
+    private static PQKey yuanKey() {
+        byte[] seed = new byte[32];
+        Arrays.fill(seed, (byte) 0x03);
+        return PQKey.fromMLDSA(seed);
+    }
+
+    /**
+     * Ensure the fixed order token exists on L1 and the issuer holds enough
+     * CONFIRMED supply for this run's sells. Missing token → create it once
+     * (name {@link #ORDER_TOKEN_NAME}, id {@link RemoteTestBase#yuanTokenPub});
+     * low balance → mint more of the SAME token id. No new token per run.
+     */
+    private void ensureOrderToken(PQKey issuer, String tokenId, long needed) throws Exception {
+        BigInteger need = BigInteger.valueOf(needed);
+        Token token = getToken(tokenId);
+        if (token == null) {
+            Block block = createToken(issuer, ORDER_TOKEN_NAME, 0, "", "reusable order token",
+                    ORDER_TOKEN_SUPPLY, true, null, TokenType.token.ordinal(), tokenId, wallet);
+            assertNotNull(block, "createToken should return a block");
+            Block signed = wallet.multiSign(tokenId, wallet.walletKeys(null).get(0), aesKey);
+            if (signed != null)
+                log.info("Token {} multi-signed", tokenId);
+            for (int i = 0; i < 30; i++) {
+                token = getToken(tokenId);
+                if (token != null)
+                    break;
+                Thread.sleep(2000);
+            }
+            assertNotNull(token, "Token " + tokenId + " should exist after creation");
+            log.info("Order token {} created once (supply {})", ORDER_TOKEN_NAME, ORDER_TOKEN_SUPPLY);
+        } else {
+            log.info("Reusing existing order token {} ({})", ORDER_TOKEN_NAME, token.getTokenname());
+        }
+        // Give a previous mint/confirmation a chance before minting again.
+        BigInteger balance = tokenBalance(issuer, tokenId);
+        for (int i = 0; i < 15 && balance.compareTo(need) < 0; i++) {
+            Thread.sleep(2000);
+            balance = tokenBalance(issuer, tokenId);
+        }
+        if (balance.compareTo(need) < 0) {
+            BigInteger mint = need.add(ORDER_TOKEN_SUPPLY);
+            log.info("Issuer holds {} of the {} tokens needed for this run - minting {} more of the same token",
+                    balance, need, mint);
+            createToken(issuer, ORDER_TOKEN_NAME, 0, "", "", mint, true, null,
+                    TokenType.token.ordinal(), tokenId, wallet);
+            wallet.multiSign(tokenId, wallet.walletKeys(null).get(0), aesKey);
+        }
+        boolean hasToken = false;
+        for (int i = 0; i < 90; i++) {
+            if (tokenBalance(issuer, tokenId).compareTo(need) >= 0) {
+                hasToken = true;
+                break;
+            }
+            Thread.sleep(2000);
+        }
+        assertTrue(hasToken, "Issuer should hold at least " + need + " confirmed " + ORDER_TOKEN_NAME + " tokens");
     }
 
     /** Issuer plus every buyer key, for the funding confirmation checks. */
