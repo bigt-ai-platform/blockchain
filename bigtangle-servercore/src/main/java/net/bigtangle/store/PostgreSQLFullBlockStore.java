@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import net.bigtangle.exception.BlockStoreException;
+import net.bigtangle.ordermatch.MatchLastdayResult;
 import net.bigtangle.params.NetworkParameters;
  
 
@@ -665,6 +666,40 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sql.add(DEDUPE_OUTPUTS_SQL);
         sql.add(CREATE_OUTPUTS_UNIQUE_INDEX);
         return sql;
+    }
+
+    /**
+     * The legacy implementation aggregated {@code matchingdaily} with MySQL-only
+     * date functions ({@code datediff(curdate(), str_to_date(...))}), which on
+     * PostgreSQL fails with "function curdate() does not exist" — the wallet
+     * chart's "1m" (30 day) window came back as error 101. {@code matchingdaily}
+     * also has no writer in this server, so aggregate the raw {@code matching}
+     * rows for the trailing 30 days directly: one point per UTC day, price is
+     * the day's average. Same result shape as the legacy query
+     * (txhash empty, inserttime = day start in epoch seconds).
+     */
+    @Override
+    public List<MatchLastdayResult> getTimeAVGBetweenMatchingEvents(String tokenid, String basetoken, Long startDate,
+            Long endDate, int count) throws BlockStoreException {
+        String sql = "SELECT tokenid, basetokenid, (inserttime / 86400) * 86400 AS dayepoch,"
+                + " round(avg(price))::bigint AS avgprice, sum(executedquantity)::bigint AS quantity"
+                + " FROM matching WHERE basetokenid = ? AND tokenid = ?"
+                + " AND inserttime >= extract(epoch from now())::bigint - 2592000"
+                + " GROUP BY tokenid, basetokenid, dayepoch ORDER BY dayepoch DESC LIMIT " + count;
+        try (PreparedStatement preparedStatement = getConnection().prepareStatement(sql)) {
+            preparedStatement.setString(1, basetoken);
+            preparedStatement.setString(2, tokenid);
+            try (ResultSet resultSet = preparedStatement.executeQuery()) {
+                List<MatchLastdayResult> list = new ArrayList<>();
+                while (resultSet.next()) {
+                    list.add(new MatchLastdayResult("", resultSet.getString(1), resultSet.getString(2),
+                            resultSet.getLong(4), resultSet.getLong(5), resultSet.getLong(3)));
+                }
+                return list;
+            }
+        } catch (SQLException ex) {
+            throw new BlockStoreException(ex);
+        }
     }
 
     @Override
