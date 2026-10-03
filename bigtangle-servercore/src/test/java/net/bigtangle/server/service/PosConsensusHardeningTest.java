@@ -116,6 +116,24 @@ public class PosConsensusHardeningTest {
         assertFalse(ValidatorDutyService.sameSourceEpochConflict(previous, later));
     }
 
+    @Test
+    public void guardPredicateCoversRegressionsAndWithinEpochChanges() {
+        AttestationData previous = signingVote(100, 2, 3, 7); // slot 100, 2->3, target h(7)
+
+        // Forward progression is accepted.
+        assertFalse(ValidatorDutyService.guardWouldRefuse(previous, signingVote(101, 2, 3, 7)));
+        assertFalse(ValidatorDutyService.guardWouldRefuse(previous, signingVote(102, 3, 4, 9)));
+        // Target epoch regression (post-reorg chain rollback) — the class that
+        // spammed refusals live during the 0.6.68 catch-up: must be pre-screened.
+        assertTrue(ValidatorDutyService.guardWouldRefuse(previous, signingVote(104, 2, 2, 7)));
+        // Source epoch regression.
+        assertTrue(ValidatorDutyService.guardWouldRefuse(previous, signingVote(105, 1, 3, 7)));
+        // Slot regression.
+        assertTrue(ValidatorDutyService.guardWouldRefuse(previous, signingVote(99, 2, 3, 7)));
+        // Same slot with different content.
+        assertTrue(ValidatorDutyService.guardWouldRefuse(previous, signingVote(100, 2, 3, 8)));
+    }
+
     private static AttestationData signingVote(long slot, long sourceEpoch, long targetEpoch, int target) {
         AttestationData vote = att(slot, sourceEpoch, targetEpoch, h((int) slot), h(target));
         vote.setSourceCheckpoint(h((int) sourceEpoch));
