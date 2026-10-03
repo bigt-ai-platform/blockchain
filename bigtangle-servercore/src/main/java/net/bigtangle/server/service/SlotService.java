@@ -61,6 +61,60 @@ public class SlotService {
      */
     private java.util.Set<Sha256Hash> lastBeaconRefs = new java.util.HashSet<>();
 
+    /** Max consecutive proposal skips while a pending child of the confirmed tip exists. */
+    private static final int MAX_PENDING_PROPOSAL_SKIPS = 2;
+
+    /** Proposal-serialization window state (bounded skips per confirmed tip). */
+    private Sha256Hash pendingSkipTip;
+    private int pendingSkipStreak;
+
+    /**
+     * PROPOSAL SERIALIZATION. While an unconfirmed child of the confirmed tip
+     * exists, another beacon on that same parent is only a same-chainlength
+     * sibling: GHOST ignores zero-weight children, so the confirmed-parent gate
+     * inside {@link #proposeBeaconBlock} never fires for this shape and every
+     * elected proposer adds one more sibling until one of them confirms (the
+     * observed 4-8 sibling bursts at a single chainlength). Skip instead —
+     * attesting continues, the pending child confirms within a slot or two,
+     * and the next proposer extends it linearly.
+     *
+     * <p>The skip is BOUNDED per confirmed tip: after
+     * {@link #MAX_PENDING_PROPOSAL_SKIPS} turns this validator proposes anyway
+     * and a fresh window starts, so a stuck child can throttle but never
+     * freeze proposal production. A moved confirmed tip or the disappearance
+     * of the pending child resets the window.
+     *
+     * <p>Package-visible for unit tests.
+     */
+    boolean shouldSerializeProposal(BlockStoreInterface store, Sha256Hash confirmedTip) {
+        if (store == null || confirmedTip == null) {
+            return false;
+        }
+        try {
+            boolean pendingChild = store.hasUnconfirmedRewardChild(confirmedTip);
+            synchronized (this) {
+                if (!confirmedTip.equals(pendingSkipTip)) {
+                    pendingSkipTip = confirmedTip;
+                    pendingSkipStreak = 0;
+                }
+                if (!pendingChild) {
+                    pendingSkipStreak = 0;
+                    return false;
+                }
+                if (pendingSkipStreak < MAX_PENDING_PROPOSAL_SKIPS) {
+                    pendingSkipStreak++;
+                    return true;
+                }
+                // Bounded: propose now and start a fresh window.
+                pendingSkipStreak = 0;
+                return false;
+            }
+        } catch (Exception e) {
+            log.debug("proposal serialization check failed: {}", e.getMessage());
+            return false;
+        }
+    }
+
     /** Configurable slot-tick interval (pos.slotIntervalMs); the EPOCH length is per-network (slotsPerEpoch, default 32). */
     @org.springframework.beans.factory.annotation.Value("${pos.slotIntervalMs:12000}")
     private long slotIntervalMs = SLOT_DURATION_MS;
@@ -511,6 +565,22 @@ public class SlotService {
         long epoch = getEpochForSlot(slot);
         long proposerIdx = selectProposer(slot, store);
         if (proposerIdx < 0) return null;
+
+        // PROPOSAL SERIALIZATION: while an unconfirmed child of the confirmed
+        // tip waits to confirm, another beacon on that same parent is only a
+        // same-chainlength sibling. GHOST ignores zero-weight children, so the
+        // confirmed-parent gate further below never fires for this shape and
+        // every elected proposer adds one more sibling until one confirms (the
+        // observed 4-8 sibling bursts). Skip instead — attesting continues, the
+        // pending child confirms within a slot or two, and the next proposer
+        // extends it linearly. Bounded per confirmed tip so a stuck child can
+        // never freeze proposals (see shouldSerializeProposal).
+        TXReward tipReward = cacheBlockService.getMaxConfirmedReward(store);
+        if (tipReward != null && shouldSerializeProposal(store, tipReward.getBlockHash())) {
+            log.info("propose: an unconfirmed child of the confirmed tip {} is pending — skipping slot {} "
+                    + "to serialize proposals", tipReward.getBlockHash(), slot);
+            return null;
+        }
 
         // The proposer index refers to the SELECTION SNAPSHOT list — looking it
         // up in the live set would pick the wrong validator (or fail) whenever

@@ -489,7 +489,6 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	@Override
 	public void insertReward(Sha256Hash hash, Sha256Hash prevBlockHash, long chainLength)
 			throws BlockStoreException {
-
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_TX_REWARD_SQL)) {
 			preparedStatement.setBytes(1, hash.getBytes());
 			preparedStatement.setBoolean(2, false);
@@ -503,6 +502,22 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				throw new BlockStoreException(e);
 		}
 
+	}
+
+	@Override
+	public boolean hasUnconfirmedRewardChild(Sha256Hash prevBlockHash) throws BlockStoreException {
+		if (prevBlockHash == null) {
+			return false;
+		}
+		try (PreparedStatement preparedStatement = getConnection()
+				.prepareStatement("SELECT 1 FROM txreward WHERE prevblockhash = ? AND confirmed = false LIMIT 1")) {
+			preparedStatement.setBytes(1, prevBlockHash.getBytes());
+			try (ResultSet rs = preparedStatement.executeQuery()) {
+				return rs.next();
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
 	}
 
 	@Override

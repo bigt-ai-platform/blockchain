@@ -88,6 +88,59 @@ public class PosConsensusHardeningTest {
         assertFalse(ValidatorDutyService.linkIsSignable(0, 0));
     }
 
+    // ---- Proposal serialization: bounded skips while a pending child exists ----
+
+    @Test
+    public void pendingChildSerializesProposalsWithBoundedSkips() {
+        SlotService svc = new SlotService();
+        PendingChildStore store = new PendingChildStore();
+        Sha256Hash tip = h(1);
+
+        store.pending = true;
+        assertTrue(svc.shouldSerializeProposal(store.proxy(), tip),
+                "first turn with a pending child must skip");
+        assertTrue(svc.shouldSerializeProposal(store.proxy(), tip),
+                "second turn must skip");
+        assertFalse(svc.shouldSerializeProposal(store.proxy(), tip),
+                "third turn proposes anyway (bounded — a stuck child cannot freeze proposals)");
+        assertTrue(svc.shouldSerializeProposal(store.proxy(), tip),
+                "a fresh window starts after the bounded proposal");
+
+        store.pending = false;
+        assertFalse(svc.shouldSerializeProposal(store.proxy(), tip),
+                "no pending child: proposals are never serialized");
+        assertFalse(svc.shouldSerializeProposal(store.proxy(), tip));
+
+        store.pending = true;
+        assertTrue(svc.shouldSerializeProposal(store.proxy(), h(2)),
+                "a moved confirmed tip starts a fresh window and skips");
+    }
+
+    private static class PendingChildStore implements java.lang.reflect.InvocationHandler {
+        boolean pending;
+
+        net.bigtangle.store.BlockStoreInterface proxy() {
+            return (net.bigtangle.store.BlockStoreInterface) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] { net.bigtangle.store.BlockStoreInterface.class }, this);
+        }
+
+        @Override
+        public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] arguments) {
+            switch (method.getName()) {
+                case "hasUnconfirmedRewardChild":
+                    return pending;
+                case "toString":
+                    return "PendingChildStore(pending=" + pending + ")";
+                case "hashCode":
+                    return System.identityHashCode(proxy);
+                case "equals":
+                    return proxy == arguments[0];
+                default:
+                    throw new UnsupportedOperationException(method.getName());
+            }
+        }
+    }
+
     @Test
     public void sameEpochConflictDetectsChangedTargetOrSource() {
         AttestationData previous = signingVote(100, 2, 3, 7); // sourceCheckpoint = h(2)

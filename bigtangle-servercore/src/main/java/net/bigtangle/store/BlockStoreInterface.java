@@ -281,6 +281,15 @@ public interface BlockStoreInterface {
 
 	boolean getRewardConfirmed(Sha256Hash hash) throws BlockStoreException;
 
+	/**
+	 * Whether an UNCONFIRMED reward child of {@code prevBlockHash} exists — a
+	 * pending beacon proposal that has not been confirmed yet. Used by the
+	 * proposer to serialize proposals: another beacon on the same parent only
+	 * manufactures a same-chainlength sibling while the pending child is
+	 * waiting to confirm.
+	 */
+	boolean hasUnconfirmedRewardChild(Sha256Hash prevBlockHash) throws BlockStoreException;
+
 	boolean getRewardSpent(Sha256Hash hash) throws BlockStoreException;
 
 	long getRewardChainLength(Sha256Hash hash) throws BlockStoreException;
