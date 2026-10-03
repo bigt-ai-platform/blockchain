@@ -582,15 +582,20 @@ public class GhostService {
 	 * branches is taken (latest vote wins, Ethereum LMD rule; a validator that
 	 * switched sides leaves copies in BOTH histories, so counting branch-
 	 * locally would let two branches each claim 2 of 3 voters). The vote then
-	 * counts for the branch it NAMES — its {@code beaconBlockHash} relative to
-	 * the reward-chain split ({@link #voteBranchSide}) — NOT for the branch
-	 * carrying the freshest COPY. A proposer embeds whatever gossip it hears,
-	 * so copy-slot attribution let a branch claim every validator by embedding
-	 * their attestations about the OTHER branch: a fake supermajority that
-	 * flip-flopped as embeds starved and re-extended (2026-10-02 ORDER:
-	 * `candidate=0 current=4` and `candidate=4 current=0` on the same node
-	 * minutes apart, confirmed tips oscillating across siblings, finality
-	 * frozen at epoch 2527 with checkpoint attempts at 32–64M of 106.7M).
+	 * counts for the branch its TARGET CHECKPOINT commits to — the epoch
+	 * boundary relative to the reward-chain split ({@link #voteBranchSide}) —
+	 * NOT for the branch carrying the freshest COPY and NOT for the volatile
+	 * voted head, whose per-node "latest" selection produced mirrored local
+	 * supermajorities during the 2026-10-03 ORDER within-epoch sibling fork
+	 * (both sides logging {@code candidate=0 current=4}, neither adopting,
+	 * convergence only via restart). A proposer embeds whatever gossip it
+	 * hears, so copy-slot attribution let a branch claim every validator by
+	 * embedding their attestations about the OTHER branch: a fake
+	 * supermajority that flip-flopped as embeds starved and re-extended
+	 * (2026-10-02 ORDER: {@code candidate=0 current=4} and
+	 * {@code candidate=4 current=0} on the same node minutes apart, confirmed
+	 * tips oscillating across siblings, finality frozen at epoch 2527 with
+	 * checkpoint attempts at 32–64M of 106.7M).
 	 * A vote targeting shared history, a third branch, or an unknown block
 	 * supports neither side and counts for neither; when the fork point itself
 	 * is not computable (equal/ancestor tips, missing rows, walk bound) the
@@ -662,7 +667,21 @@ public class GhostService {
             }
             int side;
             if (fp != null) {
-                side = voteBranchSide(latest.getBeaconBlockHash(), fp, store);
+                // The vote's branch is the branch its TARGET CHECKPOINT commits
+                // to. The target is an epoch-boundary block — stable for the
+                // whole epoch — whereas the voted head flips with gossip, so
+                // head attribution produced MIRRORED local supermajorities:
+                // during the 2026-10-03 ORDER within-epoch sibling fork both
+                // sides logged `candidate=0 current=4` (each node's own view of
+                // "latest head" crowned itself), neither adopted, and the mesh
+                // stayed split until a restart. A target at/below the split is
+                // shared history and commits to neither branch; the tallies then
+                // tie and the deterministic length-first order converges both
+                // sides onto the same branch.
+                Sha256Hash voted = latest.getTargetCheckpoint() != null
+                        ? latest.getTargetCheckpoint()
+                        : latest.getBeaconBlockHash();
+                side = voteBranchSide(voted, fp, store);
             } else {
                 // No computable split (equal/ancestor tips, missing rows, or
                 // the walk hit its bound): keep the historical copy-slot
