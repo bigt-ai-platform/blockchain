@@ -312,6 +312,48 @@ in every wedge.
 
 ---
 
+## RESOLVED — duplicate `outputs` rows inflating balances 2026-10-03/04
+
+`outputs` was the only table in the schema without a primary key, so
+`PostgreSQLFullBlockStore.duplicateInsert()`'s "ON CONFLICT DO NOTHING" was a
+silent no-op there: every re-connect of an already-indexed block (beacon
+solid=1 then solid=2, MissingCalculation then Success, fork
+unconfirm/re-confirm, batch re-ingest) appended another copy of the same
+outpoint, and every balance/spend-candidate query (`getAccountBalanceInfo` →
+`getOpenTransactionOutputs`) summed the copies. Prod audit: ORDER `ordermatch`
+871k rows with 62,132 duplicated outpoints (up to 204 copies) and 13,944 extra
+spendable BC rows; every L0 node carried ~350 duplicate groups. First symptom
+was the strict `RemoteOrderIT` buyer assertion (`held == orderAmount`):
+matched payouts doubled.
+
+Fix (0.6.74, `642d520c7`): unique index
+`outputs_hash_outputindex_blockhash_uniq ON outputs (hash, outputindex, blockhash)`
+in the fresh schema, plus `ensureOutputsUniqueIndex()` in `updateDatabse()` —
+keyed off `pg_indexes`, not the one-step settings version chain, so a
+half-applied migration retries on the next start; it dedupes first, keeping
+the copy that shows the outpoint consumed (`spent DESC, spendpending DESC,
+spender known`) so no spent output can be resurrected (prod copies were
+otherwise byte-identical: 62,131 of 62,132 groups). `addUnspentTransactionOutput`
+filters already-indexed outpoints before writing — necessary for the
+USE_PG_COPY path (COPY aborts on a unique violation and has no conflict
+clause), with re-filter + conflict-tolerant batch fallback. Tests:
+`OutputsUniqueIndexTest`, `OutputsIdempotencyDbTest` (batch, COPY, and the
+prod-shaped 3-copies migration on a scratch PG).
+
+Rollout 2026-10-04: 11/11 containers ORDER(5)+L0(5)+SOCIAL(2) on 0.6.74; every
+chain DB now 0 duplicate groups + unique index (ORDER ~66.4k rows, L0 ~520,
+SOCIAL 3). The migration runs per node at startup via
+`BeforeStartup`→`updateDatabse`. Validation: `RemoteOrderIT` on prod passed
+`order.count=1` and `order.count=5` (all buyers hold exactly the bought
+amount, issuer payout 995,000 = baseline + 500k − fees), then
+`helper/prod/prodorderloop.sh` 10×5 PASS (10/10, ~2 min/iter). Finalized roots
+agreed at rollout end: ORDER 26032, L0 43600, SOCIAL 82920. Note: ORDER
+eu4/eu5 and L0 eu4/eu5 are missing from the `prod-order.sh`/`prod.sh` default
+host lists (they still describe a 3-node layout), so those four rolled with
+their exact live container config (image swap only).
+
+---
+
 ## References
 
 - Code: `bigtangle-servercore/.../store/BlockStoreService.java` (`updateChain`,
@@ -334,8 +376,11 @@ in every wedge.
   (prod Remote*IT), `helper/prod/fund-test-wallets.sh`,
   `helper/prod/prod-order.sh resync`, `helper/prod/resync-order-node.md`,
   bigtai `check/checkchains.sh`.
-- Registry: `ghcr.io/bigt-ai-platform/l1-order-server` tags `0.6.65`–`0.6.73`
-  (`0.6.73` digest `sha256:74af245f67361fcc8d3e994b598437d57fbf22ef56769c73696d1679c4b5f229`).
-- Version map: all three chains run 0.6.73 (ORDER/L0/SOCIAL, rolled out
-  2026-10-03); L0/SOCIAL came from 0.6.64 with duty-guard migration and
-  pre-rollout `pos_state` backups.
+- Registry: `ghcr.io/bigt-ai-platform/{l1-order-server,layer0-server,l1-social-server}`
+  tags `0.6.65`–`0.6.74`; 0.6.74 digests: order
+  `sha256:4c76135c6c3b37a0a8ee769933e713954815ddd5ecf911abeed75e080dd91321`,
+  L0 `sha256:9eaddf317c838d3bdce7f36026e0da181a4537b286b9e240478f107bcf217d6b`,
+  social `sha256:cd1a3c9d2c3eb4efee08b2dd6ff06c2f86f9d4a02bcb1bcc189252450992f909`.
+- Version map: all three chains run 0.6.74 (ORDER/L0/SOCIAL, rolled
+  2026-10-04); this includes the unique-outputs migration on every chain DB.
+  Previous fleet version 0.6.73 (0.6.64 for L0/SOCIAL before 2026-10-03).
