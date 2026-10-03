@@ -505,13 +505,20 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
-	public boolean hasUnconfirmedRewardChild(Sha256Hash prevBlockHash) throws BlockStoreException {
+	public boolean hasUnconfirmedRewardChild(Sha256Hash prevBlockHash, long nextChainlength) throws BlockStoreException {
 		if (prevBlockHash == null) {
 			return false;
 		}
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement("SELECT 1 FROM txreward WHERE prevblockhash = ? AND confirmed = false LIMIT 1")) {
+		// A pending child is either CONNECTED but unconfirmed (txreward row), or
+		// still in the connect queue with no reward row yet — the latter is how
+		// freshly gossiped beacons appear to a proposer that runs before its own
+		// connect pass, and a txreward-only check misses exactly that window.
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(
+				"SELECT 1 FROM txreward WHERE prevblockhash = ? AND confirmed = false "
+						+ "UNION ALL SELECT 1 FROM chainblockqueue c WHERE c.chainlength = ? "
+						+ "AND NOT EXISTS (SELECT 1 FROM txreward t WHERE t.blockhash = c.hash) LIMIT 1")) {
 			preparedStatement.setBytes(1, prevBlockHash.getBytes());
+			preparedStatement.setLong(2, nextChainlength);
 			try (ResultSet rs = preparedStatement.executeQuery()) {
 				return rs.next();
 			}

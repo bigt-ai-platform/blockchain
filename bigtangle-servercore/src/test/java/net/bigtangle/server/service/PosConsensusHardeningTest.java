@@ -97,22 +97,22 @@ public class PosConsensusHardeningTest {
         Sha256Hash tip = h(1);
 
         store.pending = true;
-        assertTrue(svc.shouldSerializeProposal(store.proxy(), tip),
+        assertTrue(svc.shouldSerializeProposal(store.proxy(), tip, 2),
                 "first turn with a pending child must skip");
-        assertTrue(svc.shouldSerializeProposal(store.proxy(), tip),
+        assertTrue(svc.shouldSerializeProposal(store.proxy(), tip, 2),
                 "second turn must skip");
-        assertFalse(svc.shouldSerializeProposal(store.proxy(), tip),
+        assertFalse(svc.shouldSerializeProposal(store.proxy(), tip, 2),
                 "third turn proposes anyway (bounded — a stuck child cannot freeze proposals)");
-        assertTrue(svc.shouldSerializeProposal(store.proxy(), tip),
+        assertTrue(svc.shouldSerializeProposal(store.proxy(), tip, 2),
                 "a fresh window starts after the bounded proposal");
 
         store.pending = false;
-        assertFalse(svc.shouldSerializeProposal(store.proxy(), tip),
+        assertFalse(svc.shouldSerializeProposal(store.proxy(), tip, 2),
                 "no pending child: proposals are never serialized");
-        assertFalse(svc.shouldSerializeProposal(store.proxy(), tip));
+        assertFalse(svc.shouldSerializeProposal(store.proxy(), tip, 2));
 
         store.pending = true;
-        assertTrue(svc.shouldSerializeProposal(store.proxy(), h(2)),
+        assertTrue(svc.shouldSerializeProposal(store.proxy(), h(2), 3),
                 "a moved confirmed tip starts a fresh window and skips");
     }
 

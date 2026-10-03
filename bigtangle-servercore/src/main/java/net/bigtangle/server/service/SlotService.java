@@ -86,12 +86,12 @@ public class SlotService {
      *
      * <p>Package-visible for unit tests.
      */
-    boolean shouldSerializeProposal(BlockStoreInterface store, Sha256Hash confirmedTip) {
+    boolean shouldSerializeProposal(BlockStoreInterface store, Sha256Hash confirmedTip, long nextChainlength) {
         if (store == null || confirmedTip == null) {
             return false;
         }
         try {
-            boolean pendingChild = store.hasUnconfirmedRewardChild(confirmedTip);
+            boolean pendingChild = store.hasUnconfirmedRewardChild(confirmedTip, nextChainlength);
             synchronized (this) {
                 if (!confirmedTip.equals(pendingSkipTip)) {
                     pendingSkipTip = confirmedTip;
@@ -576,7 +576,8 @@ public class SlotService {
         // extends it linearly. Bounded per confirmed tip so a stuck child can
         // never freeze proposals (see shouldSerializeProposal).
         TXReward tipReward = cacheBlockService.getMaxConfirmedReward(store);
-        if (tipReward != null && shouldSerializeProposal(store, tipReward.getBlockHash())) {
+        if (tipReward != null
+                && shouldSerializeProposal(store, tipReward.getBlockHash(), tipReward.getChainLength() + 1)) {
             log.info("propose: an unconfirmed child of the confirmed tip {} is pending — skipping slot {} "
                     + "to serialize proposals", tipReward.getBlockHash(), slot);
             return null;
