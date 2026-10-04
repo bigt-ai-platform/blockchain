@@ -146,7 +146,7 @@ if [ "$INFRA_ONLY" = "true" ]; then
 fi
 # SCHED_ARGS is consumed only by the L0/L1 launch commands below (Step 4/7b),
 # so it can be built here once the infra/test mode is known.
-SCHED_ARGS="-Dservice.schedule.microbatch=true -Dservice.schedule.blockbatch=true -Dservice.schedule.blockbatchrate=${BLOCKBATCH_RATE_MS:-1000} -Dservice.schedule.initsync=true -Dservice.schedule.chainlength=true"
+SCHED_ARGS="-Dservice.schedule.microbatch=true -Dservice.schedule.blockbatch=true -Dservice.schedule.blockbatchrate=${BLOCKBATCH_RATE_MS:-1000} -Dservice.schedule.initsync=true -Dservice.schedule.chainlength=true -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES:-3}"
 export LOGGING_LEVEL_BIGTANGLE
 
 # Skip the maven build. Default: skip in infra-only mode (assumes binaries are
@@ -373,11 +373,17 @@ fi
 KAFKA_STREAMS="${KAFKA_STREAMS:-1}"
 if [ "$KAFKA_STREAMS" = "1" ]; then
     echo "Provisioning local Kafka (testnodes pattern)..."
-    # shellcheck disable=SC1091
-    source "${ROOT}/helper/kafka-local.sh"
+    # Export the broker identity and chain list BEFORE sourcing the provisioner:
+    # kafka-local.sh initialises KAFKA_CHAINS to "L0" when it is unset, so
+    # sourcing first clobbers the intended default and only L0 topics get
+    # created — the L1 order chain (ordermatch) then has no attestation topic,
+    # its beacons never confirm, the peg-in mints never confirm and the L1
+    # validator never activates (remote-test infra deadlock).
     export KAFKA_CONTAINER="${KAFKA_CONTAINER:-l0-remote-kafka}"
     export KAFKA_HOST_PORT="${KAFKA_HOST_PORT:-9292}"
     export KAFKA_CHAINS="${KAFKA_CHAINS:-L0 ordermatch}" KAFKA_FRESH_TOPICS=1
+    # shellcheck disable=SC1091
+    source "${ROOT}/helper/kafka-local.sh"
     kafka_local_ensure || { echo "local kafka broker failed" >&2; exit 1; }
     kafka_local_topics || { echo "local kafka topics failed" >&2; exit 1; }
     export RUNKAFKASTREAM=true
