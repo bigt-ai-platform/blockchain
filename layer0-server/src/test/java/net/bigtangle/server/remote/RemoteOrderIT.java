@@ -3,11 +3,20 @@ package net.bigtangle.server.remote;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.RoundingMode;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -16,6 +25,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import com.fasterxml.jackson.databind.JsonNode;
 
 import net.bigtangle.core.Block;
 import net.bigtangle.core.Coin;
@@ -59,13 +70,63 @@ public class RemoteOrderIT extends RemoteTestBase {
     static final int ORDER_AMOUNT_JITTER_PCT = Math.max(0, Integer.getInteger("order.amountJitterPct", 20));
     static final int ORDER_PRICE_JITTER_PCT = Math.max(0, Integer.getInteger("order.priceJitterPct", 10));
     // The order test no longer mints a fresh "tradetoken" every run. It trades
-    // the yuan token (issuer = the fixed seed 0x03 key, the same key family as
-    // RemoteFromAddressIT) and creates it on the order chain only once; later
-    // runs detect it and reuse it. Mint more of the SAME token if the sell side
-    // needs more supply.
-    static final String ORDER_TOKEN_NAME = System.getProperty("order.tokenName", "yuan");
+    // a fixed CNY quote token (issuer = the fixed seed 0x05 key) and creates it
+    // on the order chain only once; later runs detect it and reuse it. Mint
+    // more of the SAME token if the sell side needs more supply. The former
+    // "yuan" token (seed 0x03, RemoteTestBase#yuanTokenPub) is deliberately
+    // left alone: RemoteFromAddressIT already issues 人民币 at that id, so
+    // renaming the token in place would never take effect on a chain that
+    // already carries it (and would inherit its decimals 2).
+    // NOT 0x03 (yuan in RemoteFromAddressIT) and NOT 0x04 (remote.sh's L0/L1
+    // PoS validator key): those ids are already taken by the harness.
+    static final byte CNY_KEY_SEED = 0x05;
+    static final String ORDER_TOKEN_NAME = System.getProperty("order.tokenName", "CNY");
     static final BigInteger ORDER_TOKEN_SUPPLY = new BigInteger(
             System.getProperty("order.tokenSupply", "100000000"));
+    // The CNY-based pairs: every one of these is traded with CNY as the quote
+    // (orderBaseToken = CNY), so the pair (token, CNY) exists on the L1 book.
+    // Fixed seeds 0x06.. keep the token ids stable across runs; the issuer of
+    // pair i is the only seller for that pair.
+    static final String[] PAIR_TOKEN_NAMES = System.getProperty("order.pairTokens",
+            "USD,BTC,ETH,Nvidia,Apple,BYD").split("\\s*,\\s*");
+    static final byte PAIR_KEY_SEED_BASE = 0x06;
+    // prodorderloop.sh runs this whole class against a deployed node; the pair
+    // test can be switched off there with -Dorder.cnyPairs=false.
+    static final boolean CNY_PAIRS_ENABLED = !"false"
+            .equalsIgnoreCase(System.getProperty("order.cnyPairs", "true"));
+    // Real Binance market data for the pair tokens: spot ticker first, USDⓈ-M
+    // futures for the equity pairs (NVDA/AAPL/BYD are not spot markets on
+    // Binance), then a recorded snapshot (2026-10-04) so the test still runs
+    // offline. Prices are per whole token and are used as the CNY-side order
+    // price - the test only needs real numbers, never a live feed.
+    // Per token override: -Dorder.price.BTC=12345, force snapshot: -Dorder.binanceLive=false
+    static final Map<String, String[]> BINANCE_TICKERS = new LinkedHashMap<>();
+    static final Map<String, String> BINANCE_SNAPSHOT = new LinkedHashMap<>();
+    static {
+        BINANCE_TICKERS.put("USD", new String[] {
+                "https://api.binance.com/api/v3/ticker/price?symbol=USDCUSDT" });
+        BINANCE_TICKERS.put("BTC", new String[] {
+                "https://api.binance.com/api/v3/ticker/price?symbol=BTCUSD",
+                "https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT" });
+        BINANCE_TICKERS.put("ETH", new String[] {
+                "https://api.binance.com/api/v3/ticker/price?symbol=ETHUSD",
+                "https://api.binance.com/api/v3/ticker/price?symbol=ETHUSDT" });
+        BINANCE_TICKERS.put("Nvidia", new String[] {
+                "https://fapi.binance.com/fapi/v1/ticker/price?symbol=NVDAUSDT" });
+        BINANCE_TICKERS.put("Apple", new String[] {
+                "https://fapi.binance.com/fapi/v1/ticker/price?symbol=AAPLUSDT" });
+        BINANCE_TICKERS.put("BYD", new String[] {
+                "https://fapi.binance.com/fapi/v1/ticker/price?symbol=BYDUSDT" });
+        BINANCE_SNAPSHOT.put("USD", "1.0001");
+        BINANCE_SNAPSHOT.put("BTC", "85326.65");
+        BINANCE_SNAPSHOT.put("ETH", "2696.75");
+        BINANCE_SNAPSHOT.put("Nvidia", "234.75");
+        BINANCE_SNAPSHOT.put("Apple", "333.38");
+        BINANCE_SNAPSHOT.put("BYD", "9.43");
+    }
+    private static final HttpClient BINANCE_HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(4)).build();
+
     // Stagger between consecutive order submissions. The L1 micro-batcher
     // (service.schedule.microbatchrate, 100ms) packs every ORDER_OPEN tx it
     // drains into ONE block, but a block only survives solidity / only yields an
@@ -93,12 +154,15 @@ public class RemoteOrderIT extends RemoteTestBase {
                 orderCount, orderAmount, orderPrice, ORDER_AMOUNT, ORDER_PRICE,
                 ORDER_AMOUNT_JITTER_PCT, ORDER_PRICE_JITTER_PCT);
 
-        // 1. The issuer is the FIXED yuan key (seed 0x03), so every run trades
+        // 1. The issuer is the FIXED CNY key (seed 0x05), so every run trades
         // the SAME token instead of minting a fresh "tradetoken". One buyer key
         // per buy order; each buyer gets its own confirmed BC UTXO so all buys
         // can be fired concurrently instead of waiting for change between them.
-        PQKey issuer = yuanKey();
-        final String tokenId = yuanTokenPub;
+        // This pair is CNY/BC: the issuer offers CNY for BC and the buyers pay
+        // BC (the CNY-based pairs are covered by testCnyBasedTradePairs).
+        PQKey issuer = cnyKey();
+        final String tokenId = cnyTokenPub();
+        final String baseToken = NetworkParameters.BIGTANGLE_TOKENID_STRING;
         List<PQKey> buyerKeys = new ArrayList<>();
         for (int i = 0; i < orderCount; i++)
             buyerKeys.add(PQKey.createNew());
@@ -111,8 +175,7 @@ public class RemoteOrderIT extends RemoteTestBase {
         BigInteger issuerMargin = Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(500));
         List<PQKey> recipients = new ArrayList<>();
         List<BigInteger> values = new ArrayList<>();
-        final boolean fundIssuer = totalBc(issuer).compareTo(issuerMargin) < 0;
-        if (fundIssuer) {
+        if (totalBc(issuer).compareTo(issuerMargin) < 0) {
             recipients.add(issuer);
             values.add(issuerMargin);
         }
@@ -120,15 +183,7 @@ public class RemoteOrderIT extends RemoteTestBase {
             recipients.add(buyerKey);
             values.add(buyerFunds);
         }
-        try {
-            payBigSplit(recipients, values);
-        } catch (Exception e) {
-            log.warn("split funding failed ({}), falling back to one pay per wallet", e.toString());
-            if (fundIssuer)
-                payBigTo(issuer, issuerMargin, null);
-            for (PQKey buyerKey : buyerKeys)
-                payBigTo(buyerKey, buyerFunds, null);
-        }
+        fundBc(recipients, values);
 
         // Verify issuer and every buyer have confirmed BC
         for (PQKey key : allKeys(issuer, buyerKeys)) {
@@ -137,10 +192,10 @@ public class RemoteOrderIT extends RemoteTestBase {
         }
         log.info("Issuer and {} buyer wallet(s) funded with BC", buyerKeys.size());
 
-        // 3. Reuse the yuan token on the order chain: create it once when
+        // 3. Reuse the CNY token on the order chain: create it once when
         // missing, and only mint more of the SAME token when the sell side
         // needs more supply. The chain's token list never grows per run.
-        ensureOrderToken(issuer, tokenId, orderAmount * orderCount);
+        ensureOrderToken(issuer, tokenId, ORDER_TOKEN_NAME, orderAmount * orderCount);
 
         HashMap<String, Object> requestParam = new HashMap<>();
 
@@ -151,17 +206,17 @@ public class RemoteOrderIT extends RemoteTestBase {
         BigInteger issuerBaseline = totalBc(issuer);
         log.info("Issuer BC before trading: {}", issuerBaseline);
         for (int i = 0; i < orderCount; i++) {
-            placeSell(issuerWallet, tokenId, requestParam, i + 1, orderCount, orderAmount, orderPrice);
+            placeSell(issuerWallet, tokenId, baseToken, requestParam, i + 1, orderCount, orderAmount, orderPrice);
         }
 
         // 5. Verify the sell orders are open via L1 order API. The chain is
-        // shared and long-lived, so only THIS test's token orders are relevant —
-        // a stale order for another token would otherwise keep the global book
+        // shared and long-lived, so only THIS pair's orders are relevant —
+        // a stale order for another pair would otherwise keep the global book
         // non-empty and fail the "all matched" assertion below regardless of
         // this trade.
         boolean sellsOpen = waitFor(
-                () -> ordersForToken(requestParam, tokenId).size() >= orderCount, 90);
-        List<OrderRecord> openSells = ordersForToken(requestParam, tokenId);
+                () -> ordersForPair(requestParam, tokenId, baseToken).size() >= orderCount, 90);
+        List<OrderRecord> openSells = ordersForPair(requestParam, tokenId, baseToken);
         log.info("Sell orders confirmed: {} open (expect {})", openSells.size(), orderCount);
         assertTrue(sellsOpen, "All " + orderCount + " sell orders should be open before placing buys");
 
@@ -185,7 +240,7 @@ public class RemoteOrderIT extends RemoteTestBase {
                     Thread.sleep(staggerMs);
                 log.info("Buy {}/{}: {} {} @ price {} (staggered {} ms)", idx, orderCount, orderAmount, ORDER_TOKEN_NAME,
                         orderPrice, staggerMs);
-                placeBuy(buyerKey, buyerWallet, tokenId, orderAmount, orderPrice, idx, orderCount);
+                placeBuy(buyerKey, buyerWallet, tokenId, baseToken, orderAmount, orderPrice, idx, orderCount);
                 return null;
             }));
         }
@@ -202,11 +257,11 @@ public class RemoteOrderIT extends RemoteTestBase {
         // looks like: two ORDER_OPEN txs in one micro-batch block, and solidity /
         // connectOrder only ever handle transactions.get(0).
         boolean buysResolved = waitFor(
-                () -> buyOrders(requestParam, tokenId) >= orderCount
-                        || ordersForToken(requestParam, tokenId).isEmpty(),
+                () -> buyOrders(requestParam, tokenId, baseToken) >= orderCount
+                        || ordersForPair(requestParam, tokenId, baseToken).isEmpty(),
                 150);
-        int arrivedBuys = buyOrders(requestParam, tokenId);
-        List<OrderRecord> buySnapshot = ordersForToken(requestParam, tokenId);
+        int arrivedBuys = buyOrders(requestParam, tokenId, baseToken);
+        List<OrderRecord> buySnapshot = ordersForPair(requestParam, tokenId, baseToken);
         log.info("Buy orders visible in the book: {} of {} ({} order(s) still open for this token)",
                 arrivedBuys, orderCount, buySnapshot.size());
         assertTrue(buysResolved, "Buy side neither became open nor matched: " + arrivedBuys + "/" + orderCount
@@ -221,7 +276,7 @@ public class RemoteOrderIT extends RemoteTestBase {
             byte[] resp = OkHttp3Util.post(l1Url + ReqCmd.getOrders.name(),
                     Json.jsonmapper().writeValueAsString(requestParam).getBytes());
             ordersAfter = Json.jsonmapper().readValue(resp, OrderdataResponse.class);
-            remainingOrders = ordersForToken(ordersAfter, tokenId);
+            remainingOrders = ordersForPair(ordersAfter, tokenId, baseToken);
             if (remainingOrders.isEmpty())
                 break;
             Thread.sleep(2000);
@@ -279,6 +334,221 @@ public class RemoteOrderIT extends RemoteTestBase {
         log.info("Buy/sell trade test completed successfully: {} order pair(s)", orderCount);
     }
 
+    /**
+     * Create the CNY-based trade pairs with REAL Binance market data: for every
+     * pair token (USD, BTC, ETH, Nvidia, Apple, BYD) the token's fixed issuer
+     * offers it for CNY and the CNY issuer buys it with CNY, so each pair
+     * (token, CNY) exists on the L1 order book AND clears. Prices come from
+     * Binance (see {@link #binancePrice}); skip with -Dorder.cnyPairs=false
+     * because prodorderloop.sh runs this whole class against a deployed node.
+     */
+    @Test
+    public void testCnyBasedTradePairs() throws Exception {
+        if (!CNY_PAIRS_ENABLED) {
+            log.info("CNY pair test skipped (-Dorder.cnyPairs=false)");
+            return;
+        }
+        final int pairCount = PAIR_TOKEN_NAMES.length;
+        final long amount = jitter(ORDER_AMOUNT, ORDER_AMOUNT_JITTER_PCT);
+        final String cnyId = cnyTokenPub();
+        final PQKey cnyIssuer = cnyKey();
+        final Wallet cnyWallet = Wallet.fromKeys(networkParameters, cnyIssuer, contextRoot);
+
+        List<PQKey> pairIssuers = new ArrayList<>();
+        List<String> pairTokenIds = new ArrayList<>();
+        for (int i = 0; i < pairCount; i++) {
+            pairIssuers.add(pairKey(i));
+            pairTokenIds.add(pairTokenId(i));
+        }
+
+        // 1. Real Binance prices, one fetch per pair token.
+        double[] prices = new double[pairCount];
+        for (int i = 0; i < pairCount; i++)
+            prices[i] = binancePrice(PAIR_TOKEN_NAMES[i]);
+
+        // 2. Create the fixed tokens once (the chain's token list never grows
+        //    per run), THEN derive the exact order prices: the price scale is
+        //    tokenDecimals + priceShift(base = CNY), and a buy is submitted
+        //    with allowRemainder=false, so the raw price is rounded up until
+        //    price*amount divides exactly.
+        for (int i = 0; i < pairCount; i++)
+            createOrderTokenIfMissing(pairIssuers.get(i), pairTokenIds.get(i), PAIR_TOKEN_NAMES[i]);
+        createOrderTokenIfMissing(cnyIssuer, cnyId, ORDER_TOKEN_NAME);
+
+        long[] rawPrices = new long[pairCount];
+        BigInteger[] costs = new BigInteger[pairCount];
+        BigInteger cnyNeeded = BigInteger.ZERO;
+        for (int i = 0; i < pairCount; i++) {
+            int scale = getToken(pairTokenIds.get(i)).getDecimals()
+                    + networkParameters.getOrderPriceShift(cnyId);
+            rawPrices[i] = rawPrice(prices[i], amount, scale);
+            costs[i] = totalCost(rawPrices[i], amount, scale);
+            cnyNeeded = cnyNeeded.add(costs[i]);
+            log.info("Pair {}/{}: {} price {} CNY -> raw price {} (scale {}), cost {} CNY for {}",
+                    i + 1, pairCount, PAIR_TOKEN_NAMES[i], prices[i], rawPrices[i], scale, costs[i], amount);
+        }
+
+        // 3. The seller of each pair holds its own token, the CNY issuer holds
+        //    the quote currency that buys all of them.
+        for (int i = 0; i < pairCount; i++)
+            ensureSupply(pairIssuers.get(i), pairTokenIds.get(i), PAIR_TOKEN_NAMES[i], amount);
+        ensureSupply(cnyIssuer, cnyId, ORDER_TOKEN_NAME, cnyNeeded.longValueExact());
+
+        // 4. BC margin for every wallet that submits an order: both sides pay
+        //    the order fee in BC (only a BC quote has the fee waived).
+        BigInteger margin = Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(500));
+        List<PQKey> recipients = new ArrayList<>();
+        List<BigInteger> values = new ArrayList<>();
+        for (PQKey key : pairIssuers) {
+            if (totalBc(key).compareTo(margin) < 0) {
+                recipients.add(key);
+                values.add(margin);
+            }
+        }
+        if (totalBc(cnyIssuer).compareTo(margin) < 0) {
+            recipients.add(cnyIssuer);
+            values.add(margin);
+        }
+        fundBc(recipients, values);
+        for (PQKey key : allKeys(cnyIssuer, pairIssuers))
+            waitForConfirmedBc(key);
+        log.info("CNY issuer and {} pair seller(s) funded with BC", pairCount);
+
+        HashMap<String, Object> requestParam = new HashMap<>();
+
+        // 5. One pair at a time; each submission is spaced by ORDER_STAGGER_MS
+        //    so no two ORDER_OPEN txs share a micro-batch block (see the
+        //    constant) - the matcher only ever handles transactions.get(0).
+        for (int i = 0; i < pairCount; i++) {
+            final String name = PAIR_TOKEN_NAMES[i];
+            final String tokenId = pairTokenIds.get(i);
+            final PQKey seller = pairIssuers.get(i);
+            final Wallet sellerWallet = Wallet.fromKeys(networkParameters, seller, contextRoot);
+            final long price = rawPrices[i];
+            final BigInteger cost = costs[i];
+            final BigInteger sellerCnyBaseline = tokenBalance(seller, cnyId);
+            final BigInteger buyerXBaseline = tokenBalance(cnyIssuer, tokenId);
+            // Resting orders of this pair from an earlier, interrupted run: the
+            // book only has to fall back to them, the balance checks below are
+            // what prove OUR orders matched.
+            final int stale = ordersForPair(requestParam, tokenId, cnyId).size();
+
+            Thread.sleep(ORDER_STAGGER_MS);
+            placeSell(sellerWallet, tokenId, cnyId, requestParam, i + 1, pairCount, amount, price);
+
+            awaitSpendable(cnyWallet, cnyId, cost);
+            Thread.sleep(ORDER_STAGGER_MS);
+            placeBuy(cnyIssuer, cnyWallet, tokenId, cnyId, amount, price, i + 1, pairCount);
+
+            assertTrue(waitFor(() -> ordersForPair(requestParam, tokenId, cnyId).size() <= stale, 120),
+                    "Pair " + name + "/CNY should match: "
+                            + ordersForPair(requestParam, tokenId, cnyId).size() + " order(s) open, "
+                            + stale + " were already resting");
+
+            // The matcher's payout confirms on its own schedule AFTER the book
+            // empties, so poll instead of checking immediately.
+            BigInteger threshold = sellerCnyBaseline.add(cost.divide(BigInteger.valueOf(2)));
+            assertTrue(waitFor(() -> tokenBalance(cnyIssuer, tokenId)
+                    .compareTo(buyerXBaseline.add(BigInteger.valueOf(amount))) >= 0, 90),
+                    "CNY issuer should buy " + amount + " " + name + " for the pair, holds "
+                            + tokenBalance(cnyIssuer, tokenId) + " (baseline " + buyerXBaseline + ")");
+            assertTrue(waitFor(() -> tokenBalance(seller, cnyId).compareTo(threshold) >= 0, 90),
+                    name + " seller should receive " + cost + " CNY for the pair, holds "
+                            + tokenBalance(seller, cnyId) + " (baseline " + sellerCnyBaseline + ")");
+            log.info("Pair {}/{} {} matched: {} {} for {} CNY, seller CNY {} -> {}",
+                    i + 1, pairCount, name, amount, name, prices[i], sellerCnyBaseline,
+                    tokenBalance(seller, cnyId));
+        }
+        log.info("All {} CNY-based trade pairs created and matched", pairCount);
+    }
+
+    /**
+     * Real Binance market price for a pair token: the spot ticker first, the
+     * USDⓈ-M futures ticker for the equity pairs (Nvidia / Apple / BYD are not
+     * spot markets on Binance), then the recorded snapshot (2026-10-04) so the
+     * test still runs without internet. Binance lists no CNY/CNH market, so
+     * the USD ticker value is used directly as this chain's own CNY book
+     * number: prices are quoted per whole token and only feed matching.
+     * Override: -Dorder.price.BTC=12345 - force snapshot: -Dorder.binanceLive=false
+     */
+    private static double binancePrice(String name) {
+        String override = System.getProperty("order.price." + name);
+        if (override != null) {
+            double value = Double.parseDouble(override);
+            log.info("Price for {} taken from -Dorder.price.{}: {}", name, name, value);
+            return value;
+        }
+        String[] tickers = BINANCE_TICKERS.get(name);
+        if (tickers != null && Boolean.parseBoolean(System.getProperty("order.binanceLive", "true"))) {
+            for (String url : tickers) {
+                Double price = httpGetPrice(url);
+                if (price != null) {
+                    log.info("Binance price for {}: {} ({})", name, price, url);
+                    return price;
+                }
+            }
+        }
+        String snapshot = BINANCE_SNAPSHOT.get(name);
+        if (snapshot == null)
+            throw new AssertionError("No Binance market and no snapshot for pair token " + name);
+        double value = Double.parseDouble(snapshot);
+        log.warn("Binance unreachable for {} - using the recorded snapshot price {}", name, value);
+        return value;
+    }
+
+    /** One Binance ticker request; {@code null} when the market does not answer. */
+    private static Double httpGetPrice(String url) {
+        try {
+            HttpResponse<String> response = BINANCE_HTTP.send(
+                    HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(6)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200)
+                return null;
+            JsonNode price = Json.jsonmapper().readTree(response.body()).get("price");
+            if (price == null || !price.isTextual())
+                return null;
+            double value = Double.parseDouble(price.asText());
+            return value > 0 ? value : null;
+        } catch (Exception e) {
+            log.debug("Binance ticker {} failed: {}", url, e.toString());
+            return null;
+        }
+    }
+
+    /**
+     * The raw order price for {@code displayPrice} (per whole token, quoted in
+     * the base token) at the order's price scale =
+     * tokenDecimals + priceShift(base). Rounded UP to the step that keeps
+     * price*amount exactly divisible, because buyOrder is submitted with
+     * allowRemainder=false and rejects a remainder.
+     */
+    private static long rawPrice(double displayPrice, long amount, int scale) {
+        BigInteger factor = BigInteger.TEN.pow(scale);
+        long step = factor.divide(BigInteger.valueOf(gcd(amount, factor.longValue()))).longValueExact();
+        long raw = BigDecimal.valueOf(displayPrice).movePointRight(scale)
+                .setScale(0, RoundingMode.HALF_UP).longValueExact();
+        if (raw < 1)
+            raw = 1;
+        long remainder = raw % step;
+        if (remainder != 0)
+            raw += step - remainder;
+        return raw;
+    }
+
+    /** The order's cost, price*amount / 10^scale, exactly as the wallet computes it. */
+    private static BigInteger totalCost(long price, long amount, int scale) {
+        return BigInteger.valueOf(price).multiply(BigInteger.valueOf(amount)).divide(BigInteger.TEN.pow(scale));
+    }
+
+    private static long gcd(long a, long b) {
+        while (b != 0) {
+            long t = a % b;
+            a = b;
+            b = t;
+        }
+        return Math.abs(a);
+    }
+
     /** Base value ± {@code pct}%, never below 1. */
     private static long jitter(long base, int pct) {
         if (pct <= 0)
@@ -287,26 +557,53 @@ public class RemoteOrderIT extends RemoteTestBase {
         return Math.max(1L, base - span + (long) (Math.random() * (2 * span + 1)));
     }
 
-    /** The fixed yuan key (ML-DSA seed 0x03); issues the reusable order token. */
-    private static PQKey yuanKey() {
-        byte[] seed = new byte[32];
-        Arrays.fill(seed, (byte) 0x03);
-        return PQKey.fromMLDSA(seed);
+    /** A fixed key (ML-DSA seed {@code seed}), so ids and issuers are stable across runs. */
+    private static PQKey fixedKey(byte seed) {
+        byte[] seedBytes = new byte[32];
+        Arrays.fill(seedBytes, seed);
+        return PQKey.fromMLDSA(seedBytes);
+    }
+
+    /** The CNY quote token's issuer (ML-DSA seed 0x05). */
+    private static PQKey cnyKey() {
+        return fixedKey(CNY_KEY_SEED);
+    }
+
+    /** The CNY quote token id (issuer pubkey), minted once and reused. */
+    private static String cnyTokenPub() {
+        return pqKeyHex(CNY_KEY_SEED);
+    }
+
+    /** Issuer of pair token {@code i} (fixed seed 0x06 + i). */
+    private static PQKey pairKey(int i) {
+        return fixedKey((byte) (PAIR_KEY_SEED_BASE + i));
+    }
+
+    /** Id of pair token {@code i} (issuer pubkey), minted once and reused. */
+    private static String pairTokenId(int i) {
+        return pqKeyHex((byte) (PAIR_KEY_SEED_BASE + i));
     }
 
     /**
      * Ensure the fixed order token exists on L1 and the issuer holds enough
      * CONFIRMED supply for this run's sells. Missing token → create it once
-     * (name {@link #ORDER_TOKEN_NAME}, id {@link RemoteTestBase#yuanTokenPub});
-     * low balance → mint more of the SAME token id. No new token per run.
+     * (name {@code name}); low balance → mint more of the SAME token id. No new
+     * token per run.
      */
-    private void ensureOrderToken(PQKey issuer, String tokenId, long needed) throws Exception {
-        BigInteger need = BigInteger.valueOf(needed);
+    private void ensureOrderToken(PQKey issuer, String tokenId, String name, long needed) throws Exception {
+        createOrderTokenIfMissing(issuer, tokenId, name);
+        ensureSupply(issuer, tokenId, name, needed);
+    }
+
+    /** Create the fixed order token once when it is missing on the order chain. */
+    private void createOrderTokenIfMissing(PQKey issuer, String tokenId, String name) throws Exception {
         Token token = getToken(tokenId);
         if (token == null) {
-            Block block = createToken(issuer, ORDER_TOKEN_NAME, 0, "", "reusable order token",
+            Block block = createToken(issuer, name, 0, "", "reusable order token",
                     ORDER_TOKEN_SUPPLY, true, null, TokenType.token.ordinal(), tokenId, wallet);
             assertNotNull(block, "createToken should return a block");
+            // The issuer signed at createToken time; the PENDING multisign is
+            // the domain key (walletKeys[0]), which is what makes the block solid.
             Block signed = wallet.multiSign(tokenId, wallet.walletKeys(null).get(0), aesKey);
             if (signed != null)
                 log.info("Token {} multi-signed", tokenId);
@@ -317,10 +614,15 @@ public class RemoteOrderIT extends RemoteTestBase {
                 Thread.sleep(2000);
             }
             assertNotNull(token, "Token " + tokenId + " should exist after creation");
-            log.info("Order token {} created once (supply {})", ORDER_TOKEN_NAME, ORDER_TOKEN_SUPPLY);
+            log.info("Order token {} created once (supply {})", name, ORDER_TOKEN_SUPPLY);
         } else {
-            log.info("Reusing existing order token {} ({})", ORDER_TOKEN_NAME, token.getTokenname());
+            log.info("Reusing existing order token {} ({})", name, token.getTokenname());
         }
+    }
+
+    /** Make sure the issuer holds at least {@code needed} CONFIRMED units of the token. */
+    private void ensureSupply(PQKey issuer, String tokenId, String name, long needed) throws Exception {
+        BigInteger need = BigInteger.valueOf(needed);
         // Give a previous mint/confirmation a chance before minting again.
         BigInteger balance = tokenBalance(issuer, tokenId);
         for (int i = 0; i < 15 && balance.compareTo(need) < 0; i++) {
@@ -331,7 +633,7 @@ public class RemoteOrderIT extends RemoteTestBase {
             BigInteger mint = need.add(ORDER_TOKEN_SUPPLY);
             log.info("Issuer holds {} of the {} tokens needed for this run - minting {} more of the same token",
                     balance, need, mint);
-            createToken(issuer, ORDER_TOKEN_NAME, 0, "", "", mint, true, null,
+            createToken(issuer, name, 0, "", "", mint, true, null,
                     TokenType.token.ordinal(), tokenId, wallet);
             wallet.multiSign(tokenId, wallet.walletKeys(null).get(0), aesKey);
         }
@@ -343,7 +645,7 @@ public class RemoteOrderIT extends RemoteTestBase {
             }
             Thread.sleep(2000);
         }
-        assertTrue(hasToken, "Issuer should hold at least " + need + " confirmed " + ORDER_TOKEN_NAME + " tokens");
+        assertTrue(hasToken, "Issuer should hold at least " + need + " confirmed " + name + " tokens");
     }
 
     /** Issuer plus every buyer key, for the funding confirmation checks. */
@@ -391,11 +693,12 @@ public class RemoteOrderIT extends RemoteTestBase {
         return false;
     }
 
-    /** Orders of the current book that involve {@code tokenId}. */
-    private List<OrderRecord> ordersForToken(HashMap<String, Object> requestParam, String tokenId) throws Exception {
+    /** Open orders of exactly the pair (tokenA, tokenB) in the current book. */
+    private List<OrderRecord> ordersForPair(HashMap<String, Object> requestParam, String tokenA, String tokenB)
+            throws Exception {
         byte[] resp = OkHttp3Util.post(l1Url + ReqCmd.getOrders.name(),
                 Json.jsonmapper().writeValueAsString(requestParam).getBytes());
-        return ordersForToken(Json.jsonmapper().readValue(resp, OrderdataResponse.class), tokenId);
+        return ordersForPair(Json.jsonmapper().readValue(resp, OrderdataResponse.class), tokenA, tokenB);
     }
 
     /**
@@ -404,37 +707,37 @@ public class RemoteOrderIT extends RemoteTestBase {
      * {@code submitOrder} means nothing was sent, and if the sell itself went
      * through while only its fee tx failed, the order count grows and we stop.
      */
-    private void placeSell(Wallet issuerWallet, String tokenId, HashMap<String, Object> requestParam, int idx,
-            int total, long amount, long price) throws Exception {
+    private void placeSell(Wallet issuerWallet, String tokenId, String baseToken,
+            HashMap<String, Object> requestParam, int idx, int total, long amount, long price) throws Exception {
         for (int attempt = 1; attempt <= 5; attempt++) {
-            awaitSellable(issuerWallet, tokenId, amount);
-            int before = ordersForToken(requestParam, tokenId).size();
-            log.info("Sell {}/{}: {} @ price {} (open before={}, attempt {})",
-                    idx, total, amount, price, before, attempt);
+            awaitSpendable(issuerWallet, tokenId, BigInteger.valueOf(amount));
+            int before = ordersForPair(requestParam, tokenId, baseToken).size();
+            log.info("Sell {}/{}: {} {} for {} @ price {} (open before={}, attempt {})",
+                    idx, total, amount, tokenId, baseToken, price, before, attempt);
             try {
                 Transaction sellTx = issuerWallet.sellOrder(aesKey, tokenId, price, amount, null, null,
-                        NetworkParameters.BIGTANGLE_TOKENID_STRING, true);
+                        baseToken, true);
                 log.info("Sell {}/{} submitted: tx {}", idx, total, sellTx.getHash());
             } catch (InsufficientMoneyException e) {
                 log.warn("Sell {}/{} rejected on attempt {}: {}", idx, total, attempt, e.toString());
             }
-            if (waitFor(() -> ordersForToken(requestParam, tokenId).size() > before, 60))
+            if (waitFor(() -> ordersForPair(requestParam, tokenId, baseToken).size() > before, 60))
                 return;
         }
         throw new AssertionError("Sell order " + idx + "/" + total + " never showed up in the order book");
     }
 
     /**
-     * Wait until the issuer can actually fund a sell: a spendable (confirmed,
-     * not spend-pending) token UTXO for {@code amount} plus a BC UTXO for the
-     * order fee. Mirrors the candidates {@code sellOrder} will pick from.
+     * Wait until the wallet can actually fund an order: a spendable
+     * (confirmed, not spend-pending) UTXO of {@code needed} of {@code tokenId}
+     * plus a BC UTXO for the order fee. Mirrors the candidates
+     * {@code sellOrder}/{@code buyOrder} will pick from.
      */
-    private void awaitSellable(Wallet issuerWallet, String tokenId, long amount) throws Exception {
-        BigInteger needed = BigInteger.valueOf(amount);
+    private void awaitSpendable(Wallet w, String tokenId, BigInteger needed) throws Exception {
         for (int i = 0; i < 90; i++) {
             BigInteger tokens = BigInteger.ZERO;
             BigInteger bc = BigInteger.ZERO;
-            for (FreeStandingTransactionOutput candidate : issuerWallet.calculateAllSpendCandidates(null, false)) {
+            for (FreeStandingTransactionOutput candidate : w.calculateAllSpendCandidates(null, false)) {
                 if (tokenId.equals(candidate.getUTXO().getTokenId()))
                     tokens = tokens.add(candidate.getValue().getValue());
                 else if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, candidate.getUTXO().getTokenidBuf()))
@@ -444,7 +747,7 @@ public class RemoteOrderIT extends RemoteTestBase {
                 return;
             Thread.sleep(2000);
         }
-        log.warn("awaitSellable: issuer still lacks a spendable token/BC UTXO for {}", amount);
+        log.warn("awaitSpendable: wallet still lacks a spendable {} ({}) / BC UTXO", tokenId, needed);
     }
 
     /**
@@ -455,13 +758,14 @@ public class RemoteOrderIT extends RemoteTestBase {
      * side by the caller — a per-buy check would be fooled by a sibling buy
      * appearing first.
      */
-    private void placeBuy(PQKey buyerKey, Wallet buyerWallet, String tokenId, long amount, long price, int idx,
-            int total) throws Exception {
+    private void placeBuy(PQKey buyerKey, Wallet buyerWallet, String tokenId, String baseToken, long amount,
+            long price, int idx, int total) throws Exception {
         for (int attempt = 1; attempt <= 60; attempt++) {
             try {
                 Transaction buyTx = buyerWallet.buyOrder(aesKey, tokenId, price, amount, null, null,
-                        NetworkParameters.BIGTANGLE_TOKENID_STRING, false);
-                log.info("Buy {}/{} submitted: tx {} (buyer {})", idx, total, buyTx.getHash(),
+                        baseToken, false);
+                log.info("Buy {}/{}: {} {} for {} @ price {} submitted: tx {} (buyer {})",
+                        idx, total, amount, tokenId, baseToken, price, buyTx.getHash(),
                         buyerKey.toAddress(networkParameters).toHex());
                 return;
             } catch (InsufficientMoneyException e) {
@@ -469,13 +773,13 @@ public class RemoteOrderIT extends RemoteTestBase {
                 Thread.sleep(2000);
             }
         }
-        throw new AssertionError("Buy " + idx + "/" + total + " was never accepted (buyer out of BC)");
+        throw new AssertionError("Buy " + idx + "/" + total + " was never accepted (buyer out of " + baseToken + ")");
     }
 
-    /** Open BUY orders for this token (the sells are counted separately). */
-    private int buyOrders(HashMap<String, Object> requestParam, String tokenId) throws Exception {
+    /** Open BUY orders of exactly this pair (the sells are counted separately). */
+    private int buyOrders(HashMap<String, Object> requestParam, String tokenId, String baseToken) throws Exception {
         int count = 0;
-        for (OrderRecord order : ordersForToken(requestParam, tokenId)) {
+        for (OrderRecord order : ordersForPair(requestParam, tokenId, baseToken)) {
             if (order.getSide() == Side.BUY)
                 count++;
         }
@@ -525,16 +829,44 @@ public class RemoteOrderIT extends RemoteTestBase {
         log.info("Split funding tx sent: {} recipient(s), total {}", beneficiaries.size(), sendTotal);
     }
 
-    /** Orders that involve THIS token as either side (shared, long-lived chain). */
-    private static List<OrderRecord> ordersForToken(OrderdataResponse resp, String tokenId) {
+    /**
+     * Open orders of exactly the pair (tokenA, tokenB) - either orientation
+     * (offer/target) - on the shared, long-lived chain. Filtering by BOTH ids
+     * is what keeps another pair's resting order out of this test's assertions.
+     */
+    private static List<OrderRecord> ordersForPair(OrderdataResponse resp, String tokenA, String tokenB) {
         List<OrderRecord> out = new ArrayList<>();
         if (resp == null || resp.getAllOrdersSorted() == null)
             return out;
         for (OrderRecord o : resp.getAllOrdersSorted()) {
-            if (tokenId.equals(o.getOfferTokenid()) || tokenId.equals(o.getTargetTokenid()))
+            String offer = o.getOfferTokenid();
+            String target = o.getTargetTokenid();
+            if ((tokenA.equals(offer) && tokenB.equals(target)) || (tokenB.equals(offer) && tokenA.equals(target)))
                 out.add(o);
         }
         return out;
+    }
+
+    /**
+     * Fund several keys with BC: one split transaction so a single confirmation
+     * covers all of them, falling back to one {@link RemoteTestBase#payBigTo}
+     * per wallet when the server rejects the multi-output tx.
+     */
+    private void fundBc(List<PQKey> recipients, List<BigInteger> values) {
+        if (recipients.isEmpty())
+            return;
+        try {
+            payBigSplit(recipients, values);
+        } catch (Exception e) {
+            log.warn("split funding failed ({}), falling back to one pay per wallet", e.toString());
+            for (int i = 0; i < recipients.size(); i++) {
+                try {
+                    payBigTo(recipients.get(i), values.get(i), null);
+                } catch (Exception inner) {
+                    log.warn("payBigTo {} failed: {}", i + 1, inner.toString());
+                }
+            }
+        }
     }
 
     private Token getToken(String idcom) throws Exception {

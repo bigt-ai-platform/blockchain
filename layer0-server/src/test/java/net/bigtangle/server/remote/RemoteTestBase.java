@@ -70,7 +70,7 @@ public abstract class RemoteTestBase {
 
 	protected final KeyParameter aesKey = null;
 
-	private static String pqKeyHex(byte mlDsaFill) {
+	protected static String pqKeyHex(byte mlDsaFill) {
 		byte[] mlDsaSeed = new byte[32];
 		Arrays.fill(mlDsaSeed, mlDsaFill);
 		return PQKey.fromMLDSA(mlDsaSeed).getPublicKeyAsHex();
