@@ -709,11 +709,17 @@ public class RemoteOrderIT extends RemoteTestBase {
      */
     private void placeSell(Wallet issuerWallet, String tokenId, String baseToken,
             HashMap<String, Object> requestParam, int idx, int total, long amount, long price) throws Exception {
+        final int stale = ordersForPair(requestParam, tokenId, baseToken).size();
         for (int attempt = 1; attempt <= 5; attempt++) {
             awaitSpendable(issuerWallet, tokenId, BigInteger.valueOf(amount));
-            int before = ordersForPair(requestParam, tokenId, baseToken).size();
-            log.info("Sell {}/{}: {} {} for {} @ price {} (open before={}, attempt {})",
-                    idx, total, amount, tokenId, baseToken, price, before, attempt);
+            // A late confirmation from an earlier attempt may already be open:
+            // never submit a second sell for the same order - the single buy
+            // would fill the first one and leave the duplicate resting.
+            if (ordersForPair(requestParam, tokenId, baseToken).size() > stale)
+                return;
+            log.info("Sell {}/{}: {} {} for {} @ price {} (open={}, stale={}, attempt {})",
+                    idx, total, amount, tokenId, baseToken, price,
+                    ordersForPair(requestParam, tokenId, baseToken).size(), stale, attempt);
             try {
                 Transaction sellTx = issuerWallet.sellOrder(aesKey, tokenId, price, amount, null, null,
                         baseToken, true);
@@ -721,7 +727,7 @@ public class RemoteOrderIT extends RemoteTestBase {
             } catch (InsufficientMoneyException e) {
                 log.warn("Sell {}/{} rejected on attempt {}: {}", idx, total, attempt, e.toString());
             }
-            if (waitFor(() -> ordersForPair(requestParam, tokenId, baseToken).size() > before, 60))
+            if (waitFor(() -> ordersForPair(requestParam, tokenId, baseToken).size() > stale, 60))
                 return;
         }
         throw new AssertionError("Sell order " + idx + "/" + total + " never showed up in the order book");
