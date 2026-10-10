@@ -43,6 +43,16 @@ public class TokensService {
         return GetTokensResponse.create(list, map);
     }
 
+    /**
+     * All confirmed contract tokens (TokenType.contract). The prediction market
+     * contract tokens carry the market config in their key-values, so the app
+     * uses this to list markets on the L1-prediction chain.
+     */
+    public GetTokensResponse searchContractTokens(BlockStoreInterface store) throws BlockStoreException {
+        List<Token> list = new ArrayList<>(store.getTokenTypeList(TokenType.contract.ordinal()));
+        return GetTokensResponse.create(list, null);
+    }
+
     public GetTokensResponse searchExchangeTokens(String name, BlockStoreInterface store)
             throws BlockStoreException {
         List<Token> list = new ArrayList<>();

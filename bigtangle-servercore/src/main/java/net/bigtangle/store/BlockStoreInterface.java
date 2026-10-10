@@ -829,12 +829,14 @@ public interface BlockStoreInterface {
 
 	/** True when this store owns the order-matching tables. */
 	default boolean hasOrderDomain() {
-		return getStoreDomain() == StoreDomain.ORDER || getStoreDomain() == StoreDomain.ALL;
+		return getStoreDomain() == StoreDomain.ORDER || getStoreDomain() == StoreDomain.PREDICTION
+				|| getStoreDomain() == StoreDomain.ALL;
 	}
 
 	/** True when this store owns the contract/EVM tables. */
 	default boolean hasContractDomain() {
-		return getStoreDomain() == StoreDomain.CONTRACT || getStoreDomain() == StoreDomain.ALL;
+		return getStoreDomain() == StoreDomain.CONTRACT || getStoreDomain() == StoreDomain.PREDICTION
+				|| getStoreDomain() == StoreDomain.ALL;
 	}
 
 	/** Which domain's tables a store is provisioned with. */
@@ -845,6 +847,8 @@ public interface BlockStoreInterface {
 		ORDER,
 		/** Core + contract/EVM tables (l1-contract). */
 		CONTRACT,
+		/** Core + order-matching + contract tables (l1-prediction). */
+		PREDICTION,
 		/** All domains (legacy full store). */
 		ALL
 	}

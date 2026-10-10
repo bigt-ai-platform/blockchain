@@ -44,6 +44,7 @@ public class ContractEventInfo extends DataClass implements java.io.Serializable
 
 		this.offerValue = offerValue;
 		this.offerTokenid = offerTokenid;
+		this.offerSystem = offerSystem;
 	}
 
 	public byte[] toByteArray() {

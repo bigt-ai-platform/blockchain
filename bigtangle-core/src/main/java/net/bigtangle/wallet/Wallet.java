@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -941,6 +942,17 @@ public class Wallet extends WalletBase {
 	public Transaction payContract(KeyParameter aesKey, String tokenId, BigInteger payAmount, Long validToTime,
 			Long validFromTime, String contractTokenid)
 			throws IOException, InsufficientMoneyException, NoTokenException {
+		return payContract(aesKey, tokenId, payAmount, validToTime, validFromTime, contractTokenid, "");
+	}
+
+	/**
+	 * {@code offerSystem} carries engine-specific action JSON (e.g. the
+	 * prediction-market {@code {"action":"split"}} payload); empty for engines
+	 * that do not use it.
+	 */
+	public Transaction payContract(KeyParameter aesKey, String tokenId, BigInteger payAmount, Long validToTime,
+			Long validFromTime, String contractTokenid, String offerSystem)
+			throws IOException, InsufficientMoneyException, NoTokenException {
 
 		Coin amount = new Coin(payAmount, tokenId).negate();
 
@@ -971,13 +983,69 @@ public class Wallet extends WalletBase {
 		}
 
 		ContractEventInfo info = new ContractEventInfo(contractTokenid, payAmount, tokenId,
-				beneficiary.toAddressString(params), validToTime, validFromTime, "");
+				beneficiary.toAddressString(params), validToTime, validFromTime, offerSystem);
 		tx.setData(info.toByteArray());
 		tx.setDataClassName("ContractEventInfo");
 		signTransaction(tx, aesKey);
 
 		submitTransaction(tx);
 		if (getFee() && !NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenId)) {
+			submitTransaction(feeTransaction(aesKey, coinList));
+		}
+		return tx;
+	}
+
+	/**
+	 * Contract event that burns a fixed amount of EACH listed token (the
+	 * prediction market's {@code create} / {@code merge} burn two share tokens
+	 * in one block). {@code burnAmounts} is tokenid -> amount; every amount is
+	 * consumed as inputs with change returned per token. {@code offerValue} /
+	 * {@code offerTokenid} carry a representative single amount for the
+	 * ContractEventRecord (engine state is recomputed from the actual burns).
+	 */
+	public Transaction payContractMulti(KeyParameter aesKey, Map<String, BigInteger> burnAmounts,
+			String offerTokenid, BigInteger offerValue, Long validToTime, Long validFromTime,
+			String contractTokenid, String offerSystem)
+			throws IOException, InsufficientMoneyException, NoTokenException {
+
+		Transaction tx = new Transaction(params);
+		List<FreeStandingTransactionOutput> coinList = calculateAllSpendCandidates(aesKey, false);
+		Key beneficiary = null;
+		Map<String, BigInteger> remaining = new LinkedHashMap<>(burnAmounts);
+		for (FreeStandingTransactionOutput spendableOutput : coinList) {
+			String tok = Utils.HEX.encode(spendableOutput.getUTXO().getTokenidBuf());
+			BigInteger need = remaining.get(tok);
+			if (need == null || need.signum() <= 0) continue;
+			if (beneficiary == null) {
+				beneficiary = getECKey(aesKey, spendableOutput.getUTXO().getAddress());
+			}
+			BigInteger take = spendableOutput.getValue().getValue().min(need);
+			if (take.signum() <= 0) continue;
+			tx.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
+			Coin change = spendableOutput.getValue().subtract(new Coin(take, spendableOutput.getUTXO().getTokenidBuf()));
+			if (change.getValue().signum() > 0) {
+				tx.addOutput(change, beneficiary);
+			}
+			remaining.put(tok, need.subtract(take));
+		}
+		for (Map.Entry<String, BigInteger> e : remaining.entrySet()) {
+			if (e.getValue().signum() > 0) {
+				throw new InsufficientMoneyException(
+						"payContractMulti token=" + e.getKey() + " missing=" + e.getValue());
+			}
+		}
+		if (beneficiary == null) {
+			throw new InsufficientMoneyException("payContractMulti: nothing to spend");
+		}
+
+		ContractEventInfo info = new ContractEventInfo(contractTokenid, offerValue, offerTokenid,
+				beneficiary.toAddressString(params), validToTime, validFromTime, offerSystem);
+		tx.setData(info.toByteArray());
+		tx.setDataClassName("ContractEventInfo");
+		signTransaction(tx, aesKey);
+
+		submitTransaction(tx);
+		if (getFee()) {
 			submitTransaction(feeTransaction(aesKey, coinList));
 		}
 		return tx;
