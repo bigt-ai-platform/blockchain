@@ -39,6 +39,7 @@ import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.Transaction;
 import net.bigtangle.core.TXReward;
 import net.bigtangle.core.Utils;
+import net.bigtangle.core.UtilGeneseBlock;
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.exception.NoBlockException;
 import net.bigtangle.exception.ProtocolException;
@@ -98,6 +99,15 @@ public class SyncBlockService {
 	protected PeerManager peerManager;
 	private static final Logger log = LoggerFactory.getLogger(SyncBlockService.class);
 	private static final String LOCKID = "sync";
+
+	// Chain-identity probe cache: peer URL -> {lastCheckMillis, sharesOurGenesis 0/1}.
+	// A peer on a DIFFERENT chain (own genesis) must never be reward-synced: it
+	// cannot be connected (connectRewardBlock refuses foreign history), yet
+	// pulling its blocks pollutes the store and the proposal sweep then
+	// references them, wedging the node behind blocks that can never solidify
+	// (observed: the L1 order chain claiming 589/647 blocks from L0's chain).
+	private final Map<String, long[]> chainIdentityCache = new java.util.concurrent.ConcurrentHashMap<>();
+	private static final long CHAIN_IDENTITY_TTL_MS = 60_000L;
 
 	@Autowired
 	private ScheduleConfiguration scheduleConfiguration;
@@ -1084,6 +1094,12 @@ public class SyncBlockService {
 					if (aTXRewardResponse == null || aTXRewardResponse.getTxReward() == null) {
 						continue;
 					}
+					if (!remoteOnOurChain(s.trim())) {
+						// Different chain (own genesis): never reward-sync it.
+						// Non-chain blocks (cross-layer transfers) still arrive
+						// via syncNonChained, and the bridge reads L0 over HTTP.
+						continue;
+					}
 					if (finalityConflicts(s.trim(), aTXRewardResponse, store)) {
 						continue;
 					}
@@ -1191,6 +1207,60 @@ public class SyncBlockService {
 		inProgress.remove(hash);
 		memo.put(hash, sum);
 		return sum;
+	}
+
+	/**
+	 * True when {@code server} serves OUR genesis block, i.e. it is a node on the
+	 * SAME chain. Every same-chain node shares the identical genesis (cl 0,
+	 * immutable), so a peer that cannot serve it is provably on a different chain
+	 * and must never be reward-synced — its blocks can never connect here
+	 * (connectRewardBlock refuses non-descendant history) and importing them
+	 * pollutes the store. This is distinct from a lagging same-chain peer (which
+	 * DOES serve our genesis). Result cached per peer; a network error is treated
+	 * as "unknown → assume same chain" so a transiently-unreachable healthy peer
+	 * is not skipped.
+	 */
+	private boolean remoteOnOurChain(String server) {
+		if (server == null || server.isEmpty()) {
+			return false;
+		}
+		String key = server.trim();
+		long now = System.currentTimeMillis();
+		long[] cached = chainIdentityCache.get(key);
+		if (cached != null && (now - cached[0]) < CHAIN_IDENTITY_TTL_MS) {
+			return cached[1] == 1L;
+		}
+		boolean same;
+		Sha256Hash ourGenesis = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+		try {
+			HashMap<String, String> requestParam = new HashMap<>();
+			requestParam.put("hashHex", Utils.HEX.encode(ourGenesis.getBytes()));
+			byte[] data = OkHttp3Util.postAndGetBlock(key + "/" + ReqCmd.getBlockByHash,
+					Json.jsonmapper().writeValueAsString(requestParam));
+			// No dataHex ⇒ the peer answered but does not hold our genesis.
+			same = data != null && data.length > 0;
+			if (!same) {
+				log.warn("skip sync from {}: does not serve our genesis {} — different chain", key, ourGenesis);
+			}
+		} catch (RuntimeException e) {
+			// A 404 from getBlockByHash (the peer does not hold our genesis) is
+			// raised by checkResponse as a RuntimeException "Server Error: 404".
+			// Any other status is an opaque server error: stay conservative.
+			String m = String.valueOf(e.getMessage());
+			if (m.contains("404")) {
+				same = false;
+				log.warn("skip sync from {}: does not serve our genesis {} — different chain", key, ourGenesis);
+			} else {
+				log.debug("chain-identity probe of {} failed (assuming same chain): {}", key, m);
+				return true;
+			}
+		} catch (Exception e) {
+			// Unreachable / transient error: do not misclassify a same-chain peer.
+			log.debug("chain-identity probe of {} failed (assuming same chain): {}", key, e.getMessage());
+			return true;
+		}
+		chainIdentityCache.put(key, new long[] { now, same ? 1L : 0L });
+		return same;
 	}
 
 	private boolean finalityConflicts(String server, GetTXRewardResponse remote, BlockStoreInterface store) {		String remoteFinalizedHex = remote.getFinalizedBlockHash();
