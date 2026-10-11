@@ -504,7 +504,13 @@ public abstract class WalletBase extends BaseTaggableObject implements KeyBag {
 			List<TransactionInput> inputs = tx.getInputs();
 			List<TransactionOutput> outputs = tx.getOutputs();
 			checkState(!inputs.isEmpty());
-			checkState(!outputs.isEmpty());
+			// A zero-output transaction is valid when it carries transaction data:
+			// a prediction-market `create`/`merge` escrows the FULL share supply
+			// with no change, and order-cancel / reward txs are output-less by
+			// design. The network accepts these (checkFormalContractSolidity /
+			// checkFormalOrderOpSolidity do not require outputs); only a data-less
+			// tx with no outputs is malformed.
+			checkState(!outputs.isEmpty() || tx.getData() != null);
 
 			KeyBag maybeDecryptingKeyBag = new DecryptingKeyBag(this, aesKey);
 

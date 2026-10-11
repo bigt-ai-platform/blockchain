@@ -116,6 +116,12 @@ import net.bigtangle.utils.OkHttp3Util;
 public class Wallet extends WalletBase {
 
 	private static final Logger log = LoggerFactory.getLogger(Wallet.class);
+
+	// Outpoints this wallet has already spent in unconfirmed submissions ("txHash:index").
+	// Token/contract blocks are submitted via signToken (not submitTransaction), so the
+	// server's mempool pending set does not cover their embedded fee spends; a back-to-back
+	// operation would otherwise re-select the same UTXO and be rejected as a double-spend.
+	private final java.util.Set<String> pendingSpentKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
  
 	/**
 	 * Creates a wallet that tracks payments to and from the HD key hierarchy rooted
@@ -209,6 +215,21 @@ public class Wallet extends WalletBase {
 
 	}
 
+	/** Record the outpoints a submitted tx spends so a back-to-back operation does
+	 *  not re-select them (the server rejects such re-submissions as a double-spend). */
+	private void markSpentInputs(Transaction tx) {
+		if (tx == null || tx.getInputs() == null) {
+			return;
+		}
+		for (TransactionInput in : tx.getInputs()) {
+			net.bigtangle.core.TransactionOutPoint op = in.getOutpoint();
+			if (op == null) {
+				continue;
+			}
+			pendingSpentKeys.add(op.getTxHash().toString() + ":" + op.getIndex());
+		}
+	}
+
 	// All Spend Candidates as List<UTXO>
 	public List<UTXO> calculateAllSpendCandidatesUTXO(KeyParameter aesKey, boolean multisigns) throws IOException {
 
@@ -221,6 +242,11 @@ public class Wallet extends WalletBase {
 				Json.jsonmapper().writeValueAsString(pubKeyHashs).getBytes(StandardCharsets.UTF_8));
 		GetOutputsResponse getOutputsResponse = Json.jsonmapper().readValue(response, GetOutputsResponse.class);
 		for (UTXO output : getOutputsResponse.getOutputs()) {
+			// Skip outpoints this wallet already spent in an unconfirmed submission
+			// (including fee spends inside signToken-submitted blocks).
+			if (pendingSpentKeys.contains(output.getTxHash().toString() + ":" + output.getIndex())) {
+				continue;
+			}
 			if (checkSpendpending(output)) {
 				if (multisigns) {
 					candidates.add(output);
@@ -305,6 +331,14 @@ public class Wallet extends WalletBase {
 	}
 
 	private Block adjustSolveAndSign(Block block) throws IOException {
+		// Fee / burn transactions inside a signToken-submitted block spend wallet
+		// outpoints that the server's tx-mempool does not track; record them so a
+		// subsequent operation does not re-select the same UTXO (double-spend).
+		if (block.getTransactions() != null) {
+			for (Transaction t : block.getTransactions()) {
+				markSpentInputs(t);
+			}
+		}
 		OkHttp3Util.post(getServerURL() + ReqCmd.signToken.name(), block.bitcoinSerialize());
 		return block;
 	}
@@ -619,6 +653,14 @@ public class Wallet extends WalletBase {
 		List<FreeStandingTransactionOutput> coinListTokenid = filterTokenid(NetworkParameters.BIGTANGLE_TOKENID,
 				coinList);
 		for (FreeStandingTransactionOutput spendableOutput : coinListTokenid) {
+			// Never re-select an outpoint the main tx (or an earlier submission)
+			// just spent — payContractMulti passes the same coinList snapshot to
+			// both the main burn tx and this fee tx, so the fee must skip the
+			// burned outpoint or the mempool rejects it as a double-spend.
+			if (pendingSpentKeys.contains(
+					spendableOutput.getUTXO().getTxHash().toString() + ":" + spendableOutput.getUTXO().getIndex())) {
+				continue;
+			}
 			beneficiary = getECKey(aesKey, spendableOutput.getUTXO().getAddress());
 			amount = spendableOutput.getValue().add(amount);
 			spent.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
@@ -1100,6 +1142,7 @@ public class Wallet extends WalletBase {
 	}
 
 	public void submitTransaction(Transaction tx) throws IOException {
+		markSpentInputs(tx);
 		try {
 			OkHttp3Util.post(getServerURL() + ReqCmd.submitTransaction.name(), tx.bitcoinSerialize());
 		} catch (ConnectException e) {
