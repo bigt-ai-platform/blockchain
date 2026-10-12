@@ -95,6 +95,11 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	private static final long NoConflict = -10;
 	private static final long ConflictWithConfirmed = -5;
 
+	/** Contract ids are KBs of PQ-key hex — never log one whole. */
+	private static String shortId(String id) {
+		return id.length() > 24 ? id.substring(0, 24) + ".." : id;
+	}
+
 	// Per-cycle cache for conflict checks: UTXO key → result.
 	// Avoids re-checking the same 50k UTXOs across multiple eligibility calls.
 	private static final ThreadLocal<Map<String, Long>> conflictCache =
@@ -2406,22 +2411,30 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					.parseChecked(blockWrap.getBlock().getTransactions().get(0).getData());
 			ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
 					cacheBlockService, jsonmapper);
-			long cutoff = serviceBase.getCurrentCutoffHeight(
-					cacheBlockService.getMaxConfirmedReward(blockStore), blockStore);
-			Set<BlockWrap> refs = new HashSet<>();
-			List<BlockType> types = List.of(BlockType.BLOCKTYPE_CONTRACT_EVENT,
-					BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL);
-			serviceBase.dagBlockHashesFrom(refs,
-					serviceBase.getBlockWrap(blockWrap.getBlock().getPrevBlockHash(), blockStore),
-					cutoff, rewardInfo.getChainlength(), types, true, false, blockStore);
-			serviceBase.dagBlockHashesFrom(refs,
-					serviceBase.getBlockWrap(blockWrap.getBlock().getPrevBranchBlockHash(), blockStore),
-					cutoff, rewardInfo.getChainlength(), types, true, false, blockStore);
-			if (refs.isEmpty()) return;
+			// The beacon's RewardInfo already lists every eligible unconfirmed
+			// block it references (ServiceBaseReward.calcRewardInfo ->
+			// addAllUnconfirmedBlocks). Walking backwards from the beacon's
+			// parent never reaches a contract event referenced by THIS beacon
+			// (it is a child of the parent, not a predecessor), so collect the
+			// contract-event blocks straight from the reward set; otherwise the
+			// prediction engine never runs and create/split/merge never apply.
+			Set<Sha256Hash> referencedBlocks = new TreeSet<>();
+			for (Sha256Hash h : rewardInfo.getBlocks()) {
+				Block b = getBlock(h, blockStore);
+				if (b == null) continue;
+				if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT
+						|| b.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
+					referencedBlocks.add(h);
+				}
+			}
+			if (referencedBlocks.isEmpty()) {
+				logger.debug("prediction: beacon {} rewardBlocks={} contractRefs=0",
+						blockWrap.getBlockHash(), rewardInfo.getBlocks().size());
+				return;
+			}
 
 			// group collected blocks by their contract token: events carry the
 			// contract token directly, cancels are attributed via the event they void
-			Set<Sha256Hash> referencedBlocks = serviceBase.getHashSet(refs);
 			Map<String, Set<Sha256Hash>> byContract = new TreeMap<>();
 			for (Sha256Hash h : referencedBlocks) {
 				Block b = getBlock(h, blockStore);
@@ -2444,6 +2457,9 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 
 			long chainlength = blockWrap.getBlockEvaluation().getChainlength();
+			logger.info("prediction: beacon {} contractRefs={} byContract={}", blockWrap.getBlockHash(),
+					referencedBlocks.size(),
+					byContract.keySet().stream().map(ServiceBaseConfirmation::shortId).collect(Collectors.toList()));
 			for (Map.Entry<String, Set<Sha256Hash>> e : byContract.entrySet()) {
 				String contractid = e.getKey();
 				Token contract = blockStore.getTokenID(contractid).get(0);
@@ -2466,6 +2482,9 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 						})
 						.orElse(null);
 				if (result == null) continue;
+				logger.info("prediction: contract {} refs={} payoutOutputs={} prevLen={}", shortId(contractid),
+						result.getReferencedBlocks().size(), result.getOutputTx().getOutputs().size(),
+						result.getChainlength());
 
 				for (Sha256Hash ref : result.getReferencedBlocks()) {
 					Block refBlock = getBlock(ref, blockStore);
@@ -2478,6 +2497,10 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				blockStore.updateContractResultConfirmed(resultKey, true);
 				if (!result.getOutputTx().getOutputs().isEmpty()) {
 					confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), blockStore);
+					// The payout tx is virtual (never part of a block), so nothing else
+					// indexes its outputs: connect them here, as order matching does with
+					// insertVirtualUTXOs, or the beneficiary never sees the payout.
+					connectUTXOs(blockWrap.getBlock(), List.of(result.getOutputTx()), blockStore);
 				}
 				blockStore.updateContractResultSpent(result.getPrevblockhash(), resultKey, true);
 			}

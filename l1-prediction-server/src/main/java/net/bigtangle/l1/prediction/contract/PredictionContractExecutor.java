@@ -66,6 +66,11 @@ public class PredictionContractExecutor implements ContractExecutor {
     private static final String OUTCOME_YES = "yes";
     private static final String OUTCOME_NO = "no";
 
+    /** Contract ids are KBs of PQ-key hex — never log one whole. */
+    private static String shortId(String id) {
+        return id.length() > 24 ? id.substring(0, 24) + ".." : id;
+    }
+
     @Override
     public ContractExecutionResult executeContract(ContractConnectSupport support, NetworkParameters networkParameters,
             Block beaconBlock, BlockStoreInterface store, String contractid, Contractresult prevResult,
@@ -80,16 +85,47 @@ public class PredictionContractExecutor implements ContractExecutor {
         TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
         applyLiveness(state, cfg, now, payouts);
 
+        Map<String, byte[]> payoutScripts = new TreeMap<>();
+        for (Event e : events) {
+            if (e.beneficiary != null && e.payoutScript != null) payoutScripts.putIfAbsent(e.beneficiary, e.payoutScript);
+        }
+
         for (Event e : events) {
             try {
                 applyEvent(state, cfg, e, payouts, now);
             } catch (Exception ex) {
-                log.warn("prediction contract {}: skipping event {}: {}", contractid, e.blockHash, ex.toString());
+                log.warn("prediction contract {}: skipping event {}: {}", shortId(contractid), e.blockHash, ex.toString());
             }
         }
         state.checkConservation(cfg);
+        if (log.isInfoEnabled()) {
+            // Contract ids are KBs of PQ-key hex: one summary line per execution,
+            // never the raw id or the per-event burns maps.
+            StringBuilder applied = new StringBuilder();
+            for (Event e : events) {
+                if (applied.length() > 0) applied.append(' ');
+                applied.append(e.action).append(':').append(e.blockHash.toString(), 0, 8);
+                if (!e.burns.isEmpty()) applied.append("(burns=").append(e.burns.size()).append(')');
+            }
+            BigInteger burned = BigInteger.ZERO;
+            for (Event e : events) burned = burned.add(e.burnCollateral);
+            // Payout keys are beneficiary/token PQ ids, also KBs: totals only.
+            Map<String, BigInteger> payoutTotals = new TreeMap<>();
+            int beneficiaries = 0;
+            for (Map.Entry<String, TreeMap<String, BigInteger>> payout : payouts.entrySet()) {
+                beneficiaries++;
+                for (Map.Entry<String, BigInteger> token : payout.getValue().entrySet()) {
+                    payoutTotals.merge(shortId(token.getKey()), token.getValue(), BigInteger::add);
+                }
+            }
+            log.info(
+                    "prediction contract {}: events={} initialized={} status={} beneficiaries={} payouts={} collateralBurned={}",
+                    shortId(contractid), applied, state.initialized, state.status, beneficiaries, payoutTotals, burned);
+        }
 
-        Transaction tx = createPayoutTransaction(networkParameters, beaconBlock, payouts);
+        Transaction tx = createPayoutTransaction(networkParameters, beaconBlock, payouts, payoutScripts);
+        log.info("prediction contract {}: payoutTx outputs={} hash={}", shortId(contractid), tx.getOutputs().size(),
+                tx.getHash().toString().substring(0, 12));
         Set<Sha256Hash> cancelRefs = new HashSet<>();
         Set<Sha256Hash> eventRefs = new HashSet<>();
         for (Event e : events) {
@@ -197,7 +233,16 @@ public class PredictionContractExecutor implements ContractExecutor {
             fillBurns(e, b, store, cfg);
             events.add(e);
         }
-        events.sort(Comparator.comparing((Event e) -> e.blockTimeSec).thenComparing(e -> e.blockHash.toString()));
+        events.sort(Comparator
+                // The create initializes the contract state that every other
+                // action reads, and sibling event blocks carry only a
+                // second-resolution time, so a create and a later action can tie
+                // (or a create can even arrive later) and the hash tie-break
+                // would order them wrongly. Ordering creates first is
+                // content-derived, so every node computes the same order.
+                .comparing((Event e) -> ACTION_CREATE.equals(e.action) ? 0 : 1)
+                .thenComparingLong((Event e) -> e.blockTimeSec)
+                .thenComparing(e -> e.blockHash.toString()));
         return events;
     }
 
@@ -216,6 +261,9 @@ public class PredictionContractExecutor implements ContractExecutor {
                         in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
                 if (prevOut == null) {
                     throw new IllegalStateException("event spends non-existent output " + in.getOutpoint());
+                }
+                if (e.payoutScript == null && prevOut.getScript() != null) {
+                    e.payoutScript = prevOut.getScript().getProgram();
                 }
                 BigInteger v = prevOut.getValue().getValue();
                 String tok = Utils.HEX.encode(prevOut.getValue().getTokenid());
@@ -541,12 +589,26 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     private Transaction createPayoutTransaction(NetworkParameters networkParameters, Block block,
-            TreeMap<String, TreeMap<String, BigInteger>> payouts) {
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, Map<String, byte[]> payoutScripts) {
         Transaction tx = new Transaction(networkParameters);
         for (Map.Entry<String, TreeMap<String, BigInteger>> payout : payouts.entrySet()) {
+            String beneficiary = payout.getKey();
+            byte[] script = payoutScripts.get(beneficiary);
             for (Map.Entry<String, BigInteger> tokenProceeds : payout.getValue().entrySet()) {
-                tx.addOutput(new Coin(tokenProceeds.getValue(), tokenProceeds.getKey()),
-                        Address.fromBase58(networkParameters, payout.getKey()));
+                Coin value = new Coin(tokenProceeds.getValue(), tokenProceeds.getKey());
+                // A PQ beneficiary's address is a 35-byte PQAddress hex, not base58, and the
+                // output script cannot be derived from it (it commits to hash160(prefixedPubkey)).
+                // Pay to the script the beneficiary actually spent in its own event instead.
+                if (script != null) {
+                    tx.addOutput(value, new Script(script));
+                    continue;
+                }
+                try {
+                    tx.addOutput(value, Address.fromBase58(networkParameters, beneficiary));
+                } catch (Exception ex) {
+                    log.warn("prediction contract: no payout target for beneficiary {} token {} amount {} - skipped",
+                            beneficiary, tokenProceeds.getKey(), tokenProceeds.getValue());
+                }
             }
         }
         TransactionInput input = TransactionInput.fromScriptBytes(networkParameters, tx, Script
@@ -563,6 +625,8 @@ public class PredictionContractExecutor implements ContractExecutor {
         String outcome;
         long blockTimeSec;
         BigInteger burnCollateral = BigInteger.ZERO;
+        /** script of the first output the event spent - the payout target for this beneficiary. */
+        byte[] payoutScript;
         /** outcome tokenid -> net burned amount (only non-zero entries kept). */
         Map<String, BigInteger> burns = new TreeMap<>();
 
