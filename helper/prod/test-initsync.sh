@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-initsync.sh — cold-start init-sync gate for the prod chains (l0 | social | order).
+# test-initsync.sh — cold-start init-sync gate for the prod chains (l0 | social | order | prediction).
 #
 # Two ways to exercise a cold start:
 #
@@ -25,7 +25,7 @@
 #   test-initsync.sh <chain> --local --down [--yes]      tear the local instance down
 #   test-initsync.sh <chain> --node N [--yes] [--timeout S] [--stall S] [--poll S] [--dry-run]
 #
-#   chain: l0 | social | order   (aliases: layer0, l1, l1-social, ordermatch)
+#   chain: l0 | social | order | prediction   (aliases: layer0, l1, l1-social, ordermatch, predicteu)
 #   --local         cold-start a LOCAL instance and gate its catch-up; prod is
 #                   never written to. Requires a local postgres container.
 #   --down          remove the local instance (container + database)
@@ -106,7 +106,8 @@ case "${CHAIN,,}" in
     l0|layer0) CHAIN="l0"; SCRIPT="$PROD_DIR/prod.sh" ;;
     social|l1-social|l1|soc) CHAIN="social"; SCRIPT="$PROD_DIR/prod-social.sh" ;;
     order|ordermatch|l1-order) CHAIN="order"; SCRIPT="$PROD_DIR/prod-order.sh" ;;
-    *) die "unknown chain '$CHAIN' (want l0 | social | order)"; exit 2 ;;
+    prediction|predicteu|l1-prediction) CHAIN="prediction"; SCRIPT="$PROD_DIR/prod-prediction.sh" ;;
+    *) die "unknown chain '$CHAIN' (want l0 | social | order | prediction)"; exit 2 ;;
 esac
 [ -x "$SCRIPT" ] || die "missing executable $SCRIPT"
 for v in SAMPLE TIMEOUT STALL POLL SPREAD_MAX; do
