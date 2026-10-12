@@ -1,22 +1,26 @@
-networks:
-  bigtangle-bridged-network:
-    driver: bridge
-
+# Host-networked test PostgreSQL (no docker-proxy publishes).
+#
+# Host-networked so the listener binds the host loopback directly (no busy
+# docker-proxy), and so host-side test harnesses reach it on
+# 127.0.0.1:${TEST_PG_PORT:-5432}. Compose-internal DNS is not needed: this
+# file's only client is host-side scripts (remote.sh / test-initsync.sh /
+# testl1.sh / wallet e2eremote.sh), which talk via `docker exec` or the host
+# port. Set TEST_PG_PORT when 5432 is taken on the host.
 services:
   test-bigtangle-postgres:
     image: postgres:16
     container_name: test-bigtangle-postgres
-    hostname: test-bigtangle-postgres
-    networks:
-      - bigtangle-bridged-network
-    ports:
-      - "5432:5432"
+    network_mode: host
     environment:
       POSTGRES_USER: root
       POSTGRES_PASSWORD: test1234
       POSTGRES_DB: info
+      # bare `docker exec … psql` opens .s.PGSQL.$PGPORT — keep it in sync
+      PGPORT: "${TEST_PG_PORT:-5432}"
     command: >
       postgres
+      -c port=${TEST_PG_PORT:-5432}
+      -c listen_addresses=localhost
       -c max_connections=200
       -c shared_buffers=1GB
       -c wal_buffers=16MB
@@ -34,4 +38,3 @@ services:
       timeout: 5s
       retries: 5
     restart: always
- 

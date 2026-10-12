@@ -203,6 +203,20 @@ if [ -n "$PG_CONTAINER" ]; then
         done
     fi
     [ -n "$PG_INTERNAL_PORT" ] || PG_INTERNAL_PORT=5432
+    # Host-networked postgres (helper/docker-compose-base.yml) declares its
+    # listener in the container's PGPORT env — adopt it for the host-side
+    # JVM DB args when PG_PORT is still the 21532 default (bridge instances
+    # publish a mapping and have no PGPORT, so they keep the default).
+    if [ "$PG_PORT" = "21532" ]; then
+        _pgport="$(pg_exec env 2>/dev/null | sed -n 's/^PGPORT=//p' || true)"
+        if [ -n "$_pgport" ]; then
+            PG_PORT="$_pgport"
+            DB_ARGS="${DB_ARGS//-DDB_PORT=21532/-DDB_PORT=$PG_PORT}"
+            L1_DB_ARGS="${L1_DB_ARGS//-DDB_PORT=21532/-DDB_PORT=$PG_PORT}"
+            L1P_DB_ARGS="${L1P_DB_ARGS//-DDB_PORT=21532/-DDB_PORT=$PG_PORT}"
+        fi
+        unset _pgport
+    fi
 else
     pg_exec() { "$@"; }
     PG_INTERNAL_PORT="$PG_PORT"
