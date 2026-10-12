@@ -318,7 +318,9 @@ pg_exec() { # $1=node-index  rest=psql args
     # swallowed it, making a "cold wipe" a no-op). Detect once and cache, the
     # way cmd_forkrate already did inline.
     if [ "${PER_NODE_PG:-0}" = "1" ]; then
-        inner=5432
+        # host-networked per-node postgres listens on its own port (pg_port_of),
+        # not the image default 5432
+        inner="$(pg_port_of "$i")"
     elif [ -z "$inner" ]; then
         if docker exec "$cont" psql -p "${PGPORT}" -U root -d postgres -tc 'SELECT 1' >/dev/null 2>&1; then
             inner="${PGPORT}"
@@ -388,29 +390,32 @@ ensure_pg() {
             case "$want" in *" $i "*) ;; *) continue;; esac
             local pgc="$(pg_of "$i")" port="$(pg_port_of "$i")"
             if ! (echo > /dev/tcp/127.0.0.1/"${port}") 2>/dev/null; then
-                log "starting per-node postgres ${pgc} on :${port}"
+                log "starting per-node postgres ${pgc} on :${port} (host network)"
                 docker rm -f "${pgc}" >/dev/null 2>&1 || true
-                docker run -d --name "${pgc}" -p "${port}:5432" \
+                docker run -d --name "${pgc}" --network host \
                     -e POSTGRES_USER=root -e POSTGRES_PASSWORD=test1234 -e POSTGRES_DB=info \
-                    postgres:16 -c max_connections=500 >/dev/null
+                    -e PGPORT="${port}" \
+                    postgres:16 -c port="${port}" -c listen_addresses=localhost -c max_connections=500 >/dev/null
             fi
         done
         sleep 6
-        PGINNER=5432
+        # host network: the in-container port is the node's port — pg_exec
+        # derives it per node (pg_port_of), so no shared PGINNER
+        PGINNER=""
         return 0
     fi
     # Recreate unless the container is up AND persists its datadir on
     # PGDATA_ROOT: an ephemeral postgres silently loses all chain state on
     # restart, which turns every later run into a confusing full resync.
     if ! pg_mount_ok || ! (echo > /dev/tcp/127.0.0.1/"${PGPORT}") 2>/dev/null; then
-        log "starting local postgres (${PGCONT} on :${PGPORT}, datadir ${PGDATA_ROOT})"
+        log "starting local postgres (${PGCONT} on :${PGPORT}, datadir ${PGDATA_ROOT}, host network)"
         docker rm -f ${PGCONT} >/dev/null 2>&1 || true
         mkdir -p "${PGDATA_ROOT}"
-        docker run -d --name ${PGCONT} \
+        docker run -d --name ${PGCONT} --network host \
             -v "${PGDATA_ROOT}:/var/lib/postgresql/data" \
-            -p "${PGPORT}:5432" -e POSTGRES_USER=root \
-            -e POSTGRES_PASSWORD=test1234 -e POSTGRES_DB=info \
-            postgres:16 -c max_connections=500 >/dev/null
+            -e POSTGRES_USER=root -e POSTGRES_PASSWORD=test1234 -e POSTGRES_DB=info \
+            -e PGPORT="${PGPORT}" \
+            postgres:16 -c port="${PGPORT}" -c listen_addresses=localhost -c max_connections=500 >/dev/null
         sleep 6
     fi
     # existing containers may listen on a non-5432 internal port (e.g. 21532)

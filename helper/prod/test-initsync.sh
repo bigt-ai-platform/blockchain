@@ -358,7 +358,14 @@ local_pg_name() {
     return 1
 }
 
-local_pg_port() { docker port "$1" 5432/tcp 2>/dev/null | head -1 | sed 's/.*://'; }
+# Published mapping, else the PGPORT of a host-networked container (which
+# publishes nothing), else the image default.
+local_pg_port() {
+    local p
+    p="$(docker port "$1" 5432/tcp 2>/dev/null | head -1 | sed 's/.*://')"
+    [ -n "$p" ] || p="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | sed -n 's/^PGPORT=//p' | head -1)"
+    printf '%s\n' "${p:-5432}"
+}
 
 local_down() {
     log "tearing down the local ${CHAIN} instance (prod untouched)"
