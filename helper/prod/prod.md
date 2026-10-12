@@ -140,9 +140,10 @@ GRANT ALL PRIVILEGES ON DATABASE layer0 TO root;
 Or via Docker:
 
 ```bash
-docker run -d --name l0-pg \
+docker run -d --name l0-pg --network host \
   -e POSTGRES_USER=root -e POSTGRES_PASSWORD=test1234 -e POSTGRES_DB=layer0 \
-  -p 5432:5432 -v /data/l0-pg:/var/lib/postgresql/data postgres:16
+  -e PGPORT=5432 -v /data/l0-pg:/var/lib/postgresql/data \
+  postgres:16 -c port=5432 -c listen_addresses=localhost
 ```
 
 ## 2. Build
@@ -282,12 +283,17 @@ Build images (`helper/deploy.sh`) then, per node, run a postgres + server
 container. The `layer0-server` image runs `java -jar app.jar`, so pass the same
 CLI flags as §4 (override the entrypoint to run `java`). Use `--network host`
 so the DB on `localhost` stays reachable and the node's ports bind directly on
-the host. Example for node 0:
+the host — postgres runs the same way (a loopback `-p` publish gets a
+docker-proxy that busy-loops on the host; `-c port=… -c listen_addresses=localhost`
+keeps it loopback-only, `PGPORT=…` keeps bare `docker exec … psql` working, and
+the `-c` flags go *after* the image since docker's own `-c` is cpu-shares).
+Example for node 0:
 
 ```bash
-docker run -d --name l0-pg \
+docker run -d --name l0-pg --network host \
   -e POSTGRES_USER=root -e POSTGRES_PASSWORD=<PROD_DB_PASSWORD> -e POSTGRES_DB=layer0 \
-  -p 127.0.0.1:5432:5432 -v /data/l0-pg:/var/lib/postgresql/data postgres:16
+  -e PGPORT=5432 -v /data/l0-pg:/var/lib/postgresql/data \
+  postgres:16 -c port=5432 -c listen_addresses=localhost
 
 docker run -d --name l0-server --network host \
   -e POS_VALIDATOR_KEY=<POS_VALIDATOR_KEY_0> \

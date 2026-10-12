@@ -312,7 +312,12 @@ cmd_wipe() {
 
     local pgc
     pgc="$(remote "$host" "docker ps --format '{{.Names}}|{{.Ports}}' | grep -F '127.0.0.1:${dbp}->5432' | head -1 | cut -d'|' -f1")"
-    [ -n "$pgc" ] || die "${host}: no running postgres container publishing 127.0.0.1:${dbp} (needed to drop ${dbn})"
+    if [ -z "$pgc" ]; then
+        # host-networked postgres publishes no port mapping — pick the postgres
+        # container that actually accepts connections on ${dbp} (its own loopback)
+        pgc="$(remote "$host" "docker ps --format '{{.Names}}|{{.Image}}' | grep -E '\|[^|]*postgres' | cut -d'|' -f1 | while read -r n; do docker exec \"\$n\" pg_isready -h 127.0.0.1 -p ${dbp} -q >/dev/null 2>&1 && { printf '%s' \"\$n\"; break; }; done")"
+    fi
+    [ -n "$pgc" ] || die "${host}: no running postgres serving 127.0.0.1:${dbp} (needed to drop ${dbn})"
 
     log "plan: wipe ${CHAIN} node ${adv} (${host})"
     log "  stop    ${cname}"

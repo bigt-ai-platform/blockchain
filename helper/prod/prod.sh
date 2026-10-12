@@ -24,6 +24,11 @@
 # DB: one postgres 16 container per host (`l0eu-pg`, loopback 5441, volume
 # /data/l0eu-pg) shared by all co-located nodes on that host; each node uses
 # its own DATABASE (layer0 for the first node, layer0eu3 for a second, ...).
+# The container runs `--network host` like the nodes (a loopback `-p` publish
+# gets a docker-proxy that busy-loops on the host) with
+# `-c port=<DB_PORT> -c listen_addresses=localhost`, so it stays loopback-only,
+# and `PGPORT=<DB_PORT>` so the scripts' bare `docker exec … psql` still finds
+# the socket.
 #
 # Genesis: a fresh database mints the code-default genesis output (the total
 # supply to the 2-of-3 ceremony multisig, MainNetParams.genesisPub) when
@@ -402,17 +407,24 @@ ensure_pg() { # $1=host-index — create dedicated postgres when not pinned
     pgc="$(pg_container_of "$idx")"
     dbp="${DBPS[$idx]}"
     if remote "$host" "docker ps --format '{{.Names}}' | grep -qx '${pgc}'" 2>/dev/null; then
-        log "${host}: postgres ${pgc} already running"
-        return 0
+        if remote "$host" "docker inspect -f '{{.HostConfig.NetworkMode}}' ${pgc}" 2>/dev/null | grep -qx host; then
+            log "${host}: postgres ${pgc} already running"
+            return 0
+        fi
+        # legacy `-p 127.0.0.1:...:5432` publish: its docker-proxy busy-loops on
+        # the host. Recreate with host networking (data is the bind mount).
+        log "${host}: postgres ${pgc} is bridge-published — recreating on host network"
+        remote "$host" "docker stop -t 60 ${pgc} >/dev/null 2>&1; docker rm ${pgc} >/dev/null 2>&1 || true"
     fi
-    log "${host}: creating postgres ${pgc} on 127.0.0.1:${dbp}"
-    remote "$host" "docker rm -f ${pgc} >/dev/null 2>&1 || true"
-    remote "$host" "mkdir -p /data/${pgc} && docker run -d --name ${pgc} --restart unless-stopped" \
+    log "${host}: creating postgres ${pgc} on 127.0.0.1:${dbp} (host network)"
+    # PGPORT so bare `docker exec ${pgc} psql …` (no -h/-p) opens the unix
+    # socket of ${dbp}, not 5432; the `-c` server flags must follow the image.
+    remote "$host" "mkdir -p /data/${pgc} && docker run -d --name ${pgc} --network host --restart unless-stopped" \
         "-e POSTGRES_USER='${DB_USERNAME}' -e POSTGRES_PASSWORD='${DB_PASSWORD}' -e POSTGRES_DB='postgres'" \
-        "-p 127.0.0.1:${dbp}:5432 -v /data/${pgc}:/var/lib/postgresql/data ${PG_IMAGE} >/dev/null" \
+        "-e PGPORT='${dbp}' -v /data/${pgc}:/var/lib/postgresql/data ${PG_IMAGE} -c port=${dbp} -c listen_addresses=localhost >/dev/null" \
         || die "${host}: cannot start postgres ${pgc}"
     for _ in $(seq 1 20); do
-        remote "$host" "docker exec ${pgc} pg_isready -U '${DB_USERNAME}' -h 127.0.0.1 -p 5432 >/dev/null 2>&1" && { log "${host}: postgres ${pgc} ready"; return 0; }
+        remote "$host" "docker exec ${pgc} pg_isready -U '${DB_USERNAME}' -h 127.0.0.1 -p ${dbp} >/dev/null 2>&1" && { log "${host}: postgres ${pgc} ready"; return 0; }
         sleep 2
     done
     die "${host}: postgres ${pgc} not ready"
