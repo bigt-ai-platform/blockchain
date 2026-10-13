@@ -883,36 +883,54 @@ public class SlotService {
     }
 
     /**
-     * Bounds pos_state growth: per-epoch records whose epoch is below the
-     * finalized floor (finalizedEpoch - margin) can no longer influence
-     * selection, finality or slashing and are deleted. Runs at each epoch tick,
-     * so the node-local side tables (mix/mixfinal/validator snapshots/used
-     * slots/checkpoints) never grow unboundedly with chain age.
+     * Bounds pos_state growth: records older than the read horizon can no
+     * longer influence selection, finality or slashing and are deleted. Runs at
+     * each epoch tick, so the node-local side tables (mix/mixfinal/validator
+     * snapshots/used slots/checkpoints) never grow unboundedly with chain age.
+     *
+     * <p>There are two independent floors because pos_state keys live in two
+     * domains:
+     * <ul>
+     *   <li>{@code chainFloor} — the finalized CHAIN epoch (max confirmed reward
+     *       chainlength / slotsPerEpoch, ~11k on a live L0). {@code ckpt_<epoch>}
+     *       is written with a chain epoch and {@code cl_<chainlength>} with a
+     *       chainlength, so both compare against it.</li>
+     *   <li>{@code wallFloor} — the WALL-CLOCK epoch
+     *       ({@link #getCurrentEpoch()} ≈ 2.7M). {@code validators_}/{@code mix_}/
+     *       {@code mixfinal_} are written with {@code getEpochForSlot(slot)} and
+     *       {@code usedslot_}/{@code slotsight_}/{@code beacon_} with the raw
+     *       wall-clock slot. Comparing those against the chain-epoch floor (a
+     *       value ~250× smaller) never matched, so they grew without bound.</li>
+     * </ul>
      */
     private void prunePosState(BlockStoreInterface store) throws Exception {
-        long floor = 0;
+        long chainFloor = 0;
         if (casperService != null) {
             net.bigtangle.server.service.CasperService.Checkpoint fin = casperService.getLastFinalizedCheckpoint(store);
             if (fin != null) {
-                floor = Math.max(0, fin.epoch - 1); // keep one epoch of slack
+                chainFloor = Math.max(0, fin.epoch - 1); // keep one epoch of slack
             }
         }
-        // randao: per-epoch live mixes and immutable selection snapshots.
-        pruneEpochKeys(store, "randao", "mix_", floor);
-        pruneEpochKeys(store, "randao", "mixfinal_", floor);
-        // posvalidators: per-epoch active-validator snapshots.
-        pruneEpochKeys(store, "posvalidators", "validators_", floor);
+        // Same read horizon as the attestation lookback (10 epochs > the
+        // CHAINLENGTH_CUTOFF reward walk), expressed in the key's own domain.
+        long wallFloor = pruneFloor(getCurrentEpoch(), CasperService.ATTESTATION_LOOKBACK_EPOCHS);
+        // randao: per-epoch live mixes and immutable selection snapshots (wall-clock epoch).
+        pruneEpochKeys(store, "randao", "mix_", wallFloor);
+        pruneEpochKeys(store, "randao", "mixfinal_", wallFloor);
+        // posvalidators: per-epoch active-validator snapshots (wall-clock epoch).
+        pruneEpochKeys(store, "posvalidators", "validators_", wallFloor);
         // pos: per-slot used-slot bindings (proposal equivocation) + proposer-boost
-        // sighting registry below the floor.
-        pruneSlotKeys(store, "pos", "usedslot_", floor);
-        pruneSlotKeys(store, "pos", "slotsight_", floor);
-        pruneSlotKeys(store, "slotmap", "beacon_", floor);
+        // sighting registry (wall-clock slot); pruneSlotKeys maps a slot key to
+        // its epoch (slot / slotsPerEpoch), the same domain as wallFloor.
+        pruneSlotKeys(store, "pos", "usedslot_", wallFloor);
+        pruneSlotKeys(store, "pos", "slotsight_", wallFloor);
+        pruneSlotKeys(store, "slotmap", "beacon_", wallFloor);
         // chainlen: one-confirmed-beacon-per-chainlength markers (cross-slot
         // reward-height gate). Keyed by reward chainlength; pruneSlotKeys maps
-        // it to an epoch via chainlength / slotsPerEpoch, the same scale.
-        pruneSlotKeys(store, "chainlen", "cl_", floor);
+        // it to a chain epoch via chainlength / slotsPerEpoch, matching chainFloor.
+        pruneSlotKeys(store, "chainlen", "cl_", chainFloor);
         // casper: per-epoch checkpoints below the floor (genesis is retained).
-        pruneEpochKeys(store, "casper", "ckpt_", floor);
+        pruneEpochKeys(store, "casper", "ckpt_", chainFloor);
         // attestation: full signed attestations persisted per slot (chain-read).
         pruneAttestationKeys(store);
     }
@@ -940,13 +958,20 @@ public class SlotService {
     }
 
     /**
+     * A prune floor {@code max(0, current - lookback)}, clamped so a fresh
+     * chain (or a negative lookback) never underflows into deleting live keys.
+     * Static + pure so each floor's scale contract is unit-tested.
+     */
+    static long pruneFloor(long current, long lookback) {
+        return Math.max(0, current - Math.max(0, lookback));
+    }
+
+    /**
      * Exclusive upper key bound {@code "att_<slot>_"} below which attestations
-     * are pruned: {@code currentSlot - lookbackSlots}, clamped at 0 so a fresh
-     * chain never underflows. Static + pure so the scale contract is unit-tested.
+     * are pruned. Static + pure so the scale contract is unit-tested.
      */
     static String attestationPruneBeforeKey(long currentSlot, long lookbackSlots) {
-        long keepFromSlot = Math.max(0, currentSlot - Math.max(0, lookbackSlots));
-        return "att_" + String.format("%020d", keepFromSlot) + "_";
+        return "att_" + String.format("%020d", pruneFloor(currentSlot, lookbackSlots)) + "_";
     }
 
     private void pruneEpochKeys(BlockStoreInterface store, String service, String prefix, long floor)
