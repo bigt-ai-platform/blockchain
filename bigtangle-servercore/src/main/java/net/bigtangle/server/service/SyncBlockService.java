@@ -250,6 +250,20 @@ public class SyncBlockService {
 
 	}
 
+	/**
+	 * True when {@code h} is on the LOCAL CONFIRMED reward chain — i.e. it has a
+	 * {@code txreward} row. This is an INDEXED {@code txreward(blockhash)}
+	 * lookup, deliberately NOT the tip&rarr;genesis walk it replaces: that walk
+	 * read a full block blob ({@code store.get}) per confirmed block on every
+	 * pass with a queued beacon (~89k detoasted reads on a ~89k-block chain; one
+	 * observed sync cycle took 75 s) and dominated the node's DB load. A block
+	 * that merely EXISTS in the store but has no {@code txreward} row (present
+	 * but unconnected) is still not a valid anchor.
+	 */
+	private boolean confirmedReward(BlockStoreInterface store, Sha256Hash h) throws BlockStoreException {
+		return h != null && store.getRewardChainLength(h) >= 0;
+	}
+
 	public void requestPrev(Block block, BlockStoreInterface store) {
 		try {
 			if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
@@ -514,29 +528,16 @@ public class SyncBlockService {
 		if (cbs == null || cbs.isEmpty()) {
 			return;
 		}
-		// Hashes of the blocks on the LOCAL CONFIRMED reward chain. A fetched
-		// block that merely exists in the store (present but unconnected) is
-		// NOT a valid anchor: the walk below must fetch every missing ancestor
-		// all the way down to the confirmed chain (or genesis), otherwise the
-		// gap left in the middle keeps the queued beacon unsolid forever.
-		Set<Sha256Hash> confirmed = new HashSet<>();
-		Sha256Hash cur = cacheBlockService.getMaxConfirmedReward(store).getBlockHash();
-		int guard = 0;
-		while (cur != null && confirmed.add(cur) && guard++ < 100000) {
-			Block b = store.get(cur);
-			if (b == null) {
-				break;
-			}
-			if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-				break;
-			}
-			try {
-				RewardInfo ri = new RewardInfo().parseChecked(b.getTransactions().get(0).getData());
-				cur = ri.getPrevRewardHash();
-			} catch (Exception e) {
-				break;
-			}
-		}
+		// Membership in the LOCAL CONFIRMED reward chain is answered by an
+		// INDEXED txreward(blockhash) lookup (see confirmedReward), NOT by
+		// materialising the whole chain. The previous tip->genesis walk did a
+		// full block-blob read (store.get) per confirmed block on EVERY pass
+		// with a queued beacon: on a ~89k-block chain that was ~89k detoasted
+		// reads for a single pass (observed: one sync cycle taking 75 s), and it
+		// dominated the node's DB load. A block that merely EXISTS in the store
+		// but has no txreward row (present but unconnected) is still NOT a valid
+		// anchor, so the walk below still fetches every missing ancestor down to
+		// the confirmed chain (or genesis).
 
 		// ---- Collect every missing hash reachable from the queued beacons --
 		// prev-reward chains are walked through LOCAL blocks only; unknown
@@ -571,9 +572,9 @@ public class SyncBlockService {
 			try {
 				RewardInfo ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
 				Sha256Hash prev = ri.getPrevRewardHash();
-				guard = 0;
+				int guard = 0;
 				while (prev != null && guard++ < 10000) {
-					if (confirmed.contains(prev) || queuedLocal.contains(prev) || visited.contains(prev)) {
+					if (confirmedReward(store, prev) || queuedLocal.contains(prev) || visited.contains(prev)) {
 						break;
 					}
 					Block local = blockService.getBlock(prev, store);
@@ -639,7 +640,7 @@ public class SyncBlockService {
 					continue;
 				}
 				for (Sha256Hash req : requiredAndParents(serviceBase, local)) {
-					if (confirmed.contains(req) || visited.contains(req)) {
+					if (confirmedReward(store, req) || visited.contains(req)) {
 						continue;
 					}
 					Block reqLocal = blockService.getBlock(req, store);
@@ -692,7 +693,7 @@ public class SyncBlockService {
 						continue;
 					}
 					for (Sha256Hash req : requiredAndParents(serviceBase, local)) {
-						if (confirmed.contains(req) || visited.contains(req)) {
+						if (confirmedReward(store, req) || visited.contains(req)) {
 							continue;
 						}
 						Block reqLocal = blockService.getBlock(req, store);
