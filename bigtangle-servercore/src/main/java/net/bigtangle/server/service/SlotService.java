@@ -914,16 +914,39 @@ public class SlotService {
         // casper: per-epoch checkpoints below the floor (genesis is retained).
         pruneEpochKeys(store, "casper", "ckpt_", floor);
         // attestation: full signed attestations persisted per slot (chain-read).
-        pruneAttestationKeys(store, floor);
+        pruneAttestationKeys(store);
     }
 
-    /** Prunes persisted full attestations whose slot is below the finalized floor. */
-    private void pruneAttestationKeys(BlockStoreInterface store, long floor) throws Exception {
-        // Keys are "att_<zero-padded slot>_<pubkeyhex>" (see CasperService.
-        // attestationKey), so lexicographic order == slot order and the whole
-        // stale range is dropped in a single statement — no per-key map scan.
+    /**
+     * Prunes persisted full attestations outside the chain-read lookback.
+     *
+     * <p>Keys are {@code "att_<zero-padded slot>_<pubkeyhex>"} (see
+     * {@link CasperService#attestationKey}), where {@code slot} is the
+     * wall-clock slot ({@link #getCurrentSlot()}) — NOT an epoch-derived slot.
+     * The old bound was {@code finalizedEpoch * slotsPerEpoch}, an epoch-scale
+     * value (~88k on a live L0) compared against slot-scale keys (~21.5M), so
+     * the range never matched and {@code pos_state} attestations grew without
+     * bound. Keep exactly the window the read path can still ask for and drop
+     * everything older (lexicographic order == slot order, one statement).
+     */
+    private void pruneAttestationKeys(BlockStoreInterface store) throws Exception {
         store.deletePosStateByServiceKeyRange("attestation", "att_",
-                "att_" + String.format("%020d", floor * slotsPerEpoch()) + "_");
+                attestationPruneBeforeKey(getCurrentSlot(), attestationLookbackSlots()));
+    }
+
+    /** Slots the chain-read attestation lookback ({@code ATTESTATION_LOOKBACK_EPOCHS}) spans. */
+    long attestationLookbackSlots() {
+        return (long) CasperService.ATTESTATION_LOOKBACK_EPOCHS * slotsPerEpoch();
+    }
+
+    /**
+     * Exclusive upper key bound {@code "att_<slot>_"} below which attestations
+     * are pruned: {@code currentSlot - lookbackSlots}, clamped at 0 so a fresh
+     * chain never underflows. Static + pure so the scale contract is unit-tested.
+     */
+    static String attestationPruneBeforeKey(long currentSlot, long lookbackSlots) {
+        long keepFromSlot = Math.max(0, currentSlot - Math.max(0, lookbackSlots));
+        return "att_" + String.format("%020d", keepFromSlot) + "_";
     }
 
     private void pruneEpochKeys(BlockStoreInterface store, String service, String prefix, long floor)
