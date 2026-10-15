@@ -21,14 +21,18 @@ public class NetConfiguration {
     @Bean
     @ConditionalOnMissingBean(NetworkParameters.class)
     public NetworkParameters networkParameters() {
+        NetworkParameters params;
         if("Mainnet".equals(serverConfiguration.getNet())) {
-            return new MainNetParams();
+            params = new MainNetParams();
+        } else if("Test".equals(serverConfiguration.getNet())) {
+            params = new TestParams();
+        } else {
+            params = new TestParams();
         }
-        if("Test".equals(serverConfiguration.getNet())) {
-            return new TestParams();
-        }
-  
-        return new TestParams();
+        // Chain-scoped consensus flag (must be identical on every node of the
+        // chain): single-proposer election for chains deployed with one proposer.
+        params.setSingleProposer(serverConfiguration.isSingleProposer());
+        return params;
     }
     
     

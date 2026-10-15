@@ -145,6 +145,19 @@ public class ServerConfiguration {
      */
     private String chain;
 
+    /**
+     * Single-proposer election for this chain (consensus; see
+     * {@link net.bigtangle.params.NetworkParameters#isSingleProposer()}). Set on
+     * chains deployed with one proposer (L1-SOCIAL). Must be identical on every
+     * node of the chain.
+     */
+    @Value("${pos.singleProposer:false}")
+    private boolean singleProposer;
+
+    public boolean isSingleProposer() {
+        return singleProposer;
+    }
+
     /** Base URL for this server's API endpoints */
     private String serverurl;
 

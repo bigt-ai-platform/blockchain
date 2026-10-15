@@ -215,6 +215,26 @@ public abstract class NetworkParameters {
 		this.slotsPerEpoch = slotsPerEpoch;
 	}
 
+	/**
+	 * Single-proposer election (CONSENSUS): when true EVERY slot is proposed by
+	 * the FIRST snapshot validator (index 0, lowest pubkey) and all others
+	 * attest only. Used by the L1-SOCIAL chain, which is deployed with one
+	 * proposer — leaving the default stake-weighted rotation on assigns ~half
+	 * the slots to a validator whose node never proposes (empty slots → a
+	 * half-rate chain and periodic stall gaps). Consensus-relevant like
+	 * {@link #slotsPerEpoch}: every node of the chain must derive the same
+	 * proposer for a slot.
+	 */
+	private boolean singleProposer = false;
+
+	public boolean isSingleProposer() {
+		return singleProposer;
+	}
+
+	public void setSingleProposer(boolean singleProposer) {
+		this.singleProposer = singleProposer;
+	}
+
 	/** The epoch containing {@code slot} (slot-derived). */
 	public long getEpochForSlot(long slot) {
 		return slot / slotsPerEpoch;

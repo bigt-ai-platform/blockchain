@@ -225,6 +225,21 @@ propose_of() { # $1=idx → "true"/"false"; default: first host proposes, rest a
     fi
     if [ "$idx" -eq 0 ]; then printf 'true'; else printf 'false'; fi
 }
+# Single-proposer election (CONSENSUS): SOCIAL_SINGLE_PROPOSER is a CSV parallel
+# to SOCIAL_HOSTS (default all-false). When true, EVERY slot's proposer is the
+# first snapshot validator (not the stake-weighted rotation), so a chain
+# deployed with one proposer fills every slot instead of leaving the slots it
+# would have rotated to a non-proposing validator empty. Must match on all nodes.
+SINGLE=()
+if [ -n "${SOCIAL_SINGLE_PROPOSER:-}" ]; then
+    IFS=',' read -ra SINGLE <<< "$SOCIAL_SINGLE_PROPOSER"
+    [ "${#SINGLE[@]}" -eq "${#HOSTS[@]}" ] || die "SOCIAL_SINGLE_PROPOSER (${#SINGLE[@]}) must match SOCIAL_HOSTS (${#HOSTS[@]})"
+fi
+single_of() { # $1=idx → "true"/"false"; default false
+    local idx="$1"
+    if [ "${#SINGLE[@]}" -gt 0 ]; then printf '%s' "${SINGLE[$idx]}"; return 0; fi
+    printf 'false'
+}
 # requester_of $idx → this node's SOCIAL sync source. Defaults to the PEER
 # node's advertised https URL (same-chain, like L0); single-peer override via
 # L0_REQUESTER (kept for backward compat); full per-host list via
@@ -562,6 +577,7 @@ start_one() { # $1=host-index
         "--kafka.bootstrapServers=${KAFKA_BOOTSTRAP}" \
         "--gossip.port=${SOCIAL_GOSSIP_PORT}" \
         "--pos.proposeEnabled=$(propose_of "$idx")" \
+        "--pos.singleProposer=$(single_of "$idx")" \
         "${chainl_args}" \
         ">/dev/null" \
         || die "${host}: container start failed"

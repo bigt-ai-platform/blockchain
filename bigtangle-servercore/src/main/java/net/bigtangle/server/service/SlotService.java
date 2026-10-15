@@ -39,6 +39,29 @@ import net.bigtangle.utils.Json;
 @Service
 public class SlotService {
 
+    /**
+     * Chain-scoped single-proposer election, mirrored from the consensus
+     * {@link NetworkParameters#isSingleProposer()} flag at startup. Static
+     * because {@link #selectProposerForSlot} is a pure static function shared by
+     * proposing ({@link #selectProposer}) and beacon validation
+     * (ServiceBaseCheck) — both must derive the same proposer for a slot.
+     */
+    private static volatile boolean SINGLE_PROPOSER = false;
+
+    /** Copies the consensus flag into the static mirror (once, at startup). */
+    @jakarta.annotation.PostConstruct
+    public void initSingleProposer() {
+        SINGLE_PROPOSER = networkParameters != null && networkParameters.isSingleProposer();
+    }
+
+    public static boolean isSingleProposer() {
+        return SINGLE_PROPOSER;
+    }
+
+    public static void setSingleProposer(boolean v) {
+        SINGLE_PROPOSER = v;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(SlotService.class);
 
     public static final long SLOT_DURATION_MS = 12_000L;
@@ -409,6 +432,12 @@ public class SlotService {
      */
     public static long selectProposerForSlot(long slot, List<StakeRecord> validators, byte[] mix) {
         if (validators.isEmpty()) return -1;
+
+        // Single-proposer election (chain-scoped): the FIRST (lowest-pubkey)
+        // snapshot validator proposes EVERY slot; the rest attest only. Keeps a
+        // one-proposer deployment from leaving half the slots empty (and removes
+        // the transient cross-node selection disagreement that forks the slot).
+        if (SINGLE_PROPOSER) return 0;
 
         BigInteger totalStake = BigInteger.ZERO;
         for (StakeRecord v : validators) {

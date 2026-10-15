@@ -359,6 +359,28 @@ public class PosConsensusHardeningTest {
         assertEquals(a, b);
     }
 
+    @Test
+    public void singleProposerElectionPinsTheFirstValidator() {
+        List<StakeRecord> validators = new ArrayList<>();
+        validators.add(new StakeRecord(new byte[32], StakeService.MIN_STAKE, null));
+        validators.add(new StakeRecord(new byte[32], StakeService.MIN_STAKE, null));
+        byte[] mix = Sha256Hash.of("mix".getBytes()).getBytes();
+        boolean prev = SlotService.isSingleProposer();
+        try {
+            SlotService.setSingleProposer(true);
+            // Chain-scoped single-proposer mode: EVERY slot is proposed by the
+            // first snapshot validator (index 0), regardless of the mix/slot.
+            for (long slot = 0; slot < 500; slot += 7) {
+                assertEquals(0, SlotService.selectProposerForSlot(slot, validators, mix),
+                        "single-proposer must pin every slot to validator 0");
+            }
+            // An empty set still selects no proposer.
+            assertEquals(-1, SlotService.selectProposerForSlot(0, new ArrayList<>(), mix));
+        } finally {
+            SlotService.setSingleProposer(prev);
+        }
+    }
+
     // ---- 1.3: reorg-safe checkpoint invalidation ----
 
     @Test
