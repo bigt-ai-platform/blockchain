@@ -48,10 +48,22 @@ public class SlotService {
      */
     private static volatile boolean SINGLE_PROPOSER = false;
 
+    /**
+     * Consensus single-proposer election, read from {@code pos.singleProposer}
+     * (Node-local read of a chain-scoped value; every node of the chain must set
+     * it identically).
+     */
+    @org.springframework.beans.factory.annotation.Value("${pos.singleProposer:false}")
+    private boolean singleProposerProperty;
+
     /** Copies the consensus flag into the static mirror (once, at startup). */
     @jakarta.annotation.PostConstruct
     public void initSingleProposer() {
-        SINGLE_PROPOSER = networkParameters != null && networkParameters.isSingleProposer();
+        boolean fromParams = networkParameters != null && networkParameters.isSingleProposer();
+        SINGLE_PROPOSER = singleProposerProperty || fromParams;
+        log.info("SlotService: single-proposer election = {} (property={}, params={}, chain={})",
+                SINGLE_PROPOSER, singleProposerProperty, fromParams,
+                networkParameters != null ? networkParameters.getChainId() : "?");
     }
 
     public static boolean isSingleProposer() {
