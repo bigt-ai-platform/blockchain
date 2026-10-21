@@ -14,20 +14,24 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.google.common.base.Stopwatch;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import jakarta.servlet.http.HttpServletResponse;
 import net.bigtangle.core.Address;
+import net.bigtangle.core.ContractExecutionResult;
 import net.bigtangle.core.PQKey;
 import net.bigtangle.core.StakeRecord;
 import net.bigtangle.core.UTXO;
 import net.bigtangle.core.Utils;
 import net.bigtangle.layer1.service.OrderTickerService;
 import net.bigtangle.layer1.service.OrderdataService;
+import net.bigtangle.l1.prediction.contract.PredictionState;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.params.ReqCmd;
 import net.bigtangle.response.AbstractResponse;
 import net.bigtangle.response.ErrorResponse;
 import net.bigtangle.response.OkResponse;
+import net.bigtangle.server.data.Contractresult;
 import net.bigtangle.server.service.StakeService;
 import net.bigtangle.server.service.ValidatorDutyService;
 import net.bigtangle.store.BlockStoreInterface;
@@ -66,10 +70,46 @@ public class DispatcherController extends BaseDispatcherController {
 		return "Bigtangle";
 	}
 
+	static Map<String, Object> predictionState(String contractTokenid, BlockStoreInterface store) throws Exception {
+		if (contractTokenid == null || contractTokenid.isBlank()) {
+			throw new IllegalArgumentException("contractTokenid is required");
+		}
+		Map<String, Object> response = new HashMap<>();
+		response.put("contractTokenid", contractTokenid);
+		response.put("confirmed", false);
+		response.put("state", null);
+		Contractresult checkpoint = store.getMaxConfirmedContractresult(contractTokenid);
+		if (checkpoint == null || !checkpoint.isConfirmed()) return response;
+		if (!contractTokenid.equals(checkpoint.getContracttokenid())) {
+			throw new IllegalStateException("prediction checkpoint belongs to another contract");
+		}
+		ContractExecutionResult execution = new ContractExecutionResult().parseChecked(checkpoint.getContractExecutionResult());
+		if (!contractTokenid.equals(execution.getContracttokenid()) || execution.getExtraData() == null
+				|| execution.getExtraData().length == 0) {
+			throw new IllegalStateException("prediction checkpoint state is missing or mismatched");
+		}
+		PredictionState state = PredictionState.fromBytes(execution.getExtraData());
+		response.put("confirmed", true);
+		response.put("blockHash", checkpoint.getBlockHash().toString());
+		response.put("chainlength", checkpoint.getChainlength());
+		response.put("state", Json.jsonmapper().readValue(state.toBytes(), Map.class));
+		return response;
+	}
+
 	@Override
 	protected boolean handleLayerSpecific(ReqCmd reqCmd, byte[] bodyByte, HttpServletResponse httpServletResponse,
 			Stopwatch watch, BlockStoreInterface store, String reqCmdName) throws Exception {
 		switch (reqCmd) {
+		case getPredictionState: {
+			Map<String, Object> request = Json.jsonmapper().readValue(bodyByte, Map.class);
+			byte[] data = Json.jsonmapper().copy().setSerializationInclusion(JsonInclude.Include.ALWAYS).writeValueAsBytes(
+					predictionState((String) request.get("contractTokenid"), store));
+			httpServletResponse.setContentType("application/json");
+			httpServletResponse.setContentLength(data.length);
+			httpServletResponse.getOutputStream().write(data);
+			httpServletResponse.getOutputStream().flush();
+			return true;
+		}
 		case getOrders: {
 			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);

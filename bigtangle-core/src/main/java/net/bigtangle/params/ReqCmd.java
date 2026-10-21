@@ -16,7 +16,7 @@ public enum ReqCmd {
 	// Mempool
 	getPendingTransactions,
 	// Token
-	searchTokens, getTokenById, getTokenIndex, getTokenSignByAddress, searchExchangeTokens, searchWebTokens, searchContractTokens,
+	searchTokens, getTokenById, getTokenIndex, getTokenSignByAddress, searchExchangeTokens, searchWebTokens, searchContractTokens, getPredictionState,
 
 	getTokenSignByTokenid, signToken, getTokenSigns, getTokenPermissionedAddresses, getDomainNameBlockHash,
 	// Block Order
