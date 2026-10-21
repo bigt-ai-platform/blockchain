@@ -184,7 +184,7 @@ public abstract class AbstractStreamHandler {
      * is alive. Schedulers calling {@link #runStream()} directly recreated a
      * healthy client every tick and caused the orphan/rebalance storm above.
      */
-    public void ensureStarted() {
+    public synchronized void ensureStarted() {
         if (initSyncInProgress()) {
             log.debug("{} stream start held off: init sync in progress", getClass().getSimpleName());
             return;
@@ -299,7 +299,7 @@ public abstract class AbstractStreamHandler {
         return false;
     }
 
-    public void runStream() {
+    public synchronized void runStream() {
         String bs = kafkaConfiguration.getBootstrapServers();
         if (bs == null || bs.isEmpty()) {
             bs = discoverBootstrapServers();
@@ -355,6 +355,19 @@ public abstract class AbstractStreamHandler {
                 String.valueOf(KafkaMessageProducer.KAFKA_MAX_MESSAGE_BYTES));
         props.put("consumer.fetch.max.bytes",
                 String.valueOf(KafkaMessageProducer.KAFKA_MAX_MESSAGE_BYTES));
+        // WAN robustness: a fetch response may carry tens of MB of multi-MB
+        // batch blocks. The consumer default request.timeout.ms (30 s) aborts
+        // such a fetch on a high-latency link (observed: a new Asia node
+        // HK<->EU got the block partition assigned but never processed a
+        // single record — repeated DisconnectException, committed offset
+        // frozen, while attestation/transaction topics with small records
+        // kept working and a console consumer read the same offsets fine).
+        // The client then reconnects and re-requests the SAME offset forever,
+        // so the node only ever advances via the far slower requester sync.
+        // Raise the client request timeout for every chain stream; the
+        // broker-side limits are unchanged.
+        props.put(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG, "120000");
+        props.put("consumer.request.timeout.ms", "120000");
 
         StreamsBuilder builder = new StreamsBuilder();
         try {
