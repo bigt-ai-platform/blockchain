@@ -20,7 +20,14 @@
 #   KAFKA_PARTITIONS       default 1
 #   KAFKA_RF               default 1 (single test broker)
 #   KAFKA_MAX_MESSAGE_BYTES default 33554432
-#   KAFKA_FRESH_TOPICS     default 1 (delete + recreate empty, hermetic runs)
+#   KAFKA_RETENTION_MS     default 259200000 (3 days, matching prod)
+#   KAFKA_FRESH_TOPICS     default 1 (delete + recreate empty, hermetic runs;
+#                          also wipes the data volume on broker start)
+#   KAFKA_DATA_DIR         default /var/lib/kafka/data (inside the container;
+#                          log.dirs points here so data lands on the volume,
+#                          not the container writable layer)
+#   KAFKA_DATA_VOLUME      default <container>-data (named volume retaining the
+#                          broker log across container recreation)
 #   KAFKA_CONF_DIR         default /tmp/<container>-kafka-conf (generated
 #                          server.properties; resolved lazily per container,
 #                          regenerated on every ensure)
@@ -45,7 +52,10 @@ KAFKA_CHAINS="${KAFKA_CHAINS:-L0}"
 KAFKA_PARTITIONS="${KAFKA_PARTITIONS:-1}"
 KAFKA_RF="${KAFKA_RF:-1}"
 KAFKA_MAX_MESSAGE_BYTES="${KAFKA_MAX_MESSAGE_BYTES:-33554432}"
+KAFKA_RETENTION_MS="${KAFKA_RETENTION_MS:-259200000}"
 KAFKA_FRESH_TOPICS="${KAFKA_FRESH_TOPICS:-1}"
+KAFKA_DATA_DIR="${KAFKA_DATA_DIR:-/var/lib/kafka/data}"
+KAFKA_DATA_VOLUME="${KAFKA_DATA_VOLUME:-${KAFKA_CONTAINER}-data}"
 KAFKA_CONF_DIR="${KAFKA_CONF_DIR:-}"
 
 _kafka_log() { echo "[kafka-local] $*"; }
@@ -62,17 +72,23 @@ kafka_local_write_config() { # [$1=conf-dir] — full KRaft server.properties
     local dir="${1:-${KAFKA_CONF_DIR:-/tmp/${KAFKA_CONTAINER}-kafka-conf}}"
     mkdir -p "$dir"
     # Base template from the image (KRaft combined defaults), minus the three
-    # listener lines which are replaced below with the dual-listener setup.
+    # listener lines which are replaced below with the dual-listener setup, and
+    # minus the log-dir/retention lines which are forced to the mounted volume
+    # and the chain retention below.
     docker run --rm --entrypoint cat "$KAFKA_IMAGE" /etc/kafka/docker/server.properties 2>/dev/null \
         | grep -v "^#" | grep -v "^$" \
         | grep -v "^listeners=" | grep -v "^advertised.listeners=" \
-        | grep -v "^listener.security.protocol.map=" > "${dir}/server.properties"
+        | grep -v "^listener.security.protocol.map=" \
+        | grep -v "^log.dirs=" | grep -v "^log.retention.hours=" \
+        | grep -v "^log.retention.minutes=" | grep -v "^log.retention.ms=" > "${dir}/server.properties"
     cat >> "${dir}/server.properties" <<EOF
 listeners=PLAINTEXT://:9092,CONTROLLER://:9093,DOCKER://:9094
 advertised.listeners=PLAINTEXT://localhost:${KAFKA_HOST_PORT},DOCKER://${KAFKA_CONTAINER}:9094
 listener.security.protocol.map=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,DOCKER:PLAINTEXT,SSL:SSL,SASL_PLAINTEXT:SASL_PLAINTEXT,SASL_SSL:SASL_SSL
 message.max.bytes=${KAFKA_MAX_MESSAGE_BYTES}
 replica.fetch.max.bytes=${KAFKA_MAX_MESSAGE_BYTES}
+log.dirs=${KAFKA_DATA_DIR}
+log.retention.ms=${KAFKA_RETENTION_MS}
 auto.create.topics.enable=false
 EOF
 }
@@ -84,7 +100,13 @@ kafka_local_ensure() {
         _kafka_log "${KAFKA_CONTAINER} already serving on :${KAFKA_HOST_PORT}"
     else
         _kafka_log "starting ${KAFKA_CONTAINER} (${KAFKA_IMAGE} on :${KAFKA_HOST_PORT}, docker :9094)"
-        docker rm -f "${KAFKA_CONTAINER}" >/dev/null 2>&1 || true
+        docker rm -fv "${KAFKA_CONTAINER}" >/dev/null 2>&1 || true
+        # Hermetic runs start from an empty log; retained-state runs
+        # (KAFKA_FRESH_TOPICS=0) keep the volume across broker recreation.
+        if [ "${KAFKA_FRESH_TOPICS:-1}" = "1" ]; then
+            docker volume rm -f "${KAFKA_DATA_VOLUME}" >/dev/null 2>&1 || true
+        fi
+        docker volume create "${KAFKA_DATA_VOLUME}" >/dev/null
         kafka_local_write_config "$conf_dir"
         local net_args=()
         if [ -n "$KAFKA_NETWORK" ]; then
@@ -95,6 +117,7 @@ kafka_local_ensure() {
         # shellcheck disable=SC2068
         docker run -d --name "${KAFKA_CONTAINER}" --hostname "${KAFKA_CONTAINER}" "${net_args[@]}" \
             -p "${KAFKA_HOST_PORT}:9092" \
+            -v "${KAFKA_DATA_VOLUME}:${KAFKA_DATA_DIR}" \
             -v "${conf_dir}/server.properties:/mnt/shared/config/server.properties:ro" \
             "$KAFKA_IMAGE" >/dev/null \
             || { echo "[kafka-local] FAIL: broker start failed" >&2; return 1; }
@@ -153,6 +176,7 @@ kafka_local_topics() {
                     $kt --create --topic "$t" --partitions "$KAFKA_PARTITIONS" \
                         --replication-factor "$KAFKA_RF" \
                         --config "max.message.bytes=${KAFKA_MAX_MESSAGE_BYTES}" \
+                        --config "retention.ms=${KAFKA_RETENTION_MS}" \
                         --config min.insync.replicas=1 >/dev/null 2>&1 \
                         && { created=1; break; }
                     sleep 3
@@ -161,7 +185,8 @@ kafka_local_topics() {
             else
                 # shellcheck disable=SC2086
                 $kt --alter --topic "$t" \
-                    --config "max.message.bytes=${KAFKA_MAX_MESSAGE_BYTES}" >/dev/null 2>&1 || true
+                    --config "max.message.bytes=${KAFKA_MAX_MESSAGE_BYTES}" \
+                    --config "retention.ms=${KAFKA_RETENTION_MS}" >/dev/null 2>&1 || true
             fi
         done
     done
