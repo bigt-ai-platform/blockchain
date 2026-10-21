@@ -416,8 +416,12 @@ docker logs -f l0-server
 | `s1001.bigt.ai` | `85.214.37.95` | Kafka broker+controller 1, `l1-social-server` 1, dedicated `social-pg` |
 | `s2001.bigt.ai` | `85.215.91.140` | Kafka broker+controller 2, `l1-social-server` 2, shared `l0-pg` |
 | `hk1002.bigt.ai` | `43.128.57.115` | Kafka broker 3 (mirror), `aifeeds-asia` |
+| `hk1004.bigt.ai` | `43.135.48.72` | `l1-social-server` 3 (attest-only validator `social-5`), own `social-pg`, MinIO pool node (Tencent Lighthouse 2C4G) |
 
-SSH as `root`. The scripts default to `-i ${HOME}/.ssh/oraclevpc.key`; to use
+SSH as `root`, except the Tencent Lighthouse boxes (hk1004), which refuse root
+logins: `ubuntu` + passwordless sudo (`prod-social.sh` maps it via
+`SSH_USER_MAP`, default `hk1004.bigt.ai=ubuntu`). The scripts default to
+`-i ${HOME}/.ssh/oraclevpc.key`; to use
 another key, override per call:
 
 ```bash
@@ -433,6 +437,7 @@ export SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -i ~/.ssh/other_key"
 | `kafkahk1.bigtangle.org` | `43.128.57.115` (hk1002) |
 | `socialeu1.bigtangle.org` | `85.214.37.95` (s1001) |
 | `socialeu2.bigtangle.org` | `85.215.91.140` (s2001) |
+| `socialhk1.bigtangle.org` | `43.135.48.72` (hk1004) — **to be created** |
 | `eu1.bigtangle.org` | `85.214.37.95` (s1001) |
 | `eu2.bigtangle.org` | `85.215.91.140` (s2001) |
 | `eu3.bigtangle.org` | `85.215.91.140` (s2001) |
@@ -534,6 +539,38 @@ helper/prod/prod-social.sh logs 50 # tail logs on both hosts
 ```
 
 Verify: `curl http://socialeu1.bigtangle.org:8091/` and `socialeu2` → `200`.
+
+#### Third node on hk1004 (2026-10-21)
+
+`socialhk1.bigtangle.org` → hk1004 (`43.135.48.72`) runs node index 2 of the
+script defaults (`SOCIAL_HOSTS=s1001,s2001,hk1004`), image 0.6.81:
+
+- **Validator key `social-5`** from `~/keys/validators` (`createkeypass.sh
+  --chains social --count 6`), address `1F2Xy1coziPaVUvB2fwyZhzxNUatBFXpuM`.
+  The chain runs `--pos.singleProposer=true` (lowest snapshot pubkey proposes
+  every slot), so a new validator key MUST sort above the current proposer's
+  pubkey (`…0a2072e7…`) or it silently takes over block production — the
+  first roll (`…0a203fc6…`) was discarded for that reason. hk1004 runs
+  `proposeEnabled=false` (attest-only).
+- Requester `https://socialeu1.bigtangle.org` (default: nodes 0/1 point at
+  each other, further nodes at node 0 — the original pair never syncs from a
+  fresh node).
+- Own `social-pg` (created by the script's `PG_AUTOCREATE` path, same layout
+  as s1001), `-Xmx1500m` via `SOCIAL_XMX_MAP` (3 GB RAM shared with MinIO).
+- `--service.schedule.chainlength=true` is now set on every node (it drives
+  sync/attest, not just the bridge PegInWatcher); without it the non-bridge
+  hk1004 node never left genesis.
+- Peer firewall: s1001/s2001 admit `43.135.48.72` on 9094/tcp + 30303/udp
+  (`prod-social.sh firewall`; ACCEPTs are now inserted above the DROP so a
+  re-run can add peers).
+- GHCR login on hk1004 (root docker) reuses the prod `j0904` pull credential.
+- Initial sync from genesis is CPU-bound PQ beacon verification: ~11 min per
+  1000 chainlength on 2 vCPU (~30 h for ~170k).
+- Still open: DNS A record, Tencent Lighthouse firewall must allow inbound
+  443/tcp (and 9094/tcp, 30303/udp from the EU peers), then fund + stake
+  `social-5` (`BENEFICIARY_PUBKEY=<social-5 pubkey> prod-social-fund.sh pegin`,
+  then `prod-social-fund.sh stakenode https://socialhk1.bigtangle.org <pubkey> <sat>`)
+  once the node is synced.
 
 #### pos_state indexes + image upgrade (2026-09-15)
 

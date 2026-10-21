@@ -658,7 +658,9 @@ start_one() { # $1=host-index
         log "WARN: ${adv} does not resolve locally — create the DNS A record"
     fi
     log "${host} (${adv}): pulling ${L0_IMAGE}:${IMAGE_TAG}"
-    remote "$host" "docker pull ${L0_IMAGE}:${IMAGE_TAG} >/dev/null" || die "${host}: image pull failed"
+    # Local/cached tags (e.g. a hotfix image loaded on the host) must not be
+    # overwritten by a registry pull; only pull when the tag is absent.
+    remote "$host" "docker image inspect ${L0_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1 || docker pull ${L0_IMAGE}:${IMAGE_TAG} >/dev/null" || die "${host}: image pull failed"
     log "${host} (${adv}): starting ${cname} on 0.0.0.0:${port} (db=${dbn}@${pgc}:${dbp})"
     # NOTE: the live container is the inheritance source for everything
     # resolved below, so it is removed only just before `docker run`.

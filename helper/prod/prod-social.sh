@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# prod-social.sh — deploy l1-social-server on s1001 + s2001 (bigt.ai).
+# prod-social.sh — deploy l1-social-server on s1001 + s2001 + hk1004 (bigt.ai).
 #
 # One container per host (--network host), each with its own SOCIAL-chain
-# database on the host's local postgres. The instances sync cross-layer via
-# the local L0 requester and stream via the 3 prod Kafka mirrors:
+# database on the host's local postgres. The instances sync from a same-chain
+# SOCIAL peer (see SOCIAL_REQUESTERS) and stream via the 3 prod Kafka mirrors:
 #   kafkaeu1.bigtangle.org, kafkaeu2.bigtangle.org, kafkahk1.bigtangle.org.
 #
 # Public API per host (DNS A records): Caddy terminates TLS on 80/443 and
 # reverse-proxies to the local server bound on 127.0.0.1:SOCIAL_PORT:
-#   s1001.bigt.ai  →  https://socialeu1.bigtangle.org/
-#   s2001.bigt.ai  →  https://socialeu2.bigtangle.org/
+#   s1001.bigt.ai   →  https://socialeu1.bigtangle.org/
+#   s2001.bigt.ai   →  https://socialeu2.bigtangle.org/
+#   hk1004.bigt.ai  →  https://socialhk1.bigtangle.org/   (attest-only validator,
+#                      Tencent Lighthouse 2C4G shared with a MinIO pool node:
+#                      ssh as ubuntu+sudo, own social-pg, -Xmx1500m)
 # Requires the system Caddy on each host (main Caddyfile imports
 # Caddyfile.d/*.caddy, reload via `systemctl reload caddy`).
 #
@@ -24,13 +27,21 @@
 #                           reused from the live container) — rolling-upgrade
 #                           step used by upgrade.sh
 #   prod-social.sh nodes       list nodes as "idx host advertised api-port container image"
+#   prod-social.sh firewall    re-apply the Hazelcast + peer-gossip firewall on
+#                              every host WITHOUT restarting anything (run after
+#                              adding a host so the existing peers admit it)
 #
 # Env overrides:
-#   SSH_USER SSH_OPTS JUMP_HOST, SOCIAL_HOSTS (default "s1001.bigt.ai,s2001.bigt.ai"),
-#   SOCIAL_ADVERTISED (default "socialeu1.bigtangle.org,socialeu2.bigtangle.org",
+#   SSH_USER SSH_OPTS JUMP_HOST, SOCIAL_HOSTS (default
+#     "s1001.bigt.ai,s2001.bigt.ai,hk1004.bigt.ai"),
+#   SSH_USER_MAP (comma list of host=user, default "hk1004.bigt.ai=ubuntu";
+#     unlisted hosts use SSH_USER). Non-root users run every remote command
+#     through `sudo -n` (passwordless sudo required),
+#   SOCIAL_ADVERTISED (default
+#     "socialeu1.bigtangle.org,socialeu2.bigtangle.org,socialhk1.bigtangle.org",
 #     same order as SOCIAL_HOSTS),
 #   SOCIAL_IMAGE (default ghcr.io/bigt-ai-platform/l1-social-server),
-#   IMAGE_TAG (default latest versioned GH tag, e.g. 0.6.20 — never `latest`),
+#   IMAGE_TAG (default latest versioned GH tag, e.g. 0.6.81 — never `latest`),
 #   POS_VALIDATOR_KEYFILES / POS_VALIDATOR_KEY_PASSWORD_FILES (optional CSVs
 #     parallel to SOCIAL_HOSTS with local password-protected keystore +
 #     password files, staged per host — pass.md §5; file mode wins over hex,
@@ -51,15 +62,28 @@
 #     the same postgres cannot collide), DB_PORT (default 5432),
 #   DB_USERNAME DB_PASSWORD (default root/test1234 — override in prod),
 #   PG_CONTAINERS (optional comma list parallel to SOCIAL_HOSTS pinning the
-#     postgres container per host; default auto-detects the first postgres
-#     container, which is unreliable on shared hosts),
+#     postgres container per host; wins over PG_CONTAINER_MAP),
+#   PG_CONTAINER_MAP (host=container list, default
+#     "s1001.bigt.ai=social-pg,s2001.bigt.ai=l0-pg,hk1004.bigt.ai=social-pg";
+#     hosts in neither list auto-detect the first postgres container, which is
+#     unreliable on shared hosts),
+#   PG_AUTOCREATE (default true — when the PINNED postgres container does not
+#     exist at all and nothing listens on DB_PORT, create it like s1001's
+#     social-pg: PG_IMAGE (default postgres:16), --network host, localhost-only,
+#     data in /data/<container>),
+#   SOCIAL_XMX_MAP (host=heap list, default "hk1004.bigt.ai=1500m"; replaces
+#     -Xmx in JAVA_OPTS for every node on that host),
 #   L0_REQUESTER (LEGACY single-value override of the per-host requester —
 #     DEPRECATED: default requester is the peer SOCIAL node, see below),
 #   SOCIAL_REQUESTERS (optional CSV parallel to SOCIAL_HOSTS overriding the
-#     per-host block-sync requester; default = the OTHER node's advertised
-#     https URL. The L0 node must NOT be the requester: a SOCIAL pair needs a
+#     per-host block-sync requester; default: nodes 0 and 1 (the original
+#     pair) point at each other, every further node points at node 0. The L0
+#     node must NOT be the requester: a SOCIAL pair needs a
 #     same-chain sync source to converge its head after tip forks, exactly like
 #     the L0 pair in helper/prod/prod.sh),
+#   SOCIAL_PROPOSE_ENABLED (CSV, default true for nodes 0+1, false after),
+#   SOCIAL_SINGLE_PROPOSER (CSV, default true on every node — consensus flag,
+#     must match chain-wide; the live chain runs single-proposer),
 #   SOCIAL_CONSUMERIDSUFFIX (optional CSV parallel to SOCIAL_HOSTS overriding
 #     the kafka consumerIdSuffix per node; default derives the first DNS label
 #     of each SOCIAL_ADVERTISED entry, e.g. socialeu1 from socialeu1.bigtangle.org),
@@ -70,12 +94,16 @@ set -euo pipefail
 SSH_USER="${SSH_USER:-root}"
 SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i ${HOME}/.ssh/oraclevpc.key}"
 JUMP_HOST="${JUMP_HOST-}"
+# Tencent Lighthouse boxes refuse root logins; they are reached as ubuntu with
+# passwordless sudo (pm/check/newserver/tc.sh provisioning convention).
+SSH_USER_MAP="${SSH_USER_MAP-hk1004.bigt.ai=ubuntu}"
 
-SOCIAL_HOSTS="${SOCIAL_HOSTS:-s1001.bigt.ai,s2001.bigt.ai}"
-SOCIAL_ADVERTISED="${SOCIAL_ADVERTISED:-socialeu1.bigtangle.org,socialeu2.bigtangle.org}"
+SOCIAL_HOSTS="${SOCIAL_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,hk1004.bigt.ai}"
+SOCIAL_ADVERTISED="${SOCIAL_ADVERTISED:-socialeu1.bigtangle.org,socialeu2.bigtangle.org,socialhk1.bigtangle.org}"
 SOCIAL_IMAGE="${SOCIAL_IMAGE:-ghcr.io/bigt-ai-platform/l1-social-server}"
-# Pin the latest versioned GH container tag (2026-09-22: 0.6.20); override to roll forward.
-IMAGE_TAG="${IMAGE_TAG:-0.6.20}"
+# Pin the latest versioned GH container tag (2026-10-21: 0.6.81, live on
+# s1001/s2001); override to roll forward.
+IMAGE_TAG="${IMAGE_TAG:-0.6.81}"
 CONTAINER="${CONTAINER:-l1-social-server}"
 SOCIAL_PORT="${SOCIAL_PORT:-8091}"
 # Bind loopback only: the public entrypoint is Caddy (TLS). This keeps the
@@ -101,16 +129,24 @@ SOCIAL_GOSSIP_PORTS="${SOCIAL_GOSSIP_PORTS:-}"
 DB_PORT="${DB_PORT:-5432}"
 DB_USERNAME="${DB_USERNAME:-root}"
 DB_PASSWORD="${DB_PASSWORD:-test1234}"
-# Per-host postgres pinning (same order as SOCIAL_HOSTS).
-# Default matches the live inventory (prod.md §10): s1001 dedicated social-pg,
-# s2001 shared l0-pg. s1001 runs 8 pg containers, so auto-detect (first
-# postgres container) picks the wrong DB — override explicitly via env only
-# when the inventory changes.
-PG_CONTAINERS="${PG_CONTAINERS:-social-pg,l0-pg}"
-# Per-host SOCIAL block-sync requester (CSV parallel to SOCIAL_HOSTS). Default
-# points each node at its PEER's public URL — the SOCIAL nodes must reconcile
-# against a same-chain source (exactly what keeps the L0 pair on one head in
-# prod.sh). Pointing requester at the local L0 (cross-chain) left a SOCIAL pair
+# Per-host postgres pinning. PG_CONTAINERS (CSV parallel to SOCIAL_HOSTS)
+# wins; otherwise PG_CONTAINER_MAP pins by host name (robust to any
+# SOCIAL_HOSTS override). Default matches the live inventory (prod.md §10):
+# s1001 dedicated social-pg, s2001 shared l0-pg, hk1004 its own social-pg.
+# s1001 runs 8 pg containers, so auto-detect (first postgres container) picks
+# the wrong DB — keep every host pinned.
+PG_CONTAINERS="${PG_CONTAINERS:-}"
+PG_CONTAINER_MAP="${PG_CONTAINER_MAP-s1001.bigt.ai=social-pg,s2001.bigt.ai=l0-pg,hk1004.bigt.ai=social-pg}"
+PG_AUTOCREATE="${PG_AUTOCREATE:-true}"
+PG_IMAGE="${PG_IMAGE:-postgres:16}"
+# Small hosts get a smaller heap (hk1004: 3 GB RAM shared with MinIO + pg).
+SOCIAL_XMX_MAP="${SOCIAL_XMX_MAP-hk1004.bigt.ai=1500m}"
+# Per-host SOCIAL block-sync requester (CSV parallel to SOCIAL_HOSTS). Default:
+# nodes 0 and 1 point at each other's public URL and every further node
+# points at node 0 — the SOCIAL nodes must reconcile against a same-chain
+# source (exactly what keeps the L0 pair on one head in prod.sh), and an
+# added node must never become the sync source of the proven pair. Pointing
+# requester at the local L0 (cross-chain) left a SOCIAL pair
 # with no canonical source: after any tip fork the two branches grew forever
 # and finality froze. The bridge still uses BRIDGE_L0_URL/ANCHOR_L0URL, so this
 # requester must NOT be L0. Override only with a same-chain SOCIAL API.
@@ -132,12 +168,15 @@ READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # validator seed per host, falling back to POS_VALIDATOR_KEY for all hosts.
 POS_VALIDATOR_KEY="${POS_VALIDATOR_KEY:-}"
 POS_VALIDATOR_KEYS="${POS_VALIDATOR_KEYS:-}"
-# Single-proposer split (CSV parallel to SOCIAL_HOSTS): the FIRST entry stays
-# the proposer, later entries attest but never propose. On a 2-validator chain
-# two independent producers each extend their own branch once their views
-# diverge and (equal stake) neither ever reaches 2/3 — finality is frozen.
-# Exactly ONE producer + the rest as attest-only validators keeps one linear
-# chain both attest (2/2). Default "true,false,...".
+# Single-proposer split (CSV parallel to SOCIAL_HOSTS): with
+# SOCIAL_SINGLE_PROPOSER the lowest-pubkey snapshot validator proposes every
+# slot. The live pair (nodes 0+1) both run proposeEnabled=true so whichever of
+# them holds the lowest key keeps producing; further nodes are attest-only
+# (their keys must sort ABOVE the current proposer or they take over
+# production). On a 2-validator chain two independent producers each extend
+# their own branch once their views diverge and (equal stake) neither ever
+# reaches 2/3 — finality is frozen, hence single-proposer.
+# Default "true,true,false,...".
 SOCIAL_PROPOSE_ENABLED="${SOCIAL_PROPOSE_ENABLED:-}"
 # Rolling upgrade order (default reverse host index so the proposer at index
 # 0 restarts LAST). Override, e.g. UPGRADE_ORDER="1,0" or UPGRADE_ORDER="0".
@@ -218,33 +257,35 @@ for i in "${!HOSTS[@]}"; do
     [ -n "${SGOSSIP[$i]:-}" ] || { if [ "$occ" -eq 0 ]; then SGOSSIP[$i]="$SOCIAL_GOSSIP_PORT"; else SGOSSIP[$i]="$((SOCIAL_GOSSIP_PORT + occ))"; fi; }
     [ -n "${SDBNS[$i]:-}" ]   || { if [ "$occ" -eq 0 ]; then SDBNS[$i]="$DB_NAME"; else SDBNS[$i]="${DB_NAME}_${ADVS[$i]%%.*}"; fi; }
 done
-propose_of() { # $1=idx → "true"/"false"; default: first host proposes, rest attest-only
+propose_of() { # $1=idx → "true"/"false"; default: nodes 0+1 propose, rest attest-only
     local idx="$1"
     if [ "${#PROPOSE[@]}" -gt 0 ]; then
         printf '%s' "${PROPOSE[$idx]}"; return 0
     fi
-    if [ "$idx" -eq 0 ]; then printf 'true'; else printf 'false'; fi
+    if [ "$idx" -le 1 ]; then printf 'true'; else printf 'false'; fi
 }
 # Single-proposer election (CONSENSUS): SOCIAL_SINGLE_PROPOSER is a CSV parallel
-# to SOCIAL_HOSTS (default all-false). When true, EVERY slot's proposer is the
-# first snapshot validator (not the stake-weighted rotation), so a chain
-# deployed with one proposer fills every slot instead of leaving the slots it
-# would have rotated to a non-proposing validator empty. Must match on all nodes.
+# to SOCIAL_HOSTS (default all-true, matching the live chain). When true, EVERY
+# slot's proposer is the first (lowest-pubkey) snapshot validator (not the
+# stake-weighted rotation), so a chain deployed with one proposer fills every
+# slot instead of leaving the slots it would have rotated to a non-proposing
+# validator empty. Must match on all nodes — a node started with a different
+# value disagrees on every slot's proposer.
 SINGLE=()
 if [ -n "${SOCIAL_SINGLE_PROPOSER:-}" ]; then
     IFS=',' read -ra SINGLE <<< "$SOCIAL_SINGLE_PROPOSER"
     [ "${#SINGLE[@]}" -eq "${#HOSTS[@]}" ] || die "SOCIAL_SINGLE_PROPOSER (${#SINGLE[@]}) must match SOCIAL_HOSTS (${#HOSTS[@]})"
 fi
-single_of() { # $1=idx → "true"/"false"; default false
+single_of() { # $1=idx → "true"/"false"; default true
     local idx="$1"
     if [ "${#SINGLE[@]}" -gt 0 ]; then printf '%s' "${SINGLE[$idx]}"; return 0; fi
-    printf 'false'
+    printf 'true'
 }
-# requester_of $idx → this node's SOCIAL sync source. Defaults to the PEER
+# requester_of $idx → this node's SOCIAL sync source. Defaults to a PEER
 # node's advertised https URL (same-chain, like L0); single-peer override via
 # L0_REQUESTER (kept for backward compat); full per-host list via
-# SOCIAL_REQUESTERS. >1 host: for 2 nodes each points at the other; for more,
-# point at the next node so the mesh is connected.
+# SOCIAL_REQUESTERS. Nodes 0 and 1 point at each other; every further node
+# points at node 0, so adding a node never changes the original pair's source.
 requester_of() {
     local idx="$1" peer
     if [ "${#RQST[@]}" -gt 0 ]; then
@@ -253,7 +294,7 @@ requester_of() {
     if [ -n "$L0_REQUESTER" ]; then
         printf '%s' "$L0_REQUESTER"; return 0
     fi
-    peer=$(( (idx + 1) % ${#HOSTS[@]} ))
+    if [ "$idx" -eq 0 ] && [ "${#HOSTS[@]}" -gt 1 ]; then peer=1; else peer=0; fi
     printf 'https://%s' "${ADVS[$peer]}"
 }
 # Every node on the shared broker MUST get a distinct kafka consumerIdSuffix,
@@ -284,21 +325,78 @@ ssh_transport() {
     fi
 }
 
-remote() { # $1=host  rest=command
+map_get() { # $1=map "k=v,k=v"  $2=key → value (empty if absent)
+    local entry
+    local IFS=','
+    for entry in $1; do
+        if [ "${entry%%=*}" = "$2" ]; then printf '%s' "${entry#*=}"; return 0; fi
+    done
+}
+
+ssh_user_of() { # $1=host → ssh login user
+    local u
+    u="$(map_get "$SSH_USER_MAP" "$1")"
+    printf '%s' "${u:-$SSH_USER}"
+}
+
+remote() { # $1=host  rest=command (runs as root: via sudo for non-root logins)
     local host="$1"; shift
+    local user cmd="$*"
+    user="$(ssh_user_of "$host")"
+    if [ "$user" != root ]; then
+        cmd="sudo -n bash -c $(printf '%q' "$cmd")"
+    fi
     # shellcheck disable=SC2086
-    $(ssh_transport) "${SSH_USER}@${host}" "$*"
+    $(ssh_transport) "${user}@${host}" "$cmd"
+}
+
+pinned_pg_of() { # $1=host-index → pinned postgres container name (empty = auto-detect)
+    local idx="$1"
+    if [ "${#PGCS[@]}" -gt 0 ]; then printf '%s' "${PGCS[$idx]}"; return 0; fi
+    map_get "$PG_CONTAINER_MAP" "${HOSTS[$idx]}"
+}
+
+# Create the pinned postgres container when it does not exist at all (fresh
+# host). Mirrors s1001's social-pg: host network, localhost-only listener on
+# DB_PORT, data bind-mounted under /data. Refuses when anything already
+# listens on DB_PORT (an unpinned/renamed postgres must never be shadowed).
+create_pg() { # $1=host $2=container
+    local host="$1" pgc="$2"
+    if remote "$host" "ss -ltnH 'sport = :${DB_PORT}' | grep -q ." 2>/dev/null; then
+        die "${host}: pinned postgres ${pgc} is missing but port ${DB_PORT} is in use — pin the running container via PG_CONTAINERS/PG_CONTAINER_MAP"
+    fi
+    log "${host}: creating postgres ${pgc} (${PG_IMAGE}, localhost:${DB_PORT}, /data/${pgc})"
+    remote "$host" "mkdir -p /data/${pgc} && docker run -d --name ${pgc} --network host --restart unless-stopped" \
+        "-e POSTGRES_USER='${DB_USERNAME}' -e POSTGRES_PASSWORD='${DB_PASSWORD}'" \
+        "-v /data/${pgc}:/var/lib/postgresql/data ${PG_IMAGE}" \
+        "-c port=${DB_PORT} -c listen_addresses=localhost >/dev/null" \
+        || die "${host}: cannot create postgres ${pgc}"
+    local _
+    for _ in $(seq 1 30); do
+        if remote "$host" "docker exec ${pgc} pg_isready -h localhost -p ${DB_PORT} -q" 2>/dev/null; then
+            log "${host}: postgres ${pgc} ready"
+            return 0
+        fi
+        sleep 2
+    done
+    die "${host}: postgres ${pgc} not ready — docker logs ${pgc}"
 }
 
 pg_container_of() { # $1=host-index → running postgres container name (empty if none)
     local idx="$1"
-    local host="${HOSTS[$idx]}"
-    if [ "${#PGCS[@]}" -gt 0 ]; then
-        local want="${PGCS[$idx]}"
+    local host="${HOSTS[$idx]}" want
+    want="$(pinned_pg_of "$idx")"
+    if [ -n "$want" ]; then
         if remote "$host" "docker ps --format '{{.Names}}' | grep -qx '$want'" 2>/dev/null; then
             printf '%s' "$want"
+        elif remote "$host" "docker ps -a --format '{{.Names}}' | grep -qx '$want'" 2>/dev/null; then
+            log "${host}: pinned postgres ${want} stopped — starting it" >&2
+            remote "$host" "docker start ${want} >/dev/null" && sleep 3 && printf '%s' "$want"
+        elif [ "$PG_AUTOCREATE" = true ]; then
+            create_pg "$host" "$want" >&2
+            printf '%s' "$want"
         else
-            log "${host}: pinned postgres ${want} not running"
+            log "${host}: pinned postgres ${want} not running" >&2
         fi
         return 0
     fi
@@ -383,8 +481,10 @@ ensure_peer_firewall() {
         log "WARN ${host}: cannot resolve peer IPs — skipping API firewall (fail-open)"
         return 0
     fi
-    # NOTE: ACCEPTs are appended (-A) BEFORE the final DROP per port so
-    # evaluation order stays accept-then-drop (-I would invert it).
+    # NOTE: peer ACCEPTs are INSERTED (-I, top of INPUT) and the per-port DROP
+    # is APPENDED (-A), so accept-then-drop holds even when a re-run adds a
+    # new peer after the DROP already exists (an appended ACCEPT would land
+    # behind it and never match).
     local proto
     for proto in tcp udp; do
         local ports="$tcp_ports"
@@ -394,7 +494,7 @@ ensure_peer_firewall() {
             # shellcheck disable=SC2086
             for a in $peer_ips; do
                 rules="$rules
-iptables -C INPUT -p $proto --dport $p -s $a -j ACCEPT 2>/dev/null || iptables -A INPUT -p $proto --dport $p -s $a -j ACCEPT"
+iptables -C INPUT -p $proto --dport $p -s $a -j ACCEPT 2>/dev/null || iptables -I INPUT -p $proto --dport $p -s $a -j ACCEPT"
             done
             rules="$rules
 iptables -C INPUT -p $proto --dport $p ! -i lo -j DROP 2>/dev/null || iptables -A INPUT -p $proto --dport $p ! -i lo -j DROP
@@ -455,6 +555,12 @@ start_one() { # $1=host-index
     # rest of the function (and the docker run args) stays single-node-shaped.
     local CONTAINER="${SCNames[$idx]}" SOCIAL_PORT="${SPORTS[$idx]}" \
         DB_NAME="${SDBNS[$idx]}" SOCIAL_GOSSIP_PORT="${SGOSSIP[$idx]}"
+    local JAVA_OPTS="$JAVA_OPTS" xmx
+    xmx="$(map_get "$SOCIAL_XMX_MAP" "$host")"
+    if [ -n "$xmx" ]; then
+        JAVA_OPTS="$(printf '%s' "$JAVA_OPTS" | sed -E 's/(^| )-Xmx[^ ]*//g') -Xmx${xmx}"
+        JAVA_OPTS="${JAVA_OPTS# }"
+    fi
     local pk="" csfx="" req=""
     if [ "${#PKEYS[@]}" -gt 0 ]; then
         pk="${PKEYS[$idx]}"
@@ -541,11 +647,13 @@ start_one() { # $1=host-index
         [ -n "$issue_pri" ] && log "${host} (${adv}): inherited issuance prikey from live container"
     fi
     local bridge_env=""
-    local chainl_args=""
+    # chainlength scheduling drives the node's consensus loop (updateChain +
+    # slot tick: sync, propose, attest) — and the L1 PegInWatcher. Every
+    # SOCIAL node needs it, bridge or not: without it a non-bridge validator
+    # never leaves genesis.
+    local chainl_args="--service.schedule.chainlength=true"
     if [ -n "$vault_pub" ]; then
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
-        # The L1 PegInWatcher only mints when chainlength scheduling is active.
-        chainl_args="--service.schedule.chainlength=true"
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
         if [ -n "$issue_pub" ] && [ -n "$issue_pri" ]; then
             bridge_env="${bridge_env} -e BRIDGE_ISSUANCEPUBKEYHEX='${issue_pub}' -e BRIDGE_ISSUANCEPRIKEYHEX='${issue_pri}'"
@@ -683,12 +791,25 @@ inherit_mount() {
 # the documented boundary in pass.md). $1=local $2=host $3=remote-path.
 stage_keyfile() {
     [ -f "$1" ] || die "key file not found: $1"
-    # shellcheck disable=SC2029
-    scp $SSH_OPTS -q -o StrictHostKeyChecking=accept-new "$1" "${SSH_USER}@${2}:${3}" \
+    local user tmp
+    user="$(ssh_user_of "$2")"
+    # Non-root logins cannot write /data directly: upload to a private temp
+    # path first, then install it (as root via remote/sudo) and remove the copy.
+    tmp="/tmp/.stage-$$-${3##*/}"
+    # shellcheck disable=SC2029,SC2086
+    scp $SSH_OPTS -q -o StrictHostKeyChecking=accept-new "$1" "${user}@${2}:${tmp}" \
         || die "$2: cannot stage $1"
-    remote "$2" "chown 10001:10001 '${3}' && chmod 400 '${3}'" \
+    remote "$2" "install -D -o 10001 -g 10001 -m 400 '${tmp}' '${3}'; rc=\$?; rm -f '${tmp}'; exit \$rc" \
         || die "$2: cannot protect $3"
     log "$2: staged ${1##*/} -> $3 (uid 10001, mode 400)"
+}
+
+cmd_firewall() { # re-apply firewall rules on every host (no restarts)
+    local i
+    for i in "${!HOSTS[@]}"; do
+        ensure_hazelcast_firewall "${HOSTS[$i]}"
+        ensure_peer_firewall "${HOSTS[$i]}" "${SGOSSIP[$i]}" "30303"
+    done
 }
 
 cmd_nodes() {
@@ -706,7 +827,7 @@ cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
     wait_api "${HOSTS[$idx]}" "${ADVS[$idx]}" "${SPORTS[$idx]}"
 }
 
-usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
     up) shift; cmd_up "$@" ;;
@@ -715,5 +836,6 @@ case "${1:-}" in
     down) shift; cmd_down "$@" ;;
     up-one) shift; cmd_up_one "$@" ;;
     nodes) shift; cmd_nodes "$@" ;;
+    firewall) shift; cmd_firewall "$@" ;;
     *) usage; exit 1 ;;
 esac
