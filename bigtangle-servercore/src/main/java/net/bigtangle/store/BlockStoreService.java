@@ -104,6 +104,15 @@ public class BlockStoreService {
 	@Autowired
 	protected org.springframework.beans.factory.ObjectProvider<net.bigtangle.server.service.SyncBlockService> syncBlockServiceProvider;
 
+	@Autowired
+	protected org.springframework.beans.factory.ObjectProvider<net.bigtangle.server.config.ScheduleConfiguration> scheduleConfigurationProvider;
+
+	// Init-sync replays canonical pages in order, so only a longer beacon can matter; ties reconcile after init-sync.
+	private boolean initSyncSkipsNonLonger(long candidateCl, long tipCl) {
+		net.bigtangle.server.config.ScheduleConfiguration sc = scheduleConfigurationProvider.getIfAvailable();
+		return sc != null && sc.isInitSyncRunning() && candidateCl >= 0 && tipCl >= 0 && candidateCl <= tipCl;
+	}
+
 	// Test-only escape hatch: some test harnesses deliberately seed token blocks
 	// onto an L1 chain whose production params exclude TOKEN_CREATION. The
 	// allow-set gate below is the real production enforcement; this switch lets
@@ -853,6 +862,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				logConnectPhase("awaitingMissingInput", block, cbStart);
 				return;
 			}
+			if (initSyncSkipsNonLonger(incomingCl, tipCl)) {
+				logConnectPhase("initSyncSibling", block, cbStart);
+				return;
+			}
 			boolean haveNewBestChain = ghostWinsForkChoice(block, store);
 			logConnectPhase("connect+ghost", block, cbStart);
 			// BOOTSTRAP-FORK RECONCILIATION. ghostWinsForkChoice compares
@@ -1208,6 +1221,14 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				Block candidateBlock = store.get(candidate);
 				if (candidateBlock != null && serviceVerifyReward.branchAwaitsMissingInput(candidateBlock, store)) {
 					continue;
+				}
+				try {
+					if (initSyncSkipsNonLonger(store.getRewardChainLength(candidate),
+							store.getRewardChainLength(head.getHash()))) {
+						continue;
+					}
+				} catch (Exception e) {
+					log.debug("reconcile length read failed: {}", e.getMessage());
 				}
 				// Order/tally first: both directions are antisymmetric, so two
 				// passes cannot flip. The GHOST-head short-circuit alone is NOT
