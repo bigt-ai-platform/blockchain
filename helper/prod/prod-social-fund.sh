@@ -13,6 +13,9 @@
 #
 # Env:
 #   WALLET       exported PQ key json (default /home/jcui/validators/v1.json)
+#                or an encrypted validator keystore (+ VALIDATOR_KEYSTORE_PASSWORD_FILE)
+#   VAULT_PUBKEY bridge vault pubkey the peg-in pays (default: L0 getBridgeInfo,
+#                else the wallet itself)
 #   AMOUNT_BIG   amount in BIG   (default 1000000 = 1m BIG = 1e12 sat)
 #   L0_URL       L0 API          (default https://eu1.bigtangle.org)
 #   SOCIAL_URLS  space-separated L1 SOCIAL APIs
@@ -33,6 +36,7 @@
 #   prod-social-fund.sh give <toBase58> <sat>        plain L0 transfer
 #   prod-social-fund.sh stakenode <url> <pubkeyHex> <sat>  stake one node
 #   prod-social-fund.sh stake            stake + activate the validators
+#   prod-social-fund.sh burn <url> <blockHash> <index> <memo>  OP_RETURN one output (fee-free chain)
 #   prod-social-fund.sh run              check -> split -> pegin -> stake
 set -euo pipefail
 
@@ -51,8 +55,13 @@ die() { echo "[social-fund] FAIL: $*" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || die "jq required"
 command -v python3 >/dev/null 2>&1 || die "python3 required"
 
-keytype="$(jq -r '.keys[0].keyType' "$WALLET")"
-[ "$keytype" = "PQ" ] || die "wallet keyType=$keytype — only PQ wallets supported"
+keytype="$(jq -r '.keys[0].keyType // .keyType' "$WALLET")"
+case "$keytype" in
+    PQ) ;;
+    PQ-SEED) [ -n "${VALIDATOR_KEYSTORE_PASSWORD_FILE:-}" ] \
+        || die "keystore wallet needs VALIDATOR_KEYSTORE_PASSWORD_FILE (see keys/validators/validatorpass.sh)" ;;
+    *) die "wallet keyType=$keytype — only PQ wallets / PQ-SEED keystores supported" ;;
+esac
 
 # 1 BIG = 10^6 satoshis (NetworkParameters.BIGTANGLE_DECIMAL).
 AMOUNT_SAT="$(python3 -c "print(int($AMOUNT_BIG) * 10**6)")"
@@ -74,6 +83,7 @@ TOOL="${TOOL_DIR}/SocialFundTool.java"
 
 run_tool() { # extra args appended after the wallet path
     L0_URL="$L0_URL" SOCIAL_URLS="$SOCIAL_URLS" API_KEY="$API_KEY" BENEFICIARY_PUBKEY="${BENEFICIARY_PUBKEY:-}" \
+        VAULT_PUBKEY="${VAULT_PUBKEY:-}" VALIDATOR_KEYSTORE_PASSWORD_FILE="${VALIDATOR_KEYSTORE_PASSWORD_FILE:-}" \
         java -cp "$CP" "$TOOL" "$WALLET" "$@"
 }
 
@@ -98,6 +108,11 @@ case "${1:-run}" in
         ;;
     stake)
         run_tool stake "$AMOUNT_SAT"
+        ;;
+    burn) # burn <url> <blockHash> <index> <memo>
+        [ -n "${2:-}" ] && [ -n "${3:-}" ] && [ -n "${4:-}" ] && [ -n "${5:-}" ] \
+            || die "usage: prod-social-fund.sh burn <url> <blockHash> <index> <memo>"
+        run_tool burn "${2}" "${3}" "${4}" "${5}"
         ;;
     run)
         log "phase 1/4 preflight"

@@ -81,6 +81,19 @@ public class SocialFundTool {
     private static SocialFundTool loadWallet(String walletJson, NetworkParameters params) throws Exception {
         ObjectMapper m = Json.jsonmapper();
         Map<String, Object> root = m.readValue(new java.io.File(walletJson), Map.class);
+        if (root.containsKey("cipher") && root.containsKey("kdf")) {
+            // Encrypted validator keystore (pass.md); password from VALIDATOR_KEYSTORE_PASSWORD_FILE.
+            char[] password = net.bigtangle.crypto.ValidatorKeyStore.readPassword(
+                    "Keystore password: ", "VALIDATOR_KEYSTORE_PASSWORD_FILE");
+            byte[] seed = net.bigtangle.crypto.ValidatorKeyStore.read(java.nio.file.Path.of(walletJson), password);
+            try {
+                PQKey key = PQKey.fromPrivateKeyHex(Utils.HEX.encode(seed));
+                return new SocialFundTool(params, key, Address.fromHash160(params, key.getPubKeyHash()));
+            } finally {
+                java.util.Arrays.fill(seed, (byte) 0);
+                java.util.Arrays.fill(password, '\0');
+            }
+        }
         List<Map<String, Object>> keys = (List<Map<String, Object>>) root.get("keys");
         if (keys == null || keys.isEmpty()) {
             throw new IllegalArgumentException("wallet has no keys[]");
@@ -244,12 +257,36 @@ public class SocialFundTool {
         tx.addInput(source.getBlockHash(), new net.bigtangle.wallet.FreeStandingTransactionOutput(params, source));
         tx.getInputs().get(0).getOutpoint().connectedOutput =
                 new net.bigtangle.wallet.FreeStandingTransactionOutput(params, source);
-        tx.addOutput(source.getValue(), addr); // pays vault script (P2PKH to self)
+        Script vault = l0VaultScript();
+        if (vault != null) {
+            System.out.println("VAULT_SCRIPT=" + Utils.HEX.encode(vault.getProgram()).substring(0, 24) + "... (from L0 getBridgeInfo)");
+            tx.addOutput(new net.bigtangle.core.TransactionOutput(params, tx, source.getValue(), vault.getProgram()));
+        } else {
+            tx.addOutput(source.getValue(), addr); // legacy: wallet == vault
+        }
         signInput(tx, tx.getInputs().get(0), source.getScript(), 0);
         byte[] resp = OkHttp3Util.post(l0Url() + "processPegIn", tx.bitcoinSerialize());
         System.out.println("PEGIN_RESP=" + new String(resp, java.nio.charset.StandardCharsets.UTF_8).replace('\n', ' '));
         System.out.println("PEGIN_TXID=" + tx.getHashAsString());
         System.out.println("PEGIN_AMOUNT_SAT=" + source.getValue().getValue());
+    }
+
+    /** The bridge vault script: single-key P2PKH from VAULT_PUBKEY, else L0 getBridgeInfo, else null. */
+    @SuppressWarnings("unchecked")
+    private Script l0VaultScript() {
+        String vaultPub = System.getenv("VAULT_PUBKEY");
+        if (vaultPub != null && !vaultPub.isEmpty()) {
+            return ScriptBuilder.createOutputScript(
+                    Address.fromHash160(params, Utils.sha256hash160(Utils.HEX.decode(vaultPub.trim()))));
+        }
+        try {
+            byte[] resp = OkHttp3Util.postString(l0Url() + "getBridgeInfo", "{}");
+            Map<String, Object> info = Json.jsonmapper().readValue(resp, Map.class);
+            Object hex = info.get("vaultScriptHex");
+            return hex == null ? null : new Script(Utils.HEX.decode(String.valueOf(hex)));
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** Send `sat` to a base58 address (plain L0 transfer), change back to self. */
@@ -282,6 +319,37 @@ public class SocialFundTool {
         submit(tx);
         System.out.println("GIVE_TXID=" + tx.getHashAsString());
         System.out.println("GIVE_TO=" + toB58 + " SAT=" + sat);
+    }
+
+    /**
+     * Destroy one output on `url` by paying its full value to OP_RETURN (fee-free
+     * chains only). Not a peg-out: L0 releases only on anchor-embedded burns.
+     */
+    private void burn(String url, String blockHash, int index, String memo) throws Exception {
+        ObjectMapper m = Json.jsonmapper();
+        String base = url.replaceAll("/+$", "") + "/";
+        byte[] resp = OkHttp3Util.postString(base + "getBalances",
+                m.writeValueAsString(List.of(Utils.HEX.encode(key.getPubKeyHash()))));
+        UTXO src = null;
+        for (UTXO u : m.readValue(resp, GetBalancesResponse.class).getOutputs()) {
+            if (u != null && !u.isSpent() && u.isConfirmed() && u.getIndex() == index
+                    && u.getBlockHash().toString().equals(blockHash)) {
+                src = u;
+            }
+        }
+        if (src == null) {
+            System.err.println("ABORT: no unspent confirmed output " + blockHash + ":" + index + " for " + addr);
+            System.exit(2);
+        }
+        Transaction tx = new Transaction(params);
+        tx.setVersion(PQConstants.TX_PQ_VERSION);
+        TransactionInput in = tx.addInput(src.getBlockHash(), src.getTxHash(), src.getIndex(),
+                src.getScript() == null ? new Script(new byte[0]) : src.getScript());
+        tx.addOutput(new net.bigtangle.core.TransactionOutput(params, tx, src.getValue(),
+                ScriptBuilder.createOpReturnScript(memo.getBytes(java.nio.charset.StandardCharsets.UTF_8)).getProgram()));
+        signInput(tx, in, src.getScript(), 0);
+        submit(base, tx);
+        System.out.println("BURN_TXID=" + tx.getHashAsString() + " SAT=" + src.getValue().getValue());
     }
 
     /** Wait for `pubkeyHex` to hold >= sat on `url`, then stakeDeposit + activateValidator. */
@@ -387,13 +455,17 @@ public class SocialFundTool {
     }
 
     private void submit(Transaction tx) throws Exception {
+        submit(l0Url(), tx);
+    }
+
+    private void submit(String base, Transaction tx) throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         DataOutputStream dos = new DataOutputStream(baos);
         byte[] b = tx.bitcoinSerialize();
         dos.writeInt(b.length);
         dos.write(b);
         dos.close();
-        OkHttp3Util.post(l0Url() + "submitTransactions", baos.toByteArray());
+        OkHttp3Util.post(base + "submitTransactions", baos.toByteArray());
     }
 
     /** POST JSON with the X-Api-Key header (sensitive endpoints read it, not accessToken). */
@@ -414,10 +486,11 @@ public class SocialFundTool {
 
     public static void main(String[] args) throws Exception {
         if (args.length < 3) {
-            System.err.println("usage: SocialFundTool <walletJson> <preflight|split|pegin|give|stakenode|stake> [...]");
+            System.err.println("usage: SocialFundTool <walletJson> <preflight|split|pegin|give|stakenode|stake|burn> [...]");
             System.err.println("  preflight/split/pegin/stake: <sat>");
             System.err.println("  give:  <toBase58> <sat>");
             System.err.println("  stakenode: <url> <pubkeyHex> <sat>");
+            System.err.println("  burn: <url> <blockHash> <index> <memo>");
             System.exit(1);
         }
         String wallet = args[0];
@@ -431,6 +504,7 @@ public class SocialFundTool {
             case "give": t.give(args[2], new BigInteger(args[3])); break;
             case "stakenode": t.stakenode(args[2], args[3], new BigInteger(args[4])); break;
             case "stake": t.stake(new BigInteger(args[2])); break;
+            case "burn": t.burn(args[2], args[3], Integer.parseInt(args[4]), args[5]); break;
             default:
                 System.err.println("unknown phase " + cmd);
                 System.exit(1);
