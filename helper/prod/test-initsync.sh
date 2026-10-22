@@ -359,13 +359,27 @@ local_pg_name() {
     return 1
 }
 
-# Published mapping, else the PGPORT of a host-networked container (which
-# publishes nothing), else the image default.
-local_pg_port() {
+# Port postgres listens on INSIDE the container: `postgres -p N`, else PGPORT, else 5432.
+local_pg_inner_port() {
     local p
-    p="$(docker port "$1" 5432/tcp 2>/dev/null | head -1 | sed 's/.*://')"
+    p="$(docker inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' "$1" 2>/dev/null | awk 'prev=="-p"{print; exit} {prev=$0}')"
     [ -n "$p" ] || p="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | sed -n 's/^PGPORT=//p' | head -1)"
     printf '%s\n' "${p:-5432}"
+}
+
+# Host port for the app: published mapping of the inner port, else the inner
+# port itself (host-networked containers publish nothing).
+local_pg_port() {
+    local inner p
+    inner="$(local_pg_inner_port "$1")"
+    p="$(docker port "$1" "${inner}/tcp" 2>/dev/null | head -1 | sed 's/.*://')"
+    printf '%s\n' "${p:-$inner}"
+}
+
+# psql inside the local postgres container on its real port.
+local_psql() { # $1=container rest=psql args
+    local c="$1"; shift
+    docker exec -e PGPORT="$(local_pg_inner_port "$c")" "$c" psql "$@"
 }
 
 local_down() {
@@ -374,9 +388,9 @@ local_down() {
         || warn "container ${LOCAL_CONTAINER} was not running"
     local pgc
     if pgc="$(local_pg_name)"; then
-        if docker exec "$pgc" psql -U "$LOCAL_PG_USER" -d postgres -tA \
+        if local_psql "$pgc" -U "$LOCAL_PG_USER" -d postgres -tA \
             -c "SELECT 1 FROM pg_database WHERE datname='${LOCAL_DB}'" 2>/dev/null | grep -q 1; then
-            docker exec "$pgc" psql -U "$LOCAL_PG_USER" -d postgres \
+            local_psql "$pgc" -U "$LOCAL_PG_USER" -d postgres \
                 -c "DROP DATABASE IF EXISTS ${LOCAL_DB} WITH (FORCE);" >/dev/null \
                 || die "${pgc}: cannot drop ${LOCAL_DB}"
             ok "dropped database ${LOCAL_DB}"
@@ -468,10 +482,10 @@ cmd_local() {
 
     log "resetting the local container and database (peers untouched)"
     docker rm -f "$LOCAL_CONTAINER" >/dev/null 2>&1 || true
-    docker exec "$pgc" psql -U "$LOCAL_PG_USER" -d postgres \
+    local_psql "$pgc" -U "$LOCAL_PG_USER" -d postgres \
         -c "DROP DATABASE IF EXISTS ${LOCAL_DB} WITH (FORCE);" >/dev/null \
         || die "${pgc}: cannot drop ${LOCAL_DB}"
-    docker exec "$pgc" psql -U "$LOCAL_PG_USER" -d postgres \
+    local_psql "$pgc" -U "$LOCAL_PG_USER" -d postgres \
         -c "CREATE DATABASE ${LOCAL_DB};" >/dev/null \
         || die "${pgc}: cannot create ${LOCAL_DB}"
     ok "database ${LOCAL_DB} created empty"
@@ -528,8 +542,9 @@ cmd_local() {
 }
 
 db_cl_of() { # $1=host $2=pg_container $3=db $4=db_user -> confirmed chainlength or -1
-    local v
-    v="$(remote "$1" "docker exec $2 psql -U '$4' -d $3 -tA -c 'SELECT COALESCE(max(chainlength),-1) FROM txreward WHERE confirmed'")"
+    local v pgenv=""
+    [ "$1" = "$LOCAL_HOST" ] && pgenv="-e PGPORT=$(local_pg_inner_port "$2")"
+    v="$(remote "$1" "docker exec $pgenv $2 psql -U '$4' -d $3 -tA -c 'SELECT COALESCE(max(chainlength),-1) FROM txreward WHERE confirmed'")"
     [[ "$v" =~ ^-?[0-9]+$ ]] && printf '%s' "$v" || printf '%s' "-1"
 }
 

@@ -4,12 +4,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 
-import org.bouncycastle.crypto.bls.BLS12_381BasicScheme;
-import org.bouncycastle.crypto.bls.BLS12_381G1;
-import org.bouncycastle.crypto.bls.BLS12_381G2Point;
-import org.bouncycastle.crypto.bls.BLS12_381Serialization;
-import org.bouncycastle.math.ec.ECPoint;
-
 public class AttestationData {
 
     private long slot;
@@ -75,16 +69,38 @@ public class AttestationData {
         if (signature == null || signature.length == 0 || blsPubkey == null || blsPubkey.length != 48) {
             return false;
         }
-        try {
-            ECPoint pk = BLS12_381Serialization.decompressG1(blsPubkey, BLS12_381G1.createCurve());
-            if (pk == null || !BLS12_381BasicScheme.keyValidate(pk)) {
-                return false;
-            }
-            BLS12_381G2Point sig = BLS12_381Serialization.decompressG2(signature);
-            return BLS12_381BasicScheme.verify(pk, getMessageHash().getBytes(), sig);
-        } catch (Exception e) {
-            return false;
+        // Pure function of (message, signature): the same attestation is checked by
+        // the beacon solidity path, the crypto prewarm, and every GHOST/Casper walk.
+        Sha256Hash key = verdictKey();
+        Boolean cached = VERDICTS.get(key);
+        if (cached != null) {
+            return cached;
         }
+        boolean ok = verifyUncached();
+        if (VERDICTS.size() >= VERDICT_CACHE_MAX) {
+            VERDICTS.clear();
+        }
+        VERDICTS.put(key, ok);
+        return ok;
+    }
+
+    /** Cache key binding the full signed content AND the signature bytes. */
+    public Sha256Hash verdictKey() {
+        byte[] m = getMessageHash().getBytes();
+        byte[] k = new byte[m.length + (signature == null ? 0 : signature.length)];
+        System.arraycopy(m, 0, k, 0, m.length);
+        if (signature != null) {
+            System.arraycopy(signature, 0, k, m.length, signature.length);
+        }
+        return Sha256Hash.of(k);
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Boolean> VERDICTS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int VERDICT_CACHE_MAX = 262_144;
+
+    private boolean verifyUncached() {
+        return net.bigtangle.crypto.BlsVerify.verify(blsPubkey, getMessageHash().getBytes(), signature);
     }
     public long getEpoch() { return epoch; }
     public void setEpoch(long e) { this.epoch = e; }

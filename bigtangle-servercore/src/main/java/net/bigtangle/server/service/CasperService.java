@@ -847,6 +847,18 @@ public class CasperService {
             return false;
         }
         long anchorChainlength = rewardChainlengthOf(chainAncestor, store);
+        // The confirmed reward chain is a single path: once the walk reaches it, a
+        // confirmed anchor is answered by chainlength instead of walking (with
+        // finality parked near genesis during a cold replay, the walk read every
+        // block down to the anchor on each fork-choice call).
+        boolean anchorConfirmed = false;
+        long anchorConfirmedCl = -1;
+        try {
+            anchorConfirmed = store.getRewardConfirmed(chainAncestor);
+            anchorConfirmedCl = anchorConfirmed ? store.getRewardChainLength(chainAncestor) : -1;
+        } catch (Exception e) {
+            anchorConfirmed = false;
+        }
         Sha256Hash cursor = startHash;
         java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
         while (cursor != null && visited.add(cursor)) {
@@ -854,6 +866,9 @@ public class CasperService {
                 return true;
             }
             try {
+                if (anchorConfirmed && anchorConfirmedCl >= 0 && store.getRewardConfirmed(cursor)) {
+                    return store.getRewardChainLength(cursor) >= anchorConfirmedCl;
+                }
                 Block b = store.get(cursor);
                 if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     return false;
@@ -2013,7 +2028,7 @@ public class CasperService {
             if (att == null || att.getMessageHash() == null) {
                 continue;
             }
-            Sha256Hash key = att.getMessageHash();
+            Sha256Hash key = att.verdictKey();
             Boolean ok = EMBED_SIG_VERDICTS.get(key);
             if (ok == null) {
                 ok = att.verifySignature();

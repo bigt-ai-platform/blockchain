@@ -346,6 +346,13 @@ public class SyncBlockService {
 
 	public void requestBlocks(long chainlengthstart, long chainlengthend, String s, BlockStoreInterface store)
 			throws IOException, ProtocolException, BlockStoreException, NoBlockException {
+		List<Block> sortedBlocks = fetchChainRange(chainlengthstart, chainlengthend, s);
+		prewarmRange(sortedBlocks);
+		addRangeFromSync(sortedBlocks, s, store);
+	}
+
+	private List<Block> fetchChainRange(long chainlengthstart, long chainlengthend, String s)
+			throws IOException, ProtocolException {
 
 		HashMap<String, String> requestParam = new HashMap<String, String>();
 		requestParam.put("start", chainlengthstart + "");
@@ -362,6 +369,10 @@ public class SyncBlockService {
 
 		}
 		Collections.sort(sortedBlocks, new SortbyBlock());
+		return sortedBlocks;
+	}
+
+	private void prewarmRange(List<Block> sortedBlocks) {
 
 		// PARALLEL CRYPTO PREWARM: the serial addFromSync loop below pays the
 		// full proposer-PQ + RANDAO-BLS cost per beacon (~2 s), so a single
@@ -371,8 +382,10 @@ public class SyncBlockService {
 		// connections first; addFromSync then hits memoized verdicts.
 		try {
 			if (!sortedBlocks.isEmpty()) {
+				// During init-sync the connect thread mostly waits on this prewarm, so use every core.
+				int cpus = Runtime.getRuntime().availableProcessors();
 				int workers = Math.max(1,
-						Math.min(8, Runtime.getRuntime().availableProcessors() - 1));
+						Math.min(8, scheduleConfiguration.isInitSyncRunning() ? cpus : cpus - 1));
 				java.util.List<BlockStoreInterface> prewarmStores = new ArrayList<BlockStoreInterface>(workers);
 				for (int i = 0; i < workers; i++) {
 					try {
@@ -398,7 +411,10 @@ public class SyncBlockService {
 		} catch (Exception e) {
 			log.debug("range crypto prewarm skipped: {}", e.getMessage());
 		}
+	}
 
+	private void addRangeFromSync(List<Block> sortedBlocks, String s, BlockStoreInterface store)
+			throws BlockStoreException {
 		for (Block block : sortedBlocks) {
 			// no genesis block and no spend pending set
 			if (block.getHeight() > 0) {
@@ -1573,10 +1589,31 @@ public class SyncBlockService {
 			log.debug(" start sync remote ChainLength: " + myLength + " to: " + remoteLength
 					+ " ghostPreferred=" + ghostPreferred);
 
-			for (long i = Math.min(myLength, remoteLength); i <= Math.max(myLength, remoteLength); i += serverConfiguration
-					.getSyncblocks()) {
+			long first = Math.min(myLength, remoteLength);
+			long last = Math.max(myLength, remoteLength);
+			int step = serverConfiguration.getSyncblocks();
+			String server = aMaxConfirmedReward.server;
+			// Pipeline: the next page is fetched and its beacon crypto prewarmed
+			// while this page connects. Both stages are serial otherwise, and
+			// connect leaves the crypto cores idle (and vice versa).
+			java.util.concurrent.CompletableFuture<List<Block>> next = fetchAndPrewarmAsync(first, step, server);
+			for (long i = first; i <= last; i += step) {
 				Stopwatch watch = Stopwatch.createStarted();
-				requestBlocks(i, i + serverConfiguration.getSyncblocks() - 1, aMaxConfirmedReward.server, store);
+				List<Block> page;
+				try {
+					page = next.join();
+				} catch (java.util.concurrent.CompletionException e) {
+					throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+				}
+				next = i + step <= last ? fetchAndPrewarmAsync(i + step, step, server) : null;
+				try {
+					addRangeFromSync(page, server, store);
+				} catch (Exception e) {
+					if (next != null) {
+						next.cancel(false);
+					}
+					throw e;
+				}
 				if (initsync) {
 					// Fetch the referenced (parallel / non-canonical) blocks the
 					// just-queued beacons depend on BEFORE connecting. A beacon's
@@ -1606,6 +1643,25 @@ public class SyncBlockService {
 
 		}
 		// log.debug(" finish sync " + aMaxConfirmedReward.server + " ");
+	}
+
+	private final ExecutorService prefetchExecutor = Executors.newSingleThreadExecutor(r -> {
+		Thread t = new Thread(r, "sync-prefetch");
+		t.setDaemon(true);
+		return t;
+	});
+
+	private java.util.concurrent.CompletableFuture<List<Block>> fetchAndPrewarmAsync(long start, int step,
+			String server) {
+		return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+			try {
+				List<Block> page = fetchChainRange(start, start + step - 1, server);
+				prewarmRange(page);
+				return page;
+			} catch (Exception e) {
+				throw new java.util.concurrent.CompletionException(e);
+			}
+		}, prefetchExecutor);
 	}
 
 	/** Local LMD-GHOST subtree weight of a block, mirroring GhostService. */

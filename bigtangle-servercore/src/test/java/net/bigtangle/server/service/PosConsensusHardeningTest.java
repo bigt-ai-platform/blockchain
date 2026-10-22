@@ -537,6 +537,8 @@ public class PosConsensusHardeningTest {
         b.setBlsPubkey(RandaoService.blsPubkey(key));
         b.setSignature(sig);
         assertFalse(b.verifySignature(), "a tampered signature must not verify");
+        assertTrue(a.verifySignature(), "a cached forged verdict must not poison the genuine signature");
+        assertFalse(b.verifySignature(), "a cached genuine verdict must not admit the forged signature");
 
         // Unsigned attestation must not verify.
         AttestationData c = att(1, 0, 0, h(1), h(1));

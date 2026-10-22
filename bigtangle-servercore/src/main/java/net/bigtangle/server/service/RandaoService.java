@@ -119,13 +119,31 @@ public class RandaoService {
      * a proposer cannot grind a favourable mix by re-rolling signatures.
      */
     public static boolean verifyReveal(byte[] blsPubkey, long slot, byte[] revealSig) {
-        try {
-            ECPoint pk = BLS12_381Serialization.decompressG1(blsPubkey, BLS12_381G1.createCurve());
-            BLS12_381G2Point sig = BLS12_381Serialization.decompressG2(revealSig);
-            return BLS12_381BasicScheme.verify(pk, revealMessage(slot).getBytes(), sig);
-        } catch (Exception e) {
+        if (blsPubkey == null || revealSig == null) {
             return false;
         }
+        // Pure function of its inputs; parallel beacons and reconnects re-check the same reveal.
+        Sha256Hash key = revealVerdictKey(blsPubkey, slot, revealSig);
+        Boolean cached = REVEAL_VERDICTS.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        boolean ok = net.bigtangle.crypto.BlsVerify.verify(blsPubkey, revealMessage(slot).getBytes(), revealSig);
+        if (REVEAL_VERDICTS.size() >= REVEAL_CACHE_MAX) {
+            REVEAL_VERDICTS.clear();
+        }
+        REVEAL_VERDICTS.put(key, ok);
+        return ok;
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Boolean> REVEAL_VERDICTS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int REVEAL_CACHE_MAX = 262_144;
+
+    private static Sha256Hash revealVerdictKey(byte[] blsPubkey, long slot, byte[] revealSig) {
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(8 + blsPubkey.length + 8 + revealSig.length);
+        b.putLong(blsPubkey.length).put(blsPubkey).putLong(slot).put(revealSig);
+        return Sha256Hash.of(b.array());
     }
 
     /**

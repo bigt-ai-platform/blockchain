@@ -849,6 +849,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			}
 
 			long ghostStart = System.currentTimeMillis();
+			if (serviceVerifyReward.branchAwaitsMissingInput(block, store)) {
+				logConnectPhase("awaitingMissingInput", block, cbStart);
+				return;
+			}
 			boolean haveNewBestChain = ghostWinsForkChoice(block, store);
 			logConnectPhase("connect+ghost", block, cbStart);
 			// BOOTSTRAP-FORK RECONCILIATION. ghostWinsForkChoice compares
@@ -1199,6 +1203,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					continue;
 				}
 				if (ghost.isRejected(candidate)) {
+					continue;
+				}
+				Block candidateBlock = store.get(candidate);
+				if (candidateBlock != null && serviceVerifyReward.branchAwaitsMissingInput(candidateBlock, store)) {
 					continue;
 				}
 				// Order/tally first: both directions are antisymmetric, so two

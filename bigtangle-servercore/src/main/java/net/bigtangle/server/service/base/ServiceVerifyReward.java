@@ -793,6 +793,73 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 * different chain having higher total work as longest reward chain.
 	 * 
 	 */
+	/**
+	 * Reward-branch blocks whose reorg was deferred on a missing input, mapped to
+	 * that input. Every later block extending such a branch re-ran the full fork
+	 * choice + reorg probe (~1.4 s) only to defer again on the same hole — on a
+	 * cold replay through an abandoned fork whose input no peer serves, that
+	 * dominated the connect loop.
+	 */
+	private static final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Sha256Hash> branchAwaiting =
+			new java.util.concurrent.ConcurrentHashMap<>();
+	private static final int BRANCH_AWAITING_MAX = 65_536;
+
+	static void clearBranchAwaiting() {
+		branchAwaiting.clear();
+	}
+
+	private void markBranchAwaiting(Block head, Block winning, Sha256Hash missing) {
+		if (branchAwaiting.size() >= BRANCH_AWAITING_MAX) {
+			branchAwaiting.clear();
+		}
+		branchAwaiting.put(winning.getHash(), missing);
+		branchAwaiting.put(head.getHash(), missing);
+	}
+
+	/**
+	 * True when {@code block} extends a reward branch whose reorg is known to be
+	 * blocked on an input that is still absent: fork choice would defer again.
+	 * Re-arms (returns false) as soon as the missing input is stored.
+	 */
+	public boolean branchAwaitsMissingInput(Block block, BlockStoreInterface store) {
+		if (branchAwaiting.isEmpty()) {
+			return false;
+		}
+		try {
+			// Walk the unconfirmed branch back to a marked block; siblings that took
+			// the no-reorg path were never marked themselves.
+			java.util.List<Sha256Hash> walked = new java.util.ArrayList<>();
+			Sha256Hash cursor = block.getHash();
+			Sha256Hash missing = null;
+			for (int i = 0; i < 256 && cursor != null; i++) {
+				missing = branchAwaiting.get(cursor);
+				if (missing != null || store.getRewardConfirmed(cursor)) {
+					break;
+				}
+				Block b = cursor.equals(block.getHash()) ? block : store.get(cursor);
+				if (b == null) {
+					break;
+				}
+				walked.add(cursor);
+				cursor = getRewardInfo(b).getPrevRewardHash();
+			}
+			if (missing == null) {
+				return false;
+			}
+			if (store.get(missing) != null) {
+				final Sha256Hash arrived = missing;
+				branchAwaiting.values().removeIf(arrived::equals);
+				return false;
+			}
+			for (Sha256Hash h : walked) {
+				branchAwaiting.put(h, missing);
+			}
+			return true;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
 	public void handleNewBestChain(Block newChainHead, BlockStoreInterface store)
 			throws BlockStoreException, VerificationException {
 		handleNewBestChain(newChainHead, store, null);
@@ -960,12 +1027,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 						|| store.get(winning.getPrevBranchBlockHash()) == null) {
 					logger.warn("Reorg deferred: winning block {} DAG parent not yet local; "
 							+ "keeping current chain until sync delivers it", winning.getHash());
+					markBranchAwaiting(newChainHead, winning,
+							store.get(winning.getPrevBlockHash()) == null ? winning.getPrevBlockHash()
+									: winning.getPrevBranchBlockHash());
 					return null;
 				}
 				for (Sha256Hash required : getAllRequiredBlockHashes(winning, true)) {
 					if (store.get(required) == null) {
 						logger.warn("Reorg deferred: winning block {} requires {} which is not yet local; "
 								+ "keeping current chain until sync delivers it", winning.getHash(), required);
+						markBranchAwaiting(newChainHead, winning, required);
 						return null;
 					}
 				}
