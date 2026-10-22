@@ -317,7 +317,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
      * issuance. The signature covers this data (it is inside tx.getHash()), so
      * a forger cannot alter the declared lock reference.
      */
-    private String issuanceLock(Transaction tx) {
+    public static String issuanceLock(Transaction tx) {
         if (tx.getInputs() != null && !tx.getInputs().isEmpty()) {
             return null;
         }
