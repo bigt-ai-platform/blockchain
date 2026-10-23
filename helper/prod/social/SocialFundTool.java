@@ -60,7 +60,8 @@ import net.bigtangle.utils.OkHttp3Util;
  * (see prod-social-fund.sh).
  */
 public class SocialFundTool {
-    private static final String CHAIN_ID = "SOCIAL";
+    private static final String CHAIN_ID = System.getenv("CHAIN_ID") == null || System.getenv("CHAIN_ID").isEmpty()
+            ? "SOCIAL" : System.getenv("CHAIN_ID");
     private static final BigInteger SAT_PER_BIG = BigInteger.TEN.pow(
             NetworkParameters.BIGTANGLE_DECIMAL); // 1 BIG = 10^6 sat
 

@@ -21,6 +21,7 @@
 #   SOCIAL_URLS  space-separated L1 SOCIAL APIs
 #                (default https://socialeu1.bigtangle.org https://socialeu2.bigtangle.org)
 #   API_KEY      X-Api-Key for stake/activate (required for `stake`)
+#   CHAIN_ID     peg-in target chain id (default SOCIAL; e.g. ordermatch)
 #
 # Prereqs on the deployed nodes:
 #   - L0 eu1/eu2 run with bridge enabled + BRIDGE_VAULT_PUBKEY=<wallet pubkey>
@@ -83,6 +84,7 @@ TOOL="${TOOL_DIR}/SocialFundTool.java"
 
 run_tool() { # extra args appended after the wallet path
     L0_URL="$L0_URL" SOCIAL_URLS="$SOCIAL_URLS" API_KEY="$API_KEY" BENEFICIARY_PUBKEY="${BENEFICIARY_PUBKEY:-}" \
+        CHAIN_ID="${CHAIN_ID:-SOCIAL}" \
         VAULT_PUBKEY="${VAULT_PUBKEY:-}" VALIDATOR_KEYSTORE_PASSWORD_FILE="${VALIDATOR_KEYSTORE_PASSWORD_FILE:-}" \
         java -cp "$CP" "$TOOL" "$WALLET" "$@"
 }
