@@ -23,6 +23,12 @@ public class Layer0Params extends MainNetParams {
         this.chainId = "L0";
     }
 
+    /** Above prod L0 history (height 156577 on 2026-10-23). */
+    @Override
+    public long stakeInputCheckHeight() {
+        return 170_000L;
+    }
+
     @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(

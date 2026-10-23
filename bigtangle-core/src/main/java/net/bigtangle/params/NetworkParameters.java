@@ -154,6 +154,11 @@ public abstract class NetworkParameters {
 		return true;
 	}
 
+	/** DAG height from which STAKE inputs must pass the normal script check. */
+	public long stakeInputCheckHeight() {
+		return 0L;
+	}
+
 	// Token ID for System Coin
 	public static final String BIGTANGLE_TOKENID_STRING = "bc";
 	public static final byte[] BIGTANGLE_TOKENID = HEX.decode(BIGTANGLE_TOKENID_STRING);

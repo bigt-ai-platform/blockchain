@@ -19,6 +19,10 @@ public class SocialL1Params extends MainNetParams {
     @Override
     public boolean genesisMintsBIG() { return false; }
 
+    /** Above prod SOCIAL history (height 179941 on 2026-10-23). */
+    @Override
+    public long stakeInputCheckHeight() { return 195_000L; }
+
     @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(
