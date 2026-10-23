@@ -109,9 +109,6 @@ public class SyncBlockService {
 	private final Map<String, long[]> chainIdentityCache = new java.util.concurrent.ConcurrentHashMap<>();
 	private static final long CHAIN_IDENTITY_TTL_MS = 60_000L;
 
-	// Peer URL -> advertised pruned-below chain length (0 = full history).
-	private final Map<String, Long> peerPrunedChainLength = new java.util.concurrent.ConcurrentHashMap<>();
-
 	@Autowired
 	private ScheduleConfiguration scheduleConfiguration;
 	@Autowired
@@ -1026,7 +1023,7 @@ public class SyncBlockService {
 			long chainLength = parsed != null && parsed.getTxReward() != null
 					? parsed.getTxReward().getChainLength() : 0;
 			if (parsed != null) {
-				peerPrunedChainLength.put(server.trim(),
+				requesterSeedDiscovery.recordPrunedChainLength(server,
 						parsed.getPrunedChainLength() == null ? 0L : parsed.getPrunedChainLength());
 			}
 			recordPeerObservation(server, chainLength, System.currentTimeMillis() - start, true);
@@ -1062,7 +1059,7 @@ public class SyncBlockService {
 
 	/** False when the peer advertised that block bytes below {@code chainLength} are pruned. */
 	boolean peerServesFrom(String server, long chainLength) {
-		Long pruned = peerPrunedChainLength.get(server);
+		Long pruned = requesterSeedDiscovery.prunedChainLength(server);
 		return pruned == null || pruned <= chainLength;
 	}
 
@@ -1503,7 +1500,7 @@ public class SyncBlockService {
 		for (String s : re) {
 			if (s != null && !"".equals(s)) {
 				try {
-					if (!peerPrunedChainLength.containsKey(s.trim())) {
+					if (requesterSeedDiscovery.prunedChainLength(s) == null) {
 						getMaxConfirmedRewardResponse(s.trim());
 					}
 					if (!peerServesFrom(s.trim(), needFrom)) {

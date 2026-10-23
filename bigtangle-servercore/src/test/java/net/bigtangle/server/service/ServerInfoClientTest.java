@@ -47,6 +47,20 @@ public class ServerInfoClientTest {
 	}
 
 	@Test
+	public void fullNodesPrecedePrunedNodes() {
+		ServerInfo pruned = info("https://pruned.bigtangle.org", "L0", "active");
+		pruned.setServermode("fullpruned");
+		ServerInfo full = info("https://full.bigtangle.org", "L0", "active");
+		full.setServermode("fullnode");
+		List<ServerInfo> infos = List.of(pruned, info("https://legacy.bigtangle.org", "", "active"), full,
+				info("https://unmarked.bigtangle.org", "L0", "active"));
+
+		assertEquals(List.of("https://full.bigtangle.org", "https://unmarked.bigtangle.org",
+				"https://pruned.bigtangle.org", "https://legacy.bigtangle.org"),
+				ServerInfoClient.activeUrlsForChain(infos, "L0"));
+	}
+
+	@Test
 	public void blankRegistryAndNullListAreEmpty() throws Exception {
 		assertTrue(ServerInfoClient.list("  ").isEmpty());
 		assertTrue(ServerInfoClient.activeUrlsForChain(null, "L0").isEmpty());

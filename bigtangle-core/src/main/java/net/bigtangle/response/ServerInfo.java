@@ -11,6 +11,16 @@ public class ServerInfo {
 
 	String chain;
 	String status;
+	/** "fullnode" (full history) or "fullpruned"; null from registries/nodes that predate it. */
+	String servermode;
+
+	public String getServermode() {
+		return servermode;
+	}
+
+	public void setServermode(String servermode) {
+		this.servermode = servermode;
+	}
 
 	public String getUrl() {
 		return url;

@@ -100,7 +100,8 @@ public class SeedRegistryRegistrar implements DisposableBean {
         if (registries.length == 0) {
             return 0;
         }
-        String body = registrationBody(url, seeds.getServertype(), serverConfiguration.getChain());
+        String body = registrationBody(url, seeds.getServertype(), serverConfiguration.getChain(),
+                serverConfiguration.isPrunedServermode() ? "fullpruned" : "fullnode");
         int accepted = 0;
         for (String registry : registries) {
             if (registry == null || registry.isBlank()) {
@@ -132,12 +133,13 @@ public class SeedRegistryRegistrar implements DisposableBean {
         return fromParams != null ? fromParams : new String[0];
     }
 
-    /** JSON body for {@code POST /register} ({url, servertype, chain}). */
-    String registrationBody(String url, String servertype, String chain) {
+    /** JSON body for {@code POST /register} ({url, servertype, chain, servermode}). */
+    String registrationBody(String url, String servertype, String chain, String servermode) {
         Map<String, String> body = new LinkedHashMap<>();
         body.put("url", url == null ? "" : url);
         body.put("servertype", servertype == null ? "" : servertype);
         body.put("chain", chain == null ? "" : chain);
+        body.put("servermode", servermode == null ? "" : servermode);
         try {
             return Json.jsonmapper().writeValueAsString(body);
         } catch (Exception e) {

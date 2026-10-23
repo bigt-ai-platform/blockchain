@@ -59,6 +59,18 @@ public class RequesterSeedDiscoveryTest {
     }
 
     @Test
+    public void probedPrunedPeersMoveBehindFullNodes() throws Exception {
+        RequesterSeedDiscovery d = discovery("http://pruned:1,http://full:2,http://unprobed:3",
+                params(new String[0], new String[0]));
+        d.refresh();
+        d.recordPrunedChainLength("http://pruned:1", 5000);
+        d.recordPrunedChainLength("http://full:2", 0);
+        assertEquals(List.of("http://full:2", "http://unprobed:3", "http://pruned:1"), d.getRequesters());
+        assertEquals(5000L, d.prunedChainLength(" http://pruned:1 "));
+        assertEquals(null, d.prunedChainLength("http://unprobed:3"));
+    }
+
+    @Test
     public void blankConfigFallsBackToServerSeeds() throws Exception {
         RequesterSeedDiscovery d = discovery(null, params(new String[] { "5.6.7.8:8081" }, new String[0]));
         d.refresh();

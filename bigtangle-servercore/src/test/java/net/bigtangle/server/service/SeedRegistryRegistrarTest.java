@@ -38,11 +38,12 @@ public class SeedRegistryRegistrarTest {
 	@Test
 	public void registrationBodyCarriesUrlServertypeChain() throws Exception {
 		SeedRegistryRegistrar r = registrar(params(new String[0], null), new ServerConfiguration());
-		String body = r.registrationBody("https://eu1.bigtangle.org", "bigtangle", "L0");
+		String body = r.registrationBody("https://eu1.bigtangle.org", "bigtangle", "L0", "fullpruned");
 		JsonNode node = Json.jsonmapper().readTree(body);
 		assertEquals("https://eu1.bigtangle.org", node.get("url").asText());
 		assertEquals("bigtangle", node.get("servertype").asText());
 		assertEquals("L0", node.get("chain").asText());
+		assertEquals("fullpruned", node.get("servermode").asText());
 	}
 
 	@Test

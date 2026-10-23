@@ -4,7 +4,9 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
@@ -56,6 +58,8 @@ public class RequesterSeedDiscovery implements DisposableBean {
     private PeerManager peerManager;
 
     private volatile Set<String> requesters = new LinkedHashSet<>();
+    // Peer URL -> pruned-below chain length from its getChainNumber probe (0 = full history).
+    private final Map<String, Long> prunedChainLength = new ConcurrentHashMap<>();
     private Thread refresher;
     private volatile boolean running = true;
 
@@ -188,11 +192,24 @@ public class RequesterSeedDiscovery implements DisposableBean {
 
     /**
      * Current candidate list in failover order (operator config first, then
-     * seeds, then scored peers). Never null; empty only when nothing is
-     * configured and no seed answered.
+     * seeds, then scored peers), with peers known to have pruned history moved
+     * behind the rest. Never null; empty only when nothing is configured and no
+     * seed answered.
      */
     public List<String> getRequesters() {
-        return List.copyOf(requesters);
+        List<String> list = new ArrayList<>(requesters);
+        list.sort(Comparator.comparing((String s) -> prunedChainLength.getOrDefault(s, 0L) > 0));
+        return List.copyOf(list);
+    }
+
+    /** Records a peer's advertised pruned-below chain length (0 = full history). */
+    public void recordPrunedChainLength(String server, long chainLength) {
+        prunedChainLength.put(server.trim(), chainLength);
+    }
+
+    /** The peer's pruned-below chain length, or null if it was never probed. */
+    public Long prunedChainLength(String server) {
+        return prunedChainLength.get(server.trim());
     }
 
     @Override

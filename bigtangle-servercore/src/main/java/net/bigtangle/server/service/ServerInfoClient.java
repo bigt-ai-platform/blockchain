@@ -45,12 +45,14 @@ public final class ServerInfoClient {
 
 	/**
 	 * Active node URLs from a registry list, ordered for {@code chain}:
-	 * chain-matched entries first, then unlabelled (legacy) entries as a
-	 * fallback. An entry advertising a <em>different</em> chain is never
-	 * returned (a node must not be handed another chain's requester).
+	 * chain-matched entries first (full-history nodes before pruned ones), then
+	 * unlabelled (legacy) entries as a fallback. An entry advertising a
+	 * <em>different</em> chain is never returned (a node must not be handed
+	 * another chain's requester).
 	 */
 	public static List<String> activeUrlsForChain(List<ServerInfo> infos, String chain) {
 		List<String> matched = new ArrayList<>();
+		List<String> pruned = new ArrayList<>();
 		List<String> unknown = new ArrayList<>();
 		if (infos == null) {
 			return matched;
@@ -66,9 +68,10 @@ public final class ServerInfoClient {
 			if (entryChain == null || entryChain.isBlank()) {
 				unknown.add(info.getUrl().trim());
 			} else if (chainMatches(chain, entryChain)) {
-				matched.add(info.getUrl().trim());
+				("fullpruned".equalsIgnoreCase(info.getServermode()) ? pruned : matched).add(info.getUrl().trim());
 			}
 		}
+		matched.addAll(pruned);
 		matched.addAll(unknown);
 		return matched;
 	}
