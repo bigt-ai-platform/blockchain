@@ -437,7 +437,7 @@ export SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -i ~/.ssh/other_key"
 | `kafkahk1.bigtangle.org` | `43.128.57.115` (hk1002) |
 | `socialeu1.bigtangle.org` | `85.214.37.95` (s1001) |
 | `socialeu2.bigtangle.org` | `85.215.91.140` (s2001) |
-| `socialhk1.bigtangle.org` | `43.135.48.72` (hk1004) — **to be created** |
+| `socialhk1.bigtangle.org` | `43.135.48.72` (hk1004) |
 | `eu1.bigtangle.org` | `85.214.37.95` (s1001) |
 | `eu2.bigtangle.org` | `85.215.91.140` (s2001) |
 | `eu3.bigtangle.org` | `85.215.91.140` (s2001) |
@@ -566,8 +566,16 @@ script defaults (`SOCIAL_HOSTS=s1001,s2001,hk1004`), image 0.6.81:
 - GHCR login on hk1004 (root docker) reuses the prod `j0904` pull credential.
 - Initial sync from genesis is CPU-bound PQ beacon verification: ~11 min per
   1000 chainlength on 2 vCPU (~30 h for ~170k).
-- Still open: DNS A record, Tencent Lighthouse firewall must allow inbound
-  443/tcp (and 9094/tcp, 30303/udp from the EU peers), then fund + stake
+- DNS: `socialhk1` A record created via the Cloudflare API
+  (`~/.cloudflared/token.sh` token; note its `CF_ZONE_ID` is the **bigt.ai**
+  zone — look up `bigtangle.org` by name: `GET /zones?name=bigtangle.org`).
+  Caddy holds a Let's Encrypt cert.
+- Tencent Lighthouse firewall (`lhins-0jxvm165`, ap-hongkong; `tccli` with the
+  `~/.tccli` profile, `pip install tccli` into `/tmp/tccli-venv` per
+  pm/check/newserver/tc.sh) now allows 443/tcp from anywhere and 9094/tcp +
+  30303/udp from s1001/s2001 only. Any further Lighthouse box needs the same
+  rules — host iptables alone is not enough there.
+- Still open: fund + stake
   `social-5` (`BENEFICIARY_PUBKEY=<social-5 pubkey> prod-social-fund.sh pegin`,
   then `prod-social-fund.sh stakenode https://socialhk1.bigtangle.org <pubkey> <sat>`)
   once the node is synced.
