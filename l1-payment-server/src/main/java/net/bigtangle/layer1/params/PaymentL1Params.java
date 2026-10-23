@@ -23,6 +23,9 @@ public class PaymentL1Params extends MainNetParams {
     public long compactSlotDataHeight() { return 0L; }
 
     @Override
+    public long randaoRevealEndHeight() { return 0L; }
+
+    @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(
                 BlockType.BLOCKTYPE_INITIAL,

@@ -867,7 +867,7 @@ public class SlotService {
         }
 
         SlotData slotData = new SlotData(slot, epoch, proposerIdx, trunk.getHash());
-        slotData.setRandaoReveal(reveal);
+        slotData.setRandaoReveal(beaconBlock.getHeight() < networkParameters.randaoRevealEndHeight() ? reveal : null);
         // The SAME captured root as the tips/reward parent above (single
         // fork-choice snapshot), never a fresh walk.
         slotData.setDagStateRoot(ghostRoot);

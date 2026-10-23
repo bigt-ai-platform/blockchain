@@ -27,6 +27,9 @@ public class SocialL1Params extends MainNetParams {
     public long compactSlotDataHeight() { return 205_000L; }
 
     @Override
+    public long randaoRevealEndHeight() { return 215_000L; }
+
+    @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(
                 BlockType.BLOCKTYPE_INITIAL,

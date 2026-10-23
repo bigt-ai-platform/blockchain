@@ -1094,8 +1094,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return legacyBeaconAllowed(block);
 			}
 			byte[] reveal = sd.getRandaoReveal();
-			if (reveal == null || reveal.length == 0) {
-				return false; // reveal is mandatory
+			// Proposer election uses the finalized-checkpoint seed, so the BLS (non-PQ)
+			// reveal only re-authenticated the proposer; from this height it must be absent.
+			boolean revealRequired = block.getHeight() < networkParameters.randaoRevealEndHeight();
+			if (revealRequired ? (reveal == null || reveal.length == 0) : reveal != null) {
+				return false;
 			}
 			// Slot sanity is CHAIN-DERIVED: the declared epoch must equal slot/32
 			// and slots must strictly increase along the reward chain. The slot is
@@ -1141,12 +1144,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// (unique BLS signature over the slot) must both be by the registered
 			// slot proposer — the BLS uniqueness is what forces the reveal bytes.
 			net.bigtangle.core.StakeRecord dep = store.getStakeDeposit(proposerPubkey);
-			if (dep == null || dep.getBlsPubkey() == null) {
+			if (reveal != null && (dep == null || dep.getBlsPubkey() == null)) {
 				return false; // proposer has no registered BLS key
 			}
 			return verifySlotDataSignature(proposerPubkey, sd)
-					&& net.bigtangle.server.service.RandaoService.verifyReveal(
-							dep.getBlsPubkey(), sd.getSlot(), reveal)
+					&& (reveal == null || net.bigtangle.server.service.RandaoService.verifyReveal(
+							dep.getBlsPubkey(), sd.getSlot(), reveal))
 					&& verifyEmbeddedAttestations(sd);
 		} catch (Exception e) {
 			return false;

@@ -164,6 +164,11 @@ public abstract class NetworkParameters {
 		return Long.getLong("bigtangle.compactSlotDataHeight", Long.MAX_VALUE);
 	}
 
+	/** DAG height from which beacons carry no BLS RANDAO reveal. */
+	public long randaoRevealEndHeight() {
+		return Long.getLong("bigtangle.randaoRevealEndHeight", Long.MAX_VALUE);
+	}
+
 	// Token ID for System Coin
 	public static final String BIGTANGLE_TOKENID_STRING = "bc";
 	public static final byte[] BIGTANGLE_TOKENID = HEX.decode(BIGTANGLE_TOKENID_STRING);
