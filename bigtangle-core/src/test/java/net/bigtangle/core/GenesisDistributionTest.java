@@ -3,6 +3,7 @@ package net.bigtangle.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
@@ -103,6 +104,47 @@ public class GenesisDistributionTest {
             assertEquals(1, genesis.getTransactions().get(0).getOutputs().size());
             assertEquals(BigInteger.valueOf(5000),
                     genesis.getTransactions().get(0).getOutput(0).getValue().getValue());
+        } finally {
+            System.clearProperty(UtilGeneseBlock.GENESIS_CSV_PROPERTY);
+        }
+    }
+
+    private static class NonMintingParams extends MainNetParams {
+        NonMintingParams() {
+            super();
+            this.chainId = "L1TEST";
+        }
+
+        @Override
+        public boolean genesisMintsBIG() {
+            return false;
+        }
+    }
+
+    @Test
+    public void testNonMintingChainGenesisHasNoOutputs() {
+        assertTrue(UtilGeneseBlock.createGenesis(new NonMintingParams())
+                .getTransactions().get(0).getOutputs().isEmpty());
+    }
+
+    @Test
+    public void testNonMintingChainRejectsDistribution() {
+        List<GenesisOutput> distribution = List.of(GenesisOutput.toPubkey(BigInteger.valueOf(1_000),
+                Utils.HEX.encode(PQKey.createNew().getPubKey())));
+        assertThrows(IllegalStateException.class,
+                () -> UtilGeneseBlock.createGenesis(new NonMintingParams(), distribution));
+    }
+
+    @Test
+    public void testNonMintingChainRejectsCsvProperty() throws Exception {
+        Path f = Files.createTempFile("genesis", ".csv");
+        Files.write(f, Arrays.asList(
+                "address,pubkey,value",
+                "," + Utils.HEX.encode(PQKey.createNew().getPubKey()) + ",5000"));
+        System.setProperty(UtilGeneseBlock.GENESIS_CSV_PROPERTY, f.toString());
+        try {
+            assertThrows(IllegalStateException.class,
+                    () -> UtilGeneseBlock.createGenesis(new NonMintingParams()));
         } finally {
             System.clearProperty(UtilGeneseBlock.GENESIS_CSV_PROPERTY);
         }

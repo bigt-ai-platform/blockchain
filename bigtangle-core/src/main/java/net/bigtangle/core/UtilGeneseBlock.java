@@ -121,9 +121,15 @@ public class UtilGeneseBlock {
 	 * Creates the genesis block. If {@code distribution} is non-empty, the
 	 * coinbase emits one output per entry (amount + base58 address or pubkey);
 	 * otherwise it falls back to the legacy single/multisig {@code genesisPub}
-	 * output minting the total supply.
+	 * output minting the total supply. Only a chain with
+	 * {@link NetworkParameters#genesisMintsBIG()} may mint: L1 BIG must be backed
+	 * by an L0 peg-in lock.
 	 */
 	public static Block createGenesis(NetworkParameters params, List<GenesisOutput> distribution) {
+	    if (distribution != null && !distribution.isEmpty() && !params.genesisMintsBIG()) {
+	        throw new IllegalStateException("chain " + params.getChainId()
+	                + " must not mint BIG in genesis (genesis distribution CSV is L0-only)");
+	    }
 	    Block genesisBlock =   Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
 	    		BlockType.BLOCKTYPE_INITIAL.name(), 0, 0);
 	    genesisBlock.setTime(1532896109L); 

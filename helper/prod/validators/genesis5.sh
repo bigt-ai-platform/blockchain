@@ -10,7 +10,7 @@
 #   genesis5.sh <l0|order|social|all> <up|reset|status|nodes|logs|down|up-one> [args]
 #
 #   l0     → helper/prod/prod.sh        (chain L0, 5 validators, genesis CSV)
-#   order  → helper/prod/prod-order.sh  (chain ordermatch, 5 validators + genesis CSV)
+#   order  → helper/prod/prod-order.sh  (chain ordermatch, 5 validators; funded by L0 peg-in)
 #   social → helper/prod/prod-social.sh (chain SOCIAL, 5 validators; no reset — see reset.md)
 #   <chain> stake  → stakeDeposit + activateValidator for the chain's 5 validators
 #                    (post-genesis; uses pubkeys.env + the on-host SERVER_APIKEY)
@@ -159,11 +159,13 @@ materialize() { # $1=chain — decrypt its passwords into a fresh temp dir, sour
     GV_PASS_LIST="$(eval "printf '%s' \"\${POS_VALIDATOR_KEY_PASSWORD_FILES_${chain^^}}\"")"
 }
 
-# ── genesis CSVs from the public validator record ─────────────────────────
+# ── L0 genesis CSV from the public validator record ─────────────────────────
 # address,pubkey,value — pubkey-keyed (matches GenesisOutput.csv); byte-
 # identical on every host because it is generated from the same pubkeys.env.
+# L0 only: L1 genesis mints no BIG (L1 validators are funded by peg-in).
 build_genesis_csv() { # $1=chain → path
     local chain="$1"
+    [ "$chain" = l0 ] || die "genesis CSV is L0-only (got ${chain})"
     local out="$VALIDATORS_DIR/genesis-${chain}.csv" i pub
     [ -f "$VALIDATORS_DIR/pubkeys.env" ] || die "missing $VALIDATORS_DIR/pubkeys.env — run createkeypass.sh"
     {
@@ -207,7 +209,6 @@ run_order() {
     export PG_CONTAINERS="$ORDER_PG_CONTAINERS"
     export POS_VALIDATOR_KEYFILES="$(keyfiles_of order)"
     export POS_VALIDATOR_KEY_PASSWORD_FILES="$GV_PASS_LIST"
-    export ORDER_GENESIS_CSV="$(build_genesis_csv order)"
     "${ROOT}/helper/prod/prod-order.sh" "$@"
 }
 

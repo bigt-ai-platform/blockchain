@@ -78,15 +78,9 @@
 #                           step used by upgrade.sh
 #   prod-prediction.sh nodes list nodes as "idx host advertised api-port container image"
 #
-# Genesis funding (the PoS bootstrap): a fresh prediction chain mints the
-# code-default genesis to the ceremony multisig, which cannot pay the
-# validator stake — and validators cannot be paid before the chain produces
-# blocks (payout needs finality, finality needs validators). Set
-# PREDICTION_GENESIS_CSV to a distribution CSV (address,pubkey,value — staged
-# byte-identical on every host, like prod.sh GENESIS_CSV) so the genesis mints
-# directly to the validator/issuance wallets; then stake+activate
-# (validator_common.sh phase_stake flow). PREDICTION is at cl=0 until its
-# validators are staked.
+# Genesis funding: PREDICTION's genesis mints no BIG (only L0 does). Validators
+# are funded by an L0 peg-in (chainId PREDICTION), then stake+activate.
+# PREDICTION_GENESIS_CSV is rejected.
 #
 # Env overrides:
 #   SSH_USER SSH_OPTS JUMP_HOST, PREDICTION_HOSTS (default
@@ -143,10 +137,6 @@
 #     DNS label of each PREDICTION_ADVERTISED entry, e.g. predicteu1 from
 #     predicteu1.bigtangle.org),
 #   READINESS_TIMEOUT_MINUTES (default 3 — -Dbigtangle.readinessTimeoutMinutes),
-#   PREDICTION_GENESIS_CSV (optional distribution CSV staged to every host and
-#     mounted at /genesis.csv — a fresh DB then mints per-address instead of
-#     the ceremony multisig; REQUIRED for the PoS bootstrap, see header),
-#   PREDICTION_GENESIS_REMOTE (default /data/prediction-genesis.csv — staged CSV path),
 #   PREDICTION_KAFKA_CHAINS (default prediction — KAFKA_CHAINS for the purge step),
 #   RUN_KAFKA (default true — set false to skip the Kafka purge on reset),
 #   KAFKA_BOOTSTRAP (default the 3 prod mirrors), SERVER_APIKEY, JAVA_OPTS.
@@ -155,8 +145,7 @@
 #   Launch gates (fail-closed on Mainnet unless noted; each accepts an explicit
 #   opt-out for test/emergency use): IMAGE_TAG (required, no default),
 #   ALLOW_NO_APIKEY, ALLOW_NO_VALIDATOR (resync), ALLOW_PLAIN_HTTP,
-#   ALLOW_KAFKA_PURGE_SKIP, ALLOW_SINGLE_HOST_QUORUM,
-#   PREDICTION_GENESIS_EXPECTED_SHA256 (optional pinned genesis checksum).
+#   ALLOW_KAFKA_PURGE_SKIP, ALLOW_SINGLE_HOST_QUORUM.
 #   DB_PASSWORD default is WARN-only (host-local postgres).
 set -euo pipefail
 
@@ -276,10 +265,10 @@ PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 # pre-reset blocks would replay otherwise), then cmd_up.
 RUN_KAFKA="${RUN_KAFKA:-true}"
 PREDICTION_KAFKA_CHAINS="${PREDICTION_KAFKA_CHAINS:-prediction}"
-# Genesis distribution CSV (address,pubkey,value). Empty = code-default
-# genesis to the ceremony multisig (validators then cannot stake — see header).
-PREDICTION_GENESIS_CSV="${PREDICTION_GENESIS_CSV:-}"
-PREDICTION_GENESIS_REMOTE="${PREDICTION_GENESIS_REMOTE:-/data/prediction-genesis.csv}"
+if [ -n "${PREDICTION_GENESIS_CSV:-}" ]; then
+    echo "[prod-prediction] FAIL: PREDICTION_GENESIS_CSV is not supported — only L0 genesis mints BIG; fund PREDICTION validators by peg-in" >&2
+    exit 1
+fi
 
 IFS=',' read -ra HOSTS <<< "$PREDICTION_HOSTS"
 IFS=',' read -ra ADVS <<< "$PREDICTION_ADVERTISED"
@@ -497,64 +486,6 @@ EOF" || die "${host}: cannot write ${CADDY_SITES_DIR}/${site}"
     remote "$host" "systemctl reload caddy" || die "${host}: caddy reload failed"
 }
 
-# Stage the genesis CSV byte-identical on a host (scp) for a ro mount.
-# A set-but-missing PREDICTION_GENESIS_CSV is fatal: falling back to code-default
-# genesis while peers mint per-address would fork the chain at genesis.
-ensure_genesis() { # $1=host
-    local host="$1"
-    if [ -z "${PREDICTION_GENESIS_CSV:-}" ]; then
-        log "${host}: genesis distribution disabled (PREDICTION_GENESIS_CSV empty)"
-        return 1
-    fi
-    if [ ! -f "$PREDICTION_GENESIS_CSV" ]; then
-        die "${host}: PREDICTION_GENESIS_CSV is set but file not found: ${PREDICTION_GENESIS_CSV} — refusing to start with code-default genesis (peers would derive a different genesis hash). Unset PREDICTION_GENESIS_CSV for ceremony genesis, or fix the path"
-    fi
-    local local_sum
-    local_sum="$(sha256sum "$PREDICTION_GENESIS_CSV" | awk '{print $1}')"
-    if [ -n "${PREDICTION_GENESIS_EXPECTED_SHA256:-}" ] && [ "$local_sum" != "$PREDICTION_GENESIS_EXPECTED_SHA256" ]; then
-        die "local prediction genesis CSV sha256=${local_sum} != PREDICTION_GENESIS_EXPECTED_SHA256=${PREDICTION_GENESIS_EXPECTED_SHA256} — refusing to stage a divergent genesis"
-    fi
-    # shellcheck disable=SC2029
-    scp $SSH_OPTS -q -o StrictHostKeyChecking=accept-new "$PREDICTION_GENESIS_CSV" "${SSH_USER}@${host}:${PREDICTION_GENESIS_REMOTE}" \
-        || die "${host}: cannot stage genesis CSV"
-    remote "$host" "chmod 644 ${PREDICTION_GENESIS_REMOTE}"
-    local remote_sum
-    remote_sum="$(remote "$host" "sha256sum ${PREDICTION_GENESIS_REMOTE} | awk '{print \$1}'" 2>/dev/null || true)"
-    if [ "$remote_sum" != "$local_sum" ]; then
-        die "${host}: staged prediction genesis checksum mismatch (local=${local_sum} remote=${remote_sum:-unreadable}) — hosts would derive different genesis hashes"
-    fi
-    log "${host}: staged ${PREDICTION_GENESIS_CSV##*/} -> ${PREDICTION_GENESIS_REMOTE} (sha256=${local_sum})"
-}
-
-# Every host that mounts a genesis CSV must mount the SAME bytes: collect the
-# staged-file checksum (or MISSING) per host and refuse a divergent layout.
-# Partial presence (some hosts mount, others mint code-default) is also fatal.
-check_genesis_agreement() {
-    local i host sums=() s
-    for i in "${!HOSTS[@]}"; do
-        host="${HOSTS[$i]}"
-        if [ -n "${PREDICTION_GENESIS_CSV:-}" ]; then
-            ensure_genesis "$host"
-        fi
-        s="$(remote "$host" "sha256sum ${PREDICTION_GENESIS_REMOTE} 2>/dev/null | awk '{print \$1}'" 2>/dev/null || true)"
-        [ -n "$s" ] || s="MISSING"
-        sums+=("$s")
-        log "${host}: prediction genesis ${PREDICTION_GENESIS_REMOTE} sha256=${s}"
-    done
-    local first="${sums[0]}"
-    for s in "${sums[@]}"; do
-        if [ "$s" != "$first" ]; then
-            die "prediction genesis CSV disagreement across hosts (${sums[*]}) — refusing deploy: nodes would derive different genesis hashes. Stage one byte-identical CSV everywhere (PREDICTION_GENESIS_CSV) or remove ${PREDICTION_GENESIS_REMOTE} from all hosts for ceremony genesis"
-        fi
-    done
-    if [ -n "${PREDICTION_GENESIS_EXPECTED_SHA256:-}" ] && [ "$first" != "MISSING" ] && [ "$first" != "$PREDICTION_GENESIS_EXPECTED_SHA256" ]; then
-        die "mounted prediction genesis sha256=${first} != PREDICTION_GENESIS_EXPECTED_SHA256=${PREDICTION_GENESIS_EXPECTED_SHA256} — refusing deploy"
-    fi
-    if [ "$first" = "MISSING" ] && [ -n "${PREDICTION_GENESIS_EXPECTED_SHA256:-}" ]; then
-        die "PREDICTION_GENESIS_EXPECTED_SHA256 is set but no host stages ${PREDICTION_GENESIS_REMOTE} — refusing deploy with code-default genesis"
-    fi
-}
-
 # Hazelcast runs STANDALONE per node (all joins disabled in CachingConfig) but
 # still binds *:5701 (+auto-increment 5702.. on shared --network host hosts).
 # Nothing ever connects remotely (no members/joins), so drop off-loopback TCP
@@ -766,30 +697,6 @@ start_one() { # $1=host-index
     fi
     local bridge_env=""
     local chainl_args=""
-    # Genesis distribution: a chain minted from a per-address CSV needs that
-    # file for its WHOLE lifetime (the server recomputes the genesis at
-    # runtime), so stage when given and mount whenever present on the host —
-    # an `up` can never silently drop the mount.
-    local genesis_mount="" genesis_arg=""
-    ensure_genesis "$host" || true
-    if remote "$host" "test -f ${PREDICTION_GENESIS_REMOTE}"; then
-        genesis_mount="-v ${PREDICTION_GENESIS_REMOTE}:/genesis.csv:ro"
-        genesis_arg="-Dbigtangle.genesis.csv=/genesis.csv"
-        local gsum
-        gsum="$(remote "$host" "sha256sum ${PREDICTION_GENESIS_REMOTE} | awk '{print \$1}'" 2>/dev/null || true)"
-        if [ -n "${PREDICTION_GENESIS_EXPECTED_SHA256:-}" ] && [ "${gsum:-}" != "$PREDICTION_GENESIS_EXPECTED_SHA256" ]; then
-            die "${host} (${adv}): mounted prediction genesis sha256=${gsum:-unreadable} != PREDICTION_GENESIS_EXPECTED_SHA256 — refusing to start (genesis divergence)"
-        fi
-        if [ -z "${PREDICTION_GENESIS_CSV:-}" ]; then
-            log "WARN ${host} (${adv}): PREDICTION_GENESIS_CSV empty but a stale ${PREDICTION_GENESIS_REMOTE} is present (sha256=${gsum:-?}) — mounting it to avoid dropping the lifetime mount. Remove it from ALL hosts for ceremony genesis"
-        else
-            log "${host} (${adv}): genesis distribution mounted from ${PREDICTION_GENESIS_REMOTE} (sha256=${gsum:-?})"
-        fi
-    else
-        if [ -n "${PREDICTION_GENESIS_EXPECTED_SHA256:-}" ]; then
-            die "${host} (${adv}): PREDICTION_GENESIS_EXPECTED_SHA256 is set but ${PREDICTION_GENESIS_REMOTE} is absent — refusing to start with code-default genesis"
-        fi
-    fi
     if [ -n "$vault_pub" ]; then
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
         # The L1 PegInWatcher only mints when chainlength scheduling is active.
@@ -814,11 +721,10 @@ start_one() { # $1=host-index
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "${validator_env}" \
         "${bridge_env}" \
-        "${genesis_mount}" \
         "${keystore_mount}" \
         "${keypass_mount}" \
         "--entrypoint java ${PREDICTION_IMAGE}:${IMAGE_TAG}" \
-        "${JAVA_OPTS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} ${genesis_arg} -jar /app/app.jar" \
+        "${JAVA_OPTS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -jar /app/app.jar" \
         "--server.port=${port}" "--server.address=${PREDICTION_BIND}" "--server.net=${SERVER_NET}" \
         "--server.requester=${requester}" \
         "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${dbn}" \
@@ -955,7 +861,6 @@ cmd_up() {
             fi
         done
     fi
-    check_genesis_agreement
     pull_all
     # Rolling restart (index 0 last): at least one node keeps serving while
     # each upgraded node must pass its health gate before the next is
