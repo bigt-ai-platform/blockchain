@@ -51,9 +51,13 @@ public class OrderCrosstangleHandlerTest {
         return tx;
     }
 
+    private String chainKey() throws Exception {
+        return ChainIssuanceKey.read(ChainIssuanceKey.resourceFor(params));
+    }
+
     @Test
     public void issuanceKeyResourceParses() throws Exception {
-        String hex = ChainIssuanceKey.read(Layer1HandlerConfiguration.ISSUANCE_PUBKEY_RESOURCE);
+        String hex = chainKey();
         assertEquals(5196, hex.length());
         PQKey.fromPublicOnly(Utils.HEX.decode(hex));
     }
@@ -65,7 +69,7 @@ public class OrderCrosstangleHandlerTest {
 
     @Test
     public void unsignedMintRejected() throws Exception {
-        String hex = ChainIssuanceKey.read(Layer1HandlerConfiguration.ISSUANCE_PUBKEY_RESOURCE);
+        String hex = chainKey();
         Block b = crosstangle(mint(null));
         assertTrue(ChainIssuanceKey.handler(hex, params)
                 .checkFull(SolidityContext.builder().block(b).build()).isFailState());
@@ -73,7 +77,7 @@ public class OrderCrosstangleHandlerTest {
 
     @Test
     public void mintSignedByOtherKeyRejected() throws Exception {
-        String hex = ChainIssuanceKey.read(Layer1HandlerConfiguration.ISSUANCE_PUBKEY_RESOURCE);
+        String hex = chainKey();
         Block b = crosstangle(mint(PQKey.createNew()));
         assertTrue(ChainIssuanceKey.handler(hex, params)
                 .checkFull(SolidityContext.builder().block(b).build()).isFailState());

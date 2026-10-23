@@ -3,6 +3,7 @@ package net.bigtangle.bridge;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 import net.bigtangle.params.NetworkParameters;
 
@@ -14,6 +15,10 @@ import net.bigtangle.params.NetworkParameters;
 public final class ChainIssuanceKey {
 
     private ChainIssuanceKey() {
+    }
+
+    public static String resourceFor(NetworkParameters networkParameters) {
+        return "/" + networkParameters.getChainId().toLowerCase(Locale.ROOT) + "-issuance.pub";
     }
 
     public static String read(String resource) throws IOException {

@@ -18,8 +18,6 @@ import net.bigtangle.server.service.base.ServiceBase;
 @Configuration
 public class Layer1HandlerConfiguration {
 
-	static final String ISSUANCE_PUBKEY_RESOURCE = "/order-issuance.pub";
-
 	@Autowired
 	private NetworkParameters networkParameters;
 
@@ -27,7 +25,7 @@ public class Layer1HandlerConfiguration {
 	public void registerHandlers() throws Exception {
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_ORDER_OPEN, OrderOpenHandler::new);
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_ORDER_CANCEL, OrderCancelHandler::new);
-		String issuancePubKeyHex = ChainIssuanceKey.read(ISSUANCE_PUBKEY_RESOURCE);
+		String issuancePubKeyHex = ChainIssuanceKey.read(ChainIssuanceKey.resourceFor(networkParameters));
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CROSSTANGLE,
 				() -> ChainIssuanceKey.handler(issuancePubKeyHex, networkParameters));
 	}
