@@ -119,9 +119,7 @@ public class VoteDirectionReconcileTest extends AbstractIntegrationTest {
             att.setSourceCheckpoint(source);
             att.setTargetCheckpoint(target);
             att.setValidatorPubkey(k.getPubKey());
-            att.setBlsPubkey(net.bigtangle.server.service.RandaoService.blsPubkey(k));
-            att.setSignature(
-                    net.bigtangle.server.service.RandaoService.blsSign(k, att.getMessageHash().getBytes()));
+            net.bigtangle.server.service.AttestationSigner.sign(att, k, networkParameters);
             out.add(att);
         }
         return out;

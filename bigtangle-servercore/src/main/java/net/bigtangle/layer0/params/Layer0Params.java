@@ -39,6 +39,12 @@ public class Layer0Params extends MainNetParams {
         return 190_000L;
     }
 
+    /** Slot 21_680_000 is about 2026-10-26 11:00 UTC; before it unbound BLS keys were accepted. */
+    @Override
+    public long attestationBlsBindingSlot() {
+        return 21_680_000L;
+    }
+
     @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(

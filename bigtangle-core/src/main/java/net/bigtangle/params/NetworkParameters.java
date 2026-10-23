@@ -169,6 +169,16 @@ public abstract class NetworkParameters {
 		return Long.getLong("bigtangle.randaoRevealEndHeight", Long.MAX_VALUE);
 	}
 
+	/** Wall-clock slot from which attestations are signed with the validator's ML-DSA key instead of BLS. */
+	public long mldsaAttestationSlot() {
+		return Long.getLong("bigtangle.mldsaAttestationSlot", Long.MAX_VALUE);
+	}
+
+	/** Wall-clock slot from which a BLS attestation key must equal the validator's registered key. */
+	public long attestationBlsBindingSlot() {
+		return Long.getLong("bigtangle.attestationBlsBindingSlot", Long.MAX_VALUE);
+	}
+
 	// Token ID for System Coin
 	public static final String BIGTANGLE_TOKENID_STRING = "bc";
 	public static final byte[] BIGTANGLE_TOKENID = HEX.decode(BIGTANGLE_TOKENID_STRING);

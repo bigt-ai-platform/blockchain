@@ -337,7 +337,7 @@ public class StakeService {
                 || !net.bigtangle.server.service.RandaoService.verifyProofOfPossession(blsPubkey, pubkey, pop)) {
             return;
         }
-        ValidatorPubkeyStore.remember(pubkey, store);
+        ValidatorPubkeyStore.remember(pubkey, blsPubkey, store);
 
         Coin amount = null;
         for (TransactionOutput out : tx.getOutputs()) {
@@ -707,7 +707,7 @@ public class StakeService {
         AttestationData att2 = Json.jsonmapper().convertValue(data.get("attestation2"), AttestationData.class);
         if (att1 == null || att2 == null
                 || !Arrays.equals(att1.getValidatorPubkey(), att2.getValidatorPubkey())
-                || !att1.verifySignature() || !att2.verifySignature()) {
+                || !att1.authentic(networkParameters) || !att2.authentic(networkParameters)) {
             return; // forged / unauthenticated slashing proof — ignore
         }
         boolean doubleVote = SlashingService.isDoubleVote(att1, att2);
@@ -1305,7 +1305,7 @@ public class StakeService {
             }
             // The bonded output is freed: deleting the record makes it
             // spendable again (the bond spend check no longer sees it).
-            ValidatorPubkeyStore.remember(stake.getPubkey(), store);
+            ValidatorPubkeyStore.remember(stake.getPubkey(), stake.getBlsPubkey(), store);
             store.deleteStakeDeposit(stake.getPubkey());
             released++;
             log.info("Stake withdrawal processed: pubkey={}, amount={}",

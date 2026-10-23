@@ -84,8 +84,7 @@ public class AttestationStallReproIT extends AbstractIntegrationTest {
     }
 
     private void signAttestation(PQKey key, AttestationData att) {
-        att.setBlsPubkey(net.bigtangle.server.service.RandaoService.blsPubkey(key));
-        att.setSignature(net.bigtangle.server.service.RandaoService.blsSign(key, att.getMessageHash().getBytes()));
+        net.bigtangle.server.service.AttestationSigner.sign(att, key, networkParameters);
     }
 
     /**

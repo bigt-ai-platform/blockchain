@@ -156,9 +156,7 @@ public class RewardServiceTest extends AbstractIntegrationTest {
 			att.setTargetEpoch(0);
 			att.setBeaconBlockHash(rewardBlock3.getHash());
 			att.setValidatorPubkey(shuffleValidator.getPubKey());
-			att.setBlsPubkey(net.bigtangle.server.service.RandaoService.blsPubkey(shuffleValidator));
-			att.setSignature(net.bigtangle.server.service.RandaoService.blsSign(shuffleValidator,
-					att.getMessageHash().getBytes()));
+			net.bigtangle.server.service.AttestationSigner.sign(att, shuffleValidator, networkParameters);
 			ghostService.processAttestation(att, store);
 			// add many times to get chain out of order
 			for (Block b : blocksAddedAll)

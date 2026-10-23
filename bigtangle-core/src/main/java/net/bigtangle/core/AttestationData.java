@@ -66,7 +66,8 @@ public class AttestationData {
      * a validator or influence justification.
      */
     public boolean verifySignature() {
-        if (signature == null || signature.length == 0 || blsPubkey == null || blsPubkey.length != 48) {
+        if (signature == null || signature.length == 0 || validatorPubkey == null
+                || (blsPubkey != null && blsPubkey.length != 48)) {
             return false;
         }
         // Pure function of (message, signature): the same attestation is checked by
@@ -100,7 +101,40 @@ public class AttestationData {
     private static final int VERDICT_CACHE_MAX = 262_144;
 
     private boolean verifyUncached() {
+        if (blsPubkey == null) {
+            try {
+                return net.bigtangle.crypto.pq.PQScriptUtils.verifyPQ(
+                        PQKey.fromPublicOnly(validatorPubkey).getPublicKeyBytes(), signature, getMessageHash());
+            } catch (Exception e) {
+                return false;
+            }
+        }
         return net.bigtangle.crypto.BlsVerify.verify(blsPubkey, getMessageHash().getBytes(), signature);
+    }
+
+    /**
+     * Consensus check: the signature scheme must be the one active at this slot
+     * (BLS before, ML-DSA by the validator key after), a BLS key must be the one
+     * the validator registered, and the signature must verify.
+     */
+    public boolean authentic(net.bigtangle.params.NetworkParameters params) {
+        if (validatorPubkey == null) {
+            return false;
+        }
+        if (slot >= params.mldsaAttestationSlot()) {
+            if (blsPubkey != null) {
+                return false;
+            }
+        } else {
+            if (blsPubkey == null) {
+                return false;
+            }
+            if (slot >= params.attestationBlsBindingSlot()
+                    && !java.util.Arrays.equals(ValidatorPubkeyIndex.registeredBls(validatorPubkey), blsPubkey)) {
+                return false;
+            }
+        }
+        return verifySignature();
     }
     public long getEpoch() { return epoch; }
     public void setEpoch(long e) { this.epoch = e; }

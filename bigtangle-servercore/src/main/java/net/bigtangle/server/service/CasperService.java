@@ -1250,7 +1250,20 @@ public class CasperService {
 
     /** Verifies the attestation signature against the declared validator pubkey. */
     public boolean verifyAttestation(AttestationData att) {
-        return att != null && att.verifySignature();
+        return att != null && att.authentic(networkParameters);
+    }
+
+    /** Chain policy for the static embedded-attestation walks; unset outside Spring (plain signature check). */
+    private static volatile NetworkParameters attestationPolicy;
+
+    @jakarta.annotation.PostConstruct
+    void initAttestationPolicy() {
+        attestationPolicy = networkParameters;
+    }
+
+    static boolean authentic(AttestationData att) {
+        NetworkParameters p = attestationPolicy;
+        return p != null ? att.authentic(p) : att.verifySignature();
     }
 
     /**
@@ -2029,7 +2042,7 @@ public class CasperService {
             Sha256Hash key = att.verdictKey();
             Boolean ok = EMBED_SIG_VERDICTS.get(key);
             if (ok == null) {
-                ok = att.verifySignature();
+                ok = authentic(att);
                 if (!ok) {
                     log.warn("EMBEDDED ATTESTATION FORGED/INVALID: pubkey={} slot={} — excluded from consensus",
                             Utils.HEX.encode(att.getValidatorPubkey() == null ? new byte[0] : att.getValidatorPubkey()),

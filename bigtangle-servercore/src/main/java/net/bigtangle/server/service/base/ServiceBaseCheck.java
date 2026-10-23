@@ -850,7 +850,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// Both attestations must be AUTHENTICATED, otherwise anyone could
 			// forge two unsigned attestations with a victim's pubkey and slash
 			// the victim on every node.
-			if (!att1.verifySignature() || !att2.verifySignature()) {
+			if (!att1.authentic(networkParameters) || !att2.authentic(networkParameters)) {
 				throw new BlockStoreException("SLASHING proof attestations are not authenticated");
 			}
 			boolean doubleVote = net.bigtangle.server.service.SlashingService.isDoubleVote(att1, att2);
@@ -1178,7 +1178,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			if (sd.getAttestations() != null) {
 				for (AttestationData a : sd.getAttestations()) {
-					if (a == null || !a.verifySignature()) {
+					if (a == null || !a.authentic(networkParameters)) {
 						return false;
 					}
 				}

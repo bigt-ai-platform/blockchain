@@ -8,6 +8,8 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
 
+import net.bigtangle.bridge.BridgeConfiguration;
+import net.bigtangle.bridge.ChainIssuanceKey;
 import net.bigtangle.core.BlockType;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.server.service.base.ServiceBase;
@@ -20,9 +22,15 @@ public class SocialHandlerConfiguration {
     @Autowired
     private NetworkParameters networkParameters;
 
+    @Autowired
+    private BridgeConfiguration bridgeConfiguration;
+
     @PostConstruct
     public void registerHandlers() throws Exception {
-        String issuancePubKeyHex = readIssuancePubKey();
+        // Main chains validate against the key shipped with the build; a TEST
+        // chain takes the configured bridge key instead (see ChainIssuanceKey).
+        String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,
+                bridgeConfiguration.getIssuancePubKeyHex());
         ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CROSSTANGLE,
                 () -> new SocialCrosstangleHandler(issuancePubKeyHex, networkParameters));
     }

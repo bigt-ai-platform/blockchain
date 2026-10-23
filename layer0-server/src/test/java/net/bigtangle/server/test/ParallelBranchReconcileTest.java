@@ -107,8 +107,7 @@ public class ParallelBranchReconcileTest extends AbstractIntegrationTest {
         att.setTargetEpoch(0);
         att.setBeaconBlockHash(head);
         att.setValidatorPubkey(k.getPubKey());
-        att.setBlsPubkey(net.bigtangle.server.service.RandaoService.blsPubkey(k));
-        att.setSignature(net.bigtangle.server.service.RandaoService.blsSign(k, att.getMessageHash().getBytes()));
+        net.bigtangle.server.service.AttestationSigner.sign(att, k, networkParameters);
         ghostService.processAttestation(att, store);
     }
 

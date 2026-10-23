@@ -5,6 +5,7 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
 
+import net.bigtangle.bridge.BridgeConfiguration;
 import net.bigtangle.bridge.ChainIssuanceKey;
 import net.bigtangle.core.BlockType;
 import net.bigtangle.params.NetworkParameters;
@@ -21,6 +22,9 @@ public class Layer1HandlerConfiguration {
 	@Autowired
 	private NetworkParameters networkParameters;
 
+	@Autowired
+	private BridgeConfiguration bridgeConfiguration;
+
 	@PostConstruct
 	public void registerHandlers() throws Exception {
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_ORDER_OPEN, OrderOpenHandler::new);
@@ -31,7 +35,8 @@ public class Layer1HandlerConfiguration {
 				net.bigtangle.l1.prediction.handler.PredictionContractEventHandler::new);
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
 				net.bigtangle.l1.prediction.handler.PredictionContractEventCancelHandler::new);
-		String issuancePubKeyHex = ChainIssuanceKey.read(ChainIssuanceKey.resourceFor(networkParameters));
+		String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,
+				bridgeConfiguration.getIssuancePubKeyHex());
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CROSSTANGLE,
 				() -> ChainIssuanceKey.handler(issuancePubKeyHex, networkParameters));
 	}

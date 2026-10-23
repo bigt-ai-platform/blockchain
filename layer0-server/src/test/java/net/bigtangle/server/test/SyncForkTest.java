@@ -123,8 +123,7 @@ public class SyncForkTest extends AbstractIntegrationTest {
         att.setTargetEpoch(0);
         att.setBeaconBlockHash(head);
         att.setValidatorPubkey(k.getPubKey());
-        att.setBlsPubkey(net.bigtangle.server.service.RandaoService.blsPubkey(k));
-        att.setSignature(net.bigtangle.server.service.RandaoService.blsSign(k, att.getMessageHash().getBytes()));
+        net.bigtangle.server.service.AttestationSigner.sign(att, k, networkParameters);
         ghostService.processAttestation(att, store);
     }
 
@@ -450,9 +449,7 @@ public class SyncForkTest extends AbstractIntegrationTest {
         att.setSourceCheckpoint(source);
         att.setTargetCheckpoint(target);
         att.setValidatorPubkey(key.getPubKey());
-        att.setBlsPubkey(net.bigtangle.server.service.RandaoService.blsPubkey(key));
-        att.setSignature(
-                net.bigtangle.server.service.RandaoService.blsSign(key, att.getMessageHash().getBytes()));
+        net.bigtangle.server.service.AttestationSigner.sign(att, key, networkParameters);
         return att;
     }
 

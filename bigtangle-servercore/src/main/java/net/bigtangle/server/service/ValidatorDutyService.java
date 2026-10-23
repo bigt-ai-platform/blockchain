@@ -699,10 +699,13 @@ public class ValidatorDutyService {
                     : casperService.ensureCheckpoint(0, store).getBlockHash());
             att.setTargetCheckpoint(targetCheckpoint);
             att.setValidatorPubkey(validatorKey.getPubKey());
+            boolean mldsa = slot >= networkParameters.mldsaAttestationSlot();
             // BLS key (deterministically derived from the ML-DSA seed, registered
             // in the STAKE deposit) so attestations verify against the on-chain
             // key and can be aggregated.
-            att.setBlsPubkey(RandaoService.blsPubkey(validatorKey));
+            if (!mldsa) {
+                att.setBlsPubkey(RandaoService.blsPubkey(validatorKey));
+            }
 
             // SAME-EPOCH / REGRESSION ABSTENTION: a reorg can roll the chain
             // back (target/source epoch regression) or change a boundary the
@@ -729,9 +732,10 @@ public class ValidatorDutyService {
             }
             recordAttested(slot, beaconHead, targetCheckpoint, store);
 
-            // BLS signature covers the FULL attestation message (slot, epoch,
+            // The signature covers the FULL attestation message (slot, epoch,
             // checkpoints, head, pubkeys), so it is verifiable end-to-end.
-            byte[] sig = RandaoService.blsSign(validatorKey, att.getMessageHash().getBytes());
+            byte[] sig = mldsa ? validatorKey.sign(att.getMessageHash()).serialize()
+                    : RandaoService.blsSign(validatorKey, att.getMessageHash().getBytes());
             att.setSignature(sig);
 
             casperService.processVote(att, store);

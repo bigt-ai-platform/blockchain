@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 import net.bigtangle.params.NetworkParameters;
+import net.bigtangle.params.TestParams;
 
 /**
  * An L1 chain's mint-authorizing issuance pubkey shipped with the build, so
@@ -34,5 +35,29 @@ public final class ChainIssuanceKey {
         BridgeConfiguration chainRules = new BridgeConfiguration();
         chainRules.setIssuancePubKeyHex(issuancePubKeyHex);
         return new L1CrosstangleHandler(chainRules, networkParameters);
+    }
+
+    /**
+     * Resolves the mint-authorizing key for the running chain.
+     *
+     * <p>A MAIN chain always uses the key shipped with the build, so no node can
+     * disagree with the others about which mints are valid regardless of its own
+     * bridge settings.</p>
+     *
+     * <p>A TEST chain ({@link TestParams} and the per-chain test params built on
+     * it) has no production issuance secret to match — the shipped key belongs to
+     * an operator-held key the test harness does not have. There an explicitly
+     * configured {@code bridge.issuancePubKeyHex} wins, which is what the
+     * fulltest/e2e harnesses use to sign their own peg-ins with a deterministic
+     * key. Every node in such a harness receives the same value, so the chain
+     * still agrees on the key.</p>
+     */
+    public static String resolve(NetworkParameters networkParameters, String configuredPubKeyHex)
+            throws IOException {
+        if (networkParameters instanceof TestParams && configuredPubKeyHex != null
+                && !configuredPubKeyHex.isBlank()) {
+            return configuredPubKeyHex.trim();
+        }
+        return read(resourceFor(networkParameters));
     }
 }
