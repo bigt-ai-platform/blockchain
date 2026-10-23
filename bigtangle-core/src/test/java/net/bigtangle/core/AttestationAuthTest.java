@@ -1,5 +1,6 @@
 package net.bigtangle.core;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -82,5 +83,30 @@ public class AttestationAuthTest {
         a.setSignature(new byte[96]);
         // BLS era, binding on from slot 0: the key is not the validator's registered one.
         assertFalse(a.authentic(params(Long.MAX_VALUE)));
+    }
+
+    @Test
+    public void perEpochVoteOnlyAtAssignedSlot() {
+        PQKey v = PQKey.createNew();
+        MainNetParams p = new MainNetParams() {
+            @Override
+            public long mldsaAttestationSlot() {
+                return 0L;
+            }
+
+            @Override
+            public long epochAttestationSlot() {
+                return 0L;
+            }
+        };
+        long spe = p.getSlotsPerEpoch();
+        long epoch = 125;
+        long assigned = AttestationData.assignedSlot(v.getPubKey(), epoch, spe);
+        assertTrue(assigned >= epoch * spe && assigned < (epoch + 1) * spe);
+        for (long s = epoch * spe; s < (epoch + 1) * spe; s++) {
+            AttestationData a = attestation(s, v);
+            a.setSignature(v.sign(a.getMessageHash()).serialize());
+            assertEquals(s == assigned, a.authentic(p), "slot " + s);
+        }
     }
 }

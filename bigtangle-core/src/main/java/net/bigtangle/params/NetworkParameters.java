@@ -179,6 +179,11 @@ public abstract class NetworkParameters {
 		return Long.getLong("bigtangle.attestationBlsBindingSlot", Long.MAX_VALUE);
 	}
 
+	/** Wall-clock slot from which each validator attests once per epoch, at its assigned slot. */
+	public long epochAttestationSlot() {
+		return Long.getLong("bigtangle.epochAttestationSlot", Long.MAX_VALUE);
+	}
+
 	// Token ID for System Coin
 	public static final String BIGTANGLE_TOKENID_STRING = "bc";
 	public static final byte[] BIGTANGLE_TOKENID = HEX.decode(BIGTANGLE_TOKENID_STRING);

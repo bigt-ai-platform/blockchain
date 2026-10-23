@@ -874,6 +874,9 @@ public class SlotService {
         // Inclusion commitment: commit the full attestation set the proposer
         // includes, plus a deterministic root over it in the signed SlotData.
         List<AttestationData> includedAttestations = casperService.getAttestationsForSlot(slot, store);
+        if (slot >= networkParameters.epochAttestationSlot()) {
+            includedAttestations = casperService.notYetEmbedded(includedAttestations, prevRewardHash, store);
+        }
         slotData.setAttestationRoot(casperService.computeAttestationRoot(includedAttestations));
         slotData.setAttestations(includedAttestations);
         if (getSlotInEpoch(slot) == 0) {

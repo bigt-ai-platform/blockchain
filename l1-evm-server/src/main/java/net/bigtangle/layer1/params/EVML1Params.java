@@ -42,6 +42,11 @@ public class EVML1Params extends MainNetParams {
 	}
 
 	@Override
+	public long epochAttestationSlot() {
+		return 0L;
+	}
+
+	@Override
 	public EnumSet<BlockType> getAllowedBlockTypes() {
 		return EnumSet.of(
 				BlockType.BLOCKTYPE_INITIAL,

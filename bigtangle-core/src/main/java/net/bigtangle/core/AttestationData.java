@@ -134,7 +134,23 @@ public class AttestationData {
                 return false;
             }
         }
+        long spe = params.getSlotsPerEpoch();
+        if (slot >= params.epochAttestationSlot() && slot != assignedSlot(validatorPubkey, slot / spe, spe)) {
+            return false;
+        }
         return verifySignature();
+    }
+
+    /** The single slot of {@code epoch} at which a validator attests once attestations are per-epoch. */
+    public static long assignedSlot(byte[] validatorPubkey, long epoch, long slotsPerEpoch) {
+        byte[] seed = new byte[validatorPubkey.length + 8];
+        System.arraycopy(validatorPubkey, 0, seed, 0, validatorPubkey.length);
+        for (int i = 0; i < 8; i++) {
+            seed[validatorPubkey.length + i] = (byte) (epoch >>> (56 - 8 * i));
+        }
+        byte[] h = Sha256Hash.of(seed).getBytes();
+        long r = ((h[0] & 0xffL) << 24 | (h[1] & 0xffL) << 16 | (h[2] & 0xffL) << 8 | (h[3] & 0xffL)) % slotsPerEpoch;
+        return epoch * slotsPerEpoch + r;
     }
     public long getEpoch() { return epoch; }
     public void setEpoch(long e) { this.epoch = e; }

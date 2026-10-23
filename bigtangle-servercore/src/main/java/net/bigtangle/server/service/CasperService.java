@@ -1406,6 +1406,43 @@ public class CasperService {
     }
 
     /**
+     * Drops votes already embedded in the reward chain ending at {@code parentBeacon}
+     * (within the carry window), so a per-epoch vote is carried on chain once.
+     */
+    public List<AttestationData> notYetEmbedded(List<AttestationData> atts, Sha256Hash parentBeacon,
+            BlockStoreInterface store) {
+        if (atts == null || atts.isEmpty() || parentBeacon == null) {
+            return atts;
+        }
+        Set<Sha256Hash> onChain = new HashSet<>();
+        try {
+            Sha256Hash cursor = parentBeacon;
+            Set<Sha256Hash> visited = new HashSet<>();
+            for (long n = 0; cursor != null && visited.add(cursor) && n < EMBED_CARRY_SLOTS; n++) {
+                Block b = store.get(cursor);
+                if (b == null || b.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+                    break;
+                }
+                for (AttestationData a : embeddedAttestationsOf(b)) {
+                    onChain.add(a.getMessageHash());
+                }
+                net.bigtangle.core.RewardInfo ri = new net.bigtangle.core.RewardInfo()
+                        .parseChecked(b.getTransactions().get(0).getData());
+                cursor = ri != null ? ri.getPrevRewardHash() : null;
+            }
+        } catch (Exception e) {
+            log.debug("Failed to read embedded attestations below {}", parentBeacon, e);
+        }
+        List<AttestationData> out = new ArrayList<>(atts.size());
+        for (AttestationData a : atts) {
+            if (!onChain.contains(a.getMessageHash())) {
+                out.add(a);
+            }
+        }
+        return out;
+    }
+
+    /**
      * Bounds per-(validator, target-epoch) vote records during finality stalls:
      * votes whose target epoch is older than this window past the evaluated
      * epoch can no longer contribute to a live checkpoint, so they are pruned to

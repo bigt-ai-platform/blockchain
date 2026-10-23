@@ -563,6 +563,10 @@ public class ValidatorDutyService {
     }
 
     private void attest(long slot, long epoch) throws Exception {
+        if (slot >= networkParameters.epochAttestationSlot() && slot != AttestationData.assignedSlot(
+                validatorKey.getPubKey(), epoch, networkParameters.getSlotsPerEpoch())) {
+            return;
+        }
         BlockStoreInterface store = storeService.getStore();
         try {
             // Do not attest before this validator's deposit is ACTIVE (the

@@ -33,6 +33,13 @@ public class SocialL1Params extends MainNetParams {
     @Override
     public long attestationBlsBindingSlot() { return 21_680_000L; }
 
+    /** Slot 21_725_000 is about 2026-11-02 05:00 UTC: ML-DSA attestations, once per epoch. */
+    @Override
+    public long mldsaAttestationSlot() { return 21_725_000L; }
+
+    @Override
+    public long epochAttestationSlot() { return 21_725_000L; }
+
     @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(
