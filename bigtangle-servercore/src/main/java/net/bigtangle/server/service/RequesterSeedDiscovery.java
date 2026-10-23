@@ -21,6 +21,7 @@ import net.bigtangle.p2p.NodeRecord;
 import net.bigtangle.p2p.PeerManager;
 import net.bigtangle.p2p.PeerScore;
 import net.bigtangle.params.NetworkParameters;
+import net.bigtangle.response.ServerInfo;
 import net.bigtangle.server.config.ServerConfiguration;
 
 /**
@@ -60,6 +61,15 @@ public class RequesterSeedDiscovery implements DisposableBean {
     private volatile Set<String> requesters = new LinkedHashSet<>();
     // Peer URL -> pruned-below chain length from its getChainNumber probe (0 = full history).
     private final Map<String, Long> prunedChainLength = new ConcurrentHashMap<>();
+    // Peer URL -> time of its last successful getChainNumber probe.
+    private final Map<String, Long> lastProbeMillis = new ConcurrentHashMap<>();
+
+    /** Only peers probed this recently are shared with other nodes. */
+    static final long SHARE_FRESH_MS = TimeUnit.MINUTES.toMillis(10);
+    static final int SHARE_MAX = 100;
+    /** Peer lists fetched per refresh, and new URLs accepted from them. */
+    static final int EXCHANGE_PEERS = 5;
+    static final int EXCHANGE_MAX_NEW = 50;
     private Thread refresher;
     private volatile boolean running = true;
 
@@ -136,6 +146,26 @@ public class RequesterSeedDiscovery implements DisposableBean {
                     }
                 }
             }
+            // Peer exchange: verified peers of nodes we already know, so discovery
+            // keeps working when every registry is down. Candidates only; sync
+            // still checks each one's chain and history.
+            int exchanged = 0;
+            List<String> known = new ArrayList<>(requesters);
+            for (int i = 0; i < Math.min(EXCHANGE_PEERS, known.size()) && exchanged < EXCHANGE_MAX_NEW; i++) {
+                try {
+                    for (String url : ServerInfoClient.activeUrlsForChain(
+                            ServerInfoClient.list(known.get(i)), serverConfiguration.getChain())) {
+                        if (exchanged >= EXCHANGE_MAX_NEW) {
+                            break;
+                        }
+                        if (url.matches("(?i)^https?://\\S+$") && found.add(url.trim())) {
+                            exchanged++;
+                        }
+                    }
+                } catch (Exception e) {
+                    log.debug("peer list from {} failed: {}", known.get(i), e.getMessage());
+                }
+            }
             // Peers from UDP discovery, best score first — they join last so
             // the deterministic seeds keep failover priority.
             if (peerManager != null) {
@@ -205,6 +235,40 @@ public class RequesterSeedDiscovery implements DisposableBean {
     /** Records a peer's advertised pruned-below chain length (0 = full history). */
     public void recordPrunedChainLength(String server, long chainLength) {
         prunedChainLength.put(server.trim(), chainLength);
+        lastProbeMillis.put(server.trim(), System.currentTimeMillis());
+    }
+
+    /**
+     * Peers that answered a getChainNumber probe within {@link #SHARE_FRESH_MS},
+     * plus this node's own public URL, in the registry's {@code ServerInfo} form.
+     */
+    public List<ServerInfo> verifiedPeers() {
+        List<ServerInfo> out = new ArrayList<>();
+        String chain = serverConfiguration.getChain();
+        String self = serverConfiguration.getServerurl();
+        if (self != null && !self.isBlank()) {
+            out.add(serverInfo(self.trim(), chain, serverConfiguration.isPrunedServermode()));
+        }
+        long cutoff = System.currentTimeMillis() - SHARE_FRESH_MS;
+        for (Map.Entry<String, Long> e : lastProbeMillis.entrySet()) {
+            if (out.size() >= SHARE_MAX) {
+                break;
+            }
+            if (e.getValue() >= cutoff && !e.getKey().equals(self == null ? null : self.trim())) {
+                out.add(serverInfo(e.getKey(), chain, prunedChainLength.getOrDefault(e.getKey(), 0L) > 0));
+            }
+        }
+        return out;
+    }
+
+    private static ServerInfo serverInfo(String url, String chain, boolean pruned) {
+        ServerInfo s = new ServerInfo();
+        s.setUrl(url);
+        s.setServertype("bigtangle");
+        s.setChain(chain);
+        s.setServermode(pruned ? "fullpruned" : "fullnode");
+        s.setStatus("active");
+        return s;
     }
 
     /** The peer's pruned-below chain length, or null if it was never probed. */

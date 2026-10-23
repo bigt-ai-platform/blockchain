@@ -71,6 +71,61 @@ public class RequesterSeedDiscoveryTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    public void verifiedPeersListSelfAndFreshlyProbedPeers() throws Exception {
+        RequesterSeedDiscovery d = discovery("http://a:1", params(new String[0], new String[0]));
+        ServerConfiguration c = (ServerConfiguration) get(d, "serverConfiguration");
+        c.setServerurl("https://self.example");
+        c.setChain("L0");
+        d.recordPrunedChainLength("http://full:2", 0);
+        d.recordPrunedChainLength("http://pruned:3", 5000);
+        d.recordPrunedChainLength("http://stale:4", 0);
+        ((java.util.Map<String, Long>) get(d, "lastProbeMillis")).put("http://stale:4",
+                System.currentTimeMillis() - RequesterSeedDiscovery.SHARE_FRESH_MS - 1);
+
+        java.util.Map<String, String> modes = new java.util.HashMap<>();
+        for (net.bigtangle.response.ServerInfo s : d.verifiedPeers()) {
+            assertEquals("L0", s.getChain());
+            modes.put(s.getUrl(), s.getServermode());
+        }
+        assertEquals(java.util.Map.of("https://self.example", "fullnode", "http://full:2", "fullnode",
+                "http://pruned:3", "fullpruned"), modes);
+    }
+
+    @Test
+    public void peerExchangeAddsVerifiedPeersOfKnownNodes() throws Exception {
+        com.sun.net.httpserver.HttpServer peer = com.sun.net.httpserver.HttpServer
+                .create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        byte[] body = ("{\"serverInfoList\":[{\"url\":\"http://learned:9\",\"chain\":\"L0\",\"status\":\"active\"},"
+                + "{\"url\":\"http://other-chain:9\",\"chain\":\"SOCIAL\",\"status\":\"active\"},"
+                + "{\"url\":\"file:///etc/passwd\",\"chain\":\"L0\",\"status\":\"active\"}]}")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        peer.createContext("/serverinfolist", ex -> {
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, body.length);
+            ex.getResponseBody().write(body);
+            ex.close();
+        });
+        peer.start();
+        try {
+            String peerUrl = "http://127.0.0.1:" + peer.getAddress().getPort();
+            RequesterSeedDiscovery d = discovery(null, params(new String[] { peerUrl }, new String[0]));
+            ((ServerConfiguration) get(d, "serverConfiguration")).setChain("L0");
+            d.refresh();
+            d.refresh();
+            assertEquals(List.of(peerUrl, "http://learned:9"), d.getRequesters());
+        } finally {
+            peer.stop(0);
+        }
+    }
+
+    private static Object get(Object target, String name) throws Exception {
+        Field f = target.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(target);
+    }
+
+    @Test
     public void blankConfigFallsBackToServerSeeds() throws Exception {
         RequesterSeedDiscovery d = discovery(null, params(new String[] { "5.6.7.8:8081" }, new String[0]));
         d.refresh();
