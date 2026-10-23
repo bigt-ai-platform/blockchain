@@ -273,7 +273,15 @@ public interface BlockStoreInterface {
 
 	void prunedClosedOrders(Long timeInSeconds) throws BlockStoreException;
 
-	void prunedBlocks(Long heigth, Long chain) throws BlockStoreException;
+	/**
+	 * Blanks the block bytes (row and metadata stay) of confirmed TRANSFER and
+	 * BEACON blocks with {@code fromChainLength <= chainlength < belowChainLength}.
+	 * Returns the number of rows pruned.
+	 */
+	int pruneBlockBytes(long fromChainLength, long belowChainLength) throws BlockStoreException;
+
+	/** True when the block row exists but its bytes were pruned. */
+	boolean isBlockPruned(Sha256Hash hash) throws BlockStoreException;
 
 	TXReward getMaxConfirmedReward() throws BlockStoreException;
 

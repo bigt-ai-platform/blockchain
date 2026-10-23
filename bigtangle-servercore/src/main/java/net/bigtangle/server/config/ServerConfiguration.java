@@ -268,6 +268,9 @@ public class ServerConfiguration {
      * "fullpruned" (periodically cleans up old data).
      */
     private String servermode="fullnode";
+
+    /** In fullpruned mode: chain lengths below the finalized checkpoint whose block bytes are kept. */
+    private long pruneKeepChainLength = 2000;
     
 
     
@@ -318,7 +321,7 @@ public class ServerConfiguration {
      * @return true if server is in fullpruned mode, false for fullnode mode
      */
     public boolean isPrunedServermode() {
-       return "fullpruned".equals(servermode);
+       return "fullpruned".equalsIgnoreCase(servermode);
     }
     /**
      * Gets the server's requester identifier used in peer-to-peer communication.
@@ -656,6 +659,14 @@ public class ServerConfiguration {
 
     public void setServermode(String servermode) {
         this.servermode = servermode;
+    }
+
+    public long getPruneKeepChainLength() {
+        return pruneKeepChainLength;
+    }
+
+    public void setPruneKeepChainLength(long pruneKeepChainLength) {
+        this.pruneKeepChainLength = pruneKeepChainLength;
     }
 
 

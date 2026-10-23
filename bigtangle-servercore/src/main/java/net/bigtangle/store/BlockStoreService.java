@@ -208,6 +208,9 @@ public class BlockStoreService {
 	 */
 	public void addFromSync(Block block, boolean allowUnsolid, BlockStoreInterface store) throws BlockStoreException {
 		checkAllowedBlockType(block);
+		if (alreadyPruned(block, store)) {
+			return;
+		}
 		if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
 			// A BLOCKTYPE_INITIAL block is a chain root: it is created locally
 			// at store init (createNewStore) without verification, and by
@@ -245,6 +248,9 @@ public class BlockStoreService {
 
 		// Layer scoping: only accept block types allowed on this chain.
 		checkAllowedBlockType(block);
+		if (alreadyPruned(block, store)) {
+			return false;
+		}
 
 		// Check the block is formally valid
 		block.verifyHeader();
@@ -699,6 +705,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		}
 	}
 
+	/** A pruned block is finalized history; re-connecting it could re-insert pruned outputs. */
+	private boolean alreadyPruned(Block block, BlockStoreInterface store) throws BlockStoreException {
+		return serverConfiguration.isPrunedServermode() && store.isBlockPruned(block.getHash());
+	}
+
 	public boolean addNonChain(Block block, boolean allowUnsolid, BlockStoreInterface blockStore)
 			throws BlockStoreException {
 		return addNonChain(block, allowUnsolid, blockStore, false);
@@ -716,6 +727,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// ingestion path (gossip, sync, batch, local save) reaches this method,
 		// so the allow-set gate is enforced on all of them.
 		checkAllowedBlockType(block);
+		if (alreadyPruned(block, blockStore)) {
+			return false;
+		}
 		if (!batch) {
 			block.verifyHeader();
 			block.verifyTransactions();

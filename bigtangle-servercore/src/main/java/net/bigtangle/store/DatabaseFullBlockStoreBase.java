@@ -900,6 +900,17 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		}
 	}
 
+	/** Pruned rows keep their metadata but carry zero-length block bytes. */
+	protected static boolean isPrunedBytes(byte[] raw) {
+		return raw == null || raw.length == 0;
+	}
+
+	/** The block in the result set's {@code block} column, or null when pruned. */
+	protected Block parseStoredBlock(ResultSet rs) throws SQLException, IOException {
+		byte[] raw = rs.getBytes("block");
+		return isPrunedBytes(raw) ? null : params.getDefaultSerializer().makeZippedBlock(raw);
+	}
+
 	protected void putUpdateStoredBlock(Block block, BlockEvaluation blockEvaluation) throws SQLException {
 		try {
 			PreparedStatement s = getConnection().prepareStatement(INSERT_BLOCKS_SQL);
@@ -975,7 +986,7 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			if (!results.next()) {
 				return null;
 			}
-			return params.getDefaultSerializer().makeZippedBlock(results.getBytes("block"));
+			return parseStoredBlock(results);
 
 		} catch (Exception e) {
 			throw new BlockStoreException(e);
@@ -993,9 +1004,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			if (!results.next()) {
 				return null;
 			}
-			// Parse it.
-
-			return results.getBytes(2);
+			byte[] raw = results.getBytes(2);
+			return isPrunedBytes(raw) ? null : raw;
 
 		} catch (Exception e) {
 			throw new BlockStoreException(e);
@@ -1016,7 +1026,10 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			s.setLong(4, end);
 			ResultSet results = s.executeQuery();
 			while (results.next()) {
-				re.add(results.getBytes("block"));
+				byte[] raw = results.getBytes("block");
+				if (!isPrunedBytes(raw)) {
+					re.add(raw);
+				}
 			}
 			return re;
 		} catch (Exception ex) {
@@ -1047,7 +1060,10 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			s.setInt(3, limit);
 			ResultSet results = s.executeQuery();
 			while (results.next()) {
-				re.add(results.getBytes("block"));
+				byte[] raw = results.getBytes("block");
+				if (!isPrunedBytes(raw)) {
+					re.add(raw);
+				}
 			}
 			return re;
 		} catch (Exception ex) {
@@ -1107,8 +1123,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			ResultSet resultSet = s.executeQuery();
 			while (resultSet.next()) {
 				BlockEvaluation blockEvaluation = setBlockEvaluationNumber(resultSet);
-				Block block = params.getDefaultSerializer().makeZippedBlockStream(resultSet.getBinaryStream("block"));
-				if (verifyHeader(block)) {
+				Block block = parseStoredBlock(resultSet);
+				if (block != null && verifyHeader(block)) {
 					storedBlocks.add(new BlockWrap(block, blockEvaluation, params));
 				}
 			}
@@ -1986,8 +2002,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			}
 			BlockEvaluation blockEvaluation = setBlockEvaluation(resultSet);
 
-			Block block = params.getDefaultSerializer().makeZippedBlockStream(resultSet.getBinaryStream("block"));
-			return new BlockWrap(block, blockEvaluation, params);
+			Block block = parseStoredBlock(resultSet);
+			return block == null ? null : new BlockWrap(block, blockEvaluation, params);
 		} catch (Exception ex) {
 			throw new BlockStoreException(ex);
 		}
@@ -2015,8 +2031,10 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 				List<BlockWrap> result = new ArrayList<>(hashes.size());
 				while (resultSet.next()) {
 					BlockEvaluation blockEvaluation = setBlockEvaluation(resultSet);
-					Block block = params.getDefaultSerializer().makeZippedBlockStream(resultSet.getBinaryStream("block"));
-					result.add(new BlockWrap(block, blockEvaluation, params));
+					Block block = parseStoredBlock(resultSet);
+					if (block != null) {
+						result.add(new BlockWrap(block, blockEvaluation, params));
+					}
 				}
 				return result;
 			}
@@ -2096,8 +2114,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			while (resultSet.next()) {
 				BlockEvaluation blockEvaluation = setBlockEvaluation(resultSet);
 
-				Block block = params.getDefaultSerializer().makeZippedBlockStream(resultSet.getBinaryStream("block"));
-				if (verifyHeader(block))
+				Block block = parseStoredBlock(resultSet);
+				if (block != null && verifyHeader(block))
 					storedBlockHashes.add(new BlockWrap(block, blockEvaluation, params));
 			}
 			return storedBlockHashes;
@@ -2139,8 +2157,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			while (resultSet.next()) {
 				BlockEvaluation blockEvaluation = setBlockEvaluation(resultSet);
 
-				Block block = params.getDefaultSerializer().makeZippedBlockStream(resultSet.getBinaryStream("block"));
-				if (verifyHeader(block))
+				Block block = parseStoredBlock(resultSet);
+				if (block != null && verifyHeader(block))
 					blocksByDescendingHeight.add(new BlockWrap(block, blockEvaluation, params));
 			}
 			return blocksByDescendingHeight;

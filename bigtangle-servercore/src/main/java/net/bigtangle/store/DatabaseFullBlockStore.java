@@ -1984,40 +1984,35 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	/*
-	 * remove the blocks, only if : 1) there is no unspent transaction related to
-	 * the block 2) this block is outside the cutoff height, reorg is possible 3)
-	 * the spenderblock is outside the cutoff height, reorg is possible
+	 * Only TRANSFER and BEACON bytes are pruned: other types (tokens, stake,
+	 * orders, contracts, crosstangle) are re-read by later validation.
 	 */
 	@Override
-	public void prunedBlocks(Long height, Long chain) throws BlockStoreException {
-
-		PreparedStatement preparedStatement;
-		try (PreparedStatement deleteStatement = getConnection()
-				.prepareStatement(" delete FROM blocks WHERE" + "   hash  = ? ")) {
-
-			preparedStatement = getConnection()
-					.prepareStatement("  select distinct( blocks.hash) from  blocks  , outputs "
-							+ " where spenderblockhash = blocks.hash    "
-							+ "  and blocks.chainlength < ? and blocks.chainlength > 0  " + " and ( blocks.blocktype = '"
-							+ BlockType.BLOCKTYPE_TRANSFER.name() + "' or blocks.blocktype = '"
-							+ BlockType.BLOCKTYPE_ORDER_OPEN.name() + "' or blocks.blocktype = '"
-							+ BlockType.BLOCKTYPE_BEACON.name() + "'  ) limit 1000 ");
-			// preparedStatement.setLong(1, height);
-			preparedStatement.setLong(1, chain);
-
-			ResultSet resultSet = preparedStatement.executeQuery();
-			while (resultSet.next()) {
-				deleteStatement.setBytes(1, resultSet.getBytes(1));
-				deleteStatement.addBatch();
-			}
-
-			// log.debug(deleteStatement.toString());
-			int[] r = deleteStatement.executeBatch();
-			log.debug(" deleteStatement.executeBatch() count = {}", r.length);
+	public int pruneBlockBytes(long fromChainLength, long belowChainLength) throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement("UPDATE blocks SET block = ? "
+				+ " WHERE chainlength >= ? AND chainlength < ? AND confirmed = true AND blocktype IN ('"
+				+ BlockType.BLOCKTYPE_TRANSFER.name() + "', '" + BlockType.BLOCKTYPE_BEACON.name() + "')"
+				+ " AND octet_length(block) > 0")) {
+			s.setBytes(1, new byte[0]);
+			s.setLong(2, Math.max(1, fromChainLength));
+			s.setLong(3, belowChainLength);
+			return s.executeUpdate();
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
+	}
 
+	@Override
+	public boolean isBlockPruned(Sha256Hash hash) throws BlockStoreException {
+		try (PreparedStatement s = getConnection()
+				.prepareStatement("SELECT 1 FROM blocks WHERE hash = ? AND octet_length(block) = 0")) {
+			s.setBytes(1, hash.getBytes());
+			try (ResultSet rs = s.executeQuery()) {
+				return rs.next();
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
 	}
 
 	/*

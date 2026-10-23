@@ -22,6 +22,8 @@ public class GetTXRewardResponse extends AbstractResponse {
      * through finality") instead of chasing the moving head.
      */
     private Long finalizedChainLength;
+    /** Block bytes below this chain length may be pruned on the responding node; null = full history. */
+    private Long prunedChainLength;
   
  
 
@@ -81,6 +83,14 @@ public class GetTXRewardResponse extends AbstractResponse {
 
     public void setFinalizedChainLength(Long finalizedChainLength) {
         this.finalizedChainLength = finalizedChainLength;
+    }
+
+    public Long getPrunedChainLength() {
+        return prunedChainLength;
+    }
+
+    public void setPrunedChainLength(Long prunedChainLength) {
+        this.prunedChainLength = prunedChainLength;
     }
  
 }

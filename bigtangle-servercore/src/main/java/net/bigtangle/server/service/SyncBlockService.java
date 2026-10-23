@@ -109,6 +109,9 @@ public class SyncBlockService {
 	private final Map<String, long[]> chainIdentityCache = new java.util.concurrent.ConcurrentHashMap<>();
 	private static final long CHAIN_IDENTITY_TTL_MS = 60_000L;
 
+	// Peer URL -> advertised pruned-below chain length (0 = full history).
+	private final Map<String, Long> peerPrunedChainLength = new java.util.concurrent.ConcurrentHashMap<>();
+
 	@Autowired
 	private ScheduleConfiguration scheduleConfiguration;
 	@Autowired
@@ -1022,6 +1025,10 @@ public class SyncBlockService {
 			GetTXRewardResponse parsed = Json.jsonmapper().readValue(response, GetTXRewardResponse.class);
 			long chainLength = parsed != null && parsed.getTxReward() != null
 					? parsed.getTxReward().getChainLength() : 0;
+			if (parsed != null) {
+				peerPrunedChainLength.put(server.trim(),
+						parsed.getPrunedChainLength() == null ? 0L : parsed.getPrunedChainLength());
+			}
 			recordPeerObservation(server, chainLength, System.currentTimeMillis() - start, true);
 			return parsed;
 		} catch (IOException | RuntimeException e) {
@@ -1051,6 +1058,12 @@ public class SyncBlockService {
 	}
 	public TXReward getMaxConfirmedReward(String server) throws JsonProcessingException, IOException {
 		return getMaxConfirmedRewardResponse(server).getTxReward();
+	}
+
+	/** False when the peer advertised that block bytes below {@code chainLength} are pruned. */
+	boolean peerServesFrom(String server, long chainLength) {
+		Long pruned = peerPrunedChainLength.get(server);
+		return pruned == null || pruned <= chainLength;
 	}
 
 	public List<TXReward> getAllConfirmedReward(String s) throws JsonProcessingException, IOException {
@@ -1098,6 +1111,7 @@ public class SyncBlockService {
 				my = my1;
 		}
 		log.debug(" my chain length " + my.getChainLength() + " remote " + (re.isEmpty() ? "" : re.get(0)));
+		int skippedPruned = 0;
 		// PoS fork choice: the canonical chain is the LMD-GHOST head
 		// (attestation-weighted from the highest justified checkpoint), NOT the
 		// longest chain. Rank remotes by the fork-choice weight of their
@@ -1109,6 +1123,12 @@ public class SyncBlockService {
 				if (s != null && !"".equals(s)) {
 					GetTXRewardResponse aTXRewardResponse = getMaxConfirmedRewardResponse(s.trim());
 					if (aTXRewardResponse == null || aTXRewardResponse.getTxReward() == null) {
+						continue;
+					}
+					if (!peerServesFrom(s.trim(), my.getChainLength())) {
+						log.debug("skip sync from {}: pruned below chainlength {}", s,
+								aTXRewardResponse.getPrunedChainLength());
+						skippedPruned++;
 						continue;
 					}
 					if (!remoteOnOurChain(s.trim())) {
@@ -1140,6 +1160,10 @@ public class SyncBlockService {
 			} catch (Exception e) {
 				log.debug("", e);
 			}
+		}
+		if (aMaxConfirmedReward.server == null && skippedPruned > 0) {
+			log.warn("no sync peer has block history from chainlength {}: {} peer(s) pruned it; "
+					+ "add a fullnode (archive) peer to server.requester", my.getChainLength(), skippedPruned);
 		}
 		// Sync only from the server with the longest known chain (or an
 		// equal-length competing fork) so a single download pass covers the whole
@@ -1474,9 +1498,17 @@ public class SyncBlockService {
 	 */
 	public void syncNonChained(BlockStoreInterface store) throws BlockStoreException {
 		List<String> re = requesterSeedDiscovery.getRequesters();
+		long needFrom = Math.max(0,
+				cacheBlockService.getMaxConfirmedReward(store).getChainLength() - NetworkParameters.CHAINLENGTH_CUTOFF);
 		for (String s : re) {
 			if (s != null && !"".equals(s)) {
 				try {
+					if (!peerPrunedChainLength.containsKey(s.trim())) {
+						getMaxConfirmedRewardResponse(s.trim());
+					}
+					if (!peerServesFrom(s.trim(), needFrom)) {
+						continue;
+					}
 					requestNonChainBlocks(s, store);
 				} catch (Exception e) {
 					log.debug("", e);

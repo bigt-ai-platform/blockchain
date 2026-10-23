@@ -372,6 +372,10 @@ public class BlockService {
 	public GetTXRewardResponse getMaxConfirmedReward(BlockStoreInterface store) throws BlockStoreException {
 
 		GetTXRewardResponse response = GetTXRewardResponse.create(cacheBlockService.getMaxConfirmedReward(store));
+		long pruned = net.bigtangle.server.service.schedule.BlockPruneService.prunedChainLength(store);
+		if (pruned > 1) {
+			response.setPrunedChainLength(pruned);
+		}
 		// Advertise the local justified/finalized Casper checkpoints so a sync
 		// peer can prefer the finality-compatible chain instead of blindly
 		// downloading the longest one (which connectRewardBlock would refuse).
