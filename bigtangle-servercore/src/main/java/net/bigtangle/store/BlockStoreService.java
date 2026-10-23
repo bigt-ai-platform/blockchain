@@ -2064,9 +2064,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		java.util.Set<Long> epochs = new java.util.HashSet<>();
 		try {
 			for (Transaction tx : blk.getTransactions()) {
-				if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
-					net.bigtangle.core.SlotData sd = jsonmapper.readValue(tx.getData(),
-							net.bigtangle.core.SlotData.class);
+				if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+					net.bigtangle.core.SlotData sd = net.bigtangle.core.SlotDataCodec.decode(tx, jsonmapper);
 					if (sd != null && sd.getRandaoReveal() != null) {
 						randaoService.applyReveal(sd.getSlot(), sd.getRandaoReveal(), store);
 						epochs.add(networkParameters.getEpochForSlot(sd.getSlot()));
@@ -2085,8 +2084,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	private net.bigtangle.core.SlotData slotDataOf(Block blk) {
 		try {
 			for (Transaction tx : blk.getTransactions()) {
-				if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
-					return jsonmapper.readValue(tx.getData(), net.bigtangle.core.SlotData.class);
+				if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+					return net.bigtangle.core.SlotDataCodec.decode(tx, jsonmapper);
 				}
 			}
 		} catch (Exception e) {

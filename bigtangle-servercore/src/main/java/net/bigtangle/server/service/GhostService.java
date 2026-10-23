@@ -1208,10 +1208,9 @@ public class GhostService {
     /** The attestations embedded in a beacon's SlotData, or empty. */
     private List<AttestationData> embeddedAttestationsOf(Block b) {
         for (Transaction tx : b.getTransactions()) {
-            if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
+            if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
                 try {
-                    net.bigtangle.core.SlotData sd = net.bigtangle.utils.Json.jsonmapper()
-                            .readValue(tx.getData(), net.bigtangle.core.SlotData.class);
+                    net.bigtangle.core.SlotData sd = net.bigtangle.core.SlotDataCodec.decode(tx);
                     if (sd != null && sd.getAttestations() != null) {
                         // BLS-verdict-cached filter (see CasperService): a
                         // Byzantine proposer must not be able to forge other

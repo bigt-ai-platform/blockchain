@@ -917,8 +917,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		try {
 			for (Transaction tx : block.getTransactions()) {
-				if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
-					return Json.jsonmapper().readValue(tx.getData(), net.bigtangle.core.SlotData.class);
+				if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+					return net.bigtangle.core.SlotDataCodec.decode(tx);
 				}
 			}
 		} catch (Exception e) {
@@ -934,9 +934,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		try {
 			for (Transaction tx : block.getTransactions()) {
-				if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
-					net.bigtangle.core.SlotData sd = Json.jsonmapper().readValue(tx.getData(),
-							net.bigtangle.core.SlotData.class);
+				if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+					net.bigtangle.core.SlotData sd = net.bigtangle.core.SlotDataCodec.decode(tx);
 					if (sd != null) {
 						return sd.getFeePool();
 					}
@@ -961,8 +960,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		try {
 			net.bigtangle.core.SlotData sd = null;
 			for (Transaction tx : block.getTransactions()) {
-				if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
-					sd = Json.jsonmapper().readValue(tx.getData(), net.bigtangle.core.SlotData.class);
+				if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+					sd = net.bigtangle.core.SlotDataCodec.decode(tx);
 					break;
 				}
 			}
@@ -992,8 +991,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		try {
 			net.bigtangle.core.SlotData sd = null;
 			for (Transaction tx : block.getTransactions()) {
-				if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
-					sd = Json.jsonmapper().readValue(tx.getData(), net.bigtangle.core.SlotData.class);
+				if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+					sd = net.bigtangle.core.SlotDataCodec.decode(tx);
 					break;
 				}
 			}
@@ -1082,8 +1081,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		try {
 			net.bigtangle.core.SlotData sd = null;
 			for (Transaction tx : block.getTransactions()) {
-				if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
-					sd = Json.jsonmapper().readValue(tx.getData(), net.bigtangle.core.SlotData.class);
+				if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+					sd = net.bigtangle.core.SlotDataCodec.decode(tx);
 					break;
 				}
 			}
@@ -1221,9 +1220,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return -1;
 			}
 			for (Transaction tx : prev.getTransactions()) {
-				if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
-					net.bigtangle.core.SlotData psd = Json.jsonmapper().readValue(tx.getData(),
-							net.bigtangle.core.SlotData.class);
+				if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+					net.bigtangle.core.SlotData psd = net.bigtangle.core.SlotDataCodec.decode(tx);
 					return psd != null ? psd.getSlot() : -1;
 				}
 			}
@@ -1901,7 +1899,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		boolean hasRewardOutputs = false;
 		for (int i = 1; i < transactions.size(); i++) {
 			Transaction rewardTx = transactions.get(i);
-			if ("SlotData".equals(rewardTx.getDataClassName())) {
+			if (net.bigtangle.core.SlotDataCodec.isSlotData(rewardTx.getDataClassName())) {
 				continue;
 			}
 			if (!rewardTx.getInputs().isEmpty() || rewardTx.getData() != null || rewardTx.getOutputs().isEmpty()) {
@@ -2186,7 +2184,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					java.util.Map<String, java.math.BigInteger> actualSplit = new java.util.HashMap<>();
 					for (int i = 1; i < transactions.size(); i++) {
 						Transaction rtx = transactions.get(i);
-						if ("SlotData".equals(rtx.getDataClassName())) {
+						if (net.bigtangle.core.SlotDataCodec.isSlotData(rtx.getDataClassName())) {
 							continue;
 						}
 						for (TransactionOutput out : rtx.getOutputs()) {
@@ -3033,9 +3031,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 		// Reward-output transactions (epoch reward block) must be coinbase-like:
 		// no inputs, no data, only freshly minted outputs. The SlotData tx is exempt.
+		String slotDataClass = net.bigtangle.core.SlotDataCodec.classFor(networkParameters, block.getHeight());
 		for (int i = 1; i < transactions.size(); i++) {
 			Transaction rewardTx = transactions.get(i);
-			if ("SlotData".equals(rewardTx.getDataClassName())) {
+			if (net.bigtangle.core.SlotDataCodec.isSlotData(rewardTx.getDataClassName())) {
+				// The encoding switches at a fixed height so nodes on the old build never see the new one early.
+				if (!slotDataClass.equals(rewardTx.getDataClassName())) {
+					if (throwExceptions)
+						throw new InvalidTransactionDataException("beacon at height " + block.getHeight()
+								+ " must carry " + slotDataClass);
+					return SolidityState.getFailState();
+				}
 				continue;
 			}
 			if (!rewardTx.getInputs().isEmpty() || rewardTx.getData() != null || rewardTx.getOutputs().isEmpty()) {

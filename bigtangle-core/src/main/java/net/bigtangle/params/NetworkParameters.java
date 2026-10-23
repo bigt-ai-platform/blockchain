@@ -159,6 +159,11 @@ public abstract class NetworkParameters {
 		return 0L;
 	}
 
+	/** DAG height from which beacons carry compact binary SlotData (SlotDataCodec). */
+	public long compactSlotDataHeight() {
+		return Long.getLong("bigtangle.compactSlotDataHeight", Long.MAX_VALUE);
+	}
+
 	// Token ID for System Coin
 	public static final String BIGTANGLE_TOKENID_STRING = "bc";
 	public static final byte[] BIGTANGLE_TOKENID = HEX.decode(BIGTANGLE_TOKENID_STRING);

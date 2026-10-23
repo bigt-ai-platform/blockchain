@@ -24,6 +24,9 @@ public class SocialL1Params extends MainNetParams {
     public long stakeInputCheckHeight() { return 195_000L; }
 
     @Override
+    public long compactSlotDataHeight() { return 205_000L; }
+
+    @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(
                 BlockType.BLOCKTYPE_INITIAL,

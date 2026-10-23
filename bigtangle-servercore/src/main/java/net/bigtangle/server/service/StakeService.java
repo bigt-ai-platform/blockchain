@@ -337,6 +337,7 @@ public class StakeService {
                 || !net.bigtangle.server.service.RandaoService.verifyProofOfPossession(blsPubkey, pubkey, pop)) {
             return;
         }
+        ValidatorPubkeyStore.remember(pubkey, store);
 
         Coin amount = null;
         for (TransactionOutput out : tx.getOutputs()) {
@@ -471,9 +472,9 @@ public class StakeService {
             return null;
         }
         for (Transaction tx : block.getTransactions()) {
-            if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
+            if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
                 try {
-                    return Json.jsonmapper().readValue(tx.getData(), net.bigtangle.core.SlotData.class);
+                    return net.bigtangle.core.SlotDataCodec.decode(tx);
                 } catch (Exception e) {
                     return null;
                 }
@@ -1304,6 +1305,7 @@ public class StakeService {
             }
             // The bonded output is freed: deleting the record makes it
             // spendable again (the bond spend check no longer sees it).
+            ValidatorPubkeyStore.remember(stake.getPubkey(), store);
             store.deleteStakeDeposit(stake.getPubkey());
             released++;
             log.info("Stake withdrawal processed: pubkey={}, amount={}",

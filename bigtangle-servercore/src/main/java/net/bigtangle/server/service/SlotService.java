@@ -328,8 +328,8 @@ public class SlotService {
         }
         try {
             for (Transaction tx : beacon.getTransactions()) {
-                if ("SlotData".equals(tx.getDataClassName()) && tx.getData() != null) {
-                    SlotData sd = Json.jsonmapper().readValue(tx.getData(), SlotData.class);
+                if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+                    SlotData sd = net.bigtangle.core.SlotDataCodec.decode(tx);
                     if (sd != null) {
                         return isEpochStartSlot(sd.getSlot(), slotsPerEpoch);
                     }
@@ -889,9 +889,8 @@ public class SlotService {
 
         // Commit the slot data (incl. the RANDAO reveal) on-chain so validators
         // can scope minting to epoch-start beacons and mix the reveal.
-        Transaction slotTx = new Transaction(networkParameters);
-        slotTx.setDataClassName("SlotData");
-        slotTx.setData(Json.jsonmapper().writeValueAsBytes(slotData));
+        Transaction slotTx = net.bigtangle.core.SlotDataCodec.toTransaction(networkParameters,
+                beaconBlock.getHeight(), slotData);
         beaconBlock.addTransaction(slotTx);
 
         blockSaveService.saveBlock(beaconBlock, store);
