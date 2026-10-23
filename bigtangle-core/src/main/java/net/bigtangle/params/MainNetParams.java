@@ -95,17 +95,18 @@ public class MainNetParams extends NetworkParameters {
     }
 
     /**
-     * bigtangle-seeds registries (HTTP, :8089). These hosts are the discovery
+     * bigtangle-seeds registries. These hosts are the discovery
      * registries — NOT chain APIs; the old {@link #serverSeeds()} treated them as
      * chain endpoints, which is why bootstrap never worked. Nodes self-register
-     * here and clients query {@code /serverinfolist} per chain.
+     * here and clients query {@code /serverinfolist} per chain. asia/us only open
+     * 80/443, so their registries sit behind Caddy at {@code /seeds}.
      */
     @Override
     public String[] registrySeeds() {
         return new String[] {
                 "http://92.5.34.128:8089",
-                "http://43.132.208.9:8089",
-                "http://43.162.118.46:8089",
+                "https://asia.bigt.ai/seeds",
+                "https://us.bigt.ai/seeds",
         };
     }
 
