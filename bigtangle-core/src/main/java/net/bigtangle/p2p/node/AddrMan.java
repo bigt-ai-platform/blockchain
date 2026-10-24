@@ -163,6 +163,50 @@ public final class AddrMan {
         return false;
     }
 
+    /** Stable `host:port` lines for on-disk persistence. */
+    public synchronized List<String> toLines() {
+        List<String> lines = new ArrayList<>(size());
+        for (LinkedHashMap<String, NetAddress> bucket : triedTable) {
+            for (NetAddress address : bucket.values()) {
+                lines.add(address.hostString() + ":" + address.port());
+            }
+        }
+        for (LinkedHashMap<String, NetAddress> bucket : newTable) {
+            for (NetAddress address : bucket.values()) {
+                lines.add(address.hostString() + ":" + address.port());
+            }
+        }
+        return lines;
+    }
+
+    /** Re-adds persisted addresses; invalid/DNS-failing lines are skipped. */
+    public synchronized int addLines(List<String> lines) {
+        if (lines == null) {
+            return 0;
+        }
+        int added = 0;
+        for (String line : lines) {
+            String value = line == null ? "" : line.trim();
+            if (value.isEmpty() || value.startsWith("#")) {
+                continue;
+            }
+            int colon = value.lastIndexOf(':');
+            if (colon <= 0 || colon == value.length() - 1) {
+                continue;
+            }
+            try {
+                String host = value.substring(0, colon);
+                int port = Integer.parseInt(value.substring(colon + 1));
+                if (add(NetAddress.fromHost(host, port))) {
+                    added++;
+                }
+            } catch (RuntimeException ignored) {
+                // skip malformed/persisted entries that no longer resolve
+            }
+        }
+        return added;
+    }
+
     private static int bucketFor(NetAddress address, String sourceGroup, int buckets, int tableSalt) {
         String material = group(address) + "|" + (sourceGroup == null ? "" : sourceGroup)
                 + "|" + tableSalt;

@@ -204,18 +204,18 @@ optional.
       max-message cap. `net.bigtangle.p2p.wire`, tests green.
 - [x] **P2 — Discovery.** `AddrMan`, `addr`/`getaddr`, seeds + bootnodes,
       service bits + pruned floor in `version`/`addr`, checkpoint-aware
-      `syncCandidates`. Open: addrman persistence.
-- [~] **P3 — Block relay + DAG sync.** Done: `inv`/`getdata`/`block`,
-      multi-hop relay, orphan pool, `getheaders`/`headers` beacon index and
-      `beaconHeadersAfter`, finalized-checkpoint peer filter. Open: the sync
-      service that requests referenced blocks via `getdata` and applies
-      `SyncBlockService`'s finality-conflict check.
+      `syncCandidates`, addrman file persistence (`p2p.addrFile`).
+- [x] **P3 — Block relay + DAG sync.** Done: `inv`/`getdata`/`block`,
+      multi-hop relay, orphan pool, `getheaders`/`headers` beacon index,
+      checkpoint peer filter, and the beacon-first DAG sync loop
+      (`P2PRelayService.syncTick`: beacon headers → block `getdata` → recursive
+      tx-input/reward/parent references). HTTP sync stays as fallback until P7.
 - [x] **P4 — Transactions.** Mempool submit announces; `getdata` serves from the
       recent-tx cache; Kafka optional second path.
 - [~] **P5 — Votes.** Transport done; re-announce until beacon inclusion
       (`CasperService.includedAttestations`), cheap pre-checks before ML-DSA
-      (validator index, epoch window, seen), per-peer/per-type rate limits.
-      Open: assigned-slot check and the inclusion-within-N-slots acceptance.
+      (assigned slot, validator index, epoch window, seen), per-peer/per-type
+      rate limits. Open: the inclusion-within-N-slots chaos acceptance.
 - [ ] **P6 — Reset-day rollout.** On the new genesis, start all three nodes with
       `P2P_ENABLED=true` and **Kafka off**; run the 3-node acceptance suite
       (section 11). Then optionally enable Kafka as the accelerator. No shadow

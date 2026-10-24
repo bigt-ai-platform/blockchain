@@ -651,7 +651,8 @@ start_one() { # $1=host-index
     if [ "$P2P_ENABLED" = "true" ] && [ "$P2P_PORT" -gt 0 ]; then
         p2p_args=("--p2p.enabled=true" "--p2p.port=${P2P_PORT}"
             "--p2p.seeds=$(p2p_seed_list "$idx")"
-            "--p2p.maxPeers=${P2P_MAX_PEERS}")
+            "--p2p.maxPeers=${P2P_MAX_PEERS}"
+            "--p2p.addrFile=/data/p2p-prediction.addr")
     fi
 
     gossip_seeds="$(peer_ips "$idx")"

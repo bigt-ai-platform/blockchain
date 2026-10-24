@@ -1,12 +1,19 @@
 package net.bigtangle.server.service;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -24,7 +31,10 @@ import net.bigtangle.core.AttestationData;
 import net.bigtangle.core.Block;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.Transaction;
+import net.bigtangle.core.BlockType;
+import net.bigtangle.core.RewardInfo;
 import net.bigtangle.core.TXReward;
+import net.bigtangle.core.TransactionInput;
 import net.bigtangle.core.Utils;
 import net.bigtangle.core.ValidatorPubkeyIndex;
 import net.bigtangle.core.UtilGeneseBlock;
@@ -36,7 +46,9 @@ import net.bigtangle.p2p.node.P2PNodeConfig;
 import net.bigtangle.p2p.wire.AddrMessage;
 import net.bigtangle.p2p.wire.ChainMagic;
 import net.bigtangle.p2p.wire.HeadersMessage;
+import net.bigtangle.p2p.wire.InventoryItem;
 import net.bigtangle.p2p.wire.P2PServices;
+import net.bigtangle.p2p.wire.VersionMessage;
 import net.bigtangle.p2p.wire.NetAddress;
 import net.bigtangle.store.BlockStoreInterface;
 import net.bigtangle.utils.Json;
@@ -72,6 +84,9 @@ public class P2PRelayService {
     private long connectIntervalMs;
     @Value("${p2p.userAgent:bigtangle}")
     private String userAgent;
+    /** Optional addrman persistence file (empty = in-memory only). */
+    @Value("${p2p.addrFile:}")
+    private String addrFile;
     /** Chain length below which the node no longer serves blocks (0 = full). */
     @Value("${p2p.prunedBelow:0}")
     private int prunedBelow;
@@ -80,6 +95,17 @@ public class P2PRelayService {
     private long reannounceMs;
     @Value("${p2p.reannounceMaxMs:600000}")
     private long reannounceMaxMs;
+    /** Beacon-first DAG sync driven over the P2P port (HTTP sync still runs). */
+    @Value("${p2p.syncEnabled:true}")
+    private boolean syncEnabled;
+    @Value("${p2p.syncIntervalMs:5000}")
+    private long syncIntervalMs;
+    @Value("${p2p.syncPeers:2}")
+    private int syncPeers;
+    @Value("${p2p.syncScan:400}")
+    private int syncScan;
+    @Value("${p2p.syncRequestTtlMs:30000}")
+    private long syncRequestTtlMs;
 
     @Autowired
     private NetworkParameters networkParameters;
@@ -96,8 +122,15 @@ public class P2PRelayService {
     private final Map<String, byte[]> recentAttestations = new ConcurrentHashMap<>();
     private final Map<String, PendingVote> pendingVotes = new ConcurrentHashMap<>();
     private final Map<String, Long> seenVotes = new ConcurrentHashMap<>();
+    private final Map<String, Long> requestedBlocks = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastHeaderRequest = new ConcurrentHashMap<>();
+    private final BlockingQueue<HeadersMessage.HeaderEntry> headerQueue =
+            new LinkedBlockingQueue<>(5000);
+    private final BlockingQueue<byte[]> appliedBlocks = new LinkedBlockingQueue<>(5000);
     private volatile P2PNode node;
+    private volatile byte[] genesisHash = new byte[32];
     private volatile ScheduledExecutorService reannouncer;
+    private volatile ScheduledExecutorService syncExecutor;
 
     @PostConstruct
     public void start() {
@@ -117,22 +150,24 @@ public class P2PRelayService {
                 }
             }
         }
-        byte[] genesisHash;
+        byte[] genesis;
         try {
-            genesisHash = UtilGeneseBlock.createGenesis(networkParameters).getHash().getBytes();
+            genesis = UtilGeneseBlock.createGenesis(networkParameters).getHash().getBytes();
         } catch (Exception e) {
             log.error("P2P relay cannot derive the genesis hash — refusing to start", e);
             return;
         }
+        this.genesisHash = genesis;
         long services = prunedBelow > 0 ? P2PServices.NODE_NETWORK_LIMITED
                 : P2PServices.NODE_NETWORK;
         P2PNodeConfig config = new P2PNodeConfig(port,
                 ChainMagic.forChainId(networkParameters.getChainId()), seedList,
                 userAgent, 0, maxPeers, maxMessageBytes, pingIntervalMs, connectIntervalMs,
-                genesisHash);
+                genesis);
         try {
             node = new P2PNode(config, new Listener(), new HashCodec(), services, prunedBelow);
             node.start();
+            loadAddresses();
             refreshCheckpoint();
             reannouncer = Executors.newSingleThreadScheduledExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "p2p-vote-reannounce");
@@ -141,9 +176,22 @@ public class P2PRelayService {
             });
             reannouncer.scheduleWithFixedDelay(this::reannounceLoop, reannounceMs,
                     reannounceMs, TimeUnit.MILLISECONDS);
+            if (addrFile != null && !addrFile.isBlank()) {
+                reannouncer.scheduleWithFixedDelay(this::persistAddresses, 300_000, 300_000,
+                        TimeUnit.MILLISECONDS);
+            }
+            if (syncEnabled) {
+                syncExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+                    Thread thread = new Thread(runnable, "p2p-dag-sync");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+                syncExecutor.scheduleWithFixedDelay(this::syncTick, syncIntervalMs,
+                        syncIntervalMs, TimeUnit.MILLISECONDS);
+            }
             log.info("P2P relay listening on port {} (chain {}, genesis {})", node.port(),
                     networkParameters.getChainId(),
-                    HexFormat.of().formatHex(genesisHash, 0, 8));
+                    HexFormat.of().formatHex(genesis, 0, 8));
         } catch (IOException e) {
             log.error("P2P relay failed to start on port " + port, e);
             node = null;
@@ -152,10 +200,16 @@ public class P2PRelayService {
 
     @PreDestroy
     public void stop() {
+        persistAddresses();
         ScheduledExecutorService scheduler = reannouncer;
         if (scheduler != null) {
             scheduler.shutdownNow();
             reannouncer = null;
+        }
+        ScheduledExecutorService sync = syncExecutor;
+        if (sync != null) {
+            sync.shutdownNow();
+            syncExecutor = null;
         }
         P2PNode running = node;
         if (running != null) {
@@ -286,6 +340,212 @@ public class P2PRelayService {
         return HexFormat.of().formatHex(hash);
     }
 
+    private void loadAddresses() {
+        P2PNode running = node;
+        if (running == null || addrFile == null || addrFile.isBlank()) {
+            return;
+        }
+        try {
+            if (Files.exists(Path.of(addrFile))) {
+                int added = running.importAddresses(Files.readAllLines(Path.of(addrFile)));
+                log.info("P2P addrman restored {} address(es) from {}", added, addrFile);
+            }
+        } catch (Exception e) {
+            log.debug("addrman load failed: {}", e.getMessage());
+        }
+    }
+
+    private void persistAddresses() {
+        P2PNode running = node;
+        if (running == null || addrFile == null || addrFile.isBlank()) {
+            return;
+        }
+        try {
+            Path target = Path.of(addrFile);
+            if (target.getParent() != null) {
+                Files.createDirectories(target.getParent());
+            }
+            Path temp = Path.of(target + ".tmp");
+            Files.write(temp, running.exportAddresses());
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception e) {
+            log.debug("addrman persist failed: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Beacon-first DAG sync: ask eligible peers for beacon headers from our tip,
+     * fetch the beacon blocks, then expand every referenced block (tx inputs,
+     * reward references and DAG parents) with {@code getdata}. The HTTP sync in
+     * {@link SyncBlockService} stays as the fallback until P7.
+     */
+    private void syncTick() {
+        P2PNode running = node;
+        if (running == null) {
+            return;
+        }
+        BlockStoreInterface store = null;
+        try {
+            store = storeService.getStore();
+            TXReward tip = store.getMaxConfirmedReward();
+            long localLength = tip == null ? -1 : tip.getChainLength();
+            byte[] locator = tip == null ? genesisHash : tip.getBlockHash().getBytes();
+            CasperService.Checkpoint finalized = casperServiceProvider.getObject()
+                    .getLastFinalizedCheckpoint(store);
+            long finalizedEpoch = finalized == null ? 0 : finalized.getEpoch();
+            byte[] finalizedHash = finalized == null || finalized.getBlockHash() == null
+                    ? new byte[32] : finalized.getBlockHash().getBytes();
+
+            requestHeadersFromPeers(running, localLength, locator, finalizedEpoch, finalizedHash);
+
+            List<InventoryItem> wanted = new ArrayList<>();
+            HeadersMessage.HeaderEntry header;
+            while ((header = headerQueue.poll()) != null) {
+                requestIfMissing(store, wanted, header.hash());
+                requestIfMissing(store, wanted, header.prevHash());
+            }
+            byte[] applied;
+            while ((applied = appliedBlocks.poll()) != null) {
+                Block block = store.get(Sha256Hash.wrap(applied));
+                if (block != null) {
+                    requestReferences(store, block, wanted);
+                }
+            }
+            if (tip != null) {
+                scanTipReferences(store, tip, wanted);
+            }
+            if (!wanted.isEmpty()) {
+                running.requestData(wanted);
+            }
+        } catch (Exception e) {
+            log.debug("DAG sync tick failed: {}", e.getMessage());
+        } finally {
+            close(store);
+        }
+    }
+
+    private void requestHeadersFromPeers(P2PNode running, long localLength, byte[] locator,
+            long finalizedEpoch, byte[] finalizedHash) {
+        List<P2PNode.PeerStatus> candidates = running.syncCandidates(
+                Math.max(0, localLength), finalizedEpoch, finalizedHash);
+        long now = System.currentTimeMillis();
+        int sent = 0;
+        for (P2PNode.PeerStatus peer : candidates) {
+            if (peer.startHeight() <= localLength) {
+                continue;
+            }
+            String key = peerKey(peer);
+            Long last = lastHeaderRequest.get(key);
+            if (last != null && now - last < syncIntervalMs * 2) {
+                continue;
+            }
+            running.requestHeaders(peer.address(), List.of(locator), new byte[32], 2000);
+            lastHeaderRequest.put(key, now);
+            if (++sent >= syncPeers) {
+                break;
+            }
+        }
+    }
+
+    private void requestIfMissing(BlockStoreInterface store, List<InventoryItem> wanted,
+            byte[] hash) {
+        if (hash == null || VersionMessage.isZero(hash)) {
+            return;
+        }
+        try {
+            if (store.get(Sha256Hash.wrap(hash)) == null) {
+                requestBlock(wanted, hash);
+            }
+        } catch (Exception e) {
+            log.debug("block presence check failed: {}", e.getMessage());
+        }
+    }
+
+    private void scanTipReferences(BlockStoreInterface store, TXReward tip,
+            List<InventoryItem> wanted) {
+        Sha256Hash cursor = tip.getBlockHash();
+        int scanned = 0;
+        while (cursor != null && scanned++ < syncScan) {
+            try {
+                Block block = store.get(cursor);
+                if (block == null) {
+                    break;
+                }
+                requestReferences(store, block, wanted);
+                cursor = block.getPrevBlockHash();
+            } catch (Exception e) {
+                log.debug("tip reference scan failed: {}", e.getMessage());
+                break;
+            }
+        }
+    }
+
+    private void requestReferences(BlockStoreInterface store, Block block,
+            List<InventoryItem> wanted) {
+        for (Sha256Hash reference : requiredBlocks(block)) {
+            try {
+                if (store.get(reference) == null) {
+                    requestBlock(wanted, reference.getBytes());
+                }
+            } catch (Exception e) {
+                log.debug("reference presence check failed: {}", e.getMessage());
+            }
+        }
+    }
+
+    private void requestBlock(List<InventoryItem> wanted, byte[] hash) {
+        String key = HexFormat.of().formatHex(hash);
+        long now = System.currentTimeMillis();
+        Long last = requestedBlocks.get(key);
+        if (last != null && now - last < syncRequestTtlMs) {
+            return;
+        }
+        requestedBlocks.put(key, now);
+        if (requestedBlocks.size() > 50_000) {
+            requestedBlocks.clear();
+        }
+        wanted.add(new InventoryItem(InventoryItem.TYPE_BLOCK, hash));
+    }
+
+    /** DAG edges of one block: tx input blocks, beacon refs and DAG parents. */
+    private static Set<Sha256Hash> requiredBlocks(Block block) {
+        Set<Sha256Hash> refs = new HashSet<>();
+        add(refs, block.getPrevBlockHash());
+        add(refs, block.getPrevBranchBlockHash());
+        List<Transaction> transactions = block.getTransactions();
+        for (int i = 0; i < transactions.size(); i++) {
+            Transaction tx = transactions.get(i);
+            if (!tx.isCoinBase()) {
+                for (TransactionInput input : tx.getInputs()) {
+                    add(refs, input.getOutpoint().getBlockHash());
+                }
+            }
+            if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON && i == 0) {
+                try {
+                    RewardInfo reward = new RewardInfo().parseChecked(tx.getData());
+                    add(refs, reward.getPrevRewardHash());
+                    if (reward.getBlocks() != null) {
+                        refs.addAll(reward.getBlocks());
+                    }
+                } catch (Exception e) {
+                    // A malformed beacon will fail verification; do not expand.
+                }
+            }
+        }
+        return refs;
+    }
+
+    private static void add(Set<Sha256Hash> refs, Sha256Hash hash) {
+        if (hash != null && !Sha256Hash.ZERO_HASH.equals(hash)) {
+            refs.add(hash);
+        }
+    }
+
+    private static String peerKey(P2PNode.PeerStatus peer) {
+        return peer.address().hostString() + ":" + peer.address().port();
+    }
+
     private final class Listener implements P2PListener {
 
         @Override
@@ -321,6 +581,7 @@ public class P2PRelayService {
                 boolean accepted = blockServiceProvider.getObject()
                         .addConnectedFromGossip(block).isPresent();
                 if (accepted) {
+                    appliedBlocks.offer(hash);
                     refreshCheckpoint();
                 }
                 return accepted;
@@ -359,6 +620,12 @@ public class P2PRelayService {
                 }
                 if (ValidatorPubkeyIndex.resolve(
                         Utils.sha256hash160(attestation.getValidatorPubkey())) == null) {
+                    return;
+                }
+                long slotsPerEpoch = Math.max(1, networkParameters.getSlotsPerEpoch());
+                if (attestation.getSlot() != AttestationData.assignedSlot(
+                        attestation.getValidatorPubkey(), attestation.getTargetEpoch(),
+                        slotsPerEpoch)) {
                     return;
                 }
                 store = storeService.getStore();
@@ -421,9 +688,11 @@ public class P2PRelayService {
 
         @Override
         public void onHeaders(List<HeadersMessage.HeaderEntry> headers) {
-            // The sync service consumes these to drive getdata for referenced
-            // blocks; wire-up lands with P3's DAG sync.
-            log.debug("received {} beacon headers", headers.size());
+            for (HeadersMessage.HeaderEntry header : headers) {
+                if (!headerQueue.offer(header)) {
+                    log.debug("beacon header queue full; dropping {}", header.height());
+                }
+            }
         }
 
         @Override

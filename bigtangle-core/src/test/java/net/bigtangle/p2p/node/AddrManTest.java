@@ -80,6 +80,24 @@ class AddrManTest {
     }
 
     @Test
+    void linesRoundTripThroughPersistence() {
+        AddrMan addrMan = new AddrMan(8, 4, 8);
+        NetAddress a = address(10, 31318);
+        NetAddress b = address(11, 31318);
+        addrMan.add(a);
+        addrMan.markTried(b);
+        java.util.List<String> lines = addrMan.toLines();
+        assertEquals(2, lines.size());
+
+        AddrMan restored = new AddrMan(8, 4, 8);
+        assertEquals(2, restored.addLines(lines));
+        assertTrue(restored.contains(a));
+        assertTrue(restored.contains(b));
+        assertEquals(0, restored.addLines(lines));
+        assertEquals(0, restored.addLines(java.util.List.of("# comment", "bad", "1.2.3.4:notaport")));
+    }
+
+    @Test
     void unspecifiedPortAddressesAreRejected() {
         AddrMan addrMan = new AddrMan(8, 4, 8);
         assertFalse(addrMan.add(NetAddress.unspecified()));

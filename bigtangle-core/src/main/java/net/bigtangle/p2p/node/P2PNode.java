@@ -123,7 +123,8 @@ public final class P2PNode {
         for (Peer peer : peers) {
             VersionMessage remote = peer.version;
             out.add(new PeerStatus(peer.remoteAddress, peer.inbound, remote.services(),
-                    remote.prunedBelow(), remote.finalizedEpoch(), remote.finalizedHash()));
+                    remote.prunedBelow(), remote.startHeight(), remote.finalizedEpoch(),
+                    remote.finalizedHash()));
         }
         return out;
     }
@@ -150,6 +151,31 @@ public final class P2PNode {
         return out;
     }
 
+    /** Broadcasts one {@code getdata} for the requested inventory to all peers. */
+    public void requestData(List<InventoryItem> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        P2PMessage message = P2PMessage.getData(items);
+        for (Peer peer : peers) {
+            peer.send(message);
+        }
+    }
+
+    /** Sends one {@code getdata} to a specific peer. */
+    public void requestData(NetAddress address, List<InventoryItem> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        P2PMessage message = P2PMessage.getData(items);
+        for (Peer peer : peers) {
+            if (AddrMan.key(peer.remoteAddress).equals(AddrMan.key(address))) {
+                peer.send(message);
+                return;
+            }
+        }
+    }
+
     /** Asks one connected peer for beacon headers after the locator. */
     public void requestHeaders(NetAddress address, List<byte[]> locator, byte[] stopHash,
             int max) {
@@ -167,7 +193,7 @@ public final class P2PNode {
     }
 
     public record PeerStatus(NetAddress address, boolean inbound, long services,
-            int prunedBelow, long finalizedEpoch, byte[] finalizedHash) {
+            int prunedBelow, int startHeight, long finalizedEpoch, byte[] finalizedHash) {
         public PeerStatus {
             finalizedHash = finalizedHash == null ? new byte[32] : finalizedHash.clone();
         }
@@ -231,6 +257,14 @@ public final class P2PNode {
 
     public List<NetAddress> knownAddresses(int max) {
         return addrMan.entries(max);
+    }
+
+    public List<String> exportAddresses() {
+        return addrMan.toLines();
+    }
+
+    public int importAddresses(List<String> lines) {
+        return addrMan.addLines(lines);
     }
 
     public NetAddress localAddress() {

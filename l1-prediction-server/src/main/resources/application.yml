@@ -48,6 +48,15 @@ p2p:
   pingIntervalMs: ${P2P_PING_INTERVAL_MS:120000}
   connectIntervalMs: ${P2P_CONNECT_INTERVAL_MS:30000}
   userAgent: ${P2P_USER_AGENT:bigtangle}
+  syncEnabled: ${P2P_SYNC_ENABLED:true}
+  syncIntervalMs: ${P2P_SYNC_INTERVAL_MS:5000}
+  syncPeers: ${P2P_SYNC_PEERS:2}
+  syncScan: ${P2P_SYNC_SCAN:400}
+  syncRequestTtlMs: ${P2P_SYNC_REQUEST_TTL_MS:30000}
+  reannounceMs: ${P2P_REANNOUNCE_MS:30000}
+  reannounceMaxMs: ${P2P_REANNOUNCE_MAX_MS:600000}
+  prunedBelow: ${P2P_PRUNED_BELOW:0}
+  addrFile: ${P2P_ADDR_FILE:}
 
 kafka:
   bootstrapServers: ${BOOT_STRAP_SERVERS:}
