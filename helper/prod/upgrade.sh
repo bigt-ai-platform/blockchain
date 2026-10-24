@@ -35,7 +35,7 @@
 # PREDICTION_TAG (per-chain, wins over IMAGE_TAG), each defaulting to the
 # latest numeric GH container tag for its image (needs the gh CLI; export
 # explicit tags without it);
-# SSH_USER SSH_OPTS JUMP_HOST (same defaults as the prod scripts);
+# SSH_USER SSH_OPTS SSH_USER_MAP JUMP_HOST (same defaults as the prod scripts);
 # REQUIRE_AGREEMENT (default true — die when a chain's nodes disagree on
 #   the finalized root after the roll; set false to only warn);
 # ALLOW_NO_VALIDATOR (default false — set true only when a chain is
@@ -59,6 +59,9 @@ set -euo pipefail
 
 SSH_USER="${SSH_USER:-root}"
 SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i ${HOME}/.ssh/oraclevpc.key}"
+# Hosts that refuse root logins (Tencent Lighthouse): host=user CSV. The same
+# map is used by prod-social.sh; sudo -n is added for non-root logins below.
+SSH_USER_MAP="${SSH_USER_MAP-hk1004.bigt.ai=ubuntu}"
 JUMP_HOST="${JUMP_HOST-}"
 PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 REQUIRE_AGREEMENT="${REQUIRE_AGREEMENT:-true}"
@@ -74,10 +77,29 @@ ssh_transport() {
     fi
 }
 
-remote() { # $1=host  rest=command
+map_get() { # $1=map "k=v,k=v"  $2=key → value (empty if absent)
+    local entry
+    local IFS=','
+    for entry in $1; do
+        if [ "${entry%%=*}" = "$2" ]; then printf '%s' "${entry#*=}"; return 0; fi
+    done
+}
+
+ssh_user_of() { # $1=host → ssh login user
+    local u
+    u="$(map_get "$SSH_USER_MAP" "$1")"
+    printf '%s' "${u:-$SSH_USER}"
+}
+
+remote() { # $1=host  rest=command (runs as root: via sudo for non-root logins)
     local host="$1"; shift
+    local user cmd="$*"
+    user="$(ssh_user_of "$host")"
+    if [ "$user" != root ]; then
+        cmd="sudo -n bash -c $(printf '%q' "$cmd")"
+    fi
     # shellcheck disable=SC2086
-    $(ssh_transport) "${SSH_USER}@${host}" "$*"
+    $(ssh_transport) "${user}@${host}" "$cmd"
 }
 
 # ---- image tags -------------------------------------------------------------

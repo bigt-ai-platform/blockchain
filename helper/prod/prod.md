@@ -660,6 +660,25 @@ this is a rolling image upgrade, not a reset. Verify afterwards with each
 script's `status` plus chain/finality agreement across nodes before
 considering the upgrade done.
 
+#### image upgrade to 0.6.84 (2026-10-24)
+
+`0.6.84` images were built from `main` at `3f744e215` and pushed for all
+nine server modules (`layer0-server`, `l1-order-server`, `l1-social-server`,
+`l1-prediction-server`, and the five other L1 modules). `upgrade.sh` rolled
+L0, order, and SOCIAL one node at a time to `0.6.84`; all nodes passed
+readiness, HTTPS, catch-up, and finalized-root agreement.
+
+- `prod-social.sh` is re-pinned to `0.6.84` so a later bare `up` cannot
+  downgrade the three SOCIAL nodes to `0.6.83`.
+- `upgrade.sh` now honors `SSH_USER_MAP` (default
+  `hk1004.bigt.ai=ubuntu`) and prefixes non-root remote commands with
+  `sudo -n`, matching `prod-social.sh`; without it, the rolling pre-read and
+  agreement gates could not reach hk1004 as root.
+- The prediction chain is configured in `prod-prediction.sh` but has no
+  running containers (`status` reports `container=missing`); it was not part
+  of this rollout. Deploying it remains a separate first-deploy operation
+  with validator keys, genesis funding, and Kafka topics.
+
 ### Open hardening items
 
 - `eu3.bigtangle.org` was missing (NXDOMAIN) until 2026-09-11 — record
