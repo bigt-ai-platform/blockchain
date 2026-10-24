@@ -19,7 +19,6 @@ import net.bigtangle.params.MainNetParams;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.response.GetOutputsResponse;
 import net.bigtangle.response.GetTransactionStatusResponse;
-import net.bigtangle.server.service.RandaoService;
 import net.bigtangle.utils.Json;
 import net.bigtangle.utils.OkHttp3Util;
 import net.bigtangle.wallet.FreeStandingTransactionOutput;
@@ -32,7 +31,7 @@ import net.bigtangle.wallet.Wallet;
  * V52/V55/V56 and recovery vectors V66/V68/V67/V65.
  *
  * Fixtures: the mesh's OWN validator keys (POS_VALIDATOR_KEY seeds from
- * node-i/validator.env), so the driver casts GENUINE BLS-signed votes and
+ * node-i/validator.env), so the driver casts GENUINE ML-DSA-signed votes and
  * slashable evidence — not the fake-key spam of V25/V26. Attestation
  * checkpoints are mirrored from live honest votes (same source/target), only
  * the head/key/slot/signature differ.
@@ -84,7 +83,7 @@ import net.bigtangle.wallet.Wallet;
  *       up bounded after heal, finroots converge)
  *
  * Deferred with reason (needs fixtures that do not exist yet):
- *   V51/V54 beacon assembly (valid proposer beacons incl. RANDAO reveal,
+ *   V51/V54 beacon assembly (valid proposer beacons,
  *     GHOST-tip parents and reference sets need a proposer-duty replica)
  *   V53 join-based deposits (stakeDeposit signs with a NODE's key: new
  *     deposits need testnodes join flow, not bare keys)
@@ -294,7 +293,7 @@ public class MeshChaos {
     }
 
     /**
-     * Genuine BLS-signed vote: mirrored checkpoints, chosen head, fixture key.
+     * Genuine ML-DSA-signed vote: mirrored checkpoints, chosen head, fixture key.
      * Field order mirrors ValidatorDutyService (pubkey before the signed hash).
      */
     static AttestationData signVote(PQKey key, long slot, long epoch, long sourceEpoch, Sha256Hash sourceCp,
@@ -308,8 +307,7 @@ public class MeshChaos {
         att.setSourceCheckpoint(sourceCp);
         att.setTargetCheckpoint(targetCp);
         att.setValidatorPubkey(key.getPubKey());
-        att.setBlsPubkey(RandaoService.blsPubkey(key));
-        att.setSignature(RandaoService.blsSign(key, att.getMessageHash().getBytes()));
+        att.setSignature(key.sign(att.getMessageHash()).serialize());
         return att;
     }
 

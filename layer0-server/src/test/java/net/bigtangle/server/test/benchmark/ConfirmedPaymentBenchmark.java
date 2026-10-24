@@ -39,7 +39,6 @@ import net.bigtangle.layer0.server.Layer0ServerStart;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.params.ReqCmd;
 import net.bigtangle.script.ScriptBuilder;
-import net.bigtangle.server.service.RandaoService;
 import net.bigtangle.server.service.StakeService;
 import net.bigtangle.server.service.ValidatorDutyService;
 import net.bigtangle.server.test.AbstractIntegrationTest;
@@ -121,7 +120,6 @@ public class ConfirmedPaymentBenchmark extends AbstractIntegrationTest {
 		PQKey validatorKey = PQKey.createNew();
 		StakeRecord stake = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
 				validatorKey.getPubKeyHash());
-		stake.setBlsPubkey(RandaoService.blsPubkey(validatorKey));
 		store.saveStakeDeposit(stake);
 		stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
 		validatorDutyService.setValidatorKey(validatorKey);

@@ -136,6 +136,7 @@ public class UtilGeneseBlock {
 	    Transaction coinbase = new Transaction(params);
 	    final ScriptBuilder inputBuilder = new ScriptBuilder();
 	    inputBuilder.data(params.getChainId().getBytes(StandardCharsets.UTF_8));
+	    inputBuilder.data(params.genesisTag().getBytes(StandardCharsets.UTF_8));
 	    coinbase.addInput(  TransactionInput.fromScriptBytes(params, coinbase, inputBuilder.build().getProgram())); 
 	    RewardInfo rewardInfo = new RewardInfo(Sha256Hash.ZERO_HASH,
 	            new HashSet<>(), 0L);

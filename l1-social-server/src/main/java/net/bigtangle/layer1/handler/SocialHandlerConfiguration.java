@@ -32,7 +32,7 @@ public class SocialHandlerConfiguration {
         String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,
                 bridgeConfiguration.getIssuancePubKeyHex());
         ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CROSSTANGLE,
-                () -> new SocialCrosstangleHandler(issuancePubKeyHex, networkParameters));
+                () -> ChainIssuanceKey.handler(issuancePubKeyHex, networkParameters));
     }
 
     static String readIssuancePubKey() throws Exception {

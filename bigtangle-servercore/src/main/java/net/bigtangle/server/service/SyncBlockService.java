@@ -375,7 +375,7 @@ public class SyncBlockService {
 	private void prewarmRange(List<Block> sortedBlocks) {
 
 		// PARALLEL CRYPTO PREWARM: the serial addFromSync loop below pays the
-		// full proposer-PQ + RANDAO-BLS cost per beacon (~2 s), so a single
+		// full proposer/attestation PQ cost per beacon, so a single
 		// 30-block range took ~30 s of sync-worker time — stragglers closed a
 		// 40-block gap in minutes while kafka had delivered everything up
 		// front. Fan the pure-crypto checks out across extra pooled store

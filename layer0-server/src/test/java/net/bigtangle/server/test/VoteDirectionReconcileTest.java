@@ -111,7 +111,8 @@ public class VoteDirectionReconcileTest extends AbstractIntegrationTest {
         List<AttestationData> out = new ArrayList<>();
         for (PQKey k : validators) {
             AttestationData att = new AttestationData();
-            att.setSlot(slot);
+            att.setSlot(AttestationData.assignedSlot(k.getPubKey(), slot / networkParameters.getSlotsPerEpoch(),
+                    networkParameters.getSlotsPerEpoch()));
             att.setEpoch(slot / networkParameters.getSlotsPerEpoch());
             att.setSourceEpoch(0);
             att.setTargetEpoch(0);

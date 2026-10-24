@@ -59,7 +59,6 @@ public class ValidatorDutyTest extends AbstractIntegrationTest {
 		vote.setTargetCheckpoint(Sha256Hash.of(new byte[] { 3 }));
 		vote.setBeaconBlockHash(Sha256Hash.of(new byte[] { 4 }));
 		vote.setValidatorPubkey(validatorKey.getPubKey());
-		vote.setBlsPubkey(net.bigtangle.server.service.RandaoService.blsPubkey(validatorKey));
 		assertTrue(Boolean.TRUE.equals(org.springframework.test.util.ReflectionTestUtils.invokeMethod(
 				validatorDutyService, "reserveAttestation", vote, store)));
 

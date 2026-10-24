@@ -74,8 +74,6 @@ public class BlockSaveService {
 	// blockSaveService -> stakeService -> blockSaveService.
 	@Autowired
 	protected org.springframework.beans.factory.ObjectProvider<StakeService> stakeServiceProvider;
-	@Autowired
-	protected RandaoService randaoService;
 	private static final Logger logger = LoggerFactory.getLogger(BlockSaveService.class);
 
 	public static int BATCH_TX_PER_BLOCK = Integer.getInteger("batch.txPerBlock", 2000); // adjustable for testing
@@ -168,9 +166,6 @@ public class BlockSaveService {
 		} else if (block.getBlockType() == net.bigtangle.core.BlockType.BLOCKTYPE_EXIT) {
 			stakeService.applyExitBlock(block, store);
 		}
-		// RANDAO reveals are folded into the mix ONLY on confirmation
-		// (BlockStoreService.confirmDo), never at save time, so the mix is a
-		// pure function of the confirmed chain rather than arrival order.
 	}
 
 	/** Hands CROSSTANGLE (cross-chain message) blocks to the bridge module. */

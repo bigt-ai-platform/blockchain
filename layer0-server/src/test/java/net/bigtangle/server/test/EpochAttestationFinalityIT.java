@@ -31,8 +31,7 @@ import net.bigtangle.store.BlockStoreInterface;
 /** Post-quantum attestations: one ML-DSA vote per validator per epoch still justifies a checkpoint. */
 public class EpochAttestationFinalityIT extends AbstractIntegrationTest {
 
-    private static final String[] PROPS = { "bigtangle.mldsaAttestationSlot", "bigtangle.epochAttestationSlot",
-            "net.bigtangle.pos.attestationActivation" };
+    private static final String[] PROPS = { "net.bigtangle.pos.attestationActivation" };
 
     @Autowired
     private CasperService casperService;
@@ -118,7 +117,6 @@ public class EpochAttestationFinalityIT extends AbstractIntegrationTest {
         for (int i = 0; i < validators.size(); i++) {
             AttestationData v = vote(validators.get(i), epoch, base, checkpoint.getHash());
             assertTrue(v.authentic(networkParameters), "a vote at the assigned slot must be accepted");
-            assertTrue(v.getBlsPubkey() == null, "post-quantum votes carry no BLS key");
             votes.add(v);
             SlotData sd = new SlotData(v.getSlot(), epoch, i, tip.getHash());
             sd.setAttestations(List.of(v));

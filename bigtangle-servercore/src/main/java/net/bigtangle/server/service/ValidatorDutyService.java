@@ -489,7 +489,7 @@ public class ValidatorDutyService {
             // BOOTSTRAP WARMUP: while the confirmed chain is shorter than
             // WARMUP_SLOTS, only the FIRST selection validator produces
             // beacons. Confirmation (~seconds per connect) lags production
-            // (one beacon per RANDAO slot per validator), so concurrent
+            // (one beacon per slot per validator), so concurrent
             // slots seed same-height sibling forks that fragment small
             // meshes — observed as 4 conflicting heads on a fresh 5-node
             // boot, with no majority evidence to reconcile them. A single
@@ -563,7 +563,7 @@ public class ValidatorDutyService {
     }
 
     private void attest(long slot, long epoch) throws Exception {
-        if (slot >= networkParameters.epochAttestationSlot() && slot != AttestationData.assignedSlot(
+        if (slot != AttestationData.assignedSlot(
                 validatorKey.getPubKey(), epoch, networkParameters.getSlotsPerEpoch())) {
             return;
         }
@@ -572,7 +572,7 @@ public class ValidatorDutyService {
             // Do not attest before this validator's deposit is ACTIVE (the
             // MAX_SEED_LOOKAHEAD+1 activation delay): every receiver rejects
             // such votes as non-validator (CasperService.processVote), so
-            // publishing them only burns a BLS signature per slot and
+            // publishing them only burns a signature and
             // pollutes the attestation stream during bootstrap.
             if (stakeService.getEffectiveStake(validatorKey.getPubKey(), store) <= 0) {
                 log.debug("Abstaining from attestation slot {}: deposit not active yet", slot);
@@ -703,13 +703,6 @@ public class ValidatorDutyService {
                     : casperService.ensureCheckpoint(0, store).getBlockHash());
             att.setTargetCheckpoint(targetCheckpoint);
             att.setValidatorPubkey(validatorKey.getPubKey());
-            boolean mldsa = slot >= networkParameters.mldsaAttestationSlot();
-            // BLS key (deterministically derived from the ML-DSA seed, registered
-            // in the STAKE deposit) so attestations verify against the on-chain
-            // key and can be aggregated.
-            if (!mldsa) {
-                att.setBlsPubkey(RandaoService.blsPubkey(validatorKey));
-            }
 
             // SAME-EPOCH / REGRESSION ABSTENTION: a reorg can roll the chain
             // back (target/source epoch regression) or change a boundary the
@@ -737,10 +730,8 @@ public class ValidatorDutyService {
             recordAttested(slot, beaconHead, targetCheckpoint, store);
 
             // The signature covers the FULL attestation message (slot, epoch,
-            // checkpoints, head, pubkeys), so it is verifiable end-to-end.
-            byte[] sig = mldsa ? validatorKey.sign(att.getMessageHash()).serialize()
-                    : RandaoService.blsSign(validatorKey, att.getMessageHash().getBytes());
-            att.setSignature(sig);
+            // checkpoints, head, pubkey), so it is verifiable end-to-end.
+            att.setSignature(validatorKey.sign(att.getMessageHash()).serialize());
 
             casperService.processVote(att, store);
 

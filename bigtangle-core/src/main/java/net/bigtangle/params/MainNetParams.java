@@ -77,13 +77,6 @@ public class MainNetParams extends NetworkParameters {
         // parameter: every node must ship this same value in the same release.
         setSlotsPerEpoch(8);
 
-        // Seed proposer election from the FINALIZED checkpoint hash (shared by
-        // every node) instead of the tip-local frozen RANDAO snapshot. Active
-        // from genesis: finality is a chain fact, so election no longer diverges
-        // across a tip fork and honest peers' beacons are never permanently
-        // rejected. Consensus parameter — every node ships the same value.
-        setFinalizedSelectionActivationSlot(0L);
-
         dnsSeeds = new String[] { "enrtree://0000000000000000000000000000000000000000000000000000000000000000@seeds.bigtangle.org" };
        
 

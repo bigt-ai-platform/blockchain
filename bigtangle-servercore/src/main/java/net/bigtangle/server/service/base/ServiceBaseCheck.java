@@ -108,14 +108,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	private static final Logger logger = LoggerFactory.getLogger(ServiceBaseCheck.class);
 
 	// Deterministic per-beacon verification results: a connected beacon's
-	// proposer signature / RANDAO reveal never change, and repeated connects
-	// (queue retries, slot re-processing) re-ran expensive PQ/BLS checks every
-	// time (~150-350 ms combined per beacon). Cache by block hash.
+	// proposer signature / SlotData never change, and repeated connects
+	// (queue retries, slot re-processing) re-ran expensive PQ checks every
+	// time. Cache by block hash.
 	private static final java.util.Map<Sha256Hash, Boolean> PROPOSER_SIG_CACHE =
 			new java.util.concurrent.ConcurrentHashMap<>();
-	private static final java.util.Map<Sha256Hash, Boolean> RANDAO_CACHE =
+	private static final java.util.Map<Sha256Hash, Boolean> SLOTDATA_CACHE =
 			new java.util.concurrent.ConcurrentHashMap<>();
-	// Embedded-attestation BLS verdicts, keyed by the SlotData message hash:
+	// Embedded-attestation verdicts, keyed by the SlotData message hash:
 	// the attestation list is immutable inside a signed SlotData, so its
 	// inclusion-integrity result never changes either.
 	private static final java.util.Map<Sha256Hash, Boolean> EMBEDDED_ATT_CACHE =
@@ -128,12 +128,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	/**
 	 * Reorg-adoption mode. During {@code handleNewBestChain} (probe + reconnect
-	 * walk) this node's frozen election state ({@code mixfinal_} /
-	 * {@code validators_}) may have diverged from the winning branch's, so the
+	 * walk) this node's frozen election state ({@code validators_}) may have
+	 * diverged from the winning branch's, so the
 	 * locally-derived expected proposer disagrees with the winner's beacons even
 	 * though every one of them is authentic under a registered stake deposit.
 	 * The reorg itself is the ONLY mechanism that rebuilds the election state
-	 * (unconfirm reverts the mix, re-confirm re-freezes it), so hard-failing —
+	 * (re-confirm re-freezes the snapshot), so hard-failing —
 	 * or deferring as MissingCalculation — here deadlocks the node forever.
 	 * While this flag is set, an authentic-under-local-deposit beacon is
 	 * accepted despite a local election mismatch; outside reorg adoption the
@@ -157,7 +157,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 */
 	public static void clearVerificationCaches() {
 		PROPOSER_SIG_CACHE.clear();
-		RANDAO_CACHE.clear();
+		SLOTDATA_CACHE.clear();
 		EMBEDDED_ATT_CACHE.clear();
 		BOOTSTRAP_FAIL_LOGGED.clear();
 		ServiceVerifyReward.clearBranchAwaiting();
@@ -200,8 +200,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	// Bounded daemon pool for PARALLEL beacon-crypto pre-verification during
-	// reorg backfill. The serial connect walk pays ~0.6 s proposer PQ verify +
-	// ~1.7 s RANDAO BLS verify PER beacon, so a 40-block catch-up reorg takes
+	// reorg backfill. The serial connect walk pays the proposer PQ verify plus
+	// the embedded-attestation verifies PER beacon, so a long catch-up reorg takes
 	// minutes; fanning the pure-crypto checks out across cores before the walk
 	// turns that into batch-depth/parallelism.
 	//
@@ -226,10 +226,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
 
 	/**
-	 * Pre-verify proposer signature + RANDAO reveal for a batch of beacons in
-	 * parallel, warming {@link #PROPOSER_SIG_CACHE} / {@link #RANDAO_CACHE} so
+	 * Pre-verify proposer signature + SlotData for a batch of beacons in
+	 * parallel, warming {@link #PROPOSER_SIG_CACHE} / {@link #SLOTDATA_CACHE} so
 	 * the subsequent serial connect walk ({@code handleNewBestChain}) finds
-	 * every result memoized instead of grinding through PQ+BLS per block.
+	 * every result memoized instead of grinding through PQ verifies per block.
 	 *
 	 * <p>Pure latency optimization: the checks are order-independent pure
 	 * functions of (block bytes, validator-set rows), results identical to the
@@ -251,7 +251,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (b == null || b.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
 					continue;
 				}
-				if (PROPOSER_SIG_CACHE.containsKey(b.getHash()) && RANDAO_CACHE.containsKey(b.getHash())) {
+				if (PROPOSER_SIG_CACHE.containsKey(b.getHash()) && SLOTDATA_CACHE.containsKey(b.getHash())) {
 					continue;
 				}
 				futures.add(CRYPTO_PREWARM_POOL.submit(() -> {
@@ -273,9 +273,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 								return false;
 							}
 						});
-						cachedCheck(RANDAO_CACHE, b.getHash(), () -> {
+						cachedCheck(SLOTDATA_CACHE, b.getHash(), () -> {
 							try {
-								return verifyRandaoReveal(b, s);
+								return verifyBeaconSlotData(b, s);
 							} catch (Exception e) {
 								return false;
 							}
@@ -949,12 +949,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	/**
 	 * True when the beacon carries a SlotData transaction whose proposer signature
-	 * — and, when present, RANDAO reveal and embedded attestations — verifies
-	 * under SOME locally-registered stake deposit. Such a beacon was authored by
-	 * a real staker even if this node's node-local election state cannot confirm
-	 * it was the ELECTED proposer for its slot (the frozen epoch snapshot / RANDAO
-	 * mix has not converged to the chain-derived value on a lagging node). Used
-	 * to DEFER (retry) rather than hard-reject such a beacon.
+	 * and embedded attestations verify under SOME locally-registered stake
+	 * deposit. Such a beacon was authored by a real staker even if this node's
+	 * node-local election state cannot confirm it was the ELECTED proposer for
+	 * its slot (the finalized selection seed has not converged on a lagging
+	 * node). Used to DEFER (retry) rather than hard-reject such a beacon.
 	 */
 	private boolean beaconAuthenticUnderLocalDeposit(Block block, BlockStoreInterface store) {
 		try {
@@ -968,8 +967,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (sd == null) {
 				return false;
 			}
-			byte[] reveal = sd.getRandaoReveal();
-			return bootstrapProposerOk(store, sd, (reveal == null || reveal.length == 0) ? null : reveal);
+			return bootstrapProposerOk(store, sd);
 		} catch (Exception e) {
 			return false;
 		}
@@ -978,7 +976,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	/**
 	 * Verifies the beacon is AUTHENTICATED: the signer must be EXACTLY the
 	 * validator the deterministic proposer selection picks for the declared slot
-	 * (using the chain's RANDAO mix). There is no "any active validator"
+	 * (using the finalized selection seed). There is no "any active validator"
 	 * fallback — a beacon signed by anyone who is not the slot's proposer is
 	 * rejected, so proposer identity is actually enforced. A beacon WITHOUT
 	 * SlotData is rejected outright once past the PoS activation height; below
@@ -1002,9 +1000,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (sd.getProposerSignature() == null || sd.getProposerSignature().length == 0) {
 				return false;
 			}
-			// Use the SNAPSHOTTED active validator set from two epochs earlier
-			// (same boundary discipline as mixfinal_), never the node's live local
-			// set — the expected proposer must be a fixed chain fact.
+			// Use the SNAPSHOTTED active validator set from two epochs earlier,
+			// never the node's live local set — the expected proposer must be a
+			// fixed chain fact.
 			long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
 			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, store);
 			if (active.isEmpty()) {
@@ -1018,21 +1016,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// nodes — honest beacons get rejected and the mesh forks.
 				// Authenticate against any locally-registered key instead;
 				// slot-election enforcement resumes once snapshots exist.
-				boolean ok = bootstrapProposerOk(store, sd, null);
+				boolean ok = bootstrapProposerOk(store, sd);
 				if (!ok) {
 					logBootstrapFailure(block.getHash(), sd.getSlot(),
 							"proposer signature matches no local deposit");
 				}
 				return ok;
 			}
-			// Selection seed, matching RandaoService.getSelectionMix: once the
-			// network activates finalized-seeded election it is the shared
-			// FINALIZED checkpoint hash (identical on every node, independent of
-			// the local tip fork); otherwise the legacy immutable mixfinal_
-			// snapshot / deterministic epoch seed.
+			// Selection seed, matching RandaoService.getSelectionMix: the shared
+			// FINALIZED checkpoint hash (independent of the local tip fork), else
+			// the deterministic epoch seed.
 			byte[] mix = net.bigtangle.server.service.RandaoService.selectionMixForSlot(
-					sd.getSlot(), networkParameters.getSlotsPerEpoch(),
-					networkParameters.getFinalizedSelectionActivationSlot(), store);
+					sd.getSlot(), networkParameters.getSlotsPerEpoch(), store);
 			long expectedIdx = net.bigtangle.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
 			if (expectedIdx >= 0 && expectedIdx < active.size()
@@ -1065,16 +1060,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	/**
-	 * RANDAO reveal is MANDATORY for every beacon carrying SlotData: the reveal
-	 * must be the slot proposer's unique BLS signature over the slot (verified
-	 * against the BLS public key registered in its STAKE deposit). A beacon whose
-	 * reveal is absent or does not verify is REJECTED — a proposer can never fold
-	 * grindable bytes into the mix, and proposer identity is computed from the
-	 * IMMUTABLE finalized mix two epochs earlier so every node derives the same
-	 * expected proposer.
-	 * Beacons without a SlotData transaction (legacy / non-PoS) are accepted.
+	 * Beacon SlotData check: chain-derived slot sanity, the proposer signature by
+	 * the slot's elected proposer, and embedded-attestation integrity.
+	 * Beacons without a SlotData transaction (legacy / non-PoS) are accepted
+	 * only below the PoS activation height.
 	 */
-	private boolean verifyRandaoReveal(Block block, BlockStoreInterface store) {
+	private boolean verifyBeaconSlotData(Block block, BlockStoreInterface store) {
 		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
 			return true;
 		}
@@ -1093,26 +1084,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// — confirmation power is the privilege PoS exists to protect.
 				return legacyBeaconAllowed(block);
 			}
-			byte[] reveal = sd.getRandaoReveal();
-			// Proposer election uses the finalized-checkpoint seed, so the BLS (non-PQ)
-			// reveal only re-authenticated the proposer; from this height it must be absent.
-			boolean revealRequired = block.getHeight() < networkParameters.randaoRevealEndHeight();
-			if (revealRequired ? (reveal == null || reveal.length == 0) : reveal != null) {
-				return false;
-			}
 			// Slot sanity is CHAIN-DERIVED: the declared epoch must equal slot/32
 			// and slots must strictly increase along the reward chain. The slot is
 			// deliberately NOT bound to the reward chainlength — chainlength lags
 			// the slot after any missed slot, and such a binding would reject
 			// every beacon at the next epoch boundary and halt the chain. The
-			// proposer signature + RANDAO reveal already bind this beacon to the
-			// declared slot's elected proposer.
+			// proposer signature already binds this beacon to the declared slot's
+			// elected proposer.
 			if (!net.bigtangle.server.service.SlotService.slotSequenceValid(sd.getSlot(), sd.getEpoch(),
 					prevBeaconSlot(block, store), networkParameters.getSlotsPerEpoch())) {
 				return false;
 			}
-			// Use the SNAPSHOTTED active validator set from two epochs earlier
-			// (same boundary discipline as mixfinal_), never the node's live set.
+			// Use the SNAPSHOTTED active validator set from two epochs earlier,
+			// never the node's live set.
 			long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
 			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, store);
 			if (active.isEmpty()) {
@@ -1122,35 +1106,22 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (bootstrapWindow(store, laggedEpoch)) {
 				// Pre-snapshot bootstrap: authenticate against any locally-known
 				// deposit key — see bootstrapProposerOk.
-				boolean ok = bootstrapProposerOk(store, sd, reveal);
+				boolean ok = bootstrapProposerOk(store, sd);
 				if (!ok) {
 					logBootstrapFailure(block.getHash(), sd.getSlot(),
-							"RANDAO reveal/attestations match no local deposit");
+							"proposer signature/attestations match no local deposit");
 				}
 				return ok;
 			}
-			// Selection seed (see verifyProposerSignature): finalized-checkpoint
-			// hash once activated, else the legacy immutable mixfinal_ snapshot.
 			byte[] mix = net.bigtangle.server.service.RandaoService.selectionMixForSlot(
-					sd.getSlot(), networkParameters.getSlotsPerEpoch(),
-					networkParameters.getFinalizedSelectionActivationSlot(), store);
+					sd.getSlot(), networkParameters.getSlotsPerEpoch(), store);
 			long expectedIdx = net.bigtangle.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
 			if (expectedIdx < 0 || expectedIdx >= active.size()) {
 				return false;
 			}
 			byte[] proposerPubkey = active.get((int) expectedIdx).getPubkey();
-			// Proposer identity (PQ signature over the SlotData) AND the reveal
-			// (unique BLS signature over the slot) must both be by the registered
-			// slot proposer — the BLS uniqueness is what forces the reveal bytes.
-			net.bigtangle.core.StakeRecord dep = store.getStakeDeposit(proposerPubkey);
-			if (reveal != null && (dep == null || dep.getBlsPubkey() == null)) {
-				return false; // proposer has no registered BLS key
-			}
-			return verifySlotDataSignature(proposerPubkey, sd)
-					&& (reveal == null || net.bigtangle.server.service.RandaoService.verifyReveal(
-							dep.getBlsPubkey(), sd.getSlot(), reveal))
-					&& verifyEmbeddedAttestations(sd);
+			return verifySlotDataSignature(proposerPubkey, sd) && verifyEmbeddedAttestations(sd);
 		} catch (Exception e) {
 			return false;
 		}
@@ -1159,14 +1130,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	/**
 	 * Inclusion integrity: the committed attestation root must equal the
 	 * deterministic root over the embedded attestations, and every embedded
-	 * attestation must carry a valid BLS signature. A proposer cannot claim a
+	 * attestation must be authentic. A proposer cannot claim a
 	 * root that does not match the attestations it actually includes.
 	 *
 	 * <p>Result memoized per SlotData message hash: the embedded attestation
-	 * set is immutable inside a signed SlotData, but this check re-ran a BLS
-	 * verify per attestation on EVERY connect/reconnect of the beacon — the
-	 * dominant residual cost of catch-up reorgs after the proposer-sig/RANDAO
-	 * caches.
+	 * set is immutable inside a signed SlotData, but this check re-ran a
+	 * verify per attestation on EVERY connect/reconnect of the beacon.
 	 */
 	private boolean verifyEmbeddedAttestations(net.bigtangle.core.SlotData sd) {
 		return cachedCheck(EMBEDDED_ATT_CACHE, sd.getMessageHash(), () -> {
@@ -1388,9 +1357,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	/**
 	 * Bootstrap-window beacon authentication: the proposer signature must
-	 * verify under SOME locally-registered stake deposit's key, and — when a
-	 * RANDAO reveal is being checked — that reveal must verify under the SAME
-	 * key's registered BLS pubkey. Authentication strength is preserved (only
+	 * verify under SOME locally-registered stake deposit's key, and the embedded
+	 * attestations must be authentic. Authentication strength is preserved (only
 	 * real staked keys can author beacons); slot-election enforcement resumes
 	 * automatically once chain-derived snapshots become available.
 	 *
@@ -1402,27 +1370,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * The real fix is to WRITE the validator snapshot (see
 	 * {@code ServiceVerifyReward.processConfirmedPosState}) so the bootstrap
 	 * window ends and strict election takes over.
-	 *
-	 * @param reveal {@code null} when only the proposer signature is checked
 	 */
-	private boolean bootstrapProposerOk(BlockStoreInterface store, net.bigtangle.core.SlotData sd, byte[] reveal) {
+	private boolean bootstrapProposerOk(BlockStoreInterface store, net.bigtangle.core.SlotData sd) {
 		try {
 			for (net.bigtangle.core.StakeRecord dep : store.getAllStakeDeposits()) {
 				if (dep == null || dep.getPubkey() == null) {
 					continue;
 				}
-				if (!verifySlotDataSignature(dep.getPubkey(), sd)) {
-					continue;
-				}
-				if (reveal == null) {
+				if (verifySlotDataSignature(dep.getPubkey(), sd)) {
 					return verifyEmbeddedAttestations(sd);
-				}
-				if (dep.getBlsPubkey() == null) {
-					continue;
-				}
-				if (net.bigtangle.server.service.RandaoService.verifyReveal(dep.getBlsPubkey(), sd.getSlot(), reveal)
-						&& verifyEmbeddedAttestations(sd)) {
-					return true;
 				}
 			}
 			return false;
@@ -1460,36 +1416,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 		}
 		byte[] declaredPubkey = depositParts[0];
-		// The registered BLS key must be a well-formed G1 point and proven held
-		// by the depositor (proof of possession over the ML-DSA pubkey). Without
-		// this, a MIN_STAKE deposit with a garbage BLS key creates a permanently
-		// unfillable proposer slot (verifyRandaoReveal would reject every beacon
-		// it lands on), and a rogue key can be used to cancel others' reveals.
-		byte[] declaredBlsPubkey = depositParts[1];
-		byte[] declaredPop = depositParts[2];
-		if (!net.bigtangle.server.service.RandaoService.isValidBlsPubkey(declaredBlsPubkey)
-				|| !net.bigtangle.server.service.RandaoService.verifyProofOfPossession(
-						declaredBlsPubkey, declaredPubkey, declaredPop)) {
-			if (throwExceptions)
-				throw new BlockStoreException("STAKE deposit has no valid BLS key / proof of possession");
-			return SolidityState.getFailState();
-		}
-		// Reject a BLS key already registered by a DIFFERENT validator: shared
-		// keys fold identical reveals that cancel in the XOR mix. The depositor's
-		// own record is excluded so a top-up of its own key is not rejected.
-		if (store != null) {
-			for (net.bigtangle.core.StakeRecord other : store.getAllStakeDeposits()) {
-				if (java.util.Arrays.equals(other.getPubkey(), declaredPubkey)) {
-					continue; // own record — top-up / reorg re-apply
-				}
-				if (other.getBlsPubkey() != null
-						&& java.util.Arrays.equals(other.getBlsPubkey(), declaredBlsPubkey)) {
-					if (throwExceptions)
-						throw new BlockStoreException("STAKE deposit reuses another validator's BLS key");
-					return SolidityState.getFailState();
-				}
-			}
-		}
 		byte[] declaredHash = Utils.sha256hash160(declaredPubkey);
 		boolean foundBondedOutput = false;
 		for (TransactionOutput out : tx.getOutputs()) {
@@ -1871,7 +1797,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	public SolidityState checkFullRewardSolidity(Block block, BlockWrap storedPrev, BlockWrap storedPrevBranch,
 			long height, boolean throwExceptions, BlockStoreInterface store) throws BlockStoreException {
 		List<Transaction> transactions = block.getTransactions();
-		long __rs = 0, __rdStart = 0, __sigMs = 0, __randaoMs = 0, __depMs = 0;
+		long __rs = 0, __rdStart = 0, __sigMs = 0, __slotDataMs = 0, __depMs = 0;
 
 		// A chain-connected reward (BEACON) block always carries a RewardInfo
 		// in its first transaction (SlotService beacon: exactly 1 tx). The
@@ -1898,7 +1824,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 		// Reward-output transactions (epoch reward block) must be coinbase-like:
 		// no inputs, no data, only freshly minted outputs. The SlotData tx
-		// (which carries slot/randao/fee-pool info) is exempt.
+		// (which carries slot/fee-pool info) is exempt.
 		boolean hasRewardOutputs = false;
 		for (int i = 1; i < transactions.size(); i++) {
 			Transaction rewardTx = transactions.get(i);
@@ -1914,7 +1840,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 
 		// The beacon must be AUTHENTICATED: the declared proposer's signature
-		// over the SlotData binds the slot, fee pool and RANDAO reveal. Without
+		// over the SlotData binds the slot and fee pool. Without
 		// it, anyone could publish a beacon declaring any slot/fee-pool and
 		// mint arbitrary value or confirm arbitrary DAG blocks. Enforced for
 		// EVERY beacon, not only when the beacon mints.
@@ -1935,13 +1861,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (isReorgElectionLenient()) {
 					// Reorg adoption: the beacon is authentic under a local
 					// deposit, so accept it and let the reorg rebuild the
-					// diverged election state (mixfinal_) instead of deferring.
+					// diverged election state instead of deferring.
 					logger.info("Reorg election leniency: proposer of beacon {} is a registered "
 							+ "staker but not the locally-elected proposer; accepting during reorg adoption",
 							block.getHash());
 				} else {
-					// The strict expected proposer (frozen epoch snapshot + RANDAO
-					// mix two epochs back) disagrees with this node's node-local
+					// The strict expected proposer (validator snapshot + finalized
+					// selection seed) disagrees with this node's node-local
 					// election state, yet the beacon IS signed by a registered
 					// staker. That is a lagging-node artifact, not a forged beacon:
 					// DEFER with a retryable missing state so it connects once the
@@ -1954,29 +1880,26 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 		}
 
-		// RANDAO reveal is MANDATORY for every beacon carrying SlotData: the
-		// reveal must be a signature over the slot by the registered proposer and
-		// bound to a 32-byte commitment. A beacon without a valid reveal/commit
-		// pair is rejected, so a proposer can never fold grindable bytes into the
-		// mix.
+		// SlotData integrity for every beacon carrying SlotData: slot sanity,
+		// elected-proposer signature and embedded-attestation authenticity.
 		__rdStart = System.currentTimeMillis();
 		final Block __blk = block;
 		final BlockStoreInterface __st = store;
-		boolean __rok = cachedCheck(RANDAO_CACHE, block.getHash(),
+		boolean __rok = cachedCheck(SLOTDATA_CACHE, block.getHash(),
 				() -> {
 					try {
-						return verifyRandaoReveal(__blk, __st);
+						return verifyBeaconSlotData(__blk, __st);
 					} catch (Exception e) {
 						throw new RuntimeException(e);
 					}
 				});
-		__randaoMs = System.currentTimeMillis() - __rdStart;
+		__slotDataMs = System.currentTimeMillis() - __rdStart;
 		if (!__rok) {
 			if (throwExceptions)
-				throw new BlockStoreException("Beacon has an invalid or missing RANDAO reveal");
+				throw new BlockStoreException("Beacon has invalid SlotData");
 			if (beaconAuthenticUnderLocalDeposit(block, store)) {
 				if (isReorgElectionLenient()) {
-					logger.info("Reorg election leniency: RANDAO/attestations of beacon {} verified under "
+					logger.info("Reorg election leniency: SlotData/attestations of beacon {} verified under "
 							+ "a local deposit; accepting during reorg adoption", block.getHash());
 				} else {
 					// Same lagging-node election drift as the proposer-sig case:
@@ -2027,7 +1950,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 		}
 
-		logger.info("rewardSolidity split: sig={}ms randao={}ms dep={}ms", __sigMs, __randaoMs, __depMs);
+		logger.info("rewardSolidity split: sig={}ms slotData={}ms dep={}ms", __sigMs, __slotDataMs, __depMs);
 		// Check that the tx has correct data
 		RewardInfo rewardInfo = new RewardInfo().parseChecked(transactions.get(0).getData());
 

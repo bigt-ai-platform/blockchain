@@ -922,7 +922,7 @@ public class CasperService {
 
         // Cheap rejection FIRST: unknown/slashed/not-yet-active pubkeys are
         // dropped before any expensive work, so the endpoint cannot be spammed
-        // with random-key garbage that forces a PQ/BLS signature verification
+        // with random-key garbage that forces a PQ signature verification
         // per request (DoS cost bound).
         if (stakeService.getEffectiveStake(att.getValidatorPubkey(), store) <= 0) {
             log.warn("Rejecting attestation from non-validator pubkey={} slot={}", vkey, att.getSlot());
@@ -1058,7 +1058,7 @@ public class CasperService {
         // Kafka is the reliable vote transport (the gossip HTTP path proved
         // lossy under load — see AttestationStreamHandler). Relaying every
         // first-seen vote via HTTP on TOP of kafka triple-delivered each
-        // attestation: receivers paid HTTP parse + BLS verify + DB writes
+        // attestation: receivers paid HTTP parse + signature verify + DB writes
         // per redundant copy, dominating CPU at ~0 useful blocks/min.
         if (!serverConfiguration.getRunKafkaStream()) {
             gossipService.broadcastAttestation(att);
@@ -1312,8 +1312,7 @@ public class CasperService {
 
     /**
      * Upper bound on attestations a proposer embeds in one beacon. Bounds beacon
-     * size (each attestation is a signed JSON payload) until BLS aggregation
-     * lands; with one vote per validator per slot it only binds above ~1k
+     * size (each attestation is a signed JSON payload); with one vote per validator per slot it only binds above ~1k
      * validators. Selection is deterministic (newest slots first, pubkey
      * tie-break) so the commitment root always matches the embedded set.
      */
@@ -2055,12 +2054,12 @@ public class CasperService {
     }
 
     /**
-     * BLS-verdict cache for embedded votes, keyed by message hash. Embedded
+     * Signature-verdict cache for embedded votes, keyed by message hash. Embedded
      * attestations are proposer-supplied content: without this gate a
      * Byzantine proposer could fabricate OTHER validators' votes inside its
      * own beacon and forge majority weight for its fork — poisoning GHOST,
      * justification and reconciliation alike. Verdicts are immutable per
-     * attestation content, so caching is safe; the cache bounds the BLS cost
+     * attestation content, so caching is safe; the cache bounds the signature cost
      * of repeated chain walks.
      */
     private static final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Boolean> EMBED_SIG_VERDICTS =

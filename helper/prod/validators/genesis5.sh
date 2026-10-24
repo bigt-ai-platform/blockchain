@@ -11,10 +11,10 @@
 #
 #   l0     → helper/prod/prod.sh        (chain L0, 5 validators, genesis CSV)
 #   order  → helper/prod/prod-order.sh  (chain ordermatch, 5 validators; funded by L0 peg-in)
-#   social → helper/prod/prod-social.sh (chain SOCIAL, 5 validators; no reset — see reset.md)
+#   social → helper/prod/prod-social.sh (chain SOCIAL, 5 validators; funded by L0 peg-in)
 #   <chain> stake  → stakeDeposit + activateValidator for the chain's 5 validators
 #                    (post-genesis; uses pubkeys.env + the on-host SERVER_APIKEY)
-#   all reset --yes   → l0 reset, then order reset (social is never reset)
+#   all reset --yes   → l0 reset, then order reset, then social reset
 #
 # Env:
 #   IMAGE_TAG          required for mutating commands (default: the KEYTOOL_IMAGE tag)
@@ -229,11 +229,13 @@ case "$TARGET" in
     social) if [ "${1:-}" = stake ]; then stake_chain social; else run_social "$@"; fi ;;
     all)
         [ "${1:-}" = "reset" ] || die "all supports only 'reset --yes'"
-        [ "${2:-}" = "--yes" ] || die "all reset needs --yes (destructive: wipes L0 + ordermatch DBs and purges their Kafka topics)"
+        [ "${2:-}" = "--yes" ] || die "all reset needs --yes (destructive: wipes L0, ordermatch and SOCIAL DBs and purges their Kafka topics)"
         log "L0 reset (5 validators)…"
         run_l0 reset --yes
         log "ORDER reset (5 validators)…"
         run_order reset --yes
+        log "SOCIAL reset (5 validators)…"
+        run_social reset --yes
         ;;
     *) die "unknown target '$TARGET' (l0|order|social|all)" ;;
 esac

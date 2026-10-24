@@ -547,7 +547,7 @@ public class MeshLoad {
                 sent += submitAttestationSpam(nodeUrls, 431, 8100L, 1012L, 1011L, 1012L, perShape);
                 sent += submitAttestationSpam(nodeUrls, 432, 8_100_000L, 1_012_500L, 999_999L, 1_012_500L, perShape);
                 sent += submitAttestationSpam(nodeUrls, 433, 8100L, 1012L, 1011L, 1012L, perShape);
-                sent += submitAttestationSpamGarbageBls(nodeUrls, Math.max(10, perShape / 2));
+                sent += submitAttestationSpamGarbageSig(nodeUrls, Math.max(10, perShape / 2));
                 long clAfter = chainAfterSettle(seedNode, clBefore, 45000);
                 long finAfter = finalizedAfterRead(seedNode);
                 boolean ok = clAfter > clBefore && finAfter >= finBefore;
@@ -1839,7 +1839,7 @@ public class MeshLoad {
 
     /**
      * Build an unsigned, fake-key attestation for spam vectors. The key is NOT
-     * a registered validator (or the BLS is absent), so a healthy node must
+     * a registered validator (or the signature is absent), so a healthy node must
      * drop it before verify / state growth. Serializes symmetrically with the
      * server's Jackson mapping.
      */
@@ -1881,8 +1881,8 @@ public class MeshLoad {
         return sent;
     }
 
-    /** Same as above but with structurally-present (yet invalid) BLS material. */
-    static int submitAttestationSpamGarbageBls(String[] nodeUrls, int count) {
+    /** Same as above but with a structurally-present (yet invalid) signature. */
+    static int submitAttestationSpamGarbageSig(String[] nodeUrls, int count) {
         int sent = 0;
         java.util.Random rnd = new java.util.Random(0xC10C);
         for (int k = 0; k < count; k++) {
@@ -1890,11 +1890,8 @@ public class MeshLoad {
                 PQKey fk = PQKey.createNew();
                 AttestationData att = fakeAttestation(fk.getPubKey(), 900L + k, 112L, 111L, 112L,
                         Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH);
-                byte[] badPub = new byte[48];
                 byte[] badSig = new byte[96];
-                rnd.nextBytes(badPub);
                 rnd.nextBytes(badSig);
-                att.setBlsPubkey(badPub);
                 att.setSignature(badSig);
                 String body = Json.jsonmapper().writeValueAsString(att);
                 OkHttp3Util.postString(nodeUrls[k % nodeUrls.length] + "submitAttestation", body);

@@ -17,7 +17,6 @@ import net.bigtangle.core.Block;
 import net.bigtangle.core.PQKey;
 import net.bigtangle.core.StakeRecord;
 import net.bigtangle.core.TXReward;
-import net.bigtangle.server.service.RandaoService;
 import net.bigtangle.server.service.SlotService;
 import net.bigtangle.server.service.StakeService;
 import net.bigtangle.store.DatabaseFullBlockStoreBase;
@@ -57,8 +56,6 @@ public class MultiValidatorSlotAdvanceTest extends AbstractIntegrationTest {
         for (int i = 0; i < 3; i++) {
             PQKey k = PQKey.createNew();
             StakeRecord rec = new StakeRecord(k.getPubKey(), StakeService.MIN_STAKE, k.getPubKeyHash());
-            // verifyRandaoReveal checks the reveal against the deposit's BLS key.
-            rec.setBlsPubkey(RandaoService.blsPubkey(k));
             store.saveStakeDeposit(rec);
             stakeService.activateValidator(k.getPubKey(), 0, store);
             validators.add(k);

@@ -43,21 +43,6 @@ public class Layer0Params extends MainNetParams {
     }
 
     @Override
-    public long randaoRevealEndHeight() {
-        return 0L;
-    }
-
-    @Override
-    public long mldsaAttestationSlot() {
-        return 0L;
-    }
-
-    @Override
-    public long epochAttestationSlot() {
-        return 0L;
-    }
-
-    @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(
                 BlockType.BLOCKTYPE_INITIAL,

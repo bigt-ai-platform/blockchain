@@ -107,7 +107,6 @@ public final class SlotDataCodec {
         out.writeLong(sd.getEpoch());
         out.writeLong(sd.getProposerIndex());
         out.writeLong(sd.getFeePool());
-        writeBytes(out, sd.getRandaoReveal());
         writeHash(out, sd.getParentHash());
         writeHash(out, sd.getDagStateRoot());
         writeHash(out, sd.getAttestationRoot());
@@ -132,7 +131,6 @@ public final class SlotDataCodec {
                 writeHash(out, a.getTargetCheckpoint());
                 writeBytes(out, a.getValidatorPubkey() == null ? null
                         : Utils.sha256hash160(a.getValidatorPubkey()));
-                writeBytes(out, a.getBlsPubkey());
                 writeBytes(out, a.getSignature());
             }
         }
@@ -151,7 +149,6 @@ public final class SlotDataCodec {
         sd.setEpoch(in.readLong());
         sd.setProposerIndex(in.readLong());
         sd.setFeePool(in.readLong());
-        sd.setRandaoReveal(readBytes(in));
         sd.setParentHash(readHash(in));
         sd.setDagStateRoot(readHash(in));
         sd.setAttestationRoot(readHash(in));
@@ -184,7 +181,6 @@ public final class SlotDataCodec {
                     }
                     a.setValidatorPubkey(key);
                 }
-                a.setBlsPubkey(readBytes(in));
                 a.setSignature(readBytes(in));
                 atts.add(a);
             }

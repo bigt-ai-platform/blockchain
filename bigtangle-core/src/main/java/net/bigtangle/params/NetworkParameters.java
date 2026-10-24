@@ -154,6 +154,11 @@ public abstract class NetworkParameters {
 		return true;
 	}
 
+	/** Genesis coinbase tag; changing it gives a reset chain a genesis hash distinct from its predecessor. */
+	public String genesisTag() {
+		return "pq-2026-10";
+	}
+
 	/** DAG height from which STAKE inputs must pass the normal script check. */
 	public long stakeInputCheckHeight() {
 		return 0L;
@@ -173,26 +178,6 @@ public abstract class NetworkParameters {
 	 */
 	public long legacySlotDataAcceptedBelowHeight() {
 		return Math.max(compactSlotDataHeight(), 180_000L);
-	}
-
-	/** DAG height from which beacons carry no BLS RANDAO reveal. */
-	public long randaoRevealEndHeight() {
-		return Long.getLong("bigtangle.randaoRevealEndHeight", Long.MAX_VALUE);
-	}
-
-	/** Wall-clock slot from which attestations are signed with the validator's ML-DSA key instead of BLS. */
-	public long mldsaAttestationSlot() {
-		return Long.getLong("bigtangle.mldsaAttestationSlot", Long.MAX_VALUE);
-	}
-
-	/** Wall-clock slot from which a BLS attestation key must equal the validator's registered key. */
-	public long attestationBlsBindingSlot() {
-		return Long.getLong("bigtangle.attestationBlsBindingSlot", Long.MAX_VALUE);
-	}
-
-	/** Wall-clock slot from which each validator attests once per epoch, at its assigned slot. */
-	public long epochAttestationSlot() {
-		return Long.getLong("bigtangle.epochAttestationSlot", Long.MAX_VALUE);
 	}
 
 	// Token ID for System Coin
@@ -286,28 +271,8 @@ public abstract class NetworkParameters {
 		return slot % slotsPerEpoch;
 	}
 
-	// Slot at/after which proposer election is seeded from the FINALIZED
-	// checkpoint hash instead of the tip-local frozen RANDAO snapshot
-	// (mixfinal_). Finality is shared by every node, so the finalized seed makes
-	// the elected proposer a chain fact independent of a node's local tip fork;
-	// the old tip-local mixfinal_ made election diverge across forks and reject
-	// honest peers' beacons forever (2026-09 L0 permanent three-way fork).
-	// Negative disables (legacy/test networks). Consensus-relevant: every node of
-	// a network must derive the same value, so it lives in the per-network
-	// parameters, NOT a node-local property.
-	private long finalizedSelectionActivationSlot = -1L;
-
-	/** Slot at/after which election uses the finalized-checkpoint seed; {@code < 0} = disabled. */
-	public long getFinalizedSelectionActivationSlot() {
-		return finalizedSelectionActivationSlot;
-	}
-
-	public void setFinalizedSelectionActivationSlot(long slot) {
-		this.finalizedSelectionActivationSlot = slot;
-	}
-
 	// Reward-chainlength at which every beacon MUST carry SlotData with a valid
-	// proposer signature + RANDAO reveal. Below this height legacy beacons
+	// proposer signature. Below this height legacy beacons
 	// without SlotData are tolerated (test/pre-PoS chains); at or above it an
 	// unauthenticated beacon is rejected outright.
 	public static final long POS_BEACON_SLOTDATA_ACTIVATION = 1024L;

@@ -40,14 +40,12 @@ public class SlotDataCodecTest {
         a.setSourceCheckpoint(hash());
         a.setTargetCheckpoint(hash());
         a.setValidatorPubkey(validatorPubkey);
-        a.setBlsPubkey(bytes(48));
         a.setSignature(bytes(96));
         return a;
     }
 
     private static SlotData slotData(List<AttestationData> atts) {
         SlotData sd = new SlotData(21_656_544L, 2_707_068L, 1, hash());
-        sd.setRandaoReveal(bytes(96));
         sd.setDagStateRoot(hash());
         sd.setAttestationRoot(hash());
         sd.setFeePool(7);
@@ -85,7 +83,6 @@ public class SlotDataCodecTest {
         SlotData back = SlotDataCodec.decodeCompact(SlotDataCodec.encodeCompact(sd));
         assertEquals(sd.getMessageHash(), back.getMessageHash());
         assertNull(back.getAttestations());
-        assertNull(back.getRandaoReveal());
         assertNull(back.getParentHash());
     }
 

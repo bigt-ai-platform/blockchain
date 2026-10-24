@@ -344,7 +344,7 @@ public class SlotService {
 
     /**
      * The validator set governing {@code slot}: the SNAPSHOTTED active set from
-     * two epochs earlier (same boundary discipline as the RANDAO mixfinal),
+     * two epochs earlier,
      * falling back to the live set only before the snapshot exists (bootstrap).
      * Proposer selection, beacon validation and the epoch-reward split must all
      * use this exact list so they agree on every node.
@@ -366,9 +366,9 @@ public class SlotService {
 
     public long selectProposer(long slot, BlockStoreInterface store) throws Exception {
         // Selection uses the SNAPSHOTTED active validator set from two epochs
-        // earlier (same boundary discipline as the RANDAO mixfinal), never the
-        // node's live, locally-confirmed set — otherwise nodes at different
-        // confirmation heights derive different proposers for the same slot.
+        // earlier, never the node's live, locally-confirmed set — otherwise
+        // nodes at different confirmation heights derive different proposers
+        // for the same slot.
         return selectProposerForSlot(slot, selectionValidators(slot, store, slotsPerEpoch()),
                 randaoService.getSelectionMix(slot, store));
     }
@@ -376,7 +376,7 @@ public class SlotService {
     /**
      * Snapshots the active validator set into an immutable {@code validators_}
      * record at the epoch boundary (first beacon of the following epoch
-     * confirms), exactly like the RANDAO mixfinal. Selection and validation read
+     * confirms). Selection and validation read
      * it two epochs later, so the expected proposer for a slot is a fixed chain
      * fact, identical on every node.
      */
@@ -439,7 +439,7 @@ public class SlotService {
 
     /**
      * Pure, deterministic stake-weighted proposer selection over the full
-     * 32-byte RANDAO mix mixed with the slot. Also used by beacon validation to
+     * 32-byte selection seed mixed with the slot. Also used by beacon validation to
      * verify that a beacon's signer is the actual slot proposer.
      */
     public static long selectProposerForSlot(long slot, List<StakeRecord> validators, byte[] mix) {
@@ -629,8 +629,6 @@ public class SlotService {
         // the two differ.
         List<StakeRecord> validators = selectionValidators(slot, store, slotsPerEpoch());
         StakeRecord proposer = validators.get((int) proposerIdx);
-
-        byte[] reveal = proposerKey != null ? randaoService.computeReveal(proposerKey, slot) : null;
 
         // ONE fork-choice snapshot for the whole proposal: the GHOST root, its
         // head (the reward parent) and the two DAG tips are captured from a
@@ -855,7 +853,7 @@ public class SlotService {
                 // The split is computed over the epoch's SELECTION SNAPSHOT,
                 // restricted to the validators that actually attested the
                 // rewarded epoch (two epochs back — fully confirmed, matching the
-                // snapshot/RANDAO lag), so the outputs are a deterministic
+                // snapshot lag), so the outputs are a deterministic
                 // function of chain state.
                 for (Transaction rewardTx : epochRewardService.buildEpochRewardTransactions(
                         epochFeePool, selectionValidators(slot, store, slotsPerEpoch()),
@@ -867,16 +865,13 @@ public class SlotService {
         }
 
         SlotData slotData = new SlotData(slot, epoch, proposerIdx, trunk.getHash());
-        slotData.setRandaoReveal(beaconBlock.getHeight() < networkParameters.randaoRevealEndHeight() ? reveal : null);
         // The SAME captured root as the tips/reward parent above (single
         // fork-choice snapshot), never a fresh walk.
         slotData.setDagStateRoot(ghostRoot);
         // Inclusion commitment: commit the full attestation set the proposer
         // includes, plus a deterministic root over it in the signed SlotData.
-        List<AttestationData> includedAttestations = casperService.getAttestationsForSlot(slot, store);
-        if (slot >= networkParameters.epochAttestationSlot()) {
-            includedAttestations = casperService.notYetEmbedded(includedAttestations, prevRewardHash, store);
-        }
+        List<AttestationData> includedAttestations = casperService.notYetEmbedded(
+                casperService.getAttestationsForSlot(slot, store), prevRewardHash, store);
         slotData.setAttestationRoot(casperService.computeAttestationRoot(includedAttestations));
         slotData.setAttestations(includedAttestations);
         if (getSlotInEpoch(slot) == 0) {
@@ -885,13 +880,13 @@ public class SlotService {
             slotData.setFeePool(epochFeePool.longValue());
         }
         if (proposerKey != null) {
-            // The proposer signs the slot data so the declared slot, fee pool
-            // and RANDAO reveal are authenticated, not self-declared.
+            // The proposer signs the slot data so the declared slot and fee
+            // pool are authenticated, not self-declared.
             slotData.setProposerSignature(proposerKey.sign(slotData.getMessageHash()).serialize());
         }
 
-        // Commit the slot data (incl. the RANDAO reveal) on-chain so validators
-        // can scope minting to epoch-start beacons and mix the reveal.
+        // Commit the slot data on-chain so validators can scope minting to
+        // epoch-start beacons.
         Transaction slotTx = net.bigtangle.core.SlotDataCodec.toTransaction(networkParameters,
                 beaconBlock.getHeight(), slotData);
         beaconBlock.addTransaction(slotTx);
@@ -928,7 +923,7 @@ public class SlotService {
     /**
      * Bounds pos_state growth: records older than the read horizon can no
      * longer influence selection, finality or slashing and are deleted. Runs at
-     * each epoch tick, so the node-local side tables (mix/mixfinal/validator
+     * each epoch tick, so the node-local side tables (validator
      * snapshots/used slots/checkpoints) never grow unboundedly with chain age.
      *
      * <p>There are two independent floors because pos_state keys live in two
@@ -939,8 +934,8 @@ public class SlotService {
      *       is written with a chain epoch and {@code cl_<chainlength>} with a
      *       chainlength, so both compare against it.</li>
      *   <li>{@code wallFloor} — the WALL-CLOCK epoch
-     *       ({@link #getCurrentEpoch()} ≈ 2.7M). {@code validators_}/{@code mix_}/
-     *       {@code mixfinal_} are written with {@code getEpochForSlot(slot)} and
+     *       ({@link #getCurrentEpoch()} ≈ 2.7M). {@code validators_} is written
+     *       with {@code getEpochForSlot(slot)} and
      *       {@code usedslot_}/{@code slotsight_}/{@code beacon_} with the raw
      *       wall-clock slot. Comparing those against the chain-epoch floor (a
      *       value ~250× smaller) never matched, so they grew without bound.</li>
@@ -957,9 +952,6 @@ public class SlotService {
         // Same read horizon as the attestation lookback (10 epochs > the
         // CHAINLENGTH_CUTOFF reward walk), expressed in the key's own domain.
         long wallFloor = pruneFloor(getCurrentEpoch(), CasperService.ATTESTATION_LOOKBACK_EPOCHS);
-        // randao: per-epoch live mixes and immutable selection snapshots (wall-clock epoch).
-        pruneEpochKeys(store, "randao", "mix_", wallFloor);
-        pruneEpochKeys(store, "randao", "mixfinal_", wallFloor);
         // posvalidators: per-epoch active-validator snapshots (wall-clock epoch).
         pruneEpochKeys(store, "posvalidators", "validators_", wallFloor);
         // pos: per-slot used-slot bindings (proposal equivocation) + proposer-boost

@@ -14,9 +14,7 @@ public class AttestationData {
     private Sha256Hash sourceCheckpoint;
     private Sha256Hash targetCheckpoint;
     private byte[] validatorPubkey;
-    /** The validator's BLS public key (48-byte compressed G1), registered in its STAKE deposit. */
-    private byte[] blsPubkey;
-    /** BLS signature (96-byte compressed G2) over {@link #getMessageHash()}. */
+    /** ML-DSA signature by the validator key over {@link #getMessageHash()}. */
     private byte[] signature;
 
     public AttestationData() {}
@@ -43,12 +41,6 @@ public class AttestationData {
             } else {
                 dos.writeInt(0);
             }
-            if (blsPubkey != null) {
-                dos.writeInt(blsPubkey.length);
-                dos.write(blsPubkey);
-            } else {
-                dos.writeInt(0);
-            }
             dos.flush();
             return Sha256Hash.of(baos.toByteArray());
         } catch (IOException e) {
@@ -60,14 +52,13 @@ public class AttestationData {
     public void setSlot(long s) { this.slot = s; }
 
     /**
-     * Verifies this attestation's BLS signature against its embedded BLS public
-     * key, over the canonical message hash. The signature binds every field
-     * (including the BLS key), so a forged/unsigned attestation can never slash
-     * a validator or influence justification.
+     * Verifies this attestation's ML-DSA signature against the validator key,
+     * over the canonical message hash. The signature binds every field, so a
+     * forged/unsigned attestation can never slash a validator or influence
+     * justification.
      */
     public boolean verifySignature() {
-        if (signature == null || signature.length == 0 || validatorPubkey == null
-                || (blsPubkey != null && blsPubkey.length != 48)) {
+        if (signature == null || signature.length == 0 || validatorPubkey == null) {
             return false;
         }
         // Pure function of (message, signature): the same attestation is checked by
@@ -101,47 +92,27 @@ public class AttestationData {
     private static final int VERDICT_CACHE_MAX = 262_144;
 
     private boolean verifyUncached() {
-        if (blsPubkey == null) {
-            try {
-                return net.bigtangle.crypto.pq.PQScriptUtils.verifyPQ(
-                        PQKey.fromPublicOnly(validatorPubkey).getPublicKeyBytes(), signature, getMessageHash());
-            } catch (Exception e) {
-                return false;
-            }
+        try {
+            return net.bigtangle.crypto.pq.PQScriptUtils.verifyPQ(
+                    PQKey.fromPublicOnly(validatorPubkey).getPublicKeyBytes(), signature, getMessageHash());
+        } catch (Exception e) {
+            return false;
         }
-        return net.bigtangle.crypto.BlsVerify.verify(blsPubkey, getMessageHash().getBytes(), signature);
     }
 
-    /**
-     * Consensus check: the signature scheme must be the one active at this slot
-     * (BLS before, ML-DSA by the validator key after), a BLS key must be the one
-     * the validator registered, and the signature must verify.
-     */
+    /** Consensus check: attested at the validator's assigned slot of the epoch, with a valid signature. */
     public boolean authentic(net.bigtangle.params.NetworkParameters params) {
         if (validatorPubkey == null) {
             return false;
         }
-        if (slot >= params.mldsaAttestationSlot()) {
-            if (blsPubkey != null) {
-                return false;
-            }
-        } else {
-            if (blsPubkey == null) {
-                return false;
-            }
-            if (slot >= params.attestationBlsBindingSlot()
-                    && !java.util.Arrays.equals(ValidatorPubkeyIndex.registeredBls(validatorPubkey), blsPubkey)) {
-                return false;
-            }
-        }
         long spe = params.getSlotsPerEpoch();
-        if (slot >= params.epochAttestationSlot() && slot != assignedSlot(validatorPubkey, slot / spe, spe)) {
+        if (slot != assignedSlot(validatorPubkey, slot / spe, spe)) {
             return false;
         }
         return verifySignature();
     }
 
-    /** The single slot of {@code epoch} at which a validator attests once attestations are per-epoch. */
+    /** The single slot of {@code epoch} at which a validator attests. */
     public static long assignedSlot(byte[] validatorPubkey, long epoch, long slotsPerEpoch) {
         byte[] seed = new byte[validatorPubkey.length + 8];
         System.arraycopy(validatorPubkey, 0, seed, 0, validatorPubkey.length);
@@ -166,8 +137,6 @@ public class AttestationData {
     public void setTargetCheckpoint(Sha256Hash h) { this.targetCheckpoint = h; }
     public byte[] getValidatorPubkey() { return validatorPubkey; }
     public void setValidatorPubkey(byte[] p) { this.validatorPubkey = p; }
-    public byte[] getBlsPubkey() { return blsPubkey; }
-    public void setBlsPubkey(byte[] p) { this.blsPubkey = p; }
     public byte[] getSignature() { return signature; }
     public void setSignature(byte[] s) { this.signature = s; }
 }

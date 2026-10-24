@@ -22,7 +22,6 @@ import net.bigtangle.store.BlockStoreInterface;
 public class ValidatorPubkeyStore {
 
     static final String SERVICE = "valkey";
-    static final String BLS_SERVICE = "valbls";
 
     private static final Logger log = LoggerFactory.getLogger(ValidatorPubkeyStore.class);
 
@@ -32,49 +31,14 @@ public class ValidatorPubkeyStore {
     @PostConstruct
     public void init() {
         ValidatorPubkeyIndex.setFallback(this::lookup);
-        ValidatorPubkeyIndex.setBlsFallback(this::lookupBls);
     }
 
-    public static void remember(byte[] pubkey, byte[] blsPubkey, BlockStoreInterface store) throws BlockStoreException {
+    public static void remember(byte[] pubkey, BlockStoreInterface store) throws BlockStoreException {
         ValidatorPubkeyIndex.register(pubkey);
         String key = Utils.HEX.encode(Utils.sha256hash160(pubkey));
         if (store.getPosState(SERVICE, key) == null) {
             store.savePosState(SERVICE, key, pubkey);
         }
-        if (blsPubkey != null) {
-            ValidatorPubkeyIndex.registerBls(pubkey, blsPubkey);
-            if (store.getPosState(BLS_SERVICE, key) == null) {
-                store.savePosState(BLS_SERVICE, key, blsPubkey);
-            }
-        }
-    }
-
-    private byte[] lookupBls(byte[] hash160) {
-        BlockStoreInterface store = null;
-        try {
-            store = storeService.getStore();
-            byte[] bls = store.getPosState(BLS_SERVICE, Utils.HEX.encode(hash160));
-            if (bls != null) {
-                return bls;
-            }
-            for (StakeRecord s : store.getAllStakeDeposits()) {
-                if (s.getBlsPubkey() != null && java.util.Arrays.equals(Utils.sha256hash160(s.getPubkey()), hash160)) {
-                    remember(s.getPubkey(), s.getBlsPubkey(), store);
-                    return s.getBlsPubkey();
-                }
-            }
-        } catch (Exception e) {
-            log.warn("validator BLS key lookup failed for {}: {}", Utils.HEX.encode(hash160), e.getMessage());
-        } finally {
-            if (store != null) {
-                try {
-                    store.close();
-                } catch (Exception ignored) {
-                    // connection already released
-                }
-            }
-        }
-        return null;
     }
 
     private byte[] lookup(byte[] hash160) {
@@ -87,7 +51,7 @@ public class ValidatorPubkeyStore {
             }
             for (StakeRecord s : store.getAllStakeDeposits()) {
                 if (java.util.Arrays.equals(Utils.sha256hash160(s.getPubkey()), hash160)) {
-                    remember(s.getPubkey(), s.getBlsPubkey(), store);
+                    remember(s.getPubkey(), store);
                     return s.getPubkey();
                 }
             }

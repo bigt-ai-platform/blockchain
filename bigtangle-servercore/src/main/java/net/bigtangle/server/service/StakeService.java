@@ -1,16 +1,26 @@
 package net.bigtangle.server.service;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
-import java.io.IOException;
-import java.math.BigInteger;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import net.bigtangle.core.Address;
+import net.bigtangle.core.AttestationData;
+import net.bigtangle.core.Block;
+import net.bigtangle.core.BlockType;
+import net.bigtangle.core.Coin;
+import net.bigtangle.core.PQKey;
+import net.bigtangle.core.Sha256Hash;
+import net.bigtangle.core.StakeRecord;
+import net.bigtangle.core.TXReward;
+import net.bigtangle.core.Transaction;
+import net.bigtangle.core.TransactionInput;
+import net.bigtangle.core.TransactionOutput;
+import net.bigtangle.core.UTXO;
+import net.bigtangle.core.Utils;
+import net.bigtangle.crypto.pq.PQScriptUtils;
+import net.bigtangle.crypto.pq.SignatureBundle;
+import net.bigtangle.params.NetworkParameters;
+import net.bigtangle.script.Script;
+import net.bigtangle.script.ScriptBuilder;
+import net.bigtangle.store.BlockStoreInterface;
+import net.bigtangle.utils.Json;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,27 +28,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
-import net.bigtangle.core.Address;
-import net.bigtangle.core.AttestationData;
-import net.bigtangle.core.Block;
-import net.bigtangle.core.BlockType;
-import net.bigtangle.core.Coin;
-import net.bigtangle.core.PQKey;
-import net.bigtangle.core.TXReward;
-import net.bigtangle.core.UTXO;
-import net.bigtangle.crypto.pq.PQScriptUtils;
-import net.bigtangle.crypto.pq.SignatureBundle;
-import net.bigtangle.script.Script;
-import net.bigtangle.script.ScriptBuilder;
-import net.bigtangle.core.Sha256Hash;
-import net.bigtangle.core.StakeRecord;
-import net.bigtangle.core.Transaction;
-import net.bigtangle.core.TransactionInput;
-import net.bigtangle.core.TransactionOutput;
-import net.bigtangle.core.Utils;
-import net.bigtangle.params.NetworkParameters;
-import net.bigtangle.store.BlockStoreInterface;
-import net.bigtangle.utils.Json;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.math.BigInteger;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 @Service
 public class StakeService {
@@ -65,12 +64,17 @@ public class StakeService {
     /** Canonical slot count the withdrawal delay was defined against (256 × 32). */
     public static final long WITHDRAWAL_DELAY_SLOTS = 8192L;
 
-    /** Per-network withdrawal delay in epochs, preserving the 8192-slot bond lock. */
+    /**
+     * Per-network withdrawal delay in epochs, preserving the 8192-slot bond lock.
+     */
     public static long withdrawalDelayEpochs(long slotsPerEpoch) {
         return Math.ceilDiv(WITHDRAWAL_DELAY_SLOTS, slotsPerEpoch);
     }
-    /** Activation delay (Ethereum MAX_SEED_LOOKAHEAD): a deposit becomes active
-     *  this many epochs + 1 after it is registered. */
+
+    /**
+     * Activation delay (Ethereum MAX_SEED_LOOKAHEAD): a deposit becomes active
+     * this many epochs + 1 after it is registered.
+     */
     public static final long MAX_SEED_LOOKAHEAD = 4;
     /** Minimum validators entering/exiting per epoch (Ethereum churn floor). */
     public static final int MIN_PER_EPOCH_CHURN_LIMIT = 4;
@@ -81,6 +85,7 @@ public class StakeService {
     public static long churnLimit(long activeCount) {
         return Math.max(MIN_PER_EPOCH_CHURN_LIMIT, activeCount / CHURN_LIMIT_QUOTIENT);
     }
+
     /**
      * Graded slash (Ethereum's minimum penalty): 1/16 of the bond is
      * confiscated — 1/512 of that (the "slashed" amount) goes to the
@@ -90,18 +95,24 @@ public class StakeService {
      * lifecycle wired in alongside {@link #applySlashingBlock} /
      * {@link #applySlashingConfirmed} / {@link #revertSlashingBlock}.
      *
-     * <p>Raised from 1/32 to 1/16 (divisor 32 -> 16): a 1/32 bond hit is a
+     * <p>
+     * Raised from 1/32 to 1/16 (divisor 32 -> 16): a 1/32 bond hit is a
      * rounding error for a coordinated validator that can attempt a mass
      * double-spend, so the equivocation penalty must be economically fatal
      * rather than cosmetic. Consensus constant — every node must run the same
      * value.
      */
     public static final int SLASH_PENALTY_DIVISOR = 16;
-    /** Whistleblower share of the slashed penalty (Ethereum's WHISTLEBLOWER_REWARD_QUOTIENT). */
+    /**
+     * Whistleblower share of the slashed penalty (Ethereum's
+     * WHISTLEBLOWER_REWARD_QUOTIENT).
+     */
     public static final int WHISTLEBLOWER_REWARD_DIVISOR = 512;
     /** Synthetic output index for the store-level slashing refund UTXO mint. */
     private static final long SLASHING_REFUND_OUTPUT_INDEX = 1L;
-    /** Synthetic output index for the store-level whistleblower reward UTXO mint. */
+    /**
+     * Synthetic output index for the store-level whistleblower reward UTXO mint.
+     */
     private static final long SLASHING_REPORTER_OUTPUT_INDEX = 2L;
     public static final String STAKE_DATA_CLASS = "StakeDeposit";
     public static final String SLASHING_DATA_CLASS = "SlashingProof";
@@ -120,19 +131,25 @@ public class StakeService {
     @Autowired
     private BlockSaveService blockSaveService;
 
-    /** Slot-tick interval (pos.slotIntervalMs); must match SlotService's epoch base. */
+    /**
+     * Slot-tick interval (pos.slotIntervalMs); must match SlotService's epoch base.
+     */
     @org.springframework.beans.factory.annotation.Value("${pos.slotIntervalMs:12000}")
     private long slotIntervalMs = SlotService.SLOT_DURATION_MS;
 
-    /** This node's configured validator key (pos.validatorKey), hex. When set,
-     *  SLASHING blocks proposed by this node carry it as the whistleblower
-     *  identity and receive the 1/512 reporter reward. */
+    /**
+     * This node's configured validator key (pos.validatorKey), hex. When set,
+     * SLASHING blocks proposed by this node carry it as the whistleblower
+     * identity and receive the 1/512 reporter reward.
+     */
     @org.springframework.beans.factory.annotation.Value("${pos.validatorKey:}")
     private String configuredValidatorKeyHex = "";
 
-    /** Password-protected keystore alternative (see pass.md). Only the
-     *  plaintext pubkey identity is read from it here — no password needed.
-     *  Wins over the hex property when set. */
+    /**
+     * Password-protected keystore alternative (see pass.md). Only the
+     * plaintext pubkey identity is read from it here — no password needed.
+     * Wins over the hex property when set.
+     */
     @org.springframework.beans.factory.annotation.Value("${pos.validatorKeyFile:}")
     private String validatorKeyFile = "";
 
@@ -141,7 +158,8 @@ public class StakeService {
         // The activation delay is enforced here too: a deposit is not yet active
         // (cannot attest) until the CURRENT CHAIN epoch reaches its activation
         // epoch. Same chain-derived domain on every node.
-        if (stake == null || stake.isSlashed() || stake.getActivatedEpoch() < 0) return 0L;
+        if (stake == null || stake.isSlashed() || stake.getActivatedEpoch() < 0)
+            return 0L;
         if (stake.getActivatedEpoch() > SlotService.currentChainEpoch(store, networkParameters.getSlotsPerEpoch()))
             return 0L;
         return effectiveBalance(stake.getAmount()).longValue();
@@ -178,7 +196,8 @@ public class StakeService {
 
     /** Capped effective balance for a stake amount (bounded influence). */
     public static BigInteger effectiveBalance(BigInteger amount) {
-        if (amount == null || amount.signum() <= 0) return BigInteger.ZERO;
+        if (amount == null || amount.signum() <= 0)
+            return BigInteger.ZERO;
         return amount.min(MAX_EFFECTIVE_BALANCE);
     }
 
@@ -188,32 +207,15 @@ public class StakeService {
     }
 
     /**
-     * Serializes {@code pubkey} + {@code blsPubkey} + {@code blsProofOfPossession}
-     * + {@code withdrawalCredentials} into the STAKE tx payload. The BLS public
-     * key (derived deterministically from the depositor's ML-DSA private key, see
-     * RandaoService.blsPubkey) is what validators use to verify the depositor's
-     * unique RANDAO reveals; the proof of possession binds the BLS key to the
-     * ML-DSA identity so a rogue key can never be registered.
+     * Serializes {@code pubkey} + {@code withdrawalCredentials} into the STAKE tx
+     * payload.
      */
-    public static byte[] buildStakeDepositData(byte[] pubkey, byte[] blsPubkey, byte[] blsProofOfPossession,
-            byte[] withdrawalCredentials) {
+    public static byte[] buildStakeDepositData(byte[] pubkey, byte[] withdrawalCredentials) {
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             DataOutputStream dos = new DataOutputStream(baos);
             dos.writeInt(pubkey.length);
             dos.write(pubkey);
-            if (blsPubkey != null) {
-                dos.writeInt(blsPubkey.length);
-                dos.write(blsPubkey);
-            } else {
-                dos.writeInt(0);
-            }
-            if (blsProofOfPossession != null) {
-                dos.writeInt(blsProofOfPossession.length);
-                dos.write(blsProofOfPossession);
-            } else {
-                dos.writeInt(0);
-            }
             if (withdrawalCredentials != null) {
                 dos.writeInt(withdrawalCredentials.length);
                 dos.write(withdrawalCredentials);
@@ -229,32 +231,20 @@ public class StakeService {
 
     /**
      * Parses {@link #buildStakeDepositData}; returns
-     * {@code {pubkey, blsPubkey, blsProofOfPossession, withdrawalCredentials}}.
+     * {@code {pubkey, withdrawalCredentials}}.
      */
     public static byte[][] parseStakeDepositData(byte[] data) throws IOException {
         DataInputStream dis = new DataInputStream(new ByteArrayInputStream(data));
         int plen = dis.readInt();
         byte[] pubkey = new byte[plen];
         dis.readFully(pubkey);
-        int blen = dis.readInt();
-        byte[] blsPubkey = null;
-        if (blen > 0) {
-            blsPubkey = new byte[blen];
-            dis.readFully(blsPubkey);
-        }
-        int popLen = dis.readInt();
-        byte[] blsProofOfPossession = null;
-        if (popLen > 0) {
-            blsProofOfPossession = new byte[popLen];
-            dis.readFully(blsProofOfPossession);
-        }
         int clen = dis.readInt();
         byte[] creds = null;
         if (clen > 0) {
             creds = new byte[clen];
             dis.readFully(creds);
         }
-        return new byte[][] { pubkey, blsPubkey, blsProofOfPossession, creds };
+        return new byte[][] { pubkey, creds };
     }
 
     public void processDeposit(UTXO utxo, byte[] withdrawalCredentials,
@@ -273,9 +263,7 @@ public class StakeService {
 
         Transaction tx = new Transaction(networkParameters);
         tx.setDataClassName(STAKE_DATA_CLASS);
-        byte[] blsPubkey = net.bigtangle.server.service.RandaoService.blsPubkey(depositKey);
-        byte[] pop = net.bigtangle.server.service.RandaoService.blsProofOfPossession(depositKey);
-        tx.setData(buildStakeDepositData(depositKey.getPubKey(), blsPubkey, pop, withdrawalCredentials));
+        tx.setData(buildStakeDepositData(depositKey.getPubKey(), withdrawalCredentials));
 
         Script script = utxo.getScript();
         if (script == null) {
@@ -325,19 +313,9 @@ public class StakeService {
             return;
         }
         byte[] pubkey = parts[0];
-        byte[] blsPubkey = parts[1];
-        byte[] pop = parts[2];
-        byte[] creds = parts[3];
+        byte[] creds = parts[1];
 
-        // The registered BLS key must be a well-formed G1 point AND proven held
-        // by the depositor (proof of possession over the ML-DSA pubkey). A
-        // deposit with a missing, malformed or unproven BLS key is REJECTED so a
-        // bad key can never join the active set and create an unfillable slot.
-        if (!net.bigtangle.server.service.RandaoService.isValidBlsPubkey(blsPubkey)
-                || !net.bigtangle.server.service.RandaoService.verifyProofOfPossession(blsPubkey, pubkey, pop)) {
-            return;
-        }
-        ValidatorPubkeyStore.remember(pubkey, blsPubkey, store);
+        ValidatorPubkeyStore.remember(pubkey, store);
 
         Coin amount = null;
         for (TransactionOutput out : tx.getOutputs()) {
@@ -348,19 +326,6 @@ public class StakeService {
         }
         if (amount == null || amount.getValue().compareTo(MIN_STAKE) < 0) {
             return;
-        }
-
-        // Reject duplicate BLS registration by a DIFFERENT validator: two
-        // validators sharing a BLS key would fold identical reveals that cancel
-        // in the XOR mix. The depositor's own record is excluded so a top-up or
-        // re-apply of its own key is never mistaken for a duplicate.
-        for (StakeRecord other : store.getAllStakeDeposits()) {
-            if (java.util.Arrays.equals(other.getPubkey(), pubkey)) {
-                continue; // own record — top-up / reorg re-apply
-            }
-            if (other.getBlsPubkey() != null && java.util.Arrays.equals(other.getBlsPubkey(), blsPubkey)) {
-                return;
-            }
         }
 
         // Activation delay: the deposit only becomes active (selectable/weighted)
@@ -400,7 +365,6 @@ public class StakeService {
                     Utils.HEX.encode(pubkey), existing.getAmount().add(amount.getValue()), block.getHashAsString());
         } else {
             StakeRecord stake = new StakeRecord(pubkey, amount.getValue(), creds);
-            stake.setBlsPubkey(blsPubkey);
             stake.setBlockHash(block.getHash());
             stake.setTxHash(tx.getHash());
             stake.setActivatedEpoch(activatedEpoch);
@@ -412,7 +376,10 @@ public class StakeService {
         lockBondedOutput(block, tx, store);
     }
 
-    /** Marks the deposit output spend-pending so the depositor's wallet treats it as locked. */
+    /**
+     * Marks the deposit output spend-pending so the depositor's wallet treats it as
+     * locked.
+     */
     private void lockBondedOutput(Block block, Transaction tx, BlockStoreInterface store) throws Exception {
         if (tx.getOutputs().isEmpty()) {
             return;
@@ -432,29 +399,21 @@ public class StakeService {
     /**
      * The expected proposer's ML-DSA pubkey for {@code slot}: deterministic
      * selection over the epoch's validator snapshot with the selection seed —
-     * the same inputs beacon validation uses. {@code activationSlot} enables the
-     * finalized-checkpoint seed (see RandaoService.selectionMixForSlot); pass the
-     * network's configured activation.
+     * the same inputs beacon validation uses (see
+     * RandaoService.selectionMixForSlot).
      */
-    public static byte[] expectedProposerPubkey(long slot, BlockStoreInterface store, long slotsPerEpoch,
-            long activationSlot) throws Exception {
+    public static byte[] expectedProposerPubkey(long slot, BlockStoreInterface store, long slotsPerEpoch)
+            throws Exception {
         List<StakeRecord> validators = SlotService.selectionValidators(slot, store, slotsPerEpoch);
         if (validators.isEmpty()) {
             return null;
         }
-        byte[] mix = net.bigtangle.server.service.RandaoService.selectionMixForSlot(slot, slotsPerEpoch,
-                activationSlot, store);
+        byte[] mix = net.bigtangle.server.service.RandaoService.selectionMixForSlot(slot, slotsPerEpoch, store);
         long idx = SlotService.selectProposerForSlot(slot, validators, mix);
         if (idx < 0 || idx >= validators.size()) {
             return null;
         }
         return validators.get((int) idx).getPubkey();
-    }
-
-    /** Legacy overload: tip-local mixfinal_ selection (no finalized seed). */
-    public static byte[] expectedProposerPubkey(long slot, BlockStoreInterface store, long slotsPerEpoch)
-            throws Exception {
-        return expectedProposerPubkey(slot, store, slotsPerEpoch, -1L);
     }
 
     private static byte[] sha256(byte[] in) {
@@ -524,7 +483,7 @@ public class StakeService {
             if (sd == null || sd.getProposerSignature() == null) {
                 return;
             }
-            byte[] proposer = expectedProposerPubkey(sd.getSlot(), store, networkParameters.getSlotsPerEpoch(), networkParameters.getFinalizedSelectionActivationSlot());
+            byte[] proposer = expectedProposerPubkey(sd.getSlot(), store, networkParameters.getSlotsPerEpoch());
             if (proposer == null
                     || !PQScriptUtils.verifyPQ(proposer, sd.getProposerSignature(), sd.getMessageHash())) {
                 return; // not signed by the elected proposer — ignore
@@ -570,7 +529,7 @@ public class StakeService {
         if (sd1 == null || sd2 == null || sd1.getSlot() != sd2.getSlot()) {
             return;
         }
-        byte[] proposer = expectedProposerPubkey(sd1.getSlot(), store, networkParameters.getSlotsPerEpoch(), networkParameters.getFinalizedSelectionActivationSlot());
+        byte[] proposer = expectedProposerPubkey(sd1.getSlot(), store, networkParameters.getSlotsPerEpoch());
         if (proposer == null || !isProposalEquivocation(sd1, sd2, proposer)) {
             return;
         }
@@ -638,8 +597,10 @@ public class StakeService {
         return Json.jsonmapper().writeValueAsBytes(data);
     }
 
-    /** The node's configured validator ML-DSA pubkey (whistleblower identity),
-     *  or null when no validator key is configured (test/sync-only nodes). */
+    /**
+     * The node's configured validator ML-DSA pubkey (whistleblower identity),
+     * or null when no validator key is configured (test/sync-only nodes).
+     */
     private byte[] localReporterPubkey() {
         if (validatorKeyFile != null && !validatorKeyFile.isEmpty()) {
             try {
@@ -687,7 +648,7 @@ public class StakeService {
             if (sd1 == null || sd2 == null) {
                 return;
             }
-            byte[] proposer = expectedProposerPubkey(sd1.getSlot(), store, networkParameters.getSlotsPerEpoch(), networkParameters.getFinalizedSelectionActivationSlot());
+            byte[] proposer = expectedProposerPubkey(sd1.getSlot(), store, networkParameters.getSlotsPerEpoch());
             if (proposer == null || !isProposalEquivocation(sd1, sd2, proposer)) {
                 return; // forged / unauthenticated proposal proof — ignore
             }
@@ -745,8 +706,7 @@ public class StakeService {
                 net.bigtangle.core.SlotData sd1 = Json.jsonmapper().convertValue(data.get("slotData1"),
                         net.bigtangle.core.SlotData.class);
                 return sd1 != null ? expectedProposerPubkey(sd1.getSlot(), store,
-                        networkParameters.getSlotsPerEpoch(),
-                        networkParameters.getFinalizedSelectionActivationSlot()) : null;
+                        networkParameters.getSlotsPerEpoch()) : null;
             }
         } catch (Exception e) {
             return null;
@@ -868,7 +828,8 @@ public class StakeService {
      */
     public void slashValidator(byte[] pubkey, BlockStoreInterface store) throws Exception {
         StakeRecord stake = store.getStakeDeposit(pubkey);
-        if (stake == null || stake.isSlashed()) return;
+        if (stake == null || stake.isSlashed())
+            return;
 
         // Flag-only path (tests); derive the chain epoch from the confirmed
         // tip, not the wall clock.
@@ -882,7 +843,10 @@ public class StakeService {
                 Utils.HEX.encode(pubkey), chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
     }
 
-    /** Marks the bonded deposit output as spent (burned/confiscated). Consensus-driven. */
+    /**
+     * Marks the bonded deposit output as spent (burned/confiscated).
+     * Consensus-driven.
+     */
     public void confiscateBond(byte[] pubkey, StakeRecord stake, BlockStoreInterface store) throws Exception {
         if (stake.getBlockHash() == null) {
             return; // legacy locally-seeded deposit without a chain block
@@ -1004,11 +968,13 @@ public class StakeService {
         return utxo;
     }
 
-    /** Deterministic synthetic tx hash for the store-level slashing mints:
-     *  the slashing PROOF tx hash itself (always available, even on a
-     *  not-yet-hashed block during tests/sync) so the row is idempotent across
-     *  re-apply and reorg-revert. The refund/reporter rows are distinguished
-     *  by their output index. */
+    /**
+     * Deterministic synthetic tx hash for the store-level slashing mints:
+     * the slashing PROOF tx hash itself (always available, even on a
+     * not-yet-hashed block during tests/sync) so the row is idempotent across
+     * re-apply and reorg-revert. The refund/reporter rows are distinguished
+     * by their output index.
+     */
     private Sha256Hash slashingMintTxHash(Block block) {
         return block.getTransactions().get(0).getHash();
     }
@@ -1019,8 +985,10 @@ public class StakeService {
         return be != null && be.isConfirmed();
     }
 
-    /** The script program (hex) and address of the bonded deposit output (the
-     *  validator's P2PKH), or null. */
+    /**
+     * The script program (hex) and address of the bonded deposit output (the
+     * validator's P2PKH), or null.
+     */
     private String[] bondedOutputScript(StakeRecord stake, BlockStoreInterface store) throws Exception {
         if (stake.getBlockHash() == null) {
             return null;
@@ -1049,10 +1017,12 @@ public class StakeService {
         return null;
     }
 
-    /** Confirmation-time restore: the slashing block confirmed, so its refund
-     *  and reporter mints ride the normal confirm lifecycle. Idempotent. Only
-     *  flips a mint back to unspent when it was CANCELLED by a prior revert
-     *  (spent by ZERO_HASH) — a genuinely spent refund is left alone. */
+    /**
+     * Confirmation-time restore: the slashing block confirmed, so its refund
+     * and reporter mints ride the normal confirm lifecycle. Idempotent. Only
+     * flips a mint back to unspent when it was CANCELLED by a prior revert
+     * (spent by ZERO_HASH) — a genuinely spent refund is left alone.
+     */
     private void confirmSlashingMints(Block block, BlockStoreInterface store) throws Exception {
         for (long idx : new long[] { SLASHING_REFUND_OUTPUT_INDEX, SLASHING_REPORTER_OUTPUT_INDEX }) {
             Sha256Hash mintHash = slashingMintTxHash(block);
@@ -1065,9 +1035,11 @@ public class StakeService {
         }
     }
 
-    /** Reorg revert: the slashing block unconfirmed, so its refund and reporter
-     *  mints are cancelled (unconfirmed + marked spent so they can never be
-     *  claimed). A later re-confirmation re-mints via applySlashingConfirmed. */
+    /**
+     * Reorg revert: the slashing block unconfirmed, so its refund and reporter
+     * mints are cancelled (unconfirmed + marked spent so they can never be
+     * claimed). A later re-confirmation re-mints via applySlashingConfirmed.
+     */
     private void cancelSlashingMints(Block block, BlockStoreInterface store) throws Exception {
         for (long idx : new long[] { SLASHING_REFUND_OUTPUT_INDEX, SLASHING_REPORTER_OUTPUT_INDEX }) {
             store.updateTransactionOutputSpent(block.getHash(), slashingMintTxHash(block), idx, true,
@@ -1305,7 +1277,7 @@ public class StakeService {
             }
             // The bonded output is freed: deleting the record makes it
             // spendable again (the bond spend check no longer sees it).
-            ValidatorPubkeyStore.remember(stake.getPubkey(), stake.getBlsPubkey(), store);
+            ValidatorPubkeyStore.remember(stake.getPubkey(), store);
             store.deleteStakeDeposit(stake.getPubkey());
             released++;
             log.info("Stake withdrawal processed: pubkey={}, amount={}",
@@ -1318,14 +1290,16 @@ public class StakeService {
             // Reconciliation for the save-time application gap: a deposit whose
             // STAKE block was saved but never gained confirmation (orphaned,
             // or its beacon never confirmed) and is stale is deactivated. Both
-            // sides are CHAIN positions (the deposit's chain position at the            // time its STAKE block was created vs the current position).
+            // sides are CHAIN positions (the deposit's chain position at the // time its
+            // STAKE block was created vs the current position).
             if (stake.getActivatedEpoch() >= 0 && stake.getBlockHash() != null) {
                 Block stakeBlock = store.get(stake.getBlockHash());
                 if (stakeBlock != null) {
                     try {
                         long depositEpoch = chainEpochOf(stakeBlock, store);
                         if (currentEpoch - depositEpoch > withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch())) {
-                            net.bigtangle.core.BlockEvaluation be = store.getBlockEvaluationsByhashs(stake.getBlockHash());
+                            net.bigtangle.core.BlockEvaluation be = store
+                                    .getBlockEvaluationsByhashs(stake.getBlockHash());
                             if (be == null || !be.isConfirmed()) {
                                 store.releaseStakeDeposit(stake.getPubkey());
                                 log.info("Deactivated stale unconfirmed stake deposit: pubkey={}, block={}",

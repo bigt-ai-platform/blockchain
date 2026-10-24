@@ -89,8 +89,10 @@ public class PoSTest extends AbstractIntegrationTest {
         validatorKey = PQKey.createNew();
     }
 
-    /** Signs an attestation with the validator's derived BLS key (on-chain scheme). */
+    /** Signs an attestation with the validator's ML-DSA key, moved to its assigned slot of the epoch. */
     private void signAttestation(PQKey key, AttestationData att) {
+        long spe = networkParameters.getSlotsPerEpoch();
+        att.setSlot(AttestationData.assignedSlot(key.getPubKey(), att.getSlot() / spe, spe));
         net.bigtangle.server.service.AttestationSigner.sign(att, key, networkParameters);
     }
 
@@ -322,173 +324,27 @@ public class PoSTest extends AbstractIntegrationTest {
         assertEquals(0L, noStake);
     }
 
-    // ========= RANDAO Tests =========
+    // ========= Selection Seed Tests =========
 
     @Test
-    public void testRandaoRevealAndMix() throws Exception {
-        byte[] reveal = randaoService.computeReveal(validatorKey, 0);
-        assertNotNull(reveal);
-
-        // A missing reveal is rejected; a present reveal folds into the mix.
-        byte[] before = randaoService.getRandaoMix(0);
-        randaoService.applyReveal(0, null, null);
-        assertArrayEquals(before, randaoService.getRandaoMix(0));
-
-        randaoService.applyReveal(0, reveal, null);
-        assertFalse(java.util.Arrays.equals(before, randaoService.getRandaoMix(0)),
-                "a present reveal must update the mix");
-    }
-
-    @Test
-    public void testRandaoRevealIsUniqueBlsSignature() throws Exception {
-        // The reveal must be a UNIQUE BLS signature over the slot message: for a
-        // given (key, slot) there is exactly one valid reveal, so a proposer can
-        // never grind a favourable mix by re-rolling signatures.
-        byte[] reveal = randaoService.computeReveal(validatorKey, 5);
-        assertNotNull(reveal);
-
-        byte[] blsPubkey = net.bigtangle.server.service.RandaoService.blsPubkey(validatorKey);
-        assertNotNull(blsPubkey);
-        assertTrue(net.bigtangle.server.service.RandaoService.isValidBlsPubkey(blsPubkey),
-                "a derived BLS public key must be a valid G1 point");
-        assertTrue(net.bigtangle.server.service.RandaoService.verifyReveal(blsPubkey, 5, reveal),
-                "reveal must verify as a unique BLS signature over the slot message");
-
-        // Bound to the validator's key: a different key's public key rejects it.
-        PQKey other = PQKey.createNew();
-        assertFalse(net.bigtangle.server.service.RandaoService.verifyReveal(
-                net.bigtangle.server.service.RandaoService.blsPubkey(other), 5, reveal),
-                "reveal must not verify under a different validator's BLS key");
-
-        // Unique: the same (key, slot) yields exactly one reveal.
-        assertArrayEquals(reveal, randaoService.computeReveal(validatorKey, 5));
-
-        // Garbage / malformed keys and reveals are rejected.
-        assertFalse(net.bigtangle.server.service.RandaoService.isValidBlsPubkey(new byte[48]),
-                "an all-zero key must not be a valid G1 point");
-        assertFalse(net.bigtangle.server.service.RandaoService.isValidBlsPubkey(null));
-        assertFalse(net.bigtangle.server.service.RandaoService.verifyReveal(blsPubkey, 5, new byte[96]),
-                "a garbage reveal must not verify");
-    }
-
-    @Test
-    public void testRandaoProofOfPossession() throws Exception {
-        byte[] blsPubkey = net.bigtangle.server.service.RandaoService.blsPubkey(validatorKey);
-        byte[] pop = net.bigtangle.server.service.RandaoService.blsProofOfPossession(validatorKey);
-        assertNotNull(blsPubkey);
-        assertNotNull(pop);
-        assertTrue(net.bigtangle.server.service.RandaoService.verifyProofOfPossession(
-                blsPubkey, validatorKey.getPubKey(), pop),
-                "proof of possession must bind the BLS key to the ML-DSA pubkey");
-
-        // A PoP by a different key must not verify against this BLS key.
-        PQKey other = PQKey.createNew();
-        assertFalse(net.bigtangle.server.service.RandaoService.verifyProofOfPossession(
-                blsPubkey, other.getPubKey(), pop),
-                "proof of possession must be over the depositor's ML-DSA pubkey");
-    }
-
-    @Test
-    public void testSelectionMixIsFinalizedSnapshot() throws Exception {
-        // Fold a reveal into epoch 3's live mix, then finalize epoch 3 as the
-        // snapshot. Even if epoch 3's live mix is subsequently mutated, proposer
-        // selection for epoch 5 must keep reading the frozen snapshot.
-        byte[] reveal = randaoService.computeReveal(validatorKey, 3 * 32);
-        assertNotNull(reveal);
-        randaoService.applyReveal(3 * 32, reveal, store);
-
-        byte[] liveAfterFold = store.getPosState("randao", "mix_" + 3);
-        assertNotNull(liveAfterFold, "the fold must persist the live mix");
-
-        randaoService.finalizeEpochMix(3, store);
-        byte[] snapshot = store.getPosState("randao", "mixfinal_" + 3);
-        assertNotNull(snapshot, "finalizeEpochMix must persist the immutable snapshot");
-        assertArrayEquals(liveAfterFold, snapshot);
-
-        // Mutating the live mix afterwards must NOT move the snapshot.
-        randaoService.applyReveal(3 * 32, new byte[96], store);
-        byte[] liveAfterMutation = store.getPosState("randao", "mix_" + 3);
-        assertFalse(java.util.Arrays.equals(liveAfterFold, liveAfterMutation),
-                "a late reveal must move the live mix");
-
-        assertArrayEquals(snapshot, store.getPosState("randao", "mixfinal_" + 3),
-                "the finalized snapshot must be immutable");
-
-        // Selection for epoch 5 reads the frozen snapshot.
-        assertArrayEquals(snapshot, randaoService.getSelectionMix(5 * 32, store));
-    }
-
-    @Test
-    public void testReorgRefreshEpochMixRebuildsAbandonedSnapshot() throws Exception {
-        // Regression for the 2026-09 L0 three-way fork: mixfinal_ was write-once,
-        // so a node that had frozen a branch-local value could never converge
-        // after a reorg — its election state stayed permanently divergent and it
-        // kept deferring the very reorg that would have healed it. A reorg MUST
-        // be able to rebuild the snapshot from the reverted/refolded live mix.
-        final long epoch = 9;
-        final long slot = epoch * 32;
-        byte[] reveal = randaoService.computeReveal(validatorKey, slot);
-        assertNotNull(reveal);
-
-        // Branch-1 fold then freeze.
-        randaoService.applyReveal(slot, reveal, store);
-        randaoService.finalizeEpochMix(epoch, store);
-        byte[] branch1 = store.getPosState("randao", "mixfinal_" + epoch);
-        assertNotNull(branch1, "the branch-1 snapshot must exist");
-        assertArrayEquals(store.getPosState("randao", "mix_" + epoch), branch1);
-
-        // Unconfirm of the branch-1 beacon XORs its reveal back out (XOR is its
-        // own inverse). The abandoned-branch snapshot must no longer survive.
-        randaoService.applyReveal(slot, reveal, store);
-        randaoService.refreshEpochMix(epoch, store);
-        byte[] reverted = store.getPosState("randao", "mixfinal_" + epoch);
-        assertFalse(java.util.Arrays.equals(branch1, reverted),
-                "refreshEpochMix must overwrite the abandoned-branch snapshot");
-
-        // Re-fold the winning branch's reveal: the snapshot tracks it exactly.
-        randaoService.applyReveal(slot, reveal, store);
-        randaoService.refreshEpochMix(epoch, store);
-        assertArrayEquals(store.getPosState("randao", "mix_" + epoch),
-                store.getPosState("randao", "mixfinal_" + epoch),
-                "the rebuilt snapshot equals the winning branch's live mix");
-    }
-
-    @Test
-    public void testRefreshEpochMixLeavesNoStaleSnapshot() throws Exception {
-        // No confirmed reveal for epoch 11 -> refresh must not leave a stale
-        // snapshot behind (selection then falls back to the deterministic seed).
-        randaoService.refreshEpochMix(11, store);
-        assertNull(store.getPosState("randao", "mixfinal_" + 11));
-    }
-
-    @Test
-    public void testFinalizedSeedOverridesTipLocalMixWhenActivated() throws Exception {
-        // Test net disables finalized-seeded election (activation < 0), so the
-        // instance selector still reads the tip-local mixfinal_ snapshot.
+    public void testSelectionSeedFallsBackToDeterministicEpochSeed() throws Exception {
         final long slot = 12 * 32;
-        byte[] reveal = randaoService.computeReveal(validatorKey, slot);
-        assertNotNull(reveal);
-        randaoService.applyReveal(slot, reveal, store);
-        randaoService.finalizeEpochMix(10, store); // source epoch = slot/32 - 2
-        byte[] tipMix = randaoService.getSelectionMix(slot, store);
-        assertArrayEquals(store.getPosState("randao", "mixfinal_" + 10), tipMix,
-                "with activation disabled selection uses the tip-local mixfinal_");
+        store.deletePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY);
+        byte[] expected = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(String.valueOf(slot / networkParameters.getSlotsPerEpoch() - 2).getBytes());
+        assertArrayEquals(expected, randaoService.getSelectionMix(slot, store),
+                "without a finalized checkpoint the seed is SHA-256 of the epoch two back");
+    }
 
+    @Test
+    public void testFinalizedSeedDrivesSelection() throws Exception {
+        final long slot = 12 * 32;
         // Simulate the finalized checkpoint seed persisted by CasperService.
         byte[] fseed = Sha256Hash.of("finalized-boundary".getBytes()).getBytes();
-        store.savePosState("randao", "fseed", fseed);
-
-        // Once activated, the shared finalized seed wins over mixfinal_.
-        byte[] seeded = net.bigtangle.server.service.RandaoService.selectionMixForSlot(
-                slot, networkParameters.getSlotsPerEpoch(), 0L, store);
-        assertArrayEquals(fseed, seeded,
-                "finalized seed must override the tip-local mixfinal_ once activated");
-
-        // Before activation the finalized seed must be ignored.
-        byte[] legacy = net.bigtangle.server.service.RandaoService.selectionMixForSlot(
-                slot, networkParameters.getSlotsPerEpoch(), -1L, store);
-        assertArrayEquals(tipMix, legacy,
-                "before activation selection must keep using the legacy mixfinal_");
+        store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY, fseed);
+        assertArrayEquals(fseed, randaoService.getSelectionMix(slot, store),
+                "the finalized checkpoint seed drives proposer election");
+        assertArrayEquals(fseed, RandaoService.selectionMixForSlot(slot, networkParameters.getSlotsPerEpoch(), store));
     }
 
     // ========= GHOST Tests =========
@@ -1582,6 +1438,12 @@ public class PoSTest extends AbstractIntegrationTest {
 
     @Test
     public void testDutyProtectionAcrossRestart() throws Exception {
+        // attest() only signs at the validator's assigned slot: use a key assigned to the current slot.
+        long spe = networkParameters.getSlotsPerEpoch();
+        long dutySlot = slotService.getCurrentSlot();
+        do {
+            validatorKey = PQKey.createNew();
+        } while (AttestationData.assignedSlot(validatorKey.getPubKey(), dutySlot / spe, spe) != dutySlot);
         seedValidatorWithBeaconParent();
         // A 1-block chain is still epoch 0, where attest() must abstain (the
         // 0->0 link is degenerate). Advance past the epoch-1 boundary so the
@@ -1591,6 +1453,8 @@ public class PoSTest extends AbstractIntegrationTest {
 
         validatorDutyService.performDuty();
         long slot = slotService.getCurrentSlot();
+        org.junit.jupiter.api.Assumptions.assumeTrue(slot == dutySlot,
+                "the wall-clock slot moved past the assigned slot during setup");
 
         // After duty ran, re-proposing and conflicting re-attestation are refused.
         assertFalse(validatorDutyService.mayPropose(slot), "no second proposal for the same slot");

@@ -24,7 +24,6 @@ import net.bigtangle.core.Utils;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.script.Script;
 import net.bigtangle.script.ScriptBuilder;
-import net.bigtangle.server.service.RandaoService;
 import net.bigtangle.server.service.StakeService;
 import net.bigtangle.server.service.base.ServiceBaseCheck;
 import net.bigtangle.store.BlockStoreInterface;
@@ -66,8 +65,7 @@ public class StakeInputOwnershipIT extends AbstractIntegrationTest {
         b.setBlockType(BlockType.BLOCKTYPE_STAKE);
         Transaction tx = new Transaction(networkParameters);
         tx.setDataClassName(StakeService.STAKE_DATA_CLASS);
-        tx.setData(StakeService.buildStakeDepositData(depositKey.getPubKey(), RandaoService.blsPubkey(depositKey),
-                RandaoService.blsProofOfPossession(depositKey), depositKey.getPubKey()));
+        tx.setData(StakeService.buildStakeDepositData(depositKey.getPubKey(), depositKey.getPubKey()));
         Script script = utxo.getScript();
         TransactionInput in = tx.addInput(utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex(), script);
         tx.addOutput(utxo.getValue().subtract(Coin.FEE_DEFAULT), depositKey);

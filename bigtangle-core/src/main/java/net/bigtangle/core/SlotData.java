@@ -10,7 +10,6 @@ public class SlotData {
     private long slot;
     private long epoch;
     private long proposerIndex;
-    private byte[] randaoReveal;
     private Sha256Hash parentHash;
     private Sha256Hash dagStateRoot;
     private Sha256Hash[] attestationRoots;
@@ -29,9 +28,8 @@ public class SlotData {
 
     /**
      * Canonical hash over every committed field except the proposer signature.
-     * The proposer signs this hash, so slot, epoch, proposer index, fee pool,
-     * RANDAO reveal and attestation root cannot be altered without invalidating
-     * the signature.
+     * The proposer signs this hash, so slot, epoch, proposer index, fee pool
+     * and attestation root cannot be altered without invalidating the signature.
      */
     public Sha256Hash getMessageHash() {
         try {
@@ -41,12 +39,6 @@ public class SlotData {
             dos.writeLong(epoch);
             dos.writeLong(proposerIndex);
             dos.writeLong(feePool);
-            if (randaoReveal != null) {
-                dos.writeInt(randaoReveal.length);
-                dos.write(randaoReveal);
-            } else {
-                dos.writeInt(0);
-            }
             dos.write(parentHash != null ? parentHash.getBytes() : new byte[32]);
             dos.write(dagStateRoot != null ? dagStateRoot.getBytes() : new byte[32]);
             dos.write(attestationRoot != null ? attestationRoot.getBytes() : new byte[32]);
@@ -70,8 +62,6 @@ public class SlotData {
     public void setEpoch(long e) { this.epoch = e; }
     public long getProposerIndex() { return proposerIndex; }
     public void setProposerIndex(long i) { this.proposerIndex = i; }
-    public byte[] getRandaoReveal() { return randaoReveal; }
-    public void setRandaoReveal(byte[] r) { this.randaoReveal = r; }
     public Sha256Hash getParentHash() { return parentHash; }
     public void setParentHash(Sha256Hash h) { this.parentHash = h; }
     public Sha256Hash getDagStateRoot() { return dagStateRoot; }

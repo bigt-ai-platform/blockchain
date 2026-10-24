@@ -73,7 +73,7 @@ import net.bigtangle.wallet.Wallet;
  *   V27 surround-vote proof (disabled form must stay rejected, like V13)
  *   V28 bouncing / justification flip-flop (justified must converge, fin advance)
  *   V29 ex-ante / proposer-boost reorg (1-deep fork must not win the tip)
- *   V30 RANDAO omission / reveal replay (bad-reveal beacon never confirms)
+ *   V30 forged beacon (unknown-parent / tampered / mislabeled beacon never confirms)
  *   V31 churn overload (activation + mass-exit flood must not move the set)
  *   V32 leak-liveness probe (finality advances, set stable, no spurious bleed)
  *   V33 whale ingress (huge foreign deposit must be refused)
@@ -664,7 +664,7 @@ public class MeshAttack {
         // Double-vote form-(b) attempt: same validator, SAME target epoch, two
         // DIFFERENT target checkpoints. Form (b) is intentionally disabled
         // (honest validators legitimately differ in the epoch-boundary window),
-        // and an attacker cannot forge a real validator's BLS attestation — so
+        // and an attacker cannot forge a real validator's signed attestation — so
         // a self-signed pair must be REJECTED, never admitted as a slashing
         // proof or allowed to move a real validator.
         System.out.println("============ V13: DOUBLE-VOTE FORM-B PROOF ============");
@@ -1120,7 +1120,7 @@ public class MeshAttack {
         // ================================================================ V25
         // Attestation-spam / pos_state bloat flood: hammer submitAttestation
         // with non-validator keys across every reject gate (inconsistent epoch,
-        // far-future, stale, replay, garbage-BLS). All must be dropped BEFORE
+        // far-future, stale, replay, garbage signature). All must be dropped BEFORE
         // expensive verify / state growth; the chain must keep advancing and
         // finality must keep moving (no verify-CPU or att_* bloat stall).
         System.out.println("============ V25: ATTESTATION-SPAM FLOOD ============");
@@ -1137,8 +1137,8 @@ public class MeshAttack {
             sent += submitAttestationSpam(nodeUrls, 231, 800L, 100L, 99L, 100L, (int) n.applyAsInt(6));
             // (d) replay of the stale shape (duplicate delivery)
             sent += submitAttestationSpam(nodeUrls, 231, 800L, 100L, 99L, 100L, (int) n.applyAsInt(4));
-            // (e) garbage-BLS variant (48-byte invalid pubkey + 96-byte junk sig)
-            sent += submitAttestationSpamGarbageBls(nodeUrls, (int) n.applyAsInt(4));
+            // (e) garbage-signature variant (junk signature bytes)
+            sent += submitAttestationSpamGarbageSig(nodeUrls, (int) n.applyAsInt(4));
             long after = chainAfterSettle(nodeUrls[0], before, Math.max(30000, confirmTimeoutSec * 1000L / 8));
             long finAfter = finalizedAfterRead(nodeUrls[0]);
             boolean advanced = after > before;
@@ -1331,12 +1331,12 @@ public class MeshAttack {
         }
 
         // ================================================================ V30
-        // RANDAO omission / reveal replay: forged BEACON blocks with (a) an
+        // Forged beacons: BEACON blocks with (a) an
         // unknown-parent position, (b) tampered bytes, (c) TRANSFER bytes
         // mislabeled BEACON. None may become the confirmed head; the honest
         // beacon chain must keep advancing (4.2 withhold-penalty is open, so
         // the verdict is contain + advance, not penalize).
-        System.out.println("============ V30: RANDAO / BAD-REVEAL BEACON ============");
+        System.out.println("============ V30: FORGED BEACON ============");
         {
             long[] clBefore = new long[nnodes];
             for (int i = 0; i < nnodes; i++) clBefore[i] = chainLength(nodeUrls[i]);
@@ -1409,7 +1409,7 @@ public class MeshAttack {
             }
             boolean advanced = clNow > clBefore[0];
             boolean ok = sent > 0 && stable && advanced;
-            verdict("V30 bad-reveal beacon (x" + sent + ")", ok,
+            verdict("V30 forged beacon (x" + sent + ")", ok,
                     "forged beacons ignored=" + stable + ", cl " + clBefore[0] + " -> " + clNow);
         }
 
@@ -1992,7 +1992,7 @@ public class MeshAttack {
 
     /**
      * Build an unsigned, fake-key attestation for spam/slashing vectors. The
-     * key is NOT a registered validator (or the BLS is absent), so a healthy
+     * key is NOT a registered validator (or the signature is absent), so a healthy
      * node must drop it before verify / state growth. Serializes
      * symmetrically with the server's Jackson mapping.
      */
@@ -2035,8 +2035,8 @@ public class MeshAttack {
         return sent;
     }
 
-    /** Same as above but with structurally-present (yet invalid) BLS material. */
-    static int submitAttestationSpamGarbageBls(String[] nodeUrls, int count) {
+    /** Same as above but with a structurally-present (yet invalid) signature. */
+    static int submitAttestationSpamGarbageSig(String[] nodeUrls, int count) {
         int sent = 0;
         java.util.Random rnd = new java.util.Random(0xC10C);
         for (int k = 0; k < count; k++) {
@@ -2044,11 +2044,8 @@ public class MeshAttack {
                 PQKey fk = PQKey.createNew();
                 AttestationData att = fakeAttestation(fk.getPubKey(), 900L + k, 112L, 111L, 112L,
                         Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH);
-                byte[] badPub = new byte[48];
                 byte[] badSig = new byte[96];
-                rnd.nextBytes(badPub);
                 rnd.nextBytes(badSig);
-                att.setBlsPubkey(badPub);
                 att.setSignature(badSig);
                 String body = Json.jsonmapper().writeValueAsString(att);
                 OkHttp3Util.postString(nodeUrls[k % nodeUrls.length] + "submitAttestation", body);

@@ -91,7 +91,7 @@ public class GhostService {
     private final java.util.concurrent.atomic.AtomicLong observedVersion =
             new java.util.concurrent.atomic.AtomicLong(0);
     // Memoization for the union derivation (see effectiveForkChoiceWeights):
-    // executeGhost runs several times per slot, and PQ/BLS re-verification is
+    // executeGhost runs several times per slot, and PQ re-verification is
     // expensive; the version counter invalidates on every observation.
     private final Object effLock = new Object();
     private String effCacheKey;
@@ -540,7 +540,7 @@ public class GhostService {
      * gossip-observed LMD view. Called from BlockService on EVERY accepted
      * ingest path (kafka stream + gossip), so the view reflects what this node
      * has actually heard — the same trust model as Ethereum's attestation
-     * gossip subnet. Only BLS-signature-valid attestations are recorded
+     * gossip subnet. Only signature-valid attestations are recorded
      * (embeddedAttestationsOf filters), one vote per validator by slot.
      */
     public void observeBeacon(Block b) {
@@ -1212,7 +1212,7 @@ public class GhostService {
                 try {
                     net.bigtangle.core.SlotData sd = net.bigtangle.core.SlotDataCodec.decode(tx);
                     if (sd != null && sd.getAttestations() != null) {
-                        // BLS-verdict-cached filter (see CasperService): a
+                        // Verdict-cached filter (see CasperService): a
                         // Byzantine proposer must not be able to forge other
                         // validators' votes into its own branch's evidence.
                         return CasperService.signatureValid(sd.getAttestations());

@@ -22,6 +22,12 @@
 #   prod-social.sh status    container state + API health per host
 #   prod-social.sh logs [N]  tail container logs (default 50 lines)
 #   prod-social.sh down      stop + remove containers (databases kept)
+#   prod-social.sh reset [--yes]  new genesis: stop every node, DROP each
+#                           node's SOCIAL database, purge the
+#                           bigtangle-{blocks,transactions,attestations}-SOCIAL
+#                           Kafka topics (never dai's social.v1), redeploy;
+#                           stake the validators afterwards
+#                           (genesis5.sh social stake)
 #   prod-social.sh up-one IDX  restart ONE node (pull image, ensure DB, verify
 #                           API — no DB wipe; secrets unset locally are
 #                           reused from the live container) — rolling-upgrade
@@ -836,6 +842,38 @@ cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
     wait_api "${HOSTS[$idx]}" "${ADVS[$idx]}" "${SPORTS[$idx]}"
 }
 
+reset_db() { # $1=host-index — drop the node's SOCIAL database
+    local idx="$1" host="${HOSTS[$1]}" db="${SDBNS[$1]}" pgc
+    pgc="$(pg_container_of "$idx")"
+    [ -n "$pgc" ] || die "${host}: no running postgres container found"
+    log "${host}: dropping database ${db} in ${pgc} (shared server — DB only)"
+    remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -c 'DROP DATABASE IF EXISTS ${db} WITH (FORCE);'" \
+        || die "${host}: cannot drop database ${db}"
+}
+
+SOCIAL_KAFKA_CHAINS="${SOCIAL_KAFKA_CHAINS:-SOCIAL}"
+
+purge_kafka() { # chain topics only; dai's social.v1 is a different topic and is kept
+    local script
+    script="$(cd "$(dirname "$0")" && pwd)/kafka/prod-kafka.sh"
+    [ -x "$script" ] || die "Kafka purge helper ${script} not found — refusing reset (pre-reset blocks would replay)"
+    log "purging Kafka topics for chain ${SOCIAL_KAFKA_CHAINS}"
+    KAFKA_CHAINS="${SOCIAL_KAFKA_CHAINS}" SSH_OPTS="${SSH_OPTS}" "$script" purge \
+        || die "Kafka purge failed — refusing reset"
+}
+
+cmd_reset() {
+    [ "${1:-}" = "--yes" ] || die "reset drops the SOCIAL databases on ${HOSTS[*]} (new genesis) — pass --yes"
+    cmd_down
+    local i
+    for i in "${!HOSTS[@]}"; do
+        reset_db "$i"
+    done
+    purge_kafka
+    log "databases reset; redeploying ${SOCIAL_IMAGE}:${IMAGE_TAG}"
+    cmd_up
+}
+
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
@@ -843,6 +881,7 @@ case "${1:-}" in
     status) shift; cmd_status "$@" ;;
     logs) shift; cmd_logs "$@" ;;
     down) shift; cmd_down "$@" ;;
+    reset) shift; cmd_reset "$@" ;;
     up-one) shift; cmd_up_one "$@" ;;
     nodes) shift; cmd_nodes "$@" ;;
     firewall) shift; cmd_firewall "$@" ;;

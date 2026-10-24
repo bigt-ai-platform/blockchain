@@ -91,9 +91,6 @@ public class BlockStoreService {
 	protected org.springframework.beans.factory.ObjectProvider<net.bigtangle.server.service.StakeService> stakeServiceProvider;
 
 	@Autowired
-	protected org.springframework.beans.factory.ObjectProvider<net.bigtangle.server.service.RandaoService> randaoServiceProvider;
-
-	@Autowired
 	protected org.springframework.beans.factory.ObjectProvider<net.bigtangle.server.service.CasperService> casperServiceProvider;
 	@Autowired
 	protected org.springframework.beans.factory.ObjectProvider<net.bigtangle.server.service.SlotService> slotServiceProvider;
@@ -416,7 +413,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			}
 			// PARALLEL CRYPTO PREWARM FOR THIS WINDOW. The connect walk below is
 			// serial and every beacon pays the proposer-PQ (~0.3-0.9s) plus
-			// RANDAO-BLS (~0.1-0.4s) checks; on a cold replay that dominated
+			// attestation checks; on a cold replay that dominated
 			// init-sync (measured: extendHead verifyReferenced≈1.4s per beacon,
 			// with check/connect at ~1-3ms — ~40 min per 1000-entry window).
 			// SyncBlockService warms the blocks a page just FETCHED, but this
@@ -808,7 +805,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			try { return storeService.getStore(); } catch (Exception e) { return null; }
 		});
 		serviceVerifyReward.setCasperServiceProvider(casperServiceProvider);
-		serviceVerifyReward.setRandaoServiceProvider(randaoServiceProvider);
 		serviceVerifyReward.setSlotServiceProvider(slotServiceProvider);
 		long cbStart = System.currentTimeMillis();
 		RewardInfo rewardInfo = serviceVerifyReward.getRewardInfo(block);
@@ -1007,8 +1003,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			if (haveNewBestChain) {
 				log.info("Block is causing a re-organize");
 				// Open a few extra pooled connections so the reorg's beacon
-				// crypto checks (proposer PQ sig + RANDAO BLS, ~2 s/block
-				// serial) run in parallel; closed again right after.
+				// crypto checks (proposer + attestation PQ sigs, serial) run in parallel; closed again right after.
 				java.util.List<BlockStoreInterface> prewarmStores = new java.util.ArrayList<>();
 				try {
 					int n = Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors() - 1));
@@ -1196,7 +1191,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				}
 			});
 			serviceVerifyReward.setCasperServiceProvider(casperServiceProvider);
-			serviceVerifyReward.setRandaoServiceProvider(randaoServiceProvider);
 			serviceVerifyReward.setSlotServiceProvider(slotServiceProvider);
 			// WORK-BUDGETED SEED SWEEP. This pass runs on the chain driver
 			// (updateChainConnected); one candidate measured ~10 s on the order
@@ -1650,18 +1644,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				}
 			}
 
-			// RANDAO: fold each confirmed beacon's reveal into the mix, in
-			// REWARD-CHAINLENGTH order, so the mix is a PURE function of the
-			// confirmed chain (never mutated by unconfirmed or competing beacons).
-			// The writes ride the batch; memory is reloaded after COMMIT so an
-			// aborted batch cannot leave a divergent in-memory mix. Chainlength
-			// order also makes the epoch snapshot boundary deterministic (the
-			// first beacon of the following epoch in chain order freezes it), so
-			// every node derives the same immutable mixfinal value.
-			net.bigtangle.server.service.RandaoService randaoService = randaoServiceProvider.getIfAvailable();
-			java.util.Set<Long> touchedMixEpochs = new java.util.HashSet<>();
+			// Per-epoch chain state, processed for confirmed beacons in
+			// REWARD-CHAINLENGTH order so the epoch snapshot boundary is
+			// deterministic (the first beacon of the following epoch in chain
+			// order freezes it) and identical on every node.
 			java.util.Set<Long> finalityEpochs = new java.util.HashSet<>();
-			if (randaoService != null) {
+			{
 				List<Object[]> chainBeacons = new ArrayList<>(); // {chainlength, beacon}
 				for (BlockWrap b : blocks) {
 					Block blk = b.getBlock();
@@ -1686,20 +1674,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				chainBeacons.sort(Comparator.comparingLong(o -> (Long) o[0]));
 				for (Object[] entry : chainBeacons) {
 					Block blk = ((BlockWrap) entry[1]).getBlock();
-					java.util.Set<Long> epochs = applyRevealFromBeacon(randaoService, blk, blockStore);
-					if (epochs != null) {
-						touchedMixEpochs.addAll(epochs);
-					}
-					// In chainlength order the FIRST beacon of the following
-					// epoch is the deterministic epoch boundary; freezing the just-
-					// ended epoch's mix here produces the same immutable snapshot on
-					// every node. Fail-closed: a persistence error aborts the batch.
+					// Fail-closed: a persistence error aborts the batch.
 					net.bigtangle.core.SlotData sd = slotDataOf(blk);
 					if (sd != null) {
 						long boundaryEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 1;
-						randaoService.finalizeEpochMix(boundaryEpoch, blockStore);
-						// Same boundary discipline for the active validator set:
-						// proposer selection two epochs later reads this immutable
+						// Proposer selection two epochs later reads this immutable
 						// snapshot instead of each node's live local set.
 						net.bigtangle.server.service.SlotService slotService = slotServiceProvider.getIfAvailable();
 						if (slotService != null) {
@@ -1815,15 +1794,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 			blockStore.commitDatabaseBatchWrite();
 
-			// After a successful commit, refresh the in-memory mixes for the
-			// touched epochs so getRandaoMix (used for proposing) agrees with
-			// the persisted state (used for validation).
-			if (randaoService != null) {
-				for (Long epoch : touchedMixEpochs) {
-					randaoService.reloadMix(epoch);
-				}
-			}
-
 			// Chain-driven finality AFTER commit: checkpoint justified/finalized
 			// flags flip in memory only now, so an aborted batch can never leave
 			// phantom in-memory finality that the reorg guard would enforce.
@@ -1907,36 +1877,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				}
 			}
 
-			// RANDAO: XOR each unconfirmed beacon's reveal back out of the mix
-			// (XOR is its own inverse), reverting the confirmation-time fold so
-			// the mix stays a pure function of the confirmed chain.
-		net.bigtangle.server.service.RandaoService randaoService = randaoServiceProvider.getIfAvailable();
-		java.util.Set<Long> touchedUnconfirmEpochs = new java.util.HashSet<>();
-		if (randaoService != null) {
-			for (BlockWrap b : blocksToUnconfirm) {
-				Block blk = b.getBlock();
-				if (blk.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-					java.util.Set<Long> epochs = applyRevealFromBeacon(randaoService, blk, blockStore);
-					if (epochs != null) {
-						touchedUnconfirmEpochs.addAll(epochs);
-					}
-				}
-			}
-			// Rebuild every frozen selection snapshot whose live mix just moved
-			// (the XOR above reverted the unconfirmed reveals). Forced write-
-			// through, regardless of the epoch's selection window: a reorg MUST
-			// be able to overwrite a diverged mixfinal_, otherwise a node that
-			// froze a fork-local value could never converge onto the winning
-			// branch (the 2026-09 L0 three-way fork).
-			for (Long epoch : touchedUnconfirmEpochs) {
-				try {
-					randaoService.refreshEpochMix(epoch, blockStore);
-				} catch (Exception e) {
-					log.warn("Failed to refresh mixfinal for epoch {} on unconfirm: {}", epoch, e.getMessage());
-				}
-			}
-		}
-
 		// Casper: invalidate cached/persisted checkpoints at/above the epoch of
 		// each unconfirmed beacon so they re-derive from the reorged chain (a
 		// checkpoint cached once must not pin a now-reverted boundary hash).
@@ -1955,11 +1895,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		}
 
 		blockStore.commitDatabaseBatchWrite();
-			if (randaoService != null) {
-				for (Long epoch : touchedUnconfirmEpochs) {
-					randaoService.reloadMix(epoch);
-				}
-			}
 		} catch (Exception e) {
 			blockStore.abortDatabaseBatchWrite();
 			throw e;
@@ -2065,33 +2000,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			log.warn("Failed to find confirming beacon for {}: {}", target, e.getMessage());
 		}
 		return null;
-	}
-
-	/**
-	 * Folds a confirmed beacon's RANDAO reveal (from its SlotData) into the
-	 * epoch mix, persisted through {@code store} so the write participates in
-	 * the caller's batch. XOR is its own inverse, so the same call in
-	 * unconfirmDo reverts it. Failures propagate (fail-closed).
-	 */
-	private java.util.Set<Long> applyRevealFromBeacon(net.bigtangle.server.service.RandaoService randaoService,
-			Block blk, BlockStoreInterface store) throws BlockStoreException {
-		java.util.Set<Long> epochs = new java.util.HashSet<>();
-		try {
-			for (Transaction tx : blk.getTransactions()) {
-				if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
-					net.bigtangle.core.SlotData sd = net.bigtangle.core.SlotDataCodec.decode(tx, jsonmapper);
-					if (sd != null && sd.getRandaoReveal() != null) {
-						randaoService.applyReveal(sd.getSlot(), sd.getRandaoReveal(), store);
-						epochs.add(networkParameters.getEpochForSlot(sd.getSlot()));
-					}
-					break;
-				}
-			}
-		} catch (Exception e) {
-			throw new net.bigtangle.exception.BlockStoreException(
-					"Failed to fold RANDAO reveal for beacon " + blk.getHashAsString(), e);
-		}
-		return epochs;
 	}
 
 	/** The SlotData transaction of a beacon, or null if it carries none. */

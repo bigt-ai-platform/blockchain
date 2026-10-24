@@ -356,8 +356,7 @@ public class EquivocationExclusionTest {
         a.setTargetCheckpoint(target);
         a.setSourceCheckpoint(source);
         a.setValidatorPubkey(key.getPubKey());
-        a.setBlsPubkey(RandaoService.blsPubkey(key));
-        a.setSignature(RandaoService.blsSign(key, a.getMessageHash().getBytes()));
+        AttestationSigner.sign(a, key, params);
         return a;
     }
 

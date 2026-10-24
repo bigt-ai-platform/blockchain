@@ -520,21 +520,19 @@ public class PosConsensusHardeningTest {
     }
 
     @Test
-    public void attestationBlsSignatureVerifiesAndDetectsTamper() {
+    public void attestationSignatureVerifiesAndDetectsTamper() {
         PQKey key = PQKey.createNew();
         AttestationData a = att(1, 0, 0, h(1), h(1));
         a.setValidatorPubkey(key.getPubKey());
-        a.setBlsPubkey(RandaoService.blsPubkey(key));
-        a.setSignature(RandaoService.blsSign(key, a.getMessageHash().getBytes()));
-        assertTrue(a.verifySignature(), "a BLS-signed attestation must verify");
+        a.setSignature(key.sign(a.getMessageHash()).serialize());
+        assertTrue(a.verifySignature(), "an ML-DSA-signed attestation must verify");
 
         // Tampered signature must fail (this is what verifyEmbeddedAttestations
         // and slashing-proof validation rely on).
         byte[] sig = a.getSignature().clone();
-        sig[0] ^= 1;
+        sig[sig.length / 2] ^= 1;
         AttestationData b = att(1, 0, 0, h(1), h(1));
         b.setValidatorPubkey(key.getPubKey());
-        b.setBlsPubkey(RandaoService.blsPubkey(key));
         b.setSignature(sig);
         assertFalse(b.verifySignature(), "a tampered signature must not verify");
         assertTrue(a.verifySignature(), "a cached forged verdict must not poison the genuine signature");
@@ -543,7 +541,6 @@ public class PosConsensusHardeningTest {
         // Unsigned attestation must not verify.
         AttestationData c = att(1, 0, 0, h(1), h(1));
         c.setValidatorPubkey(key.getPubKey());
-        c.setBlsPubkey(RandaoService.blsPubkey(key));
         assertFalse(c.verifySignature(), "an unsigned attestation must not verify");
     }
 

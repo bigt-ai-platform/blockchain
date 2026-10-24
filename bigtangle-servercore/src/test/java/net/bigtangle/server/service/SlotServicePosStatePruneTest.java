@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test;
 /**
  * Guards the two pos_state prune-floor scales. {@code ckpt_}/{@code cl_} keys
  * live on the chain (finality) epoch scale (~11k) while {@code validators_}/
- * {@code mix_}/{@code mixfinal_}/{@code usedslot_}/{@code slotsight_}/
+ * {@code usedslot_}/{@code slotsight_}/
  * {@code beacon_} live on the WALL-CLOCK epoch/slot scale (~2.7M/21.5M).
  * Comparing the latter against the chain-epoch floor never matched, so those
  * tables grew without bound {@code posvalidators} in particular.

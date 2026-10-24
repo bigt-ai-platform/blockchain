@@ -1848,7 +1848,7 @@ cmd_forkrate() { # [--assert] — with --assert, fail closed on forks
     # non-zero mixfinal_/validators_ counts on every node. Sample repeatedly
     # during a soak to get the canonical-advance rate from the cl column.
     printf '%-8s %-7s %-10s %-13s %-11s %-9s %-10s %s\n' \
-        node cl finalized nonchain/total sibling_hts mixfinal validators ckpt
+        node cl finalized nonchain/total sibling_hts fseed validators ckpt
     # Detect the postgres INNER port (a reused container may listen on a
     # non-5432 port, e.g. 21532) exactly like ensure_pg does, so this command
     # works standalone instead of printing "?".
@@ -1870,7 +1870,7 @@ cmd_forkrate() { # [--assert] — with --assert, fail closed on forks
             "SELECT count(*) FROM (SELECT chainlength FROM txreward WHERE confirmed GROUP BY chainlength HAVING count(*) > 1) s;" \
             2>/dev/null || true)
         rnd=$(pg_exec "$i" -d "$db" -t -A -c \
-            "SELECT count(*) FROM pos_state WHERE service='randao' AND key LIKE 'mixfinal_%';" \
+            "SELECT count(*) FROM pos_state WHERE service='randao' AND key='fseed';" \
             2>/dev/null || true)
         pv=$(pg_exec "$i" -d "$db" -t -A -c \
             "SELECT count(*) FROM pos_state WHERE service='posvalidators' AND key LIKE 'validators_%';" \

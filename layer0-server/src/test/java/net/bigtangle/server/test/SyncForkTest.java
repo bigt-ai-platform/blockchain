@@ -123,6 +123,8 @@ public class SyncForkTest extends AbstractIntegrationTest {
         att.setTargetEpoch(0);
         att.setBeaconBlockHash(head);
         att.setValidatorPubkey(k.getPubKey());
+        att.setSlot(net.bigtangle.core.AttestationData.assignedSlot(k.getPubKey(), 0,
+                networkParameters.getSlotsPerEpoch()));
         net.bigtangle.server.service.AttestationSigner.sign(att, k, networkParameters);
         ghostService.processAttestation(att, store);
     }
@@ -437,12 +439,13 @@ public class SyncForkTest extends AbstractIntegrationTest {
         return b;
     }
 
-    /** Signs a checkpoint vote with the validator's derived BLS key (on-chain scheme). */
+    /** Signs a checkpoint vote with the validator's ML-DSA key at its assigned slot of the epoch. */
     private AttestationData signedVote(PQKey key, long slot, long sourceEpoch, long targetEpoch,
             Sha256Hash source, Sha256Hash target) {
+        long spe = networkParameters.getSlotsPerEpoch();
         AttestationData att = new AttestationData();
-        att.setSlot(slot);
-        att.setEpoch(slot / networkParameters.getSlotsPerEpoch());
+        att.setSlot(AttestationData.assignedSlot(key.getPubKey(), slot / spe, spe));
+        att.setEpoch(slot / spe);
         att.setSourceEpoch(sourceEpoch);
         att.setTargetEpoch(targetEpoch);
         att.setBeaconBlockHash(target);
