@@ -712,7 +712,7 @@ per chain on s1001, one on s2001, and one on the chain-specific HK host:
 |---|---|---|---|
 | L0 | eu1 | eu2 | hk1003 (`hk1.bigtangle.org`) |
 | ORDER | ordereu1 | ordereu2 | hk1004 (`orderhk1.bigtangle.org`) |
-| SOCIAL | socialeu1 | socialeu2 | hk1001 (`socialhk1.bigtangle.org`) |
+| SOCIAL | socialeu1 | socialeu2 | hk1004 (`socialhk1.bigtangle.org`) |
 | PREDICTION | predicteu1 | predicteu2 | hk1002 (`predicthk1.bigtangle.org`) |
 
 The file also pins per-node containers, API ports, database names, PostgreSQL
