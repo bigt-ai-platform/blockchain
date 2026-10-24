@@ -88,9 +88,7 @@ public class VoteDirectionReconcileTest extends AbstractIntegrationTest {
             sd.setAttestations(attestations);
             sd.setAttestationRoot(
                     net.bigtangle.server.service.CasperService.computeAttestationRoot(attestations));
-            Transaction slotTx = new Transaction(networkParameters);
-            slotTx.setDataClassName("SlotData");
-            slotTx.setData(Json.jsonmapper().writeValueAsBytes(sd));
+            Transaction slotTx = slotDataTx(sd);
             b.addTransaction(slotTx);
         }
         store.put(b);

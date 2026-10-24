@@ -16,7 +16,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -104,30 +103,16 @@ public class EquivocationExclusionTest {
         assertFalse(CasperService.isEquivocator(51, vkey, bs));
     }
 
-    // ---- counting (gossip path): a clean supermajority justifies, an
-    //      equivocating one never does, at any stake share
-
-    @Test
-    public void cleanSupermajorityJustifiesCheckpoint() throws Exception {
-        setUpJustifiableEpoch3();
-        for (int i = 1; i <= 5; i++) {
-            castGossipVote(i, 3, targetBoundary3(), cp2().getBlockHash());
-        }
-
-        casper.finalizeCheckpoint(3L, bs);
-
-        assertTrue(casper.ensureCheckpoint(3L, bs).justified,
-                "five clean votes at 2/3+ must justify (positive control)");
-    }
+    // ---- counting: an equivocating supermajority never justifies, at any stake share
 
     @Test
     public void equivocatorsCannotJustifyCheckpoint() throws Exception {
-        setUpJustifiableEpoch3();
         // The exact production shape: all five validators cast a clean vote AND
         // signed at least one other target for the same epoch.
-        for (int i = 1; i <= 5; i++) {
-            castGossipVote(i, 3, targetBoundary3(), cp2().getBlockHash());
-            assertTrue(CasperService.noteVoteTarget(3, vkey(i), h(900 + i), bs));
+        List<PQKey> validators = embedCleanVotes("eqall");
+        for (int i = 0; i < validators.size(); i++) {
+            CasperService.noteVoteTarget(3, vkey(validators.get(i)), targetBoundary3(), bs);
+            assertTrue(CasperService.noteVoteTarget(3, vkey(validators.get(i)), h(900 + i), bs));
         }
 
         casper.finalizeCheckpoint(3L, bs);
@@ -138,13 +123,11 @@ public class EquivocationExclusionTest {
 
     @Test
     public void partialEquivocationFallsBelowThreshold() throws Exception {
-        setUpJustifiableEpoch3();
-        for (int i = 1; i <= 5; i++) {
-            castGossipVote(i, 3, targetBoundary3(), cp2().getBlockHash());
-        }
+        List<PQKey> validators = embedCleanVotes("eqpart");
         // Three of five equivocate: 2 clean × 10 = 20 < 33 (2/3 of 50).
-        for (int i = 1; i <= 3; i++) {
-            assertTrue(CasperService.noteVoteTarget(3, vkey(i), h(800 + i), bs));
+        for (int i = 0; i < 3; i++) {
+            CasperService.noteVoteTarget(3, vkey(validators.get(i)), targetBoundary3(), bs);
+            assertTrue(CasperService.noteVoteTarget(3, vkey(validators.get(i)), h(800 + i), bs));
         }
 
         casper.finalizeCheckpoint(3L, bs);
@@ -155,20 +138,17 @@ public class EquivocationExclusionTest {
 
     @Test
     public void markerLoadsFromStoreAndExcludesAfterRestart() throws Exception {
-        setUpJustifiableEpoch3();
+        List<PQKey> validators = embedCleanVotes("eqmark");
         // Markers persisted by a previous run (no in-memory detection this time).
-        for (int i = 1; i <= 3; i++) {
-            store.posState.put("casper/" + CasperService.equivocatorKey(3, vkey(i)),
+        for (int i = 0; i < 3; i++) {
+            store.posState.put("casper/" + CasperService.equivocatorKey(3, vkey(validators.get(i))),
                     "[stale, current]".getBytes(StandardCharsets.UTF_8));
         }
         CasperService.resetEquivocationState();
 
-        assertTrue(CasperService.isEquivocator(3, vkey(1), bs), "lazy load reads the durable marker");
-        assertFalse(CasperService.isEquivocator(3, vkey(4), bs));
+        assertTrue(CasperService.isEquivocator(3, vkey(validators.get(0)), bs), "lazy load reads the durable marker");
+        assertFalse(CasperService.isEquivocator(3, vkey(validators.get(3)), bs));
 
-        for (int i = 1; i <= 5; i++) {
-            castGossipVote(i, 3, targetBoundary3(), cp2().getBlockHash());
-        }
         casper.finalizeCheckpoint(3L, bs);
 
         assertFalse(casper.ensureCheckpoint(3L, bs).justified,
@@ -208,75 +188,56 @@ public class EquivocationExclusionTest {
 
     @Test
     public void chainPathExcludesEquivocatorsFromJustification() throws Exception {
-        String activation = System.setProperty("net.bigtangle.pos.attestationActivation", "1");
-        try {
-            List<PQKey> validators = withFiveValidatorStakes();
-            setUpJustifiableEpoch3OnChain("ceq");
-            Sha256Hash source = cp2().getBlockHash();
+        List<PQKey> validators = withFiveValidatorStakes();
+        setUpJustifiableEpoch3OnChain("ceq");
+        Sha256Hash source = cp2().getBlockHash();
 
-            SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
-            List<AttestationData> atts = new ArrayList<>();
-            for (int i = 0; i < validators.size(); i++) {
-                atts.add(signedVote(validators.get(i), 3 * spe - 5 + i, 3, h(61),
-                        targetBoundary3(), source));
-            }
-            // Three of them ALSO endorsed a rival boundary for the same epoch —
-            // embedded on this very branch, unseen by any gossip path.
-            for (int i = 0; i < 3; i++) {
-                atts.add(signedVote(validators.get(i), 3 * spe - 10 + i, 3, h(62), h(999), source));
-            }
-            sd.setAttestations(atts);
-            sd.setAttestationRoot(CasperService.computeAttestationRoot(atts));
-            embedSlotData(store.tipHash, sd);
-
-            casper.finalizeCheckpoint(3L, bs);
-
-            assertFalse(casper.ensureCheckpoint(3L, bs).justified,
-                    "chain-read counting must exclude on-chain equivocators (2 clean × 10 < 33)");
-        } finally {
-            restoreProperty("net.bigtangle.pos.attestationActivation", activation);
+        SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
+        List<AttestationData> atts = new ArrayList<>();
+        for (int i = 0; i < validators.size(); i++) {
+            atts.add(signedVote(validators.get(i), 3 * spe - 5 + i, 3, h(61),
+                    targetBoundary3(), source));
         }
+        // Three of them ALSO endorsed a rival boundary for the same epoch —
+        // embedded on this very branch, unseen by any gossip path.
+        for (int i = 0; i < 3; i++) {
+            atts.add(signedVote(validators.get(i), 3 * spe - 10 + i, 3, h(62), h(999), source));
+        }
+        sd.setAttestations(atts);
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(atts));
+        embedSlotData(store.tipHash, sd);
+
+        casper.finalizeCheckpoint(3L, bs);
+
+        assertFalse(casper.ensureCheckpoint(3L, bs).justified,
+                "chain-read counting must exclude on-chain equivocators (2 clean × 10 < 33)");
     }
 
     @Test
     public void chainPathJustifiesWhenVotesAreClean() throws Exception {
-        String activation = System.setProperty("net.bigtangle.pos.attestationActivation", "1");
-        try {
-            List<PQKey> validators = withFiveValidatorStakes();
-            setUpJustifiableEpoch3OnChain("cclean");
-            Sha256Hash source = cp2().getBlockHash();
+        List<PQKey> validators = withFiveValidatorStakes();
+        setUpJustifiableEpoch3OnChain("cclean");
+        Sha256Hash source = cp2().getBlockHash();
 
-            SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
-            List<AttestationData> atts = new ArrayList<>();
-            for (int i = 0; i < validators.size(); i++) {
-                atts.add(signedVote(validators.get(i), 3 * spe - 5 + i, 3, h(61),
-                        targetBoundary3(), source));
-            }
-            sd.setAttestations(atts);
-            sd.setAttestationRoot(CasperService.computeAttestationRoot(atts));
-            embedSlotData(store.tipHash, sd);
-
-            casper.finalizeCheckpoint(3L, bs);
-
-            assertTrue(casper.ensureCheckpoint(3L, bs).justified,
-                    "positive control: clean embedded votes still justify on the chain path");
-        } finally {
-            restoreProperty("net.bigtangle.pos.attestationActivation", activation);
+        SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
+        List<AttestationData> atts = new ArrayList<>();
+        for (int i = 0; i < validators.size(); i++) {
+            atts.add(signedVote(validators.get(i), 3 * spe - 5 + i, 3, h(61),
+                    targetBoundary3(), source));
         }
+        sd.setAttestations(atts);
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(atts));
+        embedSlotData(store.tipHash, sd);
+
+        casper.finalizeCheckpoint(3L, bs);
+
+        assertTrue(casper.ensureCheckpoint(3L, bs).justified,
+                "positive control: clean embedded votes still justify on the chain path");
     }
 
     // ---- fixture -------------------------------------------------------------
 
-    /** Epoch 2 justified on the confirmed branch; epoch 3 boundary derivable. */
-    private void setUpJustifiableEpoch3() {
-        store.useBranch("b", 2 * spe, 4 * spe);
-        for (int i = 1; i <= 5; i++) {
-            store.stakes.add(new StakeRecord(new byte[] { (byte) i }, BigInteger.TEN, new byte[] { 4 }));
-        }
-        cp2().justified = true;
-    }
-
-    /** Same, but under a unique branch name (the inclusion cache is keyed by tip hash). */
+    /** Epoch 2 justified on a uniquely named branch (the inclusion cache is keyed by tip hash). */
     private void setUpJustifiableEpoch3OnChain(String branch) {
         store.useBranch(branch, 2 * spe, 4 * spe);
         cp2().justified = true;
@@ -290,26 +251,8 @@ public class EquivocationExclusionTest {
         return hashOf(store.branchName, 3 * spe);
     }
 
-    private void castGossipVote(int index, long epoch, Sha256Hash target, Sha256Hash source)
-            throws Exception {
-        // Mirror processVote: every received vote passes through the
-        // equivocation detector before it is recorded.
-        CasperService.noteVoteTarget(epoch, vkey(index), target, bs);
-        epochMap("epochVoteTargets", vkey(index)).put(epoch, target);
-        epochMap("epochVoteSources", vkey(index)).put(epoch, source);
-    }
-
-    @SuppressWarnings("unchecked")
-    private ConcurrentHashMap<Long, Sha256Hash> epochMap(String field, String vkey) throws Exception {
-        Field f = CasperService.class.getDeclaredField(field);
-        f.setAccessible(true);
-        Map<String, ConcurrentHashMap<Long, Sha256Hash>> all =
-                (Map<String, ConcurrentHashMap<Long, Sha256Hash>>) f.get(casper);
-        return all.computeIfAbsent(vkey, k -> new ConcurrentHashMap<>());
-    }
-
-    private static String vkey(int index) {
-        return Utils.HEX.encode(new byte[] { (byte) index });
+    private static String vkey(PQKey key) {
+        return Utils.HEX.encode(key.getPubKey());
     }
 
     private static Sha256Hash h(int b) {
@@ -326,12 +269,20 @@ public class EquivocationExclusionTest {
         f.set(target, value);
     }
 
-    private static void restoreProperty(String key, String previous) {
-        if (previous == null) {
-            System.clearProperty(key);
-        } else {
-            System.setProperty(key, previous);
+    /** Five validators' clean embedded votes for the epoch-3 boundary on a fresh branch. */
+    private List<PQKey> embedCleanVotes(String branch) throws Exception {
+        List<PQKey> validators = withFiveValidatorStakes();
+        setUpJustifiableEpoch3OnChain(branch);
+        Sha256Hash source = cp2().getBlockHash();
+        SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
+        List<AttestationData> atts = new ArrayList<>();
+        for (int i = 0; i < validators.size(); i++) {
+            atts.add(signedVote(validators.get(i), 3 * spe - 5 + i, 3, h(61), targetBoundary3(), source));
         }
+        sd.setAttestations(atts);
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(atts));
+        embedSlotData(store.tipHash, sd);
+        return validators;
     }
 
     /** Five fresh PQ-keyed validators; their stakes back the chain-path counts. */
@@ -363,10 +314,10 @@ public class EquivocationExclusionTest {
     private void embedSlotData(Sha256Hash blockHash, SlotData sd) throws Exception {
         Block b = store.blocks.get(blockHash);
         assertNotNull(b, "tip block must exist to embed attestations");
-        Transaction tx = new Transaction(params);
-        tx.setDataClassName("SlotData");
-        tx.setData(net.bigtangle.utils.Json.jsonmapper().writeValueAsBytes(sd));
-        b.addTransaction(tx);
+        for (AttestationData a : sd.getAttestations()) {
+            net.bigtangle.core.ValidatorPubkeyIndex.register(a.getValidatorPubkey());
+        }
+        b.addTransaction(net.bigtangle.core.SlotDataCodec.toTransaction(params, sd));
     }
 
     /**

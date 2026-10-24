@@ -4,6 +4,7 @@
  *******************************************************************************/
 package net.bigtangle.server.test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -24,8 +25,12 @@ import com.google.common.base.Stopwatch;
 
 import net.bigtangle.core.Block;
 import net.bigtangle.core.BlockType;
+import net.bigtangle.core.PQKey;
 import net.bigtangle.core.RewardInfo;
 import net.bigtangle.core.Sha256Hash;
+import net.bigtangle.core.SlotData;
+import net.bigtangle.core.SlotDataCodec;
+import net.bigtangle.core.StakeRecord;
 import net.bigtangle.core.TXReward;
 import net.bigtangle.core.Transaction;
 import net.bigtangle.core.Utils;
@@ -47,6 +52,9 @@ import net.bigtangle.server.service.BlockService;
 import net.bigtangle.server.service.BlockServiceCreate;
 import net.bigtangle.server.service.CacheBlockPrototypeService;
 import net.bigtangle.server.service.CacheBlockService;
+import net.bigtangle.server.service.CasperService;
+import net.bigtangle.server.service.SlotService;
+import net.bigtangle.server.service.StakeService;
 import net.bigtangle.server.service.StoreService;
 import net.bigtangle.store.BlockStoreInterface;
 import net.bigtangle.store.BlockStoreService;
@@ -234,10 +242,53 @@ public class RewardService {
 		// Mining reward removed — epoch-based via EpochRewardService
 		// miningTx removed; epoch-based rewards
 		tx.setData(currRewardInfo.toByteArray());
+		block.addTransaction(slotDataTx(prevRewardBlock, r1, store));
 
 		blockServiceCreate.adjustHeightRequiredBlocks(block, store);
 		log.debug("prepare Reward time {} ms.", watch.elapsed(TimeUnit.MILLISECONDS));
 		return block;
+	}
+
+	/** Test beacon proposer; authenticates under the pre-snapshot bootstrap rule. */
+	public static final PQKey TEST_PROPOSER = PQKey.createNew();
+
+	// Distinct slots per test, so sibling beacons never share a slot.
+	private long lastSlot = -1;
+
+	public void resetSlots() {
+		lastSlot = -1;
+	}
+
+	/** Signed SlotData for the slot after the previous beacon's, like SlotService.proposeBeaconBlock. */
+	private Transaction slotDataTx(Block prevRewardBlock, Block trunk, BlockStoreInterface store)
+			throws BlockStoreException {
+		try {
+			ensureTestProposer(store);
+			SlotData prev = SlotDataCodec.of(prevRewardBlock);
+			long slot = Math.max(prev != null ? prev.getSlot() + 1 : 0, lastSlot + 1);
+			lastSlot = slot;
+			SlotData sd = new SlotData(slot, networkParameters.getEpochForSlot(slot), 0, trunk.getHash());
+			sd.setAttestations(new ArrayList<>());
+			sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
+			sd.setProposerSignature(TEST_PROPOSER.sign(sd.getMessageHash()).serialize());
+			return SlotDataCodec.toTransaction(networkParameters, sd);
+		} catch (java.io.IOException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	/** Registers the test proposer; active only when the chain has no other validator. */
+	public void ensureTestProposer(BlockStoreInterface store) throws BlockStoreException {
+		byte[] pub = TEST_PROPOSER.getPubKey();
+		StakeRecord existing = store.getStakeDeposit(pub);
+		if (existing == null) {
+			store.saveStakeDeposit(new StakeRecord(pub, StakeService.MIN_STAKE, TEST_PROPOSER.getPubKeyHash()));
+			existing = store.getStakeDeposit(pub);
+		}
+		if (existing.getActivatedEpoch() < 0 && store.getActiveStakeDeposits(
+				SlotService.currentChainEpoch(store, networkParameters.getSlotsPerEpoch())).isEmpty()) {
+			store.updateStakeActivation(pub, 0);
+		}
 	}
 
 	public GetTXRewardResponse getMaxConfirmedReward(BlockStoreInterface store) throws BlockStoreException {

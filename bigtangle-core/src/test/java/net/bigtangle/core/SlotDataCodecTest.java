@@ -110,45 +110,13 @@ public class SlotDataCodecTest {
     }
 
     @Test
-    public void classFollowsActivationHeight() {
-        MainNetParams p = new MainNetParams() {
-            @Override
-            public long compactSlotDataHeight() {
-                return 100;
-            }
-        };
-        assertEquals(SlotDataCodec.CLASS_JSON, SlotDataCodec.classFor(p, 99));
-        assertEquals(SlotDataCodec.CLASS_COMPACT, SlotDataCodec.classFor(p, 100));
-    }
-
-    @Test
-    public void acceptsLegacyJsonBelowCompatibilityFloor() {
-        MainNetParams p = new MainNetParams() {
-            @Override
-            public long compactSlotDataHeight() {
-                return 0;
-            }
-        };
-        assertEquals(180_000L, p.legacySlotDataAcceptedBelowHeight());
-        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_JSON, p, 160_343));
-        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_COMPACT, p, 160_343));
-        assertFalse(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_JSON, p, 180_000));
-        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_COMPACT, p, 180_000));
-        assertFalse(SlotDataCodec.acceptsClass("NotSlotData", p, 160_343));
-    }
-
-    @Test
-    public void socialLikeActivationRaisesCompatibilityFloor() {
-        MainNetParams p = new MainNetParams() {
-            @Override
-            public long compactSlotDataHeight() {
-                return 205_000;
-            }
-        };
-        assertEquals(205_000L, p.legacySlotDataAcceptedBelowHeight());
-        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_JSON, p, 204_999));
-        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_COMPACT, p, 204_999));
-        assertFalse(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_JSON, p, 205_000));
-        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_COMPACT, p, 205_000));
+    public void onlyCompactClassIsSlotData() throws IOException {
+        SlotData sd = new SlotData(5, 0, 0, null);
+        Transaction tx = SlotDataCodec.toTransaction(new MainNetParams(), sd);
+        assertEquals(SlotDataCodec.CLASS_COMPACT, tx.getDataClassName());
+        assertEquals(5, SlotDataCodec.decode(tx).getSlot());
+        assertFalse(SlotDataCodec.isSlotData("SlotData"));
+        tx.setDataClassName("SlotData");
+        assertNull(SlotDataCodec.decode(tx));
     }
 }

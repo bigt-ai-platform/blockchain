@@ -159,27 +159,6 @@ public abstract class NetworkParameters {
 		return "pq-2026-10";
 	}
 
-	/** DAG height from which STAKE inputs must pass the normal script check. */
-	public long stakeInputCheckHeight() {
-		return 0L;
-	}
-
-	/** DAG height from which beacons carry compact binary SlotData (SlotDataCodec). */
-	public long compactSlotDataHeight() {
-		return Long.getLong("bigtangle.compactSlotDataHeight", Long.MAX_VALUE);
-	}
-
-	/**
-	 * Historical heights below this accept either SlotData encoding during
-	 * validation. Writers still emit the class selected by
-	 * {@link #compactSlotDataHeight()}. The 180000 floor covers the L0/order
-	 * chains that predate compact SlotData; SOCIAL's 205000 activation raises
-	 * the floor through {@link #compactSlotDataHeight()}.
-	 */
-	public long legacySlotDataAcceptedBelowHeight() {
-		return Math.max(compactSlotDataHeight(), 180_000L);
-	}
-
 	// Token ID for System Coin
 	public static final String BIGTANGLE_TOKENID_STRING = "bc";
 	public static final byte[] BIGTANGLE_TOKENID = HEX.decode(BIGTANGLE_TOKENID_STRING);
@@ -269,22 +248,6 @@ public abstract class NetworkParameters {
 	/** The slot's position within its epoch (0 = epoch-start slot). */
 	public long getSlotInEpoch(long slot) {
 		return slot % slotsPerEpoch;
-	}
-
-	// Reward-chainlength at which every beacon MUST carry SlotData with a valid
-	// proposer signature. Below this height legacy beacons
-	// without SlotData are tolerated (test/pre-PoS chains); at or above it an
-	// unauthenticated beacon is rejected outright.
-	public static final long POS_BEACON_SLOTDATA_ACTIVATION = 1024L;
-
-	/**
-	 * Effective activation height for on-chain attestations. Read from the
-	 * system property {@code net.bigtangle.pos.attestationActivation} (default
-	 * {@link #POS_BEACON_SLOTDATA_ACTIVATION}), so tests/forks can lower it.
-	 */
-	public static long posAttestationActivation() {
-		return Long.parseLong(System.getProperty("net.bigtangle.pos.attestationActivation",
-				String.valueOf(POS_BEACON_SLOTDATA_ACTIVATION)));
 	}
 
 	// Max blocks per reward chainlength

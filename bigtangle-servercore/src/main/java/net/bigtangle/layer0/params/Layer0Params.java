@@ -23,25 +23,6 @@ public class Layer0Params extends MainNetParams {
         this.chainId = "L0";
     }
 
-    // L0 restarts from a new genesis, so every rule below holds from the start.
-    @Override
-    public long stakeInputCheckHeight() {
-        return 0L;
-    }
-
-    @Override
-    public long compactSlotDataHeight() {
-        // 0.6.84 already writes SlotData2 from L0 height 0. Do not switch the
-        // write side back to JSON; validation accepts legacy JSON below the
-        // compatibility floor in NetworkParameters.legacySlotDataAcceptedBelowHeight.
-        return 0L;
-    }
-
-    @Override
-    public long legacySlotDataAcceptedBelowHeight() {
-        return 180_000L;
-    }
-
     @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(

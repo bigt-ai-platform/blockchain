@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,8 +30,6 @@ import net.bigtangle.store.BlockStoreInterface;
 /** Post-quantum attestations: one ML-DSA vote per validator per epoch still justifies a checkpoint. */
 public class EpochAttestationFinalityIT extends AbstractIntegrationTest {
 
-    private static final String[] PROPS = { "net.bigtangle.pos.attestationActivation" };
-
     @Autowired
     private CasperService casperService;
 
@@ -40,28 +37,12 @@ public class EpochAttestationFinalityIT extends AbstractIntegrationTest {
     private StakeService stakeService;
 
     private BlockStoreInterface store;
-    private final String[] saved = new String[PROPS.length];
 
     @Override
     @BeforeEach
     public void setUp() throws Exception {
         super.setUp();
         store = storeService.getStore();
-        for (int i = 0; i < PROPS.length; i++) {
-            saved[i] = System.getProperty(PROPS[i]);
-            System.setProperty(PROPS[i], "0");
-        }
-    }
-
-    @AfterEach
-    public void restore() {
-        for (int i = 0; i < PROPS.length; i++) {
-            if (saved[i] != null) {
-                System.setProperty(PROPS[i], saved[i]);
-            } else {
-                System.clearProperty(PROPS[i]);
-            }
-        }
     }
 
     private Block beacon(Block parent, long chainlength, SlotData sd) throws Exception {
@@ -75,7 +56,7 @@ public class EpochAttestationFinalityIT extends AbstractIntegrationTest {
         rtx.setData(ri.toByteArray());
         b.addTransaction(rtx);
         if (sd != null) {
-            b.addTransaction(SlotDataCodec.toTransaction(networkParameters, b.getHeight(), sd));
+            b.addTransaction(slotDataTx(sd));
         }
         store.put(b);
         store.insertReward(b.getHash(), parent.getHash(), chainlength);

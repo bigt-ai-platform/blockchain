@@ -20,9 +20,6 @@ public class NftL1Params extends MainNetParams {
     public boolean genesisMintsBIG() { return false; }
 
     @Override
-    public long compactSlotDataHeight() { return 0L; }
-
-    @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(
                 BlockType.BLOCKTYPE_INITIAL,

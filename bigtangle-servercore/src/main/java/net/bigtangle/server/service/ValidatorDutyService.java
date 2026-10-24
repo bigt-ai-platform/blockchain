@@ -607,14 +607,10 @@ public class ValidatorDutyService {
             // all nodes agree on the same checkpoint — the source of convergence.
             long chainEpoch = SlotService.currentChainEpoch(store, networkParameters.getSlotsPerEpoch());
 
-            // Store-aware only in on-chain mode: a justified checkpoint this
-            // node no longer confirms must not be published as our vote source
-            // (peers would reject it as unjustified). Bootstrap/pre-activation
-            // checkpoints are synthetic by construction, so keep the unfiltered
-            // lookup there. Null falls through to the genesis anchor below.
-            CasperService.Checkpoint justified = CasperService.onChainAttestationActive(store)
-                    ? casperService.getJustifiedCheckpoint(store)
-                    : casperService.getJustifiedCheckpoint();
+            // Store-aware: a justified checkpoint this node no longer confirms
+            // must not be published as our vote source (peers would reject it).
+            // Null falls through to the genesis anchor below.
+            CasperService.Checkpoint justified = casperService.getJustifiedCheckpoint(store);
             // BOOTSTRAP LIVENESS: with no justified checkpoint beyond genesis,
             // anchor votes at the GENESIS checkpoint (epoch 0 — justified and
             // finalized by definition, deterministic on every node). Abstaining

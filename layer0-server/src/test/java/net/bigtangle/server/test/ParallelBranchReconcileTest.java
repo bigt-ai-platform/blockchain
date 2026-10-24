@@ -101,7 +101,8 @@ public class ParallelBranchReconcileTest extends AbstractIntegrationTest {
     /** Casts validator attestation votes for the given beacon head (gossip view). */
     private void attestTo(Sha256Hash head, PQKey k) throws Exception {
         net.bigtangle.core.AttestationData att = new net.bigtangle.core.AttestationData();
-        att.setSlot(1);
+        att.setSlot(net.bigtangle.core.AttestationData.assignedSlot(k.getPubKey(), 0,
+                networkParameters.getSlotsPerEpoch()));
         att.setEpoch(0);
         att.setSourceEpoch(0);
         att.setTargetEpoch(0);
@@ -109,6 +110,7 @@ public class ParallelBranchReconcileTest extends AbstractIntegrationTest {
         att.setValidatorPubkey(k.getPubKey());
         net.bigtangle.server.service.AttestationSigner.sign(att, k, networkParameters);
         ghostService.processAttestation(att, store);
+        observeVote(att);
     }
 
     private long totalValidators() throws Exception {

@@ -188,126 +188,95 @@ public class PoSTest extends AbstractIntegrationTest {
 
     @Test
     public void testOnChainAttestationReadsEmbeddedAttestations() throws Exception {
-        // Post-fork path: once the activation height is reached, votes are read
-        // from the ON-CHAIN embedded attestations, not the gossip view.
-        String key = "net.bigtangle.pos.attestationActivation";
-        String original = System.getProperty(key);
-        try {
-            System.setProperty(key, "0");
+        // Votes are read from the ON-CHAIN embedded attestations.
+        PQKey v1 = PQKey.createNew();
+        long slot = 1;
+        long epoch = slot / 32;
+        CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
+        Sha256Hash target = Sha256Hash.of("ckpt0".getBytes());
+        AttestationData att = signedVoteFor(v1, slot, base.getEpoch(), epoch, base.getBlockHash(), target);
 
-            PQKey v1 = PQKey.createNew();
-            long slot = 1;
-            long epoch = slot / 32;
-            CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
-            Sha256Hash target = Sha256Hash.of("ckpt0".getBytes());
-            AttestationData att = signedVoteFor(v1, slot, base.getEpoch(), epoch, base.getBlockHash(), target);
+        net.bigtangle.core.SlotData sd = new net.bigtangle.core.SlotData(slot, epoch, 0,
+                Sha256Hash.of("parent".getBytes()));
+        sd.setAttestations(List.of(att));
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(att)));
 
-            net.bigtangle.core.SlotData sd = new net.bigtangle.core.SlotData(slot, epoch, 0,
-                    Sha256Hash.of("parent".getBytes()));
-            sd.setAttestations(List.of(att));
-            sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(att)));
+        Block prev = UtilGeneseBlock.createGenesis(networkParameters);
+        Block b = Block.createBlock(networkParameters, prev, prev);
+        b.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction rtx = new Transaction(networkParameters);
+        RewardInfo ri = new RewardInfo();
+        ri.setChainlength(1);
+        ri.setPrevRewardHash(prev.getHash());
+        ri.setBlocks(new java.util.HashSet<>());
+        rtx.setData(ri.toByteArray());
+        b.addTransaction(rtx);
+        Transaction slotTx = slotDataTx(sd);
+        b.addTransaction(slotTx);
 
-            Block prev = UtilGeneseBlock.createGenesis(networkParameters);
-            Block b = Block.createBlock(networkParameters, prev, prev);
-            b.setBlockType(BlockType.BLOCKTYPE_BEACON);
-            Transaction rtx = new Transaction(networkParameters);
-            RewardInfo ri = new RewardInfo();
-            ri.setChainlength(1);
-            ri.setPrevRewardHash(prev.getHash());
-            ri.setBlocks(new java.util.HashSet<>());
-            rtx.setData(ri.toByteArray());
-            b.addTransaction(rtx);
-            Transaction slotTx = new Transaction(networkParameters);
-            slotTx.setDataClassName("SlotData");
-            slotTx.setData(Json.jsonmapper().writeValueAsBytes(sd));
-            b.addTransaction(slotTx);
+        store.put(b);
+        store.insertReward(b.getHash(), prev.getHash(), 1);
+        store.updateRewardConfirmed(b.getHash(), true);
 
-            store.put(b);
-            store.insertReward(b.getHash(), prev.getHash(), 1);
-            store.updateRewardConfirmed(b.getHash(), true);
-
-            assertTrue(CasperService.onChainAttestationActive(store),
-                    "chain-read must be active at/above the (lowered) activation height");
-            java.util.Set<String> voters = CasperService.votersForEpoch(epoch, store, networkParameters.getSlotsPerEpoch());
-            assertTrue(voters.contains(Utils.HEX.encode(v1.getPubKey())),
-                    "embedded attestation must be read from the confirmed chain");
-        } finally {
-            if (original != null) {
-                System.setProperty(key, original);
-            } else {
-                System.clearProperty(key);
-            }
-        }
+        java.util.Set<String> voters = CasperService.votersForEpoch(epoch, store, networkParameters.getSlotsPerEpoch());
+        assertTrue(voters.contains(Utils.HEX.encode(v1.getPubKey())),
+                "embedded attestation must be read from the confirmed chain");
     }
 
     @Test
     public void testJustificationViaChainRead() throws Exception {
-        // Post-fork: a checkpoint is justified from the ON-CHAIN embedded
-        // attestations (the deterministic path), not the gossip vote view.
-        String key = "net.bigtangle.pos.attestationActivation";
-        String original = System.getProperty(key);
-        try {
-            System.setProperty(key, "0");
+        // A checkpoint is justified from the ON-CHAIN embedded attestations.
 
-            PQKey v1 = PQKey.createNew();
-            registerValidator(v1);
+        PQKey v1 = PQKey.createNew();
+        registerValidator(v1);
 
-            Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
-            long epoch = 1;
-            long slot = epoch * 32;
-            CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        long epoch = 1;
+        long slot = epoch * 32;
+        CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
 
-            // Checkpoint beacon C (epoch-1 boundary), descending from genesis.
-            Block c = Block.createBlock(networkParameters, genesis, genesis);
-            c.setBlockType(BlockType.BLOCKTYPE_BEACON);
-            Transaction crtx = new Transaction(networkParameters);
-            RewardInfo cri = new RewardInfo();
-            cri.setChainlength(1);
-            cri.setPrevRewardHash(genesis.getHash());
-            cri.setBlocks(new java.util.HashSet<>());
-            crtx.setData(cri.toByteArray());
-            c.addTransaction(crtx);
-            store.put(c);
-            store.insertReward(c.getHash(), genesis.getHash(), 1);
-            store.updateRewardConfirmed(c.getHash(), true);
+        // Checkpoint beacon C (epoch-1 boundary), descending from genesis.
+        Block c = Block.createBlock(networkParameters, genesis, genesis);
+        c.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction crtx = new Transaction(networkParameters);
+        RewardInfo cri = new RewardInfo();
+        cri.setChainlength(1);
+        cri.setPrevRewardHash(genesis.getHash());
+        cri.setBlocks(new java.util.HashSet<>());
+        crtx.setData(cri.toByteArray());
+        c.addTransaction(crtx);
+        store.put(c);
+        store.insertReward(c.getHash(), genesis.getHash(), 1);
+        store.updateRewardConfirmed(c.getHash(), true);
 
-            // Vote beacon V, descending from C, carrying an attestation targeting C.
-            Block v = Block.createBlock(networkParameters, c, c);
-            v.setBlockType(BlockType.BLOCKTYPE_BEACON);
-            Transaction vrtx = new Transaction(networkParameters);
-            RewardInfo vri = new RewardInfo();
-            vri.setChainlength(2);
-            vri.setPrevRewardHash(c.getHash());
-            vri.setBlocks(new java.util.HashSet<>());
-            vrtx.setData(vri.toByteArray());
-            v.addTransaction(vrtx);
+        // Vote beacon V, descending from C, carrying an attestation targeting C.
+        Block v = Block.createBlock(networkParameters, c, c);
+        v.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction vrtx = new Transaction(networkParameters);
+        RewardInfo vri = new RewardInfo();
+        vri.setChainlength(2);
+        vri.setPrevRewardHash(c.getHash());
+        vri.setBlocks(new java.util.HashSet<>());
+        vrtx.setData(vri.toByteArray());
+        v.addTransaction(vrtx);
 
-            AttestationData att = signedVoteFor(v1, slot, base.getEpoch(), epoch, base.getBlockHash(), c.getHash());
-            net.bigtangle.core.SlotData sd = new net.bigtangle.core.SlotData(slot, epoch, 0, c.getHash());
-            sd.setAttestations(List.of(att));
-            sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(att)));
-            Transaction slotTx = new Transaction(networkParameters);
-            slotTx.setDataClassName("SlotData");
-            slotTx.setData(Json.jsonmapper().writeValueAsBytes(sd));
-            v.addTransaction(slotTx);
-            store.put(v);
-            store.insertReward(v.getHash(), c.getHash(), 2);
-            store.updateRewardConfirmed(v.getHash(), true);
+        AttestationData att = signedVoteFor(v1, slot, base.getEpoch(), epoch, base.getBlockHash(), c.getHash());
+        net.bigtangle.core.SlotData sd = new net.bigtangle.core.SlotData(slot, epoch, 0, c.getHash());
+        sd.setAttestations(List.of(att));
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(att)));
+        Transaction slotTx = slotDataTx(sd);
+        v.addTransaction(slotTx);
+        store.put(v);
+        store.insertReward(v.getHash(), c.getHash(), 2);
+        store.updateRewardConfirmed(v.getHash(), true);
 
-            // Pre-create the checkpoint for epoch 1 at C's hash, then finalize —
-            // the vote must come from the chain (V's embedded attestation).
-            casperService.ensureCheckpoint(epoch, c.getHash());
-            casperService.finalizeCheckpoint(epoch, store);
+        // Pre-create the checkpoint for epoch 1 at C's hash, then finalize —
+        // the vote must come from the chain (V's embedded attestation).
+        casperService.ensureCheckpoint(epoch, c.getHash());
+        casperService.finalizeCheckpoint(epoch, store);
 
-            assertTrue(casperService.isCheckpointJustified(epoch),
-                    "checkpoint must justify from on-chain embedded attestations");
-        } finally {
-            if (original != null) {
-                System.setProperty(key, original);
-            } else {
-                System.clearProperty(key);
-            }
-        }
+        assertTrue(casperService.isCheckpointJustified(epoch),
+                "checkpoint must justify from on-chain embedded attestations");
     }
 
     @Test
@@ -564,13 +533,13 @@ public class PoSTest extends AbstractIntegrationTest {
                 validatorKey.getPubKeyHash()));
         stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
 
-        // The source is the highest justified checkpoint (genesis, epoch 0),
-        // whatever its block hash is in this node's in-memory Casper state.
-        casperService.ensureCheckpoint(0, Sha256Hash.of("checkpoint0".getBytes()));
-        casperService.ensureCheckpoint(1, Sha256Hash.of("checkpoint1".getBytes()));
+        // The source is the highest justified checkpoint (genesis, epoch 0).
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        Block c1Beacon = chainBeacon(genesis, 1, 32, List.of());
+        casperService.ensureCheckpoint(1, c1Beacon.getHash());
         CasperService.Checkpoint source = casperService.getJustifiedCheckpoint();
         assertNotNull(source, "genesis checkpoint must be justified");
-        Sha256Hash c1 = Sha256Hash.of("checkpoint1".getBytes());
+        Sha256Hash c1 = c1Beacon.getHash();
 
         // One active validator with the full MIN_STAKE votes source -> c1 (signed).
         AttestationData att = new AttestationData();
@@ -583,7 +552,7 @@ public class PoSTest extends AbstractIntegrationTest {
         att.setTargetCheckpoint(c1);
         att.setValidatorPubkey(validatorKey.getPubKey());
         signAttestation(validatorKey, att);
-        casperService.processVote(att, store);
+        chainBeacon(c1Beacon, 2, 95, List.of(att));
 
         casperService.finalizeCheckpoint(1, store);
 
@@ -960,11 +929,23 @@ public class PoSTest extends AbstractIntegrationTest {
         b.addTransaction(rtx);
         if (slot != null) {
             SlotData sd = new SlotData(slot, slot / 32, 0, prev.getHash());
-            Transaction slotTx = new Transaction(networkParameters);
-            slotTx.setDataClassName("SlotData");
-            slotTx.setData(Json.jsonmapper().writeValueAsBytes(sd));
+            Transaction slotTx = slotDataTx(sd);
             b.addTransaction(slotTx);
         }
+        return b;
+    }
+
+    /** Confirmed beacon after {@code prev} at {@code slot}, embedding {@code attestations}. */
+    private Block chainBeacon(Block prev, long chainlength, long slot, List<AttestationData> attestations)
+            throws Exception {
+        Block b = makeBeacon(prev, prev.getHash(), chainlength, null);
+        SlotData sd = new SlotData(slot, slot / networkParameters.getSlotsPerEpoch(), 0, prev.getHash());
+        sd.setAttestations(attestations);
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(attestations));
+        b.addTransaction(slotDataTx(sd));
+        store.put(b);
+        store.insertReward(b.getHash(), prev.getHash(), chainlength);
+        store.updateRewardConfirmed(b.getHash(), true);
         return b;
     }
 
@@ -1055,14 +1036,10 @@ public class PoSTest extends AbstractIntegrationTest {
         assertFalse(SlotService.isEpochStartBeacon(midEpoch, ri2, networkParameters.getSlotsPerEpoch()),
                 "slot % 32 != 0 is mid-epoch even at chainlength % 32 == 1");
 
-        // Legacy beacons without SlotData keep the chainlength classification.
-        Block legacyStart = makeBeacon(genesis, genesis.getHash(), 33, null);
-        RewardInfo ri3 = new RewardInfo().parseChecked(legacyStart.getTransactions().get(0).getData());
-        assertTrue(SlotService.isEpochStartBeacon(legacyStart, ri3, networkParameters.getSlotsPerEpoch()),
-                "legacy fallback: chainlength % 32 == 1");
-        Block legacyMid = makeBeacon(genesis, genesis.getHash(), 32, null);
-        RewardInfo ri4 = new RewardInfo().parseChecked(legacyMid.getTransactions().get(0).getData());
-        assertFalse(SlotService.isEpochStartBeacon(legacyMid, ri4, networkParameters.getSlotsPerEpoch()));
+        // A beacon without SlotData is never epoch-start.
+        Block noSlotData = makeBeacon(genesis, genesis.getHash(), 33, null);
+        RewardInfo ri3 = new RewardInfo().parseChecked(noSlotData.getTransactions().get(0).getData());
+        assertFalse(SlotService.isEpochStartBeacon(noSlotData, ri3, networkParameters.getSlotsPerEpoch()));
     }
 
     @Test
@@ -1170,17 +1147,17 @@ public class PoSTest extends AbstractIntegrationTest {
         assertNotNull(base);
         long e1 = base.getEpoch() + 1;
         long e2 = base.getEpoch() + 2;
-        CasperService.Checkpoint cp1 = casperService.ensureCheckpoint(e1,
-                Sha256Hash.of(("lateVote1-" + e1).getBytes()));
-        CasperService.Checkpoint cp2 = casperService.ensureCheckpoint(e2,
-                Sha256Hash.of(("lateVote2-" + e2).getBytes()));
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        Block b1 = chainBeacon(genesis, 1, e1 * 32, List.of());
+        Block b2 = chainBeacon(b1, 2, e2 * 32, List.of());
+        CasperService.Checkpoint cp1 = casperService.ensureCheckpoint(e1, b1.getHash());
+        CasperService.Checkpoint cp2 = casperService.ensureCheckpoint(e2, b2.getHash());
 
         // Vote for epoch e1, THEN for epoch e2. With latest-vote-only accounting
         // the second vote would erase the first; per-epoch records must keep it.
-        casperService.processVote(signedVote(e1 * 32, base.getEpoch(), e1, base.getBlockHash(),
-                cp1.getBlockHash()), store);
-        casperService.processVote(signedVote(e2 * 32, e1, e2, cp1.getBlockHash(),
-                cp2.getBlockHash()), store);
+        chainBeacon(b2, 3, e2 * 32 + 31, List.of(
+                signedVote(e1 * 32, base.getEpoch(), e1, base.getBlockHash(), cp1.getBlockHash()),
+                signedVote(e2 * 32, e1, e2, cp1.getBlockHash(), cp2.getBlockHash())));
 
         casperService.finalizeCheckpoint(e1, store);
         assertTrue(casperService.isCheckpointJustified(e1),
@@ -1196,24 +1173,23 @@ public class PoSTest extends AbstractIntegrationTest {
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
         assertNotNull(base);
         long e1 = base.getEpoch() + 1, e3 = base.getEpoch() + 3, e4 = base.getEpoch() + 4;
-        CasperService.Checkpoint cp1 = casperService.ensureCheckpoint(e1,
-                Sha256Hash.of(("resume1-" + e1).getBytes()));
-        CasperService.Checkpoint cp3 = casperService.ensureCheckpoint(e3,
-                Sha256Hash.of(("resume3-" + e3).getBytes()));
-        CasperService.Checkpoint cp4 = casperService.ensureCheckpoint(e4,
-                Sha256Hash.of(("resume4-" + e4).getBytes()));
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        Block b1 = chainBeacon(genesis, 1, e1 * 32, List.of());
+        CasperService.Checkpoint cp1 = casperService.ensureCheckpoint(e1, b1.getHash());
 
         // Epoch e1 justifies and finalizes (parent = finalized base).
-        casperService.processVote(signedVote(e1 * 32, base.getEpoch(), e1, base.getBlockHash(),
-                cp1.getBlockHash()), store);
+        Block v1 = chainBeacon(b1, 2, e1 * 32 + 31, List.of(
+                signedVote(e1 * 32, base.getEpoch(), e1, base.getBlockHash(), cp1.getBlockHash())));
         casperService.finalizeCheckpoint(e1, store);
         assertTrue(casperService.isCheckpointFinalized(e1));
 
         // Epoch e2 NEVER justifies (no votes, no checkpoint). Epoch e3
         // justifies (source = e1), but its parent (epoch e2) is not finalized:
         // with a strict finalized-parent rule, finalization would stall here.
-        casperService.processVote(signedVote(e3 * 32, e1, e3, cp1.getBlockHash(),
-                cp3.getBlockHash()), store);
+        Block b3 = chainBeacon(v1, 3, e3 * 32, List.of());
+        CasperService.Checkpoint cp3 = casperService.ensureCheckpoint(e3, b3.getHash());
+        Block v3 = chainBeacon(b3, 4, e3 * 32 + 31, List.of(
+                signedVote(e3 * 32, e1, e3, cp1.getBlockHash(), cp3.getBlockHash())));
         casperService.finalizeCheckpoint(e3, store);
         assertTrue(casperService.isCheckpointJustified(e3));
         assertFalse(casperService.isCheckpointFinalized(e3),
@@ -1221,8 +1197,10 @@ public class PoSTest extends AbstractIntegrationTest {
 
         // Epoch e4 justifies with source = epoch e3: the consecutive-epoch
         // supermajority link finalizes epoch e3, and epoch e4 follows.
-        casperService.processVote(signedVote(e4 * 32, e3, e4, cp3.getBlockHash(),
-                cp4.getBlockHash()), store);
+        Block b4 = chainBeacon(v3, 5, e4 * 32, List.of());
+        CasperService.Checkpoint cp4 = casperService.ensureCheckpoint(e4, b4.getHash());
+        chainBeacon(b4, 6, e4 * 32 + 31, List.of(
+                signedVote(e4 * 32, e3, e4, cp3.getBlockHash(), cp4.getBlockHash())));
         casperService.finalizeCheckpoint(e4, store);
         assertTrue(casperService.isCheckpointJustified(e4));
         assertTrue(casperService.isCheckpointFinalized(e3),
@@ -1310,9 +1288,7 @@ public class PoSTest extends AbstractIntegrationTest {
         b.addTransaction(rtx);
         net.bigtangle.core.SlotData sd = new net.bigtangle.core.SlotData(slot, slot / 32, 0, parentHash);
         sd.setProposerSignature(signer.sign(sd.getMessageHash()).serialize());
-        Transaction slotTx = new Transaction(networkParameters);
-        slotTx.setDataClassName("SlotData");
-        slotTx.setData(Json.jsonmapper().writeValueAsBytes(sd));
+        Transaction slotTx = slotDataTx(sd);
         b.addTransaction(slotTx);
         return b;
     }
@@ -1546,27 +1522,28 @@ public class PoSTest extends AbstractIntegrationTest {
         assertNotNull(base);
         long e1 = base.getEpoch() + 1;
         long e2 = e1 + 1;
-        CasperService.Checkpoint cp1 = casperService.ensureCheckpoint(e1,
-                Sha256Hash.of(("leak1-" + e1).getBytes()));
-        CasperService.Checkpoint cp2 = casperService.ensureCheckpoint(e2,
-                Sha256Hash.of(("leak2-" + e2).getBytes()));
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        Block b1 = chainBeacon(genesis, 1, e1 * 32, List.of());
+        CasperService.Checkpoint cp1 = casperService.ensureCheckpoint(e1, b1.getHash());
 
         // Healthy network: all four vote for e1 -> full-stake 2/3 justification.
+        List<AttestationData> e1Votes = new java.util.ArrayList<>();
         for (PQKey k : List.of(v1, v2, v3, v4)) {
-            casperService.processVote(
-                    signedVoteFor(k, e1 * 32, base.getEpoch(), e1, base.getBlockHash(),
-                            cp1.getBlockHash()),
-                    store);
+            e1Votes.add(signedVoteFor(k, e1 * 32, base.getEpoch(), e1, base.getBlockHash(),
+                    cp1.getBlockHash()));
         }
+        Block tip = chainBeacon(b1, 2, e1 * 32 + 31, e1Votes);
         casperService.finalizeCheckpoint(e1, store);
         assertTrue(casperService.isCheckpointJustified(e1), "all validators voting justifies");
         assertTrue(casperService.isCheckpointFinalized(e1));
 
         // v3 + v4 go offline: only half the stake votes for e2. This must STALL.
-        casperService.processVote(signedVoteFor(v1, e2 * 32, e1, e2, cp1.getBlockHash(),
-                cp2.getBlockHash()), store);
-        casperService.processVote(signedVoteFor(v2, e2 * 32, e1, e2, cp1.getBlockHash(),
-                cp2.getBlockHash()), store);
+        Block b2 = chainBeacon(tip, 3, e2 * 32, List.of());
+        CasperService.Checkpoint cp2 = casperService.ensureCheckpoint(e2, b2.getHash());
+        long cl = 4;
+        tip = chainBeacon(b2, cl++, e2 * 32 + 31, List.of(
+                signedVoteFor(v1, e2 * 32, e1, e2, cp1.getBlockHash(), cp2.getBlockHash()),
+                signedVoteFor(v2, e2 * 32, e1, e2, cp1.getBlockHash(), cp2.getBlockHash())));
         casperService.finalizeCheckpoint(e2, store);
         assertFalse(casperService.isCheckpointJustified(e2),
                 "half the stake cannot justify");
@@ -1575,10 +1552,11 @@ public class PoSTest extends AbstractIntegrationTest {
         // total threshold the offline half never falls out of the denominator,
         // so justification must stay stalled.
         for (long e = e2 + 1; e <= e2 + CasperService.INACTIVITY_WINDOW_EPOCHS + 1; e++) {
-            casperService.processVote(signedVoteFor(v1, e * 32, e1, e, cp1.getBlockHash(),
-                    Sha256Hash.of(("leakT1-" + e).getBytes())), store);
-            casperService.processVote(signedVoteFor(v2, e * 32, e1, e, cp1.getBlockHash(),
-                    Sha256Hash.of(("leakT2-" + e).getBytes())), store);
+            tip = chainBeacon(tip, cl++, e * 32 + 31, List.of(
+                    signedVoteFor(v1, e * 32, e1, e, cp1.getBlockHash(),
+                            Sha256Hash.of(("leakT1-" + e).getBytes())),
+                    signedVoteFor(v2, e * 32, e1, e, cp1.getBlockHash(),
+                            Sha256Hash.of(("leakT2-" + e).getBytes()))));
         }
         casperService.finalizeCheckpoint(e2, store);
         assertFalse(casperService.isCheckpointJustified(e2),
@@ -1594,145 +1572,114 @@ public class PoSTest extends AbstractIntegrationTest {
         // resumes. This drives the boundary application directly and asserts
         // the balance bleed is real, reorg-revertible, and restores the 2/3
         // supermajority for the online set.
-        String key = "net.bigtangle.pos.attestationActivation";
-        String original = System.getProperty(key);
-        try {
-            // The anchor is built PRE-fork (activation default): full-stake
-            // gossip-view votes justify checkpoint 1. The activation flip
-            // below switches the leak to the chain-read voter set.
-            PQKey v1 = PQKey.createNew();
-            PQKey v2 = PQKey.createNew();
-            PQKey v3 = PQKey.createNew();
-            PQKey v4 = PQKey.createNew();
-            registerValidator(v1);
+        PQKey v1 = PQKey.createNew();
+        PQKey v2 = PQKey.createNew();
+        PQKey v3 = PQKey.createNew();
+        PQKey v4 = PQKey.createNew();
+        registerValidator(v1);
 
-            Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
 
-            // LIVE finalized anchor: checkpoint 1 over beacon C (chainlength 1),
-            // justified+finalized via a pre-fork full-stake vote while v1 is the
-            // ONLY validator (2/3 of total requires full stake here). The
-            // store-view finalized lookup requires a live reward row, and the
-            // genesis checkpoint is pinned at chainlength 0, so it never passes
-            // the filter.
-            Block c = Block.createBlock(networkParameters, genesis, genesis);
-            c.setBlockType(BlockType.BLOCKTYPE_BEACON);
-            Transaction crtx = new Transaction(networkParameters);
-            RewardInfo cri = new RewardInfo();
-            cri.setChainlength(1);
-            cri.setPrevRewardHash(genesis.getHash());
-            cri.setBlocks(new java.util.HashSet<>());
-            crtx.setData(cri.toByteArray());
-            c.addTransaction(crtx);
-            store.put(c);
-            store.insertReward(c.getHash(), genesis.getHash(), 1);
-            store.updateRewardConfirmed(c.getHash(), true);
+        // LIVE finalized anchor: checkpoint 1 over beacon C (chainlength 1),
+        // justified+finalized by an on-chain full-stake vote (beacon V) while
+        // v1 is the ONLY validator (2/3 of total requires full stake here).
+        // The store-view finalized lookup requires a live reward row, and the
+        // genesis checkpoint is pinned at chainlength 0, so it never passes
+        // the filter.
+        Block c = chainBeacon(genesis, 1, 32, List.of());
+        casperService.ensureCheckpoint(1, c.getHash());
+        CasperService.Checkpoint source = casperService.getJustifiedCheckpoint();
+        assertNotNull(source, "genesis checkpoint must be justified");
+        Block v = chainBeacon(c, 2, 63, List.of(signedVoteFor(v1, 32, source.getEpoch(), 1,
+                source.getBlockHash(), c.getHash())));
+        casperService.finalizeCheckpoint(1, store);
+        assertTrue(casperService.isCheckpointFinalized(1),
+                "checkpoint 1 must finalize — the leak needs a live finalized anchor");
 
-            casperService.ensureCheckpoint(1, c.getHash());
-            CasperService.Checkpoint source = casperService.getJustifiedCheckpoint();
-            assertNotNull(source, "genesis checkpoint must be justified");
-            casperService.processVote(signedVoteFor(v1, 64, source.getEpoch(), 1,
-                    source.getBlockHash(), c.getHash()), store);
-            casperService.finalizeCheckpoint(1, store);
-            assertTrue(casperService.isCheckpointFinalized(1),
-                    "checkpoint 1 must finalize — the leak needs a live finalized anchor");
-
-            // The remaining validators join AFTER the anchor exists, and the
-            // chain-read (post-fork) voter set takes over for the leak.
-            for (PQKey k : List.of(v2, v3, v4)) {
-                registerValidator(k);
-            }
-            System.setProperty(key, "0");
-
-            CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint(store);
-            assertNotNull(base);
-            // The leaked epoch must be past the penalty threshold relative to
-            // the last finalized checkpoint. A delay of 9 (threshold + 5) makes
-            // a SINGLE leak application reduce each offline validator below
-            // half of MIN_STAKE, so the 2-online / 2-offline split regains a
-            // 2/3 supermajority of the leaked total. Threshold + divisor are
-            // epoch-length-safe derivations: identical numbers on the 32-slot
-            // test net.
-            long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
-            long epoch = base.getEpoch()
-                    + CasperService.inactivityPenaltyThresholdEpochs(slotsPerEpoch) + 5;
-            long slot = epoch * slotsPerEpoch;
-
-            // Boundary beacon carrying on-chain attestations from the two
-            // ONLINE validators for the target epoch (chain-read voter set).
-            // Descends from C so the confirmed tip is deterministic.
-            Block b = Block.createBlock(networkParameters, c, c);
-            b.setBlockType(BlockType.BLOCKTYPE_BEACON);
-            Transaction rtx = new Transaction(networkParameters);
-            RewardInfo ri = new RewardInfo();
-            ri.setChainlength(2);
-            ri.setPrevRewardHash(c.getHash());
-            ri.setBlocks(new java.util.HashSet<>());
-            rtx.setData(ri.toByteArray());
-            b.addTransaction(rtx);
-            AttestationData att1 = signedVoteFor(v1, slot, base.getEpoch(), epoch,
-                    base.getBlockHash(), Sha256Hash.of(("leakB-" + epoch).getBytes()));
-            AttestationData att2 = signedVoteFor(v2, slot, base.getEpoch(), epoch,
-                    base.getBlockHash(), Sha256Hash.of(("leakB-" + epoch).getBytes()));
-            net.bigtangle.core.SlotData sd = new net.bigtangle.core.SlotData(slot, epoch, 0, c.getHash());
-            sd.setAttestations(List.of(att1, att2));
-            sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(att1, att2)));
-            Transaction slotTx = new Transaction(networkParameters);
-            slotTx.setDataClassName("SlotData");
-            slotTx.setData(Json.jsonmapper().writeValueAsBytes(sd));
-            b.addTransaction(slotTx);
-            store.put(b);
-            store.insertReward(b.getHash(), c.getHash(), 2);
-            store.updateRewardConfirmed(b.getHash(), true);
-
-            assertTrue(CasperService.onChainAttestationActive(store),
-                    "chain-read voter set must be active");
-            assertEquals(2, CasperService.votersForEpoch(epoch, store, networkParameters.getSlotsPerEpoch()).size(),
-                    "only the online validators are in the chain-read voter set");
-
-            // No leak below the threshold: the online set alone cannot justify.
-            assertEquals(StakeService.MIN_STAKE.multiply(BigInteger.valueOf(4)),
-                    stakeService.getTotalActiveStake(store));
-
-            // Apply the leak at the epoch boundary.
-            casperService.applyInactivityLeak(epoch, b, store);
-            long delay = epoch - base.getEpoch();
-            long delayCanonical = delay * slotsPerEpoch / CasperService.CANONICAL_SLOTS_PER_EPOCH;
-            long div = CasperService.INACTIVITY_LEAK_DIVISOR + delayCanonical * delayCanonical;
-            BigInteger leaked = StakeService.MIN_STAKE
-                    .multiply(BigInteger.valueOf(CasperService.INACTIVITY_LEAK_DIVISOR))
-                    .divide(BigInteger.valueOf(div));
-            assertEquals(leaked, store.getStakeDeposit(v3.getPubKey()).getAmount(),
-                    "offline validator v3 must be leaked for real (balance reduced)");
-            assertEquals(leaked, store.getStakeDeposit(v4.getPubKey()).getAmount(),
-                    "offline validator v4 must be leaked for real (balance reduced)");
-            assertEquals(StakeService.MIN_STAKE, store.getStakeDeposit(v1.getPubKey()).getAmount(),
-                    "online validator v1 is not leaked");
-            assertEquals(StakeService.MIN_STAKE, store.getStakeDeposit(v2.getPubKey()).getAmount(),
-                    "online validator v2 is not leaked");
-
-            // The online half now exceeds 2/3 of the reduced total.
-            BigInteger online = StakeService.MIN_STAKE.multiply(BigInteger.valueOf(2));
-            BigInteger total = stakeService.getTotalActiveStake(store);
-            assertTrue(online.multiply(BigInteger.valueOf(3)).compareTo(total.multiply(BigInteger.valueOf(2))) > 0,
-                    "online stake must exceed 2/3 of the leaked total: " + online + " vs " + total);
-
-            // Reorg revert restores the leaked balances.
-            casperService.revertInactivityLeak(b, store);
-            assertEquals(StakeService.MIN_STAKE, store.getStakeDeposit(v3.getPubKey()).getAmount(),
-                    "revert restores v3's pre-leak balance");
-            assertEquals(StakeService.MIN_STAKE, store.getStakeDeposit(v4.getPubKey()).getAmount(),
-                    "revert restores v4's pre-leak balance");
-            // And the application is idempotent after re-apply.
-            casperService.applyInactivityLeak(epoch, b, store);
-            assertEquals(leaked, store.getStakeDeposit(v3.getPubKey()).getAmount(),
-                    "re-applied leak is idempotent (single reduction)");
-        } finally {
-            if (original != null) {
-                System.setProperty(key, original);
-            } else {
-                System.clearProperty(key);
-            }
+        // The remaining validators join AFTER the anchor exists.
+        for (PQKey k : List.of(v2, v3, v4)) {
+            registerValidator(k);
         }
+
+        CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint(store);
+        assertNotNull(base);
+        // The leaked epoch must be past the penalty threshold relative to
+        // the last finalized checkpoint. A delay of 9 (threshold + 5) makes
+        // a SINGLE leak application reduce each offline validator below
+        // half of MIN_STAKE, so the 2-online / 2-offline split regains a
+        // 2/3 supermajority of the leaked total. Threshold + divisor are
+        // epoch-length-safe derivations: identical numbers on the 32-slot
+        // test net.
+        long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+        long epoch = base.getEpoch()
+                + CasperService.inactivityPenaltyThresholdEpochs(slotsPerEpoch) + 5;
+        long slot = epoch * slotsPerEpoch;
+
+        // Boundary beacon carrying on-chain attestations from the two
+        // ONLINE validators for the target epoch (chain-read voter set).
+        // Descends from V so the confirmed tip is deterministic.
+        Block b = Block.createBlock(networkParameters, v, v);
+        b.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction rtx = new Transaction(networkParameters);
+        RewardInfo ri = new RewardInfo();
+        ri.setChainlength(3);
+        ri.setPrevRewardHash(v.getHash());
+        ri.setBlocks(new java.util.HashSet<>());
+        rtx.setData(ri.toByteArray());
+        b.addTransaction(rtx);
+        AttestationData att1 = signedVoteFor(v1, slot, base.getEpoch(), epoch,
+                base.getBlockHash(), Sha256Hash.of(("leakB-" + epoch).getBytes()));
+        AttestationData att2 = signedVoteFor(v2, slot, base.getEpoch(), epoch,
+                base.getBlockHash(), Sha256Hash.of(("leakB-" + epoch).getBytes()));
+        net.bigtangle.core.SlotData sd = new net.bigtangle.core.SlotData(slot, epoch, 0, v.getHash());
+        sd.setAttestations(List.of(att1, att2));
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(att1, att2)));
+        Transaction slotTx = slotDataTx(sd);
+        b.addTransaction(slotTx);
+        store.put(b);
+        store.insertReward(b.getHash(), v.getHash(), 3);
+        store.updateRewardConfirmed(b.getHash(), true);
+
+        assertEquals(2, CasperService.votersForEpoch(epoch, store, networkParameters.getSlotsPerEpoch()).size(),
+                "only the online validators are in the chain-read voter set");
+
+        // No leak below the threshold: the online set alone cannot justify.
+        assertEquals(StakeService.MIN_STAKE.multiply(BigInteger.valueOf(4)),
+                stakeService.getTotalActiveStake(store));
+
+        // Apply the leak at the epoch boundary.
+        casperService.applyInactivityLeak(epoch, b, store);
+        long delay = epoch - base.getEpoch();
+        long delayCanonical = delay * slotsPerEpoch / CasperService.CANONICAL_SLOTS_PER_EPOCH;
+        long div = CasperService.INACTIVITY_LEAK_DIVISOR + delayCanonical * delayCanonical;
+        BigInteger leaked = StakeService.MIN_STAKE
+                .multiply(BigInteger.valueOf(CasperService.INACTIVITY_LEAK_DIVISOR))
+                .divide(BigInteger.valueOf(div));
+        assertEquals(leaked, store.getStakeDeposit(v3.getPubKey()).getAmount(),
+                "offline validator v3 must be leaked for real (balance reduced)");
+        assertEquals(leaked, store.getStakeDeposit(v4.getPubKey()).getAmount(),
+                "offline validator v4 must be leaked for real (balance reduced)");
+        assertEquals(StakeService.MIN_STAKE, store.getStakeDeposit(v1.getPubKey()).getAmount(),
+                "online validator v1 is not leaked");
+        assertEquals(StakeService.MIN_STAKE, store.getStakeDeposit(v2.getPubKey()).getAmount(),
+                "online validator v2 is not leaked");
+
+        // The online half now exceeds 2/3 of the reduced total.
+        BigInteger online = StakeService.MIN_STAKE.multiply(BigInteger.valueOf(2));
+        BigInteger total = stakeService.getTotalActiveStake(store);
+        assertTrue(online.multiply(BigInteger.valueOf(3)).compareTo(total.multiply(BigInteger.valueOf(2))) > 0,
+                "online stake must exceed 2/3 of the leaked total: " + online + " vs " + total);
+
+        // Reorg revert restores the leaked balances.
+        casperService.revertInactivityLeak(b, store);
+        assertEquals(StakeService.MIN_STAKE, store.getStakeDeposit(v3.getPubKey()).getAmount(),
+                "revert restores v3's pre-leak balance");
+        assertEquals(StakeService.MIN_STAKE, store.getStakeDeposit(v4.getPubKey()).getAmount(),
+                "revert restores v4's pre-leak balance");
+        // And the application is idempotent after re-apply.
+        casperService.applyInactivityLeak(epoch, b, store);
+        assertEquals(leaked, store.getStakeDeposit(v3.getPubKey()).getAmount(),
+                "re-applied leak is idempotent (single reduction)");
     }
 
     @Test

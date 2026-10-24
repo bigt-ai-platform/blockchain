@@ -481,12 +481,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					}
 				}
 
-				// STAKE inputs once skipped the script check (validators staked from a
-				// funder's output), which let a STAKE block bond anyone's UTXO. Live
-				// chains keep the skip below their activation height so history replays.
-				boolean skipStakeScripts = block.getBlockType() == BlockType.BLOCKTYPE_STAKE
-						&& block.getHeight() < networkParameters.stakeInputCheckHeight();
-				if (!isCoinBase && !mintTx && !skipStakeScripts) {
+				if (!isCoinBase && !mintTx) {
 					FutureTask<VerificationException> future = new FutureTask<VerificationException>(
 							new Verifier(tx, prevOutScripts, verifyFlags));
 					scriptVerificationExecutor.execute(future);
@@ -979,8 +974,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * (using the finalized selection seed). There is no "any active validator"
 	 * fallback — a beacon signed by anyone who is not the slot's proposer is
 	 * rejected, so proposer identity is actually enforced. A beacon WITHOUT
-	 * SlotData is rejected outright once past the PoS activation height; below
-	 * it (test / pre-PoS chains) legacy beacons are tolerated.
+	 * SlotData is rejected.
 	 */
 	private boolean verifyProposerSignature(Block block, BlockStoreInterface store) {
 		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
@@ -995,7 +989,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 			if (sd == null) {
-				return legacyBeaconAllowed(block);
+				return false;
 			}
 			if (sd.getProposerSignature() == null || sd.getProposerSignature().length == 0) {
 				return false;
@@ -1062,8 +1056,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	/**
 	 * Beacon SlotData check: chain-derived slot sanity, the proposer signature by
 	 * the slot's elected proposer, and embedded-attestation integrity.
-	 * Beacons without a SlotData transaction (legacy / non-PoS) are accepted
-	 * only below the PoS activation height.
+	 * Beacons without a SlotData transaction are rejected.
 	 */
 	private boolean verifyBeaconSlotData(Block block, BlockStoreInterface store) {
 		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
@@ -1078,11 +1071,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 			if (sd == null) {
-				// Legacy beacon without SlotData: tolerated ONLY below the PoS
-				// activation chainlength (test / pre-PoS chains). Past the
-				// activation height an unauthenticated beacon is rejected outright
-				// — confirmation power is the privilege PoS exists to protect.
-				return legacyBeaconAllowed(block);
+				return false;
 			}
 			// Slot sanity is CHAIN-DERIVED: the declared epoch must equal slot/32
 			// and slots must strictly increase along the reward chain. The slot is
@@ -1165,16 +1154,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	/**
-	 * A beacon without SlotData is only accepted strictly below the PoS
-	 * activation chainlength. The position is the chain-derived REWARD chain
-	 * length (RewardInfo.getChainlength), never the block's self-declared height.
-	 */
-	private boolean legacyBeaconAllowed(Block block) {
-		long chainlength = rewardChainlength(block);
-		return chainlength > 0 && chainlength < NetworkParameters.posAttestationActivation();
-	}
-
-	/**
 	 * The signed slot of the beacon's prev reward beacon, or -1 when the prev
 	 * beacon carries no SlotData (legacy/genesis) or is not yet stored — in
 	 * which case the monotone-slot check is skipped (missing dependencies are
@@ -1198,17 +1177,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 			return -1;
-		} catch (Exception e) {
-			return -1;
-		}
-	}
-
-	/** The beacon's reward chainlength, or -1 if it cannot be derived. */
-	private long rewardChainlength(Block block) {
-		try {
-			net.bigtangle.core.RewardInfo ri = new net.bigtangle.core.RewardInfo()
-					.parseChecked(block.getTransactions().get(0).getData());
-			return ri != null ? ri.getChainlength() : -1;
 		} catch (Exception e) {
 			return -1;
 		}
@@ -1248,9 +1216,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 *
 	 * <p>The snapshot alone does NOT end the window: strict election also needs
 	 * {@code randao/fseed} to be a chain fact, and that seed only moves when a
-	 * checkpoint actually finalizes. Below the on-chain-attestation activation
-	 * chainlength justification is gossip-fed, so a cold-start node replaying
-	 * history confirms the epoch boundary (writing the snapshot) while its own
+	 * checkpoint actually finalizes. A cold-start node replaying history confirms the epoch boundary (writing the snapshot) while its own
 	 * finality stays parked at the genesis checkpoint. Enforcing strict election
 	 * against that node-local seed rejects every honest foreign beacon and
 	 * wedges the node permanently — it can never confirm far enough for
@@ -2096,40 +2062,42 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// EXACT SPLIT: the pool must be distributed pro-rata over the
 				// epoch's selection snapshot — recomputed here from chain state.
 				// A proposer paying any validator (incl. itself) more than its
-				// share, or minting non-BIG value, is rejected. Legacy beacons
-				// without SlotData skip this (pre-PoS chains had no split rule).
+				// share, or minting non-BIG value, is rejected.
 				net.bigtangle.core.SlotData rsd = slotDataOf(block);
-				if (rsd != null) {
-					long rewardEpoch = networkParameters.getEpochForSlot(rsd.getSlot()) - 2;
-					java.util.List<net.bigtangle.core.StakeRecord> rewardValidators = validatorsForEpoch(
-							rewardEpoch, store);
-					java.util.Set<String> rewardVoters = net.bigtangle.server.service.CasperService
-							.votersForEpoch(rewardEpoch, store, networkParameters.getSlotsPerEpoch());
-					java.util.Map<String, java.math.BigInteger> expectedSplit = net.bigtangle.server.service.EpochRewardService
-							.planEpochRewards(expectedFromBlocks, rewardValidators, rewardVoters, networkParameters);
-					java.util.Map<String, java.math.BigInteger> actualSplit = new java.util.HashMap<>();
-					for (int i = 1; i < transactions.size(); i++) {
-						Transaction rtx = transactions.get(i);
-						if (net.bigtangle.core.SlotDataCodec.isSlotData(rtx.getDataClassName())) {
-							continue;
-						}
-						for (TransactionOutput out : rtx.getOutputs()) {
-							if (!out.getValue().isBIG()) {
-								if (throwExceptions)
-									throw new InvalidTransactionException(
-											"Epoch reward output is not BIG — minting other tokens is not allowed");
-								return SolidityState.getFailState();
-							}
-							String addr = out.getScriptPubKey().getToAddress(networkParameters).toBase58();
-							actualSplit.merge(addr, out.getValue().getValue(), java.math.BigInteger::add);
-						}
+				if (rsd == null) {
+					if (throwExceptions)
+						throw new InvalidTransactionException("Epoch reward beacon carries no SlotData");
+					return SolidityState.getFailState();
+				}
+				long rewardEpoch = networkParameters.getEpochForSlot(rsd.getSlot()) - 2;
+				java.util.List<net.bigtangle.core.StakeRecord> rewardValidators = validatorsForEpoch(
+						rewardEpoch, store);
+				java.util.Set<String> rewardVoters = net.bigtangle.server.service.CasperService
+						.votersForEpoch(rewardEpoch, store, networkParameters.getSlotsPerEpoch());
+				java.util.Map<String, java.math.BigInteger> expectedSplit = net.bigtangle.server.service.EpochRewardService
+						.planEpochRewards(expectedFromBlocks, rewardValidators, rewardVoters, networkParameters);
+				java.util.Map<String, java.math.BigInteger> actualSplit = new java.util.HashMap<>();
+				for (int i = 1; i < transactions.size(); i++) {
+					Transaction rtx = transactions.get(i);
+					if (net.bigtangle.core.SlotDataCodec.isSlotData(rtx.getDataClassName())) {
+						continue;
 					}
-					if (!expectedSplit.equals(actualSplit)) {
-						if (throwExceptions)
-							throw new InvalidTransactionException(
-									"Epoch reward split does not match the stake-proportional plan");
-						return SolidityState.getFailState();
+					for (TransactionOutput out : rtx.getOutputs()) {
+						if (!out.getValue().isBIG()) {
+							if (throwExceptions)
+								throw new InvalidTransactionException(
+										"Epoch reward output is not BIG — minting other tokens is not allowed");
+							return SolidityState.getFailState();
+						}
+						String addr = out.getScriptPubKey().getToAddress(networkParameters).toBase58();
+						actualSplit.merge(addr, out.getValue().getValue(), java.math.BigInteger::add);
 					}
+				}
+				if (!expectedSplit.equals(actualSplit)) {
+					if (throwExceptions)
+						throw new InvalidTransactionException(
+								"Epoch reward split does not match the stake-proportional plan");
+					return SolidityState.getFailState();
 				}
 			} else if (rewardTotal.signum() != 0) {
 				if (throwExceptions)
@@ -2957,20 +2925,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 		// Reward-output transactions (epoch reward block) must be coinbase-like:
 		// no inputs, no data, only freshly minted outputs. The SlotData tx is exempt.
-		String slotDataClass = net.bigtangle.core.SlotDataCodec.classFor(networkParameters, block.getHeight());
 		for (int i = 1; i < transactions.size(); i++) {
 			Transaction rewardTx = transactions.get(i);
 			if (net.bigtangle.core.SlotDataCodec.isSlotData(rewardTx.getDataClassName())) {
-				// Accept legacy JSON below the compatibility floor so a restarted
-				// or cold-syncing node can replay pre-compact history.
-				if (!net.bigtangle.core.SlotDataCodec.acceptsClass(rewardTx.getDataClassName(), networkParameters,
-						block.getHeight())) {
-					if (throwExceptions)
-						throw new InvalidTransactionDataException("beacon at height " + block.getHeight()
-								+ " must carry " + slotDataClass + " (legacy encoding accepted below "
-								+ networkParameters.legacySlotDataAcceptedBelowHeight() + ")");
-					return SolidityState.getFailState();
-				}
 				continue;
 			}
 			if (!rewardTx.getInputs().isEmpty() || rewardTx.getData() != null || rewardTx.getOutputs().isEmpty()) {

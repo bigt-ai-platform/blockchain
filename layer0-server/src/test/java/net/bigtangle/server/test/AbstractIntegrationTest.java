@@ -303,6 +303,29 @@ public abstract class AbstractIntegrationTest {
 		assertTrue(token_.getDomainName().equals(domainname));
 	}
 
+	/** Compact SlotData tx; attester keys are registered so it decodes. */
+	protected Transaction slotDataTx(net.bigtangle.core.SlotData sd) throws IOException {
+		if (sd.getAttestations() != null) {
+			for (net.bigtangle.core.AttestationData a : sd.getAttestations()) {
+				net.bigtangle.core.ValidatorPubkeyIndex.register(a.getValidatorPubkey());
+			}
+		}
+		return net.bigtangle.core.SlotDataCodec.toTransaction(networkParameters, sd);
+	}
+
+	/** Delivers a vote to fork choice the way peers do: embedded in an observed beacon. */
+	protected void observeVote(net.bigtangle.core.AttestationData att) throws IOException {
+		Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+		Block carrier = Block.createBlock(networkParameters, genesis, genesis);
+		carrier.setBlockType(BlockType.BLOCKTYPE_BEACON);
+		net.bigtangle.core.SlotData sd = new net.bigtangle.core.SlotData(att.getSlot(),
+				att.getSlot() / networkParameters.getSlotsPerEpoch(), 0, genesis.getHash());
+		sd.setAttestations(List.of(att));
+		sd.setAttestationRoot(net.bigtangle.server.service.CasperService.computeAttestationRoot(List.of(att)));
+		carrier.addTransaction(slotDataTx(sd));
+		ghostService.observeBeacon(carrier);
+	}
+
 	@BeforeEach
 	public void setUp() throws Exception {
 		long setupStart = System.nanoTime();
@@ -316,6 +339,7 @@ public abstract class AbstractIntegrationTest {
 		blockGraph.setReconcileMinIntervalMs(0);
 		store = storeService.getStore();
 		resetStore();
+		rewardService.resetSlots();
 		// Use deterministic genesis key that matches TestParams.genesisPub
 		// (ML-DSA-87 only: genesisPub is derived from the 0x01 ML-DSA seed)
 		byte[] mlDsaSeed = new byte[32];

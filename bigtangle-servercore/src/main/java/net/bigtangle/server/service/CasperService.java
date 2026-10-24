@@ -1267,23 +1267,6 @@ public class CasperService {
     }
 
     /**
-     * Whether on-chain embedded attestations are the source of truth for
-     * justification/fork-choice. A HARD height gate (not a "non-empty" heuristic):
-     * at/above {@code POS_BEACON_SLOTDATA_ACTIVATION} votes are read from the
-     * embedded chain set; below it the gossip view is used. This makes the fork
-     * transition deterministic — every node on the same chain height uses the
-     * same source.
-     */
-    public static boolean onChainAttestationActive(BlockStoreInterface store) {
-        try {
-            TXReward tip = store.getMaxConfirmedReward();
-            return tip != null && tip.getChainLength() >= NetworkParameters.posAttestationActivation();
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    /**
      * Deterministic root over an (unordered) set of attestations: sorts by
      * message hash and hashes the concatenation. The same set yields the same
      * root on every node — the inclusion commitment the proposer signs.
@@ -1529,9 +1512,6 @@ public class CasperService {
      * that it must descend from the current justified checkpoint (same chain).
      */
     private boolean canSwitchJustification(Checkpoint target, Checkpoint source, BlockStoreInterface store) {
-        if (!onChainAttestationActive(store)) {
-            return true; // pre-fork: checkpoints may be synthetic (bootstrap/tests)
-        }
         // The safe window uses the EARLIEST plausible wall-clock time (now minus
         // the bounded skew): a node whose clock is ahead must not think the
         // window already closed and refuse a switch the rest of the network
@@ -1582,9 +1562,7 @@ public class CasperService {
      * bond all shrink. Reorg-aware: the reductions are keyed to the boundary
      * beacon and reverted by {@link #revertInactivityLeak} on unconfirm.
      *
-     * <p>Only runs post-fork ({@link #onChainAttestationActive}), where the
-     * voter set is the deterministic chain-read set. Pre-fork the vote view is
-     * not chain-authoritative, so no balance is destroyed.
+     * <p>The voter set is the deterministic chain-read set.
      */
     public void applyInactivityLeak(long epoch, Block boundaryBeacon, BlockStoreInterface store) {
         if (boundaryBeacon == null) {
@@ -1597,9 +1575,6 @@ public class CasperService {
                 return;
             }
             Set<String> voters = votersForEpoch(epoch, store, networkParameters.getSlotsPerEpoch());
-            if (voters == null) {
-                return; // pre-fork — no chain-authoritative voter set
-            }
             Checkpoint fin = getLastFinalizedCheckpoint(store);
             long delay = fin != null ? epoch - fin.epoch : 0;
             long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
@@ -1676,14 +1651,9 @@ public class CasperService {
     }
 
     /** Pubkeys (hex) that attested the given target epoch, from on-chain embedded
-     *  attestations. Returns {@code null} pre-fork (below the activation height),
-     *  which callers treat as "reward all active validators". Deterministic
-     *  post-fork — the basis for per-attestation rewards.
+     *  attestations — the basis for per-attestation rewards.
      */
     public static Set<String> votersForEpoch(long epoch, BlockStoreInterface store, long slotsPerEpoch) {
-        if (!onChainAttestationActive(store)) {
-            return null;
-        }
         Set<String> voters = new HashSet<>();
         for (AttestationData att : includedAttestations(store, slotsPerEpoch).values()) {
             if (att.getTargetEpoch() == epoch) {
@@ -1718,13 +1688,8 @@ public class CasperService {
             // instead of the epoch boundary.
             return;
         }
-        // On-chain attestations are the source of truth only above the
-        // activation height; below it (bootstrap/young chain, tests) checkpoints
-        // are synthetic by construction and cannot be "confirmed" in the reward
-        // chain — the same pre-fork allowance canSwitchJustification documents.
-        boolean onChain = onChainAttestationActive(store);
         Checkpoint finalizedAnchor = getLastFinalizedCheckpoint();
-        if (onChain && finalizedAnchor != null && finalizedAnchor.epoch > 0
+        if (finalizedAnchor != null && finalizedAnchor.epoch > 0
             && !store.getRewardConfirmed(finalizedAnchor.blockHash)) {
             log.error("Refusing finalization: finalized checkpoint epoch={} hash={} is not confirmed",
                 finalizedAnchor.epoch, finalizedAnchor.blockHash);
@@ -1738,7 +1703,7 @@ public class CasperService {
         // endorsed the sibling are still readable, so without this refusal the
         // supermajority would finalize an off-chain anchor that no later chain
         // descends from, permanently. Epoch 0 (genesis) is the root of trust.
-        if (onChain && epoch > 0 && notOnConfirmedChain(store, target.blockHash)) {
+        if (epoch > 0 && notOnConfirmedChain(store, target.blockHash)) {
             log.warn("Checkpoint epoch={} block={} is not on the confirmed chain; "
                     + "skipping justification/finalization", epoch, target.blockHash);
             return;
@@ -1750,8 +1715,7 @@ public class CasperService {
         // finalization rules read the same confirmed tip, so the 320-slot walk
         // must not repeat per vote sum (memoized per tip — see
         // {@link #includedAttestations}).
-        Map<String, AttestationData> included = onChain
-                ? includedAttestations(store, networkParameters.getSlotsPerEpoch()) : null;
+        Map<String, AttestationData> included = includedAttestations(store, networkParameters.getSlotsPerEpoch());
 
         // Fail-closed visibility: equivocating validators never count toward
         // any vote sum below, so an apparent supermajority resting on them
@@ -1771,12 +1735,9 @@ public class CasperService {
         BigInteger twoThirds = justificationThreshold(totalStake);
 
         if (!target.justified) {
-            // Store-aware source (on-chain mode): a justified checkpoint this
-            // node no longer confirms is not a valid base for the next
-            // justification step (descendsFrom would refuse it anyway — this
-            // avoids the attempt). Bootstrap mode keeps the synthetic source.
-            Checkpoint justifySource = onChain ? getJustifiedCheckpoint(store)
-                    : getJustifiedCheckpoint();
+            // Store-aware source: a justified checkpoint this node no longer
+            // confirms is not a valid base for the next justification step.
+            Checkpoint justifySource = getJustifiedCheckpoint(store);
             if (justifySource != null && justifySource.epoch < target.epoch) {
                 // A vote for the target counts if it came from ANY justified
                 // source, so an advancing justified checkpoint cannot orphan
@@ -1923,9 +1884,8 @@ public class CasperService {
     }
 
     /**
-     * Stake that has attested the target checkpoint. Counted from the ON-CHAIN
-     * embedded attestations at/above the activation height; below it from the
-     * node-local gossip vote view. When {@code requiredSource} is null the vote
+     * Stake that has attested the target checkpoint, counted from the ON-CHAIN
+     * embedded attestations. When {@code requiredSource} is null the vote
      * counts from ANY justified source; when non-null only votes with exactly
      * that source count (used for the consecutive-epoch supermajority link that
      * finalizes the parent).
@@ -1937,12 +1897,9 @@ public class CasperService {
      */
     private BigInteger votedStakeFor(Checkpoint target, Sha256Hash requiredSource,
             BlockStoreInterface store, Map<String, AttestationData> included) throws Exception {
-        if (onChainAttestationActive(store)) {
-            Map<String, AttestationData> inc = included != null ? included
-                    : includedAttestations(store, networkParameters.getSlotsPerEpoch());
-            return votedStakeFromChain(target, requiredSource, store, inc);
-        }
-        return votedStakeFromGossip(target, requiredSource, store);
+        Map<String, AttestationData> inc = included != null ? included
+                : includedAttestations(store, networkParameters.getSlotsPerEpoch());
+        return votedStakeFromChain(target, requiredSource, store, inc);
     }
 
     // Memoized chain-read inclusion set, keyed by the confirmed tip hash. The
@@ -1988,7 +1945,7 @@ public class CasperService {
      * The latest ON-CHAIN embedded attestation per (validator, target-epoch),
      * walked from the confirmed tip back through the reward chain. This is the
      * deterministic inclusion set every node derives identically from the
-     * confirmed chain — the source of truth for justification post-fork.
+     * confirmed chain — the source of truth for justification.
      */
     static Map<String, AttestationData> collectIncludedAttestations(BlockStoreInterface store, long slotsPerEpoch) {
         Map<String, AttestationData> latest = new HashMap<>();
@@ -2168,41 +2125,6 @@ public class CasperService {
             return true;
         }
         return descendsFrom(target.blockHash, source, store);
-    }
-
-    private BigInteger votedStakeFromGossip(Checkpoint target, Sha256Hash requiredSource,
-            BlockStoreInterface store) throws Exception {
-        // Stake is counted only for validators active at the TARGET epoch: a
-        // deposit still in its activation-delay window has zero weight.
-        List<StakeRecord> validators = store.getActiveStakeDeposits(target.epoch);
-        Map<String, BigInteger> stakeByPubkey = new HashMap<>();
-        for (StakeRecord v : validators) {
-            stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), StakeService.effectiveBalance(v));
-        }
-
-        BigInteger voted = BigInteger.ZERO;
-        for (Map.Entry<String, ConcurrentHashMap<Long, Sha256Hash>> entry : epochVoteTargets.entrySet()) {
-            Sha256Hash tgt = entry.getValue().get(target.epoch);
-            if (tgt == null || !tgt.equals(target.blockHash)) {
-                continue;
-            }
-            // Equivocators never certify (see votedStakeFromChain): their
-            // latest-recorded target is excluded entirely, whatever it says.
-            if (isEquivocator(target.epoch, entry.getKey(), store)) {
-                continue;
-            }
-            ConcurrentHashMap<Long, Sha256Hash> srcs = epochVoteSources.get(entry.getKey());
-            Sha256Hash src = srcs != null ? srcs.get(target.epoch) : null;
-            if (requiredSource != null) {
-                if (!requiredSource.equals(src)) {
-                    continue;
-                }
-            } else if (src == null || !isJustifiedCheckpointHash(src)) {
-                continue;
-            }
-            voted = voted.add(stakeByPubkey.getOrDefault(entry.getKey(), BigInteger.ZERO));
-        }
-        return voted;
     }
 
     private boolean isJustifiedCheckpointHash(Sha256Hash hash) {

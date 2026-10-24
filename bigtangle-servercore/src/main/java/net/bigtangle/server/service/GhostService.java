@@ -138,9 +138,7 @@ public class GhostService {
      * by the layer0-server process (submitAttestation endpoint); the layer0-mcmc
      * process — the one that runs GHOST fork choice and proposes — has no such
      * endpoint and would otherwise only ever see ITS OWN validator's vote in
-     * memory. That blinds each mcmc to every peer's vote below the on-chain
-     * activation height: each node builds on its own fork and attests its own
-     * head, so the network never converges. The DB is the shared source of truth
+     * memory. That blinds each mcmc to every peer's gossip vote. The DB is the shared source of truth
      * (every process writes votes there), so periodically re-deriving the maps
      * from it restores the "fork-choice weight shared via gossiped attestations"
      * invariant across processes.
@@ -260,17 +258,9 @@ public class GhostService {
             collectSubtree(excludeSubtree, excluded, store);
         }
         excluded.addAll(rejectedBlocks);
-        // Fork-choice weight: at/above the on-chain-attestation activation height
-        // the weight is a deterministic function of the confirmed chain (LMD head
-        // votes) UNIONED with the gossip-observed view; below it, the local gossip
-        // vote view.
-        Map<Sha256Hash, Long> weights;
-        if (net.bigtangle.server.service.CasperService.onChainAttestationActive(store)) {
-            weights = effectiveForkChoiceWeights(store);
-        } else {
-            weights = forkChoiceVotes;
-        }
-        weights = applyProposerBoost(weights, store);
+        // Fork-choice weight: the confirmed chain's LMD head votes unioned with
+        // the gossip-observed view.
+        Map<Sha256Hash, Long> weights = applyProposerBoost(effectiveForkChoiceWeights(store), store);
         // LMD-GHOST walks by ACCUMULATED subtree weight: a validator voting for
         // a deep head implicitly supports every ancestor on its branch, so the
         // weight of a child is the sum of all votes in its subtree. Comparing
@@ -373,7 +363,7 @@ public class GhostService {
      * Deterministic LMD-GHOST head-vote weight derived from the ON-CHAIN
      * embedded attestations: each validator's LATEST embedded head vote (by
      * slot) contributes its effective stake to the voted block. Empty when the
-     * confirmed chain carries no embedded attestations (pre-fork). Memoized per
+     * confirmed chain carries no embedded attestations. Memoized per
      * confirmed tip (see the cache fields above).
      */
     private Map<Sha256Hash, Long> chainForkChoiceVotes(BlockStoreInterface store) {

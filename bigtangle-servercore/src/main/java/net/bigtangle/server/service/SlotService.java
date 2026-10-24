@@ -315,12 +315,8 @@ public class SlotService {
     }
 
     /**
-     * Epoch-start classification is SLOT-based: a beacon with a signed SlotData
-     * is epoch-start iff its slot % slotsPerEpoch == 0. Legacy beacons without
-     * SlotData fall back to the chainlength position
-     * (chainlength % slotsPerEpoch == 1), which coincides with slot %
-     * slotsPerEpoch == 0 on a drift-free chain, so historical beacons classify
-     * identically.
+     * Epoch-start classification is SLOT-based: a beacon is epoch-start iff its
+     * signed SlotData slot % slotsPerEpoch == 0; without SlotData it never is.
      */
     public static boolean isEpochStartBeacon(Block beacon, RewardInfo ri, long slotsPerEpoch) {
         if (beacon == null || beacon.getTransactions() == null) {
@@ -336,10 +332,9 @@ public class SlotService {
                 }
             }
         } catch (Exception e) {
-            // fall through to the legacy chainlength classification
+            return false;
         }
-        return ri != null && ri.getChainlength() > 0
-                && ri.getChainlength() % slotsPerEpoch == 1;
+        return false;
     }
 
     /**
@@ -888,7 +883,7 @@ public class SlotService {
         // Commit the slot data on-chain so validators can scope minting to
         // epoch-start beacons.
         Transaction slotTx = net.bigtangle.core.SlotDataCodec.toTransaction(networkParameters,
-                beaconBlock.getHeight(), slotData);
+                slotData);
         beaconBlock.addTransaction(slotTx);
 
         blockSaveService.saveBlock(beaconBlock, store);

@@ -175,7 +175,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		}
 		net.bigtangle.core.SlotData sd = slotDataOf(beacon);
 		if (sd == null || sd.getSlot() < 0) {
-			return null; // genesis / legacy SlotData-less beacon — no slot to key on
+			return null; // genesis — no slot to key on
 		}
 		byte[] raw = store.getPosState(SLOTMAP_SERVICE, "beacon_" + sd.getSlot());
 		Sha256Hash mine = beacon.getHash();
@@ -546,7 +546,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		return POS_STATE_SNAPSHOTS.get();
 	}
 
-	/** Confirmed beacons past activation with no SlotData (should stay 0). */
+	/** Confirmed non-genesis beacons with no SlotData (should stay 0). */
 	public static long posStateSlotDataMissing() {
 		return POS_STATE_SLOTDATA_MISSING.get();
 	}
@@ -598,14 +598,14 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				slotService.snapshotValidatorsForEpoch(boundaryEpoch, store,
 						networkParameters.getSlotsPerEpoch());
 				POS_STATE_SNAPSHOTS.incrementAndGet();
-			} else if (beaconChainlength >= NetworkParameters.posAttestationActivation()) {
-				// Past the PoS activation height every beacon MUST carry signed
-				// SlotData (verifyBeaconSlotData rejects it otherwise). Reaching
+			} else if (beaconChainlength > 0) {
+				// Every non-genesis beacon MUST carry signed SlotData
+				// (verifyBeaconSlotData rejects it otherwise). Reaching
 				// here means the per-epoch selection state was NOT frozen for
 				// this boundary — proposer election would fall back to the
 				// node-local set, so make it loud instead of silent.
 				POS_STATE_SLOTDATA_MISSING.incrementAndGet();
-				logger.warn("Confirmed beacon {} (cl={}) carries no SlotData past activation — "
+				logger.warn("Confirmed beacon {} (cl={}) carries no SlotData — "
 						+ "validator snapshot not frozen for its epoch boundary",
 						blk.getHashAsString(), beaconChainlength);
 			}
@@ -616,7 +616,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		try {
 			for (Transaction tx : blk.getTransactions()) {
 				if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
-					return net.bigtangle.core.SlotDataCodec.decode(tx, jsonmapper);
+					return net.bigtangle.core.SlotDataCodec.decode(tx);
 				}
 			}
 		} catch (Exception e) {

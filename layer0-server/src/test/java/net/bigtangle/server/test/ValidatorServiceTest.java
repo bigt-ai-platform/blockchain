@@ -286,6 +286,8 @@ public class ValidatorServiceTest extends AbstractIntegrationTest {
 
 
 		resetStore();
+		// The replayed beacons' proposer deposit.
+		rewardService.ensureTestProposer(store);
 		for (Block b : blocksAddedAll) {
 			blockGraph.addBlock(b, true, store);
 		}

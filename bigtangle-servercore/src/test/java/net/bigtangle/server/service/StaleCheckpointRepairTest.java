@@ -105,29 +105,19 @@ public class StaleCheckpointRepairTest {
 
     @Test
     public void conflictingFinalizedAnchorBlocksFurtherFinalization() throws Exception {
-        String activation = System.getProperty("net.bigtangle.pos.attestationActivation");
-        System.setProperty("net.bigtangle.pos.attestationActivation", "1");
-        try {
-            store.useBranch("a", 2 * spe, 3 * spe);
-            CasperService.Checkpoint parent = casper.ensureCheckpoint(2L, bs);
-            parent.justified = true;
-            parent.finalized = true;
-            store.useBranch("b", 2 * spe, 4 * spe);
-            CasperService.Checkpoint target = casper.ensureCheckpoint(3L, bs);
-            target.justified = true;
+        store.useBranch("a", 2 * spe, 3 * spe);
+        CasperService.Checkpoint parent = casper.ensureCheckpoint(2L, bs);
+        parent.justified = true;
+        parent.finalized = true;
+        store.useBranch("b", 2 * spe, 4 * spe);
+        CasperService.Checkpoint target = casper.ensureCheckpoint(3L, bs);
+        target.justified = true;
 
-            casper.finalizeCheckpoint(3L, bs);
+        casper.finalizeCheckpoint(3L, bs);
 
-            assertFalse(target.finalized, "a confirmed target cannot bypass conflicting finalized history");
-            assertEquals(staleBoundary, parent.getBlockHash());
-            assertSame(parent, casper.getLastFinalizedCheckpoint(bs));
-        } finally {
-            if (activation == null) {
-                System.clearProperty("net.bigtangle.pos.attestationActivation");
-            } else {
-                System.setProperty("net.bigtangle.pos.attestationActivation", activation);
-            }
-        }
+        assertFalse(target.finalized, "a confirmed target cannot bypass conflicting finalized history");
+        assertEquals(staleBoundary, parent.getBlockHash());
+        assertSame(parent, casper.getLastFinalizedCheckpoint(bs));
     }
 
     @Test
@@ -200,15 +190,7 @@ public class StaleCheckpointRepairTest {
 
     @Test
     public void finalizeCheckpointRefusesATargetThatIsNotConfirmed() throws Exception {
-        // The confirmed-target guard only applies once on-chain attestations
-        // are the source of truth (above the activation height); lower the
-        // activation so this synthetic chain is "on-chain" for the test.
-        System.setProperty("net.bigtangle.pos.attestationActivation", "1");
-        try {
-            finalizeCheckpointGuard();
-        } finally {
-            System.clearProperty("net.bigtangle.pos.attestationActivation");
-        }
+        finalizeCheckpointGuard();
     }
 
     private void finalizeCheckpointGuard() throws Exception {

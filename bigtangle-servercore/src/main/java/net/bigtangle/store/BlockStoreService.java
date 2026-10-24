@@ -2007,7 +2007,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		try {
 			for (Transaction tx : blk.getTransactions()) {
 				if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
-					return net.bigtangle.core.SlotDataCodec.decode(tx, jsonmapper);
+					return net.bigtangle.core.SlotDataCodec.decode(tx);
 				}
 			}
 		} catch (Exception e) {

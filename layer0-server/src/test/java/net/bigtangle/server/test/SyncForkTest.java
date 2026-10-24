@@ -127,6 +127,7 @@ public class SyncForkTest extends AbstractIntegrationTest {
                 networkParameters.getSlotsPerEpoch()));
         net.bigtangle.server.service.AttestationSigner.sign(att, k, networkParameters);
         ghostService.processAttestation(att, store);
+        observeVote(att);
     }
 
     @Test
@@ -271,6 +272,7 @@ public class SyncForkTest extends AbstractIntegrationTest {
             store.saveStakeDeposit(new StakeRecord(k.getPubKey(), StakeService.MIN_STAKE, k.getPubKeyHash()));
             stakeService.activateValidator(k.getPubKey(), 0, store);
         }
+        rewardService.ensureTestProposer(store);
         for (byte[] data : sharedSer) {
             blockGraph.addFromSync(networkParameters.getDefaultSerializer().makeBlock(data), true, store);
         }
@@ -369,45 +371,31 @@ public class SyncForkTest extends AbstractIntegrationTest {
      */
     @Test
     public void laggingNodeCountsVotesSourcedFromCanonicalAncestor() throws Exception {
-        String prop = "net.bigtangle.pos.attestationActivation";
-        String original = System.getProperty(prop);
-        try {
-            System.setProperty(prop, "0"); // read votes from the confirmed chain
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        // Anchor A (epoch-1 boundary): the source the supermajority votes from
+        // and a block this node has NOT justified.
+        Block anchor = confirmedBeacon(genesis, genesis.getHash(), 1L, null, List.of());
+        // Target T (epoch-2 boundary), descending from A on the same chain.
+        Block target = confirmedBeacon(anchor, anchor.getHash(), 2L, null, List.of());
 
-            Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
-            // Anchor A (epoch-1 boundary): the source the supermajority votes from
-            // and a block this node has NOT justified.
-            Block anchor = confirmedBeacon(genesis, genesis.getHash(), 1L, null, List.of());
-            // Target T (epoch-2 boundary), descending from A on the same chain.
-            Block target = confirmedBeacon(anchor, anchor.getHash(), 2L, null, List.of());
+        long targetEpoch = 2;
+        long slot = targetEpoch * networkParameters.getSlotsPerEpoch();
+        AttestationData v0 = signedVote(validators.get(0), slot, 1, targetEpoch,
+                anchor.getHash(), target.getHash());
+        AttestationData v1 = signedVote(validators.get(1), slot, 1, targetEpoch,
+                anchor.getHash(), target.getHash());
+        // Vote beacon V carries the supermajority votes for T (2 of 3).
+        confirmedBeacon(target, target.getHash(), 3L, slot, List.of(v0, v1));
 
-            long targetEpoch = 2;
-            long slot = targetEpoch * networkParameters.getSlotsPerEpoch();
-            AttestationData v0 = signedVote(validators.get(0), slot, 1, targetEpoch,
-                    anchor.getHash(), target.getHash());
-            AttestationData v1 = signedVote(validators.get(1), slot, 1, targetEpoch,
-                    anchor.getHash(), target.getHash());
-            // Vote beacon V carries the supermajority votes for T (2 of 3).
-            confirmedBeacon(target, target.getHash(), 3L, slot, List.of(v0, v1));
+        assertFalse(casperService.isCheckpointJustified(1),
+                "precondition: the source checkpoint must NOT be locally justified");
 
-            assertTrue(net.bigtangle.server.service.CasperService.onChainAttestationActive(store),
-                    "chain-read must be active at the lowered activation height");
-            assertFalse(casperService.isCheckpointJustified(1),
-                    "precondition: the source checkpoint must NOT be locally justified");
+        casperService.ensureCheckpoint(targetEpoch, target.getHash());
+        casperService.finalizeCheckpoint(targetEpoch, store);
 
-            casperService.ensureCheckpoint(targetEpoch, target.getHash());
-            casperService.finalizeCheckpoint(targetEpoch, store);
-
-            assertTrue(casperService.isCheckpointJustified(targetEpoch),
-                    "votes whose source is a canonical ancestor must count even though this node "
-                            + "never justified that source (lagging-node finality recovery)");
-        } finally {
-            if (original != null) {
-                System.setProperty(prop, original);
-            } else {
-                System.clearProperty(prop);
-            }
-        }
+        assertTrue(casperService.isCheckpointJustified(targetEpoch),
+                "votes whose source is a canonical ancestor must count even though this node "
+                        + "never justified that source (lagging-node finality recovery)");
     }
 
     /** Persists and confirms a BEACON, optionally carrying SlotData attestations. */
@@ -428,9 +416,7 @@ public class SyncForkTest extends AbstractIntegrationTest {
             sd.setAttestations(attestations);
             sd.setAttestationRoot(
                     net.bigtangle.server.service.CasperService.computeAttestationRoot(attestations));
-            Transaction slotTx = new Transaction(networkParameters);
-            slotTx.setDataClassName("SlotData");
-            slotTx.setData(Json.jsonmapper().writeValueAsBytes(sd));
+            Transaction slotTx = slotDataTx(sd);
             b.addTransaction(slotTx);
         }
         store.put(b);

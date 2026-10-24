@@ -510,7 +510,7 @@ SERVER_GOSSIP=$((9421 + i))
 DB_NAME=${DB_PREFIX}_${i}
 DB_PORT=$(pg_port_of "$i")
 KAFKA_BOOTSTRAP=${KAFKA}
-JAVA_OPTS_SERVER="-Xmx${XMX} -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=256m -Dbigtangle.readinessTimeoutMinutes=${READINESS_MIN} -Dpos.slotIntervalMs=${SLOT_MS} -Dnet.bigtangle.pos.attestationActivation=1 -Dpos.warmupSlots=${WARMUP_SLOTS:-0} -Ddb.pool.mainMaxSize=${DBPOOL_MAIN:-48} -Ddb.pool.posMaxSize=${DBPOOL_POS:-24}${MEMPOOL_MAX_TX:+ -Dserver.mempoolMaxTx=${MEMPOOL_MAX_TX}}${BATCH_TX_PER_BLOCK:+ -Dbatch.txPerBlock=${BATCH_TX_PER_BLOCK}}"
+JAVA_OPTS_SERVER="-Xmx${XMX} -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=256m -Dbigtangle.readinessTimeoutMinutes=${READINESS_MIN} -Dpos.slotIntervalMs=${SLOT_MS} -Dpos.warmupSlots=${WARMUP_SLOTS:-0} -Ddb.pool.mainMaxSize=${DBPOOL_MAIN:-48} -Ddb.pool.posMaxSize=${DBPOOL_POS:-24}${MEMPOOL_MAX_TX:+ -Dserver.mempoolMaxTx=${MEMPOOL_MAX_TX}}${BATCH_TX_PER_BLOCK:+ -Dbatch.txPerBlock=${BATCH_TX_PER_BLOCK}}"
 EOF
     chmod 600 "${WORKDIR}/node-${i}/validator.env"
 }
@@ -559,7 +559,7 @@ GENESIS_CSV=
 # slotsPerEpoch=8 (TestParams would be 32). Drives the leave poll timeout,
 # the join stamp gate and verify_network's epoch math.
 POS_SLOTS_PER_EPOCH=8
-JAVA_OPTS_SERVER="-Xmx${XMX} -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=256m -Dnet.bigtangle.pos.attestationActivation=1 -Dpos.warmupSlots=${WARMUP_SLOTS:-0} -Ddb.pool.mainMaxSize=${DBPOOL_MAIN:-48} -Ddb.pool.posMaxSize=${DBPOOL_POS:-24}"
+JAVA_OPTS_SERVER="-Xmx${XMX} -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=256m -Dpos.warmupSlots=${WARMUP_SLOTS:-0} -Ddb.pool.mainMaxSize=${DBPOOL_MAIN:-48} -Ddb.pool.posMaxSize=${DBPOOL_POS:-24}"
 EOF
     # the test drives the REAL shared machinery
     cp "${VALSRC}/validator_common.sh" "${WORKDIR}/validator_common.sh"
