@@ -720,6 +720,11 @@ containers, and P2P/gossip ports. `SSH_USER_MAP` maps hk1001/hk1004 to
 `ubuntu`; they run privileged commands through `sudo -n`. hk1002/hk1003 use
 root. The scripts fail fast if `topology.env` is missing.
 
+`prod.sh`, `prod-order.sh`, `prod-prediction.sh`, and `prod-social.sh` expose
+`key IDX KEYFILE PASSFILE` to stage one node's validator keystore and password
+file at `/data/<container>-keystore.{json,pass}` (uid 10001, mode 400) without
+starting the container.
+
 ### Open hardening items
 
 - `eu3.bigtangle.org` was missing (NXDOMAIN) until 2026-09-11 — record

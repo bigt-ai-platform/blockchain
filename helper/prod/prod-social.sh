@@ -32,6 +32,8 @@
 #                           API — no DB wipe; secrets unset locally are
 #                           reused from the live container) — rolling-upgrade
 #                           step used by upgrade.sh
+#   prod-social.sh key IDX KEYFILE PASSFILE  stage ONE node's validator keystore
+#                           and password file without starting the node
 #   prod-social.sh nodes       list nodes as "idx host advertised api-port container image"
 #   prod-social.sh firewall    re-apply the Hazelcast + peer-gossip firewall on
 #                              every host WITHOUT restarting anything (run after
@@ -827,6 +829,19 @@ cmd_firewall() { # re-apply firewall rules on every host (no restarts)
     done
 }
 
+cmd_deploy_key() { # $1=node-index $2=local keystore $3=local password file
+    local idx="${1:-}" kf="${2:-}" kpf="${3:-}" host cname
+    [[ "$idx" =~ ^[0-9]+$ ]] && [ "$idx" -lt "${#HOSTS[@]}" ] \
+        || die "key requires a node index 0..$(( ${#HOSTS[@]} - 1 ))"
+    [ -n "$kf" ] && [ -f "$kf" ] || die "keystore file not found: ${kf:-<empty>}"
+    [ -n "$kpf" ] && [ -f "$kpf" ] || die "password file not found: ${kpf:-<empty>}"
+    host="${HOSTS[$idx]}"
+    cname="${SCNames[$idx]}"
+    stage_keyfile "$kf" "$host" "/data/${cname}-keystore.json"
+    stage_keyfile "$kpf" "$host" "/data/${cname}-keystore.pass"
+    log "${host} (${ADVS[$idx]}): staged validator key for ${cname}; no container started"
+}
+
 cmd_nodes() {
     local i
     for i in "${!HOSTS[@]}"; do
@@ -883,6 +898,7 @@ case "${1:-}" in
     down) shift; cmd_down "$@" ;;
     reset) shift; cmd_reset "$@" ;;
     up-one) shift; cmd_up_one "$@" ;;
+    key) shift; cmd_deploy_key "$@" ;;
     nodes) shift; cmd_nodes "$@" ;;
     firewall) shift; cmd_firewall "$@" ;;
     *) usage; exit 1 ;;

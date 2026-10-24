@@ -63,6 +63,8 @@
 #                           API — no DB wipe; secrets unset locally are
 #                           reused from the live container) — rolling-upgrade
 #                           step used by upgrade.sh
+#   prod-order.sh key IDX KEYFILE PASSFILE  stage ONE node's validator keystore
+#                           and password file without starting the node
 #   prod-order.sh nodes       list nodes as "idx host advertised api-port container image"
 #
 # Genesis funding: ORDER's genesis mints no BIG (only L0 does). Validators
@@ -1061,12 +1063,30 @@ inherit_mount() {
 # the documented boundary in pass.md). $1=local $2=host $3=remote-path.
 stage_keyfile() {
     [ -f "$1" ] || die "key file not found: $1"
-    # shellcheck disable=SC2029
-    scp $SSH_OPTS -q -o StrictHostKeyChecking=accept-new "$1" "${SSH_USER}@${2}:${3}" \
+    local user tmp
+    user="$(ssh_user_of "$2")"
+    # Non-root logins cannot write /data directly: upload to a private temp
+    # path first, then install it (as root via remote/sudo) and remove the copy.
+    tmp="/tmp/.stage-$$-${3##*/}"
+    # shellcheck disable=SC2029,SC2086
+    scp $SSH_OPTS -q -o StrictHostKeyChecking=accept-new "$1" "${user}@${2}:${tmp}" \
         || die "$2: cannot stage $1"
-    remote "$2" "chown 10001:10001 '${3}' && chmod 400 '${3}'" \
+    remote "$2" "install -D -o 10001 -g 10001 -m 400 '${tmp}' '${3}'; rc=\$?; rm -f '${tmp}'; exit \$rc" \
         || die "$2: cannot protect $3"
     log "$2: staged ${1##*/} -> $3 (uid 10001, mode 400)"
+}
+
+cmd_deploy_key() { # $1=node-index $2=local keystore $3=local password file
+    local idx="${1:-}" kf="${2:-}" kpf="${3:-}" host cname
+    [[ "$idx" =~ ^[0-9]+$ ]] && [ "$idx" -lt "${#HOSTS[@]}" ] \
+        || die "key requires a node index 0..$(( ${#HOSTS[@]} - 1 ))"
+    [ -n "$kf" ] && [ -f "$kf" ] || die "keystore file not found: ${kf:-<empty>}"
+    [ -n "$kpf" ] && [ -f "$kpf" ] || die "password file not found: ${kpf:-<empty>}"
+    host="${HOSTS[$idx]}"
+    cname="${CNAMES[$idx]}"
+    stage_keyfile "$kf" "$host" "/data/${cname}-keystore.json"
+    stage_keyfile "$kpf" "$host" "/data/${cname}-keystore.pass"
+    log "${host} (${ADVS[$idx]}): staged validator key for ${cname}; no container started"
 }
 
 cmd_nodes() {
@@ -1094,6 +1114,7 @@ case "${1:-}" in
     down) shift; cmd_down "$@" ;;
     resync) shift; cmd_resync "$@" ;;
     up-one) shift; cmd_up_one "$@" ;;
+    key) shift; cmd_deploy_key "$@" ;;
     nodes) shift; cmd_nodes "$@" ;;
     *) usage; exit 1 ;;
 esac
