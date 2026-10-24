@@ -1096,7 +1096,7 @@ stage_keyfile() {
     # shellcheck disable=SC2029,SC2086
     scp $SSH_OPTS -q -o StrictHostKeyChecking=accept-new "$1" "${user}@${2}:${tmp}" \
         || die "$2: cannot stage $1"
-    remote "$2" "install -D -o 10001 -g 10001 -m 400 '${tmp}' '${3}'; rc=\$?; rm -f '${tmp}'; exit \$rc" \
+    remote "$2" "install -D -m 400 '${tmp}' '${3}' && chown 10001:10001 '${3}'; rc=\$?; rm -f '${tmp}'; exit \$rc" \
         || die "$2: cannot protect $3"
     log "$2: staged ${1##*/} -> $3 (uid 10001, mode 400)"
 }
