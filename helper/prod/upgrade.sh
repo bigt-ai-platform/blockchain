@@ -59,11 +59,18 @@
 # resync-order-node.md §2 for that env.
 set -euo pipefail
 
+TOPO_ENV="${TOPOLOGY_ENV:-$(cd "$(dirname "$0")" && pwd)/topology.env}"
+if [ ! -f "$TOPO_ENV" ]; then
+    echo "missing production topology file: $TOPO_ENV" >&2
+    exit 1
+fi
+. "$TOPO_ENV"
+
 SSH_USER="${SSH_USER:-root}"
 SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i ${HOME}/.ssh/oraclevpc.key}"
 # Hosts that refuse root logins (Tencent Lighthouse): host=user CSV. The same
 # map is used by prod-social.sh; sudo -n is added for non-root logins below.
-SSH_USER_MAP="${SSH_USER_MAP-hk1004.bigt.ai=ubuntu}"
+SSH_USER_MAP="${SSH_USER_MAP-hk1001.bigt.ai=ubuntu,hk1004.bigt.ai=ubuntu}"
 JUMP_HOST="${JUMP_HOST-}"
 PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 REQUIRE_AGREEMENT="${REQUIRE_AGREEMENT:-true}"

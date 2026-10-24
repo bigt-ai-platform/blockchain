@@ -115,7 +115,15 @@
 #   (loopback postgres, not remotely exploitable).
 set -euo pipefail
 
+TOPO_ENV="${TOPOLOGY_ENV:-$(cd "$(dirname "$0")" && pwd)/topology.env}"
+if [ ! -f "$TOPO_ENV" ]; then
+    echo "missing production topology file: $TOPO_ENV" >&2
+    exit 1
+fi
+. "$TOPO_ENV"
+
 SSH_USER="${SSH_USER:-root}"
+SSH_USER_MAP="${SSH_USER_MAP-hk1001.bigt.ai=ubuntu,hk1004.bigt.ai=ubuntu}"
 SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i ${HOME}/.ssh/oraclevpc.key}"
 JUMP_HOST="${JUMP_HOST-}"
 PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -152,7 +160,7 @@ L0_DB_PORTS="${L0_DB_PORTS:-}"
 L0_DB_NAMES="${L0_DB_NAMES:-}"
 DB_USERNAME="${DB_USERNAME:-root}"
 DB_PASSWORD="${DB_PASSWORD:-test1234}"
-PG_CONTAINERS="${PG_CONTAINERS:-}"
+PG_CONTAINERS="${PG_CONTAINERS:-${L0_PG_CONTAINERS:-}}"
 PG_IMAGE="${PG_IMAGE:-postgres:16}"
 KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092}"
 RUN_KAFKA="${RUN_KAFKA:-true}"
@@ -349,10 +357,29 @@ ssh_transport() {
     fi
 }
 
-remote() { # $1=host  rest=command
+map_get() { # $1=map "k=v,k=v"  $2=key → value (empty if absent)
+    local entry
+    local IFS=','
+    for entry in $1; do
+        if [ "${entry%%=*}" = "$2" ]; then printf '%s' "${entry#*=}"; return 0; fi
+    done
+}
+
+ssh_user_of() { # $1=host → ssh login user
+    local u
+    u="$(map_get "$SSH_USER_MAP" "$1")"
+    printf '%s' "${u:-$SSH_USER}"
+}
+
+remote() { # $1=host  rest=command (runs as root: via sudo for non-root logins)
     local host="$1"; shift
+    local user cmd="$*"
+    user="$(ssh_user_of "$host")"
+    if [ "$user" != root ]; then
+        cmd="sudo -n bash -c $(printf '%q' "$cmd")"
+    fi
     # shellcheck disable=SC2086
-    $(ssh_transport) "${SSH_USER}@${host}" "$*"
+    $(ssh_transport) "${user}@${host}" "$cmd"
 }
 
 host_ip() { # $1=hostname → public IP (resolves s1001.bigt.ai -> 85.214.37.95)

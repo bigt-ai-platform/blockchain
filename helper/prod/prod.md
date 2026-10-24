@@ -702,6 +702,24 @@ readiness, HTTPS, catch-up, and finalized-root agreement.
   of this rollout. Deploying it remains a separate first-deploy operation
   with validator keys, genesis funding, and Kafka topics.
 
+#### Three-site chain topology (2026-10-24)
+
+`helper/prod/topology.env` is required by `prod.sh`, `prod-order.sh`,
+`prod-prediction.sh`, `prod-social.sh`, and `upgrade.sh`. It defines one node
+per chain on s1001, one on s2001, and one on the chain-specific HK host:
+
+| Chain | s1001 | s2001 | HK |
+|---|---|---|---|
+| L0 | eu1 | eu2 | hk1003 (`hk1.bigtangle.org`) |
+| ORDER | ordereu1 | ordereu2 | hk1004 (`orderhk1.bigtangle.org`) |
+| SOCIAL | socialeu1 | socialeu2 | hk1001 (`socialhk1.bigtangle.org`) |
+| PREDICTION | predicteu1 | predicteu2 | hk1002 (`predicthk1.bigtangle.org`) |
+
+The file also pins per-node containers, API ports, database names, PostgreSQL
+containers, and P2P/gossip ports. `SSH_USER_MAP` maps hk1001/hk1004 to
+`ubuntu`; they run privileged commands through `sudo -n`. hk1002/hk1003 use
+root. The scripts fail fast if `topology.env` is missing.
+
 ### Open hardening items
 
 - `eu3.bigtangle.org` was missing (NXDOMAIN) until 2026-09-11 — record

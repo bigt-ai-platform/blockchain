@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# prod-social.sh — deploy l1-social-server on s1001 + s2001 + hk1004 (bigt.ai).
+# prod-social.sh — deploy l1-social-server on s1001 + s2001 + hk1001 (bigt.ai).
 #
 # One container per host (--network host), each with its own SOCIAL-chain
 # database on the host's local postgres. The instances sync from a same-chain
@@ -10,9 +10,9 @@
 # reverse-proxies to the local server bound on 127.0.0.1:SOCIAL_PORT:
 #   s1001.bigt.ai   →  https://socialeu1.bigtangle.org/
 #   s2001.bigt.ai   →  https://socialeu2.bigtangle.org/
-#   hk1004.bigt.ai  →  https://socialhk1.bigtangle.org/   (attest-only validator,
-#                      Tencent Lighthouse 2C4G shared with a MinIO pool node:
-#                      ssh as ubuntu+sudo, own social-pg, -Xmx1500m)
+#   hk1001.bigt.ai  →  https://socialhk1.bigtangle.org/   (attest-only validator,
+#                      Tencent Lighthouse 2C4G: ssh as ubuntu+sudo, own social-pg,
+#                      -Xmx1200m)
 # Requires the system Caddy on each host (main Caddyfile imports
 # Caddyfile.d/*.caddy, reload via `systemctl reload caddy`).
 #
@@ -33,8 +33,9 @@
 #
 # Env overrides:
 #   SSH_USER SSH_OPTS JUMP_HOST, SOCIAL_HOSTS (default
-#     "s1001.bigt.ai,s2001.bigt.ai,hk1004.bigt.ai"),
-#   SSH_USER_MAP (comma list of host=user, default "hk1004.bigt.ai=ubuntu";
+#     "s1001.bigt.ai,s2001.bigt.ai,hk1001.bigt.ai"),
+#   SSH_USER_MAP (comma list of host=user, default
+#     "hk1001.bigt.ai=ubuntu,hk1004.bigt.ai=ubuntu";
 #     unlisted hosts use SSH_USER). Non-root users run every remote command
 #     through `sudo -n` (passwordless sudo required),
 #   SOCIAL_ADVERTISED (default
@@ -64,14 +65,14 @@
 #   PG_CONTAINERS (optional comma list parallel to SOCIAL_HOSTS pinning the
 #     postgres container per host; wins over PG_CONTAINER_MAP),
 #   PG_CONTAINER_MAP (host=container list, default
-#     "s1001.bigt.ai=social-pg,s2001.bigt.ai=l0-pg,hk1004.bigt.ai=social-pg";
+#     "s1001.bigt.ai=social-pg,s2001.bigt.ai=l0-pg,hk1001.bigt.ai=social-pg";
 #     hosts in neither list auto-detect the first postgres container, which is
 #     unreliable on shared hosts),
 #   PG_AUTOCREATE (default true — when the PINNED postgres container does not
 #     exist at all and nothing listens on DB_PORT, create it like s1001's
 #     social-pg: PG_IMAGE (default postgres:16), --network host, localhost-only,
 #     data in /data/<container>),
-#   SOCIAL_XMX_MAP (host=heap list, default "hk1004.bigt.ai=1500m"; replaces
+#   SOCIAL_XMX_MAP (host=heap list, default "hk1001.bigt.ai=1200m"; replaces
 #     -Xmx in JAVA_OPTS for every node on that host),
 #   L0_REQUESTER (LEGACY single-value override of the per-host requester —
 #     DEPRECATED: default requester is the peer SOCIAL node, see below),
@@ -91,20 +92,27 @@
 #   KAFKA_BOOTSTRAP (default the 3 prod mirrors), SERVER_APIKEY, JAVA_OPTS.
 set -euo pipefail
 
+TOPO_ENV="${TOPOLOGY_ENV:-$(cd "$(dirname "$0")" && pwd)/topology.env}"
+if [ ! -f "$TOPO_ENV" ]; then
+    echo "missing production topology file: $TOPO_ENV" >&2
+    exit 1
+fi
+. "$TOPO_ENV"
+
 SSH_USER="${SSH_USER:-root}"
 SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i ${HOME}/.ssh/oraclevpc.key}"
 JUMP_HOST="${JUMP_HOST-}"
 # Tencent Lighthouse boxes refuse root logins; they are reached as ubuntu with
 # passwordless sudo (pm/check/newserver/tc.sh provisioning convention).
-SSH_USER_MAP="${SSH_USER_MAP-hk1004.bigt.ai=ubuntu}"
+SSH_USER_MAP="${SSH_USER_MAP-hk1001.bigt.ai=ubuntu,hk1004.bigt.ai=ubuntu}"
 
-SOCIAL_HOSTS="${SOCIAL_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,hk1004.bigt.ai}"
+SOCIAL_HOSTS="${SOCIAL_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,hk1001.bigt.ai}"
 SOCIAL_ADVERTISED="${SOCIAL_ADVERTISED:-socialeu1.bigtangle.org,socialeu2.bigtangle.org,socialhk1.bigtangle.org}"
 SOCIAL_IMAGE="${SOCIAL_IMAGE:-ghcr.io/bigt-ai-platform/l1-social-server}"
-# Pin the latest versioned GH container tag (2026-10-24: 0.6.85; 0.6.83
+# Pin the latest versioned GH container tag (2026-10-24: 0.6.86; 0.6.83
 # introduced the CROSSTANGLE mint rule active at DAG height 175000, and older
 # tags would fork off); override to roll forward.
-IMAGE_TAG="${IMAGE_TAG:-0.6.85}"
+IMAGE_TAG="${IMAGE_TAG:-0.6.86}"
 CONTAINER="${CONTAINER:-l1-social-server}"
 SOCIAL_PORT="${SOCIAL_PORT:-8091}"
 # Bind loopback only: the public entrypoint is Caddy (TLS). This keeps the
@@ -133,15 +141,15 @@ DB_PASSWORD="${DB_PASSWORD:-test1234}"
 # Per-host postgres pinning. PG_CONTAINERS (CSV parallel to SOCIAL_HOSTS)
 # wins; otherwise PG_CONTAINER_MAP pins by host name (robust to any
 # SOCIAL_HOSTS override). Default matches the live inventory (prod.md §10):
-# s1001 dedicated social-pg, s2001 shared l0-pg, hk1004 its own social-pg.
+# s1001 dedicated social-pg, s2001 shared l0-pg, hk1001 its own social-pg.
 # s1001 runs 8 pg containers, so auto-detect (first postgres container) picks
 # the wrong DB — keep every host pinned.
 PG_CONTAINERS="${PG_CONTAINERS:-}"
-PG_CONTAINER_MAP="${PG_CONTAINER_MAP-s1001.bigt.ai=social-pg,s2001.bigt.ai=l0-pg,hk1004.bigt.ai=social-pg}"
+PG_CONTAINER_MAP="${PG_CONTAINER_MAP-${SOCIAL_PG_CONTAINER_MAP:-s1001.bigt.ai=social-pg,s2001.bigt.ai=l0-pg,hk1001.bigt.ai=social-pg}}"
 PG_AUTOCREATE="${PG_AUTOCREATE:-true}"
 PG_IMAGE="${PG_IMAGE:-postgres:16}"
 # Small hosts get a smaller heap (hk1004: 3 GB RAM shared with MinIO + pg).
-SOCIAL_XMX_MAP="${SOCIAL_XMX_MAP-hk1004.bigt.ai=1500m}"
+SOCIAL_XMX_MAP="${SOCIAL_XMX_MAP-hk1001.bigt.ai=1200m}"
 # Per-host SOCIAL block-sync requester (CSV parallel to SOCIAL_HOSTS). Default:
 # nodes 0 and 1 point at each other's public URL and every further node
 # points at node 0 — the SOCIAL nodes must reconcile against a same-chain
