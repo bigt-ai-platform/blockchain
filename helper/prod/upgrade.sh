@@ -19,8 +19,10 @@
 #      == pulled image ID on that host);
 #   4. wait until the node catches back up to its pre-restart chainlength
 #      and finalized length (poll 10 s, up to ~15 min).
-# After each chain: `<script> status` plus a finalized-root agreement check
-# across its nodes (one mesh, one finalized root).
+# Before a chain rolls, all nodes must already agree on one finalized root.
+# After each node, its finalized root must still equal that pre-roll root;
+# a mismatch aborts before the next node is touched. After each chain the
+# full finalized-root agreement check runs again.
 #
 # A bare `<script> up` restarts every node of a chain at once — that is the
 # downtime path. This script never calls it.
@@ -65,6 +67,7 @@ SSH_USER_MAP="${SSH_USER_MAP-hk1004.bigt.ai=ubuntu}"
 JUMP_HOST="${JUMP_HOST-}"
 PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 REQUIRE_AGREEMENT="${REQUIRE_AGREEMENT:-true}"
+EXPECTED_ROOT="NA"
 
 log() { echo "[upgrade] $*"; }
 die() { echo "[upgrade] FAIL: $*" >&2; exit 1; }
@@ -250,6 +253,17 @@ upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
     IMAGE_TAG="$tag" "$script" up-one "$idx"
     check_image "$host" "$cname" "$image" "$tag" "$label"
     wait_catchup "$host" "$port" "$pre_cl" "$pre_fin" "$label"
+    if [ "${EXPECTED_ROOT:-NA}" != "NA" ]; then
+        local post="" post_cl="" post_fin="" post_root=""
+        post="$(node_json "$host" "$port")" \
+            || die "${label}: getChainNumber unreadable after restart — aborting before further nodes"
+        read -r post_cl post_fin post_root <<< "$(parse_heights "$post")" || true
+        [ -n "$post_root" ] \
+            || die "${label}: cannot read finalized root after restart — aborting before further nodes"
+        [ "$post_root" = "$EXPECTED_ROOT" ] \
+            || die "${label}: finalized root changed after restart (${post_root} != ${EXPECTED_ROOT}) — aborting before further nodes"
+        log "${label}: finalized root preserved (${post_root})"
+    fi
 }
 
 check_agreement() { # $1=script $2=label — one mesh, one finalized root
@@ -269,7 +283,8 @@ check_agreement() { # $1=script $2=label — one mesh, one finalized root
     total="$(printf '%b' "$roots" | grep -c . || true)"
     na="$(printf '%b' "$roots" | awk '{print $1}' | grep -c '^NA$' || true)"
     if [ "$na" -eq "$total" ]; then
-        log "WARN ${label}: chain exposes no finalized root (e.g. L1 order/prediction) — skipping finalized-root agreement; verify chain progress manually"
+        EXPECTED_ROOT="NA"
+        log "WARN ${label}: chain exposes no finalized root (e.g. L1 prediction) — skipping finalized-root gate; verify chain progress manually"
         return 0
     fi
     if [ "$na" -gt 0 ]; then
@@ -279,9 +294,10 @@ check_agreement() { # $1=script $2=label — one mesh, one finalized root
     n="$(printf '%b' "$roots" | awk '{print $1}' | sort -u | grep -c . || true)"
     if [ "$n" -gt 1 ]; then
         printf '%b' "$roots" >&2
-        die "${label}: ${n} distinct finalized roots after upgrade — mesh diverged, escalate (bug.md), do not continue"
+        die "${label}: ${n} distinct finalized roots — mesh diverged, escalate (bug.md), do not continue"
     fi
-    log "${label}: finalized roots agree ($(printf '%b' "$roots" | awk '{print $1}' | sort -u))"
+    EXPECTED_ROOT="$(printf '%b' "$roots" | awk '{print $1}' | sort -u)"
+    log "${label}: finalized roots agree (${EXPECTED_ROOT})"
 }
 
 # ---- chain driver -----------------------------------------------------------
@@ -297,6 +313,13 @@ upgrade_chain() { # $1=chain $2=script $3=tag $4=order (asc|desc)
         log "WARN ${chain}: ALLOW_NO_VALIDATOR=true — nodes may return as non-validators"
     elif [ "$chain" = "l0" ] && [ "${POS_DUTY:-true}" != "true" ]; then
         need_keys=false
+    fi
+    if [ "$REQUIRE_AGREEMENT" = "true" ]; then
+        log "=== chain ${chain}: pre-roll finalized-root compatibility gate"
+        check_agreement "$script" "$chain"
+    else
+        EXPECTED_ROOT="NA"
+        log "WARN ${chain}: REQUIRE_AGREEMENT=false — skipping the pre-roll finalized-root gate"
     fi
     mapfile -t lines < <("$script" nodes)
     [ "${#lines[@]}" -ge 1 ] || die "${chain}: no nodes listed by ${script} nodes"

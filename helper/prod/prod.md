@@ -678,6 +678,11 @@ still emits `SlotData2` from the configured compact height. SOCIAL's 205000
 activation keeps its own higher floor. A cleared eu1 database now replays the
 historical JSON beacons and advances past both former failure heights.
 
+`upgrade.sh` also has a pre-roll finalized-root compatibility gate. Before a
+chain is touched, every node must already agree on one finalized root. After
+each node restarts and catches up, its finalized root must still match that
+pre-roll root; a mismatch aborts before the next node is restarted.
+
 #### image upgrade to 0.6.84 (2026-10-24)
 
 `0.6.84` images were built from `main` at `3f744e215` and pushed for all
