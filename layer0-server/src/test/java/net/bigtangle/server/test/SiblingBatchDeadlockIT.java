@@ -1,5 +1,6 @@
 package net.bigtangle.server.test;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -28,25 +29,22 @@ import net.bigtangle.wallet.FreeStandingTransactionOutput;
 import net.bigtangle.wallet.Wallet;
 
 /**
- * Reproduces the sibling-batch-block deadlock in
- * {@code ServiceBaseConfirmation.addAllUnconfirmedBlocks} and verifies the fix.
+ * Regression guard for the sibling-batch-block deadlock handling in
+ * {@code ServiceBaseConfirmation.addAllUnconfirmedBlocks}.
  *
  * <p>The shared kafka mempool lets 2+ nodes drain the SAME transactions into
  * SIBLING batch blocks (each with a different parent, all spending the same
- * inputs). Under PER_NODE_PG=1 the reference sweep rejected EVERY sibling via
- * {@code hasSpentInputs} but only collected {@code duplicatePoint} rejections
- * into {@code conflictingSiblings}. When every candidate was rejected by
- * {@code hasSpentInputs} (the sibling storm), the deadlock-break never fired,
- * the beacon carried 0 references, and every transaction stayed BATCHED forever
- * (measured 0/148 and 0/2000 confirmed).
+ * inputs). A first fix referenced one of them from the deadlock-break path even
+ * when the shared outpoint was already spent by a block on the CONFIRMED chain.
+ * That beacon is invalid (the referenced block double-spends confirmed state),
+ * so every proposal was rejected and the confirmed chain froze (the live wedge
+ * documented in {@code addAllUnconfirmedBlocks}).
  *
- * <p>Scenario reproduced here: one batch block (the "winner twin") confirmed
- * and spent the shared genesis UTXO; two later siblings re-spend it. The sweep
- * rejects BOTH siblings via {@code hasSpentInputs} (their input is already
- * spent by a positive-chainlength block), so without the fix {@code added=0}
- * and the deadlock-break never fires. The fix collects {@code hasSpentInputs}-
- * rejected candidates into {@code conflictingSiblings} so the deadlock-break
- * references exactly one.
+ * <p>Scenario here: one batch block (the "winner twin") confirmed and spent the
+ * shared genesis UTXO; two later siblings re-spend it. {@code hasSpentInputs}
+ * must reject both, and the deadlock-break must NOT reference either of them —
+ * {@code refs=0} is a valid beacon and lets the chain advance, while the
+ * siblings are dropped once the winner's spend is confirmed.
  */
 public class SiblingBatchDeadlockIT extends AbstractIntegrationTest {
 
@@ -92,7 +90,7 @@ public class SiblingBatchDeadlockIT extends AbstractIntegrationTest {
 	}
 
 	@Test
-	public void testSiblingBatchDeadlockReferenced() throws Exception {
+	public void testConfirmedChainConflictIsNeverReferenced() throws Exception {
 		// The conflict cache is a static ThreadLocal shared across the Spring
 		// context; a previous test's resolution must not leak a stale NoConflict
 		// for this outpoint.
@@ -120,9 +118,29 @@ public class SiblingBatchDeadlockIT extends AbstractIntegrationTest {
 		// The WINNER TWIN confirmed and spent the shared genesis UTXO (positive
 		// chainlength). Both siblings now re-spend an already-spent outpoint, so
 		// hasSpentInputs rejects them — the deadlock precondition.
-		Block winner = makeRewardBlock();
+		//
+		// Suppress the reference sweep while creating the winner: otherwise that
+		// sweep references one of the just-created siblings and confirms it,
+		// leaving nothing for the test's own sweep to evaluate (the original
+		// version of this test silently did that).
+		String previousReferenceAll = System.getProperty("pos.referenceAllBlocks");
+		System.setProperty("pos.referenceAllBlocks", "false");
+		Block winner;
+		try {
+			winner = makeRewardBlock();
+		} finally {
+			if (previousReferenceAll == null) {
+				System.clearProperty("pos.referenceAllBlocks");
+			} else {
+				System.setProperty("pos.referenceAllBlocks", previousReferenceAll);
+			}
+		}
 		Sha256Hash winnerHash = winner != null ? winner.getHash() : base.getHash();
-		store.updateBlockEvaluationChainlength(winnerHash, 1000L);
+		// Any positive chainlength marks the spender as confirmed for
+		// hasSpentInputs. A huge value here would push the reward cutoff above
+		// the siblings and hide them from the sweep entirely (the original test
+		// did that and silently scanned 0 candidates).
+		store.updateBlockEvaluationChainlength(winnerHash, 1L);
 		store.updateTransactionOutputSpent(op.getBlockHash(), op.getTxHash(), op.getIndex(), true, winnerHash);
 		store.commitDatabaseBatchWrite();
 		// The sweep reads the @Cacheable("utxos") cache, not the DB directly; a
@@ -136,15 +154,18 @@ public class SiblingBatchDeadlockIT extends AbstractIntegrationTest {
 		net.bigtangle.server.service.base.ServiceBaseConfirmation.clearConflictCache();
 		ServiceBaseConnect probe = new ServiceBaseConnect(serverConfiguration, networkParameters,
 				cacheBlockService, jsonmapper);
+		// Probe sibling B only: hasSpentInputs parks the block it rejects
+		// (solid=-1), which also removes it from the sweep's candidate query.
+		// Sibling A must stay visible so the sweep itself performs the
+		// rejection under test.
 		BlockWrap wrapB = store.getBlockWraps(List.of(hashB)).get(0);
-		boolean spent = probe.hasSpentInputs(Set.of(wrapB), true, store);
-		log.info("hasSpentInputs(siblingB) after winner-spend = {} (must be true to reproduce the deadlock)", spent);
-		assertTrue(spent, "the winner spend must make hasSpentInputs reject the sibling — deadlock precondition");
+		boolean spentB = probe.hasSpentInputs(Set.of(wrapB), true, store);
+		log.info("hasSpentInputs(siblingB) after winner-spend = {} (must be true to reproduce the deadlock)", spentB);
+		assertTrue(spentB, "the winner spend must make hasSpentInputs reject the sibling — deadlock precondition");
 
 		// Run the reference sweep exactly like the beacon proposal does.
 		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
 				cacheBlockService, jsonmapper);
-		long prevChainLength = store.getRewardChainLength(cacheBlockService.getMaxConfirmedReward(store).getBlockHash());
 		long cutoffheight = serviceBase.getRewardCutoffHeight(
 				cacheBlockService.getMaxConfirmedReward(store).getBlockHash(), store);
 		List<BlockType> ordertypes = new ArrayList<>();
@@ -165,18 +186,35 @@ public class SiblingBatchDeadlockIT extends AbstractIntegrationTest {
 		ordertypes.add(BlockType.BLOCKTYPE_EVM_DEPLOY);
 		ordertypes.add(BlockType.BLOCKTYPE_EVM_CALL);
 
-		Set<BlockWrap> blocks = new HashSet<>();
-		serviceBase.dagBlockHashesFrom(blocks, serviceBase.getBlockWrap(base.getHash(), store), cutoffheight,
-				prevChainLength, ordertypes, true, true, store);
-		serviceBase.addAllUnconfirmedBlocks(blocks, cutoffheight, ordertypes, true, store);
+		// The sweep must actually see the valid candidate. (Passing a
+		// pre-populated reference set would make every candidate hit
+		// skipExisting and the conflict gate would never be evaluated — the
+		// original version of this test did exactly that.)
+		List<Sha256Hash> sweepCandidates = store.hashesFromNonChainHeigth(cutoffheight);
+		log.info("cutoff={} sweep candidates={} hasA={} hasB={} clA={} clB={}",
+				cutoffheight, sweepCandidates.size(), sweepCandidates.contains(hashA), sweepCandidates.contains(hashB),
+				store.getBlockEvaluationsByhashs(hashA).getChainlength(),
+				store.getBlockEvaluationsByhashs(hashB).getChainlength());
+		// Sibling B is attached to sibling A's branch, so the store marks it
+		// solid=-1 (invalid orphan) and the sweep's query excludes it. Sibling A
+		// is the valid candidate the guard must reject; that is enough to prove
+		// the confirmed-chain conflict is never referenced.
+		assertTrue(sweepCandidates.contains(hashA),
+				"the valid sibling must be a non-chain candidate above the cutoff");
+		Set<BlockWrap> references = new HashSet<>();
+		serviceBase.addAllUnconfirmedBlocks(references, cutoffheight, ordertypes, true, store);
 
-		boolean referencedA = blocks.stream().anyMatch(w -> w.getBlockHash().equals(hashA));
-		boolean referencedB = blocks.stream().anyMatch(w -> w.getBlockHash().equals(hashB));
-		log.info("sweep referenced siblingA={} siblingB={} (total refs={})", referencedA, referencedB, blocks.size());
-		assertTrue(referencedA || referencedB,
-				"the sweep must reference at least ONE sibling batch block so its transactions confirm — "
-						+ "before the fix it referenced none and stranded the tx BATCHED forever");
-		assertTrue(!(referencedA && referencedB),
-				"exactly ONE sibling must win (both reference the same spend would double-spend the beacon)");
+		boolean referencedA = references.stream().anyMatch(w -> w.getBlockHash().equals(hashA));
+		boolean referencedB = references.stream().anyMatch(w -> w.getBlockHash().equals(hashB));
+		log.info("sweep candidates={} refs={} referenced siblingA={} siblingB={}",
+				sweepCandidates.size(), references.size(), referencedA, referencedB);
+		assertFalse(referencedA,
+				"a sibling that double-spends the CONFIRMED chain must never be referenced "
+						+ "(the beacon would be rejected and freeze the chain)");
+		assertFalse(referencedB,
+				"a sibling that double-spends the CONFIRMED chain must never be referenced "
+						+ "(the beacon would be rejected and freeze the chain)");
+		assertTrue(references.isEmpty(),
+				"refs=0 is the correct liveness-safe outcome when every candidate conflicts with confirmed state");
 	}
 }

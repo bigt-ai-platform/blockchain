@@ -373,6 +373,13 @@ public abstract class AbstractIntegrationTest {
 
 		store.resetStore();
 		mempoolService.clear();
+		// The wallet caches outpoints it spent in unconfirmed submissions to
+		// avoid double-spending them; those spends do not exist on the reset
+		// chain, so a reused wallet must forget them or every later payment
+		// sees an empty output list (RewardService2Test resets mid-test).
+		if (wallet != null) {
+			wallet.clearPendingSpentInputs();
+		}
 		// Genesis block must exist for PoS + HTTP endpoints
 		Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
 		genesis.setLastMiningRewardBlock(0);
@@ -386,6 +393,12 @@ public abstract class AbstractIntegrationTest {
 		cacheBlockService.evictAllTransactionOutputs();
 		cacheBlockService.evictApproverHashes();
 		net.bigtangle.server.service.base.ServiceBaseCheck.clearVerificationCaches();
+		// The scheduled HeathCheckService can observe the transient
+		// "relation settings does not exist" while resetStore() drops/recreates
+		// the tables and mark the server not-ready. Re-assert readiness after the
+		// schema is whole again (tests that reset mid-test would otherwise get
+		// "service is not ready" on their next submit).
+		serverConfiguration.setServiceReady(true);
 
 	}
 
@@ -407,24 +420,31 @@ public abstract class AbstractIntegrationTest {
 		if (bigUtxos.isEmpty()) {
 			throw new InsufficientMoneyException(new Coin(amount, NetworkParameters.BIGTANGLE_TOKENID) + " outputs size= 0");
 		}
+		Coin sendAmount = new Coin(amount, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin required = sendAmount.add(Coin.FEE_DEFAULT);
 		Coin total = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
 		Transaction tx = new Transaction(networkParameters);
 		tx.setVersion(PQConstants.TX_PQ_VERSION);
-		Coin sendAmount = new Coin(amount, NetworkParameters.BIGTANGLE_TOKENID);
 		PQKey walletKey = wallet.walletKeys(null).get(0);
 		for (FreeStandingTransactionOutput co : bigUtxos) {
 			tx.addInput(co.getUTXO().getBlockHash(), co);
 			tx.getInputs().get(tx.getInputs().size()-1).getOutpoint().connectedOutput = co;
 			total = total.add(co.getValue());
-			tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, sendAmount, beneficiary));
-			Coin change = total.subtract(sendAmount).subtract(Coin.FEE_DEFAULT);
-			if (!change.isNegative()) {
-				tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, change, walletKey));
+			if (total.getValue().compareTo(required.getValue()) >= 0) {
 				break;
 			}
 		}
-		if (total.getValue().compareTo(sendAmount.getValue()) < 0) {
-			throw new InsufficientMoneyException(sendAmount + " outputs size= " + bigUtxos.size());
+		// The fee is paid by the input/change difference. Selecting inputs that
+		// only cover the send amount used to submit a zero-fee transaction
+		// (NoFeeException) whenever the shuffled candidate order put an exact
+		// match first; require send+fee up front.
+		if (total.getValue().compareTo(required.getValue()) < 0) {
+			throw new InsufficientMoneyException(required + " outputs size= " + bigUtxos.size());
+		}
+		tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, sendAmount, beneficiary));
+		Coin change = total.subtract(required);
+		if (!change.isNegative() && change.getValue().signum() > 0) {
+			tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, change, walletKey));
 		}
 		wallet.signTransaction(tx, null);
 		wallet.submitTransaction(tx);

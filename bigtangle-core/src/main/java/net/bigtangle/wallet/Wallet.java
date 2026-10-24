@@ -230,6 +230,21 @@ public class Wallet extends WalletBase {
 		}
 	}
 
+	/**
+	 * Forget the outpoints recorded as spent by unconfirmed submissions.
+	 *
+	 * <p>The pending set exists to prevent a back-to-back submission from
+	 * re-selecting an outpoint the server's mempool does not track yet. It is
+	 * only valid for the chain state that produced it: after the server store is
+	 * reset/replaced (test fixtures, or a reconnecting wallet pointed at a fresh
+	 * node) the recorded outpoints are spendable again. Without this the wallet
+	 * silently filters out every real output and fails with
+	 * {@code InsufficientMoneyException}.
+	 */
+	public void clearPendingSpentInputs() {
+		pendingSpentKeys.clear();
+	}
+
 	// All Spend Candidates as List<UTXO>
 	public List<UTXO> calculateAllSpendCandidatesUTXO(KeyParameter aesKey, boolean multisigns) throws IOException {
 

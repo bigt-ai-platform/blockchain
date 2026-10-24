@@ -1473,6 +1473,28 @@ public class PoSTest extends AbstractIntegrationTest {
         blockGraph.confirmDo(store);
     }
 
+    /**
+     * Grow the confirmed reward chain until {@code epoch}'s boundary is strictly
+     * below the tip. {@code ValidatorDutyService.attest} deliberately abstains
+     * while the chain is still in epoch 0 (a 0-&gt;0 link is degenerate and would
+     * be refused by the signing guard), so a test that wants to exercise the
+     * restart/slashing protection must first give the chain a signable
+     * source-&gt;target epoch link.
+     */
+    private void advanceChainPastEpoch(long epoch) throws Exception {
+        long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+        long requiredChainLength = epoch * slotsPerEpoch + 1;
+        long safetyLimit = requiredChainLength + 64;
+        long made = 0;
+        while (cacheBlockService.getMaxConfirmedReward(store).getChainLength() < requiredChainLength) {
+            makeRewardBlock();
+            if (++made > safetyLimit) {
+                throw new IllegalStateException("chain did not reach chainlength " + requiredChainLength
+                        + " after " + made + " reward blocks");
+            }
+        }
+    }
+
     @Test
     public void testProposalEquivocationSlashing() throws Exception {
         seedValidatorWithBeaconParent();
@@ -1561,6 +1583,10 @@ public class PoSTest extends AbstractIntegrationTest {
     @Test
     public void testDutyProtectionAcrossRestart() throws Exception {
         seedValidatorWithBeaconParent();
+        // A 1-block chain is still epoch 0, where attest() must abstain (the
+        // 0->0 link is degenerate). Advance past the epoch-1 boundary so the
+        // duty actually signs and its slashing record exists to restore.
+        advanceChainPastEpoch(1);
         validatorDutyService.setValidatorKey(validatorKey);
 
         validatorDutyService.performDuty();
