@@ -6,16 +6,16 @@ of truth is the SOCIAL chain, not one operator's Kafka topic and database.
 
 ## 1. Today
 
-* dai never writes to l1-social. Records go to the graph-indexer `/events`
+- dai never writes to l1-social. Records go to the graph-indexer `/events`
   endpoint and Kafka `social.v1`; the operator's indexer database is the
   authority (`../dai/services/graph-indexer/src/store.ts`).
-* l1-social is used only for BIG payments (feed-api `/chain/*` relay) and
+- l1-social is used only for BIG payments (feed-api `/chain/*` relay) and
   settlement balance checks (`graph-indexer/src/settlement.ts`).
-* Record ids are random (`randomTxid()`), not chain tx hashes.
-* Records carry an author signature (`sig`); it is required only for chat and
+- Record ids are random (`randomTxid()`), not chain tx hashes.
+- Records carry an author signature (`sig`); it is required only for chat and
   group types (`recordSigRequired`), optional for the rest
   (`graph-indexer/src/records.ts`).
-* l1-social has a group gate (`SocialGroupStore`) that runs at submission, is
+- l1-social has a group gate (`SocialGroupStore`) that runs at submission, is
   never fed by dai, and drops its tables on every start.
 
 ## 2. What goes on chain
@@ -24,32 +24,32 @@ Rule: on chain only what needs a single agreed order, carries value or
 ownership, or must be verifiable by every operator. Never private data
 (the chain is permanent; dai chat keys are P-256, not post-quantum).
 
-| Category | Record types | Why on chain |
-|---|---|---|
-| Identity and keys | `username`, `profile` (content hash only), `rekey`, `chatkey` | Usernames must be unique; everyone must agree on current keys |
-| Groups | `group-create`, `-join`, `-leave`, `-request`, `-request-decline`, `-invite`, `-kick`, `-add-admin`, `-remove-admin`, `-transfer`, `-settings`, `-dissolve`; `-rename`, `-description`, `-announcement`, `-photo`, `-avatar`, `-display-name` as content-hash anchors | Permissions depend on current state and order |
-| Social graph | `follow`, `unfollow`, `block`, `unblock` | Needed to rebuild feeds without the operator |
-| Value and ownership | `payout`, `pledge`, `campaign`, `campaign-update`, `campaign-milestone`, `subscription-plan`, `subscription`, `payment-request`, `contract`, `ip-register`, `ip-license`, `ip-transfer`, `market-product`, `market-intent` | Money and transfers need consensus |
-| Attestations | `kyc-attestation` (attester signature + hash, no personal data), `git-repo`, `worklog`, `project`, `project-application` | Claims that payouts and reputation depend on |
+| Category            | Record types                                                                                                                                                                                                                                                          | Why on chain                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Identity and keys   | `username`, `profile` (content hash only), `rekey`, `chatkey`                                                                                                                                                                                                         | Usernames must be unique; everyone must agree on current keys |
+| Groups              | `group-create`, `-join`, `-leave`, `-request`, `-request-decline`, `-invite`, `-kick`, `-add-admin`, `-remove-admin`, `-transfer`, `-settings`, `-dissolve`; `-rename`, `-description`, `-announcement`, `-photo`, `-avatar`, `-display-name` as content-hash anchors | Permissions depend on current state and order                 |
+| Social graph        | `follow`, `unfollow`, `block`, `unblock`                                                                                                                                                                                                                              | Needed to rebuild feeds without the operator                  |
+| Value and ownership | `payout`, `pledge`, `campaign`, `campaign-update`, `campaign-milestone`, `subscription-plan`, `subscription`, `payment-request`, `contract`, `ip-register`, `ip-license`, `ip-transfer`, `market-product`, `market-intent`                                            | Money and transfers need consensus                            |
+| Attestations        | `kyc-attestation` (attester signature + hash, no personal data), `git-repo`, `worklog`, `project`, `project-application`                                                                                                                                              | Claims that payouts and reputation depend on                  |
 
 Borderline, decide per feature: `space-access` (on chain if spaces are shared
 across operators), `chat-commitment` (a hash, can be anchored).
 
 ## 3. What stays off chain
 
-* **Posts:** `post-anchor`, `post-retract`, `repost`. Signed records carried
+- **Posts:** `post-anchor`, `post-retract`, `repost`. Signed records carried
   by Kafka `social.v1` and replicated between operators' indexers; bodies and
   media in MinIO addressed by CID. The author signature becomes mandatory so
   any operator can verify authorship and retractions without trusting the
   relay.
-* **Reactions:** `like`, `dislike` (high volume, low value; signed records,
+- **Reactions:** `like`, `dislike` (high volume, low value; signed records,
   optionally anchored in periodic batches by Merkle root).
-* **Messaging:** `message`, `message-retract`, `whatsapp`, `sms`, `mobile`,
+- **Messaging:** `message`, `message-retract`, `whatsapp`, `sms`, `mobile`,
   `mls-keypackage`.
-* **Assistant data:** `dai-memory`, `dai-fact`, `dai-knowledge`, `dai-state`,
+- **Assistant data:** `dai-memory`, `dai-fact`, `dai-knowledge`, `dai-state`,
   `dai-task`, `agent-session`, `skill-install`, `skill-remove`,
   `calendar-event`.
-* **Derived data:** counts, embeddings, translations, view/read events,
+- **Derived data:** counts, embeddings, translations, view/read events,
   notifications.
 
 ## 4. Chain changes (l1-social)
@@ -101,10 +101,10 @@ With the SOCIAL reset (`plan/social-migration.md`), the new chain enables
 these rules from genesis. Existing dai state for on-chain types is exported
 from Kafka `social.v1` / the indexer database and imported once:
 
-* Records with an author `sig` keep it and stay independently verifiable.
-* Records without one are imported as operator-attested (marked as such),
+- Records with an author `sig` keep it and stay independently verifiable.
+- Records without one are imported as operator-attested (marked as such),
   until their authors re-sign.
-* Group state after import must equal the indexer's current
+- Group state after import must equal the indexer's current
   `groups` / `group_members` / `group_tombstones`.
 
 ## 7. Order of work
