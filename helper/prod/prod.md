@@ -660,6 +660,24 @@ this is a rolling image upgrade, not a reset. Verify afterwards with each
 script's `status` plus chain/finality agreement across nodes before
 considering the upgrade done.
 
+#### SlotData cold-sync fix in 0.6.85 (2026-10-24)
+
+0.6.84 shipped `Layer0Params.compactSlotDataHeight() = 0`, so
+`ServiceBaseCheck` required `SlotData2` for every L0 height. Historical L0
+blocks carry the original JSON `SlotData`, which broke two paths:
+
+- eu1 rejected block `395da0af…` (height 160343) after its rolling restart and
+  looped on `Reorg reconnect failed`.
+- A fresh `layer0` database could not cold-sync: it failed at height ~8293 with
+  `beacon ... must carry SlotData2`.
+
+0.6.85 adds `NetworkParameters.legacySlotDataAcceptedBelowHeight()`:
+validation accepts either encoding below the compatibility floor
+(`max(compactSlotDataHeight, 180000)`; L0 explicitly 180000), while the writer
+still emits `SlotData2` from the configured compact height. SOCIAL's 205000
+activation keeps its own higher floor. A cleared eu1 database now replays the
+historical JSON beacons and advances past both former failure heights.
+
 #### image upgrade to 0.6.84 (2026-10-24)
 
 `0.6.84` images were built from `main` at `3f744e215` and pushed for all
