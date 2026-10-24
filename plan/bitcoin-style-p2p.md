@@ -202,20 +202,26 @@ optional.
 - [x] **P1 — Protocol skeleton.** Bitcoin header, `version/verack/ping`,
       per-chain magic, genesis-bound handshake, self-connection rejection,
       max-message cap. `net.bigtangle.p2p.wire`, tests green.
-- [x] **P2 — Discovery.** `AddrMan`, `addr`/`getaddr`, seeds + bootnodes.
-      Open: service bits/pruned length, persistence.
+- [x] **P2 — Discovery.** `AddrMan`, `addr`/`getaddr`, seeds + bootnodes,
+      service bits + pruned floor in `version`/`addr`, checkpoint-aware
+      `syncCandidates`. Open: addrman persistence.
 - [~] **P3 — Block relay + DAG sync.** Done: `inv`/`getdata`/`block`,
-      multi-hop relay, orphan pool. Open: beacon-chain-first sync, referenced
-      blocks via `getdata`, finalized-checkpoint peer filter.
+      multi-hop relay, orphan pool, `getheaders`/`headers` beacon index and
+      `beaconHeadersAfter`, finalized-checkpoint peer filter. Open: the sync
+      service that requests referenced blocks via `getdata` and applies
+      `SyncBlockService`'s finality-conflict check.
 - [x] **P4 — Transactions.** Mempool submit announces; `getdata` serves from the
       recent-tx cache; Kafka optional second path.
-- [ ] **P5 — Votes.** Transport done (announce, relay, serve, dedup). Open:
-      re-announce until beacon inclusion, cheap pre-checks, rate limits, and
-      acceptance "included within N slots".
+- [~] **P5 — Votes.** Transport done; re-announce until beacon inclusion
+      (`CasperService.includedAttestations`), cheap pre-checks before ML-DSA
+      (validator index, epoch window, seen), per-peer/per-type rate limits.
+      Open: assigned-slot check and the inclusion-within-N-slots acceptance.
 - [ ] **P6 — Reset-day rollout.** On the new genesis, start all three nodes with
       `P2P_ENABLED=true` and **Kafka off**; run the 3-node acceptance suite
-      (section 10). Then optionally enable Kafka as the accelerator. No shadow
-      phase: there is no live history to protect.
+      (section 11). Then optionally enable Kafka as the accelerator. No shadow
+      phase: there is no live history to protect. Deploy step: add the P2P TCP
+      port to every Tencent Lighthouse firewall (hk1002/hk1003/hk1004) — the
+      scripts only manage host iptables, not the cloud firewall.
 - [ ] **P7 — Remove the old paths.** Remove HTTP requester sync and the HTTP
       peer exchange; keep the seeds registry as bootstrap; remove gossip/DHT
       ports; bind APIs to loopback.

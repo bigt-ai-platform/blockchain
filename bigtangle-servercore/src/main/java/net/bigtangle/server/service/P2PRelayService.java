@@ -2,10 +2,14 @@ package net.bigtangle.server.service;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,6 +24,9 @@ import net.bigtangle.core.AttestationData;
 import net.bigtangle.core.Block;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.Transaction;
+import net.bigtangle.core.TXReward;
+import net.bigtangle.core.Utils;
+import net.bigtangle.core.ValidatorPubkeyIndex;
 import net.bigtangle.core.UtilGeneseBlock;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.p2p.node.P2PHashCodec;
@@ -28,6 +35,8 @@ import net.bigtangle.p2p.node.P2PNode;
 import net.bigtangle.p2p.node.P2PNodeConfig;
 import net.bigtangle.p2p.wire.AddrMessage;
 import net.bigtangle.p2p.wire.ChainMagic;
+import net.bigtangle.p2p.wire.HeadersMessage;
+import net.bigtangle.p2p.wire.P2PServices;
 import net.bigtangle.p2p.wire.NetAddress;
 import net.bigtangle.store.BlockStoreInterface;
 import net.bigtangle.utils.Json;
@@ -63,6 +72,14 @@ public class P2PRelayService {
     private long connectIntervalMs;
     @Value("${p2p.userAgent:bigtangle}")
     private String userAgent;
+    /** Chain length below which the node no longer serves blocks (0 = full). */
+    @Value("${p2p.prunedBelow:0}")
+    private int prunedBelow;
+    /** Re-announce a locally signed vote until it is embedded in a beacon. */
+    @Value("${p2p.reannounceMs:30000}")
+    private long reannounceMs;
+    @Value("${p2p.reannounceMaxMs:600000}")
+    private long reannounceMaxMs;
 
     @Autowired
     private NetworkParameters networkParameters;
@@ -77,7 +94,10 @@ public class P2PRelayService {
 
     private final Map<String, byte[]> recentTransactions = new ConcurrentHashMap<>();
     private final Map<String, byte[]> recentAttestations = new ConcurrentHashMap<>();
+    private final Map<String, PendingVote> pendingVotes = new ConcurrentHashMap<>();
+    private final Map<String, Long> seenVotes = new ConcurrentHashMap<>();
     private volatile P2PNode node;
+    private volatile ScheduledExecutorService reannouncer;
 
     @PostConstruct
     public void start() {
@@ -104,13 +124,23 @@ public class P2PRelayService {
             log.error("P2P relay cannot derive the genesis hash — refusing to start", e);
             return;
         }
+        long services = prunedBelow > 0 ? P2PServices.NODE_NETWORK_LIMITED
+                : P2PServices.NODE_NETWORK;
         P2PNodeConfig config = new P2PNodeConfig(port,
                 ChainMagic.forChainId(networkParameters.getChainId()), seedList,
                 userAgent, 0, maxPeers, maxMessageBytes, pingIntervalMs, connectIntervalMs,
                 genesisHash);
         try {
-            node = new P2PNode(config, new Listener(), new HashCodec());
+            node = new P2PNode(config, new Listener(), new HashCodec(), services, prunedBelow);
             node.start();
+            refreshCheckpoint();
+            reannouncer = Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "p2p-vote-reannounce");
+                thread.setDaemon(true);
+                return thread;
+            });
+            reannouncer.scheduleWithFixedDelay(this::reannounceLoop, reannounceMs,
+                    reannounceMs, TimeUnit.MILLISECONDS);
             log.info("P2P relay listening on port {} (chain {}, genesis {})", node.port(),
                     networkParameters.getChainId(),
                     HexFormat.of().formatHex(genesisHash, 0, 8));
@@ -122,6 +152,11 @@ public class P2PRelayService {
 
     @PreDestroy
     public void stop() {
+        ScheduledExecutorService scheduler = reannouncer;
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+            reannouncer = null;
+        }
         P2PNode running = node;
         if (running != null) {
             running.stop();
@@ -161,10 +196,82 @@ public class P2PRelayService {
         }
         try {
             byte[] bytes = Json.jsonmapper().writeValueAsBytes(attestation);
-            remember(recentAttestations, key(Sha256Hash.hashTwice(bytes)), bytes);
+            String hash = key(Sha256Hash.hashTwice(bytes));
+            remember(recentAttestations, hash, bytes);
+            pendingVotes.put(hash, new PendingVote(bytes, attestation,
+                    System.currentTimeMillis()));
             running.broadcastAttestation(bytes);
         } catch (Exception e) {
             log.debug("attestation announce failed: {}", e.getMessage());
+        }
+    }
+
+    private record PendingVote(byte[] bytes, AttestationData attestation, long firstSeen) {
+    }
+
+    /**
+     * A signed vote cannot be re-signed, so keep announcing it until it appears
+     * in a confirmed beacon (inclusion is the source of truth), bounded by
+     * {@code p2p.reannounceMaxMs}.
+     */
+    private void reannounceLoop() {
+        P2PNode running = node;
+        if (running == null || pendingVotes.isEmpty()) {
+            return;
+        }
+        BlockStoreInterface store = null;
+        try {
+            store = storeService.getStore();
+            Map<String, AttestationData> included = CasperService.includedAttestations(
+                    store, networkParameters.getSlotsPerEpoch());
+            long now = System.currentTimeMillis();
+            for (Map.Entry<String, PendingVote> entry : pendingVotes.entrySet()) {
+                PendingVote pending = entry.getValue();
+                if (now - pending.firstSeen() > reannounceMaxMs
+                        || isIncluded(included, pending.attestation())) {
+                    pendingVotes.remove(entry.getKey(), pending);
+                    continue;
+                }
+                running.broadcastAttestation(pending.bytes());
+            }
+        } catch (Exception e) {
+            log.debug("vote re-announce failed: {}", e.getMessage());
+        } finally {
+            close(store);
+        }
+    }
+
+    private static boolean isIncluded(Map<String, AttestationData> included,
+            AttestationData vote) {
+        for (AttestationData attestation : included.values()) {
+            if (java.util.Arrays.equals(attestation.getValidatorPubkey(),
+                    vote.getValidatorPubkey())
+                    && attestation.getTargetEpoch() == vote.getTargetEpoch()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void refreshCheckpoint() {
+        P2PNode running = node;
+        if (running == null) {
+            return;
+        }
+        BlockStoreInterface store = null;
+        try {
+            store = storeService.getStore();
+            CasperService.Checkpoint finalized = casperServiceProvider.getObject()
+                    .getLastFinalizedCheckpoint(store);
+            if (finalized != null) {
+                running.setFinalizedCheckpoint(finalized.getEpoch(),
+                        finalized.getBlockHash() == null ? new byte[32]
+                                : finalized.getBlockHash().getBytes());
+            }
+        } catch (Exception e) {
+            log.debug("finalized checkpoint refresh failed: {}", e.getMessage());
+        } finally {
+            close(store);
         }
     }
 
@@ -211,7 +318,12 @@ public class P2PRelayService {
         public boolean onBlock(byte[] hash, byte[] bytes) {
             try {
                 Block block = networkParameters.getDefaultSerializer().makeBlock(bytes);
-                return blockServiceProvider.getObject().addConnectedFromGossip(block).isPresent();
+                boolean accepted = blockServiceProvider.getObject()
+                        .addConnectedFromGossip(block).isPresent();
+                if (accepted) {
+                    refreshCheckpoint();
+                }
+                return accepted;
             } catch (Exception e) {
                 log.debug("p2p block apply failed: {}", e.getMessage());
                 return false;
@@ -232,17 +344,86 @@ public class P2PRelayService {
         @Override
         public void onAttestation(byte[] hash, byte[] bytes) {
             BlockStoreInterface store = null;
+            String voteKey = null;
             try {
                 remember(recentAttestations, key(hash), bytes);
                 AttestationData attestation = Json.jsonmapper()
                         .readValue(bytes, AttestationData.class);
+
+                // CHEAP CHECKS BEFORE ML-DSA VERIFICATION (~ms per signature):
+                // known validator, epoch window, not already seen.
+                voteKey = Utils.HEX.encode(attestation.getValidatorPubkey()) + "|"
+                        + attestation.getTargetEpoch();
+                if (seenVotes.putIfAbsent(voteKey, System.currentTimeMillis()) != null) {
+                    return;
+                }
+                if (ValidatorPubkeyIndex.resolve(
+                        Utils.sha256hash160(attestation.getValidatorPubkey())) == null) {
+                    return;
+                }
                 store = storeService.getStore();
+                TXReward tip = store.getMaxConfirmedReward();
+                long currentEpoch = tip == null ? 0
+                        : tip.getChainLength() / Math.max(1, networkParameters.getSlotsPerEpoch());
+                if (attestation.getTargetEpoch() > currentEpoch + 2
+                        || attestation.getTargetEpoch() < currentEpoch - 1024) {
+                    return;
+                }
                 casperServiceProvider.getObject().processVote(attestation, store);
+                refreshCheckpoint();
             } catch (Exception e) {
+                if (voteKey != null) {
+                    seenVotes.remove(voteKey);
+                }
                 log.debug("p2p attestation apply failed: {}", e.getMessage());
             } finally {
                 close(store);
             }
+        }
+
+        @Override
+        public List<HeadersMessage.HeaderEntry> beaconHeadersAfter(byte[] locator, byte[] stop,
+                int max) {
+            BlockStoreInterface store = null;
+            try {
+                store = storeService.getStore();
+                TXReward tip = store.getMaxConfirmedReward();
+                if (tip == null) {
+                    return List.of();
+                }
+                List<HeadersMessage.HeaderEntry> out = new ArrayList<>();
+                Sha256Hash cursor = tip.getBlockHash();
+                while (cursor != null && out.size() < max) {
+                    if (java.util.Arrays.equals(cursor.getBytes(), locator)) {
+                        break;
+                    }
+                    Block block = store.get(cursor);
+                    if (block == null) {
+                        break;
+                    }
+                    out.add(new HeadersMessage.HeaderEntry(block.getHash().getBytes(),
+                            block.getPrevBlockHash().getBytes(), block.getHeight(),
+                            block.getBlockType().ordinal()));
+                    if (java.util.Arrays.equals(block.getHash().getBytes(), stop)) {
+                        break;
+                    }
+                    cursor = block.getPrevBlockHash();
+                }
+                Collections.reverse(out);
+                return out;
+            } catch (Exception e) {
+                log.debug("beacon header lookup failed: {}", e.getMessage());
+                return List.of();
+            } finally {
+                close(store);
+            }
+        }
+
+        @Override
+        public void onHeaders(List<HeadersMessage.HeaderEntry> headers) {
+            // The sync service consumes these to drive getdata for referenced
+            // blocks; wire-up lands with P3's DAG sync.
+            log.debug("received {} beacon headers", headers.size());
         }
 
         @Override

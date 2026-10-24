@@ -67,6 +67,10 @@ public record P2PMessage(String command, byte[] payload) {
         return new P2PMessage(P2PCommands.GETHEADERS, headers.serialize());
     }
 
+    public static P2PMessage headers(HeadersMessage headers) {
+        return new P2PMessage(P2PCommands.HEADERS, headers.serialize());
+    }
+
     public static P2PMessage block(byte[] blockBytes) {
         return new P2PMessage(P2PCommands.BLOCK, blockBytes);
     }

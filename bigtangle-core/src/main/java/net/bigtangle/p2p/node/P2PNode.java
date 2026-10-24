@@ -21,6 +21,9 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import net.bigtangle.p2p.wire.AddrMessage;
+import net.bigtangle.p2p.wire.GetHeadersMessage;
+import net.bigtangle.p2p.wire.HeadersMessage;
+import net.bigtangle.p2p.wire.P2PServices;
 import net.bigtangle.p2p.wire.InventoryItem;
 import net.bigtangle.p2p.wire.InventoryMessage;
 import net.bigtangle.p2p.wire.NetAddress;
@@ -57,6 +60,10 @@ public final class P2PNode {
     private final P2PHashCodec hashCodec;
     private final P2PCodec codec;
     private final long nonce = ThreadLocalRandom.current().nextLong();
+    private final long services;
+    private final int prunedBelow;
+    private volatile long finalizedEpoch = 0;
+    private volatile byte[] finalizedHash = new byte[32];
     private final AddrMan addrMan = new AddrMan();
     private final Set<Peer> peers = ConcurrentHashMap.newKeySet();
     private final Set<String> knownInventory = ConcurrentHashMap.newKeySet();
@@ -83,10 +90,92 @@ public final class P2PNode {
     }
 
     public P2PNode(P2PNodeConfig config, P2PListener listener, P2PHashCodec hashCodec) {
+        this(config, listener, hashCodec, P2PServices.NODE_NETWORK, 0);
+    }
+
+    public P2PNode(P2PNodeConfig config, P2PListener listener, P2PHashCodec hashCodec,
+            long services, int prunedBelow) {
         this.config = config;
         this.listener = listener;
         this.hashCodec = hashCodec;
         this.codec = new P2PCodec(config.magic(), config.maxMessageBytes());
+        this.services = services;
+        this.prunedBelow = Math.max(0, prunedBelow);
+    }
+
+    /** Updates the checkpoint advertised in {@code version} (call on finality). */
+    public void setFinalizedCheckpoint(long epoch, byte[] hash) {
+        this.finalizedEpoch = Math.max(0, epoch);
+        this.finalizedHash = hash == null || hash.length != 32 ? new byte[32] : hash.clone();
+    }
+
+    public long services() {
+        return services;
+    }
+
+    public int prunedBelow() {
+        return prunedBelow;
+    }
+
+    /** Snapshot of every connected peer's advertised chain metadata. */
+    public List<PeerStatus> peerStatuses() {
+        List<PeerStatus> out = new ArrayList<>(peers.size());
+        for (Peer peer : peers) {
+            VersionMessage remote = peer.version;
+            out.add(new PeerStatus(peer.remoteAddress, peer.inbound, remote.services(),
+                    remote.prunedBelow(), remote.finalizedEpoch(), remote.finalizedHash()));
+        }
+        return out;
+    }
+
+    /**
+     * Peers eligible to serve a sync starting at {@code fromHeight}: full peers,
+     * or limited peers whose pruned floor is at/below the requested range, and
+     * no peer whose finalized checkpoint conflicts with ours.
+     */
+    public List<PeerStatus> syncCandidates(long fromHeight, long localFinalizedEpoch,
+            byte[] localFinalizedHash) {
+        List<PeerStatus> out = new ArrayList<>();
+        for (PeerStatus peer : peerStatuses()) {
+            if (!P2PServices.canServe(peer.services(), peer.prunedBelow(), fromHeight)) {
+                continue;
+            }
+            if (peer.finalizedEpoch() > 0 && localFinalizedEpoch > 0
+                    && peer.finalizedEpoch() == localFinalizedEpoch
+                    && !java.util.Arrays.equals(peer.finalizedHash(), localFinalizedHash)) {
+                continue;
+            }
+            out.add(peer);
+        }
+        return out;
+    }
+
+    /** Asks one connected peer for beacon headers after the locator. */
+    public void requestHeaders(NetAddress address, List<byte[]> locator, byte[] stopHash,
+            int max) {
+        List<byte[]> locators = locator == null || locator.isEmpty()
+                ? List.of(new byte[32]) : locator;
+        GetHeadersMessage request = new GetHeadersMessage(P2PHandshake.PROTOCOL_VERSION,
+                locators, stopHash == null ? new byte[32] : stopHash);
+        P2PMessage message = P2PMessage.getHeaders(request);
+        for (Peer peer : peers) {
+            if (AddrMan.key(peer.remoteAddress).equals(AddrMan.key(address))) {
+                peer.send(message);
+                return;
+            }
+        }
+    }
+
+    public record PeerStatus(NetAddress address, boolean inbound, long services,
+            int prunedBelow, long finalizedEpoch, byte[] finalizedHash) {
+        public PeerStatus {
+            finalizedHash = finalizedHash == null ? new byte[32] : finalizedHash.clone();
+        }
+
+        @Override
+        public byte[] finalizedHash() {
+            return finalizedHash.clone();
+        }
     }
 
     public synchronized void start() throws IOException {
@@ -246,7 +335,10 @@ public final class P2PNode {
         socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
         P2PCodec connectionCodec = new P2PCodec(config.magic(), config.maxMessageBytes());
         VersionMessage ours = VersionMessage.defaults(config.startHeight(), nonce,
-                config.userAgent());
+                config.userAgent(), config.genesisHash())
+                .withChainState(config.startHeight(), prunedBelow, finalizedEpoch,
+                        finalizedHash)
+                .withServices(services);
         VersionMessage remote = P2PHandshake.perform(connectionCodec,
                 socket.getInputStream(), socket.getOutputStream(), ours, config.genesisHash());
         socket.setSoTimeout(0);
@@ -280,6 +372,15 @@ public final class P2PNode {
                 }
             }
             case P2PCommands.GETADDR -> peer.send(P2PMessage.addr(advertisedAddresses()));
+            case P2PCommands.GETHEADERS -> {
+                GetHeadersMessage request = GetHeadersMessage.parse(message.payload());
+                byte[] locator = request.locatorHashes().get(0);
+                byte[] stop = request.stopHash();
+                peer.send(P2PMessage.headers(new HeadersMessage(
+                        listener.beaconHeadersAfter(locator, stop, HeadersMessage.MAX_HEADERS))));
+            }
+            case P2PCommands.HEADERS ->
+                    listener.onHeaders(HeadersMessage.parse(message.payload()).headers());
             case P2PCommands.INV -> handleInv(peer, InventoryMessage.parse(message.payload()));
             case P2PCommands.GETDATA -> handleGetData(peer, InventoryMessage.parse(message.payload()));
             case P2PCommands.BLOCK -> receive(peer, InventoryItem.TYPE_BLOCK, message.payload());
@@ -494,6 +595,7 @@ public final class P2PNode {
         private final boolean inbound;
         private final BlockingQueue<byte[]> outbox = new ArrayBlockingQueue<>(OUTBOX_CAPACITY);
         private final AtomicBoolean open = new AtomicBoolean(true);
+        private final PeerRateLimiter rateLimiter = new PeerRateLimiter();
 
         private Peer(Socket socket, P2PCodec codec, VersionMessage version,
                 NetAddress remoteAddress, boolean inbound) {
@@ -527,6 +629,11 @@ public final class P2PNode {
             try {
                 while (open.get()) {
                     P2PMessage message = connectionCodec.read(socket.getInputStream());
+                    if (!rateLimiter.allow(message.command())) {
+                        LOG.fine(() -> "rate limit: dropping " + message.command() + " from "
+                                + AddrMan.key(remoteAddress));
+                        continue;
+                    }
                     handle(this, message);
                 }
             } catch (P2PProtocolException e) {

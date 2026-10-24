@@ -20,10 +20,12 @@ class P2PMessageTest {
     @Test
     void versionRoundTripsAllFields() throws Exception {
         byte[] genesis = filled(32, (byte) 0x5a);
+        byte[] finalized = filled(32, (byte) 0x6b);
         VersionMessage original = new VersionMessage(70016, 1L, 1_700_000_000L,
                 NetAddress.fromHost("127.0.0.1", 30318),
                 NetAddress.fromHost("::1", 31118),
-                0x1122334455667788L, "bigtangle:0.6.87", 12345, false, genesis);
+                0x1122334455667788L, "bigtangle:0.6.87", 12345, false, genesis,
+                900, 42L, finalized);
         VersionMessage decoded = VersionMessage.parse(original.serialize());
 
         assertEquals(original.version(), decoded.version());
@@ -37,6 +39,9 @@ class P2PMessageTest {
         assertEquals(original.relay(), decoded.relay());
         assertFalse(decoded.relay());
         assertArrayEquals(genesis, decoded.genesisHash());
+        assertEquals(900, decoded.prunedBelow());
+        assertEquals(42L, decoded.finalizedEpoch());
+        assertArrayEquals(finalized, decoded.finalizedHash());
     }
 
     @Test
@@ -108,6 +113,17 @@ class P2PMessageTest {
                 () -> new GetHeadersMessage(70016, locator, new byte[32]));
         assertThrows(IllegalArgumentException.class,
                 () -> new GetHeadersMessage(70016, List.of(), new byte[32]));
+    }
+
+    @Test
+    void headersRoundTripBeaconIndexEntries() throws Exception {
+        HeadersMessage message = new HeadersMessage(List.of(
+                new HeadersMessage.HeaderEntry(filled(32, (byte) 1), filled(32, (byte) 2), 7, 2),
+                new HeadersMessage.HeaderEntry(filled(32, (byte) 3), filled(32, (byte) 4), 8, 2)));
+        HeadersMessage decoded = HeadersMessage.parse(message.serialize());
+        assertEquals(2, decoded.headers().size());
+        assertEquals(message.headers().get(0), decoded.headers().get(0));
+        assertEquals(message.headers().get(1), decoded.headers().get(1));
     }
 
     @Test

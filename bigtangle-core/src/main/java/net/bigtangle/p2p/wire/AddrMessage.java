@@ -59,22 +59,32 @@ public record AddrMessage(List<AddrEntry> entries) {
         }
     }
 
-    public record AddrEntry(int time, NetAddress address) {
+    public record AddrEntry(int time, NetAddress address, int prunedBelow) {
 
         public AddrEntry {
             if (address == null) {
                 throw new IllegalArgumentException("address is required");
             }
+            if (prunedBelow < 0) {
+                throw new IllegalArgumentException("prunedBelow must be >= 0");
+            }
+        }
+
+        public AddrEntry(int time, NetAddress address) {
+            this(time, address, 0);
         }
 
         public void write(DataOutputStream out) throws IOException {
             P2PWire.writeUint32LE(out, Integer.toUnsignedLong(time));
             address.write(out);
+            P2PWire.writeUint32LE(out, prunedBelow);
         }
 
         public static AddrEntry read(DataInputStream in) throws IOException {
             int time = (int) P2PWire.readUint32LE(in);
-            return new AddrEntry(time, NetAddress.read(in));
+            NetAddress address = NetAddress.read(in);
+            int prunedBelow = (int) P2PWire.readUint32LE(in);
+            return new AddrEntry(time, address, prunedBelow);
         }
     }
 }

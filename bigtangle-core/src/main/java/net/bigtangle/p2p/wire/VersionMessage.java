@@ -9,14 +9,19 @@ import java.io.IOException;
 import java.util.Arrays;
 
 /**
- * Bitcoin-style {@code version} payload, plus our PoS start height, relay flag
- * and the genesis hash. The genesis hash is the authoritative chain identity:
- * a node from a previous/reset genesis or another test net that happens to share
- * the chain id is rejected during the handshake even if the magic matches.
+ * Bitcoin-style {@code version} payload, plus our PoS fields: start height,
+ * relay flag, genesis hash, pruned-below height and finalized checkpoint.
+ *
+ * <p>The genesis hash is the authoritative chain identity: a node from a
+ * previous/reset genesis or another test net that happens to share the chain id
+ * is rejected during the handshake even if the magic matches. The finalized
+ * checkpoint lets a peer on a conflicting branch be skipped before any download;
+ * the service bits + pruned floor pick peers that can actually serve a range.</p>
  */
 public record VersionMessage(int version, long services, long timestamp,
         NetAddress addrRecv, NetAddress addrFrom, long nonce, String userAgent,
-        int startHeight, boolean relay, byte[] genesisHash) {
+        int startHeight, boolean relay, byte[] genesisHash, int prunedBelow,
+        long finalizedEpoch, byte[] finalizedHash) {
 
     public static final int MAX_USER_AGENT = 256;
     public static final int GENESIS_HASH_SIZE = 32;
@@ -41,14 +46,33 @@ public record VersionMessage(int version, long services, long timestamp,
             throw new IllegalArgumentException("genesis hash must be " + GENESIS_HASH_SIZE + " bytes");
         }
         genesisHash = genesisHash.clone();
+        if (prunedBelow < 0) {
+            throw new IllegalArgumentException("prunedBelow must be >= 0");
+        }
+        if (finalizedHash == null) {
+            finalizedHash = new byte[GENESIS_HASH_SIZE];
+        }
+        if (finalizedHash.length != GENESIS_HASH_SIZE) {
+            throw new IllegalArgumentException("finalized hash must be " + GENESIS_HASH_SIZE + " bytes");
+        }
+        finalizedHash = finalizedHash.clone();
     }
 
-    /** Backwards-compatible constructor used by unit tests that do not pin a genesis. */
+    /** Constructor without a pinned genesis (unit tests / legacy callers). */
     public VersionMessage(int version, long services, long timestamp,
             NetAddress addrRecv, NetAddress addrFrom, long nonce, String userAgent,
             int startHeight, boolean relay) {
         this(version, services, timestamp, addrRecv, addrFrom, nonce, userAgent,
-                startHeight, relay, new byte[GENESIS_HASH_SIZE]);
+                startHeight, relay, new byte[GENESIS_HASH_SIZE], 0, 0,
+                new byte[GENESIS_HASH_SIZE]);
+    }
+
+    /** Constructor with genesis but no pruning/finality metadata. */
+    public VersionMessage(int version, long services, long timestamp,
+            NetAddress addrRecv, NetAddress addrFrom, long nonce, String userAgent,
+            int startHeight, boolean relay, byte[] genesisHash) {
+        this(version, services, timestamp, addrRecv, addrFrom, nonce, userAgent,
+                startHeight, relay, genesisHash, 0, 0, new byte[GENESIS_HASH_SIZE]);
     }
 
     @Override
@@ -56,13 +80,13 @@ public record VersionMessage(int version, long services, long timestamp,
         return genesisHash.clone();
     }
 
+    @Override
+    public byte[] finalizedHash() {
+        return finalizedHash.clone();
+    }
+
     public boolean hasGenesisHash() {
-        for (byte b : genesisHash) {
-            if (b != 0) {
-                return true;
-            }
-        }
-        return false;
+        return !isZero(genesisHash);
     }
 
     public static VersionMessage defaults(int startHeight, long nonce, String userAgent) {
@@ -71,10 +95,23 @@ public record VersionMessage(int version, long services, long timestamp,
 
     public static VersionMessage defaults(int startHeight, long nonce, String userAgent,
             byte[] genesisHash) {
-        return new VersionMessage(P2PHandshake.PROTOCOL_VERSION, 0,
-                System.currentTimeMillis() / 1000,
+        return new VersionMessage(P2PHandshake.PROTOCOL_VERSION, P2PServices.NODE_NETWORK, 0,
                 NetAddress.unspecified(), NetAddress.unspecified(),
                 nonce, userAgent, startHeight, true, genesisHash);
+    }
+
+    public VersionMessage withServices(long newServices) {
+        return new VersionMessage(version, newServices, timestamp, addrRecv, addrFrom,
+                nonce, userAgent, startHeight, relay, genesisHash, prunedBelow,
+                finalizedEpoch, finalizedHash);
+    }
+
+    /** Rebuilds this version with the mutable chain-state fields refreshed. */
+    public VersionMessage withChainState(int newStartHeight, int newPrunedBelow,
+            long newFinalizedEpoch, byte[] newFinalizedHash) {
+        return new VersionMessage(version, services, System.currentTimeMillis() / 1000,
+                addrRecv, addrFrom, nonce, userAgent, newStartHeight, relay,
+                genesisHash, newPrunedBelow, newFinalizedEpoch, newFinalizedHash);
     }
 
     public byte[] serialize() {
@@ -91,6 +128,9 @@ public record VersionMessage(int version, long services, long timestamp,
             P2PWire.writeUint32LE(out, startHeight);
             out.writeByte(relay ? 1 : 0);
             out.write(genesisHash);
+            P2PWire.writeUint32LE(out, prunedBelow);
+            P2PWire.writeInt64LE(out, finalizedEpoch);
+            out.write(finalizedHash);
             out.flush();
             return bytes.toByteArray();
         } catch (IOException e) {
@@ -117,8 +157,14 @@ public record VersionMessage(int version, long services, long timestamp,
             byte[] genesis = in.available() >= GENESIS_HASH_SIZE
                     ? P2PWire.readFully(in, GENESIS_HASH_SIZE)
                     : new byte[GENESIS_HASH_SIZE];
+            int prunedBelow = in.available() >= 4 ? (int) P2PWire.readUint32LE(in) : 0;
+            long finalizedEpoch = in.available() >= 8 ? P2PWire.readInt64LE(in) : 0;
+            byte[] finalized = in.available() >= GENESIS_HASH_SIZE
+                    ? P2PWire.readFully(in, GENESIS_HASH_SIZE)
+                    : new byte[GENESIS_HASH_SIZE];
             return new VersionMessage(version, services, timestamp, addrRecv, addrFrom,
-                    nonce, userAgent, startHeight, relay, genesis);
+                    nonce, userAgent, startHeight, relay, genesis, prunedBelow,
+                    finalizedEpoch, finalized);
         } catch (EOFException e) {
             throw new P2PProtocolException("truncated version payload", e);
         } catch (IOException e) {
@@ -150,7 +196,10 @@ public record VersionMessage(int version, long services, long timestamp,
                 && userAgent.equals(m.userAgent)
                 && startHeight == m.startHeight
                 && relay == m.relay
-                && Arrays.equals(genesisHash, m.genesisHash);
+                && prunedBelow == m.prunedBelow
+                && finalizedEpoch == m.finalizedEpoch
+                && Arrays.equals(genesisHash, m.genesisHash)
+                && Arrays.equals(finalizedHash, m.finalizedHash);
     }
 
     @Override

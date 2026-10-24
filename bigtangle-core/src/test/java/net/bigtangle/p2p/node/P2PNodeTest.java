@@ -16,7 +16,9 @@ import org.junit.jupiter.api.Timeout;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.p2p.wire.AddrMessage;
 import net.bigtangle.p2p.wire.ChainMagic;
+import net.bigtangle.p2p.wire.HeadersMessage;
 import net.bigtangle.p2p.wire.NetAddress;
+import net.bigtangle.p2p.wire.P2PServices;
 
 class P2PNodeTest {
 
@@ -30,6 +32,8 @@ class P2PNodeTest {
         final Map<String, byte[]> receivedTransactions = new ConcurrentHashMap<>();
         final Map<String, byte[]> receivedAttestations = new ConcurrentHashMap<>();
         final List<AddrMessage.AddrEntry> advertised = new ArrayList<>();
+        final List<HeadersMessage.HeaderEntry> headersToServe = new ArrayList<>();
+        final List<HeadersMessage.HeaderEntry> receivedHeaders = new ArrayList<>();
         final AtomicInteger connected = new AtomicInteger();
 
         @Override
@@ -73,6 +77,17 @@ class P2PNodeTest {
         @Override
         public List<AddrMessage.AddrEntry> addresses() {
             return advertised;
+        }
+
+        @Override
+        public List<HeadersMessage.HeaderEntry> beaconHeadersAfter(byte[] locator, byte[] stop,
+                int max) {
+            return headersToServe;
+        }
+
+        @Override
+        public synchronized void onHeaders(List<HeadersMessage.HeaderEntry> headers) {
+            receivedHeaders.addAll(headers);
         }
 
         @Override
@@ -275,6 +290,81 @@ class P2PNodeTest {
             Thread.sleep(500);
             assertEquals(0, nodeA.peerCount());
             assertEquals(0, nodeB.peerCount());
+        } finally {
+            nodeA.stop();
+            nodeB.stop();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void selectsSyncPeersByServiceBitsPruningAndCheckpoint() throws Exception {
+        byte[] localFinalized = filled(32, (byte) 0x0a);
+        byte[] conflictingFinalized = filled(32, (byte) 0x0b);
+
+        RecordingListener listener = new RecordingListener();
+        P2PNode local = new P2PNode(config(MAGIC, 60_000), listener);
+        local.setFinalizedCheckpoint(5, localFinalized);
+
+        P2PNode full = new P2PNode(config(MAGIC, 60_000), new RecordingListener());
+        P2PNode limited = new P2PNode(config(MAGIC, 60_000), new RecordingListener(),
+                P2PHashCodec.sha256d(), P2PServices.NODE_NETWORK_LIMITED, 100);
+        P2PNode conflicting = new P2PNode(config(MAGIC, 60_000), new RecordingListener());
+        conflicting.setFinalizedCheckpoint(5, conflictingFinalized);
+
+        local.start();
+        full.start();
+        limited.start();
+        conflicting.start();
+        try {
+            local.connect(full.localAddress());
+            local.connect(limited.localAddress());
+            local.connect(conflicting.localAddress());
+            await(() -> local.peerCount() == 3, 5_000);
+
+            List<P2PNode.PeerStatus> genesisRange = local.syncCandidates(0, 5, localFinalized);
+            assertEquals(1, genesisRange.size());
+            assertEquals(full.localAddress(), genesisRange.get(0).address());
+
+            List<P2PNode.PeerStatus> recentRange = local.syncCandidates(200, 5, localFinalized);
+            assertEquals(2, recentRange.size());
+            assertTrue(recentRange.stream()
+                    .anyMatch(p -> p.address().equals(full.localAddress())));
+            assertTrue(recentRange.stream()
+                    .anyMatch(p -> p.address().equals(limited.localAddress())));
+        } finally {
+            local.stop();
+            full.stop();
+            limited.stop();
+            conflicting.stop();
+        }
+    }
+
+    private static byte[] filled(int length, byte value) {
+        byte[] bytes = new byte[length];
+        java.util.Arrays.fill(bytes, value);
+        return bytes;
+    }
+
+    @Test
+    @Timeout(30)
+    void servesAndConsumesBeaconHeaders() throws Exception {
+        RecordingListener server = new RecordingListener();
+        RecordingListener client = new RecordingListener();
+        HeadersMessage.HeaderEntry entry = new HeadersMessage.HeaderEntry(
+                filled(32, (byte) 1), filled(32, (byte) 2), 42, 2);
+        server.headersToServe.add(entry);
+
+        P2PNode nodeA = new P2PNode(config(MAGIC, 60_000), server);
+        P2PNode nodeB = new P2PNode(config(MAGIC, 60_000), client);
+        nodeA.start();
+        nodeB.start();
+        try {
+            nodeB.connect(nodeA.localAddress());
+            await(() -> nodeB.peerCount() == 1, 5_000);
+            nodeB.requestHeaders(nodeA.localAddress(), List.of(new byte[32]), new byte[32], 10);
+            await(() -> client.receivedHeaders.size() == 1, 5_000);
+            assertEquals(entry, client.receivedHeaders.get(0));
         } finally {
             nodeA.stop();
             nodeB.stop();

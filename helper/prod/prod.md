@@ -735,6 +735,11 @@ chain hosts on `P2P_PORT`; the port is added to the peer-only firewall rules.
 Kafka remains independent and optional (`RUN_KAFKA`), so a chain can run with
 `P2P_ENABLED=true RUN_KAFKA=false` once the P2P rollout is accepted.
 
+The scripts manage **host** iptables only. On Tencent Lighthouse hosts
+(hk1002/hk1003/hk1004) the P2P TCP port must also be added to the instance
+firewall, peer-scoped; hk1004/hk1001 also need `SSH_USER=ubuntu` (the script
+already maps it).
+
 ### Open hardening items
 
 - `eu3.bigtangle.org` was missing (NXDOMAIN) until 2026-09-11 — record

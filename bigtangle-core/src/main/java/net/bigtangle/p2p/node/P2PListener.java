@@ -3,6 +3,7 @@ package net.bigtangle.p2p.node;
 import java.util.List;
 
 import net.bigtangle.p2p.wire.AddrMessage;
+import net.bigtangle.p2p.wire.HeadersMessage;
 import net.bigtangle.p2p.wire.NetAddress;
 
 /**
@@ -37,6 +38,16 @@ public interface P2PListener {
     }
 
     default void onAttestation(byte[] hash, byte[] bytes) throws Exception {
+    }
+
+    /** Beacon-index entries after {@code locator} (exclusive), up to {@code max}. */
+    default List<HeadersMessage.HeaderEntry> beaconHeadersAfter(byte[] locator, byte[] stop,
+            int max) {
+        return List.of();
+    }
+
+    /** Inbound {@code headers} response (beacon-first DAG sync). */
+    default void onHeaders(List<HeadersMessage.HeaderEntry> headers) {
     }
 
     /** Extra addresses this node advertises in {@code getaddr} responses. */
