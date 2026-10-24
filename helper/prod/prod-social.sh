@@ -115,10 +115,10 @@ SSH_USER_MAP="${SSH_USER_MAP-hk1001.bigt.ai=ubuntu,hk1004.bigt.ai=ubuntu}"
 SOCIAL_HOSTS="${SOCIAL_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,hk1001.bigt.ai}"
 SOCIAL_ADVERTISED="${SOCIAL_ADVERTISED:-socialeu1.bigtangle.org,socialeu2.bigtangle.org,socialhk1.bigtangle.org}"
 SOCIAL_IMAGE="${SOCIAL_IMAGE:-ghcr.io/bigt-ai-platform/l1-social-server}"
-# Pin the latest versioned GH container tag (2026-10-24: 0.6.86; 0.6.83
+# Pin the latest versioned GH container tag (2026-10-24: 0.6.87; 0.6.83
 # introduced the CROSSTANGLE mint rule active at DAG height 175000, and older
 # tags would fork off); override to roll forward.
-IMAGE_TAG="${IMAGE_TAG:-0.6.86}"
+IMAGE_TAG="${IMAGE_TAG:-0.6.87}"
 CONTAINER="${CONTAINER:-l1-social-server}"
 SOCIAL_PORT="${SOCIAL_PORT:-8091}"
 # Bind loopback only: the public entrypoint is Caddy (TLS). This keeps the
