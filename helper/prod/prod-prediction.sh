@@ -435,7 +435,7 @@ pg_container_of() { # $1=host-index → running postgres container name (empty i
         if remote "$host" "docker ps --format '{{.Names}}' | grep -qx '$want'" 2>/dev/null; then
             printf '%s' "$want"
         else
-            log "${host}: pinned postgres ${want} not running"
+            log "${host}: pinned postgres ${want} not running" >&2
         fi
         return 0
     fi
