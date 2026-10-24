@@ -709,7 +709,7 @@ start_one() { # $1=host-index
         p2p_args=("--p2p.enabled=true" "--p2p.port=${P2P_PORT}"
             "--p2p.seeds=$(p2p_seed_list "$idx")"
             "--p2p.maxPeers=${P2P_MAX_PEERS}"
-            "--p2p.addrFile=/data/p2p-L0.addr")
+            "--p2p.addrFile=/tmp/p2p-L0.addr")
     fi
 
     if ! getent hosts "$adv" >/dev/null 2>&1; then

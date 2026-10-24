@@ -623,8 +623,10 @@ public class P2PRelayService {
                     return;
                 }
                 long slotsPerEpoch = Math.max(1, networkParameters.getSlotsPerEpoch());
+                // Assigned slot is relative to the SLOT epoch (att.epoch), not
+                // the target epoch: they can differ during finality catch-up.
                 if (attestation.getSlot() != AttestationData.assignedSlot(
-                        attestation.getValidatorPubkey(), attestation.getTargetEpoch(),
+                        attestation.getValidatorPubkey(), attestation.getEpoch(),
                         slotsPerEpoch)) {
                     return;
                 }

@@ -12,6 +12,7 @@ import org.springframework.context.ApplicationContext;
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.kafka.AbstractStreamHandler;
 import net.bigtangle.params.NetworkParameters;
+import net.bigtangle.server.config.ServerConfiguration;
 import net.bigtangle.store.BlockStoreInterface;
 import net.bigtangle.store.PostgreSQLFullBlockStore;
 
@@ -21,6 +22,10 @@ public abstract class LifecycleBasisController {
     protected static final String DATABASE_NAME = "database";
 
     private final ApplicationContext appContext;
+
+    /** Optional: when Kafka is disabled, readiness must not require a consumer. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    protected ServerConfiguration serverConfiguration;
 
     protected LifecycleBasisController(ApplicationContext appContext) {
         this.appContext = appContext;
@@ -74,6 +79,10 @@ public abstract class LifecycleBasisController {
     }
 
     private StatusCollector checkKafka(StatusCollector status) {
+        if (serverConfiguration != null && !serverConfiguration.getRunKafkaStream()) {
+            status.setOkMessage("kafka(disabled)");
+            return status;
+        }
         try {
             final StringBuilder st = new StringBuilder();
             final AbstractStreamHandler blockStreamHandler = findKafka(BlockStreamHandler_STREAM_HDL);
