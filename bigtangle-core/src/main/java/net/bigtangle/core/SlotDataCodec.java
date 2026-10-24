@@ -39,6 +39,23 @@ public final class SlotDataCodec {
         return height >= params.compactSlotDataHeight() ? CLASS_COMPACT : CLASS_JSON;
     }
 
+    /**
+     * Whether a beacon at {@code height} may carry {@code dataClassName}.
+     * The writer's {@link #classFor} class is always accepted. Historical
+     * blocks below {@link NetworkParameters#legacySlotDataAcceptedBelowHeight()}
+     * may also carry the other encoding, so a restarted or new node can replay
+     * pre-compact JSON beacons after the write side switched to SlotData2.
+     */
+    public static boolean acceptsClass(String dataClassName, NetworkParameters params, long height) {
+        if (!isSlotData(dataClassName)) {
+            return false;
+        }
+        if (classFor(params, height).equals(dataClassName)) {
+            return true;
+        }
+        return height < params.legacySlotDataAcceptedBelowHeight();
+    }
+
     public static Transaction toTransaction(NetworkParameters params, long height, SlotData sd) throws IOException {
         Transaction tx = new Transaction(params);
         String cls = classFor(params, height);

@@ -2,6 +2,7 @@ package net.bigtangle.core;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -121,5 +122,36 @@ public class SlotDataCodecTest {
         };
         assertEquals(SlotDataCodec.CLASS_JSON, SlotDataCodec.classFor(p, 99));
         assertEquals(SlotDataCodec.CLASS_COMPACT, SlotDataCodec.classFor(p, 100));
+    }
+
+    @Test
+    public void acceptsLegacyJsonBelowCompatibilityFloor() {
+        MainNetParams p = new MainNetParams() {
+            @Override
+            public long compactSlotDataHeight() {
+                return 0;
+            }
+        };
+        assertEquals(180_000L, p.legacySlotDataAcceptedBelowHeight());
+        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_JSON, p, 160_343));
+        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_COMPACT, p, 160_343));
+        assertFalse(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_JSON, p, 180_000));
+        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_COMPACT, p, 180_000));
+        assertFalse(SlotDataCodec.acceptsClass("NotSlotData", p, 160_343));
+    }
+
+    @Test
+    public void socialLikeActivationRaisesCompatibilityFloor() {
+        MainNetParams p = new MainNetParams() {
+            @Override
+            public long compactSlotDataHeight() {
+                return 205_000;
+            }
+        };
+        assertEquals(205_000L, p.legacySlotDataAcceptedBelowHeight());
+        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_JSON, p, 204_999));
+        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_COMPACT, p, 204_999));
+        assertFalse(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_JSON, p, 205_000));
+        assertTrue(SlotDataCodec.acceptsClass(SlotDataCodec.CLASS_COMPACT, p, 205_000));
     }
 }

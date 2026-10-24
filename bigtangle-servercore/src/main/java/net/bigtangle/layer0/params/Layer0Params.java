@@ -31,7 +31,15 @@ public class Layer0Params extends MainNetParams {
 
     @Override
     public long compactSlotDataHeight() {
+        // 0.6.84 already writes SlotData2 from L0 height 0. Do not switch the
+        // write side back to JSON; validation accepts legacy JSON below the
+        // compatibility floor in NetworkParameters.legacySlotDataAcceptedBelowHeight.
         return 0L;
+    }
+
+    @Override
+    public long legacySlotDataAcceptedBelowHeight() {
+        return 180_000L;
     }
 
     @Override

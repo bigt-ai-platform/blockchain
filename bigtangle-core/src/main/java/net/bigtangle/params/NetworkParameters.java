@@ -164,6 +164,17 @@ public abstract class NetworkParameters {
 		return Long.getLong("bigtangle.compactSlotDataHeight", Long.MAX_VALUE);
 	}
 
+	/**
+	 * Historical heights below this accept either SlotData encoding during
+	 * validation. Writers still emit the class selected by
+	 * {@link #compactSlotDataHeight()}. The 180000 floor covers the L0/order
+	 * chains that predate compact SlotData; SOCIAL's 205000 activation raises
+	 * the floor through {@link #compactSlotDataHeight()}.
+	 */
+	public long legacySlotDataAcceptedBelowHeight() {
+		return Math.max(compactSlotDataHeight(), 180_000L);
+	}
+
 	/** DAG height from which beacons carry no BLS RANDAO reveal. */
 	public long randaoRevealEndHeight() {
 		return Long.getLong("bigtangle.randaoRevealEndHeight", Long.MAX_VALUE);

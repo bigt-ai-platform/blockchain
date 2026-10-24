@@ -3038,11 +3038,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		for (int i = 1; i < transactions.size(); i++) {
 			Transaction rewardTx = transactions.get(i);
 			if (net.bigtangle.core.SlotDataCodec.isSlotData(rewardTx.getDataClassName())) {
-				// The encoding switches at a fixed height so nodes on the old build never see the new one early.
-				if (!slotDataClass.equals(rewardTx.getDataClassName())) {
+				// Accept legacy JSON below the compatibility floor so a restarted
+				// or cold-syncing node can replay pre-compact history.
+				if (!net.bigtangle.core.SlotDataCodec.acceptsClass(rewardTx.getDataClassName(), networkParameters,
+						block.getHeight())) {
 					if (throwExceptions)
 						throw new InvalidTransactionDataException("beacon at height " + block.getHeight()
-								+ " must carry " + slotDataClass);
+								+ " must carry " + slotDataClass + " (legacy encoding accepted below "
+								+ networkParameters.legacySlotDataAcceptedBelowHeight() + ")");
 					return SolidityState.getFailState();
 				}
 				continue;
