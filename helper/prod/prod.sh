@@ -166,6 +166,12 @@ PG_CONTAINERS="${PG_CONTAINERS:-${L0_PG_CONTAINERS:-}}"
 PG_IMAGE="${PG_IMAGE:-postgres:16}"
 KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092}"
 RUN_KAFKA="${RUN_KAFKA:-true}"
+# Bitcoin-style P2P transport (opt-in). P2P_PORT is the single inter-node port;
+# seeds default to the other chain hosts on that port. Kafka stays optional.
+P2P_ENABLED="${P2P_ENABLED:-false}"
+P2P_PORT="${P2P_PORT:-0}"
+P2P_SEEDS="${P2P_SEEDS:-}"
+P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 L0_PEER_UDP="${L0_PEER_UDP:-30317}"
 L0_PEER_TCP="${L0_PEER_TCP:-30318}"
 L0_GOSSIP="${L0_GOSSIP:-9195}"
@@ -419,6 +425,21 @@ peer_ips() { # $1=my-index → "ip:gossip" of the other nodes (gossip.peers)
 }
 
 # ---- Postgres --------------------------------------------------------------
+
+# P2P seeds: explicit override, else every other chain node on P2P_PORT.
+p2p_seed_list() { # $1=my-index → "ip:P2P_PORT,..."
+    [ -n "$P2P_SEEDS" ] && { printf '%s' "$P2P_SEEDS"; return; }
+    [ "$P2P_ENABLED" = "true" ] && [ "$P2P_PORT" -gt 0 ] || { printf ''; return; }
+    local me="$1" out="" j ip
+    for j in "${!HOSTS[@]}"; do
+        [ "$j" = "$me" ] && continue
+        ip="$(host_ip "${HOSTS[$j]}")" || continue
+        [ -n "$ip" ] || continue
+        out="${out}${out:+,}${ip}:${P2P_PORT}"
+    done
+    printf '%s' "$out"
+}
+
 pg_container_of() { # $1=host-index → pg container name (per-node; shared per host)
     local idx="$1"
     local host="${HOSTS[$idx]}"
@@ -683,6 +704,13 @@ start_one() { # $1=host-index
     requester="$(peer_list "$idx")"
     gossip_seeds="$(peer_ips "$idx")"
     pos_peers="$requester"
+    local p2p_args=()
+    if [ "$P2P_ENABLED" = "true" ] && [ "$P2P_PORT" -gt 0 ]; then
+        p2p_args=("--p2p.enabled=true" "--p2p.port=${P2P_PORT}"
+            "--p2p.seeds=$(p2p_seed_list "$idx")"
+            "--p2p.maxPeers=${P2P_MAX_PEERS}")
+    fi
+
     if ! getent hosts "$adv" >/dev/null 2>&1; then
         log "WARN: ${adv} does not resolve locally — create the DNS A record"
     fi
@@ -841,9 +869,12 @@ start_one() { # $1=host-index
         "--gossip.peers=${gossip_seeds}" \
         "--pos.dutyEnabled=${POS_DUTY}" \
         "--pos.gossipPeers=${pos_peers}" \
+        "${p2p_args[@]}" \
         ">/dev/null" || die "${host}: container start failed"
     ensure_hazelcast_firewall "$host"
-    ensure_peer_firewall "$host" "${port} ${ggossip} ${gtcp}" "${gudp}"
+    local p2p_extra=""
+    if [ "$P2P_ENABLED" = "true" ] && [ "$P2P_PORT" -gt 0 ]; then p2p_extra=" ${P2P_PORT}"; fi
+    ensure_peer_firewall "$host" "${port} ${ggossip} ${gtcp}${p2p_extra}" "${gudp}"
     ensure_caddy "$host" "$adv" "$port"
 }
 

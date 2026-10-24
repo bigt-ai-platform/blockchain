@@ -725,6 +725,16 @@ root. The scripts fail fast if `topology.env` is missing.
 file at `/data/<container>-keystore.{json,pass}` (uid 10001, mode 400) without
 starting the container.
 
+#### Bitcoin-style P2P transport (opt-in)
+
+Every prod script accepts `P2P_ENABLED=true P2P_PORT=<port>` (and optional
+`P2P_SEEDS`, `P2P_MAX_PEERS`). When enabled, the node starts
+`P2PRelayService`/`P2PNode`: one TCP port carries `version/verack`, `addr`,
+`inv/getdata` and `block`/`tx`/`attestation` relay. Seeds default to the other
+chain hosts on `P2P_PORT`; the port is added to the peer-only firewall rules.
+Kafka remains independent and optional (`RUN_KAFKA`), so a chain can run with
+`P2P_ENABLED=true RUN_KAFKA=false` once the P2P rollout is accepted.
+
 ### Open hardening items
 
 - `eu3.bigtangle.org` was missing (NXDOMAIN) until 2026-09-11 — record

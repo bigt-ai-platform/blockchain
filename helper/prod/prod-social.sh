@@ -131,6 +131,11 @@ SOCIAL_BIND="${SOCIAL_BIND:-127.0.0.1}"
 # 9093, so leaving this unset made every social restart crash-loop Kafka
 # (BindException on 0.0.0.0:9093). 9094 is free of L0 (9195+) / order / Kafka.
 SOCIAL_GOSSIP_PORT="${SOCIAL_GOSSIP_PORT:-9094}"
+# Bitcoin-style P2P transport (opt-in). P2P_PORT is the single inter-node port.
+P2P_ENABLED="${P2P_ENABLED:-false}"
+P2P_PORT="${P2P_PORT:-0}"
+P2P_SEEDS="${P2P_SEEDS:-}"
+P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 # Per-host system Caddy site directory (imported by the main Caddyfile).
 CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/Caddyfile.d}"
 SERVER_NET="${SERVER_NET:-Mainnet}"
@@ -565,9 +570,30 @@ pull_all() {
     log "images pulled on all hosts"
 }
 
+
+# P2P seeds: explicit override, else every other SOCIAL node on P2P_PORT.
+p2p_seed_list() { # $1=my-index → "ip:P2P_PORT,..."
+    [ -n "$P2P_SEEDS" ] && { printf '%s' "$P2P_SEEDS"; return; }
+    [ "$P2P_ENABLED" = "true" ] && [ "$P2P_PORT" -gt 0 ] || { printf ''; return; }
+    local me="$1" out="" j ip
+    for j in "${!HOSTS[@]}"; do
+        [ "$j" = "$me" ] && continue
+        ip="$(getent hosts "${HOSTS[$j]}" | awk '{print $1; exit}')"
+        [ -n "$ip" ] || continue
+        out="${out}${out:+,}${ip}:${P2P_PORT}"
+    done
+    printf '%s' "$out"
+}
+
 start_one() { # $1=host-index
     local idx="$1"
     local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}"
+    local p2p_args=()
+    if [ "$P2P_ENABLED" = "true" ] && [ "$P2P_PORT" -gt 0 ]; then
+        p2p_args=("--p2p.enabled=true" "--p2p.port=${P2P_PORT}"
+            "--p2p.seeds=$(p2p_seed_list "$idx")"
+            "--p2p.maxPeers=${P2P_MAX_PEERS}")
+    fi
     # Shadow the single-value globals with this node's per-index values so the
     # rest of the function (and the docker run args) stays single-node-shaped.
     local CONTAINER="${SCNames[$idx]}" SOCIAL_PORT="${SPORTS[$idx]}" \
@@ -704,10 +730,13 @@ start_one() { # $1=host-index
         "--pos.proposeEnabled=$(propose_of "$idx")" \
         "--pos.singleProposer=$(single_of "$idx")" \
         "${chainl_args}" \
+        "${p2p_args[@]}" \
         ">/dev/null" \
         || die "${host}: container start failed"
     ensure_hazelcast_firewall "$host"
-    ensure_peer_firewall "$host" "${SOCIAL_GOSSIP_PORT}" "30303"
+    local p2p_extra=""
+    if [ "$P2P_ENABLED" = "true" ] && [ "$P2P_PORT" -gt 0 ]; then p2p_extra=" ${P2P_PORT}"; fi
+    ensure_peer_firewall "$host" "${SOCIAL_GOSSIP_PORT}${p2p_extra}" "30303"
     ensure_caddy "$host" "$adv" "${SOCIAL_PORT}"
 }
 
@@ -825,7 +854,9 @@ cmd_firewall() { # re-apply firewall rules on every host (no restarts)
     local i
     for i in "${!HOSTS[@]}"; do
         ensure_hazelcast_firewall "${HOSTS[$i]}"
-        ensure_peer_firewall "${HOSTS[$i]}" "${SGOSSIP[$i]}" "30303"
+        local p2p_extra=""
+        if [ "$P2P_ENABLED" = "true" ] && [ "$P2P_PORT" -gt 0 ]; then p2p_extra=" ${P2P_PORT}"; fi
+        ensure_peer_firewall "${HOSTS[$i]}" "${SGOSSIP[$i]}${p2p_extra}" "30303"
     done
 }
 

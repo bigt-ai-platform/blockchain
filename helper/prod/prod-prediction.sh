@@ -274,6 +274,12 @@ PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 # the bigtangle-*-prediction Kafka topics (the mirror retains data for days —
 # pre-reset blocks would replay otherwise), then cmd_up.
 RUN_KAFKA="${RUN_KAFKA:-true}"
+# Bitcoin-style P2P transport (opt-in). P2P_PORT is the single inter-node port;
+# seeds default to the other chain hosts on that port. Kafka stays optional.
+P2P_ENABLED="${P2P_ENABLED:-false}"
+P2P_PORT="${P2P_PORT:-0}"
+P2P_SEEDS="${P2P_SEEDS:-}"
+P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 PREDICTION_KAFKA_CHAINS="${PREDICTION_KAFKA_CHAINS:-prediction}"
 if [ -n "${PREDICTION_GENESIS_CSV:-}" ]; then
     echo "[prod-prediction] FAIL: PREDICTION_GENESIS_CSV is not supported — only L0 genesis mints BIG; fund PREDICTION validators by peg-in" >&2
@@ -425,6 +431,21 @@ remote() { # $1=host  rest=command (runs as root: via sudo for non-root logins)
     fi
     # shellcheck disable=SC2086
     $(ssh_transport) "${user}@${host}" "$cmd"
+}
+
+
+# P2P seeds: explicit override, else every other chain node on P2P_PORT.
+p2p_seed_list() { # $1=my-index → "ip:P2P_PORT,..."
+    [ -n "$P2P_SEEDS" ] && { printf '%s' "$P2P_SEEDS"; return; }
+    [ "$P2P_ENABLED" = "true" ] && [ "$P2P_PORT" -gt 0 ] || { printf ''; return; }
+    local me="$1" out="" j ip
+    for j in "${!HOSTS[@]}"; do
+        [ "$j" = "$me" ] && continue
+        ip="$(host_ip "${HOSTS[$j]}")" || continue
+        [ -n "$ip" ] || continue
+        out="${out}${out:+,}${ip}:${P2P_PORT}"
+    done
+    printf '%s' "$out"
 }
 
 pg_container_of() { # $1=host-index → running postgres container name (empty if none)
@@ -626,6 +647,13 @@ start_one() { # $1=host-index
     local gudp="${GUDP[$idx]}" gtcp="${GTCP[$idx]}" ggossip="${GGOSSIP[$idx]}"
     local pos_peers gossip_seeds requester
     pos_peers="$(peer_list "$idx")"
+    local p2p_args=()
+    if [ "$P2P_ENABLED" = "true" ] && [ "$P2P_PORT" -gt 0 ]; then
+        p2p_args=("--p2p.enabled=true" "--p2p.port=${P2P_PORT}"
+            "--p2p.seeds=$(p2p_seed_list "$idx")"
+            "--p2p.maxPeers=${P2P_MAX_PEERS}")
+    fi
+
     gossip_seeds="$(peer_ips "$idx")"
     requester="${L0_REQUESTER:-$pos_peers}"
     local pk="" csfx=""
@@ -766,10 +794,13 @@ start_one() { # $1=host-index
         "--service.schedule.microbatch=true --service.schedule.initsync=true" \
         "--pos.gossipPeers=${pos_peers}" \
         "${chainl_args}" \
+        "${p2p_args[@]}" \
         ">/dev/null" \
         || die "${host}: container start failed"
     ensure_hazelcast_firewall "$host"
-    ensure_peer_firewall "$host" "${port} ${ggossip} ${gtcp}" "${gudp}"
+    local p2p_extra=""
+    if [ "$P2P_ENABLED" = "true" ] && [ "$P2P_PORT" -gt 0 ]; then p2p_extra=" ${P2P_PORT}"; fi
+    ensure_peer_firewall "$host" "${port} ${ggossip} ${gtcp}${p2p_extra}" "${gudp}"
     ensure_caddy "$host" "$adv" "$port"
 }
 

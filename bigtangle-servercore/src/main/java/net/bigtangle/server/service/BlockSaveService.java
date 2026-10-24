@@ -52,6 +52,9 @@ public class BlockSaveService {
 	protected KafkaMessageProducer kafkaMessageProducer;
 	@Autowired(required = false)
 	protected GossipProtocol gossipProtocol;
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	@org.springframework.context.annotation.Lazy
+	protected P2PRelayService p2pRelayService;
 	@Autowired
 	protected ServerConfiguration serverConfiguration;
 	@Autowired
@@ -280,6 +283,21 @@ public class BlockSaveService {
 					kafkaMessageProducer.sendTransaction(tx.getHash().toString(), data);
 			} catch (Exception e) {
 				logger.warn("broadcastTransaction serialization error", e);
+			}
+		}
+		// P2P is an independent transport: announce regardless of Kafka so a
+		// chain runs with Kafka off and gets a fast second path with it on.
+		if (p2pRelayService != null) {
+			try {
+				if (isBlock) {
+					p2pRelayService.announceBlock(
+							networkParameters.getDefaultSerializer().makeBlock(data));
+				} else {
+					p2pRelayService.announceTransaction(
+							networkParameters.getDefaultSerializer().makeTransaction(data));
+				}
+			} catch (Exception e) {
+				logger.debug("p2p announce failed: {}", e.getMessage());
 			}
 		}
 		// GOSSIP-FALLBACK ONLY: with kafka consumers active the topic already

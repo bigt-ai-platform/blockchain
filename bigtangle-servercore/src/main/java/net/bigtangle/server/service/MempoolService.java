@@ -44,6 +44,11 @@ import net.bigtangle.store.BlockStoreInterface;
 @Service
 public class MempoolService {
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    protected P2PRelayService p2pRelayService;
+
+
     private static final Logger log = LoggerFactory.getLogger(MempoolService.class);
 
     @Autowired
@@ -127,6 +132,9 @@ public class MempoolService {
         // twin confirmed.
         if (checkAndAdd(tx)) {
             addToPending(tx);
+            if (p2pRelayService != null) {
+                p2pRelayService.announceTransaction(tx);
+            }
         }
     }
 

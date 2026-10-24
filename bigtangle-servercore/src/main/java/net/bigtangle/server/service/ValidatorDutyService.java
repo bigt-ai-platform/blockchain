@@ -25,6 +25,11 @@ import net.bigtangle.utils.OkHttp3Util;
 @Service
 public class ValidatorDutyService {
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    protected P2PRelayService p2pRelayService;
+
+
     private static final Logger log = LoggerFactory.getLogger(ValidatorDutyService.class);
 
     /** Max epochs a validator's justified checkpoint may trail the chain epoch
@@ -739,6 +744,10 @@ public class ValidatorDutyService {
                         Json.jsonmapper().writeValueAsBytes(att));
             } catch (Exception e) {
                 log.debug("Kafka attestation publish failed: {}", e.getMessage());
+            }
+
+            if (p2pRelayService != null) {
+                p2pRelayService.announceAttestation(att);
             }
 
             // Best-effort loopback broadcast — GOSSIP-FALLBACK ONLY: with the

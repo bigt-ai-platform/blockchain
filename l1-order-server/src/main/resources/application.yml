@@ -37,6 +37,18 @@ service:
     blockbatchrate: ${SERVICE_BLOCKBATCH_RATE:50000}
     initsync: ${SERVICE_INITSYNC:true}
 
+p2p:
+  # Bitcoin-style single-port transport. Off by default; Kafka/HTTP paths stay
+  # as the optional accelerator/fallback until a chain is cut over.
+  enabled: ${P2P_ENABLED:false}
+  port: ${P2P_PORT:0}
+  seeds: ${P2P_SEEDS:}
+  maxPeers: ${P2P_MAX_PEERS:64}
+  maxMessageBytes: ${P2P_MAX_MESSAGE_BYTES:33554432}
+  pingIntervalMs: ${P2P_PING_INTERVAL_MS:120000}
+  connectIntervalMs: ${P2P_CONNECT_INTERVAL_MS:30000}
+  userAgent: ${P2P_USER_AGENT:bigtangle}
+
 kafka:
   bootstrapServers: ${BOOT_STRAP_SERVERS:}
   consumerIdSuffix: ${CONSUMERIDSUFFIX:bigtangletest}
