@@ -13,7 +13,7 @@ header() { echo -e "\n${CYAN}═════════════════
 # ── Config ────────────────────────────────────────────────────────────────
 REGISTRY="${REGISTRY:-ghcr.io}"
 OWNER="${OWNER:-bigt-ai-platform}"
-PUSH=false
+PUSH=true
 VERSION="${TAG:-latest}"
 JAVA_VERSION="${JAVA_VERSION:-25}"
 MVN_VERSION="0.6.75"
@@ -33,7 +33,8 @@ MODULES["l1-social-server"]="l1-social-server/Dockerfile"
 usage() {
     echo "Usage: $0 [options]"
     echo ""
-    echo "  -p, --push       Push images to registry (default: local build only)"
+    echo "  -p, --push       Push images to registry (default)"
+    echo "      --no-push    Build locally only, do not push"
     echo "  -m, --module M   Build only specific module (default: all)"
     echo "  -h, --help       Show this help"
     echo ""
@@ -44,6 +45,7 @@ usage() {
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -p|--push)  PUSH=true; shift ;;
+        --no-push)  PUSH=false; shift ;;
         -m|--module) MODULE="$2"; shift 2 ;;
         -h|--help)  usage ;;
         *)          echo "Unknown option: $1"; usage ;;
@@ -108,5 +110,5 @@ if [ "$PUSH" = true ]; then
     done
     log "All images built and pushed successfully"
 else
-    log "Local build only (use -p to push). Images: $REGISTRY/$OWNER/<module>:$VERSION"
+    log "Local build only (--no-push). Images: $REGISTRY/$OWNER/<module>:$VERSION"
 fi
