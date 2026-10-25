@@ -739,9 +739,14 @@ amount must be multiplied by 10^6 before it goes in the file. Earlier CSVs
 
 `StakeService.MIN_STAKE = MAX_EFFECTIVE_BALANCE = 32,000 BIG`
 (32,000,000,000 units) — the same share of a 100 B supply as 32 ETH of
-~120 M ETH. A validator bonds 32,000 BIG from the 33,000 BIG L1 bootstrap and
-keeps 1,000 BIG for fees. Both constants are consensus values: changing them
-requires a chain reset on every node.
+~120 M ETH. Both constants are consensus values: changing them requires a
+chain reset on every node.
+
+`stakeDeposit` bonds the **entire selected UTXO** (its `amount` only chooses a
+UTXO at least that large), so a 33,000 BIG bootstrap produces a 33,000 BIG bond
+whose effective weight is still capped at 32,000 BIG. There is no automatic
+change/float output; send the validator a separate small UTXO before staking if
+it needs liquid BIG for fees.
 
 #### L1 genesis bootstrap (fresh chains)
 
