@@ -432,9 +432,13 @@ public class P2PRelayService {
         long now = System.currentTimeMillis();
         int sent = 0;
         for (P2PNode.PeerStatus peer : candidates) {
-            if (peer.startHeight() <= localLength) {
-                continue;
-            }
+            // Ask every candidate, even when its advertised start height looks
+            // caught up. P2PNodeConfig.startHeight is fixed at startup and is
+            // currently advertised as 0, so a gated request never fires on a
+            // node that already has a tip — exactly the case that needs
+            // backfill. The locator makes an up-to-date reply empty and
+            // lastHeaderRequest throttles this to one request per peer per
+            // 2*syncInterval.
             String key = peerKey(peer);
             Long last = lastHeaderRequest.get(key);
             if (last != null && now - last < syncIntervalMs * 2) {

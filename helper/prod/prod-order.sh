@@ -634,7 +634,16 @@ start_one() { # $1=host-index
     fi
 
     gossip_seeds="$(peer_ips "$idx")"
-    requester="${L0_REQUESTER:-$pos_peers}"
+    requester="${L0_REQUESTER:-}"
+    if [ -z "$requester" ] && [ "${#ADVS[@]}" -gt 1 ]; then
+        # The node API ports are firewalled between sites (only 443 is open),
+        # so the reachable path for the legacy HTTP sync is the peer's public
+        # HTTPS endpoint. The other L1 scripts already do this.
+        local rpeer=0
+        [ "$idx" -eq 0 ] && rpeer=1
+        requester="https://${ADVS[$rpeer]}"
+    fi
+    requester="${requester:-$pos_peers}"
     local pk="" csfx=""
     if [ "${#PKEYS[@]}" -gt 0 ]; then
         pk="${PKEYS[$idx]}"
