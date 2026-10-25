@@ -272,6 +272,25 @@ public class BlockSaveService {
 	}
 
 	private void broadcastBytes(byte[] data, boolean isBlock) {
+		// P2P is the PRIMARY transport: announce first so an optional Kafka
+		// broker can never delay block/tx relay.
+		boolean p2pCarrying = false;
+		if (p2pRelayService != null) {
+			try {
+				if (isBlock) {
+					p2pRelayService.announceBlock(
+							networkParameters.getDefaultSerializer().makeBlock(data));
+				} else {
+					p2pRelayService.announceTransaction(
+							networkParameters.getDefaultSerializer().makeTransaction(data));
+				}
+				p2pCarrying = p2pRelayService.isRunning();
+			} catch (Exception e) {
+				logger.debug("p2p announce failed: {}", e.getMessage());
+			}
+		}
+
+		// Optional second path; KafkaMessageProducer.send is asynchronous.
 		if (isBlock) {
 			Sha256Hash hash = Sha256Hash.of(data);
 			if (kafkaMessageProducer != null)
@@ -285,25 +304,10 @@ public class BlockSaveService {
 				logger.warn("broadcastTransaction serialization error", e);
 			}
 		}
-		// P2P is an independent transport: announce regardless of Kafka so a
-		// chain runs with Kafka off and gets a fast second path with it on.
-		if (p2pRelayService != null) {
-			try {
-				if (isBlock) {
-					p2pRelayService.announceBlock(
-							networkParameters.getDefaultSerializer().makeBlock(data));
-				} else {
-					p2pRelayService.announceTransaction(
-							networkParameters.getDefaultSerializer().makeTransaction(data));
-				}
-			} catch (Exception e) {
-				logger.debug("p2p announce failed: {}", e.getMessage());
-			}
-		}
-		// GOSSIP-FALLBACK ONLY: with kafka consumers active the topic already
-		// delivers to every node; the HTTP copies duplicated ingest (racing
-		// addConnectedBlock on the same hash) and burned CPU on re-verify.
-		if (serverConfiguration.getRunKafkaStream()) {
+
+		// HTTP gossip is the last-resort fallback: skip it when Kafka consumers
+		// or P2P are already carrying the object.
+		if (serverConfiguration.getRunKafkaStream() || p2pCarrying) {
 			return;
 		}
 		if (gossipProtocol != null) {

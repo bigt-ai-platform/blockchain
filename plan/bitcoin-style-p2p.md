@@ -180,7 +180,9 @@ Per chain: **one P2P TCP port** (always) and **optionally Kafka**.
 Kafka stays deployable but optional:
 
 - `RUN_KAFKA=true` + `KAFKA_BOOTSTRAP` enables it; `RUN_KAFKA=false` (or no
-  bootstrap) runs the Bitcoin-style baseline.
+  bootstrap) runs the Bitcoin-style baseline. The producer is asynchronous
+  (`max.block.ms=250`, callback-logged failures) and P2P is announced first, so
+  Kafka can never stall a slot.
 - Topics and `CONSUMERIDSUFFIX` are needed only when Kafka is enabled; no chain
   startup may depend on a topic existing.
 - `prod-kafka.sh purge` is still used on reset when Kafka is enabled.
@@ -228,8 +230,13 @@ optional.
       (`CasperService.includedAttestations`), cheap pre-checks before ML-DSA
       (assigned slot, validator index, epoch window, seen), per-peer/per-type
       rate limits. Open: the inclusion-within-N-slots chaos acceptance.
-- [ ] **P6 — Reset-day rollout.** On the new genesis, start all three nodes with
-      `P2P_ENABLED=true` and **Kafka off**; run the 3-node acceptance suite
+- [~] **P6 — Reset-day rollout (L0 + L1s).** Deployment done (acceptance suite
+      still open). All four production chains now run
+      `P2P_ENABLED=true RUN_KAFKA=false`; Kafka can be re-enabled per chain with
+      `RUN_KAFKA=true`. The L1 deploy scripts previously only skipped the reset
+      purge, so `RUN_KAFKA=false` left the producer/streams on; they now pass
+      `--server.runKafkaStream=false` and omit the bootstrap. Run the 3-node
+      acceptance suite
       (section 11). Then optionally enable Kafka as the accelerator. No shadow
       phase: there is no live history to protect. Deploy step: add the P2P TCP
       port to every Tencent Lighthouse firewall (hk1002/hk1003/hk1004) — the

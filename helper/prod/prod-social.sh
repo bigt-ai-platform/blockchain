@@ -97,7 +97,11 @@
 #     the kafka consumerIdSuffix per node; default derives the first DNS label
 #     of each SOCIAL_ADVERTISED entry, e.g. socialeu1 from socialeu1.bigtangle.org),
 #   READINESS_TIMEOUT_MINUTES (default 3 — -Dbigtangle.readinessTimeoutMinutes),
-#   KAFKA_BOOTSTRAP (default the 3 prod mirrors), SERVER_APIKEY, JAVA_OPTS.
+#   RUN_KAFKA (default true — false disables the Kafka producer + streams on
+#     this chain and skips the reset purge; a reset then also needs
+#     ALLOW_KAFKA_PURGE_SKIP=true),
+#   KAFKA_BOOTSTRAP (default the 3 prod mirrors; ignored when RUN_KAFKA=false),
+#   SERVER_APIKEY, JAVA_OPTS.
 set -euo pipefail
 
 TOPO_ENV="${TOPOLOGY_ENV:-$(cd "$(dirname "$0")" && pwd)/topology.env}"
@@ -182,6 +186,7 @@ L0_REQUESTER="${L0_REQUESTER:-}"  # legacy single-value override; see requester_
 # Defaults to the first DNS label of the matching SOCIAL_ADVERTISED entry.
 SOCIAL_CONSUMERIDSUFFIX="${SOCIAL_CONSUMERIDSUFFIX:-}"
 KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092}"
+RUN_KAFKA="${RUN_KAFKA:-true}"
 JAVA_OPTS="${JAVA_OPTS:--Xmx3g -Xlog:gc:stdout:time,uptime,level,tags}"
 # Container readiness gate (matches the live boot flag -Dbigtangle.readinessTimeoutMinutes=3).
 READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
@@ -628,6 +633,10 @@ start_one() { # $1=host-index
     if ! getent hosts "$adv" >/dev/null 2>&1; then
         log "WARN: ${adv} does not resolve locally — create the DNS A record"
     fi
+    local kafka_args=("--server.runKafkaStream=false")
+    if [ "$RUN_KAFKA" = "true" ] && [ -n "$KAFKA_BOOTSTRAP" ]; then
+        kafka_args=("--server.runKafkaStream=true" "--kafka.bootstrapServers=${KAFKA_BOOTSTRAP}")
+    fi
     log "${host} (${adv}): starting ${CONTAINER} bound to ${SOCIAL_BIND}:${SOCIAL_PORT} (requester=${req})"
     # NOTE: the live container is the inheritance source for everything
     # resolved below, so it is removed only just before `docker run`.
@@ -736,7 +745,7 @@ start_one() { # $1=host-index
         "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${DB_NAME}" \
         "--db.username=${DB_USERNAME} --db.password=${DB_PASSWORD}" \
         "--server.createtable=true" \
-        "--kafka.bootstrapServers=${KAFKA_BOOTSTRAP}" \
+        "${kafka_args[@]}" \
         "--gossip.port=${SOCIAL_GOSSIP_PORT}" \
         "--pos.proposeEnabled=$(propose_of "$idx")" \
         "--pos.singleProposer=$(single_of "$idx")" \

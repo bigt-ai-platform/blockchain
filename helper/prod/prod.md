@@ -768,7 +768,11 @@ Every prod script accepts `P2P_ENABLED=true P2P_PORT=<port>` (and optional
 `inv/getdata` and `block`/`tx`/`attestation` relay. Seeds default to the other
 chain hosts on `P2P_PORT`; the port is added to the peer-only firewall rules.
 Kafka remains independent and optional (`RUN_KAFKA`), so a chain can run with
-`P2P_ENABLED=true RUN_KAFKA=false` once the P2P rollout is accepted.
+`P2P_ENABLED=true RUN_KAFKA=false` once the P2P rollout is accepted. `RUN_KAFKA=false`
+now really turns Kafka off (no `--kafka.bootstrapServers`, `--server.runKafkaStream=false`),
+not just the reset purge. The Kafka producer publishes asynchronously with a 250 ms
+metadata timeout and is called after the P2P announce, so a broker hiccup cannot
+delay block or vote propagation.
 
 The scripts manage **host** iptables only. On Tencent Lighthouse hosts
 (hk1002/hk1003/hk1004) the P2P TCP port must also be added to the instance

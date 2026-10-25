@@ -736,9 +736,12 @@ public class ValidatorDutyService {
 
             casperService.processVote(att, store);
 
-            // Durable vote propagation: publish to the attestations topic so
-            // every validator consumes this vote even when gossip HTTP is
-            // lossy under load (the root cause of quorum starvation).
+            // P2P first: the vote must not wait for an optional broker.
+            if (p2pRelayService != null) {
+                p2pRelayService.announceAttestation(att);
+            }
+
+            // Optional second path for consumers; send() is non-blocking.
             try {
                 kafkaMessageProducer.sendAttestation(Utils.HEX.encode(att.getValidatorPubkey()),
                         Json.jsonmapper().writeValueAsBytes(att));
@@ -746,16 +749,16 @@ public class ValidatorDutyService {
                 log.debug("Kafka attestation publish failed: {}", e.getMessage());
             }
 
-            if (p2pRelayService != null) {
-                p2pRelayService.announceAttestation(att);
-            }
-
             // Best-effort loopback broadcast — GOSSIP-FALLBACK ONLY: with the
             // kafka consumers active (runKafkaStream) the sendAttestation
             // publish above already delivers this vote to every validator;
             // the HTTP copies were re-verified and re-gossiped by each
             // receiver for zero information (measurable CPU burn).
-            if (!serverConfiguration.getRunKafkaStream()) {
+            // HTTP gossip is the last-resort fallback: skip it when P2P is
+            // already carrying the vote (Kafka off + P2P on is the target
+            // topology, and the HTTP copies only re-verify the same vote).
+            boolean p2pCarryingVotes = p2pRelayService != null && p2pRelayService.isRunning();
+            if (!serverConfiguration.getRunKafkaStream() && !p2pCarryingVotes) {
                 try {
                     List<String> discovered = requesterSeedDiscovery.getRequesters();
                     String[] urls;

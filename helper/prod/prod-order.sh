@@ -122,8 +122,11 @@
 #     of each ORDER_ADVERTISED entry, e.g. ordereu1 from ordereu1.bigtangle.org),
 #   READINESS_TIMEOUT_MINUTES (default 3 — -Dbigtangle.readinessTimeoutMinutes),
 #   ORDER_KAFKA_CHAINS (default ordermatch — KAFKA_CHAINS for the purge step),
-#   RUN_KAFKA (default true — set false to skip the Kafka purge on reset),
-#   KAFKA_BOOTSTRAP (default the 3 prod mirrors), SERVER_APIKEY, JAVA_OPTS.
+#   RUN_KAFKA (default true — false disables the Kafka producer + streams on
+#     this chain and skips the reset purge; a reset then also needs
+#     ALLOW_KAFKA_PURGE_SKIP=true),
+#   KAFKA_BOOTSTRAP (default the 3 prod mirrors; ignored when RUN_KAFKA=false),
+#   SERVER_APIKEY, JAVA_OPTS.
 #   UPGRADE_ORDER (CSV host indices, default reverse order so index 0
 #     restarts LAST; e.g. "1,0" or "0" for a single node).
 #   Launch gates (fail-closed on Mainnet unless noted; each accepts an explicit
@@ -662,6 +665,10 @@ start_one() { # $1=host-index
     if ! getent hosts "$adv" >/dev/null 2>&1; then
         log "WARN: ${adv} does not resolve locally — create the DNS A record"
     fi
+    local kafka_args=("--server.runKafkaStream=false")
+    if [ "$RUN_KAFKA" = "true" ] && [ -n "$KAFKA_BOOTSTRAP" ]; then
+        kafka_args=("--server.runKafkaStream=true" "--kafka.bootstrapServers=${KAFKA_BOOTSTRAP}")
+    fi
     log "${host} (${adv}): starting ${cname} bound to ${ORDER_BIND}:${port} (db=${dbn}, p2p=${gudp}/${gtcp}/${ggossip}, requester=${requester})"
     # NOTE: the live container is the inheritance source for everything
     # resolved below, so it is removed only just before `docker run`.
@@ -782,7 +789,7 @@ start_one() { # $1=host-index
         "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${dbn}" \
         "--db.username=${DB_USERNAME}" \
         "--server.createtable=true" \
-        "--kafka.bootstrapServers=${KAFKA_BOOTSTRAP}" \
+        "${kafka_args[@]}" \
         "--peer.udpPort=${gudp} --peer.tcpPort=${gtcp} --gossip.port=${ggossip}" \
         "--gossip.peers=${gossip_seeds}" \
         "--service.schedule.chainlength=true --service.schedule.blockbatch=true" \

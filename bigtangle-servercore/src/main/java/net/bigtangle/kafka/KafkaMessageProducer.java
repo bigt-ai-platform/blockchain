@@ -63,6 +63,13 @@ public class KafkaMessageProducer implements DisposableBean {
         props.setProperty(ProducerConfig.LINGER_MS_CONFIG, "5");
         props.setProperty(ProducerConfig.BATCH_SIZE_CONFIG, "65536");
         props.setProperty(ProducerConfig.COMPRESSION_TYPE_CONFIG, "lz4");
+        // Kafka is an OPTIONAL accelerator: P2P already relays every block, tx
+        // and vote. A broker hiccup must therefore never block the consensus /
+        // save thread. send() is non-blocking, but it can still wait for
+        // metadata up to max.block.ms — keep that far below a 12s slot.
+        props.setProperty(ProducerConfig.MAX_BLOCK_MS_CONFIG, "250");
+        props.setProperty(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "5000");
+        props.setProperty(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "10000");
         // A batch block carries up to batch.txPerBlock PQ-signed transactions
         // (~6 KB each) — tens of MB. The 1 MB default silently fails the
         // publish, so peers NEVER receive the block: its transactions confirm
@@ -92,6 +99,13 @@ public class KafkaMessageProducer implements DisposableBean {
         return send(kafkaConfiguration.getAttestationTopic(), validatorKeyHex, data);
     }
 
+    /**
+     * Publish without waiting for the broker. P2P is the primary transport, so
+     * a slow broker must not delay block relay or a vote by seconds (the old
+     * blocking {@code send().get(5s)} could delay a slot). Delivery failures
+     * are reported from the callback, rate-limited because a broker outage
+     * would otherwise log once per block/tx/vote.
+     */
     private boolean send(String topic, String key, byte[] data) {
         if (producer == null && !ensureProducer()) {
             return false; // still no brokers discovered
@@ -103,25 +117,30 @@ public class KafkaMessageProducer implements DisposableBean {
             String cid = networkParameters != null ? networkParameters.getChainId() : null;
             String stampedKey = (cid == null || cid.isBlank()) ? key : cid + ":" + key;
             ProducerRecord<String, byte[]> record = new ProducerRecord<>(topic, stampedKey, data);
-            // DELIVERY-CONFIRMED send. The previous fire-and-forget silently
-            // lost records whenever the broker hiccupped past retries=3 —
-            // peers then chained onto a block nobody else ever received, and
-            // those beacons deferred forever (MissingReferenced with the
-            // dependency absent on EVERY node). Happy-path latency is a few
-            // ms (linger=5ms), so a bounded blocking ack is cheap insurance.
-            try {
-                producer.send(record).get(5, java.util.concurrent.TimeUnit.SECONDS);
-                return true;
-            } catch (java.util.concurrent.TimeoutException te) {
-                // One flush+retry before giving up: covers a slow controller
-                // election without blocking the caller indefinitely.
-                producer.flush();
-                producer.send(record).get(5, java.util.concurrent.TimeUnit.SECONDS);
-                return true;
-            }
+            producer.send(record, (metadata, error) -> {
+                if (error != null) {
+                    logSendFailure(topic, key, error);
+                }
+            });
+            return true;
         } catch (Exception e) {
-            log.warn("Kafka send FAILED topic={} key={} — block may be missing on peers", topic, key, e);
+            logSendFailure(topic, key, e);
             return false;
+        }
+    }
+
+    private final java.util.concurrent.atomic.AtomicLong lastFailureLogMs =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    private void logSendFailure(String topic, String key, Throwable error) {
+        long now = System.currentTimeMillis();
+        long last = lastFailureLogMs.get();
+        if (now - last > 60_000 && lastFailureLogMs.compareAndSet(last, now)) {
+            log.warn("Kafka send failed topic={} key={}: {} (further failures suppressed for 60s)",
+                    topic, key, String.valueOf(error));
+        } else {
+            log.debug("Kafka send failed topic={} key={}: {}", topic, key,
+                    String.valueOf(error));
         }
     }
 
