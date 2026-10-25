@@ -79,7 +79,8 @@ public class RemoteOrderIT extends RemoteTestBase {
     // already carries it (and would inherit its decimals 2).
     // NOT 0x03 (yuan in RemoteFromAddressIT) and NOT 0x04 (remote.sh's L0/L1
     // PoS validator key): those ids are already taken by the harness.
-    static final byte CNY_KEY_SEED = 0x05;
+    static final byte QUOTE_KEY_SEED = (byte) Math.max(1, Math.min(255,
+            Integer.getInteger("order.quoteSeed", 5)));
     static final String ORDER_TOKEN_NAME = System.getProperty("order.tokenName", "CNY");
     static final BigInteger ORDER_TOKEN_SUPPLY = new BigInteger(
             System.getProperty("order.tokenSupply", "100000000"));
@@ -345,7 +346,7 @@ public class RemoteOrderIT extends RemoteTestBase {
     @Test
     public void testCnyBasedTradePairs() throws Exception {
         if (!CNY_PAIRS_ENABLED) {
-            log.info("CNY pair test skipped (-Dorder.cnyPairs=false)");
+            log.info("Quote-pair test skipped (-Dorder.cnyPairs=false)");
             return;
         }
         final int pairCount = PAIR_TOKEN_NAMES.length;
@@ -384,8 +385,9 @@ public class RemoteOrderIT extends RemoteTestBase {
             rawPrices[i] = rawPrice(prices[i], amount, scale);
             costs[i] = totalCost(rawPrices[i], amount, scale);
             cnyNeeded = cnyNeeded.add(costs[i]);
-            log.info("Pair {}/{}: {} price {} CNY -> raw price {} (scale {}), cost {} CNY for {}",
-                    i + 1, pairCount, PAIR_TOKEN_NAMES[i], prices[i], rawPrices[i], scale, costs[i], amount);
+            log.info("Pair {}/{}: {} price {} {} -> raw price {} (scale {}), cost {} {} for {}",
+                    i + 1, pairCount, PAIR_TOKEN_NAMES[i], prices[i], ORDER_TOKEN_NAME,
+                    rawPrices[i], scale, costs[i], ORDER_TOKEN_NAME, amount);
         }
 
         // 3. The seller of each pair holds its own token, the CNY issuer holds
@@ -412,7 +414,7 @@ public class RemoteOrderIT extends RemoteTestBase {
         fundBc(recipients, values);
         for (PQKey key : allKeys(cnyIssuer, pairIssuers))
             waitForConfirmedBc(key);
-        log.info("CNY issuer and {} pair seller(s) funded with BC", pairCount);
+        log.info("{} issuer and {} pair seller(s) funded with BC", ORDER_TOKEN_NAME, pairCount);
 
         HashMap<String, Object> requestParam = new HashMap<>();
 
@@ -441,7 +443,7 @@ public class RemoteOrderIT extends RemoteTestBase {
             placeBuy(cnyIssuer, cnyWallet, tokenId, cnyId, amount, price, i + 1, pairCount);
 
             assertTrue(waitFor(() -> ordersForPair(requestParam, tokenId, cnyId).size() <= stale, 120),
-                    "Pair " + name + "/CNY should match: "
+                    "Pair " + name + "/" + ORDER_TOKEN_NAME + " should match: "
                             + ordersForPair(requestParam, tokenId, cnyId).size() + " order(s) open, "
                             + stale + " were already resting");
 
@@ -450,16 +452,16 @@ public class RemoteOrderIT extends RemoteTestBase {
             BigInteger threshold = sellerCnyBaseline.add(cost.divide(BigInteger.valueOf(2)));
             assertTrue(waitFor(() -> tokenBalance(cnyIssuer, tokenId)
                     .compareTo(buyerXBaseline.add(BigInteger.valueOf(amount))) >= 0, 90),
-                    "CNY issuer should buy " + amount + " " + name + " for the pair, holds "
+                    ORDER_TOKEN_NAME + " issuer should buy " + amount + " " + name + " for the pair, holds "
                             + tokenBalance(cnyIssuer, tokenId) + " (baseline " + buyerXBaseline + ")");
             assertTrue(waitFor(() -> tokenBalance(seller, cnyId).compareTo(threshold) >= 0, 90),
-                    name + " seller should receive " + cost + " CNY for the pair, holds "
+                    name + " seller should receive " + cost + " " + ORDER_TOKEN_NAME + " for the pair, holds "
                             + tokenBalance(seller, cnyId) + " (baseline " + sellerCnyBaseline + ")");
-            log.info("Pair {}/{} {} matched: {} {} for {} CNY, seller CNY {} -> {}",
-                    i + 1, pairCount, name, amount, name, prices[i], sellerCnyBaseline,
-                    tokenBalance(seller, cnyId));
+            log.info("Pair {}/{} {} matched: {} {} for {} {}, seller {} {} -> {}",
+                    i + 1, pairCount, name, amount, name, prices[i], ORDER_TOKEN_NAME,
+                    ORDER_TOKEN_NAME, sellerCnyBaseline, tokenBalance(seller, cnyId));
         }
-        log.info("All {} CNY-based trade pairs created and matched", pairCount);
+        log.info("All {} {}-based trade pairs created and matched", pairCount, ORDER_TOKEN_NAME);
     }
 
     /**
@@ -566,12 +568,12 @@ public class RemoteOrderIT extends RemoteTestBase {
 
     /** The CNY quote token's issuer (ML-DSA seed 0x05). */
     private static PQKey cnyKey() {
-        return fixedKey(CNY_KEY_SEED);
+        return fixedKey(QUOTE_KEY_SEED);
     }
 
     /** The CNY quote token id (issuer pubkey), minted once and reused. */
     private static String cnyTokenPub() {
-        return pqKeyHex(CNY_KEY_SEED);
+        return pqKeyHex(QUOTE_KEY_SEED);
     }
 
     /** Issuer of pair token {@code i} (fixed seed 0x06 + i). */

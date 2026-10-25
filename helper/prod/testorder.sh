@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # testorder.sh — one focused RemoteOrderIT run against a DEPLOYED prod-order
-# (l1-order-server) node with the new CNY token and the CNY-based trade pairs,
-# priced from live Binance feeds. Single-shot companion of prodorderloop.sh,
+# (l1-order-server) node with a configurable quote token (CNY by default) and
+# quote-based trade pairs, priced from live Binance feeds. Single-shot companion of prodorderloop.sh,
 # which repeats the whole class under load; this one pins the new markets and
 # refuses to silently fall back to the recorded snapshot.
 #
 # RemoteOrderIT covers:
-#   testOrderMatching          buy/sell on the CNY/BC pair
+#   testOrderMatching          buy/sell on the quote/BC pair
 #   testCnyBasedTradePairs     one sell + one matching buy per new pair
-#                              (USD, BTC, ETH, Nvidia, Apple, BYD quoted in CNY)
+#                              (USD, BTC, ETH, Nvidia, Apple, BYD quoted in the
+#                              configured ORDER_TOKEN_NAME)
 #   testGetOutputsHistoryOnL1  L1 outputs-history endpoint
-# Token seeds are fixed (CNY = 0x05, pairs = 0x06..0x0B), so the FIRST run
-# mints the order tokens on the target chain and every later run reuses them;
-# supply is topped up only when the seller runs short. Binance lists no CNY
-# market, so the USD ticker value is used as this chain's CNY book number
-# (RemoteOrderIT#binancePrice).
+# Token seeds are fixed (quote = order.quoteSeed, default 0x05; pairs =
+# 0x06..0x0B), so the FIRST run mints the quote/pair tokens on the target chain
+# and every later run reuses them; supply is topped up only when the seller
+# runs short. Pair prices come from the token's USDT market (e.g. NVDAUSDT for
+# Nvidia); the quote is only the book denomination.
 #
 # Usage:
 #   ./testorder.sh                              # whole RemoteOrderIT class
@@ -26,6 +27,7 @@
 #   PROD_L1_URL         L1-order URL  default https://ordereu1.bigtangle.org/
 #   NET_PARAMS          net.params    default main
 #   ORDER_TOKEN_NAME    quote token   default CNY
+#   ORDER_QUOTE_SEED    quote key seed default 5 (use 12 for a separate USDT token)
 #   ORDER_PAIR_TOKENS   pair tokens   default USD,BTC,ETH,Nvidia,Apple,BYD
 #   ORDER_BINANCE_LIVE  default true; false = recorded 2026-10-04 snapshot
 #   REQUIRE_BINANCE     default follows ORDER_BINANCE_LIVE; when true the script
@@ -51,6 +53,7 @@ PROD_URL="${PROD_URL:-https://eu1.bigtangle.org/}"
 PROD_L1_URL="${PROD_L1_URL:-https://ordereu1.bigtangle.org/}"
 NET_PARAMS="${NET_PARAMS:-main}"
 ORDER_TOKEN_NAME="${ORDER_TOKEN_NAME:-CNY}"
+ORDER_QUOTE_SEED="${ORDER_QUOTE_SEED:-5}"
 ORDER_PAIR_TOKENS="${ORDER_PAIR_TOKENS:-USD,BTC,ETH,Nvidia,Apple,BYD}"
 ORDER_BINANCE_LIVE="${ORDER_BINANCE_LIVE:-true}"
 REQUIRE_BINANCE="${REQUIRE_BINANCE:-$ORDER_BINANCE_LIVE}"
@@ -66,7 +69,7 @@ case "${1:-}" in
     *)   TARGET="$CLASS#$1" ;;
 esac
 
-ARGS="-Dorder.tokenName=$ORDER_TOKEN_NAME -Dorder.pairTokens=$ORDER_PAIR_TOKENS"
+ARGS="-Dorder.tokenName=$ORDER_TOKEN_NAME -Dorder.quoteSeed=$ORDER_QUOTE_SEED -Dorder.pairTokens=$ORDER_PAIR_TOKENS"
 ARGS="$ARGS -Dorder.cnyPairs=true -Dorder.binanceLive=$ORDER_BINANCE_LIVE"
 [ -n "${ORDER_COUNT:-}" ] && ARGS="$ARGS -Dorder.count=$ORDER_COUNT"
 [ -n "${ORDER_AMOUNT:-}" ] && ARGS="$ARGS -Dorder.amount=$ORDER_AMOUNT"
@@ -90,7 +93,7 @@ echo "L0:          $PROD_URL"
 echo "L1-order:    $PROD_L1_URL"
 echo "net.params:  $NET_PARAMS"
 echo "test:        $TARGET"
-echo "token:       $ORDER_TOKEN_NAME"
+echo "token:       $ORDER_TOKEN_NAME (seed $ORDER_QUOTE_SEED)"
 echo "pairs:       $ORDER_PAIR_TOKENS"
 echo "feeds:       Binance live=$ORDER_BINANCE_LIVE, required=$REQUIRE_BINANCE"
 echo "args:        $ARGS"
