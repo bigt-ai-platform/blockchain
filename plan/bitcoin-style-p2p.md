@@ -216,6 +216,12 @@ optional.
       checkpoint peer filter, and the beacon-first DAG sync loop
       (`P2PRelayService.syncTick`: beacon headers → block `getdata` → recursive
       tx-input/reward/parent references). HTTP sync stays as fallback until P7.
+      The loop sends `getheaders` to every candidate instead of gating on the
+      peer's advertised `startHeight` (it is fixed at 0 in `P2PNodeConfig`, so
+      the gate made backfill impossible). The legacy HTTP fallback must use the
+      peer's public HTTPS endpoint: the node API ports are cloud-firewalled
+      between sites, and `http://<ip>:<port>` requesters only produce
+      `SocketTimeoutException` noise.
 - [x] **P4 — Transactions.** Mempool submit announces; `getdata` serves from the
       recent-tx cache; Kafka optional second path.
 - [~] **P5 — Votes.** Transport done; re-announce until beacon inclusion
