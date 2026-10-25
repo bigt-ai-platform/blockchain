@@ -54,6 +54,11 @@ public final class P2PNode {
     private static final long ORPHAN_MAX_AGE_MS = 10 * 60_000L;
     private static final long CONNECT_TIMEOUT_MS = 5_000;
     private static final int HANDSHAKE_TIMEOUT_MS = 15_000;
+    /** Retry backoff for an unreachable address: 30s, 1m, 2m ... capped at 30m. */
+    private static final long RETRY_BASE_MS = 30_000;
+    private static final long RETRY_MAX_MS = 30 * 60_000L;
+    /** Consecutive failures after which a learned address is dropped entirely. */
+    private static final int RETRY_DROP_AFTER = 8;
 
     private final P2PNodeConfig config;
     private final P2PListener listener;
@@ -66,6 +71,14 @@ public final class P2PNode {
     private volatile byte[] finalizedHash = new byte[32];
     private final AddrMan addrMan = new AddrMan();
     private final Set<Peer> peers = ConcurrentHashMap.newKeySet();
+    /**
+     * Addresses that we learned are ours (from a peer's {@code version.addr_recv})
+     * or that turned out to be a self-connection. They are never dialed,
+     * gossiped or re-added from an {@code addr} message.
+     */
+    private final Set<String> localAddresses = ConcurrentHashMap.newKeySet();
+    /** Failed-connect backoff state, keyed like {@link AddrMan#key}. */
+    private final Map<String, Attempt> attempts = new ConcurrentHashMap<>();
     private final Set<String> knownInventory = ConcurrentHashMap.newKeySet();
     private final Map<String, Orphan> orphanPool = new ConcurrentHashMap<>();
     private final AtomicBoolean running = new AtomicBoolean();
@@ -260,7 +273,7 @@ public final class P2PNode {
     }
 
     public List<String> exportAddresses() {
-        return addrMan.toLines();
+        return addrMan.triedLines();
     }
 
     public int importAddresses(List<String> lines) {
@@ -286,7 +299,62 @@ public final class P2PNode {
             establish(socket, address, false);
         } catch (IOException e) {
             closeQuietly(socket);
-            LOG.log(Level.WARNING, "connect to " + AddrMan.key(address) + " failed: " + e.getMessage());
+            onConnectFailure(address, e);
+        }
+    }
+
+    /**
+     * Backs off a failed address instead of redialing it every connect interval,
+     * and permanently forgets self-connections. Without this, one poisoned
+     * {@code addr} entry (for example an inbound connection's ephemeral source
+     * port) produces an endless "connect ... failed" storm on every node.
+     */
+    private void onConnectFailure(NetAddress address, IOException error) {
+        String key = AddrMan.key(address);
+        if (isSelfConnection(error)) {
+            localAddresses.add(key);
+            addrMan.remove(address);
+            attempts.remove(key);
+            LOG.fine(() -> "forgot self address " + key);
+            return;
+        }
+        Attempt attempt = attempts.computeIfAbsent(key, ignored -> new Attempt());
+        attempt.failures++;
+        if (attempt.failures >= RETRY_DROP_AFTER) {
+            attempts.remove(key);
+            addrMan.remove(address);
+            LOG.fine(() -> "dropping unreachable peer " + key + " after "
+                    + RETRY_DROP_AFTER + " attempts");
+            return;
+        }
+        long delay = Math.min(RETRY_MAX_MS,
+                RETRY_BASE_MS << Math.min(10, attempt.failures - 1));
+        attempt.nextAttemptAt = System.currentTimeMillis() + delay;
+        if (attempt.failures == 1) {
+            LOG.log(Level.WARNING, "connect to " + key + " failed: " + error.getMessage());
+        } else {
+            LOG.log(Level.FINE, "connect to " + key + " still failing: " + error.getMessage());
+        }
+    }
+
+    private static boolean isSelfConnection(IOException error) {
+        return error instanceof P2PProtocolException
+                && error.getMessage() != null
+                && error.getMessage().contains("self-connection");
+    }
+
+    private boolean isDialable(NetAddress address, long now) {
+        String key = AddrMan.key(address);
+        if (localAddresses.contains(key)) {
+            return false;
+        }
+        Attempt attempt = attempts.get(key);
+        return attempt == null || attempt.nextAttemptAt <= now;
+    }
+
+    private void rememberLocalAddress(NetAddress address) {
+        if (address != null && address.port() != 0 && address.hasIp()) {
+            localAddresses.add(AddrMan.key(address));
         }
     }
 
@@ -326,7 +394,11 @@ public final class P2PNode {
                         establish(socket, remoteAddress(socket), true);
                     } catch (IOException e) {
                         closeQuietly(socket);
-                        LOG.log(Level.WARNING, "inbound handshake failed: " + e.getMessage());
+                        if (isSelfConnection(e)) {
+                            LOG.fine("inbound self-connection rejected");
+                        } else {
+                            LOG.log(Level.WARNING, "inbound handshake failed: " + e.getMessage());
+                        }
                     }
                 });
             } catch (IOException e) {
@@ -341,13 +413,14 @@ public final class P2PNode {
         if (!running.get()) {
             return;
         }
+        long now = System.currentTimeMillis();
         List<NetAddress> candidates = new ArrayList<>(config.seedAddresses());
         candidates.addAll(addrMan.entries(32));
         for (NetAddress address : candidates) {
             if (address.port() == 0) {
                 continue;
             }
-            if (!isConnected(address)) {
+            if (isDialable(address, now) && !isConnected(address)) {
                 workers.execute(() -> connect(address));
             }
         }
@@ -368,8 +441,13 @@ public final class P2PNode {
             throws IOException {
         socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
         P2PCodec connectionCodec = new P2PCodec(config.magic(), config.maxMessageBytes());
+        // Advertise our real listening port (addr_from) so an inbound peer does
+        // not have to guess it from the TCP source port, which is ephemeral.
+        // addr_recv is the peer's address only when we dialed it.
+        NetAddress ourListen = NetAddress.unspecifiedWithPort(boundPort);
+        NetAddress addrRecv = inbound ? NetAddress.unspecified() : remoteAddress;
         VersionMessage ours = VersionMessage.defaults(config.startHeight(), nonce,
-                config.userAgent(), config.genesisHash())
+                config.userAgent(), config.genesisHash(), addrRecv, ourListen)
                 .withChainState(config.startHeight(), prunedBelow, finalizedEpoch,
                         finalizedHash)
                 .withServices(services);
@@ -377,18 +455,42 @@ public final class P2PNode {
                 socket.getInputStream(), socket.getOutputStream(), ours, config.genesisHash());
         socket.setSoTimeout(0);
 
-        Peer peer = new Peer(socket, connectionCodec, remote, remoteAddress, inbound);
+        NetAddress peerAddress = inbound ? inboundListenAddress(socket, remote) : remoteAddress;
+        Peer peer = new Peer(socket, connectionCodec, remote, peerAddress, inbound);
         peers.add(peer);
         if (inbound) {
-            addrMan.add(remoteAddress);
+            if (peerAddress.port() != 0) {
+                addrMan.add(peerAddress);
+            }
         } else {
-            addrMan.markTried(remoteAddress);
+            addrMan.markTried(peerAddress);
+            attempts.remove(AddrMan.key(peerAddress));
         }
-        listener.onPeerConnected(remoteAddress, inbound);
+        // A peer's addr_recv describes us: it dialed that address, or we dialed
+        // it and it filled in the address it sees for us.
+        rememberLocalAddress(remote.addrRecv());
+        listener.onPeerConnected(peerAddress, inbound);
         peer.start();
         peer.send(P2PMessage.getaddr());
-        LOG.fine(() -> "handshake complete with " + AddrMan.key(remoteAddress)
+        LOG.fine(() -> "handshake complete with " + AddrMan.key(peerAddress)
                 + " (" + (inbound ? "inbound" : "outbound") + ")");
+    }
+
+    /**
+     * The listening address of a peer that connected to us. The TCP source port
+     * is ephemeral, so prefer {@code version.addr_from} and fall back to the
+     * chain's shared port. Returning port 0 means "unknown": the caller must not
+     * put it in the address manager.
+     */
+    private NetAddress inboundListenAddress(Socket socket, VersionMessage remote) {
+        int port = remote.addrFrom() == null ? 0 : remote.addrFrom().port();
+        if (port == 0) {
+            port = config.port() > 0 ? config.port() : 0;
+        }
+        if (port == 0) {
+            return NetAddress.ofAddress(socket.getInetAddress(), 0);
+        }
+        return NetAddress.ofAddress(socket.getInetAddress(), port);
     }
 
     private void handle(Peer peer, P2PMessage message) throws IOException {
@@ -402,7 +504,11 @@ public final class P2PNode {
                 AddrMessage addr = AddrMessage.parse(message.payload());
                 String sourceGroup = AddrMan.group(peer.remoteAddress);
                 for (AddrMessage.AddrEntry entry : addr.entries()) {
-                    addrMan.add(entry.address(), sourceGroup);
+                    NetAddress learned = entry.address();
+                    if (learned.port() == 0 || localAddresses.contains(AddrMan.key(learned))) {
+                        continue;
+                    }
+                    addrMan.add(learned, sourceGroup);
                 }
             }
             case P2PCommands.GETADDR -> peer.send(P2PMessage.addr(advertisedAddresses()));
@@ -431,6 +537,9 @@ public final class P2PNode {
             entries.add(new AddrEntryBuilder(entry));
         }
         for (NetAddress address : addrMan.entries(MAX_ADDR_PER_MESSAGE)) {
+            if (localAddresses.contains(AddrMan.key(address))) {
+                continue;
+            }
             entries.add(new AddrEntryBuilder(new AddrMessage.AddrEntry(0, address)));
         }
         List<AddrMessage.AddrEntry> unique = new ArrayList<>();
@@ -593,6 +702,12 @@ public final class P2PNode {
             this.payload = payload;
             this.receivedAt = receivedAt;
         }
+    }
+
+    /** Connect-backoff state for one address. */
+    private static final class Attempt {
+        private int failures;
+        private volatile long nextAttemptAt;
     }
 
     private static String inventoryKey(int type, byte[] hash) {

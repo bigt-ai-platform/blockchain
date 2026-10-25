@@ -47,6 +47,29 @@ public record NetAddress(long services, byte[] ip, int port) {
         return new NetAddress(0, new byte[16], UNSPECIFIED_PORT);
     }
 
+    /**
+     * A local listen address advertised in {@code version.addr_from}: the IP is
+     * left unspecified (the peer substitutes the TCP source address) and only
+     * the listening port is meaningful.
+     */
+    public static NetAddress unspecifiedWithPort(int port) {
+        return new NetAddress(0, new byte[16], port);
+    }
+
+    /** True when the address carries no usable IP/port (never dial or gossip it). */
+    public boolean isUnspecified() {
+        return port == 0 && !hasIp();
+    }
+
+    public boolean hasIp() {
+        for (byte b : ip) {
+            if (b != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static NetAddress fromHost(String host, int port) {
         try {
             return ofAddress(InetAddress.getByName(host), port);

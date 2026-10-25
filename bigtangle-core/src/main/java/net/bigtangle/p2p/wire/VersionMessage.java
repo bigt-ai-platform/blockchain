@@ -95,8 +95,21 @@ public record VersionMessage(int version, long services, long timestamp,
 
     public static VersionMessage defaults(int startHeight, long nonce, String userAgent,
             byte[] genesisHash) {
+        return defaults(startHeight, nonce, userAgent, genesisHash,
+                NetAddress.unspecified(), NetAddress.unspecified());
+    }
+
+    /**
+     * @param addrRecv the address of the node receiving this message (our peer's
+     *        address as we dialed it, or unspecified when it dialed us)
+     * @param addrFrom our own listen address; the peer substitutes the TCP
+     *        source IP, which is how it learns our real listening port
+     */
+    public static VersionMessage defaults(int startHeight, long nonce, String userAgent,
+            byte[] genesisHash, NetAddress addrRecv, NetAddress addrFrom) {
         return new VersionMessage(P2PHandshake.PROTOCOL_VERSION, P2PServices.NODE_NETWORK, 0,
-                NetAddress.unspecified(), NetAddress.unspecified(),
+                addrRecv == null ? NetAddress.unspecified() : addrRecv,
+                addrFrom == null ? NetAddress.unspecified() : addrFrom,
                 nonce, userAgent, startHeight, true, genesisHash);
     }
 

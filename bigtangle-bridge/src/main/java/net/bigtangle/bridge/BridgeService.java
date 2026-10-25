@@ -644,24 +644,31 @@ public class BridgeService {
                             output.getBlockHash(), output.getIndex());
                     continue;
                 }
-                // The lock tx must ACTUALLY pay the configured vault address for
-                // the same value — a fabricated balance listing cannot name an
-                // arbitrary L0 block as a vault lock.
-                Coin vaultValue = vaultPaymentValue(lockTx);
-                if (vaultValue == null || !vaultValue.equals(output.getValue())) {
-                    logger.warn("Locking block {}:{} does not pay the vault (or value mismatch), skipping",
-                            output.getBlockHash(), output.getIndex());
-                    continue;
-                }
-
                 // N2: the peg-in must declare THIS chain as its L1 destination;
                 // otherwise one L0 deposit would mint wrapped tokens on every
-                // watching L1 chain (1:N collateral multiplication).
+                // watching L1 chain (1:N collateral multiplication). This is
+                // also how a change output back to the vault is told apart from
+                // a lock: only a PegInInfo transaction is a candidate, so a
+                // change output is skipped quietly instead of being retried and
+                // warned about on every poll.
                 String declaredChain = pegInChainId(lockTx);
                 if (declaredChain == null || !declaredChain.equals(networkParameters.getChainId())) {
                     logger.debug("Vault lock {}:{} declares chain {} (this chain is {}), skipping",
                             output.getBlockHash(), output.getIndex(), declaredChain,
                             networkParameters.getChainId());
+                    continue;
+                }
+
+                // The lock tx must ACTUALLY pay the configured vault address for
+                // the same value — a fabricated balance listing cannot name an
+                // arbitrary L0 block as a vault lock. Check the exact output the
+                // UTXO refers to: one transaction may pay the vault twice (lock
+                // plus change), and comparing against "the first vault output"
+                // misattributes both.
+                Coin vaultValue = vaultPaymentValue(lockTx, output.getIndex());
+                if (vaultValue == null || !vaultValue.equals(output.getValue())) {
+                    logger.warn("Locking block {}:{} does not pay the vault (or value mismatch), skipping",
+                            output.getBlockHash(), output.getIndex());
                     continue;
                 }
 
@@ -694,15 +701,21 @@ public class BridgeService {
     }
 
     /**
-     * The value the lock transaction pays to the configured vault address, or
-     * null when it does not pay the vault at all.
+     * The value the output at {@code index} pays to the configured vault
+     * address, or null when that output does not pay the vault at all. The
+     * index matters: a lock transaction normally also returns its change to the
+     * same vault address, and that change output must never be mistaken for a
+     * second lock.
      */
-    private Coin vaultPaymentValue(Transaction lockTx) {
+    private Coin vaultPaymentValue(Transaction lockTx, long index) {
         byte[] vaultProgram = vaultScript().getProgram();
-        for (TransactionOutput out : lockTx.getOutputs()) {
-            if (java.util.Arrays.equals(out.getScriptPubKey().getProgram(), vaultProgram)) {
-                return out.getValue();
-            }
+        java.util.List<TransactionOutput> outputs = lockTx.getOutputs();
+        if (index < 0 || index >= outputs.size()) {
+            return null;
+        }
+        TransactionOutput out = outputs.get((int) index);
+        if (java.util.Arrays.equals(out.getScriptPubKey().getProgram(), vaultProgram)) {
+            return out.getValue();
         }
         return null;
     }

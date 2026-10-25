@@ -127,6 +127,47 @@ class P2PNodeTest {
 
     @Test
     @Timeout(30)
+    void inboundConnectionRegistersThePeersListeningPortNotTheEphemeralPort() throws Exception {
+        P2PNode nodeA = new P2PNode(config(MAGIC, 60_000), new RecordingListener());
+        P2PNode nodeB = new P2PNode(config(MAGIC, 60_000), new RecordingListener());
+        nodeA.start();
+        nodeB.start();
+        try {
+            nodeB.connect(nodeA.localAddress());
+            await(() -> nodeA.peerCount() == 1 && nodeB.peerCount() == 1, 5_000);
+            NetAddress listen = NetAddress.fromHost("127.0.0.1", nodeB.port());
+            await(() -> nodeA.addrMan().contains(listen), 5_000);
+            // No entry may carry the peer's ephemeral source port.
+            for (NetAddress entry : nodeA.knownAddresses(100)) {
+                if ("127.0.0.1".equals(entry.hostString())) {
+                    assertEquals(nodeB.port(), entry.port(),
+                            "addrman kept an ephemeral source port: " + AddrMan.key(entry));
+                }
+            }
+        } finally {
+            nodeA.stop();
+            nodeB.stop();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void selfAddressIsForgottenInsteadOfRedialed() throws Exception {
+        P2PNode node = new P2PNode(config(MAGIC, 60_000), new RecordingListener());
+        node.start();
+        try {
+            NetAddress self = NetAddress.fromHost("127.0.0.1", node.port());
+            node.addrMan().add(self);
+            node.connect(self);
+            await(() -> !node.addrMan().contains(self), 5_000);
+            assertEquals(0, node.peerCount());
+        } finally {
+            node.stop();
+        }
+    }
+
+    @Test
+    @Timeout(30)
     void relaysBlocksTransactionsAndAttestations() throws Exception {
         RecordingListener server = new RecordingListener();
         RecordingListener client = new RecordingListener();

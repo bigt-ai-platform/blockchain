@@ -205,6 +205,12 @@ optional.
 - [x] **P2 — Discovery.** `AddrMan`, `addr`/`getaddr`, seeds + bootnodes,
       service bits + pruned floor in `version`/`addr`, checkpoint-aware
       `syncCandidates`, addrman file persistence (`p2p.addrFile`).
+      Inbound peers are stored under `version.addr_from`'s listening port (the
+      TCP source port is ephemeral and must never enter addrman); our own
+      `addr_from` carries the listen port. Self-connections are forgotten, and
+      failed connects back off (30s → 30m) and drop after 8 attempts, so one
+      bad `addr` entry cannot turn into a dial storm. Only tried-table entries
+      are persisted.
 - [x] **P3 — Block relay + DAG sync.** Done: `inv`/`getdata`/`block`,
       multi-hop relay, orphan pool, `getheaders`/`headers` beacon index,
       checkpoint peer filter, and the beacon-first DAG sync loop

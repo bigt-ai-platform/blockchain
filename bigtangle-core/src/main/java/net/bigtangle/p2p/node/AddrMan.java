@@ -163,6 +163,22 @@ public final class AddrMan {
         return false;
     }
 
+    /** Forgets an address (self-connection, unreachable peer, bad gossip). */
+    public synchronized boolean remove(NetAddress address) {
+        if (address == null) {
+            return false;
+        }
+        String key = key(address);
+        boolean removed = false;
+        for (Map<String, NetAddress> bucket : newTable) {
+            removed |= bucket.remove(key) != null;
+        }
+        for (Map<String, NetAddress> bucket : triedTable) {
+            removed |= bucket.remove(key) != null;
+        }
+        return removed;
+    }
+
     /** Stable `host:port` lines for on-disk persistence. */
     public synchronized List<String> toLines() {
         List<String> lines = new ArrayList<>(size());
@@ -172,6 +188,22 @@ public final class AddrMan {
             }
         }
         for (LinkedHashMap<String, NetAddress> bucket : newTable) {
+            for (NetAddress address : bucket.values()) {
+                lines.add(address.hostString() + ":" + address.port());
+            }
+        }
+        return lines;
+    }
+
+    /**
+     * Tried-table addresses only: unlike {@link #toLines()} these all completed
+     * a handshake, so persisting just these keeps a poisoned new-table entry
+     * (for example an inbound connection's ephemeral source port) from
+     * surviving a restart.
+     */
+    public synchronized List<String> triedLines() {
+        List<String> lines = new ArrayList<>(count(triedTable));
+        for (LinkedHashMap<String, NetAddress> bucket : triedTable) {
             for (NetAddress address : bucket.values()) {
                 lines.add(address.hostString() + ":" + address.port());
             }
