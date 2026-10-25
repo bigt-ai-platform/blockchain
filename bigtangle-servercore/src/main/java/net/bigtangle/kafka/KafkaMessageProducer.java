@@ -15,6 +15,8 @@ import org.springframework.stereotype.Component;
 
 import jakarta.annotation.PostConstruct;
 
+import net.bigtangle.server.config.ServerConfiguration;
+
 @Component
 public class KafkaMessageProducer implements DisposableBean {
 
@@ -33,11 +35,31 @@ public class KafkaMessageProducer implements DisposableBean {
     @Autowired
     private KafkaSeedDiscovery seedDiscovery;
 
+    @Autowired(required = false)
+    private ServerConfiguration serverConfiguration;
+
     private KafkaProducer<String, byte[]> producer;
     private boolean enabled;
 
+    /**
+     * True when this node is explicitly P2P-only. {@code server.runKafkaStream}
+     * is the chain's Kafka switch (RUN_KAFKA in the deploy scripts): with it
+     * off, neither the streams nor the producer may start — otherwise a peer's
+     * gossip advert of the broker list (KafkaSeedDiscovery.addDiscovered)
+     * silently re-enables publishing on a chain that was meant to run without
+     * Kafka.
+     */
+    private boolean disabled() {
+        return serverConfiguration != null && !serverConfiguration.getRunKafkaStream();
+    }
+
     @PostConstruct
     public void init() {
+        if (disabled()) {
+            enabled = false;
+            log.info("Kafka disabled (server.runKafkaStream=false) — producer not started");
+            return;
+        }
         // Bootstrap from whatever is known now (config, DNS seeds). If nothing
         // is discovered yet, send() retries lazily — the seed refresher and
         // gossip adverts may find brokers later.
@@ -45,6 +67,10 @@ public class KafkaMessageProducer implements DisposableBean {
     }
 
     private synchronized boolean ensureProducer() {
+        if (disabled()) {
+            enabled = false;
+            return false;
+        }
         if (producer != null) {
             return true;
         }
