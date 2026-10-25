@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import net.bigtangle.core.UtilGeneseBlock.GenesisOutput;
 import net.bigtangle.params.MainNetParams;
 import net.bigtangle.params.NetworkParameters;
+import net.bigtangle.params.TestParams;
 
 public class GenesisDistributionTest {
 
@@ -64,6 +65,43 @@ public class GenesisDistributionTest {
         Block legacy = UtilGeneseBlock.createGenesis(params);
         assertEquals(legacy.getHash(), withList.getHash());
         assertTrue(legacy.getTransactions().get(0).getOutputs().size() >= 1);
+    }
+
+    @Test
+    public void testL1BootstrapMintsConfiguredValidators() {
+        NetworkParameters l1 = new TestParams() {
+            @Override
+            public boolean genesisMintsBIG() { return false; }
+            @Override
+            public String getChainId() { return "testl1"; }
+        };
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        System.setProperty(UtilGeneseBlock.L1_BOOTSTRAP_PUB_PROPERTY,
+                Utils.HEX.encode(a.getPubKey()) + "," + Utils.HEX.encode(b.getPubKey()));
+        System.setProperty(UtilGeneseBlock.L1_BOOTSTRAP_SAT_PROPERTY, "33000000");
+        try {
+            Block genesis = UtilGeneseBlock.createGenesis(l1);
+            Transaction coinbase = genesis.getTransactions().get(0);
+            assertEquals(2, coinbase.getOutputs().size());
+            assertEquals(BigInteger.valueOf(33_000_000), coinbase.getOutput(0).getValue().getValue());
+            assertEquals(BigInteger.valueOf(33_000_000), coinbase.getOutput(1).getValue().getValue());
+        } finally {
+            System.clearProperty(UtilGeneseBlock.L1_BOOTSTRAP_PUB_PROPERTY);
+            System.clearProperty(UtilGeneseBlock.L1_BOOTSTRAP_SAT_PROPERTY);
+        }
+    }
+
+    @Test
+    public void testL1WithoutBootstrapHasNoOutputs() {
+        NetworkParameters l1 = new TestParams() {
+            @Override
+            public boolean genesisMintsBIG() { return false; }
+            @Override
+            public String getChainId() { return "testl1"; }
+        };
+        Block genesis = UtilGeneseBlock.createGenesis(l1);
+        assertEquals(0, genesis.getTransactions().get(0).getOutputs().size());
     }
 
     @Test

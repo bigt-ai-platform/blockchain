@@ -725,6 +725,17 @@ root. The scripts fail fast if `topology.env` is missing.
 file at `/data/<container>-keystore.{json,pass}` (uid 10001, mode 400) without
 starting the container.
 
+#### L1 genesis bootstrap (fresh chains)
+
+A fresh L1 has no spendable BIG, and a peg-in mint cannot confirm before a
+validator exists. `L1_BOOTSTRAP_PUBKEYS` (comma-separated validator pubkeys)
+plus `L1_BOOTSTRAP_SAT` (default 33000000) make the L1 genesis mint one output
+per validator; the deploy scripts pass them as
+`BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB/_SAT`. Defaults are unchanged (no
+bootstrap), and L0 ignores the setting. The values must be identical on every
+node because they are part of the genesis hash. Stake the validators after the
+first boot; later funding still uses the bridge.
+
 #### Bitcoin-style P2P transport (opt-in)
 
 Every prod script accepts `P2P_ENABLED=true P2P_PORT=<port>` (and optional

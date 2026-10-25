@@ -48,6 +48,18 @@ public class UtilGeneseBlock {
 	public static final String GENESIS_CSV_PROPERTY = "bigtangle.genesis.csv";
 	public static final String GENESIS_CSV_ENV = "BIGTANGLE_GENESIS_CSV";
 
+	/**
+	 * L1 bootstrap mint: a comma-separated list of validator pubkeys that each
+	 * receive a small genesis output, so a fresh L1 chain can stake its first
+	 * validators without a confirmed peg-in mint (which cannot exist before the
+	 * first beacon). Ignored on a chain that mints BIG in genesis.
+	 */
+	public static final String L1_BOOTSTRAP_PUB_PROPERTY = "bigtangle.genesis.l1BootstrapPub";
+	public static final String L1_BOOTSTRAP_PUB_ENV = "BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB";
+	public static final String L1_BOOTSTRAP_SAT_PROPERTY = "bigtangle.genesis.l1BootstrapSat";
+	public static final String L1_BOOTSTRAP_SAT_ENV = "BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT";
+	public static final long L1_BOOTSTRAP_SAT_DEFAULT = 33_000_000L;
+
     public static void add(NetworkParameters params, BigInteger amount, String account, Transaction coinbase) {
         // amount, many public keys
         String[] list = account.split(",");
@@ -107,6 +119,11 @@ public class UtilGeneseBlock {
 	 *
 	 * <p>If a GenesisOutput CSV is configured via {@value #GENESIS_CSV_PROPERTY}
 	 * (or {@value #GENESIS_CSV_ENV}), the CSV distribution is used instead.
+	 *
+	 * <p>For a chain whose genesis does not mint BIG (an L1), a small bootstrap
+	 * distribution can be configured via {@value #L1_BOOTSTRAP_PUB_PROPERTY} /
+	 * {@value #L1_BOOTSTRAP_PUB_ENV}; it funds the first validators so they can
+	 * stake and produce the first beacon.
 	 */
 	public static Block createGenesis(NetworkParameters params) {
 	    String csv = System.getProperty(GENESIS_CSV_PROPERTY);
@@ -114,7 +131,10 @@ public class UtilGeneseBlock {
 	        csv = System.getenv(GENESIS_CSV_ENV);
 	    if (csv != null && !csv.trim().isEmpty())
 	        return createGenesis(params, loadGenesisOutputsFromCsv(csv.trim()));
-	    return createGenesis(params, null);
+	    List<GenesisOutput> bootstrap = l1BootstrapOutputs(params);
+	    if (!bootstrap.isEmpty())
+	        return buildGenesis(params, bootstrap);
+	    return buildGenesis(params, null);
 	}
 
 	/**
@@ -122,14 +142,19 @@ public class UtilGeneseBlock {
 	 * coinbase emits one output per entry (amount + base58 address or pubkey);
 	 * otherwise it falls back to the legacy single/multisig {@code genesisPub}
 	 * output minting the total supply. Only a chain with
-	 * {@link NetworkParameters#genesisMintsBIG()} may mint: L1 BIG must be backed
-	 * by an L0 peg-in lock.
+	 * {@link NetworkParameters#genesisMintsBIG()} may mint a caller-supplied
+	 * distribution: L1 BIG outside the deterministic bootstrap must be backed by
+	 * an L0 peg-in lock.
 	 */
 	public static Block createGenesis(NetworkParameters params, List<GenesisOutput> distribution) {
 	    if (distribution != null && !distribution.isEmpty() && !params.genesisMintsBIG()) {
 	        throw new IllegalStateException("chain " + params.getChainId()
 	                + " must not mint BIG in genesis (genesis distribution CSV is L0-only)");
 	    }
+	    return buildGenesis(params, distribution);
+	}
+
+	private static Block buildGenesis(NetworkParameters params, List<GenesisOutput> distribution) {
 	    Block genesisBlock =   Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
 	    		BlockType.BLOCKTYPE_INITIAL.name(), 0, 0);
 	    genesisBlock.setTime(1532896109L); 
@@ -151,6 +176,47 @@ public class UtilGeneseBlock {
 	    genesisBlock.addTransaction(coinbase);
 	    genesisBlock.setHeight(0);
 	    return genesisBlock;
+	}
+
+	/**
+	 * L1 bootstrap outputs, read from a system property or env var (the deploy
+	 * scripts set the env for every node). Must be identical on all nodes: the
+	 * genesis hash depends on it. Empty when the chain mints BIG or nothing is
+	 * configured.
+	 */
+	private static List<GenesisOutput> l1BootstrapOutputs(NetworkParameters params) {
+	    if (params.genesisMintsBIG())
+	        return List.of();
+	    String pubs = firstNonBlank(System.getProperty(L1_BOOTSTRAP_PUB_PROPERTY),
+	            System.getenv(L1_BOOTSTRAP_PUB_ENV));
+	    if (pubs == null)
+	        return List.of();
+	    String satText = firstNonBlank(System.getProperty(L1_BOOTSTRAP_SAT_PROPERTY),
+	            System.getenv(L1_BOOTSTRAP_SAT_ENV));
+	    long sat = L1_BOOTSTRAP_SAT_DEFAULT;
+	    if (satText != null) {
+	        try {
+	            sat = Long.parseLong(satText.trim());
+	        } catch (NumberFormatException e) {
+	            throw new IllegalArgumentException("invalid L1 bootstrap sat amount: " + satText, e);
+	        }
+	    }
+	    if (sat <= 0)
+	        throw new IllegalArgumentException("L1 bootstrap amount must be positive");
+	    List<GenesisOutput> outputs = new ArrayList<>();
+	    for (String pub : pubs.split(",")) {
+	        if (!pub.isBlank())
+	            outputs.add(GenesisOutput.toPubkey(BigInteger.valueOf(sat), pub.trim()));
+	    }
+	    return outputs;
+	}
+
+	private static String firstNonBlank(String a, String b) {
+	    if (a != null && !a.isBlank())
+	        return a.trim();
+	    if (b != null && !b.isBlank())
+	        return b.trim();
+	    return null;
 	}
 
     private static void addOutput(NetworkParameters params, GenesisOutput out, Transaction coinbase) {

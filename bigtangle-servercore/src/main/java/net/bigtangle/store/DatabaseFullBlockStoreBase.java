@@ -839,10 +839,10 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 
 			Block genesisBlock = UtilGeneseBlock.createGenesis( params );
 			saveNewStore(genesisBlock);
-			// Only L0 mints BIG; an L1 genesis has no spendable outputs.
-			if (params.genesisMintsBIG()) {
-			    saveGenesisTransactionOutput(genesisBlock);
-			}
+			// L0 mints the full supply; a reset L1 may carry a small bootstrap
+			// output so its first validators can stake. With no outputs this is
+			// a no-op.
+			saveGenesisTransactionOutput(genesisBlock);
 
 			// Just fill the tables with some valid data
 			// Reward output table

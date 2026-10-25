@@ -136,6 +136,10 @@ P2P_ENABLED="${P2P_ENABLED:-false}"
 P2P_PORT="${P2P_PORT:-0}"
 P2P_SEEDS="${P2P_SEEDS:-}"
 P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
+# L1 genesis bootstrap: comma-separated validator pubkeys that each receive a
+# small genesis output so a fresh chain can stake its first validators.
+L1_BOOTSTRAP_PUBKEYS="${L1_BOOTSTRAP_PUBKEYS:-}"
+L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-33000000}"
 # Per-host system Caddy site directory (imported by the main Caddyfile).
 CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/Caddyfile.d}"
 SERVER_NET="${SERVER_NET:-Mainnet}"
@@ -691,6 +695,11 @@ start_one() { # $1=host-index
         [ -n "$issue_pri" ] && log "${host} (${adv}): inherited issuance prikey from live container"
     fi
     local bridge_env=""
+    local bootstrap_env=""
+    if [ -n "${L1_BOOTSTRAP_PUBKEYS:-}" ]; then
+        bootstrap_env="-e BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB='${L1_BOOTSTRAP_PUBKEYS}' -e BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT='${L1_BOOTSTRAP_SAT}'"
+        log "${host} (${adv}): L1 genesis bootstrap output for ${#L1_BOOTSTRAP_PUBKEYS} bytes of pubkey config"
+    fi
     # chainlength scheduling drives the node's consensus loop (updateChain +
     # slot tick: sync, propose, attest) — and the L1 PegInWatcher. Every
     # SOCIAL node needs it, bridge or not: without it a non-bridge validator
@@ -717,6 +726,7 @@ start_one() { # $1=host-index
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "${validator_env}" \
         "${bridge_env}" \
+        "${bootstrap_env}" \
         "${keystore_mount}" \
         "${keypass_mount}" \
         "--entrypoint java ${SOCIAL_IMAGE}:${IMAGE_TAG}" \

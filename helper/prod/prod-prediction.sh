@@ -280,6 +280,10 @@ P2P_ENABLED="${P2P_ENABLED:-false}"
 P2P_PORT="${P2P_PORT:-0}"
 P2P_SEEDS="${P2P_SEEDS:-}"
 P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
+# L1 genesis bootstrap: comma-separated validator pubkeys that each receive a
+# small genesis output so a fresh chain can stake its first validators.
+L1_BOOTSTRAP_PUBKEYS="${L1_BOOTSTRAP_PUBKEYS:-}"
+L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-33000000}"
 PREDICTION_KAFKA_CHAINS="${PREDICTION_KAFKA_CHAINS:-prediction}"
 if [ -n "${PREDICTION_GENESIS_CSV:-}" ]; then
     echo "[prod-prediction] FAIL: PREDICTION_GENESIS_CSV is not supported — only L0 genesis mints BIG; fund PREDICTION validators by peg-in" >&2
@@ -754,11 +758,18 @@ start_one() { # $1=host-index
         [ -n "$issue_pri" ] && log "${host} (${adv}): inherited issuance prikey from live container"
     fi
     local bridge_env=""
+    local bootstrap_env=""
+    if [ -n "${L1_BOOTSTRAP_PUBKEYS:-}" ]; then
+        bootstrap_env="-e BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB='${L1_BOOTSTRAP_PUBKEYS}' -e BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT='${L1_BOOTSTRAP_SAT}'"
+        log "${host} (${adv}): L1 genesis bootstrap output for ${#L1_BOOTSTRAP_PUBKEYS} bytes of pubkey config"
+    fi
     local chainl_args=""
     if [ -n "$vault_pub" ]; then
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
         # The L1 PegInWatcher only mints when chainlength scheduling is active.
-        chainl_args="--service.schedule.chainlength=true"
+        # chainlength is already in the base args; a second --flag makes
+        # Spring bind “true,true” and fail boolean conversion.
+        chainl_args=""
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
         if [ -n "$issue_pub" ] && [ -n "$issue_pri" ]; then
             bridge_env="${bridge_env} -e BRIDGE_ISSUANCEPUBKEYHEX='${issue_pub}' -e BRIDGE_ISSUANCEPRIKEYHEX='${issue_pri}'"
@@ -779,6 +790,7 @@ start_one() { # $1=host-index
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "${validator_env}" \
         "${bridge_env}" \
+        "${bootstrap_env}" \
         "${keystore_mount}" \
         "${keypass_mount}" \
         "--entrypoint java ${PREDICTION_IMAGE}:${IMAGE_TAG}" \
