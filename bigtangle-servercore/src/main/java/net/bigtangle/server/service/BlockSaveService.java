@@ -274,7 +274,6 @@ public class BlockSaveService {
 	private void broadcastBytes(byte[] data, boolean isBlock) {
 		// P2P is the PRIMARY transport: announce first so an optional Kafka
 		// broker can never delay block/tx relay.
-		boolean p2pCarrying = false;
 		if (p2pRelayService != null) {
 			try {
 				if (isBlock) {
@@ -284,7 +283,6 @@ public class BlockSaveService {
 					p2pRelayService.announceTransaction(
 							networkParameters.getDefaultSerializer().makeTransaction(data));
 				}
-				p2pCarrying = p2pRelayService.isRunning();
 			} catch (Exception e) {
 				logger.debug("p2p announce failed: {}", e.getMessage());
 			}
@@ -305,9 +303,11 @@ public class BlockSaveService {
 			}
 		}
 
-		// HTTP gossip is the last-resort fallback: skip it when Kafka consumers
-		// or P2P are already carrying the object.
-		if (serverConfiguration.getRunKafkaStream() || p2pCarrying) {
+		// HTTP gossip fallback: with Kafka consumers active the topic already
+		// delivers the object. With Kafka off it runs alongside P2P — the P2P
+		// relay is newer, and the gossip path is the tested safety net that
+		// keeps the confirmed tip current between slots.
+		if (serverConfiguration.getRunKafkaStream()) {
 			return;
 		}
 		if (gossipProtocol != null) {

@@ -754,11 +754,11 @@ public class ValidatorDutyService {
             // publish above already delivers this vote to every validator;
             // the HTTP copies were re-verified and re-gossiped by each
             // receiver for zero information (measurable CPU burn).
-            // HTTP gossip is the last-resort fallback: skip it when P2P is
-            // already carrying the vote (Kafka off + P2P on is the target
-            // topology, and the HTTP copies only re-verify the same vote).
-            boolean p2pCarryingVotes = p2pRelayService != null && p2pRelayService.isRunning();
-            if (!serverConfiguration.getRunKafkaStream() && !p2pCarryingVotes) {
+            // HTTP gossip fallback: with Kafka off, keep it alongside P2P.
+            // Votes decide the justified checkpoint, so a missed P2P vote
+            // delays confirmation; the duplicate HTTP copy is the tested
+            // safety net and only costs one re-verification.
+            if (!serverConfiguration.getRunKafkaStream()) {
                 try {
                     List<String> discovered = requesterSeedDiscovery.getRequesters();
                     String[] urls;
