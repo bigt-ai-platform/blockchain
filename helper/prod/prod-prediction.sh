@@ -283,7 +283,7 @@ P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 # L1 genesis bootstrap: comma-separated validator pubkeys that each receive a
 # small genesis output so a fresh chain can stake its first validators.
 L1_BOOTSTRAP_PUBKEYS="${L1_BOOTSTRAP_PUBKEYS:-}"
-L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-33000000}"
+L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-33000000000}"
 PREDICTION_KAFKA_CHAINS="${PREDICTION_KAFKA_CHAINS:-prediction}"
 if [ -n "${PREDICTION_GENESIS_CSV:-}" ]; then
     echo "[prod-prediction] FAIL: PREDICTION_GENESIS_CSV is not supported — only L0 genesis mints BIG; fund PREDICTION validators by peg-in" >&2

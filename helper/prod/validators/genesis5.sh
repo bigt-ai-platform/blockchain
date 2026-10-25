@@ -37,7 +37,7 @@ die() { echo "[genesis5] FAIL: $*" >&2; exit 1; }
 SSH_KEY="${SSH_KEY:-${HOME}/.ssh/oraclevpc.key}"
 SSH_USER="${SSH_USER:-root}"
 SSH=(ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes -i "$SSH_KEY")
-STAKE_AMOUNT="${STAKE_AMOUNT:-32000000}"
+STAKE_AMOUNT="${STAKE_AMOUNT:-32000000000}"
 
 [ $# -ge 2 ] || { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 TARGET="$1"; shift

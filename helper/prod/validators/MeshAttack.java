@@ -380,13 +380,13 @@ public class MeshAttack {
             boolean mismatchRejected = false, privateKeyRejected = false;
             try {
                 OkHttp3Util.postString(seedNode + "stakeDeposit",
-                        Json.jsonmapper().writeValueAsString(Map.of("pubkey", pub, "amount", "32000000")));
+                        Json.jsonmapper().writeValueAsString(Map.of("pubkey", pub, "amount", "32000000000")));
             } catch (Exception e) {
                 mismatchRejected = true;
             }
             try {
                 OkHttp3Util.postString(seedNode + "stakeDeposit",
-                        Json.jsonmapper().writeValueAsString(Map.of("pubkey", pub, "amount", "32000000",
+                        Json.jsonmapper().writeValueAsString(Map.of("pubkey", pub, "amount", "32000000000",
                                 "privateKey", pub)));
             } catch (Exception e) {
                 privateKeyRejected = true;
@@ -1505,14 +1505,14 @@ public class MeshAttack {
             try {
                 OkHttp3Util.postString(seedNode + "stakeDeposit",
                         Json.jsonmapper().writeValueAsString(Map.of("pubkey",
-                                Utils.HEX.encode(whale.getPubKey()), "amount", "320000000")));
+                                Utils.HEX.encode(whale.getPubKey()), "amount", "320000000000")));
             } catch (Exception e) {
                 foreignRefused = true;
             }
             try {
                 OkHttp3Util.postString(seedNode + "stakeDeposit",
                         Json.jsonmapper().writeValueAsString(Map.of("pubkey",
-                                Utils.HEX.encode(whale.getPubKey()), "amount", "320000000",
+                                Utils.HEX.encode(whale.getPubKey()), "amount", "320000000000",
                                 "privateKey", Utils.HEX.encode(whale.getPubKey()))));
             } catch (Exception e) {
                 keyRefused = true;

@@ -44,13 +44,14 @@ public class StakeService {
 
     private static final Logger log = LoggerFactory.getLogger(StakeService.class);
 
-    public static final BigInteger MIN_STAKE = BigInteger.valueOf(32_000_000L);
+    public static final BigInteger MIN_STAKE = BigInteger.valueOf(32_000_000_000L);
     /**
      * Cap on the EFFECTIVE balance used for proposer selection, attestation
      * weight, rewards and the justification denominator. Bonds the influence of
      * any single validator (Ethereum's MAX_EFFECTIVE_BALANCE = 32 ETH analog;
-     * here 32 BIG). The full bonded amount stays on-chain; only its effective
-     * weight is capped.
+     * here 32_000 BIG for a 100 B BIG supply, the same share of supply as
+     * 32 ETH / ~120 M ETH). The full bonded amount stays on-chain; only its
+     * effective weight is capped.
      */
     public static final BigInteger MAX_EFFECTIVE_BALANCE = MIN_STAKE;
     /**

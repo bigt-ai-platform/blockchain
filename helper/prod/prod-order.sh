@@ -264,7 +264,7 @@ P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 # L1 genesis bootstrap: comma-separated validator pubkeys that each receive a
 # small genesis output so a fresh chain can stake its first validators.
 L1_BOOTSTRAP_PUBKEYS="${L1_BOOTSTRAP_PUBKEYS:-}"
-L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-33000000}"
+L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-33000000000}"
 ORDER_KAFKA_CHAINS="${ORDER_KAFKA_CHAINS:-ordermatch}"
 if [ -n "${ORDER_GENESIS_CSV:-}" ]; then
     echo "[prod-order] FAIL: ORDER_GENESIS_CSV is not supported — only L0 genesis mints BIG; fund ORDER validators by peg-in" >&2

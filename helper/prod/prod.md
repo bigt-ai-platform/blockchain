@@ -239,7 +239,7 @@ node's configured `--pos.validatorKey` and the request `pubkey` must match:
 #    requires the X-Api-Key header when server.apiKey is set (Mainnet: always).
 curl -X POST http://127.0.0.1:8081/stakeDeposit -H 'Content-Type: application/json' \
   -H 'X-Api-Key: <API_KEY>' \
-  -d '{"pubkey":"<VALIDATOR_PUBKEY_i>","amount":"32000000"}'
+  -d '{"pubkey":"<VALIDATOR_PUBKEY_i>","amount":"32000000000"}'
 
 # 3) Activate (join the proposer set at the given epoch)
 curl -X POST http://127.0.0.1:8081/activateValidator -H 'Content-Type: application/json' \
@@ -725,11 +725,30 @@ root. The scripts fail fast if `topology.env` is missing.
 file at `/data/<container>-keystore.{json,pass}` (uid 10001, mode 400) without
 starting the container.
 
+#### Supply scale and validator bond
+
+The L0 production genesis (`genesis-l0-5.csv`) mints the full fixed supply
+`BigtangleCoinTotal = 10^17` smallest units = **100,000,000,000 BIG**:
+3 × 33,000 BIG to the genesis validators (bootstrap float) and
+99,999,999,901 BIG to `l0-operator-0` (treasury / bridge vault).
+
+The CSV value column is in **smallest units** (1 BIG = 10^6), so a whole-BIG
+amount must be multiplied by 10^6 before it goes in the file. Earlier CSVs
+(`genesis-l0-4.csv`: 3,000,000,000) were read the same way, which minted
+3,000 BIG rather than the intended multi-billion-BIG supply.
+
+`StakeService.MIN_STAKE = MAX_EFFECTIVE_BALANCE = 32,000 BIG`
+(32,000,000,000 units) — the same share of a 100 B supply as 32 ETH of
+~120 M ETH. A validator bonds 32,000 BIG from the 33,000 BIG L1 bootstrap and
+keeps 1,000 BIG for fees. Both constants are consensus values: changing them
+requires a chain reset on every node.
+
 #### L1 genesis bootstrap (fresh chains)
 
 A fresh L1 has no spendable BIG, and a peg-in mint cannot confirm before a
 validator exists. `L1_BOOTSTRAP_PUBKEYS` (comma-separated validator pubkeys)
-plus `L1_BOOTSTRAP_SAT` (default 33000000) make the L1 genesis mint one output
+plus `L1_BOOTSTRAP_SAT` (default 33000000000 = 33,000 BIG, one 32,000 BIG
+bond plus 1,000 BIG of fee float) make the L1 genesis mint one output
 per validator; the deploy scripts pass them as
 `BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB/_SAT`. Defaults are unchanged (no
 bootstrap), and L0 ignores the setting. The values must be identical on every

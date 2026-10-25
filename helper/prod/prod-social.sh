@@ -139,7 +139,7 @@ P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 # L1 genesis bootstrap: comma-separated validator pubkeys that each receive a
 # small genesis output so a fresh chain can stake its first validators.
 L1_BOOTSTRAP_PUBKEYS="${L1_BOOTSTRAP_PUBKEYS:-}"
-L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-33000000}"
+L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-33000000000}"
 # Per-host system Caddy site directory (imported by the main Caddyfile).
 CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/Caddyfile.d}"
 SERVER_NET="${SERVER_NET:-Mainnet}"

@@ -79,13 +79,13 @@ public class GenesisDistributionTest {
         PQKey b = PQKey.createNew();
         System.setProperty(UtilGeneseBlock.L1_BOOTSTRAP_PUB_PROPERTY,
                 Utils.HEX.encode(a.getPubKey()) + "," + Utils.HEX.encode(b.getPubKey()));
-        System.setProperty(UtilGeneseBlock.L1_BOOTSTRAP_SAT_PROPERTY, "33000000");
+        System.setProperty(UtilGeneseBlock.L1_BOOTSTRAP_SAT_PROPERTY, "33000000000");
         try {
             Block genesis = UtilGeneseBlock.createGenesis(l1);
             Transaction coinbase = genesis.getTransactions().get(0);
             assertEquals(2, coinbase.getOutputs().size());
-            assertEquals(BigInteger.valueOf(33_000_000), coinbase.getOutput(0).getValue().getValue());
-            assertEquals(BigInteger.valueOf(33_000_000), coinbase.getOutput(1).getValue().getValue());
+            assertEquals(BigInteger.valueOf(33_000_000_000L), coinbase.getOutput(0).getValue().getValue());
+            assertEquals(BigInteger.valueOf(33_000_000_000L), coinbase.getOutput(1).getValue().getValue());
         } finally {
             System.clearProperty(UtilGeneseBlock.L1_BOOTSTRAP_PUB_PROPERTY);
             System.clearProperty(UtilGeneseBlock.L1_BOOTSTRAP_SAT_PROPERTY);

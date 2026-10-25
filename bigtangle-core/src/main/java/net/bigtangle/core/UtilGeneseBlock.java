@@ -58,7 +58,7 @@ public class UtilGeneseBlock {
 	public static final String L1_BOOTSTRAP_PUB_ENV = "BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB";
 	public static final String L1_BOOTSTRAP_SAT_PROPERTY = "bigtangle.genesis.l1BootstrapSat";
 	public static final String L1_BOOTSTRAP_SAT_ENV = "BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT";
-	public static final long L1_BOOTSTRAP_SAT_DEFAULT = 33_000_000L;
+	public static final long L1_BOOTSTRAP_SAT_DEFAULT = 33_000_000_000L;
 
     public static void add(NetworkParameters params, BigInteger amount, String account, Transaction coinbase) {
         // amount, many public keys

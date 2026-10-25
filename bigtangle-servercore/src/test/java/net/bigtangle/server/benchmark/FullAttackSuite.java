@@ -472,7 +472,7 @@ public class FullAttackSuite {
         boolean mismatchRejected = false;
         try {
             OkHttp3Util.postString(base + "stakeDeposit", Json.jsonmapper().writeValueAsString(
-                    Map.of("pubkey", attackerPubkeyHex, "amount", "32000000")));
+                    Map.of("pubkey", attackerPubkeyHex, "amount", "32000000000")));
         } catch (Exception e) {
             mismatchRejected = true;
         }
@@ -481,7 +481,7 @@ public class FullAttackSuite {
         boolean privateKeyRejected = false;
         try {
             OkHttp3Util.postString(base + "stakeDeposit", Json.jsonmapper().writeValueAsString(
-                    Map.of("pubkey", attackerPubkeyHex, "amount", "32000000",
+                    Map.of("pubkey", attackerPubkeyHex, "amount", "32000000000",
                             "privateKey", attackerPubkeyHex)));
         } catch (Exception e) {
             privateKeyRejected = true;

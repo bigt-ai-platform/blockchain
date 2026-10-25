@@ -68,7 +68,7 @@ scripts attach the `X-Api-Key` header automatically when `API_KEY` is set):
 ```bash
 curl -X POST http://<node-i>:8081/stakeDeposit -H 'Content-Type: application/json' \
   -H 'X-Api-Key: <API_KEY>' \
-  -d '{"pubkey":"<VALIDATOR_PUBKEY_i>","amount":"32000000"}'
+  -d '{"pubkey":"<VALIDATOR_PUBKEY_i>","amount":"32000000000"}'
 curl -X POST http://<node-i>:8081/activateValidator -H 'Content-Type: application/json' \
   -H 'X-Api-Key: <API_KEY>' \
   -d '{"pubkey":"<VALIDATOR_PUBKEY_i>","epoch":0}'
