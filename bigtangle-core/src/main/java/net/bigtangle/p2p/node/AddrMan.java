@@ -195,6 +195,13 @@ public final class AddrMan {
         return lines;
     }
 
+    /** Tried addresses only, i.e. those that completed a handshake. */
+    public synchronized List<NetAddress> triedEntries(int max) {
+        List<NetAddress> out = new ArrayList<>(Math.min(max, count(triedTable)));
+        append(triedTable, out, max);
+        return out;
+    }
+
     /**
      * Tried-table addresses only: unlike {@link #toLines()} these all completed
      * a handshake, so persisting just these keeps a poisoned new-table entry

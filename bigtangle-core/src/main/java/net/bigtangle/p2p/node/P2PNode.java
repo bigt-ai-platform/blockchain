@@ -536,7 +536,11 @@ public final class P2PNode {
         for (AddrMessage.AddrEntry entry : listener.addresses()) {
             entries.add(new AddrEntryBuilder(entry));
         }
-        for (NetAddress address : addrMan.entries(MAX_ADDR_PER_MESSAGE)) {
+        // Gossip only addresses we have actually connected to. An entry can be
+        // bogus (a stale addr from an older build, a peer that moved); relaying
+        // the new table would spread it through the whole mesh before it ages
+        // out, so anti-entropy is limited to handshake-proven addresses.
+        for (NetAddress address : addrMan.triedEntries(MAX_ADDR_PER_MESSAGE)) {
             if (localAddresses.contains(AddrMan.key(address))) {
                 continue;
             }

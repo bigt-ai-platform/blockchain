@@ -168,6 +168,28 @@ class P2PNodeTest {
 
     @Test
     @Timeout(30)
+    void onlyHandshakeProvenAddressesAreGossiped() throws Exception {
+        NetAddress bogus = NetAddress.fromHost("10.9.9.9", 40404);
+        P2PNode nodeA = new P2PNode(config(MAGIC, 60_000), new RecordingListener());
+        P2PNode nodeB = new P2PNode(config(MAGIC, 60_000), new RecordingListener());
+        nodeA.start();
+        nodeB.start();
+        try {
+            // A never-connected entry must not be relayed to other peers.
+            nodeB.addrMan().add(bogus);
+            nodeB.connect(nodeA.localAddress());
+            await(() -> nodeA.peerCount() == 1 && nodeB.peerCount() == 1, 5_000);
+            Thread.sleep(500);
+            assertFalse(nodeA.addrMan().contains(bogus),
+                    "new-table address was gossiped before a successful handshake");
+        } finally {
+            nodeA.stop();
+            nodeB.stop();
+        }
+    }
+
+    @Test
+    @Timeout(30)
     void relaysBlocksTransactionsAndAttestations() throws Exception {
         RecordingListener server = new RecordingListener();
         RecordingListener client = new RecordingListener();
