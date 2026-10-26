@@ -2,10 +2,12 @@
 # prodbench.sh — real-time TPS benchmark against the DEPLOYED production PoS
 # network (the 3-node WireGuard mesh: node-0/node-1 on s2001, node-2 on cui).
 #
-# Drives MaxTpsBenchmarkProd: a remote HTTP benchmark that funds wallets from a
-# genesis distribution CSV (the /fundAddresses faucet has been removed), submits
-# payments over /submitTransactions and measures submit TPS + end-to-end
-# confirmation TPS and latency percentiles.
+# Drives MaxTpsBenchmarkProd: a remote HTTP benchmark that funds its wallets by
+# PAYING them from a funded source wallet (the /fundAddresses faucet has been
+# removed), submits payments over /submitTransactions and measures submit TPS +
+# end-to-end confirmation TPS and latency percentiles. By default each payment
+# pays the SOURCE wallet back, so a run recycles the funded coins and only the
+# fees are spent.
 #
 # The benchmark client MUST run on a mesh host (the driver has no route into
 # 10.8.0.x), so this script shells out to CHECK_HOST (default cui) and runs the
@@ -35,7 +37,11 @@ TX="${TX:-2000}"
 CLIENTS="${CLIENTS:-50}"
 BATCH_SIZE="${BATCH_SIZE:-250}"
 AMOUNT="${AMOUNT:-40000}"
-PAY="${PAY:-25000}"
+PAY="${PAY:-39000}"          # AMOUNT - FEE_DEFAULT: the coin returns to the source
+# Funder of the benchmark wallets: the shared L0 test key (ML-DSA seed 0x01) by
+# default — it holds the genesis distribution on the deployed chain.
+SOURCE_SEED="${SOURCE_SEED:-0101010101010101010101010101010101010101010101010101010101010101}"
+FUND_BATCH="${FUND_BATCH:-400}"
 CONFIRM_TIMEOUT="${CONFIRM_TIMEOUT:-900}"
 REQUIRE_CONFIRM=true
 DO_BUILD=true
@@ -56,10 +62,15 @@ Options:
       --confirm-timeout S  seconds to wait for confirmation (default: 900)
       --no-confirm         do not require any tx to confirm (max-submit-TPS runs)
       --no-build           skip the maven dependency install on the mesh host
+
+Env: SOURCE_SEED=<64-hex ML-DSA seed of the funding wallet> (default 0x01…01,
+     the L0 test key), FUND_BATCH=<wallets funded per tx> (default 400).
+     Payments pay the source wallet back, so only the fees are spent.
   -h, --help             this help
 
 Env: SSH_USER, S2001_HOST, CUI_HOST, JUMP_HOST, CHECK_HOST, BUILD_DIR, SSH_OPTS,
-     SEED, TX, CLIENTS, BATCH_SIZE, AMOUNT, PAY, CONFIRM_TIMEOUT
+     SEED, TX, CLIENTS, BATCH_SIZE, AMOUNT, PAY, CONFIRM_TIMEOUT,
+     SOURCE_SEED, FUND_BATCH
 EOF
     exit 0
 }
@@ -133,7 +144,7 @@ if [ "$DO_BUILD" = true ]; then
 fi
 
 info "running MaxTpsBenchmarkProd on ${CHECK_HOST}"
-MVN_ARGS="-Dprod.seed=${SEED} -Dchain.tx=${TX} -Dchain.clients=${CLIENTS} -Dchain.batchSize=${BATCH_SIZE} -Dchain.amount=${AMOUNT} -Dchain.pay=${PAY} -Dchain.confirmTimeoutSec=${CONFIRM_TIMEOUT} -Dchain.requireConfirm=${REQUIRE_CONFIRM} -DfailIfNoTests=false"
+MVN_ARGS="-Dprod.seed=${SEED} -Dchain.tx=${TX} -Dchain.clients=${CLIENTS} -Dchain.batchSize=${BATCH_SIZE} -Dchain.amount=${AMOUNT} -Dchain.pay=${PAY} -Dchain.confirmTimeoutSec=${CONFIRM_TIMEOUT} -Dchain.requireConfirm=${REQUIRE_CONFIRM} -Dchain.sourceSeed=${SOURCE_SEED} -Dchain.fundBatch=${FUND_BATCH} -DfailIfNoTests=false"
 set +e
 remote "$CHECK_HOST" "export JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64; export PATH=\$JAVA_HOME/bin:\$PATH; cd '${BUILD_DIR}' && mvn test -pl bigtangle-servercore -Dtest='${TEST_CLASS}' ${MVN_ARGS} 2>&1" | tee /tmp/prodbench.out
 MVN_EXIT=${PIPESTATUS[0]}

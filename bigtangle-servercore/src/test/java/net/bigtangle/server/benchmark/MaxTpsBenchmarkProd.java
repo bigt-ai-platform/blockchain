@@ -6,8 +6,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -22,6 +24,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.bigtangle.core.Address;
+import net.bigtangle.core.Coin;
 import net.bigtangle.core.PQKey;
 import net.bigtangle.core.Transaction;
 import net.bigtangle.core.UTXO;
@@ -41,8 +44,10 @@ import net.bigtangle.wallet.Wallet;
  * <p>Unlike the local {@link MaxTpsBenchmarkChain} (in-process Spring context),
  * this test drives a running prod node purely over HTTP:
  * <ol>
- *   <li>fund N wallets via the bootstrap faucet {@code /fundAddresses} (the same
- *       mechanism prodtest uses to fund validators — test/bootstrap only);</li>
+ *   <li>fund N wallets by PAYING them from a funded source wallet
+ *       ({@code -Dchain.sourceSeed}, default the shared test key 0x01) — the
+ *       bootstrap {@code /fundAddresses} faucet is gone and a deployed cluster
+ *       cannot mint coins for arbitrary keys;</li>
  *   <li>fetch the funded UTXOs via {@code /getOutputs};</li>
  *   <li>build + sign one payment per wallet, submit them in parallel batches via
  *       {@code /submitTransactions};</li>
@@ -50,10 +55,11 @@ import net.bigtangle.wallet.Wallet;
  *       and report submit TPS, end-to-end confirm TPS and latency percentiles.</li>
  * </ol>
  *
- * <p>Funded UTXOs are minted straight into the target node's store (the same
- * bootstrap model prodtest uses). Transfers confirmed on the submit node and its
- * mesh neighbours; the reward chain keeps advancing without wedging (verified on
- * the 3-node prod network).
+ * <p>By default each benchmark payment pays the SOURCE wallet back
+ * ({@code -Dchain.recipientSeed} defaults to the source seed), so one round
+ * recycles the funded coins and only the transaction fees are spent. Transfers
+ * confirm on the submit node and its mesh neighbours; the reward chain keeps
+ * advancing without wedging (verified on the 3-node prod network).
  *
  * <p>Run via {@code helper/prod/prodbench.sh} (which wraps the maven invocation)
  * or directly:
@@ -79,6 +85,14 @@ public class MaxTpsBenchmarkProd {
         long payAmount = Long.parseLong(System.getProperty("chain.pay", "25000"));
         int confirmTimeoutSec = Integer.parseInt(System.getProperty("chain.confirmTimeoutSec", "600"));
         boolean requireConfirm = Boolean.parseBoolean(System.getProperty("chain.requireConfirm", "true"));
+        // Funder of the benchmark wallets (the faucet is gone). Default: the
+        // shared L0 test key (ML-DSA seed 0x01), which holds the genesis
+        // distribution on the deployed chain.
+        String sourceSeed = System.getProperty("chain.sourceSeed", "01".repeat(32));
+        // Where the payments go: the source by default, which recycles the coins.
+        String recipientSeed = System.getProperty("chain.recipientSeed", sourceSeed);
+        // Wallets funded per transaction (outputs per payToList).
+        int fundBatch = Integer.parseInt(System.getProperty("chain.fundBatch", "400"));
 
         if (!seed.startsWith("http")) {
             seed = "http://" + seed;
@@ -104,22 +118,14 @@ public class MaxTpsBenchmarkProd {
         for (int i = 0; i < totalTx; i++) {
             walletKeys.add(PQKey.createNew());
         }
-        PQKey recipient = PQKey.createNew();
+        PQKey recipient = PQKey.fromPrivateKeyHex(recipientSeed);
         String recvAddr = Address.fromHash160(params, recipient.getPubKeyHash()).toBase58();
 
-        // 2. (Faucet removed) bootstrap wallets via genesis CSV instead.
-        List<Map<String, Object>> entries = new ArrayList<>();
-        for (PQKey k : walletKeys) {
-            Map<String, Object> e = new HashMap<>();
-            e.put("address", Address.fromHash160(params, k.getPubKeyHash()).toBase58());
-            e.put("value", fundAmount);
-            e.put("pubkey", Utils.HEX.encode(k.getPubKey()));
-            entries.add(e);
-        }
-        Map<String, Object> fundBody = new HashMap<>();
-        fundBody.put("addresses", entries);
+        // 2. Fund the benchmark wallets from a funded source wallet: one
+        //    payToList per batch, waiting for each batch's change to confirm.
+        PQKey source = PQKey.fromPrivateKeyHex(sourceSeed);
         long fundStart = System.nanoTime();
-        requireGenesisBootstrap();
+        fundWallets(base, params, source, walletKeys, fundAmount, fundBatch);
         log.info("Funded {} wallets ({} ms)", walletKeys.size(),
                 (System.nanoTime() - fundStart) / 1_000_000);
 
@@ -128,16 +134,30 @@ public class MaxTpsBenchmarkProd {
         for (PQKey k : walletKeys) {
             pubKeyHashes.add(Utils.HEX.encode(k.getPubKeyHash()));
         }
-        byte[] resp = OkHttp3Util.postString(base + "getOutputs", Json.jsonmapper().writeValueAsString(pubKeyHashes));
-        GetOutputsResponse gor = Json.jsonmapper().readValue(resp, GetOutputsResponse.class);
         Map<String, UTXO> addrToUtxo = new HashMap<>();
-        if (gor.getOutputs() != null) {
-            for (UTXO u : gor.getOutputs()) {
-                if (u.getValue() != null && u.getValue().getValue().longValue() == fundAmount
-                        && u.getAddress() != null) {
-                    addrToUtxo.put(u.getAddress(), u);
+        long utxoDeadline = System.currentTimeMillis() + 10 * 60 * 1000L;
+        while (System.currentTimeMillis() < utxoDeadline) {
+            addrToUtxo.clear();
+            byte[] resp = OkHttp3Util.postString(base + "getOutputs",
+                    Json.jsonmapper().writeValueAsString(pubKeyHashes));
+            GetOutputsResponse gor = Json.jsonmapper().readValue(resp, GetOutputsResponse.class);
+            if (gor.getOutputs() != null) {
+                for (UTXO u : gor.getOutputs()) {
+                    // Only CONFIRMED funding outputs: a spend of an unconfirmed
+                    // output is rejected by the node, which showed up as a batch
+                    // that never confirmed.
+                    if (u.getValue() != null && u.getValue().getValue().longValue() == fundAmount
+                            && u.getAddress() != null && u.isConfirmed()) {
+                        addrToUtxo.put(u.getAddress(), u);
+                    }
                 }
             }
+            if (addrToUtxo.size() >= walletKeys.size()) {
+                break;
+            }
+            log.info("  fetched {}/{} confirmed funded UTXOs (funding still confirming)", addrToUtxo.size(),
+                    walletKeys.size());
+            Thread.sleep(5000);
         }
         log.info("Fetched {}/{} UTXOs", addrToUtxo.size(), walletKeys.size());
 
@@ -323,10 +343,66 @@ public class MaxTpsBenchmarkProd {
         return sorted.get(Math.max(0, idx));
     }
 
-    /** The coin-minting faucet was removed; bootstrap must come from a genesis CSV. */
-    private static void requireGenesisBootstrap() {
-        throw new RuntimeException(
-                "fundAddresses faucet removed — bootstrap the node via a genesis CSV "
-                        + "that funds the benchmark wallets (see helper/test/TestGenesisOutput.csv)");
+    /** Confirmed, unspent BIG at the key, in satoshis. */
+    private static long sourceBc(String base, NetworkParameters params, PQKey key) throws Exception {
+        byte[] resp = OkHttp3Util.postString(base + "getOutputs",
+                Json.jsonmapper().writeValueAsString(List.of(Utils.HEX.encode(key.getPubKeyHash()))));
+        GetOutputsResponse gor = Json.jsonmapper().readValue(resp, GetOutputsResponse.class);
+        long total = 0;
+        if (gor.getOutputs() != null) {
+            for (UTXO u : gor.getOutputs()) {
+                if (u.getValue() != null && u.getValue().getTokenid() != null
+                        && Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid())) {
+                    total += u.getValue().getValue().longValue();
+                }
+            }
+        }
+        return total;
+    }
+
+    /**
+     * Pay {@code amountSat} to each benchmark wallet from a funded source wallet.
+     *
+     * <p>The bootstrap {@code /fundAddresses} faucet is gone and a deployed
+     * cluster cannot mint coins for keys it has never seen, so the benchmark
+     * funds itself like any client: batched {@code payToList} transfers from a
+     * wallet that already holds BIG. Each batch waits for the previous batch's
+     * change to confirm — the source has few UTXOs, so spending the next batch
+     * before the change lands would double-spend.
+     */
+    private static void fundWallets(String base, NetworkParameters params, PQKey source,
+            List<PQKey> wallets, long amountSat, int batch) throws Exception {
+        long fee = Coin.FEE_DEFAULT.getValue().longValue();
+        Wallet wallet = Wallet.fromKeys(params, source, base);
+        long need = amountSat * wallets.size() + fee * 8;
+        long deadline = System.currentTimeMillis() + 20 * 60 * 1000L;
+        long have = sourceBc(base, params, source);
+        while (have < need && System.currentTimeMillis() < deadline) {
+            log.info("  waiting for the source wallet: {} / {} sat", have, need);
+            Thread.sleep(5000);
+            have = sourceBc(base, params, source);
+        }
+        if (have < need) {
+            throw new IllegalStateException("source wallet " + Utils.HEX.encode(source.getPubKeyHash())
+                    + " is underfunded: need " + need + " sat, has " + have
+                    + " sat (fund it or lower -Dchain.tx / -Dchain.amount)");
+        }
+        int size = Math.max(1, batch);
+        for (int from = 0; from < wallets.size(); from += size) {
+            int to = Math.min(from + size, wallets.size());
+            HashMap<String, BigInteger> pay = new LinkedHashMap<>();
+            for (int i = from; i < to; i++) {
+                pay.put(Address.fromHash160(params, wallets.get(i).getPubKeyHash()).toBase58(),
+                        BigInteger.valueOf(amountSat));
+            }
+            long chunkNeed = amountSat * pay.size() + fee;
+            long chunkDeadline = System.currentTimeMillis() + 5 * 60 * 1000L;
+            while (sourceBc(base, params, source) < chunkNeed && System.currentTimeMillis() < chunkDeadline) {
+                Thread.sleep(3000);
+            }
+            wallet.payToList(null, pay, NetworkParameters.BIGTANGLE_TOKENID, "bench-fund");
+            log.info("  funded wallets {}-{} ({} x {} sat)", from, to - 1, pay.size(), amountSat);
+            Thread.sleep(4000);
+        }
     }
 }
