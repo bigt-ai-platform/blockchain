@@ -95,6 +95,18 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	private static final long NoConflict = -10;
 	private static final long ConflictWithConfirmed = -5;
 
+	/** True while the mempool is below half its configured admission cap. */
+	private boolean mempoolHasRoom() {
+		try {
+			net.bigtangle.server.config.ServerConfiguration cfg = serverConfiguration;
+			int cap = cfg == null ? 0 : cfg.getMempoolMaxTx();
+			if (cap <= 0) return true;
+			return mempoolService.size() < cap / 2;
+		} catch (Exception e) {
+			return true;
+		}
+	}
+
 	/**
 	 * Recovery only: an invalidated batch block usually carries transactions
 	 * that are UNIQUE to it (a twin won the slot with a different set), so they
@@ -1068,7 +1080,11 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					// stays out). Marking them DROPPED here lost ~75% of a
 					// 2000-tx burst permanently.
 					boolean requeued = false;
-					if (mempoolService != null) {
+					// Only recover while the pool has room: a node that is
+					// itself lagging must not drown in a re-queued burst (its
+					// batching then starves block production). Skipped txs keep
+					// their DROPPED status, as before.
+					if (mempoolService != null && mempoolHasRoom()) {
 						try {
 							// Re-queue WITHOUT rewriting the status: one that actually
 							// confirmed in the winning twin is rejected at
