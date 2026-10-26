@@ -23,6 +23,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -540,6 +541,62 @@ public class RemoteOrderIT extends RemoteTestBase {
     /** The order's cost, price*amount / 10^scale, exactly as the wallet computes it. */
     private static BigInteger totalCost(long price, long amount, int scale) {
         return BigInteger.valueOf(price).multiply(BigInteger.valueOf(amount)).divide(BigInteger.TEN.pow(scale));
+    }
+
+    /**
+     * Leave a two-sided Nvidia/USDT book open (maker mode, opt-in). Unlike the
+     * trade test, this does NOT submit the matching counter-order: it places a
+     * sell above and a buy below the current price, then asserts both are in
+     * the book. Run through e2e/prod-maker.sh.
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "order.maker", matches = "true")
+    public void testMakerOrders() throws Exception {
+        int pairIndex = java.util.Arrays.asList(PAIR_TOKEN_NAMES).indexOf("Nvidia");
+        if (pairIndex < 0) {
+            throw new IllegalArgumentException("ORDER_PAIR_TOKENS must contain Nvidia for maker mode");
+        }
+        PQKey seller = pairKey(pairIndex);
+        String tokenId = pairTokenId(pairIndex);
+        PQKey quote = cnyKey();
+        String quoteId = cnyTokenPub();
+        createOrderTokenIfMissing(seller, tokenId, "Nvidia");
+        createOrderTokenIfMissing(quote, quoteId, ORDER_TOKEN_NAME);
+
+        long amount = Math.max(1, Long.getLong("order.makerAmount", 10L));
+        double mid = Double.parseDouble(System.getProperty("order.makerPrice", "220"));
+        double spread = Math.max(0.01, Double.parseDouble(System.getProperty("order.makerSpread", "2")));
+        int scale = getToken(tokenId).getDecimals() + networkParameters.getOrderPriceShift(quoteId);
+        long sellRaw = rawPrice(mid, amount, scale);
+        long buyRaw = rawPrice(Math.max(0.01, mid - spread), amount, scale);
+        BigInteger cost = totalCost(sellRaw, amount, scale);
+
+        ensureSupply(seller, tokenId, "Nvidia", amount);
+        ensureSupply(quote, quoteId, ORDER_TOKEN_NAME, cost.longValueExact());
+        BigInteger margin = Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(500));
+        List<PQKey> recipients = new ArrayList<>();
+        List<BigInteger> values = new ArrayList<>();
+        if (totalBc(seller).compareTo(margin) < 0) { recipients.add(seller); values.add(margin); }
+        if (totalBc(quote).compareTo(margin) < 0) { recipients.add(quote); values.add(margin); }
+        fundBc(recipients, values);
+        waitForConfirmedBc(seller);
+        waitForConfirmedBc(quote);
+
+        HashMap<String, Object> requestParam = new HashMap<>();
+        Wallet sellerWallet = Wallet.fromKeys(networkParameters, seller, contextRoot);
+        Wallet quoteWallet = Wallet.fromKeys(networkParameters, quote, contextRoot);
+        log.info("Maker book: sell {} Nvidia @ {} USDT, buy @ {} USDT (raw {}/{}, scale {})",
+                amount, mid, Math.max(0.01, mid - spread), sellRaw, buyRaw, scale);
+        placeSell(sellerWallet, tokenId, quoteId, requestParam, 1, 1, amount, sellRaw);
+        awaitSpendable(quoteWallet, quoteId, cost);
+        placeBuy(quote, quoteWallet, tokenId, quoteId, amount, buyRaw, 1, 1);
+
+        // The buy's order row can land a moment after submitTransaction
+        // returns; poll the pair book instead of sampling once.
+        assertTrue(waitFor(() -> ordersForPair(requestParam, tokenId, quoteId).size() >= 2, 30),
+                "expected a resting sell and buy, found "
+                        + ordersForPair(requestParam, tokenId, quoteId).size());
+        log.info("Maker book open orders: {}", ordersForPair(requestParam, tokenId, quoteId).size());
     }
 
     private static long gcd(long a, long b) {
