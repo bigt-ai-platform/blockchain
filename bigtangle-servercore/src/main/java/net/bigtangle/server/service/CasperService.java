@@ -523,7 +523,11 @@ public class CasperService {
                 + "refusing to replace finalized hash", cp.epoch, cp.blockHash, derived);
             return cp;
         }
-        log.error("Checkpoint epoch={} block={} is not on this node's confirmed chain; "
+        // A sibling race at an epoch boundary is expected and self-heals here;
+        // keep it at WARN so infra error-level alerting does not page on a
+        // repaired, unfinalized checkpoint. A finalized conflict above stays
+        // ERROR: that one is a real safety stop.
+        log.warn("Checkpoint epoch={} block={} is not on this node's confirmed chain; "
                 + "re-rooting to chain-derived boundary {} (justified={} finalized={})",
                 cp.epoch, cp.blockHash, derived, cp.justified, cp.finalized);
         cp.blockHash = derived;
