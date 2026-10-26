@@ -1070,9 +1070,12 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					boolean requeued = false;
 					if (mempoolService != null) {
 						try {
+							// Re-queue WITHOUT rewriting the status: one that actually
+							// confirmed in the winning twin is rejected at
+							// drain (its inputs are spent) and must keep its
+							// CONFIRMED status; a genuinely orphaned one gets
+							// BATCHED/CONFIRMED when the node batches it again.
 							mempoolService.reSubmit(tx, store);
-							TransactionStatusRecord.mark(store, tx, TransactionStatus.MEMPOOL, null, null,
-									networkParameters);
 							requeued = true;
 							logger.debug("reconcileInvalidatedBlock: tx {} re-queued from invalid block {}",
 									tx.getHash(), block.getHash());
