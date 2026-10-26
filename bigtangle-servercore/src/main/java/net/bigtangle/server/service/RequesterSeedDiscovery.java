@@ -197,7 +197,7 @@ public class RequesterSeedDiscovery implements DisposableBean {
 
     private void add(Set<String> set, String url) {
         if (url != null && !url.isBlank()) {
-            set.add(url.trim());
+            set.add(normalizeBase(url));
         }
     }
 
@@ -214,9 +214,31 @@ public class RequesterSeedDiscovery implements DisposableBean {
         return fromParams != null ? fromParams : new String[0];
     }
 
+    /**
+     * Normalize a base URL: collapse duplicated schemes
+     * ({@code http://http://host} — seen when a caller prepends a scheme to an
+     * operator value that already has one) and strip a trailing slash. A bare
+     * {@code host:port} is returned unchanged; callers add the scheme.
+     */
+    public static String normalizeBase(String url) {
+        String s = url == null ? "" : url.trim();
+        while (true) {
+            int i = s.indexOf("://");
+            if (i < 0) break;
+            String rest = s.substring(i + 3);
+            if (rest.startsWith("http://") || rest.startsWith("https://")) {
+                s = rest;
+            } else {
+                break;
+            }
+        }
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s;
+    }
+
     /** Keep a full URL as-is; prefix a bare {@code host:port} with {@code http://}. */
     static String toUrl(String seed) {
-        String s = seed.trim();
+        String s = normalizeBase(seed);
         return s.contains("://") ? s : "http://" + s;
     }
 

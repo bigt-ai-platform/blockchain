@@ -65,9 +65,9 @@ public class GossipService {
     private void broadcast(String path, byte[] body) {
         if (gossipPeers == null || gossipPeers.trim().isEmpty()) return;
         for (String peer : gossipPeers.split(",")) {
-            String p = peer.trim();
+            String p = RequesterSeedDiscovery.normalizeBase(peer);
             if (p.isEmpty()) continue;
-            String url = "http://" + p + "/" + path;
+            String url = (p.contains("://") ? p : "http://" + p) + "/" + path;
             try {
                 GOSSIP_POOL.execute(() -> {
                     try {

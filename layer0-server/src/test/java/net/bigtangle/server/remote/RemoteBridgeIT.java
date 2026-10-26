@@ -56,6 +56,9 @@ public class RemoteBridgeIT extends RemoteTestBase {
 
     private static final int AMOUNT_SAT = Math.max(10000,
             Integer.getInteger("bridge.amountSat", 100000));
+    /** L0 finality can take several minutes; poll up to this (default 20m). */
+    private static final int MINT_TIMEOUT_SEC = Math.max(120,
+            Integer.getInteger("bridge.timeoutSec", 1200));
     private static final String CHAIN_ID = System.getProperty("bridge.chainId", "ordermatch");
 
     @Test
@@ -119,9 +122,13 @@ public class RemoteBridgeIT extends RemoteTestBase {
                 tx.getHashAsString(), AMOUNT_SAT, l1Address, CHAIN_ID);
 
         BigInteger minted = BigInteger.ZERO;
-        for (int i = 0; i < 150; i++) {
+        int polls = MINT_TIMEOUT_SEC / 2;
+        for (int i = 0; i < polls; i++) {
             minted = l1Big(user);
             if (minted.compareTo(BigInteger.valueOf(AMOUNT_SAT)) >= 0) break;
+            if (i > 0 && i % 30 == 0) {
+                log.info("still waiting for L1 mint: {} / {} sat ({}s)", minted, AMOUNT_SAT, i * 2);
+            }
             Thread.sleep(2000);
         }
         log.info("L1 minted={} sat (expected >= {})", minted, AMOUNT_SAT);

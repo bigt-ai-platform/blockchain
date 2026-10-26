@@ -768,8 +768,9 @@ public class ValidatorDutyService {
                         urls = new String[] { "http://localhost:" + serverConfiguration.getPort() };
                     }
                     for (int i = 0; i < urls.length; i++) {
-                        urls[i] = urls[i].endsWith("/") ? urls[i] + ReqCmd.submitAttestation.name()
-                                : urls[i] + "/" + ReqCmd.submitAttestation.name();
+                        String base = RequesterSeedDiscovery.normalizeBase(urls[i]);
+                        urls[i] = (base.contains("://") ? base : "http://" + base)
+                                + "/" + ReqCmd.submitAttestation.name();
                     }
                     OkHttp3Util.postGossip(urls, Json.jsonmapper().writeValueAsBytes(att));
                 } catch (Exception e) {
