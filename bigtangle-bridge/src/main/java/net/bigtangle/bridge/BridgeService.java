@@ -99,7 +99,10 @@ public class BridgeService {
         if (bridgeConfiguration.isRequireMultisigVault()) {
             throw new IllegalStateException(msg);
         }
-        logger.error(msg);
+        // Configuration warning, not an operational failure: the node is
+        // healthy and the bridge still works. M-of-N custody is the hardening
+        // step; keep the alert at WARN so infra error-level checks do not page.
+        logger.warn(msg);
     }
 
     public boolean isActive() {

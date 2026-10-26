@@ -726,9 +726,12 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			resp.setMessage(e.getLocalizedMessage());
 			this.outPrintJSONString(httpServletResponse, resp, watch, reqCmd);
 		} catch (NoBlockException e) {
-			logger.info("reqCmd : {} from {}, size : {}, started.", reqCmd, httprequest.getRemoteAddr(),
-					bodyByte.length);
-			logger.error("", e);
+			// A peer/bridge asking for a block this node has not synced yet is a
+			// normal 404 (the client retries/syncs). Do not log it at ERROR:
+			// match it with the 404 response at DEBUG and keep error-level
+			// alerting for real handler failures.
+			logger.debug("reqCmd : {} from {}: block not found (404)", reqCmd,
+					httprequest.getRemoteAddr());
 			AbstractResponse resp = ErrorResponse.create(404);
 			resp.setErrorcode(404);
 			resp.setMessage(e.getLocalizedMessage());

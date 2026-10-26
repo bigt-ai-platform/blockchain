@@ -20,9 +20,11 @@
 #   4. wait until the node catches back up to its pre-restart chainlength
 #      and finalized length (poll 10 s, up to ~15 min).
 # Before a chain rolls, all nodes must already agree on one finalized root.
-# After each node, its finalized root must still equal that pre-roll root;
-# a mismatch aborts before the next node is touched. After each chain the
-# full finalized-root agreement check runs again.
+# After each node, its finalized root must equal the MESH's current agreed
+# root. A normal finality advance during the restart is accepted only after
+# every node reports the same new root; a divergence aborts before the next
+# node is touched. After each chain the full finalized-root agreement check
+# runs again.
 #
 # A bare `<script> up` restarts every node of a chain at once — that is the
 # downtime path. This script never calls it.
@@ -219,6 +221,7 @@ image_matches() { # $1=host $2=container $3=image $4=tag
     [ -n "$running" ] && [ -n "$want" ] && [ "$running" = "$want" ]
 }
 
+CURRENT_CHAIN=""
 upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
     local script="$1" tag="$2" need_keys="${4:-true}"
     local idx host adv port cname image
@@ -267,9 +270,15 @@ upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
         read -r post_cl post_fin post_root <<< "$(parse_heights "$post")" || true
         [ -n "$post_root" ] \
             || die "${label}: cannot read finalized root after restart — aborting before further nodes"
-        [ "$post_root" = "$EXPECTED_ROOT" ] \
-            || die "${label}: finalized root changed after restart (${post_root} != ${EXPECTED_ROOT}) — aborting before further nodes"
-        log "${label}: finalized root preserved (${post_root})"
+        if [ "$post_root" != "$EXPECTED_ROOT" ]; then
+            log "WARN ${label}: finalized root advanced after restart (${EXPECTED_ROOT} -> ${post_root}); verifying mesh agreement"
+            check_agreement "$script" "$CURRENT_CHAIN"
+            [ "$post_root" = "$EXPECTED_ROOT" ] \
+                || die "${label}: post-restart root ${post_root} is not the mesh's agreed root ${EXPECTED_ROOT} — aborting"
+            log "${label}: accepted new agreed root (${post_root})"
+        else
+            log "${label}: finalized root preserved (${post_root})"
+        fi
     fi
 }
 
@@ -313,6 +322,7 @@ upgrade_chain() { # $1=chain $2=script $3=tag $4=order (asc|desc)
     log "=== chain ${chain} → ${tag} (${order}ending node order)"
     # Validator-key env namespace for this chain (prediction uses its own so a
     # combined run can't feed order's parallel CSV into prod-prediction.sh).
+    CURRENT_CHAIN="$chain"
     if [ "$chain" = "prediction" ]; then KEY_PREFIX="PREDICTION_VALIDATOR"; else KEY_PREFIX="POS_VALIDATOR"; fi
     local need_keys=true
     if [ "${ALLOW_NO_VALIDATOR:-false}" = "true" ]; then
