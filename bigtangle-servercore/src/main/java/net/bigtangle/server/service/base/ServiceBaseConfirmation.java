@@ -95,6 +95,15 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	private static final long NoConflict = -10;
 	private static final long ConflictWithConfirmed = -5;
 
+	/**
+	 * Recovery only: an invalidated batch block usually carries transactions
+	 * that are UNIQUE to it (a twin won the slot with a different set), so they
+	 * must go back into the pool. Optional so unit tests can build the service
+	 * without a Spring context.
+	 */
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	private net.bigtangle.server.service.MempoolService mempoolService;
+
 	/** Contract ids are KBs of PQ-key hex — never log one whole. */
 	private static String shortId(String id) {
 		return id.length() > 24 ? id.substring(0, 24) + ".." : id;
@@ -1045,16 +1054,39 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 							confirmedBlock);
 					continue;
 				}
-				// Not confirmed anywhere. Only mark DROPPED when the status
-				// currently points at THIS invalidated block; a status owned by
-				// another still-unconfirmed block (e.g. a re-batch) must be left
+				// Not confirmed anywhere. Only act when the status currently
+				// points at THIS invalidated block; a status owned by another
+				// still-unconfirmed block (e.g. a re-batch) must be left
 				// untouched so its own confirmation still applies.
 				TransactionStatusRecord record = store.getTransactionStatus(tx.getHash());
 				if (record != null && record.getBlockHash() != null
 						&& record.getBlockHash().equals(block.getHash())) {
-					TransactionStatusRecord.mark(store, tx, TransactionStatus.DROPPED, block.getHash(), null,
-							networkParameters);
-					logger.debug("reconcileInvalidatedBlock: tx {} marked DROPPED (invalid branch)", tx.getHash());
+					// The block lost a twin/conflict race, but most of its
+					// transactions are unique to it: re-admit them so the node can
+					// batch them again (reSubmit re-runs verification, so a tx
+					// whose inputs really are spent by the winner is rejected and
+					// stays out). Marking them DROPPED here lost ~75% of a
+					// 2000-tx burst permanently.
+					boolean requeued = false;
+					if (mempoolService != null) {
+						try {
+							mempoolService.reSubmit(tx, store);
+							TransactionStatusRecord.mark(store, tx, TransactionStatus.MEMPOOL, null, null,
+									networkParameters);
+							requeued = true;
+							logger.debug("reconcileInvalidatedBlock: tx {} re-queued from invalid block {}",
+									tx.getHash(), block.getHash());
+						} catch (Exception e) {
+							logger.debug("reconcileInvalidatedBlock: tx {} cannot be re-queued: {}",
+									tx.getHash(), e.toString());
+						}
+					}
+					if (!requeued) {
+						TransactionStatusRecord.mark(store, tx, TransactionStatus.DROPPED, block.getHash(), null,
+								networkParameters);
+						logger.debug("reconcileInvalidatedBlock: tx {} marked DROPPED (invalid branch)",
+								tx.getHash());
+					}
 				}
 			} catch (Exception e) {
 				logger.debug("reconcileInvalidatedBlock failed for tx {}: {}", tx.getHash(), e.getMessage());

@@ -38,6 +38,10 @@ CLIENTS="${CLIENTS:-50}"
 BATCH_SIZE="${BATCH_SIZE:-250}"
 AMOUNT="${AMOUNT:-40000}"
 PAY="${PAY:-39000}"          # AMOUNT - FEE_DEFAULT: the coin returns to the source
+# Where the benchmark CLIENT runs. auto = local when the seed is a public URL
+# (this host can reach it), remote when the seed is a WireGuard mesh address
+# that only the mesh hosts can dial.
+RUN_LOCAL="${RUN_LOCAL:-auto}"
 # Funder of the benchmark wallets: the shared L0 test key (ML-DSA seed 0x01) by
 # default — it holds the genesis distribution on the deployed chain.
 SOURCE_SEED="${SOURCE_SEED:-0101010101010101010101010101010101010101010101010101010101010101}"
@@ -66,6 +70,9 @@ Options:
 Env: SOURCE_SEED=<64-hex ML-DSA seed of the funding wallet> (default 0x01…01,
      the L0 test key), FUND_BATCH=<wallets funded per tx> (default 400).
      Payments pay the source wallet back, so only the fees are spent.
+     RUN_LOCAL=auto|1|0 — auto runs the client here when SEED is a public URL
+     (a mesh seed such as http://10.8.0.2:8083 can only be dialled from the
+     mesh hosts, so that case SSHs to CHECK_HOST as before).
   -h, --help             this help
 
 Env: SSH_USER, S2001_HOST, CUI_HOST, JUMP_HOST, CHECK_HOST, BUILD_DIR, SSH_OPTS,
@@ -125,30 +132,71 @@ if [ ! -f "$TEST_SOURCE" ]; then
     fail "test source not found: $TEST_SOURCE (run from the repo root?)"
 fi
 
+# JDK 25 is required to compile the test sources.
+for jdk in /tmp/opencode/jdk25 /opt/jdk25 /usr/lib/jvm/java-25-openjdk-amd64; do
+    if [ -x "$jdk/bin/java" ]; then export JAVA_HOME="$jdk"; export PATH="$JAVA_HOME/bin:$PATH"; break; fi
+done
+
+# The seed must actually serve chain data: a node that booted but never became
+# ready answers getChainNumber with errorcode 103 ("service is not ready"),
+# which used to surface as a wall of empty-UTXO errors.
+info "checking seed ${SEED}"
+seed_body="$(curl -s -m 8 -X POST -H 'Content-Type: application/json' -d '{}' "${SEED%/}/getChainNumber" || true)"
+if [ -z "$seed_body" ]; then
+    fail "seed ${SEED} is unreachable"
+fi
+if ! printf '%s' "$seed_body" | grep -q 'chainLength'; then
+    if printf '%s' "$seed_body" | grep -q '103\|not ready'; then
+        fail "seed ${SEED} is not ready (errorcode 103) — point SEED at a serving node, e.g. https://eu1.bigtangle.org/"
+    fi
+    fail "seed ${SEED} did not return a chainLength: $(printf '%s' "$seed_body" | head -c 200)"
+fi
+log "seed ${SEED} serves chain data"
+
+case "$SEED" in
+    *10.8.*) [ "$RUN_LOCAL" = "auto" ] && RUN_LOCAL=0 ;;
+    *)       [ "$RUN_LOCAL" = "auto" ] && RUN_LOCAL=1 ;;
+esac
+
 header "PROD Realtime Benchmark :: ${TX} tx, ${CLIENTS} clients, batch ${BATCH_SIZE}, target ${SEED}"
 
 info "checking ${SSH_USER}@${CHECK_HOST}"
 remote "$CHECK_HOST" "true" || fail "cannot reach ${SSH_USER}@${CHECK_HOST}"
 
+if [ "$RUN_LOCAL" != "1" ]; then
 info "syncing benchmark test -> ${SSH_USER}@${CHECK_HOST}:${BUILD_DIR}"
 REMOTE_TEST="$BUILD_DIR/bigtangle-servercore/src/test/java/net/bigtangle/server/benchmark/MaxTpsBenchmarkProd.java"
 remote "$CHECK_HOST" "mkdir -p '$(dirname "$REMOTE_TEST")'"
 # shellcheck disable=SC2086
 scp $(scp_transport "$CHECK_HOST") "$TEST_SOURCE" "${SSH_USER}@${CHECK_HOST}:${REMOTE_TEST}"
 log "test source synced"
+fi
 
-if [ "$DO_BUILD" = true ]; then
+MVN_ARGS="-Dprod.seed=${SEED} -Dchain.tx=${TX} -Dchain.clients=${CLIENTS} -Dchain.batchSize=${BATCH_SIZE} -Dchain.amount=${AMOUNT} -Dchain.pay=${PAY} -Dchain.confirmTimeoutSec=${CONFIRM_TIMEOUT} -Dchain.requireConfirm=${REQUIRE_CONFIRM} -Dchain.sourceSeed=${SOURCE_SEED} -Dchain.fundBatch=${FUND_BATCH} -DfailIfNoTests=false"
+
+if [ "$RUN_LOCAL" = "1" ]; then
+    # The client runs here: the benchmark is a JUnit test, so run it through
+    # maven in place (no SSH, no reactor install on a remote host).
+    info "running MaxTpsBenchmarkProd locally against ${SEED}"
+    set +e
+    ( cd "$ROOT" && mvn test -pl bigtangle-servercore -Dtest="${TEST_CLASS}" ${MVN_ARGS} 2>&1 ) | tee /tmp/prodbench.out
+    MVN_EXIT=${PIPESTATUS[0]}
+    set -e
+fi
+
+if [ "$RUN_LOCAL" != "1" ] && [ "$DO_BUILD" = true ]; then
     info "installing reactor deps on ${CHECK_HOST} (JDK 25)"
     remote "$CHECK_HOST" "export JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64; export PATH=\$JAVA_HOME/bin:\$PATH; cd '${BUILD_DIR}' && mvn -q install -DskipTests -pl bigtangle-core,bigtangle-servercore,bigtangle-bridge -am" || fail "dependency install failed"
     log "reactor deps installed"
 fi
 
-info "running MaxTpsBenchmarkProd on ${CHECK_HOST}"
-MVN_ARGS="-Dprod.seed=${SEED} -Dchain.tx=${TX} -Dchain.clients=${CLIENTS} -Dchain.batchSize=${BATCH_SIZE} -Dchain.amount=${AMOUNT} -Dchain.pay=${PAY} -Dchain.confirmTimeoutSec=${CONFIRM_TIMEOUT} -Dchain.requireConfirm=${REQUIRE_CONFIRM} -Dchain.sourceSeed=${SOURCE_SEED} -Dchain.fundBatch=${FUND_BATCH} -DfailIfNoTests=false"
-set +e
-remote "$CHECK_HOST" "export JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64; export PATH=\$JAVA_HOME/bin:\$PATH; cd '${BUILD_DIR}' && mvn test -pl bigtangle-servercore -Dtest='${TEST_CLASS}' ${MVN_ARGS} 2>&1" | tee /tmp/prodbench.out
-MVN_EXIT=${PIPESTATUS[0]}
-set -e
+if [ "$RUN_LOCAL" != "1" ]; then
+    info "running MaxTpsBenchmarkProd on ${CHECK_HOST}"
+    set +e
+    remote "$CHECK_HOST" "export JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64; export PATH=\$JAVA_HOME/bin:\$PATH; cd '${BUILD_DIR}' && mvn test -pl bigtangle-servercore -Dtest='${TEST_CLASS}' ${MVN_ARGS} 2>&1" | tee /tmp/prodbench.out
+    MVN_EXIT=${PIPESTATUS[0]}
+    set -e
+fi
 
 # ---- Parse results from teed maven output -------------------------------------
 # (surefire -output.txt is only written when redirectTestOutputToFile is enabled,
