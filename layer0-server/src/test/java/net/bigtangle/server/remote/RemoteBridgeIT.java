@@ -60,6 +60,14 @@ public class RemoteBridgeIT extends RemoteTestBase {
     private static final int MINT_TIMEOUT_SEC = Math.max(120,
             Integer.getInteger("bridge.timeoutSec", 1200));
     private static final String CHAIN_ID = System.getProperty("bridge.chainId", "ordermatch");
+    /**
+     * Optional fixed 32-byte ML-DSA seed hex for the beneficiary. Default keeps
+     * the throwaway key (a bridge smoke only proves the mint path). Set it to
+     * the test wallet's seed ({@code 01} × 32) to fund THAT key on the target
+     * L1, so a follow-up full-chain run (RemotePredictionIT / RemoteOrderIT)
+     * has BIG for its token/order fees.
+     */
+    private static final String BENEFICIARY_SEED = System.getProperty("bridge.beneficiarySeed", "").trim();
 
     @Test
     @EnabledIfSystemProperty(named = "bridge.prod", matches = "true")
@@ -75,8 +83,15 @@ public class RemoteBridgeIT extends RemoteTestBase {
         log.info("Bridge active: vaultAddress={} chainId={}", info.get("vaultAddress"), CHAIN_ID);
 
         // A fresh beneficiary key: the peg-in pays its L1 address, so the test
-        // cannot accidentally credit an unrelated wallet.
-        PQKey user = PQKey.createNew();
+        // cannot accidentally credit an unrelated wallet. bridge.beneficiarySeed
+        // pins the beneficiary instead (funding the shared test wallet).
+        PQKey user = BENEFICIARY_SEED.isEmpty()
+                ? PQKey.createNew()
+                : PQKey.fromPrivateKeyHex(BENEFICIARY_SEED);
+        if (!BENEFICIARY_SEED.isEmpty()) {
+            log.info("peg-in beneficiary pinned to the bridge.beneficiarySeed key ({})",
+                    Utils.HEX.encode(Utils.sha256hash160(user.getPubKey())));
+        }
         payBigTo(user, BigInteger.valueOf(AMOUNT_SAT), new ArrayList<>());
         waitForConfirmedBc(user);
         UTXO source = null;

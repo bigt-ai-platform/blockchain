@@ -38,6 +38,9 @@ EXTRA_ARGS="${EXTRA_ARGS:-}"
 if [ -x /tmp/opencode/jdk25/bin/java ]; then
     export JAVA_HOME=/tmp/opencode/jdk25
     export PATH=$JAVA_HOME/bin:$PATH
+elif [ -x /opt/jdk25/bin/java ]; then
+    export JAVA_HOME=/opt/jdk25
+    export PATH=$JAVA_HOME/bin:$PATH
 elif [ -x /home/jcui/.local/java-25/bin/java ]; then
     export JAVA_HOME=/home/jcui/.local/java-25
     export PATH=$JAVA_HOME/bin:$PATH

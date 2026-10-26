@@ -17,14 +17,19 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.bigtangle.core.Block;
+import net.bigtangle.core.Coin;
 import net.bigtangle.core.KeyValue;
 import net.bigtangle.core.PQKey;
 import net.bigtangle.core.Token;
 import net.bigtangle.core.TokenKeyValues;
 import net.bigtangle.core.TokenType;
+import net.bigtangle.core.Transaction;
+import net.bigtangle.core.TransactionOutput;
 import net.bigtangle.core.UTXO;
 import net.bigtangle.core.Utils;
+import net.bigtangle.crypto.pq.PQConstants;
 import net.bigtangle.params.NetworkParameters;
+import net.bigtangle.wallet.FreeStandingTransactionOutput;
 import net.bigtangle.wallet.Wallet;
 
 /**
@@ -44,6 +49,8 @@ public class RemotePredictionIT extends RemoteTestBase {
 
     private static final BigInteger SUPPLY = new BigInteger("1000000");
     private static final BigInteger SPLIT_AMOUNT = new BigInteger("100000");
+    /** BIG outputs the wallet needs so a contract burn and its fee never share one. */
+    private static final int MIN_FEE_OUTPUTS = 4;
 
     /** Fixed resolver committee (seeds outside the harness's 0x01..0x06 range). */
     private static final byte COMMITTEE_SEED_BASE = 0x21;
@@ -82,6 +89,7 @@ public class RemotePredictionIT extends RemoteTestBase {
 
         Wallet w = wallet;
         waitForConfirmedBc(w.walletKeys(null).get(0));
+        ensureFeeOutputs();
 
         // 1. YES + NO: fixed supply S, tokenstop (no re-issuance, §2.5).
         createFixedSupplyToken(yesKey, yesId, "PREDYES", SUPPLY);
@@ -100,6 +108,7 @@ public class RemotePredictionIT extends RemoteTestBase {
         Map<String, BigInteger> createBurns = new LinkedHashMap<>();
         createBurns.put(yesId, SUPPLY);
         createBurns.put(noId, SUPPLY);
+        awaitFeeSpendable();
         w.payContractMulti(null, createBurns, yesId, SUPPLY, null, null, contractId,
                 "{\"action\":\"create\"}");
         assertTrue(waitFor(() -> tokenBalance(yesId).signum() == 0 && tokenBalance(noId).signum() == 0, 90),
@@ -107,6 +116,7 @@ public class RemotePredictionIT extends RemoteTestBase {
 
         // 4. split: burn C collateral -> vault pays C YES + C NO.
         BigInteger bcBeforeSplit = totalBc();
+        awaitFeeSpendable();
         w.payContractMulti(null, singletonBurn(NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT),
                 NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT, null, null, contractId,
                 "{\"action\":\"split\"}");
@@ -122,6 +132,7 @@ public class RemotePredictionIT extends RemoteTestBase {
         Map<String, BigInteger> mergeBurns = new LinkedHashMap<>();
         mergeBurns.put(yesId, SPLIT_AMOUNT);
         mergeBurns.put(noId, SPLIT_AMOUNT);
+        awaitFeeSpendable();
         w.payContractMulti(null, mergeBurns, yesId, SPLIT_AMOUNT, null, null, contractId,
                 "{\"action\":\"merge\"}");
         assertTrue(waitFor(() -> tokenBalance(yesId).signum() == 0 && tokenBalance(noId).signum() == 0, 90),
@@ -148,6 +159,7 @@ public class RemotePredictionIT extends RemoteTestBase {
 
         Wallet w = wallet;
         waitForConfirmedBc(w.walletKeys(null).get(0));
+        ensureFeeOutputs();
 
         createFixedSupplyToken(yesKey, yesId, "SPREDYES", SUPPLY);
         createFixedSupplyToken(noKey, noId, "SPREDNO", SUPPLY);
@@ -163,11 +175,13 @@ public class RemotePredictionIT extends RemoteTestBase {
         Map<String, BigInteger> createBurns = new LinkedHashMap<>();
         createBurns.put(yesId, SUPPLY);
         createBurns.put(noId, SUPPLY);
+        awaitFeeSpendable();
         w.payContractMulti(null, createBurns, yesId, SUPPLY, null, null, contractId,
                 "{\"action\":\"create\"}");
         assertTrue(waitFor(() -> tokenBalance(yesId).signum() == 0 && tokenBalance(noId).signum() == 0, 90),
                 "create should escrow the full YES+NO supply");
 
+        awaitFeeSpendable();
         w.payContractMulti(null, singletonBurn(NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT),
                 NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT, null, null, contractId,
                 "{\"action\":\"split\"}");
@@ -196,6 +210,7 @@ public class RemotePredictionIT extends RemoteTestBase {
 
         Wallet w = wallet;
         waitForConfirmedBc(w.walletKeys(null).get(0));
+        ensureFeeOutputs();
 
         createFixedSupplyToken(yesKey, yesId, "MPREDA", SUPPLY);
         createFixedSupplyToken(aKey, aId, "MPREDB", SUPPLY);
@@ -214,6 +229,7 @@ public class RemotePredictionIT extends RemoteTestBase {
         // create: escrow S of every outcome into the vault
         Map<String, BigInteger> createBurns = new LinkedHashMap<>();
         for (String outcome : outcomes) createBurns.put(outcome, SUPPLY);
+        awaitFeeSpendable();
         w.payContractMulti(null, createBurns, yesId, SUPPLY, null, null, contractId, "{\"action\":\"create\"}");
         assertTrue(waitFor(() -> outcomes.stream().allMatch(o -> {
             try {
@@ -224,6 +240,7 @@ public class RemotePredictionIT extends RemoteTestBase {
         }), 90), "create should burn the full supply of every outcome into the vault");
 
         // split: burn C collateral -> vault pays C of EACH outcome
+        awaitFeeSpendable();
         w.payContractMulti(null, singletonBurn(NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT),
                 NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT, null, null, contractId,
                 "{\"action\":\"split\"}");
@@ -242,6 +259,7 @@ public class RemotePredictionIT extends RemoteTestBase {
         BigInteger bcBeforeMerge = totalBc();
         Map<String, BigInteger> mergeBurns = new LinkedHashMap<>();
         for (String outcome : outcomes) mergeBurns.put(outcome, SPLIT_AMOUNT);
+        awaitFeeSpendable();
         w.payContractMulti(null, mergeBurns, yesId, SPLIT_AMOUNT, null, null, contractId, "{\"action\":\"merge\"}");
         assertTrue(waitFor(() -> outcomes.stream().allMatch(o -> {
             try {
@@ -270,6 +288,7 @@ public class RemotePredictionIT extends RemoteTestBase {
             log.info("reusing token {} ({})", name, tokenId);
             return;
         }
+        awaitFeeSpendable();
         // increment=false -> tokenstop=true: fixed supply, no re-issuance.
         Block block = createToken(issuer, name, 0, "", "prediction test token", supply, false, null,
                 TokenType.token.ordinal(), tokenId, wallet);
@@ -314,6 +333,7 @@ public class RemotePredictionIT extends RemoteTestBase {
                 TokenType.contract.ordinal(), 0, "", "");
         List<net.bigtangle.core.MultiSignAddress> addresses = new ArrayList<>();
         addresses.add(new net.bigtangle.core.MultiSignAddress(contractId, "", issuer.getPublicKeyAsHex()));
+        awaitFeeSpendable();
         Block block = wallet.createToken(issuer, "", false, token, addresses, issuer.getPubKey(),
                 new net.bigtangle.core.MemoInfo("coinbase"));
         assertNotNull(block, "contract token creation should return a block");
@@ -344,6 +364,7 @@ public class RemotePredictionIT extends RemoteTestBase {
                 null, "", "", TokenType.contract.ordinal(), 0, "", "");
         List<net.bigtangle.core.MultiSignAddress> addresses = new ArrayList<>();
         addresses.add(new net.bigtangle.core.MultiSignAddress(contractId, "", issuer.getPublicKeyAsHex()));
+        awaitFeeSpendable();
         Block block = wallet.createToken(issuer, "", false, token, addresses, issuer.getPubKey(),
                 new net.bigtangle.core.MemoInfo("coinbase"));
         assertNotNull(block, "multi-outcome contract token creation should return a block");
@@ -370,6 +391,73 @@ public class RemotePredictionIT extends RemoteTestBase {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * Every submission pays its fee by spending the wallet's BIG output and
+     * receiving the change back. On the deployed chain a block (and therefore
+     * that change) lands seconds later, so the next submission must wait for a
+     * spendable BIG output — feeTransaction otherwise sees 0 candidates and
+     * fails with {@code InsufficientMoney}. The local harness masks this with
+     * ~100 ms micro-batches.
+     */
+    private void awaitFeeSpendable() throws Exception {
+        assertTrue(waitFor(() -> wallet.calculateAllSpendCandidates(null, false).stream()
+                .anyMatch(o -> Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, o.getUTXO().getTokenidBuf())), 60),
+                "wallet has no spendable BIG output for the fee (the previous change is still unconfirmed)");
+    }
+
+    /**
+     * {@code payContractMulti} hands ONE coin snapshot to both the burn tx and
+     * its fee tx, and {@code Wallet.feeTransaction} skips the outpoint the burn
+     * just spent — so the fee must come from a DIFFERENT BIG output. The local
+     * harness mints the test wallet many outputs; on a deployed chain the wallet
+     * is funded by a bridge peg-in, which mints exactly ONE. Split it into
+     * {@link #MIN_FEE_OUTPUTS} outputs once (no-op afterwards), otherwise the
+     * split/merge steps fail with {@code InsufficientMoney ... outputs size= 1}.
+     */
+    private void ensureFeeOutputs() throws Exception {
+        BigInteger fee = Coin.FEE_DEFAULT.getValue();
+        for (int attempt = 0; attempt < 30; attempt++) {
+            List<FreeStandingTransactionOutput> bigs = new ArrayList<>();
+            for (FreeStandingTransactionOutput o : wallet.calculateAllSpendCandidates(null, false)) {
+                if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, o.getUTXO().getTokenidBuf()))
+                    bigs.add(o);
+            }
+            if (bigs.size() >= MIN_FEE_OUTPUTS) return;
+            if (bigs.isEmpty()) {
+                log.warn("no BIG output to split — the wallet is unfunded on this chain");
+                return;
+            }
+            FreeStandingTransactionOutput src = bigs.get(0);
+            for (FreeStandingTransactionOutput o : bigs) {
+                if (o.getUTXO().getValue().getValue()
+                        .compareTo(src.getUTXO().getValue().getValue()) > 0) src = o;
+            }
+            int n = MIN_FEE_OUTPUTS;
+            BigInteger part = src.getValue().getValue()
+                    .subtract(fee.multiply(BigInteger.valueOf(n)))
+                    .divide(BigInteger.valueOf(n));
+            if (part.compareTo(fee.multiply(BigInteger.valueOf(4))) <= 0) {
+                log.warn("BIG output too small to split ({} sat) — leaving it as is", src.getValue());
+                return;
+            }
+            Transaction tx = new Transaction(networkParameters);
+            tx.setVersion(PQConstants.TX_PQ_VERSION);
+            tx.addInput(src.getUTXO().getBlockHash(), src);
+            tx.getInputs().get(0).getOutpoint().connectedOutput = src;
+            PQKey self = wallet.walletKeys(null).get(0);
+            for (int i = 0; i < n; i++) {
+                tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx,
+                        new Coin(part, NetworkParameters.BIGTANGLE_TOKENID), self));
+            }
+            wallet.signTransaction(tx, null);
+            wallet.submitTransaction(tx);
+            log.info("splitting one BIG output ({} sat) into {} fee outputs of {} sat",
+                    src.getValue().getValue(), n, part);
+            Thread.sleep(5000);
+        }
+        log.warn("could not confirm enough BIG fee outputs — the suite may fail on a shared burn+fee snapshot");
     }
 
     private BigInteger tokenBalance(String tokenId) throws Exception {
