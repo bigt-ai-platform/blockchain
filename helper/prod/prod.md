@@ -46,6 +46,33 @@ mining.
 - Restoring a node's database from a peer keeps the chain consistent but resets
   that node's own duty history; expect one migration WARN per validator key
   after such a restore.
+- **One L0 node forked (spread > 8, different head hash) and cannot recover.**
+  A node that missed blocks usually reorgs back on its own; when it loops on
+  `BlockStoreService: Beacon isDirectlyMissing (… MissingPredecessor…)` without
+  ever fetching the missing parent, its branch is unreachable. Rebuild just that
+  node from a healthy peer (proven 2026-10-27/28 on `eu1` and `ordereu1`):
+  ```bash
+  # 1. dump a healthy peer (eu2 here) and copy it to the forked host
+  ssh root@s2001.bigt.ai "docker exec l0eu-pg pg_dump -U root -Fc layer0" > /tmp/layer0.dump
+  scp /tmp/layer0.dump root@s1001.bigt.ai:/tmp/
+  # 2. stop the node, replace ONLY its database
+  ssh root@s1001.bigt.ai 'docker stop l0-server
+    docker exec l0eu-pg psql -U root -d postgres -c "DROP DATABASE IF EXISTS layer0 WITH (FORCE)"
+    docker exec l0eu-pg psql -U root -d postgres -c "CREATE DATABASE layer0"
+    docker cp /tmp/layer0.dump l0eu-pg:/tmp/r.dump
+    docker exec l0eu-pg pg_restore -U root -d layer0 --no-owner --no-privileges /tmp/r.dump'
+  # 3. bring it back with its validator key and confirm convergence
+  IMAGE_TAG=<tag> ./prod.sh up-one <idx>
+  ```
+  Never touch a peer's database or the Kafka topics, and never resync two nodes
+  at once — the chain needs a quorum. `prod-order.sh resync <node>` does the
+  equivalent rebuild for an ORDER node (drop + initsync from peers).
+- A node that comes back after a host outage may be missing the blocks produced
+  while it was away; if it forks instead of catching up, check
+  `docker logs <container> | grep "does not serve our genesis"`. That warning
+  means the sync worker considers every peer to be on another chain; since
+  0.6.96 the identity is the genesis in the node's own store, so a same-chain
+  peer is never rejected on that basis.
 
 ## Node topology (many nodes)
 
