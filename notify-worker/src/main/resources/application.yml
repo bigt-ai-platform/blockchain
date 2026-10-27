@@ -1,0 +1,67 @@
+server:
+  port: ${NOTIFY_PORT:8092}
+
+spring:
+  application:
+    name: bigtangle-notify-worker
+  task:
+    scheduling:
+      pool:
+        # Scanner and dispatcher ticks must not serialize behind each other.
+        size: ${NOTIFY_SCHED_POOL:4}
+  datasource:
+    # Point this at the chain DB whose payments should be notified.
+    # L0:        DB_NAME=layer0
+    # L1-payment: DB_NAME=payment
+    url: jdbc:postgresql://${DB_HOSTNAME:localhost}:${DB_PORT:5432}/${DB_NAME:layer0}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:test1234}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: ${NOTIFY_DB_POOL:10}
+      minimum-idle: 2
+      connection-timeout: 30000
+      connection-test-query: SELECT 1
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+notify:
+  enabled: ${NOTIFY_ENABLED:true}
+  mode: worker
+  chain: ${NOTIFY_CHAIN:L0}
+  net: ${SERVER_NET:Mainnet}
+  # REQUIRED. Startup fails fast when blank. Use a long random value from a
+  # secret manager; rotate by rotating the value and re-registering clients.
+  hmac-master-key: ${NOTIFY_HMAC_KEY:}
+  allow-http-callbacks: ${NOTIFY_ALLOW_HTTP:false}
+  allow-private-networks: ${NOTIFY_ALLOW_PRIVATE:false}
+  create-tables: ${NOTIFY_CREATE_TABLES:true}
+  poll-interval-ms: ${NOTIFY_POLL_MS:2000}
+  scan-batch-size: ${NOTIFY_SCAN_BATCH:200}
+  scan-tx-budget: ${NOTIFY_SCAN_TX_BUDGET:2000}
+  delivery-batch-size: ${NOTIFY_DELIVERY_BATCH:50}
+  delivery-threads: ${NOTIFY_DELIVERY_THREADS:8}
+  per-host-concurrency: ${NOTIFY_PER_HOST:4}
+  max-attempts: ${NOTIFY_MAX_ATTEMPTS:12}
+  connect-timeout-ms: ${NOTIFY_CONNECT_TIMEOUT_MS:5000}
+  read-timeout-ms: ${NOTIFY_READ_TIMEOUT_MS:10000}
+  max-response-bytes: 8192
+  max-subscriptions-per-address: ${NOTIFY_MAX_SUBS_PER_ADDRESS:10}
+  max-subscriptions-per-pubkey: ${NOTIFY_MAX_SUBS_PER_PUBKEY:50}
+  registration-per-minute-per-ip: ${NOTIFY_REG_PER_MIN:30}
+  registration-proof-max-skew-seconds: 300
+  include-history-default: false
+  finality-cache-ms: ${NOTIFY_FINALITY_CACHE_MS:5000}
+  deactivate-after-failures: ${NOTIFY_DEACTIVATE_AFTER:20}
+  stale-delivery-ms: ${NOTIFY_STALE_DELIVERY_MS:120000}
+  max-event-bytes: 65536
+  retry-backoff-seconds: 60,300,1800,7200,21600,86400
+  user-agent: bigtangle-notifier/1.0

@@ -114,6 +114,14 @@
 			<version>3.0.2</version>
 		</dependency>
 
+		<!-- Notifier integration tests (portable SQL, PostgreSQL mode). -->
+		<dependency>
+			<groupId>com.h2database</groupId>
+			<artifactId>h2</artifactId>
+			<version>2.3.232</version>
+			<scope>test</scope>
+		</dependency>
+
 	</dependencies>
 
 
