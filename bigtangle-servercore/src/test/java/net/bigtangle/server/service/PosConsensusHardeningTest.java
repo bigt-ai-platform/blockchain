@@ -58,10 +58,30 @@ public class PosConsensusHardeningTest {
     }
 
     @Test
-    public void signingGuardRequiresMigrationOfLegacyDutyHistory() {
+    public void signingGuardMigratesLegacyDutyHistoryInsteadOfRefusing() {
         DutyStore store = new DutyStore();
         store.records.put("duty/attested", "100:old-head:old-target".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        assertFalse(new ValidatorDutyService().reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
+        ValidatorDutyService duty = new ValidatorDutyService();
+        // A node restored from a peer's database has the peer's legacy row and no
+        // record for its own key. It must resume signing, not refuse forever
+        // (which silently froze L0 finality).
+        assertTrue(duty.reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
+        // The migration installed a per-validator guard: from here on the normal
+        // slashing rules apply and a regression is refused.
+        assertFalse(duty.reserveAttestation(signingVote(100, 2, 3, 7), store.proxy()));
+        assertTrue(duty.reserveAttestation(signingVote(102, 3, 4, 9), store.proxy()));
+        // A different key without its own record also gets migrated, not refused.
+        AttestationData other = signingVote(103, 4, 5, 11);
+        other.setValidatorPubkey(new byte[] { 4, 5, 6 });
+        assertTrue(duty.reserveAttestation(other, store.proxy()));
+    }
+
+    @Test
+    public void legacyDutyMigrationOnlyTriggersWithoutAPerKeyRecord() {
+        byte[] legacy = "1:a:b".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(ValidatorDutyService.needsLegacyDutyMigration(null, legacy));
+        assertFalse(ValidatorDutyService.needsLegacyDutyMigration(new byte[] { 1 }, legacy));
+        assertFalse(ValidatorDutyService.needsLegacyDutyMigration(null, null));
     }
 
     @Test

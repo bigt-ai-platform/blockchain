@@ -310,6 +310,24 @@ public class ValidatorDutyService {
                         && !java.util.Objects.equals(att.getMessageHash(), previous.getMessageHash())));
     }
 
+    /**
+     * Replace the pre-per-validator duty record when this key has none.
+     *
+     * <p>The legacy row ({@code duty/attested}, {@code slot:head:target}) predates
+     * the per-validator guard and cannot say which epochs a given key signed, so
+     * the guard used to refuse forever. That is what a node restored from a
+     * peer's database looks like (its own guard row is missing, the peer's legacy
+     * row is present) — its validator silently stops signing and the chain, while
+     * still producing blocks, never finalizes again.
+     */
+    static boolean needsLegacyDutyMigration(byte[] perKeyRecord, byte[] legacyRecord) {
+        return perKeyRecord == null && legacyRecord != null;
+    }
+
+    /** {@code pos.duty.migrateLegacy=false} keeps the old refuse-and-page behaviour. */
+    private static final boolean MIGRATE_LEGACY_DUTY = !"false"
+            .equalsIgnoreCase(System.getProperty("pos.duty.migrateLegacy", "true"));
+
     synchronized boolean reserveAttestation(AttestationData att, BlockStoreInterface store) {
         if (att == null || att.getValidatorPubkey() == null || att.getValidatorPubkey().length == 0
                 || att.getBeaconBlockHash() == null || att.getSourceCheckpoint() == null
@@ -320,12 +338,26 @@ public class ValidatorDutyService {
         String key = "attestation_guard_" + Sha256Hash.of(att.getValidatorPubkey());
         try {
             byte[] saved = store.getPosState("duty", key);
-            if (saved == null) {
-                if (store.getPosState("duty", "attested") != null) {
-                    log.error("Refusing to sign: legacy duty history requires epoch-level signing-history migration");
+            byte[] legacy = saved == null ? store.getPosState("duty", "attested") : null;
+            if (needsLegacyDutyMigration(saved, legacy)) {
+                if (!MIGRATE_LEGACY_DUTY) {
+                    log.error("Refusing to sign: legacy duty history requires epoch-level signing-history migration"
+                            + " (pos.duty.migrateLegacy=false)");
                     return false;
                 }
-            } else {
+                // Seed THIS key's guard with the candidate vote and sign it: the
+                // legacy row (another key's, or a pre-migration one) is replaced
+                // by a per-validator, monotonic record. The discontinuity is
+                // logged so the operator can audit it.
+                log.warn("Migrating legacy duty history for validator {}: legacy={} -> signing targetEpoch={} slot={}",
+                        shortPubkey(att.getValidatorPubkey()),
+                        new String(legacy, java.nio.charset.StandardCharsets.UTF_8),
+                        att.getTargetEpoch(), att.getSlot());
+                store.savePosState("duty", key, Json.jsonmapper().writeValueAsBytes(att));
+                store.commitDatabaseBatchWrite();
+                return true;
+            }
+            if (saved != null) {
                 AttestationData previous = Json.jsonmapper().readValue(saved, AttestationData.class);
                 if (guardWouldRefuse(previous, att)) {
                     log.error("Refusing conflicting attestation: slot={} sourceEpoch={} targetEpoch={}",
@@ -340,6 +372,12 @@ public class ValidatorDutyService {
             log.error("Refusing to sign: cannot persist attestation safety record", e);
             return false;
         }
+    }
+
+    /** Short hex identity of a validator key for logs (never the whole key). */
+    private static String shortPubkey(byte[] pubkey) {
+        String hex = net.bigtangle.core.Utils.HEX.encode(pubkey);
+        return hex.length() > 16 ? hex.substring(0, 16) + "…" : hex;
     }
 
     /** The last signed attestation recorded by the guard, or null (read-only preview). */
