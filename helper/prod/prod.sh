@@ -754,6 +754,18 @@ start_one() { # $1=host-index
             log "${host} (${adv}): reusing live keystore mounts"
         fi
     fi
+    # Fallback: the host-local staged copy. inherit_mount reads the LIVE
+    # container, so a restart issued while the container is gone (crash loop,
+    # failed deploy, host outage) silently dropped the validator key: the node
+    # came back a plain fullnode, only 3 of 9 validators signed, and L0 stopped
+    # finalizing while its chainlength kept growing. The staged file is the same
+    # one an earlier start put there, so using it is a no-op when present.
+    if [ -z "$keyfile" ] && ssh_run "$host" "test -s /data/${cname}-keystore.json && test -s /data/${cname}-keystore.pass" 2>/dev/null; then
+        keystore_mount="-v /data/${cname}-keystore.json:/validator-keystore.json:ro"
+        keypass_mount="-v /data/${cname}-keystore.pass:/validator-keystore.pass:ro"
+        keyfile=/validator-keystore.json; keypassfile=/validator-keystore.pass
+        log "${host} (${adv}): using the host-local keystore /data/${cname}-keystore.json"
+    fi
     if [ "${#PKEYS[@]}" -gt 0 ]; then
         pk="${PKEYS[$idx]}"
     else
