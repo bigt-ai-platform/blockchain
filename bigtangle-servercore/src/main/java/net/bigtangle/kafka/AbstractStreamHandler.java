@@ -13,6 +13,7 @@ import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.streams.KafkaStreams;
 import org.apache.kafka.streams.StreamsBuilder;
 import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.errors.StreamsUncaughtExceptionHandler;
 import org.apache.kafka.streams.kstream.KStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -368,6 +369,15 @@ public abstract class AbstractStreamHandler {
         // broker-side limits are unchanged.
         props.put(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG, "120000");
         props.put("consumer.request.timeout.ms", "120000");
+        // A catch-up batch is up to max.poll.records multi-MB, PQ-signed blocks,
+        // each verified before the next poll. 1000 of those easily outlives the
+        // 5-minute default poll interval, and Kafka Streams kills the thread with
+        // a task timeout ("maybeInitTaskTimeoutOrThrow") — after which this node
+        // silently consumes nothing on that topic for the rest of its life
+        // (observed on ordereu1/orderhk1: block stream dead since the 2026-10-27
+        // s1001 outage, group lag climbing, chain surviving on P2P only).
+        props.put("consumer.max.poll.interval.ms", "900000");
+        props.put("consumer.max.poll.records", "25");
 
         StreamsBuilder builder = new StreamsBuilder();
         try {
@@ -379,15 +389,44 @@ public abstract class AbstractStreamHandler {
         }
 
         streams = new KafkaStreams(builder.build(), props);
-        streams.setUncaughtExceptionHandler((thread, ex) -> {
-            StringWriter sw = new StringWriter();
-            PrintWriter pw = new PrintWriter(sw);
-            ex.printStackTrace(pw);
-            log.error("Kafka stream uncaught exception: {}", ex.getMessage());
-            log.error(sw.toString());
+        // A task timeout or rebalance kills only the consumer thread; the old
+        // Thread.UncaughtExceptionHandler just logged it, so the stream stayed
+        // dead for the life of the JVM — the node kept serving reads while
+        // consuming nothing on that topic (group lag climbing, chain surviving on
+        // P2P). Replace the thread for recoverable errors instead.
+        streams.setUncaughtExceptionHandler((StreamsUncaughtExceptionHandler) ex -> {
+            StreamsUncaughtExceptionHandler.StreamThreadExceptionResponse response = streamFailureResponse(ex);
+            if (response == StreamsUncaughtExceptionHandler.StreamThreadExceptionResponse.REPLACE_THREAD) {
+                log.warn("Replacing the {} stream thread after a recoverable error: {}",
+                        getClass().getSimpleName(), ex.toString());
+            } else {
+                log.error("Fatal {} stream error — shutting the client down: {}",
+                        getClass().getSimpleName(), ex.toString());
+            }
+            return response;
         });
         streams.start();
         log.info("Kafka stream handler started: {}", getClass().getSimpleName());
+    }
+
+    /**
+     * Whether a stream-thread failure is recoverable. A task timeout or a
+     * rebalance only kills that thread, so replacing it resumes consumption;
+     * anything else (deserialization, topology, config) would fail the same way
+     * forever and must shut the client down instead.
+     */
+    static StreamsUncaughtExceptionHandler.StreamThreadExceptionResponse streamFailureResponse(Throwable ex) {
+        Throwable cause = ex;
+        while (cause != null) {
+            if (cause instanceof org.apache.kafka.streams.errors.TaskMigratedException
+                    || cause instanceof org.apache.kafka.common.errors.TimeoutException
+                    || cause instanceof org.apache.kafka.common.errors.RebalanceInProgressException
+                    || cause instanceof org.apache.kafka.common.errors.DisconnectException) {
+                return StreamsUncaughtExceptionHandler.StreamThreadExceptionResponse.REPLACE_THREAD;
+            }
+            cause = cause.getCause();
+        }
+        return StreamsUncaughtExceptionHandler.StreamThreadExceptionResponse.SHUTDOWN_CLIENT;
     }
 
     private String discoverBootstrapServers() {
