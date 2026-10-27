@@ -151,6 +151,34 @@ public class SyncBlockService {
 	 */
 	private final java.util.concurrent.atomic.AtomicBoolean syncRunning = new java.util.concurrent.atomic.AtomicBoolean(
 			false);
+	/**
+	 * Stall watchdog. {@code syncRunning} is cleared in the worker's finally,
+	 * but a cycle that hangs on a peer fetch / DB wait never reaches it — the
+	 * flag then pins the sync worker for the life of the JVM and the node
+	 * silently stops catching up (observed: a node frozen 1400 blocks back for
+	 * 8 h, fixed only by a restart). A cycle must therefore keep touching the
+	 * heartbeat; one that leaves it untouched for {@code sync.stallMs} is
+	 * abandoned so the next tick starts a fresh cycle.
+	 */
+	private static final long SYNC_STALL_MS = Long.getLong("sync.stallMs", 600_000L);
+	private final java.util.concurrent.atomic.AtomicLong syncStartedAt = new java.util.concurrent.atomic.AtomicLong(0);
+	private final java.util.concurrent.atomic.AtomicLong syncProgressAt = new java.util.concurrent.atomic.AtomicLong(0);
+	private final java.util.concurrent.atomic.AtomicLong syncStalls = new java.util.concurrent.atomic.AtomicLong(0);
+
+	/** Heartbeat for the current sync cycle: it is demonstrably doing work. */
+	public void touchSyncProgress() {
+		syncProgressAt.set(System.currentTimeMillis());
+	}
+
+	/** True when a started cycle has not reported progress for {@code stallMs}. */
+	static boolean isStalled(long now, long startedAt, long lastProgressAt, long stallMs) {
+		return startedAt > 0 && lastProgressAt > 0 && now - lastProgressAt > stallMs;
+	}
+
+	/** Cycles abandoned by the watchdog since start (exposed for status/logs). */
+	public long getSyncStalls() {
+		return syncStalls.get();
+	}
 	private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor(r -> {
 		Thread t = new Thread(r, "sync-worker");
 		t.setDaemon(true);
@@ -158,16 +186,31 @@ public class SyncBlockService {
 	});
 
 	public void startSingleProcess(Long chainlength, boolean nonchain) throws BlockStoreException {
+		if (syncRunning.get() && isStalled(System.currentTimeMillis(), syncStartedAt.get(),
+				syncProgressAt.get(), SYNC_STALL_MS)) {
+			// The previous cycle is wedged on a call that never returns; let a
+			// fresh cycle take over (its DB lock has gone stale by now). The old
+			// thread may still finish later — harmless, the DB lock serialises
+			// the actual work.
+			syncStalls.incrementAndGet();
+			log.warn("sync worker made no progress for {}s (cycle {}s) — abandoning it, starting a new cycle",
+					(System.currentTimeMillis() - syncProgressAt.get()) / 1000,
+					(System.currentTimeMillis() - syncStartedAt.get()) / 1000);
+			syncRunning.set(false);
+		}
 		if (!syncRunning.compareAndSet(false, true)) {
 			log.debug(" sync already running, skipping tick ");
 			return;
 		}
+		syncStartedAt.set(System.currentTimeMillis());
+		syncProgressAt.set(System.currentTimeMillis());
 		syncExecutor.submit(() -> {
 			try {
 				startSingleProcessDo(chainlength, nonchain);
 			} catch (Exception e) {
 				log.debug(" sync error ", e);
 			} finally {
+				syncStartedAt.set(0);
 				syncRunning.set(false);
 			}
 		});
@@ -200,10 +243,15 @@ public class SyncBlockService {
 				// — effectively never. With transfers present locally, the
 				// passes below connect queued beacons immediately.
 				syncNonChained(store);
+				touchSyncProgress();
 				connectingOrphans(store);
+				touchSyncProgress();
 				syncChain(-1L, false, store);
+				touchSyncProgress();
 				requestMissingReferenced(store);
+				touchSyncProgress();
 				syncMempool(store);
+				touchSyncProgress();
 				store.deleteLockobject(LOCKID);
 				// if (watch.elapsed(TimeUnit.MILLISECONDS) > 1000)
 				log.info("sync time {} ms.", watch.elapsed(TimeUnit.MILLISECONDS));
@@ -1666,7 +1714,9 @@ public class SyncBlockService {
 					blockgraph.processChainConnected(store, true, false);
 
 				}
-				log.debug(" synced second=" + watch.elapsed(TimeUnit.SECONDS));
+				touchSyncProgress();
+				log.info(" synced page {} of {} from {} ({} s)", i, last, server,
+						watch.elapsed(TimeUnit.SECONDS));
 				// checkPointDatabase(i);
 			}
 
