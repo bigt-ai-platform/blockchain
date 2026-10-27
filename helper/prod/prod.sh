@@ -672,16 +672,35 @@ upgrade_order() {
     for (( i=n-1; i>=0; i-- )); do printf '%s\n' "$i"; done
 }
 
+# Tags are treated as immutable, so a tag already present on the host is NOT
+# evidence that it is current: re-publishing a tag (or a locally built image
+# with the same name) leaves the host running the old bits. Always ask the
+# registry; only fall back to the cached image when the registry is unreachable
+# (and say so — an unreachable registry means a possibly stale deploy).
+# IMAGE_PULL=missing restores the old "pull only when the tag is absent".
+ensure_image() { # $1=host
+    local host="$1"
+    if [ "${IMAGE_PULL:-always}" = "missing" ]; then
+        remote "$host" "docker image inspect ${L0_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1 || docker pull ${L0_IMAGE}:${IMAGE_TAG} >/dev/null"
+        return
+    fi
+    if remote "$host" "docker pull ${L0_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1"; then
+        return 0
+    fi
+    if remote "$host" "docker image inspect ${L0_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1"; then
+        log "WARN ${host}: pull of ${L0_IMAGE}:${IMAGE_TAG} failed — reusing the cached image (may be stale)"
+        return 0
+    fi
+    return 1
+}
+
 # Phase 1 of a zero-downtime upgrade: fetch the image on every host BEFORE
 # anything restarts (parallel pulls; any failure aborts while everything
 # still serves the old version).
 pull_all() {
     local i pids="" rc=0 p
     for i in "${!HOSTS[@]}"; do
-        # Skip the pull when the (immutable) tag is already on the host: a
-        # no-op pull still opens a registry session, and N co-located nodes
-        # against one host tripped the SSH/registry timeout on a cached image.
-        remote "${HOSTS[$i]}" "docker image inspect ${L0_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1 || docker pull ${L0_IMAGE}:${IMAGE_TAG} >/dev/null" &
+        ensure_image "${HOSTS[$i]}" &
         pids="$pids $!"
     done
     for p in $pids; do wait "$p" || rc=1; done
@@ -716,9 +735,7 @@ start_one() { # $1=host-index
         log "WARN: ${adv} does not resolve locally — create the DNS A record"
     fi
     log "${host} (${adv}): pulling ${L0_IMAGE}:${IMAGE_TAG}"
-    # Local/cached tags (e.g. a hotfix image loaded on the host) must not be
-    # overwritten by a registry pull; only pull when the tag is absent.
-    remote "$host" "docker image inspect ${L0_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1 || docker pull ${L0_IMAGE}:${IMAGE_TAG} >/dev/null" || die "${host}: image pull failed"
+    ensure_image "$host" || die "${host}: image pull failed"
     log "${host} (${adv}): starting ${cname} on 0.0.0.0:${port} (db=${dbn}@${pgc}:${dbp})"
     # NOTE: the live container is the inheritance source for everything
     # resolved below, so it is removed only just before `docker run`.
