@@ -28,6 +28,24 @@ mining.
   referenced DAG UTXOs.
 - At epoch boundaries: Casper `finalizeCheckpoint`, epoch-reward distribution
   from the per-chain fee pool, and stake withdrawals (`processWithdrawal`).
+- **Finality frozen at `headVoteWeight` = 1/3 with `getOptimisticFinality`
+  `supermajority=false`** means a validator stopped attesting while blocks kept
+  being produced (chainlength advances, `justifiedEpoch` does not). Check its
+  log for `ValidatorDutyService`:
+  - `Refusing to sign: legacy duty history requires epoch-level signing-history
+    migration` — the node has the pre-per-validator `duty/attested` row but no
+    `duty/attestation_guard_<pubkey>` record. A node whose database was restored
+    from a peer is exactly that shape (the peer's legacy row, not its own guard),
+    so it silently never signs again. Since 0.6.95 the guard seeds itself from
+    the first candidate vote and signs (`pos.duty.migrateLegacy=false` restores
+    the old refuse-forever behaviour); the seeded epochs are logged at WARN for
+    audit. Confirm recovery with `POST /getOptimisticFinality`
+    (`headVoteWeight` back to `totalStake`, justified/finalized epochs advancing).
+  - `Refusing conflicting attestation` — real slashing protection; do not delete
+    the guard records, investigate the chain the key already signed for.
+- Restoring a node's database from a peer keeps the chain consistent but resets
+  that node's own duty history; expect one migration WARN per validator key
+  after such a restore.
 
 ## Node topology (many nodes)
 
