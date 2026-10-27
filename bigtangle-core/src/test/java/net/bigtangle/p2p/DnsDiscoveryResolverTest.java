@@ -33,6 +33,12 @@ public class DnsDiscoveryResolverTest {
     }
 
     @Test
+    public void testZeroKeyPlaceholderSkipped() {
+        String zero = "0".repeat(64);
+        assertTrue(DnsDiscoveryResolver.resolveEnrTree("enrtree://" + zero + "@seeds.invalid").isEmpty());
+    }
+
+    @Test
     public void testParseBranchRecordValid() {
         String txt = "enrtree-branch:abc123 def456 ghi789";
         List<String> hashes = DnsDiscoveryResolver.parseBranchRecord(txt);

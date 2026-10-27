@@ -64,6 +64,11 @@ public class DnsDiscoveryResolver {
         String domain = rest.substring(atIndex + 1);
 
         byte[] expectedPubKey = java.util.HexFormat.of().parseHex(pubkeyHex);
+        // An all-zero key is the unconfigured placeholder: no root can ever verify against it.
+        if (java.util.Arrays.equals(expectedPubKey, new byte[expectedPubKey.length])) {
+            log.debug("Skipping placeholder enrtree seed (zero public key): {}", domain);
+            return List.of();
+        }
 
         List<String> rootTxts = queryTxt(domain);
         if (rootTxts.isEmpty()) {
