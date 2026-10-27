@@ -1295,6 +1295,59 @@ public class SyncBlockService {
 		return sum;
 	}
 
+	/** Cached genesis of this store (the chain identity); null until read. */
+	private volatile Sha256Hash storeGenesis;
+
+	/**
+	 * The genesis block this node is on — the chain identity every same-chain peer
+	 * must serve.
+	 *
+	 * <p>Not {@code UtilGeneseBlock.createGenesis(networkParameters)}: that derives
+	 * a genesis from the CURRENT network parameters (genesis CSV, L1 bootstrap
+	 * pubs, issuance preset), which need not be the block the chain was actually
+	 * created with. Comparing against the derived hash made every peer look like a
+	 * different chain, so a node that fell behind skipped all reward sync and could
+	 * never catch up again.
+	 */
+	private Sha256Hash genesisIdentity() {
+		Sha256Hash cached = storeGenesis;
+		if (cached != null) {
+			return cached;
+		}
+		List<byte[]> firstBlocks = null;
+		try {
+			BlockStoreInterface store = storeService.getStore();
+			if (store != null) {
+				firstBlocks = store.blocksFromChainLength(0, 0);
+			}
+		} catch (Exception e) {
+			log.debug("cannot read the stored genesis: {}", e.getMessage());
+		}
+		Sha256Hash genesis = genesisIdentity(networkParameters, firstBlocks);
+		if (firstBlocks != null && !firstBlocks.isEmpty()) {
+			storeGenesis = genesis;
+		}
+		return genesis;
+	}
+
+	/**
+	 * The stored cl-0 block when this node already has a chain (that block IS our
+	 * genesis), else the genesis a chainless node would create from its parameters.
+	 */
+	static Sha256Hash genesisIdentity(NetworkParameters params, List<byte[]> storedGenesis) {
+		if (storedGenesis != null && !storedGenesis.isEmpty()) {
+			try {
+				Block first = params.getDefaultSerializer().makeBlock(storedGenesis.get(0));
+				if (first != null) {
+					return first.getHash();
+				}
+			} catch (Exception e) {
+				log.debug("cannot parse the stored genesis block: {}", e.getMessage());
+			}
+		}
+		return UtilGeneseBlock.createGenesis(params).getHash();
+	}
+
 	/**
 	 * True when {@code server} serves OUR genesis block, i.e. it is a node on the
 	 * SAME chain. Every same-chain node shares the identical genesis (cl 0,
@@ -1317,7 +1370,7 @@ public class SyncBlockService {
 			return cached[1] == 1L;
 		}
 		boolean same;
-		Sha256Hash ourGenesis = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+		Sha256Hash ourGenesis = genesisIdentity();
 		try {
 			HashMap<String, String> requestParam = new HashMap<>();
 			requestParam.put("hashHex", Utils.HEX.encode(ourGenesis.getBytes()));
