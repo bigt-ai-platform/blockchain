@@ -618,7 +618,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 		}
 		int newRefs = 0;
-		int skipExisting = 0, skipConfirmed = 0, skipNullWrap = 0, skipType = 0, skipConflict = 0, skipChain = 0;
+		int skipExisting = 0, skipConfirmed = 0, skipNullWrap = 0, skipType = 0, skipConflict = 0, skipChain = 0,
+				skipMissing = 0;
 		int lastBeaconReprocess = 0;
 		// Sibling batch blocks that carry the same spends (each node drains the
 		// shared kafka mempool, so 2+ nodes can emit near-identical batch
@@ -678,6 +679,12 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 			if (!matchType(wrap, blocktypes)) {
 				skipType++;
+				continue;
+			}
+			// A beacon referencing a block whose dependency no node holds fails
+			// checkReferencedBlockRequirements on every node, every slot: the chain halts.
+			if (hasMissingDependency(wrap, store)) {
+				skipMissing++;
 				continue;
 			}
 			loadMs += System.currentTimeMillis() - t;
@@ -806,11 +813,40 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// this the reason a proposer's beacon ends up with ~0 references
 			// is invisible from outside (all counters zero while refs=0).
 			logger.info("addAllUnconfirmedBlocks breakdown: scanned={} added={} skipExisting={} "
-					+ "skipConfirmed={} skipNullWrap={} skipType={} skipConflict={} skipChain={} "
+					+ "skipConfirmed={} skipNullWrap={} skipType={} skipConflict={} skipChain={} skipMissing={} "
 					+ "lastBeaconReprocess={}",
 					scanned, newRefs, skipExisting, skipConfirmed, skipNullWrap, skipType,
-					skipConflict, skipChain, lastBeaconReprocess);
+					skipConflict, skipChain, skipMissing, lastBeaconReprocess);
 		}
+		if (skipMissing > 0) {
+			logger.info("addAllUnconfirmedBlocks: {} candidate(s) skipped for a locally missing dependency",
+					skipMissing);
+		}
+	}
+
+	/**
+	 * True when a dependency that checkReferencedBlockRequirements / checkSolidity
+	 * would demand at beacon connect is absent locally. solid=2 blocks already
+	 * passed checkSolidity, so only unsolid candidates are checked.
+	 */
+	boolean hasMissingDependency(BlockWrap wrap, BlockStoreInterface store) throws BlockStoreException {
+		if (wrap.getBlockEvaluation() != null && wrap.getBlockEvaluation().getSolid() >= 2) {
+			return false;
+		}
+		Block block = wrap.getBlock();
+		if (store.getBlockEvaluationsByhashs(block.getPrevBlockHash()) == null
+				|| store.getBlockEvaluationsByhashs(block.getPrevBranchBlockHash()) == null) {
+			return true;
+		}
+		if (cacheBlockService.isTxValidated(block.getHash())) {
+			return false;
+		}
+		for (Sha256Hash req : getAllRequiredBlockHashes(block)) {
+			if (store.getBlockEvaluationsByhashs(req) == null) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
