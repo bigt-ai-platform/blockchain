@@ -202,6 +202,48 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
     }
 
     /**
+     * 2026-10-28 ORDER ordereu2: thousands of never-connectable sibling beacons
+     * at the confirmed tip's chainlength (re-queued by every sync page) filled the
+     * ascending connect window, so the canonical tip+1 beacon was never examined.
+     */
+    @Test
+    public void testDeadSiblingsAtTipNeverStarveTheNextBeacon() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block c4 = buildChain(4, chainA);
+        Block c3 = chainA.get(2);
+        store.deleteAllChainBlockQueue();
+        int previousLimit = serverConfiguration.getSyncblocks();
+        serverConfiguration.setSyncblocks(3);
+        try {
+            for (int i = 0; i < 3; i++) {
+                Block dead = makeUnsyncedRewardBlock(c3.getHash(), c3.getHash());
+                Transaction tx = dead.getTransactions().get(0);
+                RewardInfo ri = new RewardInfo().parseChecked(tx.getData());
+                ri.setPrevRewardHash(Sha256Hash.of(("dead-sibling-parent-" + i).getBytes()));
+                tx.setData(ri.toByteArray());
+                dead.invalidateTransactionHashes();
+                blockGraph.addFromSync(dead, true, store);
+            }
+            Block b5 = makeUnsyncedRewardBlock(c4.getHash(), c4.getHash());
+            blockGraph.addFromSync(b5, true, store);
+            assertEquals(3, store.selectChainblockqueueUnrewarded(false, 3).stream()
+                    .filter(cb -> cb.getChainlength() == 4L).count(),
+                    "precondition: an ascending window holds only the dead tip siblings");
+
+            blockGraph.processChainConnected(store, false, false);
+            blockGraph.updateChain(false);
+
+            TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+            assertEquals(b5.getHash(), tip.getBlockHash(),
+                    "dead siblings at the tip must not starve the beacon that extends it");
+            assertEquals(5L, tip.getChainLength());
+        } finally {
+            serverConfiguration.setSyncblocks(previousLimit);
+            store.deleteAllChainBlockQueue();
+        }
+    }
+
+    /**
      * A stored-but-rowless beacon re-delivered by sync (queue replay after
      * txreward-row archival) must be RECONNECTED with its reward row rebuilt
      * — not dropped, and without wedging the connect pass (bug.md §8

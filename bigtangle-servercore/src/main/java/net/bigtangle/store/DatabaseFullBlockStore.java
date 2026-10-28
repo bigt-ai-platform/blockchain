@@ -2755,6 +2755,13 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public List<ChainBlockQueue> selectChainblockqueueUnrewarded(boolean orphan, int limit, long tipChainlength,
+			boolean aboveTip) throws BlockStoreException {
+		return selectChainblockqueue(orphan, limit, Boolean.FALSE,
+				(aboveTip ? " and chainlength > " : " and chainlength <= ") + tipChainlength);
+	}
+
+	@Override
 	public List<ChainBlockQueue> selectChainblockqueueConnected(boolean orphan, int limit)
 			throws BlockStoreException {
 		return selectChainblockqueue(orphan, limit, Boolean.TRUE);
@@ -2767,6 +2774,11 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 */
 	private List<ChainBlockQueue> selectChainblockqueue(boolean orphan, int limit, Boolean inRewardChain)
 			throws BlockStoreException {
+		return selectChainblockqueue(orphan, limit, inRewardChain, "");
+	}
+
+	private List<ChainBlockQueue> selectChainblockqueue(boolean orphan, int limit, Boolean inRewardChain,
+			String chainlengthFilter) throws BlockStoreException {
 
 		String rewardFilter = inRewardChain == null ? ""
 				: (inRewardChain.booleanValue()
@@ -2776,7 +2788,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		List<ChainBlockQueue> list = new ArrayList<>();
 		try {
 			s = getConnection().prepareStatement(
-					SELECT_CHAINBLOCKQUEUE + " where orphan =? " + rewardFilter + " order by chainlength asc"
+					SELECT_CHAINBLOCKQUEUE + " where orphan =? " + rewardFilter + chainlengthFilter
+							+ " order by chainlength asc"
 							+ " limit " + limit);
 			s.setBoolean(1, orphan);
 			ResultSet resultSet = s.executeQuery();

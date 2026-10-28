@@ -385,12 +385,17 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// dangling with no reward parent so GHOST can never walk from genesis to
 		// their head (observed: a synced node never reorgs onto the winning
 		// chain). They connect on this pass, in ascending order.
-		List<ChainBlockQueue> cbs = store.selectChainblockqueueUnrewarded(false, limit);
-		if (cbs != null && !cbs.isEmpty()) {
+		TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
+		long tip = maxConfirmedReward.getChainLength();
+		// Sub-tip rows get at most half the window: sync re-queues dead siblings
+		// at the tip faster than they are rejected, and an ascending window full of
+		// them never reached tip+1 (ORDER ordereu2, 2026-10-28: 2585 at cl 12760).
+		List<ChainBlockQueue> cbs = new ArrayList<>(
+				store.selectChainblockqueueUnrewarded(false, Math.max(1, limit / 2), tip, false));
+		cbs.addAll(store.selectChainblockqueueUnrewarded(false, Math.max(1, limit - cbs.size()), tip, true));
+		if (!cbs.isEmpty()) {
 			Stopwatch watch = Stopwatch.createStarted();
 			log.info("selectChainblockqueue with size  {}", cbs.size());
-			// check only do add if there is longer chain as saved in database
-			TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
 			// Do NOT early-return when the confirmed tip is ahead of the highest
 			// queued chainlength. A sub-tip entry is RETAINED when it is not yet
 			// in the reward chain (it may be an ancestor of a competing,

@@ -585,6 +585,13 @@ public interface BlockStoreInterface {
 	List<ChainBlockQueue> selectChainblockqueueUnrewarded(boolean orphan, int limit) throws BlockStoreException;
 
 	/**
+	 * Unrewarded queued chain blocks strictly above ({@code aboveTip}) or at/below
+	 * {@code tipChainlength}, ascending by chainlength.
+	 */
+	List<ChainBlockQueue> selectChainblockqueueUnrewarded(boolean orphan, int limit, long tipChainlength,
+			boolean aboveTip) throws BlockStoreException;
+
+	/**
 	 * Queued chain blocks already present in the reward chain — dead weight that
 	 * the caller should archive (if {@code blocks} lacks the bytes) and delete.
 	 * See {@link #selectChainblockqueueUnrewarded(boolean, int)}.
