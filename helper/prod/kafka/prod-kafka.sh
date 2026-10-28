@@ -10,7 +10,7 @@
 #
 #   s1001.bigt.ai   (node 1)  advertised kafkaeu1.bigtangle.org:9092  controller
 #   s2001.bigt.ai   (node 2)  advertised kafkaeu2.bigtangle.org:9092  controller
-#   hk1002.bigt.ai  (node 3)  advertised kafkahk1.bigtangle.org:9092  broker (mirror)
+#   hk1002.bigt.ai  (node 3)  advertised kafkahk1.bigtangle.org:9092  controller
 #
 # Usage:
 #   prod-kafka.sh up          rolling upgrade: pull everywhere, restart one broker
@@ -401,9 +401,8 @@ cmd_up() {
     # Rolling restart, one broker at a time: with RF>=2/minISR=1 the survivor
     # keeps the data plane up while the restarted broker must fully rejoin
     # before its peer is touched.
-    # NOTE: a 2-voter KRaft quorum loses controller majority during each single
-    # restart, so metadata writes stall briefly — a 3rd controller voter would
-    # remove that window (this build cannot add one online).
+    # NOTE: with 3 controller voters one broker restart keeps the majority, so
+    # metadata writes continue (a 2-voter quorum would stall during each restart).
     local order i
     order="$(upgrade_order)" || die "bad UPGRADE_ORDER — aborting before any restart"
     # shellcheck disable=SC2086

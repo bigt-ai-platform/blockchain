@@ -460,7 +460,7 @@ docker logs -f l0-server
 |------|-----------|-------|
 | `s1001.bigt.ai` | `85.214.37.95` | Kafka broker+controller 1, `l1-social-server` 1, dedicated `social-pg` |
 | `s2001.bigt.ai` | `85.215.91.140` | Kafka broker+controller 2, `l1-social-server` 2, shared `l0-pg` |
-| `hk1002.bigt.ai` | `43.128.57.115` | Kafka broker 3 (mirror), `aifeeds-asia` |
+| `hk1002.bigt.ai` | `43.128.57.115` | Kafka broker+controller 3, `aifeeds-asia` |
 | `hk1004.bigt.ai` | `43.135.48.72` | `l1-social-server` 3 (attest-only validator `social-5`), own `social-pg`, MinIO pool node (Tencent Lighthouse 2C4G) |
 
 SSH as `root`, except the Tencent Lighthouse boxes (hk1004), which refuse root
@@ -493,19 +493,25 @@ for these names). Kafka/TCP must stay DNS-only (`proxied: false`).
 
 ### Kafka mirror cluster (`helper/prod/kafka/prod-kafka.sh`)
 
-3-broker KRaft: `s1001`+`s2001` are combined broker+controllers (the
-controller quorum), `hk1002` is a broker-only mirror node (added 2026-09-25):
+3-broker KRaft: `s1001`, `s2001` and `hk1002` are all combined
+broker+controllers (3-voter quorum since 2026-10-28; `hk1002` was added
+2026-09-25 as a broker-only mirror):
 
 - Image `confluentinc/cp-kafka:7.7.1`, container `bt-kafka`,
   `--network host`, data dir `/data/kafka` on each host.
 - The data dir **must** be owned by `1000:1000` (`cp-kafka` runs as
   `appuser`; otherwise the container crash-loops on the
   `/var/lib/kafka/data is writable` preflight). `cmd_up` now chowns it.
-- Controller quorum `1@kafkaeu1.bigtangle.org:9093,2@kafkaeu2.bigtangle.org:9093`
-  (indices `KAFKA_CONTROLLER_IDS=0,1`). `hk1002` runs `process.roles=broker` only and
-  registers as a non-voting quorum observer. This Kafka build's
-  `kafka-metadata-quorum` has no `add-controller`, so the controller set stays
-  2 voters and metadata writes still need both controllers.
+- Controller quorum `1@kafkaeu1…:9093,2@kafkaeu2…:9093,3@kafkahk1.bigtangle.org:9093`
+  (indices `KAFKA_CONTROLLER_IDS=0,1,2`), so any ONE broker can be lost. TCP 9093
+  must stay open between all three hosts. This Kafka build's
+  `kafka-metadata-quorum` has no `add-controller`; the 2→3 change was an
+  offline coordinated restart: stop all brokers, move
+  `/data/kafka/__cluster_metadata-0/quorum-state` aside on every host (a node
+  refuses to start when it disagrees with the configured voters), then start
+  all three at once with `KAFKA_CONTROLLER_IDS=0,1,2 ALLOW_QUORUM_CHANGE=1
+  prod-kafka.sh restart <i>` in parallel. Data and consumer offsets are kept.
+  Rollback: same steps, restoring `quorum-state.bak-2voters-*` and `=0,1`.
   `prod-kafka.sh` takes the controller set from the **running** cluster
   (`KAFKA_CONTROLLER_QUORUM_VOTERS`) before `up`/`add`/`restart`, and records
   it in `helper/prod/kafka/.controllers`, so a broker-only mirror is never
