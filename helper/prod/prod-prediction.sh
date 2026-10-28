@@ -279,8 +279,8 @@ PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 RUN_KAFKA="${RUN_KAFKA:-true}"
 # Bitcoin-style P2P transport (opt-in). P2P_PORT is the single inter-node port;
 # seeds default to the other chain hosts on that port. Kafka stays optional.
-P2P_ENABLED="${P2P_ENABLED:-false}"
-P2P_PORT="${P2P_PORT:-0}"
+P2P_ENABLED="${P2P_ENABLED:-${PREDICTION_P2P_ENABLED:-false}}"
+P2P_PORT="${P2P_PORT:-${PREDICTION_P2P_PORT:-0}}"
 P2P_SEEDS="${P2P_SEEDS:-}"
 P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 # L1 genesis bootstrap: comma-separated validator pubkeys that each receive a

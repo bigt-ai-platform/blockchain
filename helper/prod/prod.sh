@@ -168,8 +168,8 @@ KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtang
 RUN_KAFKA="${RUN_KAFKA:-true}"
 # Bitcoin-style P2P transport (opt-in). P2P_PORT is the single inter-node port;
 # seeds default to the other chain hosts on that port. Kafka stays optional.
-P2P_ENABLED="${P2P_ENABLED:-false}"
-P2P_PORT="${P2P_PORT:-0}"
+P2P_ENABLED="${P2P_ENABLED:-${L0_P2P_ENABLED:-false}}"
+P2P_PORT="${P2P_PORT:-${L0_P2P_PORT:-0}}"
 P2P_SEEDS="${P2P_SEEDS:-}"
 P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 L0_PEER_UDP="${L0_PEER_UDP:-30317}"

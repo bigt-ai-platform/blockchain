@@ -136,8 +136,8 @@ SOCIAL_BIND="${SOCIAL_BIND:-127.0.0.1}"
 # (BindException on 0.0.0.0:9093). 9094 is free of L0 (9195+) / order / Kafka.
 SOCIAL_GOSSIP_PORT="${SOCIAL_GOSSIP_PORT:-9094}"
 # Bitcoin-style P2P transport (opt-in). P2P_PORT is the single inter-node port.
-P2P_ENABLED="${P2P_ENABLED:-false}"
-P2P_PORT="${P2P_PORT:-0}"
+P2P_ENABLED="${P2P_ENABLED:-${SOCIAL_P2P_ENABLED:-false}}"
+P2P_PORT="${P2P_PORT:-${SOCIAL_P2P_PORT:-0}}"
 P2P_SEEDS="${P2P_SEEDS:-}"
 P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 # L1 genesis bootstrap: comma-separated validator pubkeys that each receive a
