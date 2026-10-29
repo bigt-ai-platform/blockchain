@@ -1,6 +1,10 @@
 package net.bigtangle.health;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.HashSet;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.actuate.health.Status;
@@ -24,5 +28,21 @@ public class KafkaTopicsHealthIndicatorTest {
     @Test
     public void kafkaUnsetReportsUp() {
         assertEquals(Status.UP, new KafkaTopicsHealthIndicator(new KafkaConfiguration()).health().getStatus());
+    }
+
+    @Test
+    public void attestationTopicIsRequired() {
+        KafkaConfiguration cfg = new KafkaConfiguration();
+        KafkaTopicsHealthIndicator indicator = new KafkaTopicsHealthIndicator(cfg);
+
+        Set<String> foundWithoutAttestations = new HashSet<>();
+        foundWithoutAttestations.add(cfg.getBlockTopic());
+        foundWithoutAttestations.add(cfg.getTransactionTopic());
+
+        assertEquals(Set.of(cfg.getAttestationTopic()),
+                indicator.missingTopics(foundWithoutAttestations),
+                "a node without the attestations topic cannot finalize and must not report healthy");
+        assertTrue(indicator.requiredTopics().contains(cfg.getAttestationTopic()));
+        assertTrue(indicator.missingTopics(indicator.requiredTopics()).isEmpty());
     }
 }

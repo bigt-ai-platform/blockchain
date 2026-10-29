@@ -94,7 +94,17 @@ public abstract class RemoteTestBase {
 	}
 
 	protected Block payBigTo(PQKey beneficiary, BigInteger amount, List<Block> addedBlocks) throws Exception {
-		List<FreeStandingTransactionOutput> coinList = wallet.calculateAllSpendCandidates(null, false);
+		return payBigTo(wallet, beneficiary, amount, addedBlocks);
+	}
+
+	/**
+	 * Same as {@link #payBigTo(PQKey, BigInteger, List)}, but pays from an
+	 * explicit wallet (e.g. a second chain such as L0 while the default wallet
+	 * points at L1).
+	 */
+	protected Block payBigTo(Wallet source, PQKey beneficiary, BigInteger amount, List<Block> addedBlocks)
+			throws Exception {
+		List<FreeStandingTransactionOutput> coinList = source.calculateAllSpendCandidates(null, false);
 		List<FreeStandingTransactionOutput> bigUtxos = new ArrayList<>();
 		for (FreeStandingTransactionOutput co : coinList) {
 			if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, co.getUTXO().getTokenidBuf())) {
@@ -109,23 +119,24 @@ public abstract class RemoteTestBase {
 		Transaction tx = new Transaction(networkParameters);
 		tx.setVersion(PQConstants.TX_PQ_VERSION);
 		Coin sendAmount = new Coin(amount, NetworkParameters.BIGTANGLE_TOKENID);
-		PQKey walletKey = wallet.walletKeys(null).get(0);
+		PQKey walletKey = source.walletKeys(null).get(0);
 		for (FreeStandingTransactionOutput co : bigUtxos) {
 			tx.addInput(co.getUTXO().getBlockHash(), co);
 			tx.getInputs().get(tx.getInputs().size() - 1).getOutpoint().connectedOutput = co;
 			total = total.add(co.getValue());
-			tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, sendAmount, beneficiary));
-			Coin change = total.subtract(sendAmount).subtract(Coin.FEE_DEFAULT);
-			if (!change.isNegative()) {
-				tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, change, walletKey));
+			if (total.subtract(sendAmount).subtract(Coin.FEE_DEFAULT).getValue().signum() >= 0)
 				break;
-			}
 		}
-		if (total.getValue().compareTo(sendAmount.getValue()) < 0) {
-			throw new InsufficientMoneyException(sendAmount + " outputs size= " + bigUtxos.size());
+		Coin change = total.subtract(sendAmount).subtract(Coin.FEE_DEFAULT);
+		if (change.getValue().signum() < 0) {
+			throw new InsufficientMoneyException(sendAmount + " + fee, outputs size= " + bigUtxos.size());
 		}
-		wallet.signTransaction(tx, null);
-		wallet.submitTransaction(tx);
+		tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, sendAmount, beneficiary));
+		if (change.getValue().signum() > 0) {
+			tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, change, walletKey));
+		}
+		source.signTransaction(tx, null);
+		source.submitTransaction(tx);
 		Block b = Block.setBlock2(networkParameters, NetworkParameters.BLOCK_VERSION_GENESIS);
 		b.addTransaction(tx);
 		if (addedBlocks != null) {
@@ -227,7 +238,15 @@ public abstract class RemoteTestBase {
 		for (UTXO utxo : getBalancesResponse.getOutputs()) {
 			if (withZero) {
 				listUTXO.add(utxo);
-			} else if (utxo.getValue().getValue().signum() > 0) {
+			} else if (utxo.getValue().getValue().signum() > 0 && !utxo.isSpent()
+					&& utxo.isConfirmed() && wallet.checkSpendpending(utxo)) {
+				// Match Wallet.calculateAllSpendCandidatesUTXO: a spend that has
+				// been pending for less than SPENTPENDINGTIMEOUT is not spendable,
+				// but a stale pending (e.g. a fee from a block that never attached)
+				// is re-selectable and must count, or we would peg in new BIG
+				// instead of reusing a fully solid L1 output. isConfirmed() is the
+				// server's solid flag, needed before a fresh peg-in mint can pay a
+				// token-creation fee.
 				listUTXO.add(utxo);
 			}
 		}

@@ -826,13 +826,11 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	/**
 	 * True when a dependency that checkReferencedBlockRequirements / checkSolidity
-	 * would demand at beacon connect is absent locally. solid=2 blocks already
-	 * passed checkSolidity, so only unsolid candidates are checked.
+	 * would demand at beacon connect is absent locally. Local solidity metadata is
+	 * not proof of availability: a missing dependency must defer even a solid=2
+	 * candidate, matching the fail-closed beacon-connect check.
 	 */
 	boolean hasMissingDependency(BlockWrap wrap, BlockStoreInterface store) throws BlockStoreException {
-		if (wrap.getBlockEvaluation() != null && wrap.getBlockEvaluation().getSolid() >= 2) {
-			return false;
-		}
 		Block block = wrap.getBlock();
 		if (store.getBlockEvaluationsByhashs(block.getPrevBlockHash()) == null
 				|| store.getBlockEvaluationsByhashs(block.getPrevBranchBlockHash()) == null) {

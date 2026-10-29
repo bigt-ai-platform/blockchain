@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 
 import net.bigtangle.core.Address;
 import net.bigtangle.core.Block;
+import net.bigtangle.core.BlockEvaluation;
 import net.bigtangle.core.BlockType;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.Transaction;
@@ -22,6 +23,7 @@ import net.bigtangle.core.TransactionOutPoint;
 import net.bigtangle.core.TransactionOutput;
 import net.bigtangle.core.UTXO;
 import net.bigtangle.exception.BlockStoreException;
+import net.bigtangle.exception.VerificationException.UnsolidException;
 import net.bigtangle.kafka.KafkaConfiguration;
 import net.bigtangle.kafka.KafkaMessageProducer;
 import net.bigtangle.params.NetworkParameters;
@@ -109,10 +111,7 @@ public class BlockSaveService {
 		} else {
 			blockgraph.addNonChain(block, true, store, true, true);
 		}
-		// addNonChain → solidifyBlock sets solid=1 for MissingCalculation
-		// state (inherited from prototype predecessors); mark the block fully
-		// solid so downstream chain-derived processing sees it immediately.
-		store.updateBlockEvaluationSolid(block.getHash(), 2);
+		promoteValidatedBlock(block, store);
 		// Mark the spent UTXOs as spend-pending so a wallet does not reuse a
 		// fee UTXO already committed to this (as-yet unconfirmed) block —
 		// otherwise two rapid token creations pick the same fee UTXO and
@@ -122,6 +121,22 @@ public class BlockSaveService {
 		notifyCrosstangle(block, store);
 		notifyChainDerived(block, store);
 		broadcastBlock(block);
+	}
+
+	/**
+	 * Promote only the MissingCalculation state left by addNonChain. A missing or
+	 * invalid dependency must remain unsolid instead of being hidden by the local
+	 * token-save shortcut.
+	 */
+	void promoteValidatedBlock(Block block, BlockStoreInterface store) throws BlockStoreException {
+		BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
+		if (evaluation == null || (evaluation.getSolid() != 1 && evaluation.getSolid() != 2)) {
+			throw new UnsolidException("Cannot save block " + block.getHashAsString() + " as solid; stored state="
+					+ (evaluation == null ? "missing" : evaluation.getSolid()));
+		}
+		if (evaluation.getSolid() == 1) {
+			store.updateBlockEvaluationSolid(block.getHash(), 2);
+		}
 	}
 
 	/** Batch variant: skips transaction re-verification, solidity checks,

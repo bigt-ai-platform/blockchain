@@ -1,5 +1,6 @@
 package net.bigtangle.server.remote;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -10,6 +11,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -29,10 +31,12 @@ import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
+import net.bigtangle.core.Address;
 import net.bigtangle.core.Block;
 import net.bigtangle.core.Coin;
 import net.bigtangle.core.OrderRecord;
 import net.bigtangle.core.PQKey;
+import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.Side;
 import net.bigtangle.core.Token;
 import net.bigtangle.core.TokenType;
@@ -44,7 +48,11 @@ import net.bigtangle.crypto.pq.PQConstants;
 import net.bigtangle.exception.InsufficientMoneyException;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.params.ReqCmd;
+import net.bigtangle.response.GetBalancesResponse;
 import net.bigtangle.response.OrderdataResponse;
+import net.bigtangle.response.TokenIndexResponse;
+import net.bigtangle.script.Script;
+import net.bigtangle.script.ScriptBuilder;
 import net.bigtangle.utils.Json;
 import net.bigtangle.utils.OkHttp3Util;
 import net.bigtangle.wallet.FreeStandingTransactionOutput;
@@ -55,6 +63,8 @@ import net.bigtangle.wallet.Wallet;
  * L1-order is a fully separated chain. Order operations (token creation for
  * trading, funding, buy/sell orders, matching) all happen on the L1-order
  * server; Layer 0 only handles payment + token creation for the L0 chain.
+ * BIG is special: L1 mints no BIG at genesis, so testBigUsdtTrade pegs it in
+ * from L0 before offering it on the L1 order book.
  */
 public class RemoteOrderIT extends RemoteTestBase {
 
@@ -137,6 +147,38 @@ public class RemoteOrderIT extends RemoteTestBase {
     // Two order txs in the same micro-batch window are therefore lost, so
     // submissions must be spaced further apart than the batch rate.
     static final int ORDER_STAGGER_MS = Math.max(0, Integer.getInteger("order.staggerMs", 1000));
+
+    // BIG/USDT is a cross-chain market: L1-order mints no BIG at genesis
+    // (OrderMatchL1Params.genesisMintsBIG=false), so the seller's BIG is pegged
+    // in from L0 before it can be sold on L1. The quote needs 6 decimals so
+    // 0.001 USDT is representable for one whole BIG. The existing seed-0x0C
+    // USDT is 0-decimal and lives in the legacy genesis domain, so this market
+    // issues a separate 6-decimal USDT in the native BIG token domain (the
+    // domain getDomainNameBlockHash("") returns) under a fresh issuer seed.
+    static final byte USDT_KEY_SEED = (byte) Math.max(1, Math.min(255,
+            Integer.getInteger("order.usdtSeed", 19)));
+    static final String USDT_NAME = System.getProperty("order.usdtName", "USDT");
+    static final int USDT_DECIMALS = Math.max(0, Integer.getInteger("order.usdtDecimals", 6));
+    static final byte BIG_SELLER_SEED = (byte) Math.max(1, Math.min(255,
+            Integer.getInteger("order.bigSellerSeed", 14)));
+    // One whole BIG in base units (BIG has 6 decimals). At 0.001 USDT this is
+    // exactly 1,000 USDT base units (0.001 USDT with 6 decimals).
+    static final long BIG_AMOUNT = Math.max(1, Long.getLong("order.bigAmount", 1_000_000L));
+    static final double BIG_PRICE = Double.parseDouble(System.getProperty("order.bigPrice", "0.001"));
+    // A peg-in locks one whole L0 UTXO, so fund the seller in batches: 10 BIG
+    // covers several one-BIG sells (plus the BIG order fee) per mint.
+    static final long BIG_PEG_IN_SAT = Math.max(BIG_AMOUNT + 1_000L,
+            Long.getLong("order.bigPegInSat", 10_000_000L));
+    // The bridge vault is configured per L0 node; on prod eu1 has no
+    // getBridgeInfo, so point this at the node with the active vault (eu2)
+    // when server.url is eu1.
+    static final String BRIDGE_L0_URL = slash(System.getProperty("bridge.l0Url",
+            System.getProperty("server.url", "http://localhost:8089/")));
+    static final int BRIDGE_TIMEOUT_SEC = Math.max(120, Integer.getInteger("bridge.timeoutSec", 1200));
+    // Seed 0x03 (the yuan wallet) holds 8x50M-sat L0 UTXOs on the prod chain,
+    // unlike the seed 0x01 wallet's many small change outputs, so the funding
+    // transaction needs one input and fits the single peg-in output.
+    static final byte BRIDGE_FUNDER_SEED = 0x03;
 
     public RemoteOrderIT() {
         // All operations run against the L1-order server.
@@ -466,6 +508,237 @@ public class RemoteOrderIT extends RemoteTestBase {
     }
 
     /**
+     * BIG/USDT: 1 BIG = 0.001 USDT, with the BIG coming from L0. L1-order mints
+     * no BIG at genesis, so the seller's BIG is locked in the L0 bridge vault,
+     * minted 1:1 on L1, and only then offered on the order book; the quote
+     * issuer (USDT6, 6 decimals) buys it back. Opt-in because the peg-in MOVES
+     * FUNDS and waits for L0 finality:
+     *   -Dorder.bigUsdt=true -Dbridge.l0Url=https://eu2.bigtangle.org/
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "order.bigUsdt", matches = "true")
+    public void testBigUsdtTrade() throws Exception {
+        final String bigId = NetworkParameters.BIGTANGLE_TOKENID_STRING;
+        final PQKey usdtIssuer = fixedKey(USDT_KEY_SEED);
+        final String usdtId = pqKeyHex(USDT_KEY_SEED);
+        final PQKey seller = fixedKey(BIG_SELLER_SEED);
+
+        // 1. The quote needs 6 decimals: at 0.001 USDT per whole BIG a
+        // 0-decimal quote cannot represent the cost of one BIG. The existing
+        // seed-0x0C USDT is 0-decimal in the legacy genesis domain, so this
+        // test issues a 6-decimal USDT in the native BIG token domain.
+        //
+        // 2. L1 has no genesis BIG: bridge the seller's trade size from L0
+        // first. The seller's fresh peg-in UTXO pays the token-creation fee;
+        // reusing a seed-0x01 UTXO can double-spend an output that is already
+        // consumed by an unconfirmed order/batch block (the server exposes it
+        // as open until the block solidifies yet silently drops the new token
+        // block, leaving the token invisible).
+        BigInteger margin = Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(500));
+        ensureL1Big(seller, BigInteger.valueOf(BIG_AMOUNT).add(Coin.FEE_DEFAULT.getValue()).add(margin)
+                .add(Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(2))));
+        Wallet sellerWallet = Wallet.fromKeys(networkParameters, seller, contextRoot);
+
+        createOrderTokenIfMissing(usdtIssuer, usdtId, USDT_NAME, USDT_DECIMALS, wallet);
+        Token usdt = getToken(usdtId);
+        assertNotNull(usdt, USDT_NAME + " token " + usdtId + " should exist");
+        assertEquals(USDT_DECIMALS, usdt.getDecimals(),
+                USDT_NAME + " quote decimals must be " + USDT_DECIMALS + " for 0.001 USDT/BIG");
+        Token big = getToken(bigId);
+        int bigDecimals = big == null ? NetworkParameters.BIGTANGLE_DECIMAL : big.getDecimals();
+        int scale = bigDecimals + networkParameters.getOrderPriceShift(usdtId);
+        long raw = rawPrice(BIG_PRICE, BIG_AMOUNT, scale);
+        BigInteger cost = totalCost(raw, BIG_AMOUNT, scale);
+        log.info("BIG/{}: {} sat BIG ({} BIG) @ {} USDT -> raw price {} (scale {}), cost {} USDT base units",
+                USDT_NAME, BIG_AMOUNT, BigDecimal.valueOf(BIG_AMOUNT, bigDecimals), BIG_PRICE, raw, scale, cost);
+
+        // 3. Quote supply for the buyer, plus its BIG order fee. The seller
+        // pays its fee inside the BIG sell, so it needs no separate BC. The
+        // mint is paid from the seller's fresh peg-in change as well, keeping
+        // the whole setup off the shared seed-0x01 UTXOs.
+        ensureSupply(usdtIssuer, usdtId, USDT_NAME, cost.longValueExact(), wallet);
+        if (totalBc(usdtIssuer).compareTo(margin) < 0) {
+            payBigTo(sellerWallet, usdtIssuer, margin, null);
+        }
+        waitForConfirmedBc(usdtIssuer);
+        assertTrue(tokenBalance(usdtIssuer, usdtId).compareTo(cost) >= 0,
+                USDT_NAME + " buyer should hold at least " + cost + " base units, holds "
+                        + tokenBalance(usdtIssuer, usdtId));
+
+        Wallet buyerWallet = Wallet.fromKeys(networkParameters, usdtIssuer, contextRoot);
+        HashMap<String, Object> requestParam = new HashMap<>();
+        int stale = ordersForPair(requestParam, bigId, usdtId).size();
+        BigInteger sellerUsdtBaseline = tokenBalance(seller, usdtId);
+        BigInteger buyerBigBaseline = totalBc(usdtIssuer);
+        log.info("BIG/{} baselines: seller quote {}, buyer BIG {} sat, {} stale order(s)", USDT_NAME,
+                sellerUsdtBaseline, buyerBigBaseline, stale);
+
+        // 4. Rest the BIG sell, then submit the matching quote buy. Space them
+        // past one micro-batch window (ORDER_STAGGER_MS).
+        placeSell(sellerWallet, bigId, usdtId, requestParam, 1, 1, BIG_AMOUNT, raw);
+        assertTrue(waitFor(() -> ordersForPair(requestParam, bigId, usdtId).size() > stale, 90),
+                "BIG/" + USDT_NAME + " sell should be open before the buy");
+        awaitSpendable(buyerWallet, usdtId, cost);
+        Thread.sleep(ORDER_STAGGER_MS);
+        placeBuy(usdtIssuer, buyerWallet, bigId, usdtId, BIG_AMOUNT, raw, 1, 1);
+
+        // 5. The pair clears, then the payouts confirm. The buyer's BIG fee is
+        // separate from the order, hence the -FEE_DEFAULT in its expectation.
+        assertTrue(waitFor(() -> ordersForPair(requestParam, bigId, usdtId).size() <= stale, 180),
+                "BIG/" + USDT_NAME + " order should match, still open: "
+                        + ordersForPair(requestParam, bigId, usdtId).size() + " (stale " + stale + ")");
+        BigInteger buyerExpected = buyerBigBaseline.add(BigInteger.valueOf(BIG_AMOUNT))
+                .subtract(Coin.FEE_DEFAULT.getValue());
+        assertTrue(waitFor(() -> totalBc(usdtIssuer).compareTo(buyerExpected) >= 0, 90),
+                USDT_NAME + " buyer should receive " + BIG_AMOUNT + " sat BIG, holds " + totalBc(usdtIssuer)
+                        + " (baseline " + buyerBigBaseline + ")");
+        assertTrue(waitFor(() -> tokenBalance(seller, usdtId)
+                .compareTo(sellerUsdtBaseline.add(cost)) >= 0, 90),
+                "BIG seller should receive " + cost + " " + USDT_NAME + " base units, holds "
+                        + tokenBalance(seller, usdtId) + " (baseline " + sellerUsdtBaseline + ")");
+        log.info("BIG/{} matched: seller quote {} -> {}, buyer BIG {} -> {} sat", USDT_NAME, sellerUsdtBaseline,
+                tokenBalance(seller, usdtId), buyerBigBaseline, totalBc(usdtIssuer));
+    }
+
+    /**
+     * Ensure the seller holds {@code needed} sat of BIG on L1. L1 mints no BIG
+     * at genesis, so a short balance is topped up by a real L0 peg-in of
+     * {@link #BIG_PEG_IN_SAT}; a sufficient balance is reused across runs.
+     */
+    private void ensureL1Big(PQKey seller, BigInteger needed) throws Exception {
+        BigInteger balance = totalBc(seller);
+        if (balance.compareTo(needed) >= 0) {
+            log.info("BIG seller already holds {} sat on L1 (need {}), reusing it", balance, needed);
+            return;
+        }
+        long pegIn = Math.max(BIG_PEG_IN_SAT, needed.longValueExact());
+        log.info("BIG seller holds {} sat on L1 (need {}), pegging in {} sat from L0 at {}", balance, needed, pegIn,
+                BRIDGE_L0_URL);
+        pegInBigFromL0(seller, pegIn);
+        BigInteger minted = BigInteger.ZERO;
+        for (int i = 0; i < BRIDGE_TIMEOUT_SEC / 2; i++) {
+            minted = totalBc(seller);
+            if (minted.compareTo(needed) >= 0)
+                break;
+            if (i > 0 && i % 30 == 0)
+                log.info("still waiting for the L1 BIG mint: {} / {} sat ({}s)", minted, needed, i * 2);
+            Thread.sleep(2000);
+        }
+        assertTrue(minted.compareTo(needed) >= 0,
+                "L1 did not mint the BIG peg-in: " + minted + " < " + needed + " sat");
+        // getBalances.confirmed only means the mint is on the main chain. The
+        // token-creation fee check needs the fee input's block to be SOLID,
+        // and the mint lands at the tip, so submitting immediately is rejected.
+        int soliditySec = Integer.getInteger("order.bigMintSoliditySec", 180);
+        if (soliditySec > 0) {
+            log.info("waiting {}s for the L1 peg-in mint to solidify before creating the token", soliditySec);
+            Thread.sleep(soliditySec * 1000L);
+        }
+    }
+
+    /**
+     * Fund the seller on L0 with exactly {@code amountSat}, then lock that UTXO
+     * in the bridge vault with PegInInfo{chainId=ordermatch}. The L1
+     * PegInWatcher mints the same amount to the seller's L1 address.
+     */
+    private void pegInBigFromL0(PQKey seller, long amountSat) throws Exception {
+        Map<?, ?> info = Json.jsonmapper().readValue(
+                OkHttp3Util.post(BRIDGE_L0_URL + ReqCmd.getBridgeInfo.name(),
+                        "{}".getBytes(StandardCharsets.UTF_8)),
+                Map.class);
+        assertEquals(Boolean.TRUE, info.get("active"),
+                "L0 bridge is not active at " + BRIDGE_L0_URL + " (getBridgeInfo: " + info + ")");
+        String vaultScriptHex = String.valueOf(info.get("vaultScriptHex"));
+        assertTrue(vaultScriptHex.matches("[0-9a-fA-F]+"),
+                "L0 getBridgeInfo returned no vaultScriptHex: " + info);
+
+        // The yuan wallet's 50M-sat UTXOs keep the funding tx to one input;
+        // processPegIn requires exactly one input and one output.
+        Wallet l0 = Wallet.fromKeys(networkParameters, fixedKey(BRIDGE_FUNDER_SEED), BRIDGE_L0_URL);
+        payBigTo(l0, seller, BigInteger.valueOf(amountSat), null);
+        waitForConfirmedBigAt(BRIDGE_L0_URL, seller, amountSat);
+        UTXO source = smallestBigUtxoAtLeast(BRIDGE_L0_URL, seller, amountSat);
+        assertNotNull(source, "seller has no confirmed L0 BIG UTXO >= " + amountSat);
+        log.info("L0 peg-in source {}:{} = {}", source.getBlockHash(), source.getIndex(), source.getValue());
+
+        byte[] beneficiary = Utils.sha256hash160(seller.getPubKey());
+        String l1Address = Address.fromHash160(networkParameters, beneficiary).toBase58();
+        Transaction tx = new Transaction(networkParameters);
+        tx.setVersion(PQConstants.TX_PQ_VERSION);
+        tx.setToAddressInSubtangle(beneficiary);
+        tx.setDataClassName("PegInInfo");
+        tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of("chainId", "ordermatch")));
+        FreeStandingTransactionOutput co = new FreeStandingTransactionOutput(networkParameters, source);
+        tx.addInput(source.getBlockHash(), co);
+        tx.getInputs().get(0).getOutpoint().connectedOutput = co;
+        tx.addOutput(source.getValue(), new Script(Utils.HEX.decode(vaultScriptHex)));
+        Sha256Hash sighash = tx.hashForSignature(0, source.getScript().getProgram(),
+                Transaction.SigHash.ALL, false);
+        tx.getInputs().get(0).setScriptSig(ScriptBuilder.createInputScriptForPQ(seller.sign(sighash), seller));
+
+        byte[] resp = OkHttp3Util.post(BRIDGE_L0_URL + ReqCmd.processPegIn.name(), tx.bitcoinSerialize());
+        String respText = new String(resp, StandardCharsets.UTF_8);
+        Map<?, ?> result = Json.jsonmapper().readValue(respText, Map.class);
+        Object code = result.get("errorcode");
+        assertTrue(code == null || (code instanceof Number
+                        && (((Number) code).intValue() == 0 || ((Number) code).intValue() == 100)),
+                "processPegIn failed: " + respText);
+        log.info("Peg-in submitted: txid={} amount={} sat -> L1 {} (ordermatch)", tx.getHashAsString(),
+                source.getValue(), l1Address);
+    }
+
+    /** Confirmed BIG total of a key on an arbitrary chain. */
+    private BigInteger bigAt(String url, PQKey key) throws Exception {
+        BigInteger sum = BigInteger.ZERO;
+        for (UTXO u : balanceAt(url, key)) {
+            if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid()))
+                sum = sum.add(u.getValue().getValue());
+        }
+        return sum;
+    }
+
+    /** Confirmed UTXOs of a key on an arbitrary chain. */
+    private List<UTXO> balanceAt(String url, PQKey key) throws Exception {
+        String body = Json.jsonmapper().writeValueAsString(
+                List.of(Utils.HEX.encode(Utils.sha256hash160(key.getPubKey()))));
+        byte[] resp = OkHttp3Util.post(url + ReqCmd.getBalances.name(), body.getBytes(StandardCharsets.UTF_8));
+        GetBalancesResponse balances = Json.jsonmapper().readValue(resp, GetBalancesResponse.class);
+        return balances.getOutputs() == null ? List.of() : balances.getOutputs();
+    }
+
+    /** Poll until the key has at least {@code min} confirmed BIG on {@code url}. */
+    private void waitForConfirmedBigAt(String url, PQKey key, long min) throws Exception {
+        for (int i = 0; i < 60; i++) {
+            if (bigAt(url, key).compareTo(BigInteger.valueOf(min)) >= 0)
+                return;
+            Thread.sleep(2000);
+        }
+        log.warn("waitForConfirmedBigAt: no confirmed BIG >= {} for {} after timeout", min,
+                key.toAddress(networkParameters));
+    }
+
+    /** Smallest confirmed BIG UTXO >= {@code min} on {@code url}, or null. */
+    private UTXO smallestBigUtxoAtLeast(String url, PQKey key, long min) throws Exception {
+        UTXO best = null;
+        BigInteger threshold = BigInteger.valueOf(min);
+        for (UTXO u : balanceAt(url, key)) {
+            if (!Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid()))
+                continue;
+            BigInteger value = u.getValue().getValue();
+            if (value.compareTo(threshold) < 0)
+                continue;
+            if (best == null || value.compareTo(best.getValue().getValue()) < 0)
+                best = u;
+        }
+        return best;
+    }
+
+    /** Append the trailing slash the server URLs expect. */
+    private static String slash(String url) {
+        return url.endsWith("/") ? url : url + "/";
+    }
+
+    /**
      * Real Binance market price for a pair token: the spot ticker first, the
      * USDⓈ-M futures ticker for the equity pairs (Nvidia / Apple / BYD are not
      * spot markets on Binance), then the recorded snapshot (2026-10-04) so the
@@ -656,31 +929,81 @@ public class RemoteOrderIT extends RemoteTestBase {
 
     /** Create the fixed order token once when it is missing on the order chain. */
     private void createOrderTokenIfMissing(PQKey issuer, String tokenId, String name) throws Exception {
+        createOrderTokenIfMissing(issuer, tokenId, name, 0);
+    }
+
+    /**
+     * Same as above with an explicit decimals value. The decimals of an
+     * existing token are immutable (ServiceBaseCheck rejects a reissuance that
+     * changes them), so reuse only when the on-chain value matches.
+     */
+    private void createOrderTokenIfMissing(PQKey issuer, String tokenId, String name, int decimals)
+            throws Exception {
+        createOrderTokenIfMissing(issuer, tokenId, name, decimals, wallet);
+    }
+
+    /**
+     * Same as above, but the fee transaction is paid from {@code feeWallet}
+     * instead of the shared default wallet. Tests that already hold a fresh
+     * chain UTXO (e.g. a peg-in mint) use this to avoid re-spending a UTXO
+     * consumed by an unconfirmed order/batch block.
+     */
+    private void createOrderTokenIfMissing(PQKey issuer, String tokenId, String name, int decimals,
+            Wallet feeWallet) throws Exception {
         Token token = getToken(tokenId);
+        if (token != null && !tokenIndexed(tokenId)) {
+            // getTokenById also returns tokens whose creation block is only
+            // queued in the multi-sign store. Such a token has no supply and is
+            // not usable; re-creating the same id would only race the pending
+            // block, so require a fresh seed instead.
+            throw new IllegalStateException("Token " + name + " at " + tokenId
+                    + " exists only in the token store but has no solid token-index block hash"
+                    + " (pending/ghost token creation). Use a different seed (-Dorder.usdtSeed) or wait for"
+                    + " the L1 node to confirm the pending token block.");
+        }
         if (token == null) {
-            Block block = createToken(issuer, name, 0, "", "reusable order token",
-                    ORDER_TOKEN_SUPPLY, true, null, TokenType.token.ordinal(), tokenId, wallet);
+            Block block = createToken(issuer, name, decimals, "", "reusable order token",
+                    ORDER_TOKEN_SUPPLY, true, null, TokenType.token.ordinal(), tokenId, feeWallet);
             assertNotNull(block, "createToken should return a block");
             // The issuer signed at createToken time; the PENDING multisign is
             // the domain key (walletKeys[0]), which is what makes the block solid.
             Block signed = wallet.multiSign(tokenId, wallet.walletKeys(null).get(0), aesKey);
             if (signed != null)
                 log.info("Token {} multi-signed", tokenId);
-            for (int i = 0; i < 30; i++) {
+            // A token is only usable once its creation block is solid enough
+            // for the token index to carry a block hash. On the live order
+            // chain this can take minutes; the old 60s wait raced it.
+            for (int i = 0; i < 300; i++) {
                 token = getToken(tokenId);
-                if (token != null)
+                if (token != null && tokenIndexed(tokenId))
                     break;
                 Thread.sleep(2000);
             }
             assertNotNull(token, "Token " + tokenId + " should exist after creation");
-            log.info("Order token {} created once (supply {})", name, ORDER_TOKEN_SUPPLY);
+            assertTrue(tokenIndexed(tokenId),
+                    "Token " + tokenId + " has no solid token-index block hash after creation; "
+                            + "the L1 order node has not attached the token-creation block");
+            log.info("Order token {} created once (supply {}, decimals {})", name, ORDER_TOKEN_SUPPLY, decimals);
         } else {
-            log.info("Reusing existing order token {} ({})", name, token.getTokenname());
+            assertEquals(decimals, token.getDecimals(),
+                    "Existing token " + name + " at " + tokenId + " has decimals " + token.getDecimals()
+                            + ", expected " + decimals + "; choose a different seed");
+            log.info("Reusing existing order token {} ({}, decimals {})", name, token.getTokenname(),
+                    token.getDecimals());
         }
     }
 
     /** Make sure the issuer holds at least {@code needed} CONFIRMED units of the token. */
     private void ensureSupply(PQKey issuer, String tokenId, String name, long needed) throws Exception {
+        ensureSupply(issuer, tokenId, name, needed, wallet);
+    }
+
+    /**
+     * Same as above, but a reissuance fee is paid from {@code feeWallet}
+     * (e.g. the BIG seller's fresh peg-in change).
+     */
+    private void ensureSupply(PQKey issuer, String tokenId, String name, long needed, Wallet feeWallet)
+            throws Exception {
         BigInteger need = BigInteger.valueOf(needed);
         // Give a previous mint/confirmation a chance before minting again.
         BigInteger balance = tokenBalance(issuer, tokenId);
@@ -690,14 +1013,17 @@ public class RemoteOrderIT extends RemoteTestBase {
         }
         if (balance.compareTo(need) < 0) {
             BigInteger mint = need.add(ORDER_TOKEN_SUPPLY);
+            Token existing = getToken(tokenId);
+            // A reissuance must repeat the token's decimals exactly.
+            int decimals = existing == null ? 0 : existing.getDecimals();
             log.info("Issuer holds {} of the {} tokens needed for this run - minting {} more of the same token",
                     balance, need, mint);
-            createToken(issuer, name, 0, "", "", mint, true, null,
-                    TokenType.token.ordinal(), tokenId, wallet);
+            createToken(issuer, name, decimals, "", "", mint, true, null,
+                    TokenType.token.ordinal(), tokenId, feeWallet);
             wallet.multiSign(tokenId, wallet.walletKeys(null).get(0), aesKey);
         }
         boolean hasToken = false;
-        for (int i = 0; i < 90; i++) {
+        for (int i = 0; i < 300; i++) {
             if (tokenBalance(issuer, tokenId).compareTo(need) >= 0) {
                 hasToken = true;
                 break;
@@ -799,6 +1125,10 @@ public class RemoteOrderIT extends RemoteTestBase {
      * {@code sellOrder}/{@code buyOrder} will pick from.
      */
     private void awaitSpendable(Wallet w, String tokenId, BigInteger needed) throws Exception {
+        // A BIG offer pays the order fee from the same BIG UTXO it sells; every
+        // other offer needs a separate BC UTXO for the fee transaction.
+        boolean bigOffer = NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenId);
+        BigInteger tokenNeed = bigOffer ? needed.add(Coin.FEE_DEFAULT.getValue()) : needed;
         for (int i = 0; i < 90; i++) {
             BigInteger tokens = BigInteger.ZERO;
             BigInteger bc = BigInteger.ZERO;
@@ -808,11 +1138,13 @@ public class RemoteOrderIT extends RemoteTestBase {
                 else if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, candidate.getUTXO().getTokenidBuf()))
                     bc = bc.add(candidate.getValue().getValue());
             }
-            if (tokens.compareTo(needed) >= 0 && bc.compareTo(Coin.FEE_DEFAULT.getValue()) >= 0)
+            if (tokens.compareTo(tokenNeed) >= 0
+                    && (bigOffer || bc.compareTo(Coin.FEE_DEFAULT.getValue()) >= 0))
                 return;
             Thread.sleep(2000);
         }
-        log.warn("awaitSpendable: wallet still lacks a spendable {} ({}) / BC UTXO", tokenId, needed);
+        log.warn("awaitSpendable: wallet still lacks a spendable {} ({}{}) / BC UTXO", tokenId, needed,
+                bigOffer ? " + fee" : "");
     }
 
     /**
@@ -940,6 +1272,16 @@ public class RemoteOrderIT extends RemoteTestBase {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * True once the token index carries the creation block hash. getTokenById
+     * alone is not enough: it also exposes tokens whose creation block is still
+     * only queued for multi-sign and which therefore have no spendable supply.
+     */
+    private boolean tokenIndexed(String tokenId) throws Exception {
+        TokenIndexResponse index = wallet.getServerCalTokenIndex(tokenId);
+        return index != null && index.getBlockhash() != null;
     }
 
     /**
