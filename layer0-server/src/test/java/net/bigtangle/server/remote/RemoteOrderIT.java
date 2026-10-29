@@ -63,8 +63,8 @@ import net.bigtangle.wallet.Wallet;
  * L1-order is a fully separated chain. Order operations (token creation for
  * trading, funding, buy/sell orders, matching) all happen on the L1-order
  * server; Layer 0 only handles payment + token creation for the L0 chain.
- * BIG is special: L1 mints no BIG at genesis, so testBigUsdtTrade pegs it in
- * from L0 before offering it on the L1 order book.
+ * testUsdtNvidiaTrade covers a mixed-origin pair: USDT is issued on L0 and
+ * pegged into L1, while NVIDIA is issued natively on L1 and traded against it.
  */
 public class RemoteOrderIT extends RemoteTestBase {
 
@@ -148,27 +148,24 @@ public class RemoteOrderIT extends RemoteTestBase {
     // submissions must be spaced further apart than the batch rate.
     static final int ORDER_STAGGER_MS = Math.max(0, Integer.getInteger("order.staggerMs", 1000));
 
-    // BIG/USDT is a cross-chain market: L1-order mints no BIG at genesis
-    // (OrderMatchL1Params.genesisMintsBIG=false), so the seller's BIG is pegged
-    // in from L0 before it can be sold on L1. The quote needs 6 decimals so
-    // 0.001 USDT is representable for one whole BIG. The existing seed-0x0C
-    // USDT is 0-decimal and lives in the legacy genesis domain, so this market
-    // issues a separate 6-decimal USDT in the native BIG token domain (the
-    // domain getDomainNameBlockHash("") returns) under a fresh issuer seed.
+    // USDT is issued on L0; NVIDIA is issued on L1-order. The test pegs the
+    // USDT quote into L1 (wrapped 1:1 by the bridge) and trades a native L1
+    // NVIDIA token against it. Both tokens need 6 decimals so the USD price is
+    // representable in the order's fixed-point scale.
     static final byte USDT_KEY_SEED = (byte) Math.max(1, Math.min(255,
-            Integer.getInteger("order.usdtSeed", 19)));
+            Integer.getInteger("order.usdtSeed", 20)));
     static final String USDT_NAME = System.getProperty("order.usdtName", "USDT");
     static final int USDT_DECIMALS = Math.max(0, Integer.getInteger("order.usdtDecimals", 6));
-    static final byte BIG_SELLER_SEED = (byte) Math.max(1, Math.min(255,
-            Integer.getInteger("order.bigSellerSeed", 14)));
-    // One whole BIG in base units (BIG has 6 decimals). At 0.001 USDT this is
-    // exactly 1,000 USDT base units (0.001 USDT with 6 decimals).
-    static final long BIG_AMOUNT = Math.max(1, Long.getLong("order.bigAmount", 1_000_000L));
-    static final double BIG_PRICE = Double.parseDouble(System.getProperty("order.bigPrice", "0.001"));
-    // A peg-in locks one whole L0 UTXO, so fund the seller in batches: 10 BIG
-    // covers several one-BIG sells (plus the BIG order fee) per mint.
-    static final long BIG_PEG_IN_SAT = Math.max(BIG_AMOUNT + 1_000L,
-            Long.getLong("order.bigPegInSat", 10_000_000L));
+    static final long USDT_PEG_IN = Math.max(1, Long.getLong("order.usdtPegIn", 1_000_000_000L));
+    static final byte NVIDIA_KEY_SEED = (byte) Math.max(1, Math.min(255,
+            Integer.getInteger("order.nvidiaSeed", 32)));
+    static final String NVIDIA_NAME = System.getProperty("order.nvidiaName", "Nvidia");
+    static final int NVIDIA_DECIMALS = Math.max(0, Integer.getInteger("order.nvidiaDecimals", 6));
+    static final long NVIDIA_AMOUNT = Math.max(1, Long.getLong("order.nvidiaAmount", 1_000_000L));
+    static final double NVIDIA_PRICE = Double.parseDouble(System.getProperty("order.nvidiaPrice", "234.75"));
+    // L1-order mints no BIG at genesis, so a small L0 peg-in funds the sellers'
+    // order/token fees. BIG is not the traded asset.
+    static final long BIG_PEG_IN_SAT = Math.max(1_000L, Long.getLong("order.bigPegInSat", 10_000_000L));
     // The bridge vault is configured per L0 node; on prod eu1 has no
     // getBridgeInfo, so point this at the node with the active vault (eu2)
     // when server.url is eu1.
@@ -508,96 +505,88 @@ public class RemoteOrderIT extends RemoteTestBase {
     }
 
     /**
-     * BIG/USDT: 1 BIG = 0.001 USDT, with the BIG coming from L0. L1-order mints
-     * no BIG at genesis, so the seller's BIG is locked in the L0 bridge vault,
-     * minted 1:1 on L1, and only then offered on the order book; the quote
-     * issuer (USDT6, 6 decimals) buys it back. Opt-in because the peg-in MOVES
-     * FUNDS and waits for L0 finality:
-     *   -Dorder.bigUsdt=true -Dbridge.l0Url=https://eu2.bigtangle.org/
+     * Mixed-origin market: USDT is created on L0 and wrapped 1:1 into L1 by the
+     * bridge; NVIDIA is created natively on L1-order. The L1 seller offers
+     * NVIDIA for USDT and the L0 USDT issuer buys it back. Opt-in because the
+     * peg-in MOVES FUNDS and waits for L0 finality:
+     *   -Dorder.usdtNvidia=true -Dbridge.l0Url=https://eu2.bigtangle.org/
      */
     @Test
-    @EnabledIfSystemProperty(named = "order.bigUsdt", matches = "true")
-    public void testBigUsdtTrade() throws Exception {
-        final String bigId = NetworkParameters.BIGTANGLE_TOKENID_STRING;
+    @EnabledIfSystemProperty(named = "order.usdtNvidia", matches = "true")
+    public void testUsdtNvidiaTrade() throws Exception {
         final PQKey usdtIssuer = fixedKey(USDT_KEY_SEED);
         final String usdtId = pqKeyHex(USDT_KEY_SEED);
-        final PQKey seller = fixedKey(BIG_SELLER_SEED);
+        final PQKey seller = fixedKey(NVIDIA_KEY_SEED);
+        final String nvidiaId = pqKeyHex(NVIDIA_KEY_SEED);
 
-        // 1. The quote needs 6 decimals: at 0.001 USDT per whole BIG a
-        // 0-decimal quote cannot represent the cost of one BIG. The existing
-        // seed-0x0C USDT is 0-decimal in the legacy genesis domain, so this
-        // test issues a 6-decimal USDT in the native BIG token domain.
-        //
-        // 2. L1 has no genesis BIG: bridge the seller's trade size from L0
-        // first. The seller's fresh peg-in UTXO pays the token-creation fee;
-        // reusing a seed-0x01 UTXO can double-spend an output that is already
-        // consumed by an unconfirmed order/batch block (the server exposes it
-        // as open until the block solidifies yet silently drops the new token
-        // block, leaving the token invisible).
+        int scale = NVIDIA_DECIMALS + networkParameters.getOrderPriceShift(usdtId);
+        long raw = rawPrice(NVIDIA_PRICE, NVIDIA_AMOUNT, scale);
+        BigInteger cost = totalCost(raw, NVIDIA_AMOUNT, scale);
+        long usdtDeposit = Math.max(USDT_PEG_IN, cost.longValueExact() + 1);
+        log.info("{}/{}: {} sat {} ({} {}) @ {} USDT -> raw price {} (scale {}), cost {} USDT base units",
+                NVIDIA_NAME, USDT_NAME, NVIDIA_AMOUNT, NVIDIA_NAME,
+                BigDecimal.valueOf(NVIDIA_AMOUNT, NVIDIA_DECIMALS), NVIDIA_NAME, NVIDIA_PRICE, raw, scale, cost);
+
+        // USDT is created on L0, then the bridge mints the same token id on L1
+        // to the buyer. The wrapped USDT pays for the NVIDIA buy.
+        createL0UsdtIfMissing(usdtIssuer, usdtId, usdtDeposit);
+        Token l0Usdt = getTokenAt(BRIDGE_L0_URL, usdtId);
+        assertNotNull(l0Usdt, USDT_NAME + " token " + usdtId + " should be created on L0");
+        assertEquals(USDT_DECIMALS, l0Usdt.getDecimals(),
+                USDT_NAME + " L0 decimals must be " + USDT_DECIMALS);
+        ensureL1Usdt(usdtIssuer, usdtId, cost);
+
+        // L1-order mints no BIG, so the seller still needs a small BIG peg-in
+        // for the token-creation and order fees. BIG is only the fee asset here.
         BigInteger margin = Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(500));
-        ensureL1Big(seller, BigInteger.valueOf(BIG_AMOUNT).add(Coin.FEE_DEFAULT.getValue()).add(margin)
-                .add(Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(2))));
+        ensureL1Big(seller, margin.add(Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(3))));
         Wallet sellerWallet = Wallet.fromKeys(networkParameters, seller, contextRoot);
 
-        createOrderTokenIfMissing(usdtIssuer, usdtId, USDT_NAME, USDT_DECIMALS, wallet);
-        Token usdt = getToken(usdtId);
-        assertNotNull(usdt, USDT_NAME + " token " + usdtId + " should exist");
-        assertEquals(USDT_DECIMALS, usdt.getDecimals(),
-                USDT_NAME + " quote decimals must be " + USDT_DECIMALS + " for 0.001 USDT/BIG");
-        Token big = getToken(bigId);
-        int bigDecimals = big == null ? NetworkParameters.BIGTANGLE_DECIMAL : big.getDecimals();
-        int scale = bigDecimals + networkParameters.getOrderPriceShift(usdtId);
-        long raw = rawPrice(BIG_PRICE, BIG_AMOUNT, scale);
-        BigInteger cost = totalCost(raw, BIG_AMOUNT, scale);
-        log.info("BIG/{}: {} sat BIG ({} BIG) @ {} USDT -> raw price {} (scale {}), cost {} USDT base units",
-                USDT_NAME, BIG_AMOUNT, BigDecimal.valueOf(BIG_AMOUNT, bigDecimals), BIG_PRICE, raw, scale, cost);
+        // NVIDIA is a native L1 token, created on the order chain.
+        createOrderTokenIfMissing(seller, nvidiaId, NVIDIA_NAME, NVIDIA_DECIMALS, sellerWallet);
+        Token nvidia = getToken(nvidiaId);
+        assertNotNull(nvidia, NVIDIA_NAME + " token " + nvidiaId + " should exist on L1");
+        assertEquals(NVIDIA_DECIMALS, nvidia.getDecimals(),
+                NVIDIA_NAME + " decimals must be " + NVIDIA_DECIMALS + " for the USDT price scale");
 
-        // 3. Quote supply for the buyer, plus its BIG order fee. The seller
-        // pays its fee inside the BIG sell, so it needs no separate BC. The
-        // mint is paid from the seller's fresh peg-in change as well, keeping
-        // the whole setup off the shared seed-0x01 UTXOs.
-        ensureSupply(usdtIssuer, usdtId, USDT_NAME, cost.longValueExact(), wallet);
         if (totalBc(usdtIssuer).compareTo(margin) < 0) {
             payBigTo(sellerWallet, usdtIssuer, margin, null);
         }
         waitForConfirmedBc(usdtIssuer);
         assertTrue(tokenBalance(usdtIssuer, usdtId).compareTo(cost) >= 0,
-                USDT_NAME + " buyer should hold at least " + cost + " base units, holds "
+                USDT_NAME + " buyer should hold at least " + cost + " wrapped base units, holds "
                         + tokenBalance(usdtIssuer, usdtId));
 
         Wallet buyerWallet = Wallet.fromKeys(networkParameters, usdtIssuer, contextRoot);
         HashMap<String, Object> requestParam = new HashMap<>();
-        int stale = ordersForPair(requestParam, bigId, usdtId).size();
+        int stale = ordersForPair(requestParam, nvidiaId, usdtId).size();
         BigInteger sellerUsdtBaseline = tokenBalance(seller, usdtId);
-        BigInteger buyerBigBaseline = totalBc(usdtIssuer);
-        log.info("BIG/{} baselines: seller quote {}, buyer BIG {} sat, {} stale order(s)", USDT_NAME,
-                sellerUsdtBaseline, buyerBigBaseline, stale);
+        BigInteger buyerNvidiaBaseline = tokenBalance(usdtIssuer, nvidiaId);
+        log.info("{}/{} baselines: seller USDT {}, buyer NVIDIA {}, {} stale order(s)",
+                NVIDIA_NAME, USDT_NAME, sellerUsdtBaseline, buyerNvidiaBaseline, stale);
 
-        // 4. Rest the BIG sell, then submit the matching quote buy. Space them
-        // past one micro-batch window (ORDER_STAGGER_MS).
-        placeSell(sellerWallet, bigId, usdtId, requestParam, 1, 1, BIG_AMOUNT, raw);
-        assertTrue(waitFor(() -> ordersForPair(requestParam, bigId, usdtId).size() > stale, 90),
-                "BIG/" + USDT_NAME + " sell should be open before the buy");
+        // Rest the native L1 NVIDIA sell, then submit the wrapped-USDT buy.
+        placeSell(sellerWallet, nvidiaId, usdtId, requestParam, 1, 1, NVIDIA_AMOUNT, raw);
+        assertTrue(waitFor(() -> ordersForPair(requestParam, nvidiaId, usdtId).size() > stale, 90),
+                NVIDIA_NAME + "/" + USDT_NAME + " sell should be open before the buy");
         awaitSpendable(buyerWallet, usdtId, cost);
         Thread.sleep(ORDER_STAGGER_MS);
-        placeBuy(usdtIssuer, buyerWallet, bigId, usdtId, BIG_AMOUNT, raw, 1, 1);
+        placeBuy(usdtIssuer, buyerWallet, nvidiaId, usdtId, NVIDIA_AMOUNT, raw, 1, 1);
 
-        // 5. The pair clears, then the payouts confirm. The buyer's BIG fee is
-        // separate from the order, hence the -FEE_DEFAULT in its expectation.
-        assertTrue(waitFor(() -> ordersForPair(requestParam, bigId, usdtId).size() <= stale, 180),
-                "BIG/" + USDT_NAME + " order should match, still open: "
-                        + ordersForPair(requestParam, bigId, usdtId).size() + " (stale " + stale + ")");
-        BigInteger buyerExpected = buyerBigBaseline.add(BigInteger.valueOf(BIG_AMOUNT))
-                .subtract(Coin.FEE_DEFAULT.getValue());
-        assertTrue(waitFor(() -> totalBc(usdtIssuer).compareTo(buyerExpected) >= 0, 90),
-                USDT_NAME + " buyer should receive " + BIG_AMOUNT + " sat BIG, holds " + totalBc(usdtIssuer)
-                        + " (baseline " + buyerBigBaseline + ")");
+        assertTrue(waitFor(() -> ordersForPair(requestParam, nvidiaId, usdtId).size() <= stale, 180),
+                NVIDIA_NAME + "/" + USDT_NAME + " order should match, still open: "
+                        + ordersForPair(requestParam, nvidiaId, usdtId).size() + " (stale " + stale + ")");
+        assertTrue(waitFor(() -> tokenBalance(usdtIssuer, nvidiaId)
+                .compareTo(buyerNvidiaBaseline.add(BigInteger.valueOf(NVIDIA_AMOUNT))) >= 0, 90),
+                USDT_NAME + " buyer should receive " + NVIDIA_AMOUNT + " sat " + NVIDIA_NAME + ", holds "
+                        + tokenBalance(usdtIssuer, nvidiaId) + " (baseline " + buyerNvidiaBaseline + ")");
         assertTrue(waitFor(() -> tokenBalance(seller, usdtId)
                 .compareTo(sellerUsdtBaseline.add(cost)) >= 0, 90),
-                "BIG seller should receive " + cost + " " + USDT_NAME + " base units, holds "
+                NVIDIA_NAME + " seller should receive " + cost + " " + USDT_NAME + " base units, holds "
                         + tokenBalance(seller, usdtId) + " (baseline " + sellerUsdtBaseline + ")");
-        log.info("BIG/{} matched: seller quote {} -> {}, buyer BIG {} -> {} sat", USDT_NAME, sellerUsdtBaseline,
-                tokenBalance(seller, usdtId), buyerBigBaseline, totalBc(usdtIssuer));
+        log.info("{}/{} matched: seller USDT {} -> {}, buyer NVIDIA {} -> {}", NVIDIA_NAME, USDT_NAME,
+                sellerUsdtBaseline, tokenBalance(seller, usdtId), buyerNvidiaBaseline,
+                tokenBalance(usdtIssuer, nvidiaId));
     }
 
     /**
@@ -634,6 +623,122 @@ public class RemoteOrderIT extends RemoteTestBase {
             log.info("waiting {}s for the L1 peg-in mint to solidify before creating the token", soliditySec);
             Thread.sleep(soliditySec * 1000L);
         }
+    }
+
+    /**
+     * Create the USDT token on L0 (never on L1) and ensure the issuer holds at
+     * least {@code supply} base units there for the wrapped peg-in.
+     */
+    private void createL0UsdtIfMissing(PQKey issuer, String tokenId, long supply) throws Exception {
+        Wallet l0 = Wallet.fromKeys(networkParameters, fixedKey(BRIDGE_FUNDER_SEED), BRIDGE_L0_URL);
+        Token token = getTokenAt(BRIDGE_L0_URL, tokenId);
+        if (token != null && !tokenIndexedAt(l0, tokenId)) {
+            throw new IllegalStateException("Token " + USDT_NAME + " at " + tokenId
+                    + " exists only in the L0 token store without a solid token-index block; use a different"
+                    + " -Dorder.usdtSeed");
+        }
+        if (token == null) {
+            log.info("Creating {} on L0 at {} (supply {}, decimals {})", USDT_NAME, BRIDGE_L0_URL,
+                    supply, USDT_DECIMALS);
+            Block block = createToken(issuer, USDT_NAME, USDT_DECIMALS, "", "USDT issued on L0",
+                    BigInteger.valueOf(supply), true, null, TokenType.token.ordinal(), tokenId, l0);
+            assertNotNull(block, "createToken should return an L0 USDT block");
+            l0.multiSign(tokenId, fixedKey((byte) 0x01), aesKey);
+            for (int i = 0; i < 300; i++) {
+                token = getTokenAt(BRIDGE_L0_URL, tokenId);
+                if (token != null && tokenIndexedAt(l0, tokenId))
+                    break;
+                Thread.sleep(2000);
+            }
+            assertNotNull(token, USDT_NAME + " should exist on L0 after creation");
+            assertTrue(tokenIndexedAt(l0, tokenId),
+                    USDT_NAME + " has no solid L0 token-index block after creation");
+        } else {
+            assertEquals(USDT_DECIMALS, token.getDecimals(),
+                    "Existing L0 " + USDT_NAME + " has decimals " + token.getDecimals());
+        }
+
+        BigInteger need = BigInteger.valueOf(supply);
+        BigInteger balance = tokenBalanceAt(BRIDGE_L0_URL, issuer, tokenId);
+        if (balance.compareTo(need) < 0) {
+            BigInteger mint = need.subtract(balance);
+            log.info("Issuer holds {} of {} on L0 - minting {} more before the peg-in", balance, USDT_NAME, mint);
+            createToken(issuer, USDT_NAME, USDT_DECIMALS, "", "USDT issued on L0", mint, true, null,
+                    TokenType.token.ordinal(), tokenId, l0);
+            l0.multiSign(tokenId, fixedKey((byte) 0x01), aesKey);
+        }
+        for (int i = 0; i < 300 && tokenBalanceAt(BRIDGE_L0_URL, issuer, tokenId).compareTo(need) < 0; i++)
+            Thread.sleep(2000);
+        assertTrue(tokenBalanceAt(BRIDGE_L0_URL, issuer, tokenId).compareTo(need) >= 0,
+                "L0 issuer should hold at least " + need + " " + USDT_NAME + ", holds "
+                        + tokenBalanceAt(BRIDGE_L0_URL, issuer, tokenId));
+    }
+
+    /** Wrap enough L0 USDT into L1 for the quote side of the trade. */
+    private void ensureL1Usdt(PQKey buyer, String tokenId, BigInteger needed) throws Exception {
+        BigInteger have = tokenBalanceAt(contextRoot, buyer, tokenId);
+        if (have.compareTo(needed) >= 0) {
+            log.info("{} buyer already holds {} wrapped base units on L1 (need {}), reusing them",
+                    USDT_NAME, have, needed);
+            return;
+        }
+        long minimum = Math.max(USDT_PEG_IN, needed.longValueExact());
+        UTXO source = smallestTokenUtxoAtLeast(BRIDGE_L0_URL, buyer, tokenId, minimum);
+        assertNotNull(source, "L0 " + USDT_NAME + " issuer has no confirmed UTXO >= " + minimum
+                + ", holds " + tokenBalanceAt(BRIDGE_L0_URL, buyer, tokenId));
+        pegInTokenFromL0(buyer, buyer, source);
+        BigInteger minted = BigInteger.ZERO;
+        for (int i = 0; i < BRIDGE_TIMEOUT_SEC / 2; i++) {
+            minted = tokenBalanceAt(contextRoot, buyer, tokenId);
+            if (minted.compareTo(needed) >= 0)
+                break;
+            if (i > 0 && i % 30 == 0)
+                log.info("still waiting for the L1 {} mint: {} / {} ({}s)", USDT_NAME, minted, needed, i * 2);
+            Thread.sleep(2000);
+        }
+        assertTrue(minted.compareTo(needed) >= 0,
+                "L1 did not mint the " + USDT_NAME + " peg-in: " + minted + " < " + needed);
+    }
+
+    /**
+     * Lock an exact L0 token UTXO in the bridge vault for {@code beneficiary}
+     * on L1. The bridge mints the same token id 1:1 on L1.
+     */
+    private void pegInTokenFromL0(PQKey owner, PQKey beneficiary, UTXO source) throws Exception {
+        Map<?, ?> info = Json.jsonmapper().readValue(
+                OkHttp3Util.post(BRIDGE_L0_URL + ReqCmd.getBridgeInfo.name(),
+                        "{}".getBytes(StandardCharsets.UTF_8)),
+                Map.class);
+        assertEquals(Boolean.TRUE, info.get("active"),
+                "L0 bridge is not active at " + BRIDGE_L0_URL + " (getBridgeInfo: " + info + ")");
+        String vaultScriptHex = String.valueOf(info.get("vaultScriptHex"));
+        assertTrue(vaultScriptHex.matches("[0-9a-fA-F]+"),
+                "L0 getBridgeInfo returned no vaultScriptHex: " + info);
+
+        byte[] beneficiaryHash = Utils.sha256hash160(beneficiary.getPubKey());
+        String l1Address = Address.fromHash160(networkParameters, beneficiaryHash).toBase58();
+        Transaction tx = new Transaction(networkParameters);
+        tx.setVersion(PQConstants.TX_PQ_VERSION);
+        tx.setToAddressInSubtangle(beneficiaryHash);
+        tx.setDataClassName("PegInInfo");
+        tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of("chainId", "ordermatch")));
+        FreeStandingTransactionOutput co = new FreeStandingTransactionOutput(networkParameters, source);
+        tx.addInput(source.getBlockHash(), co);
+        tx.getInputs().get(0).getOutpoint().connectedOutput = co;
+        tx.addOutput(source.getValue(), new Script(Utils.HEX.decode(vaultScriptHex)));
+        Sha256Hash sighash = tx.hashForSignature(0, source.getScript().getProgram(),
+                Transaction.SigHash.ALL, false);
+        tx.getInputs().get(0).setScriptSig(ScriptBuilder.createInputScriptForPQ(owner.sign(sighash), owner));
+
+        byte[] resp = OkHttp3Util.post(BRIDGE_L0_URL + ReqCmd.processPegIn.name(), tx.bitcoinSerialize());
+        String respText = new String(resp, StandardCharsets.UTF_8);
+        Map<?, ?> result = Json.jsonmapper().readValue(respText, Map.class);
+        Object code = result.get("errorcode");
+        assertTrue(code == null || (code instanceof Number
+                        && (((Number) code).intValue() == 0 || ((Number) code).intValue() == 100)),
+                "processPegIn failed: " + respText);
+        log.info("{} peg-in submitted: txid={} amount={} -> L1 {} (ordermatch)",
+                USDT_NAME, tx.getHashAsString(), source.getValue(), l1Address);
     }
 
     /**
@@ -723,6 +828,23 @@ public class RemoteOrderIT extends RemoteTestBase {
         BigInteger threshold = BigInteger.valueOf(min);
         for (UTXO u : balanceAt(url, key)) {
             if (!Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid()))
+                continue;
+            BigInteger value = u.getValue().getValue();
+            if (value.compareTo(threshold) < 0)
+                continue;
+            if (best == null || value.compareTo(best.getValue().getValue()) < 0)
+                best = u;
+        }
+        return best;
+    }
+
+    /** Smallest confirmed UTXO of {@code tokenId} >= {@code min} on {@code url}, or null. */
+    private UTXO smallestTokenUtxoAtLeast(String url, PQKey key, String tokenId, long min) throws Exception {
+        UTXO best = null;
+        byte[] token = Utils.HEX.decode(tokenId);
+        BigInteger threshold = BigInteger.valueOf(min);
+        for (UTXO u : balanceAt(url, key)) {
+            if (!Arrays.equals(token, u.getValue().getTokenid()))
                 continue;
             BigInteger value = u.getValue().getValue();
             if (value.compareTo(threshold) < 0)
@@ -1051,11 +1173,16 @@ public class RemoteOrderIT extends RemoteTestBase {
         return sum;
     }
 
-    /** Confirmed balance of one specific token for a single key. */
+    /** Confirmed balance of one specific token for a single key on L1. */
     private BigInteger tokenBalance(PQKey key, String tokenId) throws Exception {
+        return tokenBalanceAt(contextRoot, key, tokenId);
+    }
+
+    /** Confirmed balance of one specific token for a single key on {@code url}. */
+    private BigInteger tokenBalanceAt(String url, PQKey key, String tokenId) throws Exception {
         byte[] token = Utils.HEX.decode(tokenId);
         BigInteger sum = BigInteger.ZERO;
-        for (UTXO u : getBalance(false, key)) {
+        for (UTXO u : balanceAt(url, key)) {
             if (Arrays.equals(token, u.getValue().getTokenid()))
                 sum = sum.add(u.getValue().getValue());
         }
@@ -1274,13 +1401,26 @@ public class RemoteOrderIT extends RemoteTestBase {
         }
     }
 
+    /** Token metadata from an explicit chain (L0 vs L1). */
+    private Token getTokenAt(String url, String idcom) throws Exception {
+        try {
+            return Wallet.fromKeys(networkParameters, fixedKey((byte) 0x01), url).checkTokenId(idcom);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /**
      * True once the token index carries the creation block hash. getTokenById
      * alone is not enough: it also exposes tokens whose creation block is still
      * only queued for multi-sign and which therefore have no spendable supply.
      */
     private boolean tokenIndexed(String tokenId) throws Exception {
-        TokenIndexResponse index = wallet.getServerCalTokenIndex(tokenId);
+        return tokenIndexedAt(wallet, tokenId);
+    }
+
+    private boolean tokenIndexedAt(Wallet w, String tokenId) throws Exception {
+        TokenIndexResponse index = w.getServerCalTokenIndex(tokenId);
         return index != null && index.getBlockhash() != null;
     }
 
