@@ -461,4 +461,43 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
             store.deleteAllChainBlockQueue();
         }
     }
+
+    /**
+     * A non-chain block stored while a predecessor was not yet solid keeps its
+     * bytes at solid=0 (MissingPredecessor). The stored bytes then make every
+     * re-delivery look like an "echo" (BlockService.addConnectedBlock), and
+     * the beacon reference sweep cannot use an unsolid block — so nothing ever
+     * re-checks it. Production 2026-10-29: three token creations sat at
+     * solid=0 on all three ORDER nodes while their parents had been solid for
+     * minutes. The repair sweep must re-run the connect check and promote them.
+     */
+    @Test
+    public void deferredNonChainBlockIsPromotedByRepairSweep() throws Exception {
+        List<Block> chain = new ArrayList<>();
+        Block tip = buildChain(3, chain);
+
+        Block side = createAndAddNextBlockWithTransaction(tip, tip, createTestTransaction());
+        assertEquals(2, store.getBlockEvaluationsByhashs(side.getHash()).getSolid(),
+                "a freshly connected side block must be solid");
+
+        // Simulate the ingest-time deferral: bytes present, unconfirmed, and
+        // solidity left at MissingPredecessor because the predecessor was not
+        // solid yet (the exact production shape).
+        store.updateBlockEvaluationSolid(side.getHash(), 0);
+        store.updateBlockEvaluationConfirmed(side.getHash(), false);
+        cacheBlockService.evictBlockEvaluation(side.getHash());
+        net.bigtangle.core.BlockEvaluation deferredEval = store.getBlockEvaluationsByhashs(side.getHash());
+        assertEquals(0, deferredEval.getSolid(), "precondition: the side block is deferred");
+        assertFalse(deferredEval.isConfirmed(), "precondition: the side block is unconfirmed");
+
+        assertTrue(store.deferredNonChainHashes(0, 100).contains(side.getHash()),
+                "a deferred non-chain block must be visible to the repair sweep");
+
+        blockGraph.recheckDeferredBlocks(store);
+
+        assertEquals(2, store.getBlockEvaluationsByhashs(side.getHash()).getSolid(),
+                "the repair sweep must promote the deferred block once its predecessor is solid");
+        assertFalse(store.deferredNonChainHashes(0, 100).contains(side.getHash()),
+                "a promoted block must leave the deferred set");
+    }
 }

@@ -167,6 +167,106 @@ public class BlockStoreService {
 	}
 
 	/**
+	 * Deferred non-chain blocks (solid = 0) get one solidity re-check per
+	 * sweep. They were stored while their predecessor was not yet solid; the
+	 * bytes then made every re-delivery look like an echo
+	 * (BlockService.addConnectedBlock) and the reference sweep cannot use
+	 * them, so without this pass they never confirm — observed 2026-10-29 as
+	 * token creations stuck at solid=0 on all three ORDER nodes while their
+	 * parents had been solid for minutes.
+	 *
+	 * <p>
+	 * Bounded per pass and gated by an interval: each candidate re-runs the
+	 * normal connect path (checkSolidity + solidifyBlock), which is cheap for
+	 * a handful of blocks. {@code <= 0} disables the sweep.
+	 */
+	@org.springframework.beans.factory.annotation.Value("${pos.deferredRecheckMs:30000}")
+	private long deferredRecheckMinIntervalMs = 30000;
+
+	private volatile long lastDeferredRecheckMs = 0L;
+
+	/** Max candidates re-checked per pass; the rest wait for the next one. */
+	private static final int DEFERRED_RECHECK_LIMIT = Integer.getInteger("pos.deferredRecheckLimit", 200);
+
+	/** Give up on a block after this many re-checks (it can never be solid). */
+	private static final int DEFERRED_RECHECK_MAX_ATTEMPTS = Integer.getInteger("pos.deferredRecheckAttempts", 120);
+
+	private final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Integer> deferredRecheckCounts =
+			new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** Test/config hook: {@code <= 0} disables the automatic (gated) sweep. */
+	public void setDeferredRecheckMinIntervalMs(long ms) {
+		this.deferredRecheckMinIntervalMs = ms;
+	}
+
+	private void maybeRecheckDeferredBlocks(BlockStoreInterface store) {
+		if (deferredRecheckMinIntervalMs <= 0) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		if (now - lastDeferredRecheckMs < deferredRecheckMinIntervalMs) {
+			return;
+		}
+		lastDeferredRecheckMs = now;
+		try {
+			recheckDeferredBlocks(store);
+		} catch (Exception e) {
+			// Never let a repair sweep abort the chain-connect pass.
+			log.debug("deferred re-check sweep failed: {}", e.getMessage());
+		}
+	}
+
+	/**
+	 * Re-runs the connect check for stored non-chain blocks that were deferred
+	 * as MissingPredecessor. A block whose predecessor has since become solid
+	 * is promoted here (solid=2) and becomes referenceable/confirmable again.
+	 */
+	public void recheckDeferredBlocks(BlockStoreInterface store) throws BlockStoreException {
+		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
+				cacheBlockService, jsonmapper);
+		TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
+		long cutoffHeight = serviceBase.getCurrentCutoffHeight(maxConfirmedReward, store);
+		List<Sha256Hash> hashes = store.deferredNonChainHashes(cutoffHeight, DEFERRED_RECHECK_LIMIT);
+		if (hashes.isEmpty()) {
+			return;
+		}
+		int promoted = 0, stillDeferred = 0, exhausted = 0;
+		for (Sha256Hash hash : hashes) {
+			int attempts = deferredRecheckCounts.merge(hash, 1, Integer::sum);
+			if (attempts > DEFERRED_RECHECK_MAX_ATTEMPTS) {
+				exhausted++;
+				continue;
+			}
+			try {
+				Block block = store.get(hash);
+				if (block == null) {
+					continue;
+				}
+				// allowUnsolid: this is a repair, never a rejection path.
+				addBlock(block, true, store);
+				net.bigtangle.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(hash);
+				if (evaluation != null && evaluation.getSolid() >= 1) {
+					promoted++;
+					deferredRecheckCounts.remove(hash);
+				} else {
+					stillDeferred++;
+				}
+			} catch (Exception e) {
+				stillDeferred++;
+				log.debug("deferred re-check failed for {}: {}", hash, e.getMessage());
+			}
+		}
+		if (promoted > 0) {
+			log.info("deferred re-check: promoted {} of {} deferred non-chain block(s) ({} still waiting, {} exhausted)",
+					promoted, hashes.size(), stillDeferred, exhausted);
+		}
+		if (deferredRecheckCounts.size() > 50_000) {
+			// Bound memory; only unconfirmed blocks matter.
+			deferredRecheckCounts.clear();
+		}
+	}
+
+	/**
 	 * Layer scoping gate: a node only accepts the block types its
 	 * {@link NetworkParameters} allow. This is the enforcement point that used to
 	 * be dead code in {@code checkBlockBeforeSave} — every ingestion path
@@ -314,6 +414,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// after a first-wins split. Re-evaluate any local divergent
 				// tips against fork choice on an interval instead.
 				maybeReconcileParallelBranches(store);
+				// Repair pass: non-chain blocks deferred at ingest while their
+				// predecessor was still unsolid are otherwise invisible to both
+				// re-delivery and the reference sweep, so they never confirm.
+				maybeRecheckDeferredBlocks(store);
 				store.deleteLockobject(LOCKID);
 				if (watch.elapsed(TimeUnit.MILLISECONDS) > 1000) {
 					log.info("updateChain time {} ms.", watch.elapsed(TimeUnit.MILLISECONDS));

@@ -264,6 +264,19 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			+ "FROM blocks WHERE chainlength = -1 AND confirmed = false AND solid = -1 AND height >= ? "
 			+ "ORDER BY height DESC LIMIT ?";
 
+	/**
+	 * Non-chain blocks stored but never solidified: the connect-time check ran
+	 * before their predecessor was solid, so {@code solidifyBlock} left them at
+	 * solid = 0. Their bytes are present, which made every re-delivery an
+	 * "echo" (see BlockService.addConnectedBlock), and the reference sweep
+	 * cannot use them — so nothing ever re-checks them and the block (e.g. a
+	 * token creation) never confirms on any node.
+	 */
+	protected final String SELECT_DEFERRED_NONCHAIN_HASHES_SQL = "SELECT hash "
+			+ "FROM blocks WHERE chainlength = -1 AND confirmed = false AND solid = 0 "
+			+ "AND blocktype <> 'BLOCKTYPE_BEACON' AND height >= ? "
+			+ "ORDER BY height DESC LIMIT ?";
+
 	protected final String UPDATE_ORDER_SPENT_SQL = getUpdate() + " orders SET spent = ?, spenderblockhash = ? "
 			+ " WHERE blockhash = ? AND collectinghash = ?";
 
@@ -1092,6 +1105,22 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	public List<Sha256Hash> invalidNonChainHashes(long cutoffHeight, int limit) throws BlockStoreException {
 		List<Sha256Hash> re = new ArrayList<>();
 		try (PreparedStatement s = getConnection().prepareStatement(SELECT_INVALID_NONCHAIN_HASHES_SQL)) {
+			s.setLong(1, cutoffHeight);
+			s.setInt(2, limit);
+			ResultSet results = s.executeQuery();
+			while (results.next()) {
+				re.add(Sha256Hash.wrap(results.getBytes("hash")));
+			}
+			return re;
+		} catch (SQLException ex) {
+			throw new BlockStoreException(ex);
+		}
+	}
+
+	@Override
+	public List<Sha256Hash> deferredNonChainHashes(long cutoffHeight, int limit) throws BlockStoreException {
+		List<Sha256Hash> re = new ArrayList<>();
+		try (PreparedStatement s = getConnection().prepareStatement(SELECT_DEFERRED_NONCHAIN_HASHES_SQL)) {
 			s.setLong(1, cutoffHeight);
 			s.setInt(2, limit);
 			ResultSet results = s.executeQuery();

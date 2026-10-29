@@ -342,6 +342,25 @@ public class BlockService {
 						logger.debug(" rowless beacon re-queue failed: Blockhash={} {}",
 								block.getHashAsString(), e.getMessage());
 					}
+				} else {
+					// RE-DELIVERY OF A STORED NON-CHAIN BLOCK THAT WAS DEFERRED.
+					// The first delivery stored the bytes but left solid=0
+					// because a predecessor was not solid yet; existing bytes
+					// then made every later delivery look like an echo. Re-run
+					// the connect check so the block can be promoted now that
+					// the predecessor has arrived. solid=-1 (invalid, or parked
+					// for conflict) is deliberately NOT retried here — that is
+					// the bounded rehabilitation sweep's job.
+					try {
+						net.bigtangle.core.BlockEvaluation evaluation = store
+								.getBlockEvaluationsByhashs(block.getHash());
+						if (evaluation != null && evaluation.getSolid() == 0) {
+							blockgraph.addBlock(block, true, store);
+						}
+					} catch (Exception e) {
+						logger.debug(" deferred block re-check failed: Blockhash={} {}",
+								block.getHashAsString(), e.getMessage());
+					}
 				}
 			} finally {
 				store.close();

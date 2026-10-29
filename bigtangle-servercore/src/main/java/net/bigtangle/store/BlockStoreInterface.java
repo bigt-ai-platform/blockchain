@@ -434,6 +434,16 @@ public interface BlockStoreInterface {
 	 */
 	List<Sha256Hash> invalidNonChainHashes(long cutoffHeight, int limit) throws BlockStoreException;
 
+	/**
+	 * Hashes of unconfirmed non-chain blocks whose connect-time solidity check
+	 * deferred them as {@code MissingPredecessor} (solid = 0), most recent
+	 * first. A block stored that way keeps its bytes but is invisible to the
+	 * reference sweep, so unless something re-runs the solidity check after the
+	 * predecessor arrives it stays unconfirmed forever. Fed to the bounded
+	 * re-check sweep.
+	 */
+	List<Sha256Hash> deferredNonChainHashes(long cutoffHeight, int limit) throws BlockStoreException;
+
 	void updateMultiSignBlockBitcoinSerialize(String tokenid, long tokenindex, byte[] bytes) throws BlockStoreException;
 
 	List<MultiSignAddress> getMultiSignAddressListByTokenidAndBlockHashHex(String tokenid, Sha256Hash prevblockhash)
