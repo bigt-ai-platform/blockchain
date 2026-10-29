@@ -69,7 +69,7 @@ fi
 . "$TOPO_ENV"
 
 SSH_USER="${SSH_USER:-root}"
-SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i ${HOME}/.ssh/oraclevpc.key}"
+SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -i ${HOME}/.ssh/oraclevpc.key}"
 # Hosts that refuse root logins (Tencent Lighthouse): host=user CSV. The same
 # map is used by prod-social.sh; sudo -n is added for non-root logins below.
 SSH_USER_MAP="${SSH_USER_MAP-hk1001.bigt.ai=ubuntu,hk1004.bigt.ai=ubuntu}"
@@ -175,8 +175,23 @@ except Exception:
 }
 
 # ---- per-node gates ---------------------------------------------------------
+# remote() that retries ssh transport drops (exit 255) — flaky HK hosts made
+# "connection lost" read as "image/key absent" and abort rollouts mid-node.
+remote_retry() {
+    local out="" rc=255 try
+    for try in 1 2 3 4 5; do
+        out="$(remote "$@")" && rc=0 || rc=$?
+        [ "$rc" -ne 255 ] && break
+        sleep 3
+    done
+    printf '%s\n' "$out"
+    return "$rc"
+}
+
 live_env_of() { # $1=host $2=container $3=name → live env value (empty when absent)
-    remote "$1" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $2 2>/dev/null" | sed -n "s/^$3=//p" | head -n 1
+    local env
+    env="$(remote_retry "$1" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $2 2>/dev/null")" || true
+    printf '%s\n' "$env" | sed -n "s/^$3=//p" | head -n 1
 }
 wait_catchup() { # $1=host $2=port $3=pre_cl $4=pre_fin $5=label
     local host="$1" port="$2" pre_cl="$3" pre_fin="$4" label="$5"
@@ -202,9 +217,9 @@ wait_catchup() { # $1=host $2=port $3=pre_cl $4=pre_fin $5=label
 
 check_image() { # $1=host $2=container $3=image $4=tag $5=label
     local running want
-    running="$(remote "$1" "docker inspect -f '{{.Image}}' ${2} 2>/dev/null")" \
+    running="$(remote_retry "$1" "docker inspect -f '{{.Image}}' ${2} 2>/dev/null")" \
         || die "${5}: cannot inspect container ${2}"
-    want="$(remote "$1" "docker inspect -f '{{.Id}}' ${3}:${4} 2>/dev/null")" \
+    want="$(remote_retry "$1" "docker inspect -f '{{.Id}}' ${3}:${4} 2>/dev/null")" \
         || die "${5}: image ${3}:${4} not present on host after pull"
     [ "$running" = "$want" ] \
         || die "${5}: running image ${running} != pinned ${3}:${4} (${want})"
@@ -216,8 +231,8 @@ check_image() { # $1=host $2=container $3=image $4=tag $5=label
 # nodes that are already on the target — set FORCE_RESTART=true to override.
 image_matches() { # $1=host $2=container $3=image $4=tag
     local running want
-    running="$(remote "$1" "docker inspect -f '{{.Image}}' ${2} 2>/dev/null")" || return 1
-    want="$(remote "$1" "docker inspect -f '{{.Id}}' ${3}:${4} 2>/dev/null")" || return 1
+    running="$(remote_retry "$1" "docker inspect -f '{{.Image}}' ${2} 2>/dev/null")" || return 1
+    want="$(remote_retry "$1" "docker inspect -f '{{.Id}}' ${3}:${4} 2>/dev/null")" || return 1
     [ -n "$running" ] && [ -n "$want" ] && [ "$running" = "$want" ]
 }
 

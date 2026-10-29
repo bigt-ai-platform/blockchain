@@ -145,7 +145,7 @@ fi
 
 SSH_USER="${SSH_USER:-root}"
 SSH_USER_MAP="${SSH_USER_MAP-hk1001.bigt.ai=ubuntu,hk1004.bigt.ai=ubuntu}"
-SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i ${HOME}/.ssh/oraclevpc.key}"
+SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -i ${HOME}/.ssh/oraclevpc.key}"
 JUMP_HOST="${JUMP_HOST-}"
 
 # Default node set is the ACTUAL deployed order mesh (5 nodes):
@@ -1114,7 +1114,15 @@ cmd_reset() {
 # left unset is reused from the running container, so restarts never need
 # secrets on the workstation). $1=host $2=container $3=env-name → value/empty.
 live_env_value() {
-    remote "$1" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $2 2>/dev/null" | sed -n "s/^$3=//p" | head -n 1
+    local env="" rc=255 try
+    # ssh exit 255 = dropped connection (flaky HK hosts); must not read as "var unset".
+    for try in 1 2 3 4 5; do
+        env="$(remote "$1" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $2 2>/dev/null")" && rc=0 || rc=$?
+        [ "$rc" -ne 255 ] && break
+        sleep 3
+    done
+    [ "$rc" -eq 255 ] && echo "[prod-order] WARN $1: ssh failed reading live $3 after retries" >&2
+    printf '%s\n' "$env" | sed -n "s/^$3=//p" | head -n 1
     return 0
 }
 
