@@ -792,6 +792,14 @@ start_one() { # $1=host-index
         pk="$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY)" || true
         [ -n "$pk" ] && log "${host} (${adv}): inherited POS_VALIDATOR_KEY from live container"
     fi
+    # Last resort after an earlier restart dropped the mounts: the keystore staged on the host.
+    if [ -z "$keyfile" ] && [ -z "$pk" ] \
+        && remote "$host" "test -s /data/${cname}-keystore.json && test -s /data/${cname}-keystore.pass"; then
+        keystore_mount="-v /data/${cname}-keystore.json:/validator-keystore.json:ro"
+        keypass_mount="-v /data/${cname}-keystore.pass:/validator-keystore.pass:ro"
+        keyfile=/validator-keystore.json; keypassfile=/validator-keystore.pass
+        log "${host} (${adv}): reusing keystore staged on the host (/data/${cname}-keystore.*)"
+    fi
     local validator_env=""
     if [ -n "$keyfile" ]; then
         validator_env="-e POS_VALIDATORKEYFILE='${keyfile}' -e POS_VALIDATORKEYPASSWORDFILE='${keypassfile}'"
@@ -801,6 +809,9 @@ start_one() { # $1=host-index
         if [ "${#PKEYS[@]}" -gt 0 ]; then
             log "${host} (${adv}): validator key #${idx} configured"
         fi
+    fi
+    if [ -z "$validator_env" ] && [ "$POS_DUTY" = "true" ] && [ "${ALLOW_NO_VALIDATOR:-false}" != "true" ]; then
+        die "${host} (${adv}): no validator key resolved (env, keystore or live container) — refusing to restart it as a non-validator; set ALLOW_NO_VALIDATOR=true if intended"
     fi
     # Non-secret settings resolve the same way (explicit env, else live) so
     # a restart reproduces the running config instead of drifting to defaults.
@@ -1213,8 +1224,13 @@ live_env_value() {
 # stage a new file (keystore upgrades stay secretless). $1=container-dest
 # $2=host $3=container → "-v src:dst:mode" or empty. Best-effort (see above).
 inherit_mount() {
-    remote "$2" "docker inspect -f '{{range .Mounts}}{{println .Source .Destination .Mode}}{{end}}' $3 2>/dev/null" \
-        | awk -v dst="$1" '$2 == dst {print "-v " $1 ":" $2 ":" $3; exit}'
+    local out="" rc=255 try
+    for try in 1 2 3 4 5; do
+        out="$(remote "$2" "docker inspect -f '{{range .Mounts}}{{println .Source .Destination .Mode}}{{end}}' $3 2>/dev/null")" && rc=0 || rc=$?
+        [ "$rc" -ne 255 ] && break
+        sleep 3
+    done
+    printf '%s\n' "$out" | awk -v dst="$1" '$2 == dst {print "-v " $1 ":" $2 ":" $3; exit}'
     return 0
 }
 
