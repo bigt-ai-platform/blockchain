@@ -1,13 +1,5 @@
 package net.bigtangle.server.service;
 
-import java.util.List;
-import java.util.PriorityQueue;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Service;
-
 import net.bigtangle.core.Block;
 import net.bigtangle.core.BlockEvaluation;
 import net.bigtangle.core.Sha256Hash;
@@ -19,10 +11,17 @@ import net.bigtangle.server.config.ServerConfiguration;
 import net.bigtangle.server.core.BlockWrap;
 import net.bigtangle.store.BlockStoreInterface;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.util.List;
+import java.util.PriorityQueue;
+
 @Service
 public class CacheBlockPrototypeService {
-	  private static final Logger log  =
-	  LoggerFactory.getLogger(CacheBlockPrototypeService.class);
+	private static final Logger log = LoggerFactory.getLogger(CacheBlockPrototypeService.class);
 
 	@Autowired
 	protected NetworkParameters networkParameters;
@@ -69,7 +68,10 @@ public class CacheBlockPrototypeService {
 		}
 	}
 
-	/** The latest confirmed beacon, else the highest usable solid block at or above its height. */
+	/**
+	 * The latest confirmed beacon, else the highest usable solid block at or above
+	 * its height.
+	 */
 	private Block recentUsableBlock(BlockStoreInterface store) throws BlockStoreException {
 		TXReward head = store.getMaxConfirmedReward();
 		if (head == null) {
@@ -83,7 +85,8 @@ public class CacheBlockPrototypeService {
 		if (headEval == null) {
 			return null;
 		}
-		PriorityQueue<BlockWrap> solids = store.getSolidBlocksInIntervalDescending(headEval.getHeight(), Long.MAX_VALUE);
+		PriorityQueue<BlockWrap> solids = store.getSolidBlocksInIntervalDescending(headEval.getHeight(),
+				Long.MAX_VALUE);
 		if (solids == null) {
 			return null;
 		}
@@ -96,7 +99,10 @@ public class CacheBlockPrototypeService {
 		return null;
 	}
 
-	/** The block when it is stored, not missing a predecessor, and both its parents are present locally. */
+	/**
+	 * The block when it is stored, not missing a predecessor, and both its parents
+	 * are present locally.
+	 */
 	private Block usable(Sha256Hash hash, BlockStoreInterface store) throws BlockStoreException {
 		if (hash == null) {
 			return null;

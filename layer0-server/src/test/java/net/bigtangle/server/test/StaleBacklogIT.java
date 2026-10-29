@@ -5,14 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.util.ArrayList;
-import java.util.List;
-
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-
 import net.bigtangle.core.Block;
 import net.bigtangle.core.PQKey;
 import net.bigtangle.core.RewardInfo;
@@ -21,8 +13,16 @@ import net.bigtangle.core.StakeRecord;
 import net.bigtangle.core.TXReward;
 import net.bigtangle.core.Transaction;
 import net.bigtangle.core.UtilGeneseBlock;
-import net.bigtangle.server.service.StakeService;
 import net.bigtangle.server.data.ChainBlockQueue;
+import net.bigtangle.server.service.StakeService;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Long-chain / stale-backlog regression coverage (plan fix-pos-beacon-forks.md
@@ -31,7 +31,8 @@ import net.bigtangle.server.data.ChainBlockQueue;
  * a stuck sub-tip entry, a deferred beacon whose parent never arrived, or a
  * rowless beacon replayed after row archival. Each is staged here directly.
  *
- * <p>Behavior under test (all fixed in b9da5e5a0 / e8952fae6):
+ * <p>
+ * Behavior under test (all fixed in b9da5e5a0 / e8952fae6):
  * <ul>
  * <li>the connect pass must NOT early-return when every queued entry sits
  * below the confirmed tip (the maxQueuedCl=9405 vs tip 17361 stall),</li>
@@ -44,7 +45,8 @@ import net.bigtangle.server.data.ChainBlockQueue;
  * reward-chainlength guard misfire must not return at scale.</li>
  * </ul>
  *
- * <p>Integration test (Spring context + PostgreSQL), named {@code *IT} so the
+ * <p>
+ * Integration test (Spring context + PostgreSQL), named {@code *IT} so the
  * failsafe plugin runs it in {@code mvn verify}.
  */
 public class StaleBacklogIT extends AbstractIntegrationTest {
@@ -127,11 +129,10 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
                 Math.max(prevRewardBlock.getTimeSeconds(), Math.max(r1.getTimeSeconds(), r2.getTimeSeconds())));
         Block block = Block.createBlock(networkParameters, r1, r2);
         block.setBlockType(net.bigtangle.core.BlockType.BLOCKTYPE_BEACON);
-        net.bigtangle.server.service.base.ServiceBaseReward serviceBase =
-                new net.bigtangle.server.service.base.ServiceBaseReward(
-                        serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
-        net.bigtangle.server.service.base.ServiceBaseConnect.RewardBuilderResult result =
-                serviceBase.calcRewardInfo(trunkWrap, branchWrap, prevRewardHash, currentTime, store);
+        net.bigtangle.server.service.base.ServiceBaseReward serviceBase = new net.bigtangle.server.service.base.ServiceBaseReward(
+                serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+        net.bigtangle.server.service.base.ServiceBaseConnect.RewardBuilderResult result = serviceBase
+                .calcRewardInfo(trunkWrap, branchWrap, prevRewardHash, currentTime, store);
         Transaction tx = result.getTx();
         RewardInfo currRewardInfo = new RewardInfo().parseChecked(tx.getData());
         block.setLastMiningRewardBlock(currRewardInfo.getChainlength());
@@ -399,7 +400,8 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
      * above the tip were never examined, so the node froze at its own tip and
      * the batch producer paused behind the "full" backlog.
      *
-     * <p>The work window must be built from rows NOT yet in the reward chain
+     * <p>
+     * The work window must be built from rows NOT yet in the reward chain
      * (connected rows are pruned on a separate pass), so a rowless beacon
      * sitting behind a full prefix of dead weight is still reconnected.
      */

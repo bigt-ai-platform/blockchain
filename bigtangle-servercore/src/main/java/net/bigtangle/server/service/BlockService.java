@@ -1,25 +1,9 @@
 package net.bigtangle.server.service;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Service;
-
-import com.fasterxml.jackson.databind.ObjectMapper;
-
 import net.bigtangle.core.Block;
 import net.bigtangle.core.BlockEvaluationDisplay;
 import net.bigtangle.core.BlockType;
 import net.bigtangle.core.Sha256Hash;
-import java.util.HashSet;
-import java.util.Set;
-import net.bigtangle.core.TXReward;
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.exception.ProtocolException;
 import net.bigtangle.exception.VerificationException;
@@ -36,6 +20,21 @@ import net.bigtangle.server.service.base.ServiceBaseCheck;
 import net.bigtangle.server.service.base.ServiceBaseConnect;
 import net.bigtangle.store.BlockStoreInterface;
 import net.bigtangle.store.BlockStoreService;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * <p>
@@ -56,7 +55,6 @@ public class BlockService {
 	@Autowired
 	protected ServerConfiguration serverConfiguration;
 
- 
 	@Autowired
 	protected CacheBlockService cacheBlockService;
 	@Autowired
@@ -153,7 +151,8 @@ public class BlockService {
 	 * pulls its missing DAG set in a handful of requests instead of one HTTP
 	 * round-trip per hash.
 	 *
-	 * <p>Falls back to this node's pending-connect queue: a queued beacon's
+	 * <p>
+	 * Falls back to this node's pending-connect queue: a queued beacon's
 	 * ONLY mesh-wide copy can live there (its block-table row appears when the
 	 * queue entry finally connects). Without the fallback a peer holding the
 	 * bytes answers 404-ish "absent", every requester marks the block permanently
@@ -216,7 +215,8 @@ public class BlockService {
 			Optional<Block> added = addConnectedBlock(block, true);
 			if (added.isPresent())
 				return added;
-			// Echo of a block already stored via P2P or our own proposal: delivered, not failed.
+			// Echo of a block already stored via P2P or our own proposal: delivered, not
+			// failed.
 			BlockStoreInterface store = storeService.getStore();
 			try {
 				return store.existBlock(block.getHash()) ? Optional.of(block) : Optional.empty();
@@ -381,6 +381,7 @@ public class BlockService {
 		new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
 				.checkBlockBeforeSave(block, store);
 	}
+
 	public GetTXRewardResponse getMaxConfirmedReward(BlockStoreInterface store) throws BlockStoreException {
 
 		GetTXRewardResponse response = GetTXRewardResponse.create(cacheBlockService.getMaxConfirmedReward(store));

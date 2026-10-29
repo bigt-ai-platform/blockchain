@@ -1,24 +1,24 @@
 package net.bigtangle.kafka;
 
-import java.util.Iterator;
-import java.util.Set;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.TimeUnit;
+import net.bigtangle.core.Sha256Hash;
+import net.bigtangle.server.service.BlockService;
 
-import org.apache.kafka.streams.StreamsBuilder;
 import org.apache.kafka.streams.kstream.KStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import net.bigtangle.core.Sha256Hash;
-import net.bigtangle.server.service.BlockService;
+import java.util.Iterator;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Consumes blocks from Kafka with an out-of-order retry buffer.
  *
- * <p>Blocks can arrive before their predecessors (Kafka and gossip race, or a
+ * <p>
+ * Blocks can arrive before their predecessors (Kafka and gossip race, or a
  * peer publishes a child first). The first ingest attempt of such a block
  * fails with MissingPredecessor — silently dropping it (and committing the
  * offset) permanently lost it for this node while peers stored it, diverging
@@ -63,7 +63,8 @@ public class BlockStreamHandler extends AbstractStreamHandler {
     @Override
     protected void process(KStream<String, byte[]> stream) {
         stream.foreach((key, bytes) -> {
-            if (foreignChainRecord(key)) return;
+            if (foreignChainRecord(key))
+                return;
             try {
                 String payloadKey = recordKey(key);
                 if (!blockService.addConnectedFromKafka(payloadKey.getBytes(), bytes).isPresent()) {
@@ -88,12 +89,14 @@ public class BlockStreamHandler extends AbstractStreamHandler {
     }
 
     private void enqueueRetry(String key, byte[] bytes) {
-        // The producer key is sha256(bytes), not the block hash retryBytesFor() is asked for.
+        // The producer key is sha256(bytes), not the block hash retryBytesFor() is
+        // asked for.
         String hashHex = key;
         try {
             hashHex = networkParameters.getDefaultSerializer().makeBlock(bytes).getHashAsString();
         } catch (Exception e) {
-            // unparseable bytes keep the producer key; the replay drops them after MAX_ATTEMPTS
+            // unparseable bytes keep the producer key; the replay drops them after
+            // MAX_ATTEMPTS
         }
         retryQueue.add(new RetryEntry(hashHex, key.getBytes(), bytes));
         while (retryQueue.size() > RETRY_CAPACITY) {
