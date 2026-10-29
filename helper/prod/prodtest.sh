@@ -129,7 +129,7 @@ echo ""
 echo "=== Run remote tests against L0=$PROD_URL L1=$PROD_L1_URL ==="
 if [ -n "$EXTRA_ARGS" ]; then echo "extra args: $EXTRA_ARGS"; fi
 # shellcheck disable=SC2086  # EXTRA_ARGS is intentionally word-split
-mvn test -pl layer0-server \
+mvn test -pl layer0-server -am \
     -Dtest="$TEST_CLASS" \
     -Dserver.url="$PROD_URL" \
     -Dl1.url="$PROD_L1_URL" \
