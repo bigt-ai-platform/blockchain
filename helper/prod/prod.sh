@@ -1021,6 +1021,11 @@ node_has_validator_key() { # $1=node-index
     if [ -n "${POS_VALIDATOR_KEY:-}" ]; then return 0; fi
     if [ -n "$(inherit_mount /validator-keystore.json "$host" "$cname" 2>/dev/null || true)" ]; then return 0; fi
     if [ -n "$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY 2>/dev/null || true)" ]; then return 0; fi
+    # Staged on the host and left there by an earlier deploy. This is the only
+    # surviving source after `reset`/`resync` removed the container, and
+    # start_one mounts exactly these files — without this check a reset would
+    # wipe the databases and then refuse to start any node.
+    if remote "$host" "test -s /data/${cname}-keystore.json && test -s /data/${cname}-keystore.pass" 2>/dev/null; then return 0; fi
     return 1
 }
 node_has_apikey() { # $1=node-index
