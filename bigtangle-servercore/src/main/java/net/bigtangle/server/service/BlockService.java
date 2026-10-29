@@ -210,7 +210,19 @@ public class BlockService {
 	public Optional<Block> addConnectedFromKafka(byte[] key, byte[] bytes) {
 		try {
 			logger.debug("addConnectedFromKafka from sendkey:{}", Arrays.toString(key));
-			return addConnected(bytes, true);
+			if (bytes == null)
+				return Optional.empty();
+			Block block = networkParameters.getDefaultSerializer().makeBlock(bytes);
+			Optional<Block> added = addConnectedBlock(block, true);
+			if (added.isPresent())
+				return added;
+			// Echo of a block already stored via P2P or our own proposal: delivered, not failed.
+			BlockStoreInterface store = storeService.getStore();
+			try {
+				return store.existBlock(block.getHash()) ? Optional.of(block) : Optional.empty();
+			} finally {
+				store.close();
+			}
 		} catch (VerificationException e) {
 			return Optional.empty();
 		} catch (Exception e) {

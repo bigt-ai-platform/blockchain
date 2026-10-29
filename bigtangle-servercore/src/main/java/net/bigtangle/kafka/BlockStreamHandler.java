@@ -88,7 +88,14 @@ public class BlockStreamHandler extends AbstractStreamHandler {
     }
 
     private void enqueueRetry(String key, byte[] bytes) {
-        retryQueue.add(new RetryEntry(key, key.getBytes(), bytes));
+        // The producer key is sha256(bytes), not the block hash retryBytesFor() is asked for.
+        String hashHex = key;
+        try {
+            hashHex = networkParameters.getDefaultSerializer().makeBlock(bytes).getHashAsString();
+        } catch (Exception e) {
+            // unparseable bytes keep the producer key; the replay drops them after MAX_ATTEMPTS
+        }
+        retryQueue.add(new RetryEntry(hashHex, key.getBytes(), bytes));
         while (retryQueue.size() > RETRY_CAPACITY) {
             RetryEntry dropped = retryQueue.poll();
             if (dropped != null) {

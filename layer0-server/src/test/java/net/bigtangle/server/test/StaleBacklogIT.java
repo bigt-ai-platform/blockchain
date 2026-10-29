@@ -325,6 +325,20 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
     }
 
     /**
+     * Kafka echo of a block already stored (own proposal, or P2P arrived first)
+     * is a delivery, not a failure: it must not sit in the consumer retry
+     * buffer for 30 replays and then be logged as dropped (2026-10-29 L0 hk1).
+     */
+    @Test
+    public void testKafkaReDeliveryOfStoredBlockCountsAsDelivered() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block c3 = buildChain(3, chainA);
+        assertNotNull(store.get(c3.getHash()), "precondition: block stored");
+        assertTrue(blockService.addConnectedFromKafka(c3.getHash().getBytes(), c3.bitcoinSerialize()).isPresent(),
+                "re-delivery of a stored block must report success");
+    }
+
+    /**
      * The 2026-09-11 wedge at production scale: a 150-block competing branch
      * growing past a finalized checkpoint, its split block carrying a LOW DAG
      * height (built the legacy way on stale tips). The reorg onto the winning
