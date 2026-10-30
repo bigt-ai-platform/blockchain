@@ -238,6 +238,13 @@ KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtang
 # An OOM exits fast via -XX:+ExitOnOutOfMemoryError (no more half-dead JVMs)
 # and Docker restarts the container.
 JAVA_OPTS="${JAVA_OPTS:--Xmx3g -Xlog:gc:stdout:time,uptime,level,tags}"
+# Block-sync cadence (service.schedule.syncrate, ms). The 50 s default is far
+# too coarse for a 12 s slot chain on a 2C4G Lighthouse box: during a burst a
+# node drifts 8-30 blocks behind before the next page lands, which trips the
+# 8-block spread alarm and looks like divergence (2026-10-30 14:16 alert).
+# Per-host overrides: PREDICTION_SYNC_RATE_MAP="host=ms,..." (first match wins).
+PREDICTION_SYNC_RATE_MS="${PREDICTION_SYNC_RATE_MS:-50000}"
+PREDICTION_SYNC_RATE_MAP="${PREDICTION_SYNC_RATE_MAP:-hk1002.bigt.ai=15000}"
 # Container readiness gate (matches the live boot flag -Dbigtangle.readinessTimeoutMinutes=3).
 READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # wait_api readiness poll budget (iterations × 3 s). Kafka Streams rebalance
@@ -790,6 +797,15 @@ start_one() { # $1=host-index
         bootstrap_env="-e BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB='${L1_BOOTSTRAP_PUBKEYS}' -e BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT='${L1_BOOTSTRAP_SAT}'"
         log "${host} (${adv}): L1 genesis bootstrap output for ${#L1_BOOTSTRAP_PUBKEYS} bytes of pubkey config"
     fi
+    # Per-host block-sync cadence (see PREDICTION_SYNC_RATE_MAP).
+    local sync_rate="${PREDICTION_SYNC_RATE_MS}" _pair
+    local -a _srm=()
+    IFS=',' read -ra _srm <<< "${PREDICTION_SYNC_RATE_MAP}"
+    for _pair in "${_srm[@]}"; do
+        [ "${_pair%%=*}" = "$host" ] && sync_rate="${_pair#*=}"
+    done
+    [ "$sync_rate" != "$PREDICTION_SYNC_RATE_MS" ] \
+        && log "${host} (${adv}): block-sync cadence ${sync_rate}ms (override)"
     local chainl_args=""
     if [ -n "$vault_pub" ]; then
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
@@ -832,6 +848,7 @@ start_one() { # $1=host-index
         "--gossip.peers=${gossip_seeds}" \
         "--service.schedule.chainlength=true --service.schedule.blockbatch=true" \
         "--service.schedule.microbatch=true --service.schedule.initsync=true" \
+        "--service.schedule.syncrate=${sync_rate}" \
         "--pos.gossipPeers=${pos_peers}" \
         "${chainl_args}" \
         "${p2p_args[@]}" \
