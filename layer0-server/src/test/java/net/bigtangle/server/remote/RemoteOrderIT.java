@@ -166,6 +166,11 @@ public class RemoteOrderIT extends RemoteTestBase {
     // L1-order mints no BIG at genesis, so a small L0 peg-in funds the sellers'
     // order/token fees. BIG is not the traded asset.
     static final long BIG_PEG_IN_SAT = Math.max(1_000L, Long.getLong("order.bigPegInSat", 10_000_000L));
+    // L0 genesis/funding key. Seed 0x01 is the genesis wallet on TestParams;
+    // MainNet genesis is a 2-of-3 ceremony multisig, so point this at a funded
+    // distribution key when running against prod.
+    static final byte FUND_KEY_SEED = (byte) Math.max(1, Math.min(255,
+            Integer.getInteger("order.fundSeed", 1)));
     // The bridge vault is configured per L0 node; on prod eu1 has no
     // getBridgeInfo, so point this at the node with the active vault (eu2)
     // when server.url is eu1.
@@ -590,6 +595,32 @@ public class RemoteOrderIT extends RemoteTestBase {
     }
 
     /**
+     * Fund the L0 bridge/fee key from the L0 genesis wallet (seed 0x01) when it
+     * is short. Test runs must not depend on the funder key retaining change.
+     */
+    private void ensureL0FunderBig(BigInteger needed) throws Exception {
+        PQKey funder = fixedKey(BRIDGE_FUNDER_SEED);
+        BigInteger have = bigAt(BRIDGE_L0_URL, funder);
+        if (have.compareTo(needed) >= 0)
+            return;
+        BigInteger send = needed.subtract(have).add(Coin.FEE_DEFAULT.getValue());
+        log.info("L0 funder {} holds {} sat BIG, funding {} sat from genesis key 0x{}",
+                funder.getPublicKeyAsHex().substring(0, 12), have, send,
+                String.format("%02x", FUND_KEY_SEED));
+        Wallet genesis = Wallet.fromKeys(networkParameters, fixedKey(FUND_KEY_SEED), BRIDGE_L0_URL);
+        payBigTo(genesis, funder, send, null);
+        waitForConfirmedBigAt(BRIDGE_L0_URL, funder, needed.longValueExact());
+        assertTrue(bigAt(BRIDGE_L0_URL, funder).compareTo(needed) >= 0,
+                "L0 genesis did not fund the bridge fee wallet to " + needed + ", holds "
+                        + bigAt(BRIDGE_L0_URL, funder));
+    }
+
+    /** Ensure the default L1 fee wallet has BIG, pegging it in from L0 genesis if needed. */
+    private void ensureL1WalletBig(BigInteger needed) throws Exception {
+        ensureL1Big(fixedKey((byte) 0x01), needed.add(Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(100))));
+    }
+
+    /**
      * Ensure the seller holds {@code needed} sat of BIG on L1. L1 mints no BIG
      * at genesis, so a short balance is topped up by a real L0 peg-in of
      * {@link #BIG_PEG_IN_SAT}; a sufficient balance is reused across runs.
@@ -630,6 +661,7 @@ public class RemoteOrderIT extends RemoteTestBase {
      * least {@code supply} base units there for the wrapped peg-in.
      */
     private void createL0UsdtIfMissing(PQKey issuer, String tokenId, long supply) throws Exception {
+        ensureL0FunderBig(Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(100)));
         Wallet l0 = Wallet.fromKeys(networkParameters, fixedKey(BRIDGE_FUNDER_SEED), BRIDGE_L0_URL);
         Token token = getTokenAt(BRIDGE_L0_URL, tokenId);
         if (token != null && !tokenIndexedAt(l0, tokenId)) {
@@ -758,7 +790,9 @@ public class RemoteOrderIT extends RemoteTestBase {
                 "L0 getBridgeInfo returned no vaultScriptHex: " + info);
 
         // The yuan wallet's 50M-sat UTXOs keep the funding tx to one input;
-        // processPegIn requires exactly one input and one output.
+        // processPegIn requires exactly one input and one output. Refill it
+        // from genesis so the test survives a drained funder across runs.
+        ensureL0FunderBig(BigInteger.valueOf(amountSat).add(Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(100))));
         Wallet l0 = Wallet.fromKeys(networkParameters, fixedKey(BRIDGE_FUNDER_SEED), BRIDGE_L0_URL);
         payBigTo(l0, seller, BigInteger.valueOf(amountSat), null);
         waitForConfirmedBigAt(BRIDGE_L0_URL, seller, amountSat);
@@ -1072,6 +1106,8 @@ public class RemoteOrderIT extends RemoteTestBase {
      */
     private void createOrderTokenIfMissing(PQKey issuer, String tokenId, String name, int decimals,
             Wallet feeWallet) throws Exception {
+        if (feeWallet == wallet)
+            ensureL1WalletBig(Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(500)));
         Token token = getToken(tokenId);
         if (token != null && !tokenIndexed(tokenId)) {
             // getTokenById also returns tokens whose creation block is only
@@ -1321,6 +1357,7 @@ public class RemoteOrderIT extends RemoteTestBase {
         BigInteger sendTotal = BigInteger.ZERO;
         for (BigInteger value : values)
             sendTotal = sendTotal.add(value);
+        ensureL1WalletBig(sendTotal);
         List<FreeStandingTransactionOutput> bigUtxos = new ArrayList<>();
         for (FreeStandingTransactionOutput candidate : wallet.calculateAllSpendCandidates(null, false)) {
             if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, candidate.getUTXO().getTokenidBuf()))

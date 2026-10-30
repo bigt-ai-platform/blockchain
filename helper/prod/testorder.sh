@@ -47,6 +47,7 @@
 #   ORDER_NVIDIA_AMOUNT NVIDIA amount in base units        default 1000000 (1 NVIDIA)
 #   ORDER_NVIDIA_PRICE  USDT per whole NVIDIA              default 234.75
 #   ORDER_BIG_PEGIN_SAT L0 BIG locked for L1 order fees    default 10000000 (10 BIG)
+#   ORDER_FUND_SEED     funded L0 genesis wallet seed      default 1
 #   BRIDGE_L0_URL       L0 node with the active bridge     default PROD_URL;
 #                       prod eu1 has no getBridgeInfo, so use eu2
 #   BRIDGE_TIMEOUT_SEC  L0-finality + mint wait            default 1200
@@ -87,6 +88,7 @@ ORDER_NVIDIA_NAME="${ORDER_NVIDIA_NAME:-Nvidia}"
 ORDER_NVIDIA_AMOUNT="${ORDER_NVIDIA_AMOUNT:-1000000}"
 ORDER_NVIDIA_PRICE="${ORDER_NVIDIA_PRICE:-234.75}"
 ORDER_BIG_PEGIN_SAT="${ORDER_BIG_PEGIN_SAT:-10000000}"
+ORDER_FUND_SEED="${ORDER_FUND_SEED:-1}"
 BRIDGE_L0_URL="${BRIDGE_L0_URL:-$PROD_URL}"
 BRIDGE_TIMEOUT_SEC="${BRIDGE_TIMEOUT_SEC:-1200}"
 LOOP_ITERS="${LOOP_ITERS:-1}"
@@ -108,7 +110,7 @@ if [ "$ORDER_USDT_NVIDIA" != "1" ] && [[ "$TARGET" == *"testUsdtNvidiaTrade"* ]]
 fi
 
 ARGS="-Dorder.tokenName=$ORDER_TOKEN_NAME -Dorder.quoteSeed=$ORDER_QUOTE_SEED -Dorder.pairTokens=$ORDER_PAIR_TOKENS"
-ARGS="$ARGS -Dorder.cnyPairs=true -Dorder.binanceLive=$ORDER_BINANCE_LIVE"
+ARGS="$ARGS -Dorder.cnyPairs=true -Dorder.binanceLive=$ORDER_BINANCE_LIVE -Dorder.fundSeed=$ORDER_FUND_SEED"
 if [ "$ORDER_USDT_NVIDIA" = "1" ]; then
     ARGS="$ARGS -Dorder.usdtNvidia=true -Dorder.usdtSeed=$ORDER_USDT_SEED"
     ARGS="$ARGS -Dorder.usdtName=$ORDER_USDT_NAME -Dorder.usdtPegIn=$ORDER_USDT_PEG_IN"
