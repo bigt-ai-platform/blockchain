@@ -422,6 +422,47 @@ Ranked leverage, replacing the old list:
    kafka fanout × peer re-validation, plus shared-DB contention when all mesh
    nodes target one postgres. Dedicated DB per node is mandatory for scale.
 
+### 2026-10-31 prod L0 tail-drop investigation
+
+`prodbench.sh` against `https://eu2.bigtangle.org/` (JDK 25, source wallet
+seed 0x01/0x03, `--no-build`) exposed a **confirmation-tail bug, not a
+throughput ceiling**:
+
+| Run | Submit | First wave | End state | Reported |
+|---|---|---|---|---|
+| 200 tx / 20 clients / batch 50 | 200 in 205 ms (**976 tx/s**) | 194 confirmed by ~30 s | 6 `DROPPED` after ~4m40s | **0.7 tx/s**, p95 281 s |
+| 1000 tx / 50 clients / batch 100 | 1000 in 495 ms (**2,020 tx/s**) | 134 confirmed by ~30 s | 866 `DROPPED` at ~25 s | **2.7 tx/s**, p50 228 s |
+
+`transactionstatus` showed the dropped rows pointing at invalidated
+`BLOCKTYPE_TRANSFER` blocks (`chainlength` negative, `solid=-1`) — competing
+batch blocks from the mesh. The parent branch confirmed a subset; the unique
+transactions of the losing blocks were never re-batched, so the benchmark
+polled to its full timeout. The TPS line is therefore dominated by the tail:
+the same workload confirms its first wave in ~2–3 slots.
+
+Root cause: `ServiceBaseConfirmation.reconcileInvalidatedBlock` re-queues
+orphaned transactions through its `@Autowired(required=false) MempoolService`
+field. The solidify/beacon path instantiates `ServiceBaseCheck` (and
+`ServiceVerifyReward` with the 4-arg constructor) manually, outside Spring, so
+that field is **null**. The recovery branch was skipped and every unique tx
+was marked `DROPPED` instead of being re-admitted. This is the same failure
+the earlier recovery commit targeted, just reached through a non-Spring
+instance.
+
+Fix (source, pending rollout):
+- `MempoolService` registers its process-wide instance in `@PostConstruct`
+  and `ServiceBaseConfirmation.mempool()` falls back to it when the inherited
+  field is null; `ServiceVerifyReward`'s 5-arg constructor also wires the
+  superclass field explicitly.
+- `MempoolDedupTest.testInvalidatedBlockRequeuesWithoutSpringInjection`
+  reproduces the manual-construction path and asserts the tx is re-queued
+  rather than marked `DROPPED`.
+
+After rollout, re-run the 1000-tx burst with a fresh DB or a funded source:
+the expected shape is 1000/1000 confirmed in 2–4 slots, with the fast-path
+submit number (~2k tx/s) and the slot-relative confirmation number reported
+separately.
+
 ## Reproducing
 
 ### Single node (embedded, ConfirmedPaymentBenchmark)

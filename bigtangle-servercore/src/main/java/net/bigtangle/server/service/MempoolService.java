@@ -44,6 +44,37 @@ import net.bigtangle.store.BlockStoreInterface;
 @Service
 public class MempoolService {
 
+    /**
+     * Process-wide singleton for recovery paths that run on manually
+     * constructed service instances (e.g. {@code new ServiceBaseCheck(...)} in
+     * the solidify/beacon path). Those instances have no Spring injection, so
+     * their optional mempool reference is null and orphaned transactions from
+     * an invalidated batch block were marked DROPPED instead of re-queued.
+     * Spring registers the bean here; tests may override it.
+     */
+    private static volatile MempoolService processInstance;
+
+    @jakarta.annotation.PostConstruct
+    public void registerProcessInstance() {
+        processInstance = this;
+    }
+
+    @jakarta.annotation.PreDestroy
+    public void unregisterProcessInstance() {
+        if (processInstance == this) {
+            processInstance = null;
+        }
+    }
+
+    public static MempoolService getProcessInstance() {
+        return processInstance;
+    }
+
+    /** Test hook: restore the previous process instance after a test. */
+    static void setProcessInstanceForTest(MempoolService instance) {
+        processInstance = instance;
+    }
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
     protected P2PRelayService p2pRelayService;

@@ -101,7 +101,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			net.bigtangle.server.config.ServerConfiguration cfg = serverConfiguration;
 			int cap = cfg == null ? 0 : cfg.getMempoolMaxTx();
 			if (cap <= 0) return true;
-			return mempoolService.size() < cap / 2;
+			return mempool().size() < cap / 2;
 		} catch (Exception e) {
 			return true;
 		}
@@ -115,6 +115,22 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 */
 	@org.springframework.beans.factory.annotation.Autowired(required = false)
 	private net.bigtangle.server.service.MempoolService mempoolService;
+
+	/**
+	 * The recovery pool. Most confirmation/check paths instantiate
+	 * {@code ServiceBaseCheck}/{@code ServiceVerifyReward} manually, outside
+	 * Spring, so their inherited field is null; fall back to the registered
+	 * process singleton instead of silently dropping orphaned transactions.
+	 */
+	protected final net.bigtangle.server.service.MempoolService mempool() {
+		return mempoolService != null ? mempoolService
+				: net.bigtangle.server.service.MempoolService.getProcessInstance();
+	}
+
+	/** Wire the recovery pool for subclasses constructed outside Spring. */
+	protected final void setMempoolService(net.bigtangle.server.service.MempoolService mempoolService) {
+		this.mempoolService = mempoolService;
+	}
 
 	/** Contract ids are KBs of PQ-key hex — never log one whole. */
 	private static String shortId(String id) {
@@ -1118,14 +1134,15 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					// itself lagging must not drown in a re-queued burst (its
 					// batching then starves block production). Skipped txs keep
 					// their DROPPED status, as before.
-					if (mempoolService != null && mempoolHasRoom()) {
+					net.bigtangle.server.service.MempoolService pool = mempool();
+					if (pool != null && mempoolHasRoom()) {
 						try {
 							// Re-queue WITHOUT rewriting the status: one that actually
 							// confirmed in the winning twin is rejected at
 							// drain (its inputs are spent) and must keep its
 							// CONFIRMED status; a genuinely orphaned one gets
 							// BATCHED/CONFIRMED when the node batches it again.
-							mempoolService.reSubmit(tx, store);
+							pool.reSubmit(tx, store);
 							requeued = true;
 							logger.debug("reconcileInvalidatedBlock: tx {} re-queued from invalid block {}",
 									tx.getHash(), block.getHash());

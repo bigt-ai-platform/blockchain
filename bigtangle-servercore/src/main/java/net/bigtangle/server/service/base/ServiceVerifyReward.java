@@ -113,6 +113,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			CacheBlockService cacheBlockService, ObjectMapper jsonmapper, MempoolService mempoolService) {
 		super(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
 		this.mempoolService = mempoolService;
+		setMempoolService(mempoolService);
 	}
 
 	private static final Logger logger = LoggerFactory.getLogger(ServiceVerifyReward.class);
@@ -1249,7 +1250,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	}
 
 	private void reMempool(Block block, BlockStoreInterface store) {
-		if (mempoolService == null || block.getTransactions() == null) {
+		MempoolService pool = mempool();
+		if (pool == null || block.getTransactions() == null) {
 			return;
 		}
 		for (Transaction tx : block.getTransactions()) {
@@ -1261,7 +1263,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				// client retry. The tx must bypass the seenTxIds dedup, its own
 				// outpoint guard must be released, and fee-relaxed verification
 				// lets whole-UTXO locks the chain already accepted re-enter.
-				mempoolService.reSubmit(tx, store);
+				pool.reSubmit(tx, store);
 				TransactionStatusRecord.mark(store, tx, TransactionStatus.MEMPOOL, null, null, networkParameters);
 			} catch (Exception e) {
 				logger.debug("re-mempool failed for tx {}: {}", tx.getHash(), e.getMessage());
