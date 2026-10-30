@@ -1,7 +1,7 @@
-# Payment finality notifications (webhooks)
+# Chain finality notifications (webhooks)
 
-A payment notifier that sends a signed HTTP callback when a payment becomes
-**FINALIZED** on a bigtangle chain.
+A notifier that sends a signed HTTP callback when a payment, trade order, P2P
+order, or prediction-market action becomes **FINALIZED** on a bigtangle chain.
 
 It is a separate, outbound-only worker process. It does not run consensus, does
 not serve chain RPC, and does not sit on the validator's request path.
@@ -109,9 +109,16 @@ Exactly one of `address` or `txHash` is required.
 - `txHash` subscriptions prove knowledge of the hash only (the hash is public
   after broadcast). They are rate-limited.
 - `tokenId` is optional; use `"bc"` to notify only native coin payments.
+- `events` must contain exactly one of:
+  - `payment.finalized` — payment outputs to an `address`, or a specific `txHash`
+  - `order.finalized` — a trade order transaction identified by `txHash`
+  - `p2p.finalized` — a P2P order/swap transaction identified by `txHash`
+  - `prediction.finalized` — a prediction-market action identified by `txHash`
+- Address subscriptions are only available for `payment.finalized`; the other
+  events use `txHash` because their final state is the transaction itself.
 - `includeHistory=false` starts the cursor at the current finalized height, so
-  only payments after registration are reported. Set `true` to scan history
-  (bounded by `notify.scan-batch-size` per tick).
+  only later payments are reported. Set `true` to scan history (bounded by
+  `notify.scan-batch-size` per tick).
 
 Response (HTTP 200):
 
@@ -245,7 +252,10 @@ Public, no subscription data:
 - `finalityDepth` is `checkpointChainLength - chainLength`; it is the number of
   finalized reward chainlengths after the payment, not a generic confirmation
   count.
-- `payment.finalized` is the only event. `FINALIZED` is the only finality level.
+- `FINALIZED` is the only finality level. For `order.finalized`,
+  `p2p.finalized` and `prediction.finalized`, the txHash subscription resolves
+  when that transaction reaches finality; `payments` contains any parseable
+  outputs and may be empty for contract/order-only transactions.
 
 ### Headers
 

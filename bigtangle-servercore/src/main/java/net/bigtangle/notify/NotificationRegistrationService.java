@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
@@ -34,7 +35,12 @@ public class NotificationRegistrationService {
     private static final Pattern HEX = Pattern.compile("[0-9a-fA-F]+");
     private static final Pattern NONCE = Pattern.compile("[A-Za-z0-9_.:-]{8,128}");
     private static final Pattern TX_HASH = Pattern.compile("[0-9a-fA-F]{64}");
-    private static final String SUPPORTED_EVENT = "payment.finalized";
+    private static final String PAYMENT_EVENT = "payment.finalized";
+    private static final Set<String> TX_EVENTS = Set.of(
+            PAYMENT_EVENT,
+            "order.finalized",
+            "p2p.finalized",
+            "prediction.finalized");
     private static final String SUPPORTED_FINALITY = "FINALIZED";
 
     private final NotificationStore store;
@@ -74,8 +80,14 @@ public class NotificationRegistrationService {
         ssrf.validate(callbackUrl);
 
         List<String> events = RegistrationProof.normalizeEvents(body.get("events"));
-        if (events.size() != 1 || !SUPPORTED_EVENT.equals(events.get(0))) {
-            throw new NotificationException(400, "only the " + SUPPORTED_EVENT + " event is supported");
+        if (events.size() != 1 || !supportsTxEvent(events.get(0))) {
+            throw new NotificationException(400,
+                    "events must contain exactly one of " + String.join(", ", TX_EVENTS));
+        }
+        String event = events.get(0);
+        if (address != null && !supportsAddressEvent(event)) {
+            throw new NotificationException(400,
+                    "address subscriptions support only " + PAYMENT_EVENT + "; use txHash for " + event);
         }
         String finalityLevel = string(body, "finality");
         finalityLevel = finalityLevel == null ? SUPPORTED_FINALITY : finalityLevel.toUpperCase(Locale.ROOT);
@@ -134,7 +146,7 @@ public class NotificationRegistrationService {
             subscription.setTxHash(txHash);
             subscription.setTokenId(tokenId);
             subscription.setCallbackUrl(callbackUrl);
-            subscription.setEvent(SUPPORTED_EVENT);
+            subscription.setEvent(event);
             subscription.setFinality(SUPPORTED_FINALITY);
             subscription.setActive(true);
             subscription.setConsecutiveFailures(0);
@@ -151,7 +163,7 @@ public class NotificationRegistrationService {
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("subscriptionId", id);
             response.put("secret", signer.deriveSecret(id));
-            response.put("event", SUPPORTED_EVENT);
+            response.put("event", event);
             response.put("finality", SUPPORTED_FINALITY);
             response.put("chain", props.getChain());
             response.put("cursorChainLength", cursor);
@@ -254,6 +266,14 @@ public class NotificationRegistrationService {
     // ------------------------------------------------------------------
     // validation helpers
     // ------------------------------------------------------------------
+
+    static boolean supportsTxEvent(String event) {
+        return TX_EVENTS.contains(event);
+    }
+
+    static boolean supportsAddressEvent(String event) {
+        return PAYMENT_EVENT.equals(event);
+    }
 
     private String normalizeAddress(String address) {
         if (address == null || address.isBlank()) {
