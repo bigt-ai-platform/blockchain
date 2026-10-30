@@ -188,6 +188,14 @@ SOCIAL_CONSUMERIDSUFFIX="${SOCIAL_CONSUMERIDSUFFIX:-}"
 KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092}"
 RUN_KAFKA="${RUN_KAFKA:-true}"
 JAVA_OPTS="${JAVA_OPTS:--Xmx3g -Xlog:gc:stdout:time,uptime,level,tags}"
+# Fee policy: SOCIAL is a fee-free chain. Coin.FEE_DEFAULT is a JVM system
+# property read at class init, so it can only be changed by a restart, and
+# EVERY validator must boot with the same value: a node still at 1000 rejects
+# the fee-less blocks its peers accept (NoFeeException), so a rolling restart
+# opens a split window — stop all SOCIAL nodes, then start them. 0 disables
+# both the block-level fee gate and the mempool fee requirement; a client that
+# still pays 1000 sat is accepted too (input >= output + 0).
+FEE_DEFAULT_SAT="${FEE_DEFAULT_SAT:-0}"
 # Container readiness gate (matches the live boot flag -Dbigtangle.readinessTimeoutMinutes=3).
 READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # Validator/bridge mode (all default off). POS_VALIDATOR_KEY turns this L1 node
@@ -750,7 +758,7 @@ start_one() { # $1=host-index
         "${keystore_mount}" \
         "${keypass_mount}" \
         "--entrypoint java ${SOCIAL_IMAGE}:${IMAGE_TAG}" \
-        "${JAVA_OPTS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -jar /app/app.jar" \
+        "${JAVA_OPTS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.fee.default=${FEE_DEFAULT_SAT} -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -jar /app/app.jar" \
         "--server.port=${SOCIAL_PORT}" "--server.address=${SOCIAL_BIND}" "--server.net=${SERVER_NET}" \
         "--server.requester=${req}" \
         "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${DB_NAME}" \
