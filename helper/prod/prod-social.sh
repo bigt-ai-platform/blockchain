@@ -96,6 +96,9 @@
 #   SOCIAL_CONSUMERIDSUFFIX (optional CSV parallel to SOCIAL_HOSTS overriding
 #     the kafka consumerIdSuffix per node; default derives the first DNS label
 #     of each SOCIAL_ADVERTISED entry, e.g. socialeu1 from socialeu1.bigtangle.org),
+#   FEE_DEFAULT_SAT (default 0 — SOCIAL is a fee-free chain; this is
+#     -Dbigtangle.fee.default, read at JVM class init, so it applies only on
+#     restart and MUST be identical on every validator. 1000 restores a fee),
 #   READINESS_TIMEOUT_MINUTES (default 3 — -Dbigtangle.readinessTimeoutMinutes),
 #   RUN_KAFKA (default true — false disables the Kafka producer + streams on
 #     this chain and skips the reset purge; a reset then also needs
