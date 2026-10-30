@@ -46,6 +46,10 @@
 #   ORDER_NVIDIA_NAME   L1 NVIDIA token name               default Nvidia
 #   ORDER_NVIDIA_AMOUNT NVIDIA amount in base units        default 1000000 (1 NVIDIA)
 #   ORDER_NVIDIA_PRICE  USDT per whole NVIDIA              default 234.75
+#   ORDER_BIG_USDT      default 0; 1 enables testBigUsdtTrade (native BIG quote)
+#   ORDER_BIG_SEED      L1 BIG seller seed                 default 14
+#   ORDER_BIG_AMOUNT    BIG amount in base units           default 1000000 (1 BIG)
+#   ORDER_BIG_PRICE     USDT per whole BIG                 default 0.001
 #   ORDER_BIG_PEGIN_SAT L0 BIG locked for L1 order fees    default 10000000 (10 BIG)
 #   ORDER_FUND_SEED     funded L0 genesis wallet seed      default 1
 #   BRIDGE_L0_URL       L0 node with the active bridge     default PROD_URL;
@@ -79,7 +83,7 @@ ORDER_QUOTE_SEED="${ORDER_QUOTE_SEED:-5}"
 ORDER_PAIR_TOKENS="${ORDER_PAIR_TOKENS:-USD,BTC,ETH,Nvidia,Apple,BYD}"
 ORDER_BINANCE_LIVE="${ORDER_BINANCE_LIVE:-true}"
 REQUIRE_BINANCE="${REQUIRE_BINANCE:-$ORDER_BINANCE_LIVE}"
-ORDER_USDT_NVIDIA="${ORDER_USDT_NVIDIA:-${ORDER_BIG_USDT:-0}}"
+ORDER_USDT_NVIDIA="${ORDER_USDT_NVIDIA:-0}"
 ORDER_USDT_SEED="${ORDER_USDT_SEED:-20}"
 ORDER_USDT_NAME="${ORDER_USDT_NAME:-USDT}"
 ORDER_USDT_PEG_IN="${ORDER_USDT_PEG_IN:-1000000000}"
@@ -87,6 +91,10 @@ ORDER_NVIDIA_SEED="${ORDER_NVIDIA_SEED:-32}"
 ORDER_NVIDIA_NAME="${ORDER_NVIDIA_NAME:-Nvidia}"
 ORDER_NVIDIA_AMOUNT="${ORDER_NVIDIA_AMOUNT:-1000000}"
 ORDER_NVIDIA_PRICE="${ORDER_NVIDIA_PRICE:-234.75}"
+ORDER_BIG_USDT="${ORDER_BIG_USDT:-0}"
+ORDER_BIG_SEED="${ORDER_BIG_SEED:-14}"
+ORDER_BIG_AMOUNT="${ORDER_BIG_AMOUNT:-1000000}"
+ORDER_BIG_PRICE="${ORDER_BIG_PRICE:-0.001}"
 ORDER_BIG_PEGIN_SAT="${ORDER_BIG_PEGIN_SAT:-10000000}"
 ORDER_FUND_SEED="${ORDER_FUND_SEED:-1}"
 BRIDGE_L0_URL="${BRIDGE_L0_URL:-$PROD_URL}"
@@ -108,6 +116,11 @@ if [ "$ORDER_USDT_NVIDIA" != "1" ] && [[ "$TARGET" == *"testUsdtNvidiaTrade"* ]]
     echo "       Run: ORDER_USDT_NVIDIA=1 PROD_URL=https://eu2.bigtangle.org/ $0 testUsdtNvidiaTrade" >&2
     exit 1
 fi
+if [ "$ORDER_BIG_USDT" != "1" ] && [[ "$TARGET" == *"testBigUsdtTrade"* ]]; then
+    echo "ERROR: testBigUsdtTrade is opt-in because it MOVES L0 BIG and USDT." >&2
+    echo "       Run: ORDER_BIG_USDT=1 PROD_URL=https://eu2.bigtangle.org/ $0 testBigUsdtTrade" >&2
+    exit 1
+fi
 
 ARGS="-Dorder.tokenName=$ORDER_TOKEN_NAME -Dorder.quoteSeed=$ORDER_QUOTE_SEED -Dorder.pairTokens=$ORDER_PAIR_TOKENS"
 ARGS="$ARGS -Dorder.cnyPairs=true -Dorder.binanceLive=$ORDER_BINANCE_LIVE -Dorder.fundSeed=$ORDER_FUND_SEED"
@@ -116,6 +129,12 @@ if [ "$ORDER_USDT_NVIDIA" = "1" ]; then
     ARGS="$ARGS -Dorder.usdtName=$ORDER_USDT_NAME -Dorder.usdtPegIn=$ORDER_USDT_PEG_IN"
     ARGS="$ARGS -Dorder.nvidiaSeed=$ORDER_NVIDIA_SEED -Dorder.nvidiaName=$ORDER_NVIDIA_NAME"
     ARGS="$ARGS -Dorder.nvidiaAmount=$ORDER_NVIDIA_AMOUNT -Dorder.nvidiaPrice=$ORDER_NVIDIA_PRICE"
+    ARGS="$ARGS -Dorder.bigPegInSat=$ORDER_BIG_PEGIN_SAT"
+    ARGS="$ARGS -Dbridge.l0Url=$BRIDGE_L0_URL -Dbridge.timeoutSec=$BRIDGE_TIMEOUT_SEC"
+fi
+if [ "$ORDER_BIG_USDT" = "1" ]; then
+    ARGS="$ARGS -Dorder.bigUsdt=true -Dorder.bigSellerSeed=$ORDER_BIG_SEED"
+    ARGS="$ARGS -Dorder.bigAmount=$ORDER_BIG_AMOUNT -Dorder.bigPrice=$ORDER_BIG_PRICE"
     ARGS="$ARGS -Dorder.bigPegInSat=$ORDER_BIG_PEGIN_SAT"
     ARGS="$ARGS -Dbridge.l0Url=$BRIDGE_L0_URL -Dbridge.timeoutSec=$BRIDGE_TIMEOUT_SEC"
 fi

@@ -163,6 +163,12 @@ public class RemoteOrderIT extends RemoteTestBase {
     static final int NVIDIA_DECIMALS = Math.max(0, Integer.getInteger("order.nvidiaDecimals", 6));
     static final long NVIDIA_AMOUNT = Math.max(1, Long.getLong("order.nvidiaAmount", 1_000_000L));
     static final double NVIDIA_PRICE = Double.parseDouble(System.getProperty("order.nvidiaPrice", "234.75"));
+    // BIG/USDT uses the same L0-issued USDT quote and sells native L1 BIG
+    // (token id "bc") against it. Opt in: the seller has to peg BIG in from L0.
+    static final byte BIG_USDT_SELLER_SEED = (byte) Math.max(1, Math.min(255,
+            Integer.getInteger("order.bigSellerSeed", 14)));
+    static final long BIG_USDT_AMOUNT = Math.max(1, Long.getLong("order.bigAmount", 1_000_000L));
+    static final double BIG_USDT_PRICE = Double.parseDouble(System.getProperty("order.bigPrice", "0.001"));
     // L1-order mints no BIG at genesis, so a small L0 peg-in funds the sellers'
     // order/token fees. BIG is not the traded asset.
     static final long BIG_PEG_IN_SAT = Math.max(1_000L, Long.getLong("order.bigPegInSat", 10_000_000L));
@@ -592,6 +598,85 @@ public class RemoteOrderIT extends RemoteTestBase {
         log.info("{}/{} matched: seller USDT {} -> {}, buyer NVIDIA {} -> {}", NVIDIA_NAME, USDT_NAME,
                 sellerUsdtBaseline, tokenBalance(seller, usdtId), buyerNvidiaBaseline,
                 tokenBalance(usdtIssuer, nvidiaId));
+    }
+
+    /**
+     * Opt-in BIG/USDT market: USDT is the same L0-issued quote used by
+     * {@link #testUsdtNvidiaTrade}, while the offer is native L1 BIG ("bc").
+     * L1 mints no BIG, so the seller pegs its trade size in from L0 first.
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "order.bigUsdt", matches = "true")
+    public void testBigUsdtTrade() throws Exception {
+        final PQKey usdtIssuer = fixedKey(USDT_KEY_SEED);
+        final String usdtId = pqKeyHex(USDT_KEY_SEED);
+        final PQKey seller = fixedKey(BIG_USDT_SELLER_SEED);
+        final String bigId = NetworkParameters.BIGTANGLE_TOKENID_STRING;
+        final int bigDecimals = NetworkParameters.BIGTANGLE_DECIMAL;
+
+        int scale = bigDecimals + networkParameters.getOrderPriceShift(usdtId);
+        long raw = rawPrice(BIG_USDT_PRICE, BIG_USDT_AMOUNT, scale);
+        BigInteger cost = totalCost(raw, BIG_USDT_AMOUNT, scale);
+        long usdtDeposit = Math.max(USDT_PEG_IN, cost.longValueExact() + 1);
+        log.info("BIG/{}: {} sat BIG ({} BIG) @ {} USDT -> raw price {} (scale {}), cost {} USDT base units",
+                USDT_NAME, BIG_USDT_AMOUNT, BigDecimal.valueOf(BIG_USDT_AMOUNT, bigDecimals),
+                BIG_USDT_PRICE, raw, scale, cost);
+
+        createL0UsdtIfMissing(usdtIssuer, usdtId, usdtDeposit);
+        Token l0Usdt = getTokenAt(BRIDGE_L0_URL, usdtId);
+        assertNotNull(l0Usdt, USDT_NAME + " token " + usdtId + " should be created on L0");
+        assertEquals(USDT_DECIMALS, l0Usdt.getDecimals(),
+                USDT_NAME + " L0 decimals must be " + USDT_DECIMALS);
+        ensureL1Usdt(usdtIssuer, usdtId, cost);
+
+        // The seller needs the BIG it sells plus one order fee and a margin for
+        // the quote-side funding. L1 has no genesis BIG, so peg it in from L0.
+        BigInteger margin = Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(500));
+        ensureL1Big(seller, BigInteger.valueOf(BIG_USDT_AMOUNT)
+                .add(Coin.FEE_DEFAULT.getValue()).add(margin));
+        Wallet sellerWallet = Wallet.fromKeys(networkParameters, seller, contextRoot);
+
+        if (totalBc(usdtIssuer).compareTo(margin) < 0) {
+            payBigTo(sellerWallet, usdtIssuer, margin, null);
+        }
+        waitForConfirmedBc(usdtIssuer);
+        assertTrue(tokenBalance(usdtIssuer, usdtId).compareTo(cost) >= 0,
+                USDT_NAME + " buyer should hold at least " + cost + " wrapped base units, holds "
+                        + tokenBalance(usdtIssuer, usdtId));
+
+        Wallet buyerWallet = Wallet.fromKeys(networkParameters, usdtIssuer, contextRoot);
+        HashMap<String, Object> requestParam = new HashMap<>();
+        int stale = ordersForPair(requestParam, bigId, usdtId).size();
+        BigInteger sellerUsdtBaseline = tokenBalance(seller, usdtId);
+        BigInteger buyerBigBaseline = totalBc(usdtIssuer);
+        log.info("BIG/{} baselines: seller USDT {}, buyer BIG {}, {} stale order(s)",
+                USDT_NAME, sellerUsdtBaseline, buyerBigBaseline, stale);
+
+        placeSell(sellerWallet, bigId, usdtId, requestParam, 1, 1, BIG_USDT_AMOUNT, raw);
+        assertTrue(waitFor(() -> ordersForPair(requestParam, bigId, usdtId).size() > stale, 90),
+                "BIG/" + USDT_NAME + " sell should be open before the buy");
+        awaitSpendable(buyerWallet, usdtId, cost);
+        Thread.sleep(ORDER_STAGGER_MS);
+        placeBuy(usdtIssuer, buyerWallet, bigId, usdtId, BIG_USDT_AMOUNT, raw, 1, 1);
+
+        assertTrue(waitFor(() -> ordersForPair(requestParam, bigId, usdtId).size() <= stale, 180),
+                "BIG/" + USDT_NAME + " order should match, still open: "
+                        + ordersForPair(requestParam, bigId, usdtId).size() + " (stale " + stale + ")");
+        // The BIG buyer pays the order fee from the BIG it receives, so the net
+        // increase is one FEE_DEFAULT below the offered amount.
+        BigInteger buyerBigExpected = buyerBigBaseline.add(BigInteger.valueOf(BIG_USDT_AMOUNT))
+                .subtract(Coin.FEE_DEFAULT.getValue());
+        assertTrue(waitFor(() -> totalBc(usdtIssuer).compareTo(buyerBigExpected) >= 0, 90),
+                USDT_NAME + " buyer should receive " + BIG_USDT_AMOUNT + " sat BIG net of the "
+                        + Coin.FEE_DEFAULT.getValue() + " sat order fee, holds "
+                        + totalBc(usdtIssuer) + " (baseline " + buyerBigBaseline + ")");
+        assertTrue(waitFor(() -> tokenBalance(seller, usdtId)
+                .compareTo(sellerUsdtBaseline.add(cost)) >= 0, 90),
+                "BIG seller should receive " + cost + " " + USDT_NAME + " base units, holds "
+                        + tokenBalance(seller, usdtId) + " (baseline " + sellerUsdtBaseline + ")");
+        log.info("BIG/{} matched: seller USDT {} -> {}, buyer BIG {} -> {}", USDT_NAME,
+                sellerUsdtBaseline, tokenBalance(seller, usdtId), buyerBigBaseline,
+                totalBc(usdtIssuer));
     }
 
     /**
