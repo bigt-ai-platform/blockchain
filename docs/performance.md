@@ -476,6 +476,14 @@ queries now match `chainlength < 0`, so previously parked blocks are reset to
 `solid=0` once, re-validated, and their transactions enter the recovery path
 above.
 
+Validation of the 300 TPS figure (same day, local 8-core host,
+`ConfirmedPaymentBenchmark`, 10k tx / 20 clients / 12 s slots, fresh
+PostgreSQL): **10,000/10,000 confirmed**, submit **481.7 tx/s**, CONFIRMED
+**304.1 tx/s** (peak sustained 304.1, 10,000 in 32.9 s). This is the workload
+behind the "~300 TPS" number: a 10k-tx backlog, not a 100-tx burst. The
+production 100-tx run's 3.9 tx/s is the same chain at 10 s slots with only
+100 tx (≈2.5 slots), so it measures latency, not throughput.
+
 Rollout status (2026-10-31): `0.6.113` → `0.6.114` (sealed-guard bypass) →
 `0.6.115` (negative-chainlength rehabilitation) are live on all three L0
 nodes. A post-0.6.114 100-tx burst confirmed **100/100** in 25.8 s (p50 10.4 s,
