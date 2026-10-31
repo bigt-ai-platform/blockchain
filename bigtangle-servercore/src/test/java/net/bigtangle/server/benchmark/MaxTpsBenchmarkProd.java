@@ -391,8 +391,12 @@ public class MaxTpsBenchmarkProd {
         return total;
     }
 
-    /** Largest confirmed BIG coins covering {@code needSat}, descending. */
-    private static List<FreeStandingTransactionOutput> largestBigCoins(Wallet wallet, long needSat)
+    /**
+     * Largest confirmed BIG coins covering {@code needSat}, descending, capped
+     * at {@code maxInputs} so a batch never falls back to hundreds of dust
+     * inputs (which made a multi-MB funding tx and tripped server.maxTxBytes).
+     */
+    private static List<FreeStandingTransactionOutput> largestBigCoins(Wallet wallet, long needSat, int maxInputs)
             throws Exception {
         List<FreeStandingTransactionOutput> cands = wallet.calculateAllSpendCandidates(null, false);
         cands.removeIf(c -> {
@@ -407,7 +411,7 @@ public class MaxTpsBenchmarkProd {
         for (FreeStandingTransactionOutput c : cands) {
             selected.add(c);
             sum += c.getUTXO().getValue().getValue().longValue();
-            if (sum >= needSat) {
+            if (sum >= needSat || selected.size() >= maxInputs) {
                 break;
             }
         }
@@ -457,14 +461,25 @@ public class MaxTpsBenchmarkProd {
             // Use the LARGEST confirmed source coins, not every small UTXO:
             // the default wallet selection can pull hundreds of inputs into a
             // 400-payout funding tx, making it multi-MB and tripping the
-            // 1 MiB transaction-admission cap on validator-run nodes.
-            List<FreeStandingTransactionOutput> coins = largestBigCoins(wallet, chunkNeed);
-            if (coins.isEmpty()) {
-                throw new IllegalStateException("source wallet has no spendable BIG for a "
-                        + chunkNeed + " sat funding batch");
+            // 1 MiB transaction-admission cap on validator-run nodes. If the
+            // previous batch's change has not solidified yet, WAIT for it
+            // instead of falling back to hundreds of dust inputs.
+            List<FreeStandingTransactionOutput> coins = null;
+            long coinsSum = 0;
+            long coinsDeadline = System.currentTimeMillis() + 5 * 60 * 1000L;
+            while (System.currentTimeMillis() < coinsDeadline) {
+                coins = largestBigCoins(wallet, chunkNeed, 20);
+                coinsSum = coins.stream()
+                        .mapToLong(c -> c.getUTXO().getValue().getValue().longValue()).sum();
+                if (coinsSum >= chunkNeed) {
+                    break;
+                }
+                Thread.sleep(3000);
             }
-            long coinsSum = coins.stream()
-                    .mapToLong(c -> c.getUTXO().getValue().getValue().longValue()).sum();
+            if (coins == null || coinsSum < chunkNeed) {
+                throw new IllegalStateException("source wallet has no large-enough spendable BIG for a "
+                        + chunkNeed + " sat funding batch (best 20-input sum " + coinsSum + ")");
+            }
             log.info("  funding batch coins={} sum={} need={}", coins.size(), coinsSum, chunkNeed);
             wallet.payToList(null, pay, NetworkParameters.BIGTANGLE_TOKENID, "bench-fund", coins);
             log.info("  funded wallets {}-{} ({} x {} sat)", from, to - 1, pay.size(), amountSat);
