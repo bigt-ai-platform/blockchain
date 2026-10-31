@@ -50,6 +50,19 @@ public class MempoolDedupTest {
      * that bypasses batch block count/byte grouping; reject it at admission so
      * a small validator cannot be forced to materialize a 10–16 MB transaction.
      */
+    /** Public validator default: 250 tx per batch block. */
+    @Test
+    public void testBatchGroupsUseValidatorSize() {
+        List<Transaction> txs = new java.util.ArrayList<>();
+        for (int i = 0; i < 500; i++) {
+            txs.add(newTx());
+        }
+        List<List<Transaction>> groups = BlockSaveService.groupBySize(txs);
+        assertEquals(2, groups.size(), "500 txs at the 250 default must split into two blocks");
+        assertEquals(250, groups.get(0).size());
+        assertEquals(250, groups.get(1).size());
+    }
+
     @Test
     public void testOversizedTransactionRejected() {
         MempoolService mempool = new MempoolService();
