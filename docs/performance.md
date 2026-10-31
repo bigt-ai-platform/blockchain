@@ -494,6 +494,13 @@ the confirmation tail never drained. Identity now compares the full configured
 `serverurl`; requester discovery is peers-only when no self URL is set. This is
 also the recovery path that made rolling restarts heal instead of wedging.
 
+A second gap sat behind it: `requestMissingReferenced` treated every hash
+present in `ChainBlockQueue` as locally present. A queued parent whose own
+predecessor is absent cannot be expanded from the store, so the deeper missing
+ancestor was never requested and the queue deferred forever. Only a block in
+the block store now counts as present; a queued-but-unstored parent is fetched
+from a peer and walked in the next pass.
+
 Rollout status (2026-10-31): `0.6.113` → `0.6.114` (sealed-guard bypass) →
 `0.6.115` (negative-chainlength rehabilitation) are live on all three L0
 nodes. A post-0.6.114 100-tx burst confirmed **100/100** in 25.8 s (p50 10.4 s,

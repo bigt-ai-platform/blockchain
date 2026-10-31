@@ -636,18 +636,6 @@ public class SyncBlockService {
 		// hashes go straight into the missing set (their own ancestors are
 		// picked up after they arrive, in a later round).
 		Set<Sha256Hash> missing = new LinkedHashSet<>();
-		// Locally PENDING bytes count as present: a queued beacon's parent is
-		// often itself queued (connect is head-of-line). Listing it as missing
-		// made every cycle re-fetch identical hashes from peers while the real
-		// blocker was the connect order.
-		Set<Sha256Hash> queuedLocal = new HashSet<>();
-		try {
-			for (net.bigtangle.server.data.ChainBlockQueue cbq : store.selectChainblockqueue(false, 10_000)) {
-				queuedLocal.add(Sha256Hash.wrap(cbq.getHash()));
-			}
-		} catch (Exception e) {
-			log.debug("queued-hash scan failed: {}", e.getMessage());
-		}
 		// BFS through the LOCAL DAG: a queued beacon's referenced blocks may be
 		// present but unsolid because one of THEIR predecessors is absent.
 		// Without expanding requirements recursively, a single deep hole
@@ -666,7 +654,7 @@ public class SyncBlockService {
 				Sha256Hash prev = ri.getPrevRewardHash();
 				int guard = 0;
 				while (prev != null && guard++ < 10000) {
-					if (confirmedReward(store, prev) || queuedLocal.contains(prev) || visited.contains(prev)) {
+					if (confirmedReward(store, prev) || visited.contains(prev)) {
 						break;
 					}
 					Block local = blockService.getBlock(prev, store);
@@ -678,9 +666,7 @@ public class SyncBlockService {
 						// that were already stored, so a cold-start replay
 						// re-fetched the 578 KB cross-chain genesis every
 						// cycle forever (2026-09-28 social resync livelock).
-						if (!queuedLocal.contains(prev)) {
-							missing.add(prev);
-						}
+						missing.add(prev);
 						break;
 					}
 					if (visited.add(prev)) {
@@ -691,9 +677,7 @@ public class SyncBlockService {
 				for (Sha256Hash h : ri.getBlocks()) {
 					Block local = blockService.getBlock(h, store);
 					if (local == null) {
-						if (!queuedLocal.contains(h)) {
-							missing.add(h);
-						}
+						missing.add(h);
 					} else if (visited.add(h)) {
 						expand.push(h);
 					}
@@ -711,9 +695,7 @@ public class SyncBlockService {
 					}
 					Block local = blockService.getBlock(parent, store);
 					if (local == null) {
-						if (!queuedLocal.contains(parent)) {
-							missing.add(parent);
-						}
+						missing.add(parent);
 					} else if (visited.add(parent)) {
 						expand.push(parent);
 					}
@@ -737,9 +719,13 @@ public class SyncBlockService {
 					}
 					Block reqLocal = blockService.getBlock(req, store);
 					if (reqLocal == null) {
-						if (!queuedLocal.contains(req)) {
-							missing.add(req);
-						}
+						// Do NOT treat a ChainBlockQueue row as locally
+						// present: its bytes may be queued while its own
+						// predecessor is absent, so the BFS cannot expand
+						// through it and the real ancestor is never fetched.
+						// Fetch the queued hash from a peer; after it arrives
+						// the next pass walks its requirements.
+						missing.add(req);
 					} else if (visited.add(req)) {
 						expand.push(req);
 					}
@@ -790,14 +776,12 @@ public class SyncBlockService {
 						}
 						Block reqLocal = blockService.getBlock(req, store);
 						if (reqLocal == null) {
-							// Same rule as the pre-fetch walk: bytes already
-							// pending locally count as present. Re-listing a
-							// queued hash made every round re-download blocks we
-							// already hold while the real blocker was connect
-							// order, burning the round budget on no progress.
-							if (!queuedLocal.contains(req)) {
-								missing.add(req);
-							}
+							// Same rule as the pre-fetch walk: only a block in
+							// the STORE counts as present. A ChainBlockQueue
+							// row whose bytes are not stored cannot be expanded
+							// and must be fetched from a peer, or its missing
+							// ancestor is never discovered.
+							missing.add(req);
 						} else if (visited.add(req)) {
 							expand.push(req);
 						}
