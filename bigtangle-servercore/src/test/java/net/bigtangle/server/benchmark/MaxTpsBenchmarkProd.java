@@ -360,6 +360,29 @@ public class MaxTpsBenchmarkProd {
         return total;
     }
 
+    /** Largest confirmed BIG coins covering {@code needSat}, descending. */
+    private static List<FreeStandingTransactionOutput> largestBigCoins(Wallet wallet, long needSat)
+            throws Exception {
+        List<FreeStandingTransactionOutput> cands = wallet.calculateAllSpendCandidates(null, false);
+        cands.removeIf(c -> {
+            UTXO u = c.getUTXO();
+            return u == null || u.getValue() == null || u.getValue().getTokenid() == null
+                    || !Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid());
+        });
+        cands.sort((a, b) -> b.getUTXO().getValue().getValue()
+                .compareTo(a.getUTXO().getValue().getValue()));
+        List<FreeStandingTransactionOutput> selected = new ArrayList<>();
+        long sum = 0;
+        for (FreeStandingTransactionOutput c : cands) {
+            selected.add(c);
+            sum += c.getUTXO().getValue().getValue().longValue();
+            if (sum >= needSat) {
+                break;
+            }
+        }
+        return selected;
+    }
+
     /**
      * Pay {@code amountSat} to each benchmark wallet from a funded source wallet.
      *
@@ -400,7 +423,19 @@ public class MaxTpsBenchmarkProd {
             while (sourceBc(base, params, source) < chunkNeed && System.currentTimeMillis() < chunkDeadline) {
                 Thread.sleep(3000);
             }
-            wallet.payToList(null, pay, NetworkParameters.BIGTANGLE_TOKENID, "bench-fund");
+            // Use the LARGEST confirmed source coins, not every small UTXO:
+            // the default wallet selection can pull hundreds of inputs into a
+            // 400-payout funding tx, making it multi-MB and tripping the
+            // 1 MiB transaction-admission cap on validator-run nodes.
+            List<FreeStandingTransactionOutput> coins = largestBigCoins(wallet, chunkNeed);
+            if (coins.isEmpty()) {
+                throw new IllegalStateException("source wallet has no spendable BIG for a "
+                        + chunkNeed + " sat funding batch");
+            }
+            long coinsSum = coins.stream()
+                    .mapToLong(c -> c.getUTXO().getValue().getValue().longValue()).sum();
+            log.info("  funding batch coins={} sum={} need={}", coins.size(), coinsSum, chunkNeed);
+            wallet.payToList(null, pay, NetworkParameters.BIGTANGLE_TOKENID, "bench-fund", coins);
             log.info("  funded wallets {}-{} ({} x {} sat)", from, to - 1, pay.size(), amountSat);
             Thread.sleep(4000);
         }
