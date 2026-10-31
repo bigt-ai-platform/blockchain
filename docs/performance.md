@@ -476,10 +476,14 @@ queries now match `chainlength < 0`, so previously parked blocks are reset to
 `solid=0` once, re-validated, and their transactions enter the recovery path
 above.
 
-After the next rollout, re-run the burst with a fresh DB or a funded source:
-the expected shape is all txs confirmed in 2–4 slots, with the fast-path
-submit number (~1–2k tx/s) and the slot-relative confirmation number reported
-separately.
+Rollout status (2026-10-31): `0.6.113` → `0.6.114` (sealed-guard bypass) →
+`0.6.115` (negative-chainlength rehabilitation) are live on all three L0
+nodes. A post-0.6.114 100-tx burst confirmed **100/100** in 25.8 s (p50 10.4 s,
+submit 403 tx/s); the 0.6.115 sweep also re-queued a previously parked tx
+(`a381d8…`). Bursts from before the fix that are now more than the ~40-block
+rehabilitation window below the head (the 342 BATCHED / 866 DROPPED rows from
+the 17:35 and 06:07 runs) are not retroactively re-swept, so their outputs
+remain locked; future invalidations inside the window are recovered.
 
 ## Reproducing
 
