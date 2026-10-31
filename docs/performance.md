@@ -494,6 +494,13 @@ the confirmation tail never drained. Identity now compares the full configured
 `serverurl`; requester discovery is peers-only when no self URL is set. This is
 also the recovery path that made rolling restarts heal instead of wedging.
 
+A third gap: when a negative-chainlength block was rejected by
+`checkBestExecutionChain`, the sweep only counted `skipChain` and never
+reconciled its transactions. They stayed `BATCHED` on the dead branch forever
+(measured 4,347 txs after a 6k prod burst). The sweep now calls
+`reconcileInvalidatedBlock` once per such block (excluding same-sweep duplicate
+siblings), re-queuing the unique txs.
+
 A second gap sat behind it: `requestMissingReferenced` treated every hash
 present in `ChainBlockQueue` as locally present. A queued parent whose own
 predecessor is absent cannot be expanded from the store, so the deeper missing

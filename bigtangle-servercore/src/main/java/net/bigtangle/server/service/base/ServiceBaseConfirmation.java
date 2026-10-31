@@ -552,6 +552,15 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			java.util.concurrent.ConcurrentHashMap.newKeySet();
 
 	/**
+	 * Negative-chainlength blocks already reconciled after the sweep rejected
+	 * them for best-execution-chain reasons. Their unique transactions are
+	 * re-queued once; without this they stayed BATCHED on the dead branch
+	 * forever (measured 4,347 txs after a 6k prod burst).
+	 */
+	protected final java.util.Set<Sha256Hash> bestExecutionReconciled =
+			java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+	/**
 	 * Reference-set bounds for one beacon proposal. Without them the sweep
 	 * cost grows with backlog depth (load+conflict per candidate), stretching
 	 * cycles to tens of seconds and starving slots — measured as multi-second
@@ -768,6 +777,17 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					checked = checked && checkBestExecutionChain(wrap.getBlock(), store);
 					if (!checked) {
 						skipChain++;
+						// A block already on a dead branch will never be
+						// referenced. Its unique transactions must go back to
+						// the mempool, not sit BATCHED on that block forever.
+						// Same-sweep duplicate siblings are excluded: they are
+						// intentionally resolved by the deadlock-break winner.
+						if (!duplicatePoint && !conflictParked.contains(hash)
+								&& wrap.getBlockEvaluation() != null
+								&& wrap.getBlockEvaluation().getChainlength() < 0
+								&& bestExecutionReconciled.add(hash)) {
+							reconcileInvalidatedBlock(wrap, store);
+						}
 					}
 				}
 				conflictMs += System.currentTimeMillis() - t2;
