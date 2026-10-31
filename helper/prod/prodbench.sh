@@ -179,7 +179,11 @@ if [ "$RUN_LOCAL" = "1" ]; then
     # maven in place (no SSH, no reactor install on a remote host).
     info "running MaxTpsBenchmarkProd locally against ${SEED}"
     set +e
-    ( cd "$ROOT" && mvn test -pl bigtangle-servercore -Dtest="${TEST_CLASS}" ${MVN_ARGS} 2>&1 ) | tee /tmp/prodbench.out
+    # -am keeps the reactor modules (bigtangle-core/bridge) on the current
+    # version; without it a fresh release bump tries to resolve them from Maven
+    # Central until someone runs `mvn install`.
+    ( cd "$ROOT" && mvn test -pl bigtangle-servercore -am -Dtest="${TEST_CLASS}" \
+        -Dsurefire.failIfNoSpecifiedTests=false ${MVN_ARGS} 2>&1 ) | tee /tmp/prodbench.out
     MVN_EXIT=${PIPESTATUS[0]}
     set -e
 fi

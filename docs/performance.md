@@ -469,6 +469,13 @@ confirmed-twin check still runs first), and the reconcile path uses it. The
 integration test `testReSubmitFromInvalidBlockBypassesSealedGuard` covers the
 sealed `BATCHED` case.
 
+A third gap kept even those blocks invisible to retry: the rehabilitation
+query matched `chainlength = -1`, while conflict invalidation stores
+`-<conflict chainlength>` (e.g. `-10059`). The invalid/deferred non-chain
+queries now match `chainlength < 0`, so previously parked blocks are reset to
+`solid=0` once, re-validated, and their transactions enter the recovery path
+above.
+
 After the next rollout, re-run the burst with a fresh DB or a funded source:
 the expected shape is all txs confirmed in 2–4 slots, with the fast-path
 submit number (~1–2k tx/s) and the slot-relative confirmation number reported

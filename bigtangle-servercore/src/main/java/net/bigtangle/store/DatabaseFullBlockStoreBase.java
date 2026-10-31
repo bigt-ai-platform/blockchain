@@ -260,8 +260,11 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	 * rehabilitation so a block that failed one re-validation during a reorg
 	 * gets another chance instead of starving forever.
 	 */
+	// chainlength < 0, not = -1: conflict invalidation stores -<conflict
+	// chainlength> (e.g. -10059), so an equality filter never re-offered those
+	// blocks and their transactions stayed BATCHED on the dead branch forever.
 	protected final String SELECT_INVALID_NONCHAIN_HASHES_SQL = "SELECT hash "
-			+ "FROM blocks WHERE chainlength = -1 AND confirmed = false AND solid = -1 AND height >= ? "
+			+ "FROM blocks WHERE chainlength < 0 AND confirmed = false AND solid = -1 AND height >= ? "
 			+ "ORDER BY height DESC LIMIT ?";
 
 	/**
@@ -273,7 +276,7 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	 * token creation) never confirms on any node.
 	 */
 	protected final String SELECT_DEFERRED_NONCHAIN_HASHES_SQL = "SELECT hash "
-			+ "FROM blocks WHERE chainlength = -1 AND confirmed = false AND solid = 0 "
+			+ "FROM blocks WHERE chainlength < 0 AND confirmed = false AND solid = 0 "
 			+ "AND blocktype <> 'BLOCKTYPE_BEACON' AND height >= ? "
 			+ "ORDER BY height DESC LIMIT ?";
 
