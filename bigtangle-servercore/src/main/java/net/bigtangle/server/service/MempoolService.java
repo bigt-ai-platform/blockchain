@@ -205,6 +205,26 @@ public class MempoolService {
         } catch (Exception e) {
             log.warn("reSubmit status check failed for tx {}, proceeding", tx.getHash(), e);
         }
+        reSubmitUnsealed(tx, store);
+    }
+
+    /**
+     * Re-admit a transaction from a batch block the caller has already proven
+     * invalid (negative chainlength / parked by conflict detection). Its status
+     * still points at that block and is therefore {@code BATCHED}, which the
+     * sealed guard in {@link #reSubmit} refuses. The caller must have verified
+     * that the transaction has no confirmed twin; skipping the guard is safe
+     * and keeps the status untouched (it is rewritten when the tx is batched
+     * again or confirmed).
+     */
+    public void reSubmitFromInvalidBlock(Transaction tx, BlockStoreInterface store) {
+        if (isPending(tx.getHash())) {
+            return;
+        }
+        reSubmitUnsealed(tx, store);
+    }
+
+    private void reSubmitUnsealed(Transaction tx, BlockStoreInterface store) {
         releaseOutpoints(tx);
         checkMempoolConflicts(tx);
         verifyTransaction(tx, store, false);

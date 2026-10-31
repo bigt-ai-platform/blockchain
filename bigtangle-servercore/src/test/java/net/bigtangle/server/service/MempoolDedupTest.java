@@ -110,7 +110,7 @@ public class MempoolDedupTest {
         private final List<Transaction> requeued = new java.util.ArrayList<>();
 
         @Override
-        public void reSubmit(Transaction tx, BlockStoreInterface store) {
+        public void reSubmitFromInvalidBlock(Transaction tx, BlockStoreInterface store) {
             requeued.add(tx);
         }
     }

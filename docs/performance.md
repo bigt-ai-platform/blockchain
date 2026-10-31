@@ -458,9 +458,20 @@ Fix (source, pending rollout):
   reproduces the manual-construction path and asserts the tx is re-queued
   rather than marked `DROPPED`.
 
-After rollout, re-run the 1000-tx burst with a fresh DB or a funded source:
-the expected shape is 1000/1000 confirmed in 2–4 slots, with the fast-path
-submit number (~2k tx/s) and the slot-relative confirmation number reported
+**Follow-up found on the 0.6.113 rollout:** the null-field fix was necessary
+but not sufficient. After the invalidation the transaction status still
+points at the invalid block and reads `BATCHED`, so `reSubmit`'s sealed guard
+refused to re-admit it (the caller treated the silent return as success). A
+450-tx post-rollout burst left 342 txs `BATCHED` on invalid block `aec47c1a…`
+and only 108 confirmed. `MempoolService.reSubmitFromInvalidBlock()` now skips
+the sealed guard for a block the caller has already proven invalid (the
+confirmed-twin check still runs first), and the reconcile path uses it. The
+integration test `testReSubmitFromInvalidBlockBypassesSealedGuard` covers the
+sealed `BATCHED` case.
+
+After the next rollout, re-run the burst with a fresh DB or a funded source:
+the expected shape is all txs confirmed in 2–4 slots, with the fast-path
+submit number (~1–2k tx/s) and the slot-relative confirmation number reported
 separately.
 
 ## Reproducing

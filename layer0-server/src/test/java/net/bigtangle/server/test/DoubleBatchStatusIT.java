@@ -244,6 +244,42 @@ public class DoubleBatchStatusIT extends AbstractIntegrationTest {
 	}
 
 	/**
+	 * Conflict-park recovery: the tx status still points at the invalidated
+	 * block and reads BATCHED, so the sealed guard in reSubmit refuses it. The
+	 * dedicated invalid-block entry point must bypass that guard and re-admit
+	 * the tx (the caller has already proven the container block invalid).
+	 */
+	@Test
+	public void testReSubmitFromInvalidBlockBypassesSealedGuard() throws Exception {
+		Transaction tx = buildSpendTx("invalid-block-recovery");
+		Sha256Hash txHash = tx.getHash();
+
+		BlockStoreInterface bs = storeService.getStore();
+		try {
+			Block base = tipsService.getValidatedBlockPair(store).getLeft().getBlock();
+			Block invalid = Block.createBlock(networkParameters, base, base);
+			invalid.addTransaction(tx);
+			blockSaveService.saveBatchBlock(invalid, bs);
+		} finally {
+			bs.close();
+		}
+		assertEquals(TransactionStatus.BATCHED, store.getTransactionStatus(txHash).getStatus(),
+				"the tx must look sealed on the batch block");
+
+		int before = mempoolService.size();
+		mempoolService.reSubmit(tx, store);
+		assertEquals(before, mempoolService.size(),
+				"plain reSubmit must refuse a BATCHED status, even on an invalid block");
+
+		mempoolService.reSubmitFromInvalidBlock(tx, store);
+		assertEquals(before + 1, mempoolService.size(),
+				"invalid-block recovery must bypass the sealed guard and re-admit the tx");
+		assertTrue(mempoolService.getPending().stream().anyMatch(t -> t.getHash().equals(txHash)),
+				"the recovered tx must be pending");
+		mempoolService.drainAll();
+	}
+
+	/**
 	 * Re-admission fix: reSubmit (reorg recovery) must refuse a tx still sealed
 	 * in a live block and only re-admit it once that block is dropped. Uses the
 	 * persistent tx status, so it holds across restarts, unlike the in-memory

@@ -1142,7 +1142,10 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 							// drain (its inputs are spent) and must keep its
 							// CONFIRMED status; a genuinely orphaned one gets
 							// BATCHED/CONFIRMED when the node batches it again.
-							pool.reSubmit(tx, store);
+							// Use the invalid-block entry point: the status still
+							// points at this (invalid) block and is BATCHED, which
+							// reSubmit's sealed guard would refuse.
+							pool.reSubmitFromInvalidBlock(tx, store);
 							requeued = true;
 							logger.debug("reconcileInvalidatedBlock: tx {} re-queued from invalid block {}",
 									tx.getHash(), block.getHash());
