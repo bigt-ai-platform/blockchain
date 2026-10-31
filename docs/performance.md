@@ -496,10 +496,17 @@ also the recovery path that made rolling restarts heal instead of wedging.
 
 A third gap: when a negative-chainlength block was rejected by
 `checkBestExecutionChain`, the sweep only counted `skipChain` and never
-reconciled its transactions. They stayed `BATCHED` on the dead branch forever
-(measured 4,347 txs after a 6k prod burst). The sweep now calls
-`reconcileInvalidatedBlock` once per such block (excluding same-sweep duplicate
-siblings), re-queuing the unique txs.
+reconciled its transactions. The sweep now calls `reconcileInvalidatedBlock`
+once per such block (excluding same-sweep duplicate siblings), re-queuing the
+unique txs.
+
+**Status-table note:** `transactionstatus` rows can remain `BATCHED` after the
+container block confirmed — the confirm path intentionally does not write
+`CONFIRMED` (commit `a8fda429b`); `getTransactionStatus` derives it from the
+block's confirmed flag. The 4,347 `BATCHED` rows after the 6k run were exactly
+this: the blocks were confirmed and the API reported **4,933/5,000 CONFIRMED**
+(p50 26 s, p95 624 s, max 3,033 s), with 67 still in the mempool. Do not treat
+the raw status table as an on-chain backlog.
 
 A second gap sat behind it: `requestMissingReferenced` treated every hash
 present in `ChainBlockQueue` as locally present. A queued parent whose own
