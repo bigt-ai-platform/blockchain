@@ -5,7 +5,7 @@
 	<parent>
 		<artifactId>bigtangle</artifactId>
 		<groupId>net.bigtangle</groupId>
-		<version>0.6.112</version>
+		<version>0.6.113</version>
 	</parent>
 	<artifactId>l1-contract-server</artifactId>
 	<packaging>jar</packaging>
