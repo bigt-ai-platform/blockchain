@@ -82,6 +82,15 @@ public class MempoolService {
 
     private static final Logger log = LoggerFactory.getLogger(MempoolService.class);
 
+    /**
+     * Local admission cap for one client transaction. The consensus block
+     * limit is much larger, but a single transaction with thousands of
+     * outputs (e.g. a 10k-wallet funding tx) is one indivisible object that
+     * bypasses the batch-block count/byte grouping and can OOM a small
+     * validator. 1 MiB is well above normal payments/token creation.
+     */
+    private static final int MAX_TRANSACTION_BYTES = Integer.getInteger("server.maxTxBytes", 1024 * 1024);
+
     @Autowired
     private StoreService storeService;
 
@@ -152,7 +161,23 @@ public class MempoolService {
         }
     }
 
+    /** Reject one indivisible oversized transaction before it reaches a block. */
+    private void checkTransactionSize(Transaction tx) {
+        if (MAX_TRANSACTION_BYTES <= 0) {
+            return;
+        }
+        // bitcoinSerialize() measures the actual payload (including memo/data);
+        // getMessageSize() can still hold the pre-setData length for a locally
+        // built transaction.
+        int size = tx.bitcoinSerialize().length;
+        if (size > MAX_TRANSACTION_BYTES) {
+            throw new VerificationException("Transaction too large: " + size
+                    + " bytes (max " + MAX_TRANSACTION_BYTES + ")");
+        }
+    }
+
     public void submitTransaction(Transaction tx) {
+        checkTransactionSize(tx);
         checkCapacity();
         // checkAndAdd returns false for a duplicate resubmission (already seen
         // this run, e.g. a client retry or a self-delivered gossip/kafka copy).
@@ -225,6 +250,7 @@ public class MempoolService {
     }
 
     private void reSubmitUnsealed(Transaction tx, BlockStoreInterface store) {
+        checkTransactionSize(tx);
         releaseOutpoints(tx);
         checkMempoolConflicts(tx);
         verifyTransaction(tx, store, false);
@@ -288,6 +314,7 @@ public class MempoolService {
         List<Transaction> added = new ArrayList<>();
         try {
             for (Transaction tx : txs) {
+                checkTransactionSize(tx);
                 checkCapacity();
                 // Only fresh transactions are queued (see submitTransaction);
                 // a duplicate in the batch must not be drained twice.

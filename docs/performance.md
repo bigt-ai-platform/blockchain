@@ -493,6 +493,28 @@ rehabilitation window below the head (the 342 BATCHED / 866 DROPPED rows from
 the 17:35 and 06:07 runs) are not retroactively re-swept, so their outputs
 remain locked; future invalidations inside the window are recovered.
 
+### Validator-run block sizing (2026-10-31)
+
+Public/user-run validators must not be sized for a 31 GB benchmark host. The
+defaults are now conservative:
+
+| Knob | Default | Why |
+|---|---|---|
+| `batch.txPerBlock` | **250** | ~1.3–1.8 MB per block at 5–7 KB/PQ tx |
+| `batch.maxBlockBytes` | **2 MiB** | hard byte ceiling; protects 2–4 GB nodes |
+| `batch.minTx` | **250** | drain one small block per 2 s instead of a 2000-tx burst |
+| `batch.maxBatchAgeMs` | 2000 | keep the 10 s slot fed with small blocks |
+| `server.maxTxBytes` | **1 MiB** | one indivisible tx with thousands of outputs bypasses block grouping |
+
+The 10k prod run proved the old defaults were unsafe: 2,000-tx blocks were
+10–14 MB and a single 10k-output funding transaction was 16.4 MB. That drove
+the 3 GB hk1 node into GC thrash and stalled the mesh. Operators with ≥8 GB
+validators may raise `batch.txPerBlock`/`batch.maxBlockBytes` (e.g. 500 /
+4 MiB) explicitly, but 250 / 2 MiB is the recommended public default. The
+consensus `MAX_DEFAULT_BLOCK_SIZE` stays 20 MB because historical blocks above
+the new batch cap already exist on-chain; lowering it would reject valid
+history.
+
 ## Reproducing
 
 ### Single node (embedded, ConfirmedPaymentBenchmark)
@@ -553,6 +575,8 @@ are misleading because unconnected DAG writes land in `outputs` immediately.
 Relevant tunables: `-Dbench.tx` / `-Dbench.clients` / `-Dbench.batch` /
 `-Dbench.rate` (benchmark), `-Dbatch.minTx` / `-Dbatch.maxBatchAgeMs` /
 `-Dbatch.maxConnectQueueDepth` (mempool drain + backpressure),
+`-Dbatch.txPerBlock` / `-Dbatch.maxBlockBytes` (block size; defaults 250 / 2 MiB),
+`-Dserver.maxTxBytes` (single-transaction admission cap; default 1 MiB),
 `-Dpos.slotIntervalMs` / `-Dpos.warmupSlots` (cadence; warmup default 0),
 `server.mempoolMaxTx` (admission cap), `-Ddb.pool.mainMaxSize` /
 `-Ddb.pool.posMaxSize` (connection pools), `net.bigtangle.pq.dualActivationHeight`

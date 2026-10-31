@@ -81,7 +81,11 @@ public class BlockSaveService {
 	protected org.springframework.beans.factory.ObjectProvider<StakeService> stakeServiceProvider;
 	private static final Logger logger = LoggerFactory.getLogger(BlockSaveService.class);
 
-	public static int BATCH_TX_PER_BLOCK = Integer.getInteger("batch.txPerBlock", 2000); // adjustable for testing
+	// Public/validator-run defaults: keep each block small enough for a
+	// modest (2–4 GB) validator. 250 PQ-signed txs are roughly 1.3–1.8 MB;
+	// the old 2000-tx default produced 10–14 MB blocks and OOM'd the 3 GB
+	// prod node. Operators with larger hosts can raise this explicitly.
+	public static int BATCH_TX_PER_BLOCK = Integer.getInteger("batch.txPerBlock", 250); // adjustable for testing
 	public static int BATCH_PARALLELISM = Math.max(8, Runtime.getRuntime().availableProcessors() * 2);
 	private static final ExecutorService parallelBatchPool = Executors.newFixedThreadPool(BATCH_PARALLELISM);
 
@@ -441,13 +445,13 @@ public class BlockSaveService {
 	}
 
 	/**
-	 * Hard ceiling for one batch block's serialized size. MAX_DEFAULT_BLOCK_SIZE
-	 * is 20 MB; keep a margin for the block header, the varint sizing error of
-	 * the optimal-encoding estimate, and the kafka envelope (32 MB producer /
-	 * broker limit). Every published block must be transportable, or peers
-	 * reject it with LargerThanMaxBlockSize and the mesh forks permanently.
+	 * Ceiling for one batch block's serialized size. The consensus hard limit
+	 * (MAX_DEFAULT_BLOCK_SIZE) is 20 MB, but a public validator network must
+	 * also fit the weakest expected node. Default to 2 MiB (~1.3–1.8 MB of
+	 * 250 PQ-signed txs) so a 2–4 GB validator never has to hold a 10–16 MB
+	 * block; operators with larger hosts may raise it explicitly.
 	 */
-	static final int MAX_BATCH_BLOCK_BYTES = Integer.getInteger("batch.maxBlockBytes", 16 * 1024 * 1024);
+	static final int MAX_BATCH_BLOCK_BYTES = Integer.getInteger("batch.maxBlockBytes", 2 * 1024 * 1024);
 
 	/**
 	 * Split drained transactions into batch-block groups bounded BOTH by

@@ -11,6 +11,7 @@ import net.bigtangle.core.Block;
 import net.bigtangle.core.BlockType;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.Transaction;
+import net.bigtangle.exception.VerificationException;
 import net.bigtangle.params.TestParams;
 import net.bigtangle.script.Script;
 import net.bigtangle.server.core.BlockWrap;
@@ -42,6 +43,20 @@ public class MempoolDedupTest {
                     }
                     throw new UnsupportedOperationException(method.getName());
                 });
+    }
+
+    /**
+     * A single transaction with thousands of outputs is one indivisible object
+     * that bypasses batch block count/byte grouping; reject it at admission so
+     * a small validator cannot be forced to materialize a 10–16 MB transaction.
+     */
+    @Test
+    public void testOversizedTransactionRejected() {
+        MempoolService mempool = new MempoolService();
+        Transaction tx = newTx();
+        tx.setData(new byte[2 * 1024 * 1024]);
+        assertThrows(VerificationException.class, () -> mempool.submitTransaction(tx));
+        assertEquals(0, mempool.size(), "oversized tx must not be queued");
     }
 
     @Test
