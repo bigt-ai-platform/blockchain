@@ -355,15 +355,16 @@ public class SyncBlockService {
 		// Never HTTP-ask ourselves: the caller already checked the local
 		// store, and a self-request queues behind this node's busy Tomcat
 		// workers (~1 s under repair load) for a block we just said we do
-		// not have. Only remote peers can help here. Peers are matched by
-		// port — unique per node in the mesh.
-		String ownPort = ":" + serverConfiguration.getPort();
+		// not have. Compare the FULL URL when the node has a configured
+		// serverurl. Do NOT use the port as identity: every node in the prod
+		// mesh listens on :8082, so a port-only check skipped every peer and
+		// a forked/lagging node could never fetch a missing beacon by hash.
 		List<String> re = requesterSeedDiscovery.getRequesters();
 		List<String> badserver = new ArrayList<>();
 		byte[] data = null;
 		for (String s : re) {
 			s = s == null ? null : s.trim();
-			if (s != null && !s.isEmpty() && !s.endsWith(ownPort) && !badserver(badserver, s)) {
+			if (s != null && !s.isEmpty() && !isSelfRequester(s) && !badserver(badserver, s)) {
 				HashMap<String, String> requestParam = new HashMap<String, String>();
 				requestParam.put("hashHex", Utils.HEX.encode(hash.getBytes()));
 				try {
@@ -381,6 +382,33 @@ public class SyncBlockService {
 			}
 		}
 		return data;
+	}
+
+	/**
+	 * True only when the requester URL is this node's own configured serverurl.
+	 * Port alone is not identity: the prod mesh runs every L0 node on :8082.
+	 */
+	private boolean isSelfRequester(String url) {
+		return isSelfRequester(url, serverConfiguration == null ? null : serverConfiguration.getServerurl());
+	}
+
+	static boolean isSelfRequester(String url, String own) {
+		if (url == null || url.trim().isEmpty()) {
+			return false;
+		}
+		if (own == null || own.trim().isEmpty()) {
+			// Requester discovery is peers-only when no self URL is configured.
+			return false;
+		}
+		String a = url.trim();
+		String b = own.trim();
+		while (a.endsWith("/")) {
+			a = a.substring(0, a.length() - 1);
+		}
+		while (b.endsWith("/")) {
+			b = b.substring(0, b.length() - 1);
+		}
+		return a.equalsIgnoreCase(b);
 	}
 
 	public boolean anyMatchConfirmedReward(Block block, List<TXReward> remotes) {
@@ -967,8 +995,6 @@ public class SyncBlockService {
 		List<Sha256Hash> list = new ArrayList<>(hashes);
 		// Never HTTP-ask ourselves (same rule as requestBlock): the local store
 		// was already checked and a self-request only burns a Tomcat worker.
-		// Peers are matched by port — unique per node in the mesh.
-		String ownPort = ":" + serverConfiguration.getPort();
 		List<String> re = requesterSeedDiscovery.getRequesters();
 		for (int from = 0; from < list.size(); from += HASHLIST_CHUNK) {
 			List<Sha256Hash> chunk = list.subList(from, Math.min(from + HASHLIST_CHUNK, list.size()));
@@ -980,7 +1006,7 @@ public class SyncBlockService {
 					break;
 				}
 				s = s == null ? null : s.trim();
-				if (s == null || s.isEmpty() || s.endsWith(ownPort)) {
+				if (s == null || s.isEmpty() || isSelfRequester(s)) {
 					continue;
 				}
 				HashMap<String, Object> requestParam = new HashMap<>();

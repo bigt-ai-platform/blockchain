@@ -484,6 +484,16 @@ behind the "~300 TPS" number: a 10k-tx backlog, not a 100-tx burst. The
 production 100-tx run's 3.9 tx/s is the same chain at 10 s slots with only
 100 tx (≈2.5 slots), so it measures latency, not throughput.
 
+**Fork/sync root cause (2026-10-31):** `SyncBlockService.requestBlock` and
+`requestBlocksByHashes` treated the local **port** as node identity and skipped
+every requester ending in that port. All prod L0 nodes listen on `:8082`, so a
+node that fell behind or landed on a minority fork never asked any peer for the
+missing beacon/block. It deferred forever (`Beacon isDirectlyMissing …
+dependency=absent-local`), the reference sweep accumulated `skipMissing`, and
+the confirmation tail never drained. Identity now compares the full configured
+`serverurl`; requester discovery is peers-only when no self URL is set. This is
+also the recovery path that made rolling restarts heal instead of wedging.
+
 Rollout status (2026-10-31): `0.6.113` → `0.6.114` (sealed-guard bypass) →
 `0.6.115` (negative-chainlength rehabilitation) are live on all three L0
 nodes. A post-0.6.114 100-tx burst confirmed **100/100** in 25.8 s (p50 10.4 s,

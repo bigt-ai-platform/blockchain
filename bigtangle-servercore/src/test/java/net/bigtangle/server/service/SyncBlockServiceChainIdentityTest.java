@@ -1,7 +1,9 @@
 package net.bigtangle.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 
@@ -32,6 +34,20 @@ class SyncBlockServiceChainIdentityTest {
 
         assertEquals(stored.getHash(),
                 SyncBlockService.genesisIdentity(mainnet, List.of(stored.bitcoinSerialize())));
+    }
+
+    /**
+     * The prod L0 mesh runs every node on :8082. Self-identity must compare the
+     * full URL, not the port: the old port check made every peer look like
+     * "self", so a forked/lagging node never fetched a missing block by hash.
+     */
+    @Test
+    void selfRequesterIdentityIsNotTheSharedPort() {
+        assertFalse(SyncBlockService.isSelfRequester("http://10.0.0.2:8082", null),
+                "peers-only discovery must be usable when no self URL is configured");
+        assertTrue(SyncBlockService.isSelfRequester("http://10.0.0.1:8082/", "http://10.0.0.1:8082"));
+        assertFalse(SyncBlockService.isSelfRequester("http://10.0.0.2:8082", "http://10.0.0.1:8082"),
+                "a peer on the same port is still a peer");
     }
 
     @Test
