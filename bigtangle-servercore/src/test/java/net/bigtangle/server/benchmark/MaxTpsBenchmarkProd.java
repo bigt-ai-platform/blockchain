@@ -18,6 +18,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
@@ -81,6 +82,10 @@ public class MaxTpsBenchmarkProd {
         int totalTx = Integer.parseInt(System.getProperty("chain.tx", "2000"));
         int clients = Integer.parseInt(System.getProperty("chain.clients", "50"));
         int batchSize = Integer.parseInt(System.getProperty("chain.batchSize", "250"));
+        // 0 = unlimited burst. A paced run is the only meaningful sustained-TPS
+        // measurement: a 10k instant offer exceeds server.mempoolMaxTx on any
+        // validator-run node before the confirm pipeline can drain it.
+        int rate = Integer.parseInt(System.getProperty("chain.rate", "0"));
         long fundAmount = Long.parseLong(System.getProperty("chain.amount", "40000"));
         long payAmount = Long.parseLong(System.getProperty("chain.pay", "25000"));
         int confirmTimeoutSec = Integer.parseInt(System.getProperty("chain.confirmTimeoutSec", "600"));
@@ -112,6 +117,7 @@ public class MaxTpsBenchmarkProd {
         log.info("Fund per wallet: {}", fundAmount);
         log.info("Pay per tx:      {}", payAmount);
         log.info("Confirm timeout: {} s", confirmTimeoutSec);
+        log.info("Submit rate:    {} tx/s (0 = unlimited burst)", rate);
 
         // 1. Generate one wallet per tx + a single final recipient.
         List<PQKey> walletKeys = new ArrayList<>();
@@ -232,6 +238,7 @@ public class MaxTpsBenchmarkProd {
                         }
                         txs.add(tx);
                         if (txs.size() == batchSize) {
+                            acquireSubmitPermits(txs.size(), rate);
                             submitted.addAndGet(submitBatch(base, txs));
                             for (Transaction t : txs) {
                                 txHashes.add(t.getHash().toString());
@@ -240,6 +247,7 @@ public class MaxTpsBenchmarkProd {
                         }
                     }
                     if (!txs.isEmpty()) {
+                        acquireSubmitPermits(txs.size(), rate);
                         submitted.addAndGet(submitBatch(base, txs));
                         for (Transaction t : txs) {
                             txHashes.add(t.getHash().toString());
@@ -300,6 +308,29 @@ public class MaxTpsBenchmarkProd {
 
         if (requireConfirm) {
             assertTrue(confirmed > 0, "No transaction confirmed within the timeout");
+        }
+    }
+
+    /** Global token-bucket pacing shared by all submit clients. */
+    private static final Object SUBMIT_RATE_LOCK = new Object();
+    private static long submitNextNanos = System.nanoTime();
+
+    private static void acquireSubmitPermits(int permits, int rate) {
+        if (rate <= 0) {
+            return;
+        }
+        long waitNanos;
+        synchronized (SUBMIT_RATE_LOCK) {
+            long now = System.nanoTime();
+            if (submitNextNanos < now) {
+                submitNextNanos = now;
+            }
+            long start = submitNextNanos;
+            submitNextNanos += (long) ((double) permits * 1_000_000_000L / rate);
+            waitNanos = start - now;
+        }
+        if (waitNanos > 0) {
+            LockSupport.parkNanos(waitNanos);
         }
     }
 

@@ -506,6 +506,18 @@ defaults are now conservative:
 | `batch.maxBatchAgeMs` | 2000 | keep the 10 s slot fed with small blocks |
 | `server.maxTxBytes` | **1 MiB** | one indivisible tx with thousands of outputs bypasses block grouping |
 
+Follow-up from the 400-tx validation: a losing sibling block can be
+`solid=2` yet `chainlength=-1`. The rehabilitation query used to match only
+`solid=-1`, so those blocks were not re-offered and their 172 txs took ~4
+minutes to recover. The query now matches every solidity value
+(`solid >= -1`) for unconfirmed negative-chainlength blocks.
+
+Sustained-TPS runs must pace submissions: a 10k instant burst exceeds
+`server.mempoolMaxTx` before confirmation can drain it. `MaxTpsBenchmarkProd`
+now accepts `-Dchain.rate=<tx/s>` (`prodbench.sh --rate`), a global token
+bucket shared by all clients; use a paced run for a meaningful confirmed-TPS
+number.
+
 The 10k prod run proved the old defaults were unsafe: 2,000-tx blocks were
 10–14 MB and a single 10k-output funding transaction was 16.4 MB. That drove
 the 3 GB hk1 node into GC thrash and stalled the mesh. Operators with ≥8 GB

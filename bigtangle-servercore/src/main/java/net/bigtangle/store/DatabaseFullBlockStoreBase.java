@@ -262,9 +262,12 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	 */
 	// chainlength < 0, not = -1: conflict invalidation stores -<conflict
 	// chainlength> (e.g. -10059), so an equality filter never re-offered those
-	// blocks and their transactions stayed BATCHED on the dead branch forever.
+	// blocks. Include every solidity value too: a sibling batch block can be
+	// solid=2 yet chainlength=-1 (its transactions are valid, but no beacon
+	// referenced it). Excluding solid=2 left exactly those blocks waiting for
+	// an unrelated conflict event — measured as a 4-minute 172-tx tail on prod.
 	protected final String SELECT_INVALID_NONCHAIN_HASHES_SQL = "SELECT hash "
-			+ "FROM blocks WHERE chainlength < 0 AND confirmed = false AND solid = -1 AND height >= ? "
+			+ "FROM blocks WHERE chainlength < 0 AND confirmed = false AND solid >= -1 AND height >= ? "
 			+ "ORDER BY height DESC LIMIT ?";
 
 	/**

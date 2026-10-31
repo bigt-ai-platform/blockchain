@@ -36,6 +36,7 @@ SEED="${SEED:-http://10.8.0.2:8083}"
 TX="${TX:-2000}"
 CLIENTS="${CLIENTS:-50}"
 BATCH_SIZE="${BATCH_SIZE:-250}"
+RATE="${RATE:-0}"                 # tx/s; 0 = unlimited burst
 AMOUNT="${AMOUNT:-40000}"
 PAY="${PAY:-39000}"          # AMOUNT - FEE_DEFAULT: the coin returns to the source
 # Where the benchmark CLIENT runs. auto = local when the seed is a public URL
@@ -61,6 +62,7 @@ Options:
   -t, --tx N             total transactions (default: 2000)
   -c, --clients N        parallel submit clients (default: 50)
   -b, --batch-size N     tx per /submitTransactions call (default: 250)
+      --rate N           sustained submit rate in tx/s (default: 0 = burst)
   -a, --amount N         satoshis funded per wallet (default: 40000)
   -p, --pay N            satoshis paid per tx (default: 25000)
       --confirm-timeout S  seconds to wait for confirmation (default: 900)
@@ -76,7 +78,7 @@ Env: SOURCE_SEED=<64-hex ML-DSA seed of the funding wallet> (default 0x01…01,
   -h, --help             this help
 
 Env: SSH_USER, S2001_HOST, CUI_HOST, JUMP_HOST, CHECK_HOST, BUILD_DIR, SSH_OPTS,
-     SEED, TX, CLIENTS, BATCH_SIZE, AMOUNT, PAY, CONFIRM_TIMEOUT,
+     SEED, TX, CLIENTS, BATCH_SIZE, RATE, AMOUNT, PAY, CONFIRM_TIMEOUT,
      SOURCE_SEED, FUND_BATCH
 EOF
     exit 0
@@ -88,6 +90,7 @@ while [[ $# -gt 0 ]]; do
         -t|--tx)               TX="$2"; shift 2 ;;
         -c|--clients)          CLIENTS="$2"; shift 2 ;;
         -b|--batch-size)       BATCH_SIZE="$2"; shift 2 ;;
+        --rate)                RATE="$2"; shift 2 ;;
         -a|--amount)           AMOUNT="$2"; shift 2 ;;
         -p|--pay)              PAY="$2"; shift 2 ;;
         --confirm-timeout)     CONFIRM_TIMEOUT="$2"; shift 2 ;;
@@ -172,7 +175,7 @@ scp $(scp_transport "$CHECK_HOST") "$TEST_SOURCE" "${SSH_USER}@${CHECK_HOST}:${R
 log "test source synced"
 fi
 
-MVN_ARGS="-Dprod.seed=${SEED} -Dchain.tx=${TX} -Dchain.clients=${CLIENTS} -Dchain.batchSize=${BATCH_SIZE} -Dchain.amount=${AMOUNT} -Dchain.pay=${PAY} -Dchain.confirmTimeoutSec=${CONFIRM_TIMEOUT} -Dchain.requireConfirm=${REQUIRE_CONFIRM} -Dchain.sourceSeed=${SOURCE_SEED} -Dchain.fundBatch=${FUND_BATCH} -DfailIfNoTests=false"
+MVN_ARGS="-Dprod.seed=${SEED} -Dchain.tx=${TX} -Dchain.clients=${CLIENTS} -Dchain.batchSize=${BATCH_SIZE} -Dchain.amount=${AMOUNT} -Dchain.pay=${PAY} -Dchain.confirmTimeoutSec=${CONFIRM_TIMEOUT} -Dchain.requireConfirm=${REQUIRE_CONFIRM} -Dchain.sourceSeed=${SOURCE_SEED} -Dchain.fundBatch=${FUND_BATCH} -Dchain.rate=${RATE} -DfailIfNoTests=false"
 
 if [ "$RUN_LOCAL" = "1" ]; then
     # The client runs here: the benchmark is a JUnit test, so run it through
