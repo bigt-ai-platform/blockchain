@@ -198,6 +198,11 @@ BRIDGE_VAULT_PRIKEY="${BRIDGE_VAULT_PRIKEY:-}"
 GENESIS_CSV="${GENESIS_CSV:-}"
 L0_GENESIS_REMOTE="${L0_GENESIS_REMOTE:-/data/l0-genesis.csv}"
 L0_JAVA_OPTS="${L0_JAVA_OPTS:--Xmx3g --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Xlog:gc:stdout:time,uptime,level,tags}"
+# Public/validator-run block defaults are conservative (250 tx / 2 MiB). A
+# larger mesh can override per rollout to trade block size for throughput.
+L0_BATCH_TX_PER_BLOCK="${L0_BATCH_TX_PER_BLOCK:-250}"
+L0_BATCH_MAX_BLOCK_BYTES="${L0_BATCH_MAX_BLOCK_BYTES:-2097152}"
+L0_BATCH_MIN_TX="${L0_BATCH_MIN_TX:-250}"
 # wait_api readiness poll budget (iterations × 3 s). Kafka Streams rebalance
 # after a node restart can exceed the old hard-coded 120 s, which aborted the
 # health gate on a node that was actually serving (DB already OK). 200 × 3 s.
@@ -895,7 +900,7 @@ start_one() { # $1=host-index
         "${keystore_mount}" \
         "${keypass_mount}" \
         "--entrypoint java ${L0_IMAGE}:${IMAGE_TAG}" \
-        "${L0_JAVA_OPTS} -XX:+ExitOnOutOfMemoryError -Dhazelcast.socket.bind.any=false ${genesis_arg} -jar /app/app.jar" \
+        "${L0_JAVA_OPTS} -XX:+ExitOnOutOfMemoryError -Dhazelcast.socket.bind.any=false -Dbatch.txPerBlock=${L0_BATCH_TX_PER_BLOCK} -Dbatch.maxBlockBytes=${L0_BATCH_MAX_BLOCK_BYTES} -Dbatch.minTx=${L0_BATCH_MIN_TX} ${genesis_arg} -jar /app/app.jar" \
         "--server.port=${port}" "--server.address=0.0.0.0" \
         "--server.net=${SERVER_NET}" "--server.chain=${SERVER_CHAIN}" \
         "--store.domain=${STORE_DOMAIN}" \
