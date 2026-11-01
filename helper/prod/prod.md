@@ -278,10 +278,11 @@ node's configured `--pos.validatorKey` and the request `pubkey` must match:
 # 1) Fund the validator's address — bake it into the genesis CSV
 #    (see GENESIS_CSV above; e.g. value 1000000000000 for <VALIDATOR_PUBKEY_i>)
 
-# 2) Stake (amount must be >= 32,000,000 satoshis = 32 BIG). No private key is
-#    sent over HTTP: the STAKE block is signed with the server's configured
-#    POS_VALIDATOR_KEY, which must match <VALIDATOR_PUBKEY_i>. The endpoint
-#    requires the X-Api-Key header when server.apiKey is set (Mainnet: always).
+# 2) Stake (amount must be >= 32,000,000,000 satoshis = 32,000 BIG). No
+#    private key is sent over HTTP: the STAKE block is signed with the server's
+#    configured POS_VALIDATOR_KEY, which must match <VALIDATOR_PUBKEY_i>. The
+#    endpoint requires the X-Api-Key header when server.apiKey is set
+#    (Mainnet: always).
 curl -X POST http://127.0.0.1:8081/stakeDeposit -H 'Content-Type: application/json' \
   -H 'X-Api-Key: <API_KEY>' \
   -d '{"pubkey":"<VALIDATOR_PUBKEY_i>","amount":"32000000000"}'
@@ -295,6 +296,45 @@ curl -X POST http://127.0.0.1:8081/activateValidator -H 'Content-Type: applicati
 After activation the node proposes when selected (`getValidators` shows the
 active set). Other PoS endpoints: `processWithdrawal`, `submitSlashingProof`,
 `getBaseFee`, `setValidatorKey`, `getValidatorKey`.
+
+### 5.1 User onboarding helper (`add-validator.sh`)
+
+`helper/prod/add-validator.sh` packages the identity → fund → stake/activate
+flow for L0 and the live L1 chains (`l1`/`social`, `order`/`ordermatch`,
+`prediction`). It does **not** deploy a node: start your own node with the
+generated key first, then register through that node's loopback API (the STAKE
+tx must be signed by the validator's own key).
+
+```bash
+# L0 example. Use --chain social|order|prediction for an L1.
+helper/prod/add-validator.sh keygen --chain l0 --name alice
+#  -> ~/.bigtangle/validators/alice/validator.env (mode 600; never printed)
+
+# Start your L0 node with that key (prod.sh / helper/prod/validators) and
+# let it sync. Then fund the validator address and register it:
+helper/prod/add-validator.sh fund --chain l0 \
+  --validator ~/.bigtangle/validators/alice/validator.env --wallet <wallet.json>
+helper/prod/add-validator.sh register --chain l0 \
+  --validator ~/.bigtangle/validators/alice/validator.env \
+  --url http://127.0.0.1:8082 --api-key-file <file>
+
+# Read-only verification from any public node:
+helper/prod/add-validator.sh status --chain l0 \
+  --validator ~/.bigtangle/validators/alice/validator.env
+```
+
+- `keygen` uses `ValidatorKeyTool` from the newest local numeric
+  `layer0-server` image (override with `TOOL_IMAGE`/`IMAGE_TAG`).
+- `fund` sends a plain L0 transfer for L0. For L1 it performs the L0→L1 vault
+  peg-in to the validator pubkey (`prod-social-fund.sh` backend), then waits
+  for the target-chain balance. Default amount is 33,000 BIG; override with
+  `--amount-big`/`--amount-sat`.
+- `register` verifies the node's configured key matches the requested pubkey,
+  checks the funded balance, calls `stakeDeposit` + `activateValidator` with
+  `X-Api-Key`, and waits for the validator to appear active in
+  `getValidators`. Add `--dry-run` to inspect the plan without sending a tx.
+- Minimum stake is 32,000 BIG = 32,000,000,000 sat. The private key never
+  leaves the env file and is never sent over HTTP.
 
 ## 6. Add more nodes (N validators)
 

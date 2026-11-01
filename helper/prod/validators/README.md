@@ -64,6 +64,12 @@ missing parent and it confirms zero beacons.
 
 ## Adding / leaving nodes on a running system
 
+For **user-facing onboarding** of a new L0 or L1 validator (key generation,
+funding, stake/activate, verification), use
+`helper/prod/add-validator.sh` — see `helper/prod/prod.md` §5.1. It expects the
+validator's own node to be running with the generated key; it does not deploy
+the node.
+
 `helper/prod/addnode.sh` automates the lifecycle against a running prod test
 system:
 
