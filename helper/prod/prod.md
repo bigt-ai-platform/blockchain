@@ -377,6 +377,34 @@ passed as environment variables via Spring relaxed binding (e.g. `SERVER_PORT`,
 CLI flags. The CLI flags above mirror §4 and are the recommended form for
 non-secret settings.
 
+### 7.1 Local read-only observer (alongside prod.sh)
+
+`helper/prod/prod-observer.sh` runs a persistent L0 observer on the current
+machine and syncs the production chain from its public HTTPS API. It is not a
+mesh member: no validator key, no PoS duties, no Kafka consumer/producer, no
+P2P seeds or advertised peer identity, and the API binds loopback only. It
+keeps its own PostgreSQL (database `layer0_observer`, container
+`l0-observer-pg`, host port 5442) and stages the source node's genesis CSV so
+the local chain derives the same genesis hash.
+
+```bash
+helper/prod/prod-observer.sh up       # expect ~5 min cold sync, waits by default
+helper/prod/prod-observer.sh status   # local chain vs prod source
+helper/prod/prod-observer.sh logs 200
+helper/prod/prod-observer.sh down     # keeps DB + genesis for a fast restart
+helper/prod/prod-observer.sh reset --yes   # wipe local DB and cold-sync again
+```
+
+Defaults: API `127.0.0.1:18082`, source = first two L0 advertised hosts from
+`prod.sh nodes` (`eu1`/`eu2`; a distant/rate-limited third site is opt-in via
+`OBSERVER_SOURCE`), image tag inherited from the source container, data under
+`~/.local/share/bigtangle/l0-observer`. The first `up` generates
+`~/.local/share/bigtangle/l0-observer/api.key` (mode 600); send it as
+`X-Api-Key` for state-changing endpoints (read endpoints need nothing).
+Override ports, DB, image, source or wait budgets with the `OBSERVER_*` env
+vars documented at the top of the script. `IMAGE_TAG` can be pinned explicitly;
+otherwise the script reads the tag the source prod container currently runs.
+
 ## 8. Config reference
 
 | Property (CLI `--key=value`) | Description | Example |
