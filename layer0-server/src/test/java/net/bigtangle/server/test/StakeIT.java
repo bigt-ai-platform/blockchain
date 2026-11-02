@@ -146,8 +146,18 @@ public class StakeIT extends AbstractIntegrationTest {
         // Verify total active stake = sum of EFFECTIVE (capped) balances.
         // v2 deposited 2x MIN_STAKE, but its effective balance is capped at
         // MAX_EFFECTIVE_BALANCE (= MIN_STAKE).
+        BigInteger expected = StakeService.effectiveBalance(amount1)
+                .add(StakeService.effectiveBalance(amount2));
+        // The shared test harness registers and activates its bootstrap
+        // proposer on the first beacon it builds (RewardService.ensureTestProposer),
+        // so it is part of the active set even though this test did not add it.
+        StakeRecord bootstrap = store.getStakeDeposit(RewardService.TEST_PROPOSER.getPubKey());
+        if (bootstrap != null && bootstrap.getActivatedEpoch() >= 0
+                && !bootstrap.isExiting() && !bootstrap.isSlashed()) {
+            expected = expected.add(StakeService.effectiveBalance(bootstrap));
+        }
         BigInteger total = stakeService.getTotalActiveStake(store);
-        assertEquals(StakeService.effectiveBalance(amount1).add(StakeService.effectiveBalance(amount2)), total,
+        assertEquals(expected, total,
                 "Total active stake should be the sum of effective balances");
         log.info("Total active stake: {}", total);
     }

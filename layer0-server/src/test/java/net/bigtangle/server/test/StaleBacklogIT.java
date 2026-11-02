@@ -129,16 +129,23 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
                 Math.max(prevRewardBlock.getTimeSeconds(), Math.max(r1.getTimeSeconds(), r2.getTimeSeconds())));
         Block block = Block.createBlock(networkParameters, r1, r2);
         block.setBlockType(net.bigtangle.core.BlockType.BLOCKTYPE_BEACON);
-        net.bigtangle.server.service.base.ServiceBaseReward serviceBase = new net.bigtangle.server.service.base.ServiceBaseReward(
-                serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
-        net.bigtangle.server.service.base.ServiceBaseConnect.RewardBuilderResult result = serviceBase
-                .calcRewardInfo(trunkWrap, branchWrap, prevRewardHash, currentTime, store);
+        // NOTE: deliberately DAG-only height. The current builder folds the
+        // reward parent's height into the DAG height, which makes the wedge
+        // unreproducible.
+        net.bigtangle.server.service.base.ServiceBaseReward serviceBase =
+                new net.bigtangle.server.service.base.ServiceBaseReward(
+                        serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+        net.bigtangle.server.service.base.ServiceBaseConnect.RewardBuilderResult result =
+                serviceBase.calcRewardInfo(trunkWrap, branchWrap, prevRewardHash, currentTime, store);
         Transaction tx = result.getTx();
         RewardInfo currRewardInfo = new RewardInfo().parseChecked(tx.getData());
         block.setLastMiningRewardBlock(currRewardInfo.getChainlength());
         block.setTime(currentTime);
         block.addTransaction(tx);
         tx.setData(currRewardInfo.toByteArray());
+        // Every beacon must carry a signed SlotData; keep the legacy DAG
+        // height while satisfying the proposer-authentication rule.
+        block.addTransaction(rewardService.slotDataTx(prevRewardBlock, r1, store));
         blockSaveService.saveBlock(block, store);
         blockGraph.updateChain(false);
         return block;
@@ -376,6 +383,14 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
             bHead = makeUnsyncedRewardBlock(prevReward, genesis);
             chainB.add(bHead);
             connectBranchStep(bHead);
+            // This test synthesizes the branch with the harness proposer. Once
+            // enough of the branch confirms to finalize an epoch, strict
+            // proposer election switches on and that synthetic signer is no
+            // longer the elected proposer. Keep the pre-snapshot bootstrap
+            // election window open; election itself is covered elsewhere.
+            store.savePosState("randao",
+                    net.bigtangle.server.service.RandaoService.FINALIZED_SELECTION_EPOCH_KEY,
+                    "0".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             prevReward = bHead.getHash();
         }
         // 2/3 attest the branch tip so it wins fork choice.

@@ -260,7 +260,7 @@ public class RewardService {
 	}
 
 	/** Signed SlotData for the slot after the previous beacon's, like SlotService.proposeBeaconBlock. */
-	private Transaction slotDataTx(Block prevRewardBlock, Block trunk, BlockStoreInterface store)
+	Transaction slotDataTx(Block prevRewardBlock, Block trunk, BlockStoreInterface store)
 			throws BlockStoreException {
 		try {
 			ensureTestProposer(store);

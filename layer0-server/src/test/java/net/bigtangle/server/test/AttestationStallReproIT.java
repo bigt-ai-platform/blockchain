@@ -165,10 +165,14 @@ public class AttestationStallReproIT extends AbstractIntegrationTest {
         buildToChainlength((int) (10 * sp), out);
         assertEquals(10, net.bigtangle.server.service.SlotService.currentChainEpoch(store, sp));
 
-        long slot = slotService.getCurrentSlot();
+        // A vote is only authentic at the validator's assigned slot of its own
+        // epoch (AttestationData.authentic). Use an old epoch so the vote is a
+        // true laggard targeting epoch 0, far below the chain epoch.
+        long voteEpoch = 0;
+        long slot = AttestationData.assignedSlot(validatorKey.getPubKey(), voteEpoch, sp);
         AttestationData att = new AttestationData();
         att.setSlot(slot);
-        att.setEpoch(slot / 32);
+        att.setEpoch(voteEpoch);
         att.setSourceEpoch(0);
         att.setTargetEpoch(0);
         att.setBeaconBlockHash(Sha256Hash.of("laggard-head".getBytes()));

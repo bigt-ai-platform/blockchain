@@ -28,6 +28,9 @@ public class BlockSaveServiceTest {
     @BeforeEach
     public void setUp() {
         service = new BlockSaveService();
+        // promoteValidatedBlock evicts the cached solid=1 evaluation after
+        // promotion (see a7dbbe1e4); the manual instance needs that collaborator.
+        service.cacheBlockService = mock(CacheBlockService.class);
         store = mock(BlockStoreInterface.class);
         block = UtilGeneseBlock.createGenesis(MainNetParams.get());
     }
