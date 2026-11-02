@@ -286,7 +286,14 @@ public class CacheBlockService {
 	// row is not there yet — otherwise the miss is cached as "null" bytes and
 	// every later wrap silently falls back to buildInitial (solid=0) even
 	// after the evaluation row is written.
-	@Cacheable(value = "BlockEvaluation", key = "#blockhash", unless = "#result == null")
+	//
+	// Also never cache a non-solid evaluation. solid=0/1 is transient: the
+	// row can be promoted to solid=2 while a concurrent reader already has the
+	// old value in hand, and that reader then writes the stale bytes AFTER the
+	// promotion's eviction. The entry is then served forever, so child beacons
+	// defer on a dependency the store already holds (observed as the L0
+	// observer replay freeze). Only solid=2 is terminal and safe to cache.
+	@Cacheable(value = "BlockEvaluation", key = "#blockhash", unless = "#result == null || !T(net.bigtangle.server.service.CacheBlockService).isSolidEvaluation(#result)")
 	public byte[] getBlockEvaluation(Sha256Hash blockhash, BlockStoreInterface store)
 			throws BlockStoreException, JsonProcessingException {
 		BlockEvaluation value = store.getBlockEvaluationsByhashs(blockhash);
@@ -295,6 +302,18 @@ public class CacheBlockService {
 		}
 
 		return jsonmapper.writeValueAsBytes(value);
+	}
+
+	/** True only for a terminal solid=2 evaluation; solid=0/1 can still change. */
+	public static boolean isSolidEvaluation(byte[] serialized) {
+		if (serialized == null) {
+			return false;
+		}
+		try {
+			return Json.jsonmapper().readValue(serialized, BlockEvaluation.class).getSolid() == 2;
+		} catch (Exception e) {
+			return false;
+		}
 	}
 
 	/**

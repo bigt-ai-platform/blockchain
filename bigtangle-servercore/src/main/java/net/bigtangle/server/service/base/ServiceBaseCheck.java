@@ -3195,8 +3195,28 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		for (BlockWrap pred : allRequirements) {
 				if (pred == null)
 				return SolidityState.from(Sha256Hash.ZERO_HASH, true);
-			if (pred.getBlock().getBlockType().requiresCalculation() && pred.getBlockEvaluation().getSolid() != 2)
-				return SolidityState.fromMissingCalculation(pred.getBlockHash());
+			if (pred.getBlock().getBlockType().requiresCalculation()) {
+				long solid = pred.getBlockEvaluation().getSolid();
+				if (solid != 2) {
+					// The in-memory evaluation is a cache read and can be stale:
+					// solid=0/1 is transient, and a concurrent reader can write
+					// its pre-promotion value after the promotion evicted the
+					// entry. Deferring on that stale value froze the L0 observer
+					// replay on a parent the store already had at solid=2.
+					// Re-read the small authoritative row before deciding.
+					net.bigtangle.core.BlockEvaluation fresh = store
+							.getBlockEvaluationsByhashs(pred.getBlockHash());
+					if (fresh != null) {
+						if (fresh.getSolid() == 2 && solid != 2) {
+							logger.info("stale evaluation for {}: cachedSolid={} dbSolid=2; using DB",
+									pred.getBlockHash(), solid);
+						}
+						solid = fresh.getSolid();
+					}
+				}
+				if (solid != 2)
+					return SolidityState.fromMissingCalculation(pred.getBlockHash());
+			}
 		}
 		return SolidityState.getSuccessState();
 	}

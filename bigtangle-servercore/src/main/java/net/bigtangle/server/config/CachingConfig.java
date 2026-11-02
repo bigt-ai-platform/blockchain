@@ -38,10 +38,21 @@ public class CachingConfig {
                         .setSize(40)
                         .setMaxSizePolicy(MaxSizePolicy.PER_NODE)
                         .setEvictionPolicy(EvictionPolicy.LRU));
+        // BlockEvaluation rows are small but unbounded, and non-solid values
+        // are transient. getBlockEvaluation only caches solid=2 now; the TTL is
+        // a backstop for the remaining race (a reader that fetched solid=2 just
+        // before a reorg demoted it).
+        MapConfig blockEvaluationConfig = new MapConfig().setName("BlockEvaluation")
+                .setTimeToLiveSeconds(300)
+                .setEvictionConfig(new EvictionConfig()
+                        .setSize(20_000)
+                        .setMaxSizePolicy(MaxSizePolicy.PER_NODE)
+                        .setEvictionPolicy(EvictionPolicy.LRU));
         int instanceNum = INSTANCE_COUNTER.incrementAndGet();
         config.setInstanceName("hazelcast-instance-" + instanceNum)
                 .addMapConfig(mapconfig)
-                .addMapConfig(blocksCacheConfig);
+                .addMapConfig(blocksCacheConfig)
+                .addMapConfig(blockEvaluationConfig);
 
         NetworkConfig networkConfig = config.getNetworkConfig();
         // Hazelcast is a purely in-process local cache: each node runs
