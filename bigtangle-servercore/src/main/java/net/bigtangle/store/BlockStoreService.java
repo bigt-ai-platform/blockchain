@@ -1852,6 +1852,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				beacons.sort(Comparator.comparingLong(o -> (Long) o[0]));
 				for (Object[] entry : beacons) {
 					Block beacon = ((BlockWrap) entry[1]).getBlock();
+					if (net.bigtangle.server.service.OnDemandConsensus.active((Long) entry[0])) {
+						net.bigtangle.server.service.OnDemandConsensus.applyLifecycle(beacon,
+								networkParameters.getSlotsPerEpoch(), stakeService, blockStore);
+						continue;
+					}
 					net.bigtangle.core.RewardInfo ri;
 					try {
 						ri = new net.bigtangle.core.RewardInfo()
@@ -1888,7 +1893,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// every node. A wall-clock-driven release would free the bond at
 				// different local times on different nodes, and bond-spend
 				// validation reads this table (validation divergence).
-				if (!beacons.isEmpty()) {
+				if (!beacons.isEmpty() && !net.bigtangle.server.service.OnDemandConsensus
+						.active((Long) beacons.get(beacons.size() - 1)[0])) {
 					long batchChainEpoch = (Long) beacons.get(beacons.size() - 1)[0]
 							/ networkParameters.getSlotsPerEpoch();
 					try {
@@ -1901,6 +1907,14 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				}
 			}
 
+			for (BlockWrap confirmed : blocks) {
+				if (confirmed.getBlock().getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+					net.bigtangle.server.service.SlotService slots = slotServiceProvider.getIfAvailable();
+					if (slots != null) {
+						slots.processOnDemandState(confirmed.getBlock(), blockStore);
+					}
+				}
+			}
 			blockStore.commitDatabaseBatchWrite();
 
 			// Chain-driven finality AFTER commit: checkpoint justified/finalized

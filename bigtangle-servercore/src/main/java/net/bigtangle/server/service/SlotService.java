@@ -56,9 +56,13 @@ public class SlotService {
     @org.springframework.beans.factory.annotation.Value("${pos.singleProposer:false}")
     private boolean singleProposerProperty;
 
+    @org.springframework.beans.factory.annotation.Value("${pos.onDemandActivationChainLength:-1}")
+    private long onDemandActivationChainLength = -1;
+
     /** Copies the consensus flag into the static mirror (once, at startup). */
     @jakarta.annotation.PostConstruct
     public void initSingleProposer() {
+        OnDemandConsensus.configure(onDemandActivationChainLength);
         boolean fromParams = networkParameters != null && networkParameters.isSingleProposer();
         SINGLE_PROPOSER = singleProposerProperty || fromParams;
         log.info("SlotService: single-proposer election = {} (property={}, params={}, chain={})",
@@ -84,6 +88,15 @@ public class SlotService {
      * every node; never node-local config.
      */
     public static final long SLOTS_PER_EPOCH_DEFAULT = 32L;
+
+        static final List<BlockType> WORK_BLOCK_TYPES = List.of(
+            BlockType.BLOCKTYPE_TRANSFER, BlockType.BLOCKTYPE_TOKEN_CREATION,
+            BlockType.BLOCKTYPE_FILE, BlockType.BLOCKTYPE_USERDATA, BlockType.BLOCKTYPE_GOVERNANCE,
+            BlockType.BLOCKTYPE_CROSSTANGLE, BlockType.BLOCKTYPE_STAKE, BlockType.BLOCKTYPE_SLASHING,
+            BlockType.BLOCKTYPE_EXIT, BlockType.BLOCKTYPE_ORDER_OPEN,
+            BlockType.BLOCKTYPE_ORDER_CANCEL, BlockType.BLOCKTYPE_CONTRACT_EVENT,
+            BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL, BlockType.BLOCKTYPE_EVM_DEPLOY,
+            BlockType.BLOCKTYPE_EVM_CALL);
 
     /** Log the beacon propose sweep when it collects at least this many references. */
     private static final int PERF_SWEEP_LOG_MIN_BLOCKS = Integer.getInteger("perf.sweepLogMinBlocks", 50);
@@ -189,6 +202,9 @@ public class SlotService {
 
     @Autowired
     private StakeService stakeService;
+
+    @Autowired
+    private PosActivityService posActivityService;
 
     @Autowired
     private ServerConfiguration serverConfiguration;
@@ -315,8 +331,8 @@ public class SlotService {
     }
 
     /**
-     * Epoch-start classification is SLOT-based: a beacon is epoch-start iff its
-     * signed SlotData slot % slotsPerEpoch == 0; without SlotData it never is.
+    * Reward eligibility: legacy beacons pay at signed slot boundaries;
+    * activated on-demand beacons pay at every slot. SlotData is always required.
      */
     public static boolean isEpochStartBeacon(Block beacon, RewardInfo ri, long slotsPerEpoch) {
         if (beacon == null || beacon.getTransactions() == null) {
@@ -327,7 +343,8 @@ public class SlotService {
                 if (net.bigtangle.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
                     SlotData sd = net.bigtangle.core.SlotDataCodec.decode(tx);
                     if (sd != null) {
-                        return isEpochStartSlot(sd.getSlot(), slotsPerEpoch);
+                        return OnDemandConsensus.active(ri.getChainlength())
+                            || isEpochStartSlot(sd.getSlot(), slotsPerEpoch);
                     }
                 }
             }
@@ -346,6 +363,10 @@ public class SlotService {
      */
     public static List<StakeRecord> selectionValidators(long slot, BlockStoreInterface store, long slotsPerEpoch)
             throws Exception {
+        TXReward tip = store.getMaxConfirmedReward();
+        if (tip != null && OnDemandConsensus.active(tip.getChainLength() + 1)) {
+            return OnDemandConsensus.snapshot(tip.getBlockHash(), store).validators();
+        }
         List<StakeRecord> validators = getValidatorSnapshot(slot / slotsPerEpoch - 2, store);
         // An EMPTY snapshot is treated as missing: freezing an empty set would
         // select no proposer for every slot of the epoch — and since snapshots
@@ -360,6 +381,10 @@ public class SlotService {
     }
 
     public long selectProposer(long slot, BlockStoreInterface store) throws Exception {
+        TXReward tip = store.getMaxConfirmedReward();
+        if (tip != null && OnDemandConsensus.active(tip.getChainLength() + 1)) {
+            return OnDemandConsensus.proposer(slot, tip.getBlockHash(), store);
+        }
         // Selection uses the SNAPSHOTTED active validator set from two epochs
         // earlier, never the node's live, locally-confirmed set — otherwise
         // nodes at different confirmation heights derive different proposers
@@ -598,6 +623,9 @@ public class SlotService {
     }
 
     public Block proposeBeaconBlock(long slot, PQKey proposerKey, BlockStoreInterface store) throws Exception {
+        if (posActivityService != null && !posActivityService.evaluate(store).runDuties()) {
+            return null;
+        }
         long epoch = getEpochForSlot(slot);
         long proposerIdx = selectProposer(slot, store);
         if (proposerIdx < 0) return null;
@@ -736,6 +764,15 @@ public class SlotService {
         RewardInfo rewardInfo = new RewardInfo();
         rewardInfo.setChainlength(chainlength);
         rewardInfo.setPrevRewardHash(prevRewardHash);
+        boolean onDemand = OnDemandConsensus.active(chainlength);
+        if (onDemand) {
+            validators = OnDemandConsensus.snapshot(prevRewardHash, store).validators();
+            proposerIdx = OnDemandConsensus.proposer(slot, prevRewardHash, store);
+            if (proposerIdx < 0 || proposerKey == null || !java.util.Arrays.equals(
+                    validators.get((int) proposerIdx).getPubkey(), proposerKey.getPubKey())) {
+                return null;
+            }
+        }
         try {
             // Reference the DAG blocks (token creation, orders, transfers, ...)
             // so they are confirmed on the reward chain — matching the reward
@@ -757,19 +794,13 @@ public class SlotService {
             long prevChainLength = store.getRewardChainLength(prevRewardHash);
             long cutoffheight = serviceBase.getRewardCutoffHeight(prevRewardHash, store);
             Set<net.bigtangle.server.core.BlockWrap> blocks = new HashSet<>();
-            List<BlockType> ordertypes = List.of(
-                    BlockType.BLOCKTYPE_INITIAL, BlockType.BLOCKTYPE_TRANSFER, BlockType.BLOCKTYPE_TOKEN_CREATION,
-                    BlockType.BLOCKTYPE_FILE, BlockType.BLOCKTYPE_USERDATA, BlockType.BLOCKTYPE_GOVERNANCE,
-                    BlockType.BLOCKTYPE_CROSSTANGLE, BlockType.BLOCKTYPE_STAKE, BlockType.BLOCKTYPE_SLASHING,
-                    BlockType.BLOCKTYPE_EXIT, BlockType.BLOCKTYPE_ORDER_OPEN,
-                    BlockType.BLOCKTYPE_ORDER_CANCEL, BlockType.BLOCKTYPE_CONTRACT_EVENT,
-                    BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL, BlockType.BLOCKTYPE_EVM_DEPLOY,
-                    BlockType.BLOCKTYPE_EVM_CALL);
+                List<BlockType> ordertypes = new java.util.ArrayList<>(WORK_BLOCK_TYPES);
+                ordertypes.add(BlockType.BLOCKTYPE_INITIAL);
             // The epoch-start beacon must REWARD every block confirmed during its
             // epoch (a block may already be confirmed by a mid-epoch beacon that
             // referenced it), so it collects already-confirmed blocks too and then
             // subtracts the blocks a previous epoch-start beacon already rewarded.
-            boolean epochStart = getSlotInEpoch(slot) == 0;
+            boolean epochStart = onDemand || getSlotInEpoch(slot) == 0;
             long refStartMs = System.currentTimeMillis();
             // Wall-clock deadline for this proposal: the first proposalDeadlineFraction
             // of the slot window. Past it we drop the expensive full sweep so the
@@ -822,8 +853,22 @@ public class SlotService {
             rewardInfo.setBlocks(serviceBase.getHashSet(blocks));
             lastBeaconRefs = new java.util.HashSet<>(rewardInfo.getBlocks());
         } catch (Exception e) {
+            if (onDemand) {
+                throw e;
+            }
             log.debug("Beacon block reference collection failed, using empty set: {}", e.getMessage());
             rewardInfo.setBlocks(new HashSet<>());
+        }
+
+        if (onDemand) {
+            for (Sha256Hash reference : rewardInfo.getBlocks()) {
+                Block referenced = store.get(reference);
+                if (referenced != null && referenced.getHeight() > trunk.getHeight()) {
+                    trunk = referenced;
+                }
+            }
+            beaconBlock = Block.createBlock(networkParameters, trunk, branch);
+            beaconBlock.setBlockType(BlockType.BLOCKTYPE_BEACON);
         }
 
         Transaction tx = new Transaction(networkParameters);
@@ -837,7 +882,7 @@ public class SlotService {
         // (RewardInfo.getBlocks), so validators derive the same expected payout
         // deterministically from chain state instead of trusting a declaration.
         java.math.BigInteger epochFeePool = java.math.BigInteger.ZERO;
-        if (getSlotInEpoch(slot) == 0) {
+        if (onDemand || getSlotInEpoch(slot) == 0) {
             for (Sha256Hash h : rewardInfo.getBlocks()) {
                 Block referenced = store.get(h);
                 if (referenced != null) {
@@ -850,9 +895,13 @@ public class SlotService {
                 // rewarded epoch (two epochs back — fully confirmed, matching the
                 // snapshot lag), so the outputs are a deterministic
                 // function of chain state.
-                for (Transaction rewardTx : epochRewardService.buildEpochRewardTransactions(
-                        epochFeePool, selectionValidators(slot, store, slotsPerEpoch()),
-                        CasperService.votersForEpoch(epoch - 2, store, slotsPerEpoch()))) {
+                List<Transaction> payouts = onDemand
+                    ? epochRewardService.buildRewardTransactions(OnDemandConsensus.rewards(
+                        epochFeePool, slot, prevRewardHash, store, networkParameters))
+                    : epochRewardService.buildEpochRewardTransactions(epochFeePool,
+                        selectionValidators(slot, store, slotsPerEpoch()),
+                        CasperService.votersForEpoch(epoch - 2, store, slotsPerEpoch()));
+                for (Transaction rewardTx : payouts) {
                     beaconBlock.addTransaction(rewardTx);
                 }
                 log.info("Epoch reward pool of {} embedded in proposer beacon at slot {}", epochFeePool, slot);
@@ -869,19 +918,21 @@ public class SlotService {
                 casperService.getAttestationsForSlot(slot, store), prevRewardHash, store);
         slotData.setAttestationRoot(casperService.computeAttestationRoot(includedAttestations));
         slotData.setAttestations(includedAttestations);
-        if (getSlotInEpoch(slot) == 0) {
+        if (onDemand || getSlotInEpoch(slot) == 0) {
             // Snapshot the fee pool that funded the reward outputs so validators
             // can recompute the exact expected payout deterministically.
-            slotData.setFeePool(epochFeePool.longValue());
+            slotData.setFeePool(onDemand ? epochFeePool.longValueExact() : epochFeePool.longValue());
         }
         if (proposerKey != null) {
+            if (onDemand && !OnDemandConsensus.reserveProposal(slot, proposerKey.getPubKey(), store)) {
+                return null;
+            }
             // The proposer signs the slot data so the declared slot and fee
             // pool are authenticated, not self-declared.
             slotData.setProposerSignature(proposerKey.sign(slotData.getMessageHash()).serialize());
         }
 
-        // Commit the slot data on-chain so validators can scope minting to
-        // epoch-start beacons.
+        // Commit the signed slot and fee pool for reward validation.
         Transaction slotTx = net.bigtangle.core.SlotDataCodec.toTransaction(networkParameters,
                 slotData);
         beaconBlock.addTransaction(slotTx);
@@ -913,6 +964,11 @@ public class SlotService {
         prunePosState(store);
 
         log.info("Epoch {} ({}) processed: finality updated", epoch, networkParameters.getChainId());
+    }
+
+    public void processOnDemandState(Block beacon, BlockStoreInterface store) throws BlockStoreException {
+        OnDemandConsensus.applyLifecycle(beacon, slotsPerEpoch(), stakeService, store);
+        OnDemandConsensus.recordSnapshot(beacon, slotsPerEpoch(), store);
     }
 
     /**

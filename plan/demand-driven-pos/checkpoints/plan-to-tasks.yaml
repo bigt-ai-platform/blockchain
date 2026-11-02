@@ -1,0 +1,6 @@
+status: draft_pending_semantic_approval
+source: ../plan.md
+plan_items:
+  P1: [T001, T002]
+  P2: [T003, T004]
+  P3: [T005, T006]

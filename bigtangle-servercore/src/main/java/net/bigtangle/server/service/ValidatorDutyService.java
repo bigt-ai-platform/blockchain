@@ -63,6 +63,9 @@ public class ValidatorDutyService {
     private SlotService slotService;
 
     @Autowired
+    private PosActivityService posActivityService;
+
+    @Autowired
     private CasperService casperService;
 
     @Autowired
@@ -514,6 +517,9 @@ public class ValidatorDutyService {
         boolean isProposer = false;
         BlockStoreInterface store = storeService.getStore();
         try {
+            if (posActivityService != null && !posActivityService.evaluate(store).runDuties()) {
+                return;
+            }
             // The proposer index refers to the SELECTION SNAPSHOT list (two epochs
             // back), the same list beacon validation recomputes it from — looking
             // it up in the live set would misidentify the proposer whenever the
@@ -591,8 +597,12 @@ public class ValidatorDutyService {
                     // Record BEFORE signing: a crash afterwards costs one missed
                     // slot; an unrecorded proposal followed by a crash could
                     // produce a second signed beacon for the slot (self-slash).
-                    recordProposed(slot, store);
-                    slotService.proposeBeaconBlock(slot, validatorKey, store);
+                    if (!OnDemandConsensus.active(store.getMaxConfirmedReward().getChainLength() + 1)) {
+                        recordProposed(slot, store);
+                    }
+                    if (slotService.proposeBeaconBlock(slot, validatorKey, store) != null) {
+                        lastProposedSlot = slot;
+                    }
                 } else {
                     log.debug("Slashing protection: already proposed for slot {}, skipping", slot);
                 }
@@ -612,6 +622,9 @@ public class ValidatorDutyService {
         }
         BlockStoreInterface store = storeService.getStore();
         try {
+            if (posActivityService != null && !posActivityService.evaluate(store).runDuties()) {
+                return;
+            }
             // Do not attest before this validator's deposit is ACTIVE (the
             // MAX_SEED_LOOKAHEAD+1 activation delay): every receiver rejects
             // such votes as non-validator (CasperService.processVote), so

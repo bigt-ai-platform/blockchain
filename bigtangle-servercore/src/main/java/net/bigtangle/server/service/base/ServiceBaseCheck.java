@@ -994,6 +994,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (sd.getProposerSignature() == null || sd.getProposerSignature().length == 0) {
 				return false;
 			}
+			if (net.bigtangle.server.service.OnDemandConsensus.active(block)) {
+				return verifyOnDemandProposer(block, sd, store);
+			}
 			// Use the SNAPSHOTTED active validator set from two epochs earlier,
 			// never the node's live local set — the expected proposer must be a
 			// fixed chain fact.
@@ -1043,6 +1046,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 	}
 
+	private boolean verifyOnDemandProposer(Block block, net.bigtangle.core.SlotData data,
+			BlockStoreInterface store) throws BlockStoreException {
+		RewardInfo reward = net.bigtangle.server.service.OnDemandConsensus.rewardInfo(block);
+		var snapshot = net.bigtangle.server.service.OnDemandConsensus.snapshot(reward.getPrevRewardHash(), store);
+		long proposer = net.bigtangle.server.service.OnDemandConsensus.proposer(
+				data.getSlot(), reward.getPrevRewardHash(), store);
+		return proposer >= 0 && proposer == data.getProposerIndex()
+				&& verifySlotDataSignature(snapshot.validators().get((int) proposer).getPubkey(), data);
+	}
+
 	private boolean verifySlotDataSignature(byte[] pubkey, net.bigtangle.core.SlotData sd) {
 		try {
 			PQKey signer = PQKey.fromPublicOnly(pubkey);
@@ -1083,6 +1096,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (!net.bigtangle.server.service.SlotService.slotSequenceValid(sd.getSlot(), sd.getEpoch(),
 					prevBeaconSlot(block, store), networkParameters.getSlotsPerEpoch())) {
 				return false;
+			}
+			if (net.bigtangle.server.service.OnDemandConsensus.active(block)) {
+				return verifyOnDemandProposer(block, sd, store) && verifyEmbeddedAttestations(sd);
 			}
 			// Use the SNAPSHOTTED active validator set from two epochs earlier,
 			// never the node's live set.
@@ -1791,6 +1807,20 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// Reward-output transactions (epoch reward block) must be coinbase-like:
 		// no inputs, no data, only freshly minted outputs. The SlotData tx
 		// (which carries slot/fee-pool info) is exempt.
+		boolean onDemand = net.bigtangle.server.service.OnDemandConsensus.active(block);
+		net.bigtangle.server.service.OnDemandConsensus.Snapshot parentSnapshot = null;
+		if (onDemand) {
+			RewardInfo parentInfo = net.bigtangle.server.service.OnDemandConsensus.rewardInfo(block);
+			try {
+				parentSnapshot = net.bigtangle.server.service.OnDemandConsensus.snapshot(
+						parentInfo.getPrevRewardHash(), store);
+			} catch (BlockStoreException missing) {
+				if (throwExceptions) {
+					throw missing;
+				}
+				return SolidityState.fromMissingCalculation(parentInfo.getPrevRewardHash());
+			}
+		}
 		boolean hasRewardOutputs = false;
 		for (int i = 1; i < transactions.size(); i++) {
 			Transaction rewardTx = transactions.get(i);
@@ -1823,6 +1853,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (!__psok) {
 			if (throwExceptions)
 				throw new BlockStoreException("Beacon is not signed by a valid proposer");
+			if (onDemand) {
+				return SolidityState.getFailState();
+			}
 			if (beaconAuthenticUnderLocalDeposit(block, store)) {
 				if (isReorgElectionLenient()) {
 					// Reorg adoption: the beacon is authentic under a local
@@ -1863,6 +1896,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (!__rok) {
 			if (throwExceptions)
 				throw new BlockStoreException("Beacon has invalid SlotData");
+			if (onDemand) {
+				return SolidityState.getFailState();
+			}
 			if (beaconAuthenticUnderLocalDeposit(block, store)) {
 				if (isReorgElectionLenient()) {
 					logger.info("Reorg election leniency: SlotData/attestations of beacon {} verified under "
@@ -1885,7 +1921,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		try {
 			long __depStart = System.currentTimeMillis();
 			java.util.Set<String> depositorAddresses = new java.util.HashSet<>();
-			for (net.bigtangle.core.StakeRecord v : store.getAllStakeDeposits()) {
+			for (net.bigtangle.core.StakeRecord v : onDemand ? parentSnapshot.validators() : store.getAllStakeDeposits()) {
 				depositorAddresses.add(net.bigtangle.core.Address
 						.fromHash160(networkParameters, Utils.sha256hash160(v.getPubkey())).toBase58());
 			}
@@ -1934,7 +1970,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		try {
 			java.math.BigInteger activeStake = java.math.BigInteger.ZERO;
-			for (net.bigtangle.core.StakeRecord v : store.getActiveStakeDeposits(
+			for (net.bigtangle.core.StakeRecord v : onDemand ? parentSnapshot.validators() : store.getActiveStakeDeposits(
 					net.bigtangle.server.service.SlotService.currentChainEpoch(store,
 							networkParameters.getSlotsPerEpoch()))) {
 				activeStake = activeStake.add(v.getAmount());
@@ -1947,7 +1983,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// so a lagging node never permanently rejects a valid beacon; only a
 			// provable mismatch (null block set, out-of-window or already-
 			// rewarded block, wrong reward total) rejects.
-			if (hasRewardOutputs) {
+			if (hasRewardOutputs || onDemand) {
 				RewardInfo ri = new RewardInfo().parseChecked(transactions.get(0).getData());
 				if (ri == null || ri.getBlocks() == null) {
 					throw new InvalidTransactionException(
@@ -2006,10 +2042,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					if (prevRi.getBlocks() != null
 							&& net.bigtangle.server.service.SlotService.isEpochStartBeacon(prevBeacon, prevRi,
 									networkParameters.getSlotsPerEpoch())) {
-						// Only EPOCH-START beacons reward blocks (signed slot %
-						// slotsPerEpoch == 0); a block referenced/confirmed by a mid-epoch
-						// beacon is not yet rewarded and remains eligible for
-						// this epoch's payout.
+						// Activated beacons pay every slot; legacy beacons pay
+						// only at epoch starts.
 						prevRewarded.addAll(prevRi.getBlocks());
 					}
 					cursor = prevRi.getPrevRewardHash();
@@ -2027,7 +2061,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							return SolidityState.fromReferenced(h, true);
 						}
 						net.bigtangle.core.BlockEvaluation be = store.getBlockEvaluationsByhashs(h);
-						if (be == null || !be.isConfirmed()) {
+						if (be == null || (!onDemand && !be.isConfirmed())) {
 							return SolidityState.fromReferenced(h, true);
 						}
 						if (prevRewarded.contains(h)) {
@@ -2059,6 +2093,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 								"Epoch reward does not match fees of the referenced confirmed blocks");
 					return SolidityState.getFailState();
 				}
+				if (onDemand) {
+					Long committed = committedFeePool(block);
+					if (committed == null || !java.math.BigInteger.valueOf(committed).equals(expectedFromBlocks)) {
+						if (throwExceptions) {
+							throw new InvalidTransactionException("On-demand fee commitment does not match referenced fees");
+						}
+						return SolidityState.getFailState();
+					}
+				}
 				// EXACT SPLIT: the pool must be distributed pro-rata over the
 				// epoch's selection snapshot — recomputed here from chain state.
 				// A proposer paying any validator (incl. itself) more than its
@@ -2070,12 +2113,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					return SolidityState.getFailState();
 				}
 				long rewardEpoch = networkParameters.getEpochForSlot(rsd.getSlot()) - 2;
-				java.util.List<net.bigtangle.core.StakeRecord> rewardValidators = validatorsForEpoch(
-						rewardEpoch, store);
-				java.util.Set<String> rewardVoters = net.bigtangle.server.service.CasperService
-						.votersForEpoch(rewardEpoch, store, networkParameters.getSlotsPerEpoch());
-				java.util.Map<String, java.math.BigInteger> expectedSplit = net.bigtangle.server.service.EpochRewardService
-						.planEpochRewards(expectedFromBlocks, rewardValidators, rewardVoters, networkParameters);
+				java.util.Map<String, java.math.BigInteger> expectedSplit;
+				if (onDemand) {
+					expectedSplit = net.bigtangle.server.service.OnDemandConsensus.rewards(expectedFromBlocks,
+							rsd.getSlot(), ri.getPrevRewardHash(), store, networkParameters);
+				} else {
+					java.util.List<net.bigtangle.core.StakeRecord> rewardValidators = validatorsForEpoch(rewardEpoch, store);
+					java.util.Set<String> rewardVoters = net.bigtangle.server.service.CasperService
+							.votersForEpoch(rewardEpoch, store, networkParameters.getSlotsPerEpoch());
+					expectedSplit = net.bigtangle.server.service.EpochRewardService.planEpochRewards(
+							expectedFromBlocks, rewardValidators, rewardVoters, networkParameters);
+				}
 				java.util.Map<String, java.math.BigInteger> actualSplit = new java.util.HashMap<>();
 				for (int i = 1; i < transactions.size(); i++) {
 					Transaction rtx = transactions.get(i);

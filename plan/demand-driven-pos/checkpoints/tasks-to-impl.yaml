@@ -1,0 +1,22 @@
+status: implementation_verified_rollout_incomplete
+mapping:
+  T001:
+    requirements: [REQ-001, REQ-002, REQ-005]
+    evidence: [plan.md, OnDemandConsensus.java]
+  T002:
+    requirements: [REQ-001, REQ-002, REQ-005]
+    evidence: [PosActivityService.java, PosActivityServiceTest.java]
+  T003:
+    requirements: [REQ-003, REQ-004, REQ-005]
+    evidence: [ValidatorDutyService.java, PosActivityServiceTest.java]
+  T004:
+    requirements: [REQ-003, REQ-004, REQ-005]
+    evidence: [SlotService.java, OnDemandConsensus.java, SlotTickBackoffTest.java]
+  T005:
+    requirements: [REQ-004, REQ-005]
+    evidence: [ServiceBaseCheck.java, ServiceVerifyReward.java, PoSTest.java]
+    remaining: activated_multi_node_recovery_and_crash_replay
+  T006:
+    requirements: [REQ-004, REQ-006]
+    evidence: [PosActivityService.java, plan.md]
+    remaining: coordinated_deployment_and_external_monitoring

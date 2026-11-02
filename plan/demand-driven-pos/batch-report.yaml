@@ -1,0 +1,28 @@
+branch: ondemandpos
+status: implemented_opt_in_rollout_pending
+approval: user_approved_activation_gated_consensus_fixes
+tasks:
+  T001: complete
+  T002: complete
+  T003: complete
+  T004: complete
+  T005: partial_recovery_coverage
+  T006: partial_deployment_pending
+verification:
+  command: see_plan_md_verification_results
+  tests: 99
+  passed: 99
+  failed: 0
+  errors: 0
+  skipped: 0
+  scope: focused_clean_maven_reactor
+  database_port: 21532
+defaults:
+  pos.onDemand: false
+  pos.onDemandActivationChainLength: -1
+limitations:
+  - Activated multi-node convergence and reorg deployment not tested.
+  - Lifecycle crash replay and multi-beacon snapshot reconstruction need dedicated tests.
+  - On-demand metadata is retained without pruning.
+  - IDE dependency diagnostics remain despite clean Maven success.
+  - No live activation, monitoring deployment, commit, or push.

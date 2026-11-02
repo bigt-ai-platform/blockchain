@@ -90,6 +90,7 @@ public class SlotTickService {
                 if (consecutiveFailures.get() >= FAILURE_BACKOFF_LIMIT + FAILURE_BACKOFF_TICKS) {
                     consecutiveFailures.set(0); // reset and retry
                 } else {
+                    consecutiveFailures.incrementAndGet();
                     return;
                 }
             }
@@ -139,6 +140,7 @@ public class SlotTickService {
                 if (epochConsecutiveFailures.get() >= FAILURE_BACKOFF_LIMIT + FAILURE_BACKOFF_TICKS) {
                     epochConsecutiveFailures.set(0);
                 } else {
+                    epochConsecutiveFailures.incrementAndGet();
                     return;
                 }
             }
@@ -199,6 +201,7 @@ public class SlotTickService {
                 store.close();
             }
         } catch (Throwable t) {
+            epochConsecutiveFailures.incrementAndGet();
             log.warn("Epoch tick setup error", t);
         } finally {
             StoreService.exitPosContext();

@@ -108,6 +108,10 @@ public class EpochRewardService {
     public List<Transaction> buildEpochRewardTransactions(BigInteger totalFees,
             List<StakeRecord> validators, Set<String> voters) throws Exception {
         java.util.Map<String, BigInteger> plan = planEpochRewards(totalFees, validators, voters, networkParameters);
+        return buildRewardTransactions(plan);
+    }
+
+    public List<Transaction> buildRewardTransactions(java.util.Map<String, BigInteger> plan) throws Exception {
         List<Transaction> txs = new ArrayList<>();
         Transaction current = null;
         int outputsInCurrent = 0;

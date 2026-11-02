@@ -73,7 +73,126 @@ public class PoSTest extends AbstractIntegrationTest {
     @Autowired
     private net.bigtangle.server.service.ValidatorDutyService validatorDutyService;
 
+        @Autowired
+        private net.bigtangle.server.service.PosActivityService posActivityService;
+
     private PQKey validatorKey;
+
+        @Test
+        public void testOnDemandWithdrawalIsTrackedAndReversible() throws Exception {
+                long previousActivation = net.bigtangle.server.service.OnDemandConsensus.activationHeight();
+                boolean wasEnabled = posActivityService.isEnabled();
+                try {
+                        net.bigtangle.server.service.OnDemandConsensus.configure(2);
+                        org.springframework.test.util.ReflectionTestUtils.setField(posActivityService, "enabled", true);
+                        makeRewardBlock();
+                        StakeRecord exiting = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE, new byte[32]);
+                        store.saveStakeDeposit(exiting);
+                        store.updateStakeExit(validatorKey.getPubKey(), 0);
+                        assertEquals(net.bigtangle.server.service.PosActivityService.State.DRAINING,
+                                        posActivityService.evaluate(store).state());
+                        Block proposal = slotService.proposeBeaconBlock(slotService.getCurrentSlot(), RewardService.TEST_PROPOSER, store);
+                        assertNotNull(proposal);
+                        blockGraph.updateChain(false);
+                        assertTrue(store.getRewardConfirmed(proposal.getHash()));
+                        assertNull(store.getStakeDeposit(validatorKey.getPubKey()));
+                        assertTrue(net.bigtangle.server.service.OnDemandConsensus.hasLifecycleChanges(proposal.getHash(), store));
+                        assertEquals(net.bigtangle.server.service.PosActivityService.State.DRAINING,
+                                        posActivityService.evaluate(store).state());
+                        net.bigtangle.server.service.OnDemandConsensus.revertLifecycle(proposal.getHash(), store);
+                        StakeRecord restored = store.getStakeDeposit(validatorKey.getPubKey());
+                        assertNotNull(restored);
+                        assertTrue(restored.isExiting());
+                        assertEquals(0, restored.getWithdrawableEpoch());
+                        assertEquals(exiting.getAmount(), restored.getAmount());
+                } finally {
+                        net.bigtangle.server.service.OnDemandConsensus.configure(previousActivation);
+                        org.springframework.test.util.ReflectionTestUtils.setField(posActivityService, "enabled", wasEnabled);
+                }
+        }
+
+        @Test
+        public void testOnDemandSnapshotsStayBoundToTheirParent() throws Exception {
+                long previousActivation = net.bigtangle.server.service.OnDemandConsensus.activationHeight();
+                try {
+                        net.bigtangle.server.service.OnDemandConsensus.configure(2);
+                        Block parent = makeRewardBlock();
+                        byte[] frozen = store.getPosState("ondemand", "snapshot_" + parent.getHash());
+                        store.saveStakeDeposit(new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE, new byte[32]));
+                            store.updateStakeActivation(validatorKey.getPubKey(), 0);
+                        net.bigtangle.server.service.OnDemandConsensus.recordSnapshot(parent, networkParameters.getSlotsPerEpoch(), store);
+                        assertArrayEquals(frozen, store.getPosState("ondemand", "snapshot_" + parent.getHash()));
+                        assertEquals(1, net.bigtangle.server.service.OnDemandConsensus.snapshot(parent.getHash(), store).validators().size());
+                        Block sibling = networkParameters.getDefaultSerializer().makeBlock(parent.bitcoinSerialize());
+                            sibling.setTime(sibling.getTimeSeconds() + 1);
+                        net.bigtangle.server.service.OnDemandConsensus.recordSnapshot(sibling, networkParameters.getSlotsPerEpoch(), store);
+                        assertEquals(2, net.bigtangle.server.service.OnDemandConsensus.snapshot(sibling.getHash(), store).validators().size());
+                        store.deletePosState("ondemand", "snapshot_" + parent.getHash());
+                        assertThrows(net.bigtangle.exception.BlockStoreException.class,
+                                        () -> net.bigtangle.server.service.OnDemandConsensus.proposer(slotService.getCurrentSlot(), parent.getHash(), store));
+                } finally {
+                        net.bigtangle.server.service.OnDemandConsensus.configure(previousActivation);
+                }
+        }
+
+    @Test
+    public void testOnDemandProposalSettlesFeesAndResumesAfterLongGap() throws Exception {
+        long previousActivation = net.bigtangle.server.service.OnDemandConsensus.activationHeight();
+        boolean wasEnabled = posActivityService.isEnabled();
+        try {
+            net.bigtangle.server.service.OnDemandConsensus.configure(2);
+            org.springframework.test.util.ReflectionTestUtils.setField(posActivityService, "enabled", true);
+            Block parent = makeRewardBlock();
+            assertTrue(store.getRewardConfirmed(parent.getHash()));
+            assertFalse(net.bigtangle.server.service.OnDemandConsensus.snapshot(parent.getHash(), store)
+                    .validators().isEmpty());
+            assertEquals(net.bigtangle.server.service.PosActivityService.State.IDLE,
+                    posActivityService.evaluate(store).state());
+
+            Block work = batchTransactions(wallet.feeTransaction(null), parent, parent);
+            assertNotNull(work);
+            assertTrue(posActivityService.evaluate(store).runDuties());
+            long slot = slotService.getCurrentSlot();
+            Block proposal = slotService.proposeBeaconBlock(slot, RewardService.TEST_PROPOSER, store);
+            assertNotNull(proposal);
+            RewardInfo reward = new RewardInfo().parseChecked(proposal.getTransactions().get(0).getData());
+            assertTrue(reward.getBlocks().contains(work.getHash()));
+            BigInteger paid = proposal.getTransactions().stream().skip(1)
+                    .flatMap(transaction -> transaction.getOutputs().stream())
+                    .map(output -> output.getValue().getValue()).reduce(BigInteger.ZERO, BigInteger::add);
+            assertEquals(SlotService.computeFeeSurplus(work, store, networkParameters), paid);
+            assertTrue(paid.signum() > 0);
+            Block omittedPayout = networkParameters.getDefaultSerializer().makeBlock(proposal.bitcoinSerialize());
+            org.springframework.test.util.ReflectionTestUtils.setField(omittedPayout, "transactions",
+                    new ArrayList<>(List.of(omittedPayout.getTransactions().get(0),
+                            omittedPayout.getTransactions().get(omittedPayout.getTransactions().size() - 1))));
+            omittedPayout.invalidateTransactionHashes();
+            net.bigtangle.exception.VerificationException omittedReward = assertThrows(
+                    net.bigtangle.exception.VerificationException.class,
+                    () -> new net.bigtangle.server.service.base.ServiceBaseCheck(serverConfiguration,
+                            networkParameters, cacheBlockService, Json.jsonmapper())
+                            .checkSolidity(omittedPayout, true, store));
+            assertTrue(omittedReward.getMessage().contains("does not match fees"));
+            new net.bigtangle.server.service.base.ServiceBaseCheck(serverConfiguration, networkParameters,
+                    cacheBlockService, Json.jsonmapper()).checkSolidity(proposal, true, store);
+            blockGraph.updateChain(false);
+            assertTrue(store.getRewardConfirmed(proposal.getHash()));
+            assertEquals(net.bigtangle.server.service.PosActivityService.State.DRAINING,
+                    posActivityService.evaluate(store).state());
+
+            org.springframework.test.util.ReflectionTestUtils.setField(posActivityService, "enabled", false);
+            Block continuation = slotService.proposeBeaconBlock(slot + 32 * 100,
+                    RewardService.TEST_PROPOSER, store);
+            assertNotNull(continuation);
+            RewardInfo next = new RewardInfo().parseChecked(continuation.getTransactions().get(0).getData());
+            assertFalse(next.getBlocks().contains(work.getHash()));
+            assertEquals(0, continuation.getTransactions().stream().skip(1)
+                    .flatMap(transaction -> transaction.getOutputs().stream()).count());
+        } finally {
+            net.bigtangle.server.service.OnDemandConsensus.configure(previousActivation);
+            org.springframework.test.util.ReflectionTestUtils.setField(posActivityService, "enabled", wasEnabled);
+        }
+    }
 
     @Override
     @BeforeEach
@@ -88,6 +207,73 @@ public class PoSTest extends AbstractIntegrationTest {
 
         validatorKey = PQKey.createNew();
     }
+
+        @Test
+        public void testOnDemandWorkFinalizesThenIdlesAndWakesAgain() throws Exception {
+                long previousActivation = net.bigtangle.server.service.OnDemandConsensus.activationHeight();
+                boolean wasEnabled = posActivityService.isEnabled();
+                try {
+                        net.bigtangle.server.service.OnDemandConsensus.configure(2);
+                        org.springframework.test.util.ReflectionTestUtils.setField(posActivityService, "enabled", true);
+                        Block parent = makeRewardBlock();
+                        Block work = batchTransactions(wallet.feeTransaction(null), parent, parent);
+                        assertNotNull(work);
+                        long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+                        long startSlot = slotService.getCurrentSlot() - 12 * slotsPerEpoch;
+                        long proposalCount = 0;
+                        for (long offset = 0; offset < 10 * slotsPerEpoch; offset++) {
+                                long slot = startSlot + offset;
+                                TXReward tip = store.getMaxConfirmedReward();
+                                long chainEpoch = tip.getChainLength() / slotsPerEpoch;
+                                long target = casperService.highestConfirmableEpoch(store, chainEpoch);
+                                CasperService.Checkpoint source = casperService.getJustifiedCheckpoint(store);
+                                if (source != null && target > source.getEpoch()
+                                                && slot == AttestationData.assignedSlot(RewardService.TEST_PROPOSER.getPubKey(),
+                                                                slot / slotsPerEpoch, slotsPerEpoch)) {
+                                        AttestationData vote = new AttestationData();
+                                        vote.setSlot(slot);
+                                        vote.setEpoch(slot / slotsPerEpoch);
+                                        vote.setSourceEpoch(source.getEpoch());
+                                        vote.setTargetEpoch(target);
+                                        vote.setSourceCheckpoint(source.getBlockHash());
+                                        vote.setTargetCheckpoint(casperService.ensureCheckpoint(target, store).getBlockHash());
+                                        vote.setBeaconBlockHash(tip.getBlockHash());
+                                        vote.setValidatorPubkey(RewardService.TEST_PROPOSER.getPubKey());
+                                        vote.setSignature(RewardService.TEST_PROPOSER.sign(vote.getMessageHash()).serialize());
+                                        casperService.processVote(vote, store);
+                                }
+                                Block proposal = slotService.proposeBeaconBlock(slot, RewardService.TEST_PROPOSER, store);
+                                if (proposal == null) {
+                                        assertEquals(net.bigtangle.server.service.PosActivityService.State.IDLE,
+                                                        posActivityService.evaluate(store).state());
+                                        break;
+                                }
+                                proposalCount++;
+                                blockGraph.updateChain(false);
+                                assertTrue(store.getRewardConfirmed(proposal.getHash()), "proposal did not confirm at " + offset);
+                                casperService.finalizeCheckpoint(Math.max(0,
+                                                store.getMaxConfirmedReward().getChainLength() / slotsPerEpoch - 1), store);
+                        }
+                        assertTrue(proposalCount > slotsPerEpoch, "work must be drained through checkpoint finality");
+                        assertEquals(net.bigtangle.server.service.PosActivityService.State.IDLE,
+                                        posActivityService.evaluate(store).state());
+                        casperService.restoreState();
+                            cacheBlockService.evictMaxConfirmedReward();
+                            cacheBlockService.evictBlockEvaluation();
+                            cacheBlockService.evictBlock();
+                        assertEquals(net.bigtangle.server.service.PosActivityService.State.IDLE,
+                                        posActivityService.evaluate(store).state());
+                        Block tip = store.get(store.getMaxConfirmedReward().getBlockHash());
+                        assertNotNull(batchTransactions(wallet.feeTransaction(null), tip, tip));
+                        assertEquals(net.bigtangle.server.service.PosActivityService.State.ACTIVE,
+                                        posActivityService.evaluate(store).state());
+                        assertNotNull(slotService.proposeBeaconBlock(slotService.getCurrentSlot(),
+                                        RewardService.TEST_PROPOSER, store));
+                } finally {
+                        net.bigtangle.server.service.OnDemandConsensus.configure(previousActivation);
+                        org.springframework.test.util.ReflectionTestUtils.setField(posActivityService, "enabled", wasEnabled);
+                }
+        }
 
     /** Signs an attestation with the validator's ML-DSA key, moved to its assigned slot of the epoch. */
     private void signAttestation(PQKey key, AttestationData att) {

@@ -611,9 +611,16 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	public void addAllUnconfirmedBlocks(Set<BlockWrap> blocks, long cutoffheight, List<BlockType> blocktypes,
 			boolean checkChainlength, BlockStoreInterface store, Set<Sha256Hash> alreadyReferenced)
 			throws BlockStoreException {
+		collectUnconfirmedBlocks(blocks, cutoffheight, blocktypes, checkChainlength, store, alreadyReferenced);
+	}
+
+	public boolean collectUnconfirmedBlocks(Set<BlockWrap> blocks, long cutoffheight, List<BlockType> blocktypes,
+			boolean checkChainlength, BlockStoreInterface store, Set<Sha256Hash> alreadyReferenced)
+			throws BlockStoreException {
 		if (!Boolean.parseBoolean(System.getProperty("pos.referenceAllBlocks", "true"))) {
-			return;
+			return false;
 		}
+		boolean complete = true;
 		rehabilitateInvalidBlocks(store, cutoffheight);
 		long perfStart = System.currentTimeMillis();
 		long queryMs = 0, loadMs = 0, conflictMs = 0;
@@ -670,6 +677,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				logger.info("addAllUnconfirmedBlocks bounded by time: processed={} newRefs={} "
 						+ "candidates-left={} (remainder picked up next slot)",
 						scanned, newRefs, candidates.size() - scanned);
+				complete = false;
 				break;
 			}
 			if (existing.contains(hash)) {
@@ -733,6 +741,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				if (newRefs >= MAX_NEW_REFS_PER_BEACON) {
 					logger.info("addAllUnconfirmedBlocks bounded by refs: newRefs={} candidates-left={}",
 							newRefs, referable.size() - newRefs);
+					complete = false;
 					break;
 				}
 				Sha256Hash hash = entry.getKey();
@@ -858,6 +867,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			logger.info("addAllUnconfirmedBlocks: {} candidate(s) skipped for a locally missing dependency",
 					skipMissing);
 		}
+		return complete;
 	}
 
 	/**
@@ -2913,6 +2923,9 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	private void updateBlockConfirm(BlockWrap blockWrap, long chainlength, boolean confirmation,
 			BlockStoreInterface store) throws BlockStoreException {
+		if (!confirmation && blockWrap.getBlock().getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+			net.bigtangle.server.service.OnDemandConsensus.revertLifecycle(blockWrap.getBlockHash(), store);
+		}
 
 		confirmBlockTransactionWithType(blockWrap, chainlength, confirmation, store);
 
@@ -2943,6 +2956,12 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 		traversedConfirms = new HashSet<>();
 		ArrayList<BlockWrap> arrayList = new ArrayList<>(blocks);
+		arrayList.sort(Comparator.comparingLong((BlockWrap block) -> block.getBlock().getHeight()).reversed());
+		for (BlockWrap block : arrayList) {
+			if (block.getBlock().getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+				net.bigtangle.server.service.OnDemandConsensus.revertLifecycle(block.getBlockHash(), store);
+			}
+		}
 		arrayList.sort(Comparator.comparingLong((BlockWrap w) -> w.getBlock().getHeight()) );
 		for (BlockWrap block : arrayList) {
 			unconfirm(block, traversedConfirms, -1, store);

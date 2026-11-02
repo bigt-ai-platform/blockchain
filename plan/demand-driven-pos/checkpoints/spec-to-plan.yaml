@@ -1,0 +1,10 @@
+status: draft_pending_semantic_approval
+source: ../plan.md
+formal_spec: not_supplied
+requirements:
+  REQ-001: [P1]
+  REQ-002: [P1]
+  REQ-003: [P2]
+  REQ-004: [P2, P3]
+  REQ-005: [P1, P2, P3]
+  REQ-006: [P3]

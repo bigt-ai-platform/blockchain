@@ -589,6 +589,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		for (Object[] entry : chainBeacons) {
 			Block blk = ((BlockWrap) entry[1]).getBlock();
 			long beaconChainlength = (Long) entry[0];
+			slotService.processOnDemandState(blk, store);
 			net.bigtangle.core.SlotData sd = slotDataOf(blk);
 			if (logger.isDebugEnabled()) {
 				logger.debug("PCC-POS beacon={} cl={} slotData={}", blk.getHashAsString(),
