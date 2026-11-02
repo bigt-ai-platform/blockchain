@@ -1083,6 +1083,19 @@ public class SyncBlockService {
 			if (parsed != null) {
 				requesterSeedDiscovery.recordPrunedChainLength(server,
 						parsed.getPrunedChainLength() == null ? 0L : parsed.getPrunedChainLength());
+				// Keep the election-bootstrap guard current. This value used to
+				// be probed only at startup/readiness, so a node that was behind
+				// at boot and later crossed the OLD peer finality started
+				// enforcing finalized-seeded proposer election while still
+				// behind the LIVE mesh finality. Its seed then elected a
+				// different proposer and every new beacon deferred as
+				// MissingCalculation (observed as the L0 observer freeze at
+				// cl=11129). Refresh on every probe; only ever raise it.
+				Long peerFinalized = parsed.getFinalizedChainLength();
+				if (peerFinalized != null && peerFinalized > 0
+						&& peerFinalized > serverConfiguration.getPeerFinalizedChainLength()) {
+					serverConfiguration.setPeerFinalizedChainLength(peerFinalized);
+				}
 			}
 			recordPeerObservation(server, chainLength, System.currentTimeMillis() - start, true);
 			return parsed;
