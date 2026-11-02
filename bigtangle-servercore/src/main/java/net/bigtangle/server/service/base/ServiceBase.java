@@ -627,7 +627,12 @@ public abstract class ServiceBase {
 			connectTypeSpecificUTXOs(block, blockStore);
 			if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
 				solidifyReward(block, blockStore);
-				return;
+				// Fall through to the eviction below. Returning here left the
+				// cached "MissingCalculation" (solid=1) evaluation in place after
+				// the DB row was promoted to solid=2, so every child beacon kept
+				// deferring on a dependency the store already held (observed on
+				// the read-only L0 observer: the replay froze until restart).
+				break;
 			}
 			break;
 		case MissingPredecessor:
@@ -667,7 +672,8 @@ public abstract class ServiceBase {
 			}
 			if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
 				solidifyReward(block, blockStore);
-				return;
+				// Evict after promotion: see the MissingCalculation case above.
+				break;
 			}
 
 			break;

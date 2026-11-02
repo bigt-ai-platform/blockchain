@@ -140,6 +140,9 @@ public class BlockSaveService {
 		}
 		if (evaluation.getSolid() == 1) {
 			store.updateBlockEvaluationSolid(block.getHash(), 2);
+			// Drop the cached solid=1 row: a later read (sync/connect) must see
+			// the promotion instead of the pre-promotion evaluation.
+			cacheBlockService.evictBlockEvaluation(block.getHash());
 		}
 	}
 
