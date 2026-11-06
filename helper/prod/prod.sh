@@ -41,9 +41,6 @@
 #   prod.sh up        rolling upgrade: ensure postgres, pull everywhere,
 #                     restart one L0 node at a time (index 0 last), wire
 #                     Caddy HTTPS, verify each https://<adv> per node
-#   prod.sh reset     stop nodes, wipe the L0 databases (fresh genesis), purge the
-#                     L0 Kafka topics (stale pre-reset blocks otherwise replay
-#                     forever), then up with the latest image (destructive — --yes)
 #   prod.sh status    per-host container + API + HTTPS state
 #   prod.sh logs [N]  tail node logs (default 50 lines)
 #   prod.sh down      stop + remove L0 containers (postgres/data kept)
@@ -112,7 +109,7 @@
 #   Launch gates (fail-closed on Mainnet unless noted; each accepts an explicit
 #   opt-out for test/emergency use): IMAGE_TAG (required, no default),
 #   ALLOW_NO_VALIDATOR, ALLOW_NO_APIKEY, ALLOW_PLAIN_HTTP,
-#   ALLOW_KAFKA_PURGE_SKIP, ALLOW_SINGLE_HOST_QUORUM, GENESIS_EXPECTED_SHA256
+#   ALLOW_SINGLE_HOST_QUORUM, GENESIS_EXPECTED_SHA256
 #   (optional pinned genesis checksum). DB_PASSWORD default is WARN-only
 #   (loopback postgres, not remotely exploitable).
 set -euo pipefail
@@ -234,7 +231,7 @@ if tags:
     if [ -z "$out" ]; then out="0.6.3"; fi
     printf '%s' "$out"
 }
-# IMAGE_TAG must be pinned explicitly for any mutating deploy (up/reset/upgrade):
+# IMAGE_TAG must be pinned explicitly for any mutating deploy (up/upgrade):
 # an auto-resolved "latest numeric" tag (or the stale 0.6.3 fallback) can
 # silently downgrade production. Discover with latest_image_tag, then export
 # IMAGE_TAG=<tag> (or <tag>@sha256:<digest>). Read-only commands
@@ -1145,70 +1142,6 @@ cmd_down() {
     done
 }
 
-reset_db() { # $1=host-index — wipe the L0 database so the chain restarts fresh
-    local idx="$1"
-    local host="${HOSTS[$idx]}" pgc cname="${CNAMES[$idx]}" dbn="${DBNS[$idx]}"
-    pgc="$(pg_container_of "$idx")"
-    log "${host}: stopping ${cname}"
-    remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
-    if [ "${#PGCS[@]}" -eq 0 ]; then
-        # Dedicated postgres created by this script: drop the container and
-        # wipe its data dir; ensure_pg/up recreate both on next boot.
-        log "${host}: wiping dedicated postgres ${pgc} (container + /data/${pgc})"
-        remote "$host" "docker rm -f ${pgc} >/dev/null 2>&1 || true"
-        remote "$host" "rm -rf /data/${pgc}" || die "${host}: cannot wipe /data/${pgc}"
-    else
-        # Pinned/external postgres: leave the server alone, drop + recreate DB.
-        log "${host}: dropping + recreating database ${dbn} in ${pgc}"
-        remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -c 'DROP DATABASE IF EXISTS ${dbn};'" \
-            || die "${host}: cannot drop database ${dbn}"
-        ensure_db "$idx"
-    fi
-}
-
-# Delete + recreate this chain's Kafka topics so pre-reset blocks (the mirror
-# retains data forever, retention.ms=-1) cannot replay on the fresh chain. The
-# L0 nodes are already stopped when this runs; only SERVER_CHAIN topics are
-# touched, so a co-located L1 (SOCIAL) keeps its log and committed offsets.
-purge_kafka() {
-    if [ "$RUN_KAFKA" != "true" ]; then
-        if [ "${ALLOW_KAFKA_PURGE_SKIP:-false}" != "true" ]; then
-            die "Kafka purge skipped (RUN_KAFKA=${RUN_KAFKA}) — refusing reset: stale pre-reset blocks would replay forever. Set ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
-        fi
-        log "WARN: Kafka purge skipped by explicit operator opt-out (RUN_KAFKA=${RUN_KAFKA}, ALLOW_KAFKA_PURGE_SKIP=true) — stale blocks may replay"
-        return 0
-    fi
-    local script="${PROD_DIR}/kafka/prod-kafka.sh"
-    if [ ! -x "$script" ]; then
-        die "Kafka purge helper ${script} not found or not executable — refusing reset: stale pre-reset blocks (retention.ms=-1) would replay forever. Restore the helper or set RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
-    fi
-    log "purging Kafka topics for chain ${SERVER_CHAIN} (drops pre-reset blocks that would otherwise replay forever)"
-    KAFKA_CHAINS="${SERVER_CHAIN}" "$script" purge \
-        || die "Kafka purge failed — refusing reset: nodes would replay stale pre-reset blocks. Fix the broker/topic state, or set RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
-}
-
-cmd_reset() {
-    local yes=false
-    [ "${1:-}" = "--yes" ] && yes=true
-    if [ "$yes" = false ]; then
-        if [ ! -t 0 ]; then
-            die "reset wipes the L0 databases (fresh genesis to the ceremony multisig — fund wallets afterwards with genesis-payout.sh, then re-stake); pass --yes to confirm non-interactively"
-        fi
-        printf 'Wipe L0 databases on %s and redeploy? [y/N] ' "${HOSTS[*]}" >&2
-        read -r ans
-        case "$ans" in
-            y | Y | yes) ;;
-            *) log "reset aborted"; return 0 ;;
-        esac
-    fi
-    for i in "${!HOSTS[@]}"; do
-        reset_db "$i"
-    done
-    purge_kafka
-    log "databases reset; redeploying with ${L0_IMAGE}:${IMAGE_TAG}"
-    cmd_up
-}
-
 # One live-container value (deploy/upgrade separation: anything the operator
 # left unset is reused from the running container, so restarts never need
 # secrets on the workstation). $1=host $2=container $3=env-name → value/empty.
@@ -1297,7 +1230,6 @@ usage() { awk 'NR>=2 && /^set -euo pipefail/{exit} NR>=2' "$0" | sed 's/^# \{0,1
 
 case "${1:-}" in
     up) shift; cmd_up "$@" ;;
-    reset) shift; cmd_reset "$@" ;;
     status) shift; cmd_status "$@" ;;
     logs) shift; cmd_logs "$@" ;;
     down) shift; cmd_down "$@" ;;
