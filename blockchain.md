@@ -213,7 +213,7 @@ coordination overhead.
 
 | Chain             | Purpose                                     |
 | ----------------- | ------------------------------------------- |
-| L0 settlement     | BIG minting, token creation, global anchors |
+| L0 settlement     | BIG minting, settlement, global anchors |
 | L1 order match    | Decentralized exchange matching             |
 | L1 smart contract | General-purpose contract execution          |
 | L1 AI provider    | AI provider staking and reputation          |

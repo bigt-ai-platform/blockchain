@@ -10,7 +10,7 @@ One Layer 0 (settlement) chain worldwide; many L1 application chains.
 
 | Layer | Chains | Purpose |
 |-------|--------|---------|
-| **Layer 0** | `L0` | BIG mint, token creation, anchors |
+| **Layer 0** | `L0` | BIG mint, settlement, anchors |
 | **L1** | `ordermatch`, `L1-contract`, `EVM`, `PAI`, `NFT`, `PAYMENT` | Application-specific |
 
 Full design: [blockchain.md](blockchain.md)

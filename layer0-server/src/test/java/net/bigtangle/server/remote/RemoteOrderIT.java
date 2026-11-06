@@ -62,7 +62,8 @@ import net.bigtangle.wallet.Wallet;
  * Restored from layer0-mcmc RemoteOrderTests (removed with the MCMC module):
  * L1-order is a fully separated chain. Order operations (token creation for
  * trading, funding, buy/sell orders, matching) all happen on the L1-order
- * server; Layer 0 only handles payment + token creation for the L0 chain.
+ * server; production Layer 0 handles payment/settlement (no token issuance),
+ * while this harness may still mint L0 fixture tokens.
  * testUsdtNvidiaTrade covers a mixed-origin pair: USDT is issued on L0 and
  * pegged into L1, while NVIDIA is issued natively on L1 and traded against it.
  */

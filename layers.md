@@ -74,7 +74,7 @@ now follows exactly this path (§8).
 
 | Chain | Module | `chainId` | `genesisMintsBIG` | Purpose | Allowed block types (additions beyond the base set) |
 |---|---|---|---|---|---|
-| L0 | `layer0-server` | `"L0"` | **true** | settlement, token issuance, transfer, governance, PoS set | `TRANSFER, TOKEN_CREATION, BEACON, CROSSTANGLE, USERDATA, FILE, GOVERNANCE, STAKE, SLASHING, EXIT` |
+| L0 | `layer0-server` | `"L0"` | **true** | settlement, transfer, governance, PoS set | `TRANSFER, BEACON, CROSSTANGLE, USERDATA, FILE, GOVERNANCE, STAKE, SLASHING, EXIT` |
 | L1-ordermatch | `l1-order-server` | `"ordermatch"` | false | order book / matching | `TRANSFER, BEACON, CROSSTANGLE, TOKEN_CREATION, ORDER_OPEN, ORDER_CANCEL, STAKE, SLASHING, EXIT` |
 | L1-social | `l1-social-server` | `"SOCIAL"` | false | social payments | `TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT` |
 | L1-evm | `l1-evm-server` | `"EVM"` | false | EVM smart contracts | `TRANSFER, BEACON, CROSSTANGLE, TOKEN_CREATION, EVM_DEPLOY, EVM_CALL, STAKE, SLASHING, EXIT` |
