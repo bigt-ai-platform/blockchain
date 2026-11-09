@@ -29,10 +29,30 @@ import net.bigtangle.core.Utils;
 import net.bigtangle.crypto.pq.PQConstants;
 import net.bigtangle.response.GetTokensResponse;
 import net.bigtangle.wallet.FreeStandingTransactionOutput;
+import net.bigtangle.wallet.Wallet;
 
 public class RemoteTokenIT extends RemoteTestBase {
 
 	protected static final Logger log = LoggerFactory.getLogger(RemoteTokenIT.class);
+
+	public RemoteTokenIT() {
+		// Token creation is only allowed on token-enabled chains; L0 now rejects
+		// TOKEN_CREATION even on the test chain (see Layer0Params).
+		contextRoot = l1Url;
+	}
+
+	/**
+	 * The token-list queries ({@code searchTokens}/{@code checkTokenId}) are
+	 * only implemented by the L0 settlement node; the L1-order node rejects them
+	 * with "not handled by this ORDER node". Creation still has to run on L1,
+	 * so the two read-only lookups use an explicit L0 wallet.
+	 */
+	private Wallet l0Wallet() {
+		byte[] seed = new byte[32];
+		Arrays.fill(seed, (byte) 0x01);
+		return Wallet.fromKeys(networkParameters, PQKey.fromMLDSA(seed),
+				System.getProperty("server.url", "http://localhost:8089/"));
+	}
 
 	@Test
 	public void testServer() throws Exception {
@@ -43,7 +63,8 @@ public class RemoteTokenIT extends RemoteTestBase {
 	@Test
 	public void testGenesisToken() throws Exception {
 		byte[] response = null;
-		GetTokensResponse tokensResponse = wallet.searchTokens(null);
+		Wallet l0 = l0Wallet();
+		GetTokensResponse tokensResponse = l0.searchTokens(null);
 		assertNotNull(tokensResponse, "searchTokens response should not be null");
 		assertTrue(tokensResponse.getTokens() != null && !tokensResponse.getTokens().isEmpty(),
 				"Genesis bigtoken must exist in the token list");
@@ -61,7 +82,8 @@ public class RemoteTokenIT extends RemoteTestBase {
 	@Test
 	public void testGetTokenByHash() throws Exception {
 		List<Token> tokens = new ArrayList<Token>();
-		GetTokensResponse tokensResponse = wallet.searchTokens(null);
+		Wallet l0 = l0Wallet();
+		GetTokensResponse tokensResponse = l0.searchTokens(null);
 		assertNotNull(tokensResponse.getTokens(), "tokens list should not be null");
 		assertTrue(!tokensResponse.getTokens().isEmpty(), "At least one token must exist");
 		tokens.addAll(tokensResponse.getTokens());
@@ -69,7 +91,7 @@ public class RemoteTokenIT extends RemoteTestBase {
 		for (Token token : tokens) {
 			if (token.getTokenid() != null) {
 				String tokenId = token.getTokenid();
-				Token tokenById = wallet.checkTokenId(tokenId);
+				Token tokenById = l0.checkTokenId(tokenId);
 				assertNotNull(tokenById, "Token " + tokenId + " should be fetched by id");
 				foundConfirmed = true;
 				break;

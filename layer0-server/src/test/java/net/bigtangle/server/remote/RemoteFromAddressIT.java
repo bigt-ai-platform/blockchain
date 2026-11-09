@@ -26,6 +26,7 @@ import net.bigtangle.core.Transaction;
 import net.bigtangle.core.TransactionOutput;
 import net.bigtangle.core.UTXO;
 import net.bigtangle.core.Utils;
+import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.wallet.FreeStandingTransactionOutput;
 import net.bigtangle.wallet.Wallet;
 
@@ -34,6 +35,12 @@ public class RemoteFromAddressIT extends RemoteTestBase {
 	private PQKey accountKey;
 	Wallet yuanWallet;
 	protected static final Logger log = LoggerFactory.getLogger(RemoteFromAddressIT.class);
+
+	public RemoteFromAddressIT() {
+		// Token issuance is only allowed on token-enabled chains; L0 now rejects
+		// TOKEN_CREATION even on the test chain (see Layer0Params).
+		contextRoot = l1Url;
+	}
 
 	/** The single key that ISSUES the yuan token AND owns the minted supply (seed 0x03). */
 	private static PQKey yuanKey() {
@@ -47,10 +54,11 @@ public class RemoteFromAddressIT extends RemoteTestBase {
 
 		PQKey yuanK = yuanKey();
 		// yuanWallet keyed on the SAME key that will issue + receive the yuan
-		// token. It is pre-funded with CONFIRMED BIG at genesis (see remote.sh),
-		// so it can pay the creation fee without waiting on a mempool transfer
-		// to confirm (plain transfers never confirm on this PoS build).
+		// token. L1-order mints no bc at genesis, so fund it from the L1
+		// genesis wallet (seed 0x01, funded by vault peg-ins in remote.sh)
+		// before paying the token-creation fee.
 		yuanWallet = Wallet.fromKeys(networkParameters, yuanK, contextRoot);
+		fundFromL1Genesis(yuanK);
 
 		testTokens();
 
@@ -67,6 +75,22 @@ public class RemoteFromAddressIT extends RemoteTestBase {
 			log.debug(coin.toString());
 
 		}
+	}
+
+	/**
+	 * Pays a small BIG fee balance from the L1 genesis wallet (seed 0x01) and
+	 * waits for it to confirm, so the yuan issuer can create its token on
+	 * L1-order (which does not mint bc at genesis).
+	 */
+	private void fundFromL1Genesis(PQKey beneficiary) throws Exception {
+		for (UTXO u : getBalance(false, beneficiary)) {
+			if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid())
+					&& u.getValue().getValue().signum() > 0) {
+				return;
+			}
+		}
+		payBigTo(beneficiary, BigInteger.valueOf(1_000_000L), null);
+		waitForConfirmedBc(beneficiary);
 	}
 
 	private void createUserPay(PQKey accountKey) throws Exception {
