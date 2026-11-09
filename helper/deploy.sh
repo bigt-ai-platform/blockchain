@@ -113,3 +113,20 @@ if [ "$PUSH" = true ]; then
 else
     log "Local build only (--no-push). Images: $REGISTRY/$OWNER/<module>:$VERSION"
 fi
+
+# ── Keep only :latest locally ──────────────────────────────────────────────
+# Each build leaves <module>:<TAG> next to :latest; without a sweep a host
+# accumulates one ~1 GB image per module per release. Pushed tags live in the
+# registry, so drop the local copies (with --no-push the built tag is the only
+# artifact and is kept). KEEP_LOCAL_VERSIONS=1 opts out; PRUNE_DANGLING_IMAGES=1
+# also removes untagged layers.
+if [ "${KEEP_LOCAL_VERSIONS:-0}" != "1" ]; then
+    header "Pruning local image tags (keep :latest)"
+    KEEP_TAGS="latest"
+    [ "$PUSH" = true ] || KEEP_TAGS="latest,$VERSION"
+    KEEP_ARGS=()
+    [ "${PRUNE_DANGLING_IMAGES:-0}" = "1" ] && KEEP_ARGS+=(--prune)
+    KEEP_TAGS="$KEEP_TAGS" "$ROOT/helper/docker-keep-latest.sh" \
+        ${KEEP_ARGS[@]+"${KEEP_ARGS[@]}"} "${!MODULES[@]}" \
+        || info "local image cleanup failed (non-fatal)"
+fi

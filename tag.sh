@@ -37,8 +37,11 @@ usage() {
     echo ""
     echo "Environment: REGISTRY (ghcr.io), OWNER (bigt-ai-platform), GITHUB_TOKEN,"
     echo "             KEEP_VERSIONS (2): newest X.Y.Z releases retained (git tags,"
-    echo "             local images, GHCR versions); the version just built is"
-    echo "             always retained. Remote cleanup runs only when pushing."
+    echo "             GHCR versions); the version just built is always retained."
+    echo "             Local docker images keep ONLY :latest (the built tag too with"
+    echo "             --no-push); KEEP_LOCAL_VERSIONS=1 restores the old behaviour,"
+    echo "             PRUNE_DANGLING_IMAGES=1 also drops untagged layers."
+    echo "             Remote cleanup runs only when pushing."
     echo ""
     echo "Example: $0 minor          # 0.6.0 -> 0.7.0, build & push images"
     echo "         $0 -v 0.6.1 -m layer0-server"
@@ -170,7 +173,8 @@ fi
 # Keeps the KEEP_VERSIONS newest X.Y.Z releases (the version just built is
 # always retained) and deletes older ones:
 #   git tags vX.Y.Z ... local always; origin only when pushing
-#   local images ...... always (scoped to -m MODULE when set)
+#   local images ...... only :latest (built tag too with --no-push); scoped to
+#                        -m MODULE when set; KEEP_LOCAL_VERSIONS=1 opts out
 #   GHCR versions ..... only when pushing (needs gh + packages scope)
 # Preview everything with --dry-run; opt out with --no-cleanup.
 if [[ "$CLEANUP" = true ]]; then
@@ -211,27 +215,22 @@ if [[ "$CLEANUP" = true ]]; then
     CREG="${REGISTRY:-ghcr.io}"
     COWN="${OWNER:-bigt-ai-platform}"
 
-    # --- local docker images (numeric version tags only; :latest untouched) ---
-    if ! command -v docker >/dev/null 2>&1; then
+    # --- local docker images (only :latest, plus the built tag when --no-push) ---
+    if [[ "${KEEP_LOCAL_VERSIONS:-0}" = "1" ]]; then
+        info "KEEP_LOCAL_VERSIONS=1 — keeping local version tags"
+    elif ! command -v docker >/dev/null 2>&1; then
         warn "docker not found — skipping local image cleanup"
     else
-        for m in "${CLEAN_MODULES[@]}"; do
-            IMG="$CREG/$COWN/$m"
-            mapfile -t IMG_TAGS < <(docker images --format '{{.Repository}} {{.Tag}}' 2>/dev/null \
-                | awk -v r="$IMG" '$1==r {print $2}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V -u || true)
-            [[ "${#IMG_TAGS[@]}" -eq 0 ]] && continue
-            KEEP_IMG="$(printf '%s\n' "${IMG_TAGS[@]}" "$NEW" | sort -V -u | tail -n "$KEEP_VERSIONS"; echo "$NEW")"
-            for t in "${IMG_TAGS[@]}"; do
-                grep -qxF "$t" <<< "$KEEP_IMG" && continue
-                if [[ "$DRY_RUN" = true ]]; then
-                    info "${DRY_PREFIX}local image $IMG:$t"
-                    continue
-                fi
-                log "Removing local image $IMG:$t"
-                docker rmi "$IMG:$t" >/dev/null 2>&1 \
-                    || warn "Could not remove $IMG:$t (still in use?)"
-            done
-        done
+        KEEP_IMG_ARGS=()
+        [[ "$DRY_RUN" = true ]] && KEEP_IMG_ARGS+=(--dry-run)
+        [[ "${PRUNE_DANGLING_IMAGES:-0}" = "1" ]] && KEEP_IMG_ARGS+=(--prune)
+        # With --no-push the freshly built numeric tag is the only artifact
+        # (nothing went to GHCR), so keep it alongside :latest.
+        KEEP_IMG_TAGS="latest"
+        [[ "$PUSH" != true ]] && KEEP_IMG_TAGS="latest,$NEW"
+        KEEP_TAGS="$KEEP_IMG_TAGS" "$ROOT/helper/docker-keep-latest.sh" \
+            ${KEEP_IMG_ARGS[@]+"${KEEP_IMG_ARGS[@]}"} "${CLEAN_MODULES[@]}" \
+            || warn "local image cleanup failed (non-fatal)"
     fi
 
     # --- GHCR package versions (remote, newest KEEP_VERSIONS numeric tags kept) ---
