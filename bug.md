@@ -59,6 +59,80 @@ L0 and SOCIAL on 2026-10-03; L0/SOCIAL duty records migrated before the rollout 
 
 ---
 
+## OPEN — layer0 `@Disabled` test re-check (2026-11-08)
+
+### Scope
+
+The nine layer0-server tests disabled with `@Disabled("Pre-existing…")`
+(`RewardServiceTest`, `TokenTest`, `ValidatorServiceTest`,
+`ValidatorService2Test`). Each annotation was temporarily removed and the test
+run in isolation; passing tests were then re-enabled for full-suite and
+class-level runs. None of these tests exercise stablecoin code.
+
+### Fixed and re-enabled (6)
+
+The whole token-predecessor family now passes:
+
+- `ValidatorService2Test#testSolidityTokenPredecessorWrongTokenid`
+- `ValidatorService2Test#testSolidityTokenWrongTokenindex`
+- `ValidatorService2Test#testSolidityTokenPredecessorStopped`
+- `ValidatorService2Test#testSolidityTokenPredecessorConflictingType`
+- `ValidatorService2Test#testSolidityTokenPredecessorConflictingName`
+- `ValidatorServiceTest#testUnsolidMissingToken`
+
+Root cause: `saveTokenUnitTest` returns the block object built before the
+issuer signatures were added. Signing changes the block hash the server stores,
+so a later issuance that used `block1.getHash()` referenced a block that does
+not exist and was rejected as `MissingPredecessor` before the token rule under
+test ran (the generic `checkRequiredAndOk` reports the missing hash as `0x0`).
+The expected exceptions (`InvalidDependencyException` for wrong token
+ID/index, `PreviousTokenDisallowsException` for name/type/stopped) were correct
+all along; changing them would have hidden the real defect.
+
+Fix (test-only, no production change): resolve the canonical stored token block
+hash from the store after `saveTokenUnitTest`
+(`ValidatorService2Test#canonicalTokenBlockHash`), instead of reusing the
+pre-sign object.
+
+Validation: full `layer0-server` suite with all six enabled —
+**242 tests, 0 failures, 0 errors, 15 skipped**.
+
+### Still disabled (3 documented)
+
+| Test | Status |
+|---|---|
+| `RewardServiceTest#testReorgMiningRewardShuffle` | Still fails in isolation: `expected: <true> but was: <false>` — GHOST/fork-choice expectation no longer matches the PoS confirmation path. |
+| `ValidatorServiceTest#testSolidityTXDoubleSpend` | Flaky in isolation (1/3 passes). When block 1 is not confirmed before block 2 is added, `getTransactionOutputSpender` records block 2's hash instead of block 1's. Needs deterministic confirmation ordering before the second spend, not an assertion change. |
+| `TokenTest#testCreateDomainToken` | Passes in a class-level run, but enabling it in the full suite coincided with `TokenTest#testCreateTokenMulti` failing (`expected: <true> but was: <false>`) — cross-class shared token/domain state. |
+
+The remaining 12 skips are plain `@Disabled` with no reason (PoW-era tests and
+platform conversions), unchanged.
+
+### L0 test surface aligned with production (2026-11-08)
+
+`Layer0Params` and `Layer0TestParams` now return the same minimal set:
+`INITIAL, TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT`. `USERDATA`,
+`FILE`, `GOVERNANCE`, `TOKEN_CREATION` and `STABLECOIN_POLICY` are not allowed
+on L0, including the test chain.
+
+27 legacy L0 integration tests that create tokens or userdata in-process are
+quarantined (method-level `@Disabled`, reason recorded) because they need a
+chain that accepts those block types:
+
+- `TokenTest`: 9
+- `ValidatorService2Test`: 11
+- `UserdataTest`: 2
+- `FullPrunedBlockGraphTest`: 2
+- `RewardService2Test`: 2
+- `BridgeServiceTest#testPerTokenPegOutNeverExceedsPegIn`: 1
+
+Migration: port them to an in-process L1-order test harness (or the remote
+L1 harness). Until then, `RemoteStablecoinIT` runs against L1-order
+(`l1Url`), and L1 token behavior is covered by the remote suite plus the
+servercore unit tests.
+
+---
+
 ## RESOLVED — ORDER conflicting finalized roots (2026-10-02 → 2026-10-03)
 
 ### Symptom

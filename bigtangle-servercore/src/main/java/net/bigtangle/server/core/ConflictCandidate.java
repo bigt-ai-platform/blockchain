@@ -42,6 +42,10 @@ public class ConflictCandidate {
         return new ConflictCandidate(block, ConflictPoint.fromDomainToken(token));
     }
 
+    public static ConflictCandidate fromPolicy(BlockWrap block, net.bigtangle.core.StablecoinPolicy policy) {
+        return new ConflictCandidate(block, ConflictPoint.fromPolicy(policy));
+    }
+
 	public BlockWrap getBlock() {
         return block;
     }

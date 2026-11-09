@@ -1,6 +1,7 @@
 package net.bigtangle.server.service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -164,10 +165,10 @@ public class BlockSaveService {
 			blockgraph.addNonChain(block, true, store, true, true);
 		}
 		store.setBatchDurability(false);
-		// Every tx in a batch block passed mempool verification on this node
-		// before assembly — record that so beacon connect skips the redundant
-		// per-tx re-verification pass.
-		cacheBlockService.markTxValidated(block.getHash());
+		// Do NOT mark the block validated here unconditionally: addNonChain
+		// already marks content-valid batch blocks (Success/MissingCalculation)
+		// and must leave an Invalid block unmarked so the confirmation sweep
+		// re-checks it instead of connecting rejected outputs.
 		// Hand the parsed instance to the beacon sweep's memo so the next slot
 		// does not re-deserialize this block from its stored bytes.
 		net.bigtangle.server.service.base.ServiceBaseConfirmation.cacheParsedBlock(block);
@@ -423,17 +424,47 @@ public class BlockSaveService {
 				break;
 			}
 			int window = 0;
-			for (List<Transaction> txns : txnsByType.values()) {
-				try {
-					totalBatched += batchTransactionGroup(txns);
-				} catch (Exception e) {
-					// REQUEUE on failed save: drained txs lost here would
-					// silently vanish while their spend-pending claims kept
-					// blocking resubmission (measured: whole windows of 8000
-					// txs vaporised, wallet capacities halved per run).
-					logger.warn("Batch window save failed, requeueing {} txs",
-							txns.size(), e);
-					mempoolService.requeue(txns);
+			for (Map.Entry<BlockType, List<Transaction>> typed : txnsByType.entrySet()) {
+				List<Transaction> txns = typed.getValue();
+				if (typed.getKey() == BlockType.BLOCKTYPE_STABLECOIN_POLICY) {
+					// Stablecoin policy blocks are authority-signed governance
+					// messages carrying exactly one transaction (the handler
+					// rejects any other shape). Packing several into one batch
+					// would reject the whole block, so save each on its own.
+					for (Transaction tx : txns) {
+						try {
+							totalBatched += batchTransactionGroup(List.of(tx));
+						} catch (Exception e) {
+							logger.warn("Stablecoin policy block save failed, requeueing tx {}",
+									tx.getHash(), e);
+							mempoolService.requeue(List.of(tx));
+						}
+					}
+				} else if (typed.getKey() == BlockType.BLOCKTYPE_TRANSFER) {
+					// Group transfers by their non-BIG token. A stablecoin
+					// transfer vetoed at confirmation must not sink a block
+					// full of unrelated payments.
+					for (List<Transaction> group : groupTransfersByToken(txns)) {
+						try {
+							totalBatched += batchTransactionGroup(group);
+						} catch (Exception e) {
+							logger.warn("Transfer batch save failed, requeueing {} txs",
+									group.size(), e);
+							mempoolService.requeue(group);
+						}
+					}
+				} else {
+					try {
+						totalBatched += batchTransactionGroup(txns);
+					} catch (Exception e) {
+						// REQUEUE on failed save: drained txs lost here would
+						// silently vanish while their spend-pending claims kept
+						// blocking resubmission (measured: whole windows of 8000
+						// txs vaporised, wallet capacities halved per run).
+						logger.warn("Batch window save failed, requeueing {} txs",
+								txns.size(), e);
+						mempoolService.requeue(txns);
+					}
 				}
 				window += txns.size();
 			}
@@ -484,6 +515,31 @@ public class BlockSaveService {
 			groups.add(current);
 		}
 		return groups;
+	}
+
+	/**
+	 * Partition transfer transactions by their non-BIG token id. BIG-only
+	 * traffic stays together; each stablecoin token gets its own group so a
+	 * confirmation-time policy veto cannot take unrelated transfers with it.
+	 */
+	static List<List<Transaction>> groupTransfersByToken(List<Transaction> txns) {
+		Map<String, List<Transaction>> byToken = new LinkedHashMap<>();
+		for (Transaction tx : txns) {
+			String key = transferTokenKey(tx);
+			byToken.computeIfAbsent(key, k -> new ArrayList<>()).add(tx);
+		}
+		return new ArrayList<>(byToken.values());
+	}
+
+	private static String transferTokenKey(Transaction tx) {
+		if (tx.getOutputs() != null) {
+			for (TransactionOutput out : tx.getOutputs()) {
+				if (out.getValue() != null && !out.getValue().isBIG()) {
+					return net.bigtangle.core.Utils.HEX.encode(out.getValue().getTokenid());
+				}
+			}
+		}
+		return "";
 	}
 
 	private int batchTransactionGroup(List<Transaction> txns) throws Exception {
@@ -586,6 +642,9 @@ public class BlockSaveService {
 			break;
 		case "UserSettingDataInfo":
 			block.setBlockType(BlockType.BLOCKTYPE_USERDATA);
+			break;
+		case "StablecoinPolicy":
+			block.setBlockType(BlockType.BLOCKTYPE_STABLECOIN_POLICY);
 			break;
 		case "LayerAnchor":
 			// Cross-chain anchors must keep their CROSSTANGLE type, otherwise

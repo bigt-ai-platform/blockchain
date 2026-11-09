@@ -31,7 +31,8 @@ public class OrderMatchL1Params extends MainNetParams {
                 BlockType.BLOCKTYPE_ORDER_CANCEL,
                 BlockType.BLOCKTYPE_STAKE,
                 BlockType.BLOCKTYPE_SLASHING,
-                BlockType.BLOCKTYPE_EXIT);
+                BlockType.BLOCKTYPE_EXIT,
+                BlockType.BLOCKTYPE_STABLECOIN_POLICY);
     }
 
 }

@@ -67,6 +67,7 @@ public class ServiceBaseReward extends ServiceVerifyReward {
 		ordertypes.add(BlockType.BLOCKTYPE_SLASHING);
 		ordertypes.add(BlockType.BLOCKTYPE_EXIT);
 		ordertypes.add(BlockType.BLOCKTYPE_ORDER_OPEN);
+		ordertypes.add(BlockType.BLOCKTYPE_STABLECOIN_POLICY);
 		ordertypes.add(BlockType.BLOCKTYPE_ORDER_CANCEL);
 		ordertypes.add(BlockType.BLOCKTYPE_CONTRACT_EVENT);
 		ordertypes.add(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL);

@@ -96,6 +96,16 @@ public class BlockWrap {
 				 BLOCKTYPE_CONTRACTEVENT_CANCEL, BLOCKTYPE_STAKE, BLOCKTYPE_SLASHING, BLOCKTYPE_EXIT,
 				 BLOCKTYPE_EVM_DEPLOY, BLOCKTYPE_EVM_CALL:
 			break;
+		case BLOCKTYPE_STABLECOIN_POLICY:
+			// Two policy blocks for the same (tokenid, version) conflict.
+			try {
+				net.bigtangle.core.StablecoinPolicy policy = new net.bigtangle.core.StablecoinPolicy()
+						.parse(this.getBlock().getTransactions().get(0).getData());
+				blockConflicts.add(ConflictCandidate.fromPolicy(this, policy));
+			} catch (Exception e) {
+				// Malformed data is rejected by the handler.
+			}
+			break;
 			case BLOCKTYPE_BEACON:
 			// Dynamic conflicts: mining rewards spend the previous reward
 			RewardInfo rewardInfo = new RewardInfo().parseChecked(this.getBlock().getTransactions().get(0).getData());

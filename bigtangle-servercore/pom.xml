@@ -122,6 +122,13 @@
 			<scope>test</scope>
 		</dependency>
 
+		<!-- Unit tests for the consensus handlers use mocked stores. -->
+		<dependency>
+			<groupId>org.mockito</groupId>
+			<artifactId>mockito-core</artifactId>
+			<scope>test</scope>
+		</dependency>
+
 	</dependencies>
 
 

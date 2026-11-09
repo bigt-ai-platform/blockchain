@@ -352,6 +352,48 @@ public class MempoolService {
     }
 
     /**
+     * Drop pending transactions that carry the given token. Called when a
+     * stablecoin policy confirms: transfers admitted before the policy became
+     * effective must not be batched against the old rules. Clients resubmit
+     * and are then checked by {@code StablecoinTransferHandler} admission.
+     */
+    public int evictTokenTransactions(String tokenid) {
+        if (tokenid == null || tokenid.isEmpty()) {
+            return 0;
+        }
+        byte[] id;
+        try {
+            id = Utils.HEX.decode(tokenid);
+        } catch (RuntimeException e) {
+            return 0;
+        }
+        int removed = 0;
+        for (Transaction tx : new ArrayList<>(pendingTxns)) {
+            if (carriesToken(tx, id)) {
+                removeFromPending(tx);
+                removed++;
+            }
+        }
+        if (removed > 0) {
+            log.info("evicted {} pending transaction(s) for token {}", removed, tokenid);
+        }
+        return removed;
+    }
+
+    private static boolean carriesToken(Transaction tx, byte[] tokenid) {
+        if (tx.getOutputs() == null) {
+            return false;
+        }
+        for (TransactionOutput out : tx.getOutputs()) {
+            if (out.getValue() != null
+                    && java.util.Arrays.equals(tokenid, out.getValue().getTokenid())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Re-queue txs whose batch block failed to save AFTER they were drained.
      * They already passed verification, so skip re-checks but RESTORE the
      * conflict bookkeeping removed at drain time — otherwise the txs are lost
@@ -600,7 +642,9 @@ public class MempoolService {
         }
 
         // Fetch and verify each spendable (non-coinbase) input against its UTXO.
+        List<UTXO> inputUtxos = null;
         if (hasSpendableInput(tx)) {
+            inputUtxos = new java.util.ArrayList<>(java.util.Collections.nCopies(inputs.size(), (UTXO) null));
             for (int index = 0; index < inputs.size(); index++) {
                 TransactionInput in = inputs.get(index);
                 TransactionOutPoint outpoint = in.getOutpoint();
@@ -617,6 +661,7 @@ public class MempoolService {
                 if (utxo == null) {
                     throw new VerificationException("Mempool: UTXO not found for " + outpoint);
                 }
+                inputUtxos.set(index, utxo);
                 String tokenKey = Utils.HEX.encode(utxo.getValue().getTokenid());
                 if (valueIn.containsKey(tokenKey)) {
                     valueIn.put(tokenKey, valueIn.get(tokenKey).add(utxo.getValue()));
@@ -671,6 +716,39 @@ public class MempoolService {
         // solid (rejects, e.g., malformed orders instead of producing a
         // silently-invalid (solid=-1) block later).
         verifyTransactionData(tx);
+
+        // Stablecoin policy is consensus state stored in confirmed blocks, so
+        // it is not derivable from the transaction alone. Enforce it here too:
+        // a transfer from an ineligible owner (or to an ineligible recipient)
+        // must never be admitted, otherwise it would only fail later when the
+        // batch block is validated. Skip ordinary BIG-only payments, which are
+        // the overwhelming majority of mempool traffic.
+        if (sharedStore != null && hasNonBigToken(valueIn, valueOut)) {
+            try {
+                if (!net.bigtangle.server.stablecoin.StablecoinTransferHandler
+                        .isTransactionEligible(tx, inputUtxos, sharedStore, networkParameters)) {
+                    throw new VerificationException.InvalidTransactionException(
+                            "Transaction violates the stablecoin policy: " + tx.getHash());
+                }
+            } catch (net.bigtangle.exception.BlockStoreException e) {
+                throw new VerificationException("Mempool: stablecoin policy lookup failed", e);
+            }
+        }
+    }
+
+    private static boolean hasNonBigToken(Map<String, net.bigtangle.core.Coin> valueIn,
+            Map<String, net.bigtangle.core.Coin> valueOut) {
+        for (String tokenid : valueIn.keySet()) {
+            if (!NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenid)) {
+                return true;
+            }
+        }
+        for (String tokenid : valueOut.keySet()) {
+            if (!NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenid)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void verifyTransactionData(Transaction tx) {
@@ -947,6 +1025,8 @@ public class MempoolService {
         }
         case "UserSettingDataInfo":
             return BlockType.BLOCKTYPE_USERDATA;
+        case "StablecoinPolicy":
+            return BlockType.BLOCKTYPE_STABLECOIN_POLICY;
         case "LayerAnchor":
             // Cross-chain anchors are CROSSTANGLE blocks: without this mapping
             // the tx would be queued as TRANSFER, the block type would be lost

@@ -69,6 +69,7 @@ public class FullPrunedBlockGraphTest extends AbstractIntegrationTest {
 	}
 
 	@Test
+	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testConnectTokenUTXOs() throws Exception {
 
 		PQKey ecKey1 = PQKey.createNew();
@@ -253,6 +254,7 @@ public class FullPrunedBlockGraphTest extends AbstractIntegrationTest {
 	}
 
 	@Test
+	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testUnconfirmTokenUTXOs() throws Exception {
 
 		ServiceBaseConnect s = new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);

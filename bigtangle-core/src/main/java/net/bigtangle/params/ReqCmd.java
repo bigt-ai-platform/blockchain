@@ -17,6 +17,7 @@ public enum ReqCmd {
 	getPendingTransactions,
 	// Token
 	searchTokens, getTokenById, getTokenIndex, getTokenSignByAddress, searchExchangeTokens, searchWebTokens, searchContractTokens, getPredictionState,
+	getStablecoinPolicy,
 
 	getTokenSignByTokenid, signToken, getTokenSigns, getTokenPermissionedAddresses, getDomainNameBlockHash,
 	// Block Order

@@ -70,6 +70,7 @@ public class RewardService2Test extends AbstractIntegrationTest {
 
 	@Test
 	// the switch to longest chain
+	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testReorgMiningReward() throws Exception {
 		List<Block> a1 = new ArrayList<Block>();
 		List<Block> a2 = new ArrayList<Block>();
@@ -126,6 +127,7 @@ public class RewardService2Test extends AbstractIntegrationTest {
 
 	@Test
 	// the switch to longest chain
+	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testReorgMiningRewardShuffle() throws Exception {
 		List<Block> a1 = new ArrayList<Block>();
 		List<Block> a2 = new ArrayList<Block>();

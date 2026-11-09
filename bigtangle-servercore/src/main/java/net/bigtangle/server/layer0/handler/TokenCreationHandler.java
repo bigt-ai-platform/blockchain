@@ -34,6 +34,17 @@ public class TokenCreationHandler implements BlockTypeHandler {
 	}
 
 	@Override
+	public boolean checkPreConfirm(SolidityContext ctx) throws BlockStoreException {
+		if (ctx.store() == null || ctx.base() == null) {
+			return true;
+		}
+		long limit = ctx.chainlength()
+				- net.bigtangle.server.stablecoin.StablecoinPolicySupport.policyDelay();
+		return net.bigtangle.server.stablecoin.StablecoinTransferHandler.mintOutputsEligible(
+				ctx.block(), ctx.store(), ctx.base().getNetworkParameters(), limit);
+	}
+
+	@Override
 	public void confirm(SolidityContext ctx) throws BlockStoreException {
 		ServiceBaseConfirmation base = (ServiceBaseConfirmation) ctx.base();
 		BlockWrap w = ctx.base().getBlockWrap(ctx.blockHash(), ctx.store());

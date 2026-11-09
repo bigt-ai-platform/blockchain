@@ -122,6 +122,10 @@ public abstract class ServiceBase {
 	protected abstract void calculateBlockOrderMatchingResult(Block block, BlockStoreInterface blockStore)
 			throws BlockStoreException;
 
+	public NetworkParameters getNetworkParameters() {
+		return networkParameters;
+	}
+
 	public ServiceBase(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
 			CacheBlockService cacheBlockService, ObjectMapper jsonmapper) {
 		super();
@@ -243,6 +247,16 @@ public abstract class ServiceBase {
 			if (currentToken.getToken().getPrevblockhash() != null
 			        && !Sha256Hash.ZERO_HASH.equals(currentToken.getToken().getPrevblockhash()))
 				allrequireds.add(currentToken.getToken().getPrevblockhash());
+			break;
+		case BLOCKTYPE_STABLECOIN_POLICY:
+			net.bigtangle.core.StablecoinPolicy stablecoinPolicy =
+					new net.bigtangle.core.StablecoinPolicy().parseChecked(transactions.get(0).getData());
+			if (stablecoinPolicy.getPreviousPolicyHash() != null) {
+				allrequireds.add(stablecoinPolicy.getPreviousPolicyHash());
+			}
+			if (stablecoinPolicy.getTokenBlockHash() != null) {
+				allrequireds.add(stablecoinPolicy.getTokenBlockHash());
+			}
 			break;
 		default:
 			throw new RuntimeException("No Implementation");

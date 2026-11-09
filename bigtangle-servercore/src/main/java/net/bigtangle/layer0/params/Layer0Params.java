@@ -6,11 +6,12 @@ import net.bigtangle.core.BlockType;
 import net.bigtangle.params.MainNetParams;
 
 /**
- * Layer 0 {@link net.bigtangle.params.NetworkParameters}: the settlement chain
- * that accepts token creation, transfer/payment, reward/mining and the
- * cross-tangle anchor. A Layer 0 node (layer0-server) uses these
- * parameters so {@code ServiceBaseCheck.checkBlockBeforeSave} rejects any
- * Layer 1 block type (order / contract). See {@code LAYERING-PLAN.md}.
+ * Layer 0 {@link net.bigtangle.params.NetworkParameters}: the minimal
+ * settlement chain (payments, beacons, cross-tangle anchors, PoS lifecycle).
+ * A Layer 0 node (layer0-server) uses these parameters so
+ * {@code ServiceBaseCheck.checkBlockBeforeSave} rejects every application or
+ * Layer 1 block type (orders, contracts, user data/files/governance, token
+ * issuance). See {@code LAYERING-PLAN.md}.
  *
  * <p>L0 no longer issues tokens: {@code BLOCKTYPE_TOKEN_CREATION} is removed
  * from the allowed set, so {@code signToken}, gossip/sync and local save all
@@ -28,6 +29,11 @@ public class Layer0Params extends MainNetParams {
         this.chainId = "L0";
     }
 
+    /**
+     * Minimal settlement set: genesis, payments, consensus, cross-chain
+     * anchors and PoS lifecycle. Application payload types (USERDATA, FILE,
+     * GOVERNANCE), asset issuance and stablecoin policy belong to L1 chains.
+     */
     @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(
@@ -35,9 +41,6 @@ public class Layer0Params extends MainNetParams {
                 BlockType.BLOCKTYPE_TRANSFER,
                 BlockType.BLOCKTYPE_BEACON,
                 BlockType.BLOCKTYPE_CROSSTANGLE,
-                BlockType.BLOCKTYPE_USERDATA,
-                BlockType.BLOCKTYPE_FILE,
-                BlockType.BLOCKTYPE_GOVERNANCE,
                 BlockType.BLOCKTYPE_STAKE,
                 BlockType.BLOCKTYPE_SLASHING,
                 BlockType.BLOCKTYPE_EXIT);

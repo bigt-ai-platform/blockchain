@@ -53,6 +53,7 @@ import net.bigtangle.core.ContractEventInfo;
 import net.bigtangle.core.EVMTransactionInfo;
 import net.bigtangle.core.DataClassName;
 import net.bigtangle.core.Key;
+import net.bigtangle.core.KeyValue;
 import net.bigtangle.core.PQKey;
 import net.bigtangle.core.MemoInfo;
 import net.bigtangle.core.MultiSign;
@@ -64,6 +65,8 @@ import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.Side;
 import net.bigtangle.core.Token;
 import net.bigtangle.core.TokenInfo;
+import net.bigtangle.core.TokenKeyValues;
+import net.bigtangle.core.TokenType;
 import net.bigtangle.core.Transaction;
 import net.bigtangle.core.TransactionInput;
 import net.bigtangle.core.TransactionOutput;
@@ -1630,6 +1633,52 @@ public class Wallet extends WalletBase {
 	}
 
 
+	/**
+	 * Create or reissue a native stablecoin token (Track B) with the metadata
+	 * the consensus policy checks. The caller still supplies the token id
+	 * (issuer key), amount, domain and multi-sign address set.
+	 */
+	public Block createStablecoinToken(PQKey key, String domainname, boolean increment, Token token,
+			List<MultiSignAddress> addresses, byte[] pubkeyTo, MemoInfo memoInfo,
+			String issuer, String profile, String jurisdiction, String allowlistDomain,
+			String reserveAttestation) throws Exception {
+		token.setTokentype(TokenType.currency.ordinal());
+		if (token.getDecimals() <= 0) {
+			token.setDecimals(2);
+		}
+		TokenKeyValues values = token.getTokenKeyValues();
+		if (values == null) {
+			values = new TokenKeyValues();
+			token.setTokenKeyValues(values);
+		}
+		putKeyValue(values, "asset.class", "stablecoin");
+		putKeyValue(values, "asset.schema", "1");
+		putKeyValue(values, "asset.currency", "HKD");
+		putKeyValue(values, "asset.decimals", String.valueOf(token.getDecimals()));
+		putKeyValue(values, "asset.issuer", issuer);
+		putKeyValue(values, "asset.profile", profile);
+		putKeyValue(values, "asset.jurisdiction", jurisdiction);
+		putKeyValue(values, "asset.allowlistDomain", allowlistDomain == null ? "" : allowlistDomain);
+		putKeyValue(values, "asset.reserveAttestation",
+				reserveAttestation == null ? "" : reserveAttestation);
+		return createToken(key, domainname, increment, token, addresses, pubkeyTo, memoInfo);
+	}
+
+	private static void putKeyValue(TokenKeyValues values, String key, String value) {
+		if (values.getKeyvalues() != null) {
+			for (KeyValue kv : values.getKeyvalues()) {
+				if (kv != null && key.equals(kv.getKey())) {
+					kv.setValue(value);
+					return;
+				}
+			}
+		}
+		KeyValue kv = new KeyValue();
+		kv.setKey(key);
+		kv.setValue(value);
+		values.addKeyvalue(kv);
+	}
+
 	public Block createToken(PQKey key, String domainname, boolean increment, Token token,
 			List<MultiSignAddress> addresses, byte[] pubkeyTo, MemoInfo memoInfo) throws Exception {
 		Token domain = getDomainNameBlockHash(domainname, "token").getdomainNameToken();
@@ -1655,7 +1704,85 @@ public class Wallet extends WalletBase {
         return saveToken(tokenInfo, new Coin(token.getAmount(), tokenid), key, null, pubkeyTo, memoInfo);
 	}
 
- 
+	/**
+	 * Build a signed stablecoin-policy transaction. The transaction is
+	 * intentionally input/output-free; submit it through the normal
+	 * {@code submitTransaction} path and the mempool will classify it as a
+	 * {@code BLOCKTYPE_STABLECOIN_POLICY} block.
+	 *
+	 * <p>This adds one signature. For an M-of-N issuer authority, merge the
+	 * remaining {@link MultiSignBy} entries into the request before submitting.</p>
+	 */
+	public Transaction createStablecoinPolicyTransaction(net.bigtangle.core.StablecoinPolicy policy,
+			PQKey key, KeyParameter aesKey) throws Exception {
+		return createStablecoinPolicyTransaction(policy, key, aesKey, params.getChainId());
+	}
+
+	/**
+	 * @param chainId the chain the policy is issued for. Normally
+	 *            {@code params.getChainId()}; a cross-chain client (for example
+	 *            a test wallet built on {@code TestParams}) must pass the
+	 *            server chain's id so the authority signature verifies.
+	 */
+	public Transaction createStablecoinPolicyTransaction(net.bigtangle.core.StablecoinPolicy policy,
+			PQKey key, KeyParameter aesKey, String chainId) throws Exception {
+		Transaction tx = new Transaction(params);
+		tx.setDataClassName(net.bigtangle.core.StablecoinPolicy.DATA_CLASS_NAME);
+		tx.setData(policy.toByteArray());
+
+		// Policy blocks are not fee-exempt: pay the normal BIG fee in the same
+		// transaction (a policy block carries exactly one transaction). The
+		// fee is deliberately outside the issuer's signature, so the issuer can
+		// sign first and any funded wallet can pay.
+		if (Coin.FEE_DEFAULT.signum() > 0) {
+			Coin missing = new Coin(Coin.FEE_DEFAULT.getValue(), NetworkParameters.BIGTANGLE_TOKENID);
+			List<FreeStandingTransactionOutput> coinList = filterTokenid(NetworkParameters.BIGTANGLE_TOKENID,
+					calculateAllSpendCandidates(aesKey, false));
+			for (FreeStandingTransactionOutput co : coinList) {
+				if (missing.signum() <= 0) {
+					break;
+				}
+				tx.addInput(co.getUTXO().getBlockHash(), co);
+				tx.getInputs().get(tx.getInputs().size() - 1).getOutpoint().connectedOutput = co;
+				Coin value = co.getValue();
+				if (value.compareTo(missing) >= 0) {
+					Coin change = value.subtract(missing);
+					if (change.getValue().signum() > 0) {
+						tx.addOutput(change, getECKey(aesKey, co.getUTXO().getAddress()));
+					}
+					missing = new Coin(java.math.BigInteger.ZERO, NetworkParameters.BIGTANGLE_TOKENID);
+				} else {
+					missing = missing.subtract(value);
+				}
+			}
+			if (missing.signum() > 0) {
+				throw new InsufficientMoneyException("stablecoin policy fee: " + missing);
+			}
+		}
+
+		// Authority signature covers the policy payload + chain id, NOT the
+		// transaction hash: adding the fee (or any input/output) must not
+		// invalidate an already-signed policy.
+		Sha256Hash sighash = net.bigtangle.core.StablecoinPolicy.signingHash(chainId, policy);
+		SignatureBundle signature = key.sign(sighash, aesKey);
+
+		MultiSignBy multiSignBy = new MultiSignBy();
+		multiSignBy.setTokenid(policy.getTokenid());
+		multiSignBy.setTokenindex(0);
+		multiSignBy.setAddress(key.toAddress(params).toBase58());
+		multiSignBy.setPublickey(Utils.HEX.encode(key.getPubKey()));
+		multiSignBy.setSignature(Utils.HEX.encode(signature.serialize()));
+		tx.setDataSignature(Json.jsonmapper().writeValueAsBytes(
+				MultiSignByRequest.create(List.of(multiSignBy))));
+
+		// Sign the fee inputs LAST so the input signatures cover the final
+		// serialized transaction (including dataSignature).
+		if (Coin.FEE_DEFAULT.signum() > 0) {
+			signTransaction(tx, aesKey);
+		}
+		return tx;
+	}
+
 	public Block getBlock(String hashHex) throws IOException {
 
 		Map<String, Object> requestParam = new HashMap<>();

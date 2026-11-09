@@ -4,9 +4,11 @@ import net.bigtangle.params.NetworkParameters;
 
 public enum BlockType {
 	/**
-	 * To add new BLOCKTYPES to implement type specific function The order can not
-	 * be changed for history! enum cardinal is saved in database. It can be added
-	 * new at the end of enum Type
+	 * Block type is persisted by {@link #name()} on the wire and in the
+	 * {@code blocks.blocktype} VARCHAR column, and read back with
+	 * {@link #valueOf(String)}. The ordinal is not the persisted identity, but
+	 * some derived/display/queue paths use it, so add new constants at the end
+	 * to keep those stable.
 	 */
 
 	BLOCKTYPE_INITIAL(false, Integer.MAX_VALUE, false), // Genesis block
@@ -26,7 +28,8 @@ public enum BlockType {
 	BLOCKTYPE_EXIT(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false), // PoS voluntary exit
 	BLOCKTYPE_NFT(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false), // NFT creation / user data
 	BLOCKTYPE_EVM_DEPLOY(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false), // EVM contract creation
-	BLOCKTYPE_EVM_CALL(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false); // EVM contract call / deposit / withdraw
+	BLOCKTYPE_EVM_CALL(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false), // EVM contract call / deposit / withdraw
+	BLOCKTYPE_STABLECOIN_POLICY(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false); // stablecoin allow/deny policy
 
 	private final boolean allowCoinbaseTransaction;
 	private final int maxSize;

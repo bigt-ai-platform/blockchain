@@ -12,6 +12,7 @@ import net.bigtangle.core.Coin;
 import net.bigtangle.core.PQKey;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.StakeRecord;
+import net.bigtangle.core.Token;
 import net.bigtangle.core.Transaction;
 import net.bigtangle.core.TransactionInput;
 import net.bigtangle.core.TransactionOutput;
@@ -23,6 +24,7 @@ import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.script.Script;
 import net.bigtangle.script.ScriptBuilder;
 import net.bigtangle.server.data.SolidityState;
+import net.bigtangle.server.stablecoin.StablecoinPolicySupport;
 import net.bigtangle.server.service.base.handler.BlockTypeHandler;
 import net.bigtangle.server.service.base.handler.SolidityContext;
 import net.bigtangle.store.BlockStoreInterface;
@@ -157,11 +159,42 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
 
     private void validateCrosstangle(Block block, BlockStoreInterface store) throws Exception {
         for (Transaction tx : block.getTransactions()) {
+            // v1 bridge policy: Track B stablecoins are chain-local. Reject
+            // both peg-in mints and peg-out spends here, on the L1 chain where
+            // the wrapped value would be created or destroyed.
+            rejectStablecoinValue(tx, store);
             if (tx.getInputs() == null || tx.getInputs().isEmpty()) {
                 validateIssuance(tx);
             } else {
                 validateConservation(tx, store);
             }
+        }
+    }
+
+    private void rejectStablecoinValue(Transaction tx, BlockStoreInterface store) throws Exception {
+        for (TransactionOutput out : tx.getOutputs()) {
+            rejectStablecoinToken(out.getValue().getTokenid(), store);
+        }
+        for (TransactionInput in : tx.getInputs()) {
+            UTXO utxo = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
+                    in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+            if (utxo != null && utxo.getValue() != null) {
+                rejectStablecoinToken(utxo.getValue().getTokenid(), store);
+            }
+        }
+    }
+
+    private void rejectStablecoinToken(byte[] tokenid, BlockStoreInterface store) throws Exception {
+        if (tokenid == null) {
+            return;
+        }
+        String hex = Utils.HEX.encode(tokenid);
+        if (NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(hex)) {
+            return;
+        }
+        Token token = StablecoinPolicySupport.latestToken(store, hex);
+        if (token != null && StablecoinPolicySupport.isStablecoinToken(token)) {
+            throw new BlockStoreException("Track B stablecoin cannot cross the bridge: " + hex);
         }
     }
 

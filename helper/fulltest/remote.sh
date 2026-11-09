@@ -595,7 +595,7 @@ L1_POS_ARGS="-Dpos.validatorKey=$L1_VALIDATOR_KEY $POS_ARGS -Dpos.dutyEnabled=tr
 # finality gate would stall the bootstrap. Production defaults the gate ON.
 L1_BRIDGE_ARGS="-Dbridge.active=true -Dbridge.vaultPubKeyHex=$VAULT_PUBKEY -Dbridge.issuancePubKeyHex=$ISSUANCE_PUBKEY -Dbridge.issuancePriKeyHex=$ISSUANCE_SEED -Danchor.l0Url=$SERVER_BASE -Dbridge.requireFinality=false -Dbridge.pegInPollMs=2000"
 nohup mvn spring-boot:run -pl l1-order-server \
-  -Dspring-boot.run.jvmArguments="$L1_DB_ARGS $SCHED_ARGS -Dservice.schedule.syncrate=2000 $L1_PEER_ARGS -Dserver.port=$L1_PORT $L1_POS_ARGS $L1_BRIDGE_ARGS $CORS_ARGS" \
+  -Dspring-boot.run.jvmArguments="$L1_DB_ARGS $SCHED_ARGS -Dservice.schedule.syncrate=2000 $L1_PEER_ARGS -Dserver.port=$L1_PORT $L1_POS_ARGS $L1_BRIDGE_ARGS $CORS_ARGS -Dbigtangle.fee.default=${L1_FEE_DEFAULT:-1000}" \
   -Dspring-boot.run.arguments="$L1_ARGS" \
   > "$L1_LOG" 2>&1 &
 L1_PID=$!
@@ -755,6 +755,10 @@ for i in $(seq 1 60); do
 done
 
 # --- Step 7d: Start L1 Prediction Server (port $L1P_PORT) ---
+# Optional: skip the prediction chain for targeted L0/L1 tests.
+if [ "${SKIP_PREDICTION:-0}" = "1" ]; then
+    echo "=== Step 7d/7e: L1 Prediction skipped (SKIP_PREDICTION=1) ==="
+else
 echo ""
 echo "=== Step 7d: Start L1 Prediction Server (port $L1P_PORT) ==="
 L1P_PEER_ARGS="-Dpeer.udpPort=$L1P_PEER_UDP -Dpeer.tcpPort=$L1P_PEER_TCP -Dgossip.port=$L1P_GOSSIP"
@@ -862,6 +866,7 @@ for i in $(seq 1 60); do
         tail -20 "$L1P_LOG"
     fi
 done
+fi
 
 # Wait until the L0 beacon chain is STABLE before running token-creating tests.
 # A token block built on an early beacon parent can be orphaned when the beacon
@@ -909,6 +914,7 @@ mvn test -pl layer0-server \
     -Dserver.url="$SERVER_URL" \
     -Dl1.url="$L1_URL" \
     -Dl1p.url="$L1P_URL" \
+    -Dbigtangle.stablecoin.e2e="${STABLECOIN_E2E:-false}" \
     $DB_ARGS \
     -Dsurefire.failIfNoSpecifiedTests=false
 

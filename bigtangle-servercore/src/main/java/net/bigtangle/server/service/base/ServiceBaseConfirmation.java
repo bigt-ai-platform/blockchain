@@ -58,7 +58,9 @@ import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.crypto.pq.PQScriptUtils;
 import net.bigtangle.core.SpentBlock;
 import net.bigtangle.core.SpentBlockData;
+import net.bigtangle.core.StablecoinPolicy;
 import net.bigtangle.core.Token;
+import net.bigtangle.server.stablecoin.StablecoinPolicySupport;
 import net.bigtangle.core.TokenType;
 import net.bigtangle.core.Tokensums;
 import net.bigtangle.core.TokensumsMap;
@@ -1436,6 +1438,23 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				return ConflictWithConfirmed;
 			else
 				return NoConflict;
+		case POLICYISSUANCE: {
+			StablecoinPolicy connectedPolicy = c.getConflictPoint().getConnectedPolicy();
+			Sha256Hash confirmed = StablecoinPolicySupport.confirmedPolicyBlockHash(store,
+					connectedPolicy.getTokenid(), connectedPolicy.getPolicyversion());
+			if (confirmed == null || confirmed.equals(c.getBlock().getBlockHash())) {
+				return NoConflict;
+			}
+			BlockWrap conflictBlock = getBlockWrap(confirmed, store);
+			if (conflictBlock == null) {
+				return NoConflict;
+			}
+			long conflictChainlength = conflictBlock.getBlockEvaluation().getChainlength();
+			if (conflictChainlength > 0) {
+				return conflictChainlength;
+			}
+			return checkChainlength ? NoConflict : ConflictWithConfirmed;
+		}
 		case CONTRACTEXECUTE:
 			return checkContractSpentByOther(c, checkChainlength, store);
 		case ORDEREXECUTE:
@@ -1595,6 +1614,10 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			if (a != null)
 				return a.isConfirmed();
 			return false;
+		case POLICYISSUANCE:
+			StablecoinPolicy connectedPolicy = c.getConflictPoint().getConnectedPolicy();
+			return StablecoinPolicySupport.confirmedPolicyBlockHash(store, connectedPolicy.getTokenid(),
+					connectedPolicy.getPolicyversion()) != null;
 
 		default:
 			throw new RuntimeException("not implemented");
@@ -2033,6 +2056,11 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			if (spent == null)
 				return null;
 			return getBlockWrap(spent, store);
+		case POLICYISSUANCE:
+			StablecoinPolicy connectedPolicy = c.getConflictPoint().getConnectedPolicy();
+			Sha256Hash policyBlock = StablecoinPolicySupport.confirmedPolicyBlockHash(store,
+					connectedPolicy.getTokenid(), connectedPolicy.getPolicyversion());
+			return policyBlock == null ? null : getBlockWrap(policyBlock, store);
 		default:
 			throw new RuntimeException("No Implementation");
 		}
@@ -2225,7 +2253,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		switch (block.getBlock().getBlockType()) {
 		case BLOCKTYPE_CROSSTANGLE, BLOCKTYPE_FILE, BLOCKTYPE_GOVERNANCE, BLOCKTYPE_INITIAL, BLOCKTYPE_TRANSFER,
 				BLOCKTYPE_CONTRACT_EVENT,  BLOCKTYPE_ORDER_CANCEL, BLOCKTYPE_CONTRACTEVENT_CANCEL, BLOCKTYPE_STAKE,
-				BLOCKTYPE_SLASHING, BLOCKTYPE_EXIT, BLOCKTYPE_EVM_DEPLOY, BLOCKTYPE_EVM_CALL:
+				BLOCKTYPE_SLASHING, BLOCKTYPE_EXIT, BLOCKTYPE_EVM_DEPLOY, BLOCKTYPE_EVM_CALL,
+				BLOCKTYPE_STABLECOIN_POLICY:
 			updateBlockConfirmOnly(block.getBlockHash(), chainlength, confirmation, blockStore);
 			break;
 		case BLOCKTYPE_BEACON:

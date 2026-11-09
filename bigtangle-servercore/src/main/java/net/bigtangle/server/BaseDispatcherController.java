@@ -56,6 +56,7 @@ import net.bigtangle.server.data.TransactionStatusRecord;
 import net.bigtangle.response.ErrorResponse;
 import net.bigtangle.response.GetBlockListResponse;
 import net.bigtangle.response.GetStringResponse;
+import net.bigtangle.server.stablecoin.StablecoinPolicySupport;
 import net.bigtangle.response.GetTransactionStatusResponse;
 import net.bigtangle.response.OkResponse;
 import net.bigtangle.server.config.ServerConfiguration;
@@ -643,6 +644,18 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				}
 			}
 				break;
+			case getStablecoinPolicy: {
+				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
+				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+				String tokenid = (String) request.get("tokenid");
+				net.bigtangle.core.StablecoinPolicy policy = tokenid == null ? null
+						: StablecoinPolicySupport.latestPolicy(store, tokenid, true);
+				this.outPrintJSONString(httpServletResponse,
+						GetStringResponse.create(policy == null ? "" : Json.jsonmapper().writeValueAsString(policy)),
+						watch, reqCmd);
+			}
+				break;
+
 			case getChainNumber: {
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 				Json.jsonmapper().readValue(reqStr, Map.class);

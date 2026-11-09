@@ -891,9 +891,15 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		} finally {
 			blockStore.defaultDatabaseBatchWrite();
 		}
-		if (!batch && SolidityState.State.Success.equals(solidityState.getState())) {
-			// Full solidity check (incl. every tx) passed on this node — record
-			// it so beacon connect skips the redundant re-verification.
+		// Only a block whose FULL content check passed may skip re-verification
+		// at beacon connect. In particular, do NOT mark MissingCalculation:
+		// checkSolidity returns it from the predecessor gate BEFORE
+		// checkFullBlockSolidity (and therefore before any full type-specific
+		// handler such as the stablecoin policy) runs. Marking it would let the
+		// confirmation sweep solidify a block whose transactions were never
+		// fully validated. An Invalid block must also stay unmarked so rejected
+		// outputs are never connected.
+		if (SolidityState.State.Success.equals(solidityState.getState())) {
 			cacheBlockService.markTxValidated(block.getHash());
 		}
 

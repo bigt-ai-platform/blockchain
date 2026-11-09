@@ -52,6 +52,7 @@ import net.bigtangle.core.Token;
 import net.bigtangle.core.TokenInfo;
 import net.bigtangle.core.TokenType;
 import net.bigtangle.core.TXReward;
+import net.bigtangle.server.stablecoin.StablecoinPolicySupport;
 import net.bigtangle.core.Transaction;
 import net.bigtangle.core.TransactionInput;
 import net.bigtangle.core.TransactionOutPoint;
@@ -658,6 +659,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			break;
 		case BLOCKTYPE_CONTRACTEVENT_CANCEL:
+			break;
+		case BLOCKTYPE_STABLECOIN_POLICY:
 			break;
 		case BLOCKTYPE_EVM_DEPLOY:
 		case BLOCKTYPE_EVM_CALL: {
@@ -2179,6 +2182,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (checkFormalTokenFields(throwExceptions, currentToken) == SolidityState.getFailState())
 			return SolidityState.getFailState();
 
+		// A stablecoin token is only valid on a chain that accepts the
+		// stablecoin policy block type (Track B: L1-order, plus the L0 test
+		// chain that mirrors its handlers). Production L0 and every other L1
+		// reject the creation itself; without this the "L0 does not allow
+		// stablecoin issuance" rule would exist only in documentation.
+		if (!StablecoinPolicySupport.stablecoinCreationAllowed(networkParameters, currentToken.getToken())) {
+			if (throwExceptions)
+				throw new InvalidTransactionDataException(
+						"Stablecoin token requires a chain that allows stablecoin policies");
+			return SolidityState.getFailState();
+		}
+
 		// Check field correctness: amount
 		if (!currentToken.getToken().getAmount().equals(block.getTransactions().get(0).getOutputSum())) {
 		//	logger.debug("Incorrect amount field" + currentToken.getToken().getAmount() + " !="
@@ -2536,7 +2551,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			throws BlockStoreException {
 
 		// Check the chain block formally valid
-		checkFormalBlockSolidity(block, true);
+		checkFormalBlockSolidity(block, true, store);
 		ServiceBaseConnect servicebase = new ServiceBaseConnect(serverConfiguration, networkParameters,
 				cacheBlockService, jsonmapper);
 		BlockWrap prevTrunkBlock = servicebase.getBlockWrap(block.getPrevBlockHash(), store);
@@ -2599,7 +2614,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			boolean allowMissingPredecessor, boolean batch) throws BlockStoreException {
 		try {
 			// Check formal correctness of the block
-			SolidityState formalSolidityResult = checkFormalBlockSolidity(block, throwExceptions);
+			SolidityState formalSolidityResult = checkFormalBlockSolidity(block, throwExceptions, store);
 			if (formalSolidityResult.isFailState())
 				return formalSolidityResult;
 			final Set<Sha256Hash> allReuiredBlockHashes = getAllRequiredBlockHashes(block);
@@ -2686,11 +2701,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		return SolidityState.getSuccessState();
 	}
 
-	private SolidityState checkFormalTypeSpecificSolidity(Block block, boolean throwExceptions)
-			throws BlockStoreException {
+	private SolidityState checkFormalTypeSpecificSolidity(Block block, boolean throwExceptions,
+			BlockStoreInterface store) throws BlockStoreException {
 		// Layer strategy: delegate to a registered handler if present.
 		if (handlerFor(block.getBlockType()).isPresent()) {
-			SolidityContext ctx = SolidityContext.builder().block(block)
+			SolidityContext ctx = SolidityContext.builder().block(block).store(store)
 					.throwExceptions(throwExceptions).base(this).build();
 			return handlerFor(block.getBlockType()).get().checkFormal(ctx);
 		}
@@ -2738,6 +2753,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		case BLOCKTYPE_CONTRACT_EVENT:
 			break;
 		case BLOCKTYPE_CONTRACTEVENT_CANCEL:
+			break;
+		case BLOCKTYPE_STABLECOIN_POLICY:
 			break;
 		case BLOCKTYPE_EVM_DEPLOY:
 		case BLOCKTYPE_EVM_CALL:
@@ -2976,6 +2993,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (checkFormalTokenFields(throwExceptions, currentToken) == SolidityState.getFailState())
 			return SolidityState.getFailState();
 
+		// A stablecoin token is only valid on a chain that accepts the
+		// stablecoin policy block type (Track B: L1-order, plus the L0 test
+		// chain that mirrors its handlers). Production L0 and every other L1
+		// reject the creation itself; without this the "L0 does not allow
+		// stablecoin issuance" rule would exist only in documentation.
+		if (!StablecoinPolicySupport.stablecoinCreationAllowed(networkParameters, currentToken.getToken())) {
+			if (throwExceptions)
+				throw new InvalidTransactionDataException(
+						"Stablecoin token requires a chain that allows stablecoin policies");
+			return SolidityState.getFailState();
+		}
+
 		// Check field correctness: amount
 		if (!currentToken.getToken().getAmount().equals(block.getTransactions().get(0).getOutputSum())) {
 			if (throwExceptions)
@@ -3143,6 +3172,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * Checks if the block is formally correct without relying on predecessors
 	 */
 	public SolidityState checkFormalBlockSolidity(Block block, boolean throwExceptions) {
+		return checkFormalBlockSolidity(block, throwExceptions, null);
+	}
+
+	public SolidityState checkFormalBlockSolidity(Block block, boolean throwExceptions,
+			BlockStoreInterface store) {
 		try {
 			if (block.getHash() == Sha256Hash.ZERO_HASH) {
 				if (throwExceptions)
@@ -3173,7 +3207,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 
 			// Check type-specific solidity
-			SolidityState typeSpecificSolidityState = checkFormalTypeSpecificSolidity(block, throwExceptions);
+			SolidityState typeSpecificSolidityState = checkFormalTypeSpecificSolidity(block, throwExceptions, store);
 			if (!(typeSpecificSolidityState.getState() == State.Success)) {
 				return typeSpecificSolidityState;
 			}

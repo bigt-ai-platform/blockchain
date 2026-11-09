@@ -25,10 +25,16 @@ import org.slf4j.LoggerFactory;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.math.LongMath;
 
+import net.bigtangle.core.Address;
 import net.bigtangle.core.Block;
 import net.bigtangle.core.BlockType;
 import net.bigtangle.core.Coin;
 import net.bigtangle.core.PQKey;
+import net.bigtangle.core.StablecoinPolicy;
+import net.bigtangle.params.NetworkParameters;
+import net.bigtangle.script.Script;
+import net.bigtangle.script.ScriptBuilder;
+import net.bigtangle.server.stablecoin.StablecoinPolicySupport;
 import net.bigtangle.core.MemoInfo;
 import net.bigtangle.core.OrderCancelInfo;
 import net.bigtangle.core.OrderExecutionResult;
@@ -248,6 +254,18 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		timeoutOrdersToCancelled(block, remainingOrders, cancelledOrders);
 		cancelOrderstoCancelled(cancels, remainingOrders, cancelledOrders);
 
+		long policyLimit = rewardInfo.getChainlength() - StablecoinPolicySupport.policyDelay();
+		// A blocked/paused beneficiary must not be refunded either. Dropping the
+		// cancel keeps the order (and its funds) locked until the address is
+		// unblocked; paying it would move value through the policy.
+		cancelledOrders.removeIf(o -> {
+			try {
+				return !stablecoinOrderEligible(o, policyLimit, blockStore);
+			} catch (BlockStoreException e) {
+				return true; // fail closed: keep the order locked
+			}
+		});
+
 		// Remove the now cancelled orders from rest of orders
 		for (OrderRecord c : cancelledOrders) {
 			remainingOrders.remove(c.getBlockHash());
@@ -266,19 +284,22 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 		// Add old orders first without not valid yet
 		for (OrderRecord o : sortedOldOrders.values()) {
-			if (o.isValidYet(block.getTimeSeconds()) && o.isValidYet(prevMatchingBlock.getTimeSeconds()))
+			if (o.isValidYet(block.getTimeSeconds()) && o.isValidYet(prevMatchingBlock.getTimeSeconds())
+					&& stablecoinOrderEligible(o, policyLimit, blockStore))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
 		// Now orders not valid before but valid now
 		for (OrderRecord o : sortedOldOrders.values()) {
-			if (o.isValidYet(block.getTimeSeconds()) && !o.isValidYet(prevMatchingBlock.getTimeSeconds()))
+			if (o.isValidYet(block.getTimeSeconds()) && !o.isValidYet(prevMatchingBlock.getTimeSeconds())
+					&& stablecoinOrderEligible(o, policyLimit, blockStore))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
 		// Now new orders that are valid yet
 		for (OrderRecord o : sortedNewOrders.values()) {
-			if (o.isValidYet(block.getTimeSeconds()))
+			if (o.isValidYet(block.getTimeSeconds())
+					&& stablecoinOrderEligible(o, policyLimit, blockStore))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
@@ -362,6 +383,51 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			if (e.getValue().compareTo(available) > 0)
 				throw new InvalidTransactionDataException("Order payout conservation violated for token " + e.getKey()
 						+ ": paid " + e.getValue() + " > escrowed " + available);
+		}
+	}
+
+	/**
+	 * True when the order's beneficiary is eligible for both sides' tokens
+	 * under the policy in force at the beacon's chainlength (non-BIG tokens
+	 * only). Ineligible or paused orders are kept out of the order book, so
+	 * their funds stay locked in the order instead of being paid or burned.
+	 */
+	private boolean stablecoinOrderEligible(OrderRecord order, long policyLimit,
+			BlockStoreInterface blockStore) throws BlockStoreException {
+		if (order.getBeneficiaryPubKey() == null) {
+			return true;
+		}
+		for (String tokenid : new String[] { order.getOfferTokenid(), order.getTargetTokenid() }) {
+			if (tokenid == null || NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenid)) {
+				continue;
+			}
+			StablecoinPolicySupport.ActivePolicy active =
+					StablecoinPolicySupport.activePolicy(blockStore, tokenid, policyLimit);
+			if (active == null) {
+				continue;
+			}
+			if (active.policy.isPaused() || !payoutEligible(active.policy, order.getBeneficiaryPubKey())) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private boolean payoutEligible(StablecoinPolicy policy, byte[] pubkey) {
+		try {
+			Script script = ScriptBuilder.createOutputScript(PQKey.fromPublicOnly(pubkey));
+			Address address = script.getToAddress(networkParameters);
+			if (address != null && policy.isEligible(StablecoinPolicySupport.addressHash(address.toBase58()))) {
+				return true;
+			}
+		} catch (Exception e) {
+			// fall through to the PQ address form
+		}
+		try {
+			String pqAddress = PQKey.fromPublicOnly(pubkey).toAddress(networkParameters).toBase58();
+			return policy.isEligible(StablecoinPolicySupport.addressHash(pqAddress));
+		} catch (Exception e) {
+			return false;
 		}
 	}
 
@@ -640,6 +706,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			break;
 		case BLOCKTYPE_EVM_DEPLOY:
 		case BLOCKTYPE_EVM_CALL:
+		case BLOCKTYPE_STABLECOIN_POLICY:
 			break;
 		case BLOCKTYPE_STAKE:
 			break;

@@ -310,8 +310,6 @@ public class ValidatorServiceTest extends AbstractIntegrationTest {
 	}
 
 	@Test
-    @org.junit.jupiter.api.Disabled("Pre-existing: asserts PoW-era synchronous solidity propagation; "
-            + "addConnected no longer sets solid==0/2 in the PoS async pipeline (tracked in bug.md).")
     public void testUnsolidMissingToken() throws Exception {
 
 		Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
@@ -414,8 +412,8 @@ public class ValidatorServiceTest extends AbstractIntegrationTest {
 	}
 
 	@Test
-    @org.junit.jupiter.api.Disabled("Pre-existing order-dependent failure: passes in isolation, fails in the "
-            + "shared-context class run (UTXO/spend state from an earlier method). Tracked in bug.md.")
+    @org.junit.jupiter.api.Disabled("Pre-existing: fails in isolation (re-checked 2026-11-08) — the produced "
+            + "block hash differs from the expected block hash in the PoS async pipeline. Tracked in bug.md.")
     public void testSolidityTXDoubleSpend() throws Exception {
 
 		Transaction tx1 = createTestTransaction();

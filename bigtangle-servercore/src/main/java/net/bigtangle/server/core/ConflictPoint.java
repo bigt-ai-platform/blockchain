@@ -12,6 +12,7 @@ import com.google.common.base.Objects;
 import net.bigtangle.core.ContractExecutionResult;
 import net.bigtangle.core.OrderExecutionResult;
 import net.bigtangle.core.RewardInfo;
+import net.bigtangle.core.StablecoinPolicy;
 import net.bigtangle.core.Token;
 import net.bigtangle.core.TransactionOutPoint;
 
@@ -32,10 +33,13 @@ public class ConflictPoint {
 	private ContractExecutionResult connectedContractExecute;
 	@Nullable
 	private OrderExecutionResult connectedOrderExecute;
+	@Nullable
+	private StablecoinPolicy connectedPolicy;
 
 	private ConflictPoint(ConflictType type, @org.jetbrains.annotations.Nullable TransactionOutPoint connectedOutpoint, @org.jetbrains.annotations.Nullable RewardInfo reward,
 						  @org.jetbrains.annotations.Nullable Token connectedToken, @org.jetbrains.annotations.Nullable Token connectedDomainToken, @org.jetbrains.annotations.Nullable ContractExecutionResult connectedContracExecute,
-						  @org.jetbrains.annotations.Nullable OrderExecutionResult connectedOrderExecute) {
+						  @org.jetbrains.annotations.Nullable OrderExecutionResult connectedOrderExecute,
+						  @org.jetbrains.annotations.Nullable StablecoinPolicy connectedPolicy) {
 		super();
 		this.type = type;
 		this.connectedOutpoint = connectedOutpoint;
@@ -44,23 +48,29 @@ public class ConflictPoint {
 		this.connectedDomainToken = connectedDomainToken;
 		this.connectedContractExecute = connectedContracExecute;
 		this.connectedOrderExecute = connectedOrderExecute;
+		this.connectedPolicy = connectedPolicy;
 
 	}
 
 	public static ConflictPoint fromTransactionOutpoint(TransactionOutPoint connectedOutpoint) {
-		return new ConflictPoint(ConflictType.TXOUT, connectedOutpoint, null, null, null, null, null);
+		return new ConflictPoint(ConflictType.TXOUT, connectedOutpoint, null, null, null, null, null, null);
 	}
 
 	public static ConflictPoint fromReward(RewardInfo reward) {
-		return new ConflictPoint(ConflictType.REWARDISSUANCE, null, reward, null, null, null, null);
+		return new ConflictPoint(ConflictType.REWARDISSUANCE, null, reward, null, null, null, null, null);
 	}
 
 	public static ConflictPoint fromToken(Token token) {
-		return new ConflictPoint(ConflictType.TOKENISSUANCE, null, null, token, null, null, null);
+		return new ConflictPoint(ConflictType.TOKENISSUANCE, null, null, token, null, null, null, null);
 	}
 
 	public static ConflictPoint fromDomainToken(Token token) {
-		return new ConflictPoint(ConflictType.DOMAINISSUANCE, null, null, null, token, null, null);
+		return new ConflictPoint(ConflictType.DOMAINISSUANCE, null, null, null, token, null, null, null);
+	}
+
+	/** Two policy blocks conflict when they claim the same (tokenid, version). */
+	public static ConflictPoint fromPolicy(StablecoinPolicy policy) {
+		return new ConflictPoint(ConflictType.POLICYISSUANCE, null, null, null, null, null, null, policy);
 	}
 
 	@Override
@@ -89,6 +99,9 @@ public class ConflictPoint {
                     .equals(other.getConnectedContractExecute().getPrevblockhash());
             case ORDEREXECUTE -> getConnectedOrderExecute().getPrevblockhash()
                     .equals(other.getConnectedOrderExecute().getPrevblockhash());
+            case POLICYISSUANCE -> getConnectedPolicy().getTokenid()
+                    .equals(other.getConnectedPolicy().getTokenid())
+                    && getConnectedPolicy().getPolicyversion() == other.getConnectedPolicy().getPolicyversion();
         };
 	}
 
@@ -103,11 +116,13 @@ public class ConflictPoint {
                     getConnectedDomainToken().getTokenname(), getConnectedDomainToken().getTokenindex());
             case CONTRACTEXECUTE -> Objects.hashCode(type, getConnectedContractExecute().getPrevblockhash());
             case ORDEREXECUTE -> Objects.hashCode(type, getConnectedOrderExecute().getPrevblockhash());
+            case POLICYISSUANCE -> Objects.hashCode(type, getConnectedPolicy().getTokenid(),
+                    getConnectedPolicy().getPolicyversion());
         };
 	}
 
 	public enum ConflictType {
-		TXOUT, TOKENISSUANCE, REWARDISSUANCE, DOMAINISSUANCE, CONTRACTEXECUTE, ORDEREXECUTE
+		TXOUT, TOKENISSUANCE, REWARDISSUANCE, DOMAINISSUANCE, CONTRACTEXECUTE, ORDEREXECUTE, POLICYISSUANCE
 	}
 
 	public ConflictType getType() {
@@ -135,6 +150,10 @@ public class ConflictPoint {
 	}
 	public   OrderExecutionResult getConnectedOrderExecute() {
 		return connectedOrderExecute;
+	}
+
+	public StablecoinPolicy getConnectedPolicy() {
+		return connectedPolicy;
 	}
 
 	@Override
