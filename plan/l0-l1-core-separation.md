@@ -1,6 +1,33 @@
 # L0 / L1 server-core separation — plan
 
-Status: **Draft**.
+Status: **Implemented (Phases 0–7), with two documented residuals.**
+
+Implemented:
+
+- L0 handler duplicates removed; `TokenCreationHandler` is shared from
+  `net.bigtangle.server.handler`; `CorePostgreSQLFullBlockStore` lives in
+  `layer0-server`.
+- Security handlers/policy/store moved to `l1-order-server`; the
+  `OrderBlockStore` capability owns the security schema and methods.
+- Order validation/connect/confirmation moved to `l1-order-server`; the core
+  calls a registered `OrderConfirmationExtension`.
+- Contract/EVM/prediction confirmation moved to `l1-order-server` behind a
+  `ContractExecutionExtension`; contract/EVM validation and mempool validators
+  moved there too.
+- `ContractExecutor` / registry moved to `l1-order-server`.
+- Reward block-type selection derives from the chain allow-set.
+- Layer-dependency guard added at `helper/check-layer-deps.sh`.
+
+Residual (deliberate, consensus-sensitive):
+
+- `ServiceBaseConfirmation` still contains the order/contract **conflict
+  dependency** checks (`checkOrderSpent`, `checkContractSpentByOther`). They
+  are private switch arms in the reorg/solidity path and should move only with
+  a dedicated conflict-extension test matrix.
+- `DataClassName` → `BlockType` classification remains in
+  `BlockSaveService`/`MempoolService` (protocol classification, prevents L0
+  accepting an L1 payload as TRANSFER), and block-size metadata remains in
+  `BlockWrap`. These are protocol metadata, not L1 service logic.
 
 Goal: make `bigtangle-servercore` chain-agnostic again. L0-only code should
 live in `layer0-server`; L1-order-only code should live in `l1-order-server`

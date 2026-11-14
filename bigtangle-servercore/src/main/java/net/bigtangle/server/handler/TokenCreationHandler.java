@@ -1,4 +1,4 @@
-package net.bigtangle.server.layer0.handler;
+package net.bigtangle.server.handler;
 
 import net.bigtangle.core.BlockType;
 import net.bigtangle.exception.BlockStoreException;

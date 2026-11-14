@@ -19,7 +19,7 @@ import net.bigtangle.server.data.SolidityState;
 import net.bigtangle.server.service.CacheBlockService;
 import net.bigtangle.server.service.base.ServiceBaseCheck;
 import net.bigtangle.server.service.base.handler.SolidityContext;
-import net.bigtangle.server.layer0.handler.TokenCreationHandler;
+import net.bigtangle.server.handler.TokenCreationHandler;
 import net.bigtangle.store.BlockStoreInterface;
 
 /**

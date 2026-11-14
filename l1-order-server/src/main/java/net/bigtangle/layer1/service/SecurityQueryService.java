@@ -13,6 +13,7 @@ import net.bigtangle.core.SecurityActionInfo;
 import net.bigtangle.core.SecurityClaimInfo;
 import net.bigtangle.core.SecurityEntitlement;
 import net.bigtangle.core.SecuritySnapshot;
+import net.bigtangle.l1.order.store.OrderBlockStore;
 import net.bigtangle.core.UserData;
 import net.bigtangle.core.UTXO;
 import net.bigtangle.exception.BlockStoreException;
@@ -79,12 +80,12 @@ public class SecurityQueryService {
     }
 
     public SecuritySnapshot snapshot(BlockStoreInterface store, String actionId) throws BlockStoreException {
-        return store.getSecuritySnapshot(actionId);
+        return OrderBlockStore.of(store).getSecuritySnapshot(actionId);
     }
 
     public List<SecurityEntitlement> entitlements(BlockStoreInterface store, String actionId)
             throws BlockStoreException {
-        return store.getSecurityEntitlements(actionId);
+        return OrderBlockStore.of(store).getSecurityEntitlements(actionId);
     }
 
     public Map<String, Object> supply(BlockStoreInterface store, String tokenId) throws Exception {

@@ -1,4 +1,4 @@
-package net.bigtangle.server.security;
+package net.bigtangle.l1.order.security;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -18,7 +18,7 @@ import net.bigtangle.core.Token;
 import net.bigtangle.core.UTXO;
 import net.bigtangle.core.Utils;
 import net.bigtangle.exception.BlockStoreException;
-import net.bigtangle.store.BlockStoreInterface;
+import net.bigtangle.l1.order.store.OrderBlockStore;
 import net.bigtangle.utils.Json;
 import org.springframework.stereotype.Service;
 
@@ -29,13 +29,13 @@ import org.springframework.stereotype.Service;
 @Service
 public class SecuritySnapshotService {
 
-    public SecuritySnapshot build(BlockStoreInterface store, SecurityActionInfo action, Sha256Hash blockHash)
+    public SecuritySnapshot build(OrderBlockStore store, SecurityActionInfo action, Sha256Hash blockHash)
             throws Exception {
         List<UTXO> outputs = store.getOutputsAsOf(action.getTokenId(), action.getRecordChainlength());
         return build(store, action, outputs, blockHash);
     }
 
-    public SecuritySnapshot build(BlockStoreInterface store, SecurityActionInfo action, List<UTXO> outputs,
+    public SecuritySnapshot build(OrderBlockStore store, SecurityActionInfo action, List<UTXO> outputs,
             Sha256Hash blockHash) throws Exception {
         Map<String, BigInteger> balances = new TreeMap<>();
         for (UTXO utxo : outputs) {

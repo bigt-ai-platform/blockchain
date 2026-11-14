@@ -3,7 +3,7 @@ package net.bigtangle.l1.prediction.contract;
 import org.springframework.stereotype.Component;
 
 import jakarta.annotation.PostConstruct;
-import net.bigtangle.server.service.base.handler.ContractExecutorRegistry;
+import net.bigtangle.l1.contract.executor.ContractExecutorRegistry;
 
 /**
  * Registers the {@link PredictionContractExecutor} under the prediction

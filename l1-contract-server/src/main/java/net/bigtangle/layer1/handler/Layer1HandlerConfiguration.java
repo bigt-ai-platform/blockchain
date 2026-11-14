@@ -8,6 +8,7 @@ import org.springframework.context.annotation.Configuration;
 import net.bigtangle.bridge.BridgeConfiguration;
 import net.bigtangle.bridge.ChainIssuanceKey;
 import net.bigtangle.core.BlockType;
+import net.bigtangle.l1.contract.handler.EVMTransactionHandler;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.server.service.base.ServiceBase;
 
@@ -29,6 +30,8 @@ public class Layer1HandlerConfiguration {
 	public void registerHandlers() throws Exception {
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CONTRACT_EVENT, ContractEventHandler::new);
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL, ContractEventCancelHandler::new);
+		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_EVM_DEPLOY, EVMTransactionHandler::new);
+		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_EVM_CALL, EVMTransactionHandler::new);
 		// Also loaded by l1-evm-server; the key is resolved from the running chain's id.
 		String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,
 				bridgeConfiguration.getIssuancePubKeyHex());

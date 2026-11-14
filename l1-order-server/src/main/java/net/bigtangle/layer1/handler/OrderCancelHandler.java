@@ -2,28 +2,26 @@ package net.bigtangle.layer1.handler;
 
 import net.bigtangle.core.Transaction;
 import net.bigtangle.exception.BlockStoreException;
+import net.bigtangle.l1.order.order.OrderValidationSupport;
 import net.bigtangle.server.data.SolidityState;
-import net.bigtangle.server.stablecoin.StablecoinPolicySupport;
-import net.bigtangle.server.stablecoin.StablecoinTransferHandler;
-import net.bigtangle.server.service.base.ServiceBaseCheck;
-import net.bigtangle.server.service.base.ServiceBaseConnect;
+import net.bigtangle.server.service.base.ServiceBaseConfirmation;
 import net.bigtangle.server.service.base.handler.BlockTypeHandler;
 import net.bigtangle.server.service.base.handler.SolidityContext;
-import net.bigtangle.server.service.base.ServiceBaseConfirmation;
+import net.bigtangle.server.stablecoin.StablecoinPolicySupport;
+import net.bigtangle.server.stablecoin.StablecoinTransferHandler;
 
 public class OrderCancelHandler implements BlockTypeHandler {
 
 	@Override
 	public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
-		ServiceBaseCheck base = (ServiceBaseCheck) ctx.base();
-		return base.checkFullOrderOpSolidity(ctx.block(), ctx.height(),
-				ctx.throwExceptions(), ctx.store());
+		return new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store())
+				.checkFullOrderCancel(ctx.block(), ctx.height(), ctx.throwExceptions());
 	}
 
 	@Override
 	public SolidityState checkFormal(SolidityContext ctx) throws BlockStoreException {
-		ServiceBaseCheck base = (ServiceBaseCheck) ctx.base();
-		return base.checkFormalOrderOpSolidity(ctx.block(), ctx.throwExceptions());
+		return new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store())
+				.checkFormalOrderCancel(ctx.block(), ctx.throwExceptions());
 	}
 
 	@Override
@@ -49,7 +47,6 @@ public class OrderCancelHandler implements BlockTypeHandler {
 
 	@Override
 	public void connect(SolidityContext ctx) throws BlockStoreException {
-		ServiceBaseConnect base = (ServiceBaseConnect) ctx.base();
-		base.connectCancelOrder(ctx.block(), ctx.store());
+		new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store()).connectCancelOrder(ctx.block());
 	}
 }

@@ -25,6 +25,7 @@ import net.bigtangle.core.UTXO;
 import net.bigtangle.core.Utils;
 import net.bigtangle.layer1.service.OrderTickerService;
 import net.bigtangle.layer1.service.OrderdataService;
+import net.bigtangle.l1.order.store.OrderBlockStore;
 import net.bigtangle.l1.prediction.contract.PredictionState;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.params.ReqCmd;
@@ -71,7 +72,7 @@ public class OrderMatchDispatcherController extends BaseDispatcherController {
 	@Autowired
 	private net.bigtangle.layer1.service.SecurityQueryService securityQueryService;
 	@Autowired
-	private net.bigtangle.server.security.SecuritySnapshotService securitySnapshotService;
+	private net.bigtangle.l1.order.security.SecuritySnapshotService securitySnapshotService;
 
 	@Override
 	protected String getChainName() {
@@ -298,15 +299,15 @@ public class OrderMatchDispatcherController extends BaseDispatcherController {
 			Map<String, Object> request = Json.jsonmapper().readValue(new String(bodyByte, StandardCharsets.UTF_8),
 					Map.class);
 			String actionid = (String) request.get("actionid");
-			net.bigtangle.server.security.SecurityActionSupport.StoredAction stored =
-					net.bigtangle.server.security.SecurityActionSupport.confirmedAction(store, actionid);
+			net.bigtangle.l1.order.security.SecurityActionSupport.StoredAction stored =
+					net.bigtangle.l1.order.security.SecurityActionSupport.confirmedAction(store, actionid);
 			if (stored == null) {
 				this.outPrintJSONString(httpServletResponse, ErrorResponse.create(404), watch, reqCmdName);
 				return true;
 			}
 			this.outPrintJSONString(httpServletResponse,
 					net.bigtangle.response.GetStringResponse.create(Json.jsonmapper().writeValueAsString(
-							securitySnapshotService.build(store, stored.info, stored.blockHash))),
+							securitySnapshotService.build(OrderBlockStore.of(store), stored.info, stored.blockHash))),
 					watch, reqCmdName);
 			return true;
 		}

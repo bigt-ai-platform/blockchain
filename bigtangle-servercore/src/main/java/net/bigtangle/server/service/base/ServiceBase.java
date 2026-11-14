@@ -126,6 +126,21 @@ public abstract class ServiceBase {
 		return networkParameters;
 	}
 
+	public CacheBlockService getCacheBlockService() {
+		return cacheBlockService;
+	}
+
+	/** A fresh connect/confirmation helper sharing this service's configuration. */
+	public ServiceBaseConnect newServiceBaseConnect() {
+		return new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+	}
+
+	/** Exposes the protected virtual-UTXO connect hook to chain-module extensions. */
+	public void connectVirtualUTXOs(Block block, List<Transaction> transactions, BlockStoreInterface store)
+			throws BlockStoreException {
+		connectUTXOs(block, transactions, store);
+	}
+
 	public ServiceBase(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
 			CacheBlockService cacheBlockService, ObjectMapper jsonmapper) {
 		super();
@@ -231,9 +246,7 @@ public abstract class ServiceBase {
 		}
 		switch (block.getBlockType()) {
 		case BLOCKTYPE_CROSSTANGLE, BLOCKTYPE_FILE, BLOCKTYPE_GOVERNANCE, BLOCKTYPE_INITIAL, BLOCKTYPE_TRANSFER,
-				BLOCKTYPE_USERDATA, BLOCKTYPE_CONTRACT_EVENT, BLOCKTYPE_ORDER_OPEN, BLOCKTYPE_ORDER_CANCEL,
-				BLOCKTYPE_CONTRACTEVENT_CANCEL, BLOCKTYPE_STAKE, BLOCKTYPE_SLASHING, BLOCKTYPE_EXIT, BLOCKTYPE_EVM_DEPLOY,
-				BLOCKTYPE_EVM_CALL, BLOCKTYPE_SECURITY_ACTION, BLOCKTYPE_SECURITY_CLAIM:
+				BLOCKTYPE_USERDATA, BLOCKTYPE_STAKE, BLOCKTYPE_SLASHING, BLOCKTYPE_EXIT:
 			break;
 		case BLOCKTYPE_BEACON:
 			RewardInfo rewardInfo = new RewardInfo().parseChecked(transactions.get(0).getData());
@@ -259,7 +272,8 @@ public abstract class ServiceBase {
 			}
 			break;
 		default:
-			throw new RuntimeException("No Implementation");
+			// L1-only block types have no core-level referenced blocks.
+			break;
 		}
 
 		return allrequireds;

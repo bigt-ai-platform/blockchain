@@ -3,7 +3,7 @@ package net.bigtangle.layer1.contract;
 import org.springframework.stereotype.Component;
 
 import jakarta.annotation.PostConstruct;
-import net.bigtangle.server.service.base.handler.ContractExecutorRegistry;
+import net.bigtangle.l1.contract.executor.ContractExecutorRegistry;
 
 /**
  * Registers the Layer-1 {@link ContractEngine} (default) and the

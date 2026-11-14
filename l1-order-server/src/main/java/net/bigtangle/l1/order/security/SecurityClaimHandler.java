@@ -1,4 +1,4 @@
-package net.bigtangle.server.security;
+package net.bigtangle.l1.order.security;
 
 import java.math.BigInteger;
 import java.util.List;
@@ -20,6 +20,7 @@ import net.bigtangle.core.UTXO;
 import net.bigtangle.core.UserData;
 import net.bigtangle.core.Utils;
 import net.bigtangle.exception.BlockStoreException;
+import net.bigtangle.l1.order.store.OrderBlockStore;
 import net.bigtangle.server.data.SolidityState;
 import net.bigtangle.server.service.base.ServiceBaseConfirmation;
 import net.bigtangle.server.service.base.handler.BlockTypeHandler;
@@ -207,13 +208,13 @@ public class SecurityClaimHandler implements BlockTypeHandler {
                 ctx.store().insertUserData(userData);
             }
             Transaction tx = SecurityActionSupport.onlyTransaction(ctx.block());
-            ctx.store().markSecurityEntitlementClaimed(claim.getActionId(), claim.getAddressHash(),
+            OrderBlockStore.of(ctx.store()).markSecurityEntitlementClaimed(claim.getActionId(), claim.getAddressHash(),
                     ctx.blockHash(), tx == null ? null : tx.getHash());
             log.info("security claim confirmed action={} addressHash={} claimType={} amount={} chainlength={}",
                     claim.getActionId(), claim.getAddressHash(), claim.getClaimType(),
                     claim.getAmount(), ctx.chainlength());
         } else {
-            ctx.store().unmarkSecurityEntitlementClaimed(claim.getActionId(), claim.getAddressHash());
+            OrderBlockStore.of(ctx.store()).unmarkSecurityEntitlementClaimed(claim.getActionId(), claim.getAddressHash());
         }
         ServiceBaseConfirmation.queueBlockEvaluation(ctx.blockHash(), ctx.chainlength(),
                 ctx.confirmation(), ctx.store());

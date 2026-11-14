@@ -666,62 +666,15 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	public void calculateBlockOrderMatchingResult(Block block, BlockStoreInterface blockStore)
 			throws BlockStoreException {
 
-		Transaction tx = null;
-		OrderMatchingResult matchingResult = null;
-
-		switch (block.getBlockType()) {
-		case BLOCKTYPE_CROSSTANGLE:
-			break;
-		case BLOCKTYPE_FILE:
-			break;
-		case BLOCKTYPE_GOVERNANCE:
-			break;
-		case BLOCKTYPE_INITIAL:
-			break;
-		case BLOCKTYPE_BEACON:
-			// Mining reward removed — epoch-based via EpochRewardService
-			tx = new Transaction(networkParameters);
-
-			// Order matching always uses BEACON block data (RewardInfo).
-			// The (removed) execution-chain flag only controlled whether
-			// ORDER_OPEN confirmation happens here or via ORDER_EXECUTE blocks.
-			matchingResult = generateOrderMatching(block, blockStore);
-			tx = matchingResult.getOutputTx();
-			insertVirtualUTXOs(block, tx, blockStore);
-			insertVirtualOrderRecords(block, matchingResult.getRemainingOrders(), blockStore);
-			break;
-		case BLOCKTYPE_TOKEN_CREATION:
-			break;
-		case BLOCKTYPE_TRANSFER:
-			break;
-		case BLOCKTYPE_USERDATA:
-			break;
-		case BLOCKTYPE_CONTRACT_EVENT:
-			break;
-		case BLOCKTYPE_ORDER_OPEN:
-			break;
-		case BLOCKTYPE_ORDER_CANCEL:
-			break;
-		case BLOCKTYPE_CONTRACTEVENT_CANCEL:
-			break;
-		case BLOCKTYPE_EVM_DEPLOY:
-		case BLOCKTYPE_EVM_CALL:
-		case BLOCKTYPE_STABLECOIN_POLICY:
-		case BLOCKTYPE_SECURITY_ACTION:
-		case BLOCKTYPE_SECURITY_CLAIM:
-			break;
-		case BLOCKTYPE_STAKE:
-			break;
-		case BLOCKTYPE_SLASHING:
-			break;
-		case BLOCKTYPE_EXIT:
-			break;
-		default:
-			throw new RuntimeException("Not Implemented");
-
+		// Only a beacon carries the virtual order-matching transaction. Every
+		// other block type (including L1-only types) has nothing to calculate.
+		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+			return;
 		}
-
-		// Return the computation result
+		OrderMatchingResult matchingResult = generateOrderMatching(block, blockStore);
+		Transaction tx = matchingResult.getOutputTx();
+		insertVirtualUTXOs(block, tx, blockStore);
+		insertVirtualOrderRecords(block, matchingResult.getRemainingOrders(), blockStore);
 	}
 
 }

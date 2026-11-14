@@ -2,7 +2,7 @@ package net.bigtangle.l1.prediction.handler;
 
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.server.service.base.ServiceBaseConfirmation;
-import net.bigtangle.server.service.base.ServiceBaseConnect;
+import net.bigtangle.l1.contract.handler.ContractConnectHelper;
 import net.bigtangle.server.service.base.handler.BlockTypeHandler;
 import net.bigtangle.server.service.base.handler.SolidityContext;
 
@@ -20,7 +20,6 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
 
     @Override
     public void connect(SolidityContext ctx) throws BlockStoreException {
-        ServiceBaseConnect base = (ServiceBaseConnect) ctx.base();
-        base.connectContractEventCancel(ctx.block(), ctx.store());
+        ContractConnectHelper.connectContractEventCancel(ctx.block(), ctx.store());
     }
 }

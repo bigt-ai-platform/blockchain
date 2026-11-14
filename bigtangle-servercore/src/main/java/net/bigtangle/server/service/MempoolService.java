@@ -756,105 +756,18 @@ public class MempoolService {
         if (dataClassName == null || tx.getData() == null) {
             return;
         }
+        for (TransactionDataValidator validator : TransactionDataValidatorRegistry.validators()) {
+            if (validator.supports(dataClassName)) {
+                validator.validate(tx);
+                return;
+            }
+        }
         switch (dataClassName) {
-        case "OrderOpen":
-            verifyOrderOpenData(tx);
-            break;
-        case "OrderCancelInfo":
-            verifyOrderCancelData(tx);
-            break;
-        case "ContractEventInfo":
-            verifyContractEventData(tx);
-            break;
-        case "EVMTransactionInfo":
-            verifyEVMData(tx);
-            break;
         case "UserSettingDataInfo":
             verifyUserSettingData(tx);
             break;
         default:
             break;
-        }
-    }
-
-    /** Mirrors {@code checkFormalOrderOpenSolidity} for a single order tx. */
-    private void verifyOrderOpenData(Transaction tx) {
-        try {
-            OrderOpenInfo info = new OrderOpenInfo().parse(tx.getData());
-            if (info.getTargetTokenid() == null) {
-                throw new VerificationException.InvalidTransactionDataException("Invalid target tokenid");
-            }
-            if (info.getTargetValue() < 1 || info.getTargetValue() > Long.MAX_VALUE) {
-                throw new VerificationException.InvalidTransactionDataException("Invalid target value");
-            }
-            long from = info.getValidFromTime() == null ? 0 : info.getValidFromTime();
-            long to = info.getValidToTime() == null ? 0 : info.getValidToTime();
-            if (to > Math.addExact(from, NetworkParameters.ORDER_TIMEOUT_MAX)) {
-                throw new VerificationException.InvalidTransactionException(
-                        "Order timeout exceeds maximum of " + NetworkParameters.ORDER_TIMEOUT_MAX
-                                + " seconds (validFrom=" + from + ", validTo=" + to + ")");
-            }
-            if (!PQKey.fromPublicOnly(info.getBeneficiaryPubKey()).toAddress(networkParameters).toBase58()
-                    .equals(info.getBeneficiaryAddress())) {
-                throw new VerificationException.InvalidOrderException(
-                        "The address does not match with the given pubkey.");
-            }
-        } catch (VerificationException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new VerificationException("Mempool: malformed order transaction data: " + e.getMessage());
-        }
-    }
-
-    /** Mirrors {@code checkFormalOrderOpSolidity} for a single cancel tx. */
-    private void verifyOrderCancelData(Transaction tx) {
-        if (!tx.getOutputs().isEmpty()) {
-            throw new VerificationException.TransactionOutputsDisallowedException();
-        }
-        OrderCancelInfo info;
-        try {
-            info = new OrderCancelInfo().parse(tx.getData());
-        } catch (IOException e) {
-            throw new VerificationException.MalformedTransactionDataException();
-        }
-        if (info.getBlockHash() == null) {
-            throw new VerificationException.InvalidTransactionDataException("Invalid target txhash");
-        }
-    }
-
-    /** Mirrors {@code checkFormalContractEventSolidity} for a single event tx. */
-    private void verifyContractEventData(Transaction tx) {
-        ContractEventInfo info;
-        try {
-            info = new ContractEventInfo().parse(tx.getData());
-        } catch (IOException e) {
-            throw new VerificationException.MalformedTransactionDataException();
-        }
-        if (info.getContractTokenid() == null) {
-            throw new VerificationException.InvalidTransactionDataException("Invalid contract tokenid");
-        }
-    }
-
-    /** Mirrors {@code checkFullEVMTransactionSolidity}'s store-free checks. */
-    private void verifyEVMData(Transaction tx) {
-        EVMTransactionInfo info;
-        try {
-            info = new EVMTransactionInfo().parse(tx.getData());
-        } catch (IOException e) {
-            throw new VerificationException.MalformedTransactionDataException();
-        }
-        if (info.getContractTokenid() == null || info.getFromAddress() == null) {
-            throw new VerificationException.InvalidTransactionDataException(
-                    "Invalid EVM contract tokenid or sender");
-        }
-        if (info.getValue() == null || info.getGasPrice() == null) {
-            throw new VerificationException.InvalidTransactionDataException("EVM value and gasPrice are required");
-        }
-        if (info.getGasLimit() <= 0) {
-            throw new VerificationException.InvalidTransactionDataException("Invalid EVM gas limit");
-        }
-        if (info.getValue().signum() < 0) {
-            throw new VerificationException.InvalidTransactionDataException("Invalid EVM value");
         }
     }
 

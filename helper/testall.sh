@@ -45,6 +45,9 @@ if [ "${KAFKA_STREAMS:-0}" = "1" ]; then
     echo "=== Suite streams ON via $BOOT_STRAP_SERVERS ==="
 fi
 
+echo "=== Checking L0/L1 layer boundaries ==="
+"${ROOT}/helper/check-layer-deps.sh"
+
 echo "=== Running core tests ==="
 mvn test -pl bigtangle-core -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" "${KAFKA_SUITE_ARGS[@]}"
 echo "=== Core tests passed ==="

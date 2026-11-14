@@ -44,7 +44,6 @@ import net.bigtangle.response.GetBlockEvaluationsResponse;
 import net.bigtangle.script.Script;
 import net.bigtangle.server.config.ServerConfiguration;
 import net.bigtangle.server.data.Contractresult;
-import net.bigtangle.server.service.base.handler.ContractExecutorRegistry;
 import net.bigtangle.server.service.base.handler.SolidityContext;
 import net.bigtangle.server.data.Orderresult;
 import net.bigtangle.server.service.CacheBlockService;
@@ -154,94 +153,9 @@ public class ServiceBaseConnect extends ServiceBaseConfirmation
 			connectToken(block, blockStore);
 			break;
 
-		case BLOCKTYPE_ORDER_OPEN:
-			connectOrder(block, blockStore);
-			break;
-		case BLOCKTYPE_ORDER_CANCEL:
-			connectCancelOrder(block, blockStore);
-			break;
-		case BLOCKTYPE_CONTRACTEVENT_CANCEL:
-			connectContractEventCancel(block, blockStore);
-			break;
-		case BLOCKTYPE_CONTRACT_EVENT:
-			connectContractEvent(block, blockStore);
-		case BLOCKTYPE_EVM_DEPLOY:
-		case BLOCKTYPE_EVM_CALL:
-		case BLOCKTYPE_SECURITY_ACTION:
-		case BLOCKTYPE_SECURITY_CLAIM:
-			break;
 		default:
 			break;
 
-		}
-	}
-
-	public void connectCancelOrder(Block block, BlockStoreInterface blockStore) throws BlockStoreException {
-		try {
-			OrderCancelInfo info = new OrderCancelInfo().parse(block.getTransactions().get(0).getData());
-			OrderCancel record = new OrderCancel(info.getBlockHash());
-			record.setBlockHash(block.getHash());
-			blockStore.insertCancelOrder(record);
-		} catch (IOException e) {
-			throw new RuntimeException(e);
-		}
-	}
-
-	public void connectContractEventCancel(Block block, BlockStoreInterface blockStore) throws BlockStoreException {
-		try {
-			ContractEventCancelInfo info = new ContractEventCancelInfo()
-					.parse(block.getTransactions().get(0).getData());
-			ContractEventCancel record = new ContractEventCancel(info.getBlockHash());
-			record.setBlockHash(block.getHash());
-			blockStore.insertContractEventCancel(record);
-		} catch (IOException e) {
-			throw new RuntimeException(e);
-		}
-	}
-
-	public void connectOrder(Block block, BlockStoreInterface blockStore) throws BlockStoreException {
-		try {
-			OrderOpenInfo reqInfo = new OrderOpenInfo().parse(block.getTransactions().get(0).getData());
-			// calculate the offervalue for version == 1
-			if (reqInfo.getVersion() == 1) {
-				Coin burned = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
-						jsonmapper).countBurnedToken(block, blockStore);
-				reqInfo.setOfferValue(burned.getValue().longValue());
-				reqInfo.setOfferTokenid(burned.getTokenHex());
-			}
-			boolean buy = reqInfo.buy();
-			Side side = buy ? Side.BUY : Side.SELL;
-			int decimals;
-			if (buy) {
-				decimals = blockStore.getTokenID(reqInfo.getTargetTokenid()).get(0).getDecimals();
-			} else {
-				decimals = blockStore.getTokenID(reqInfo.getOfferTokenid()).get(0).getDecimals();
-			}
-			OrderRecord record = new OrderRecord(block.getHash(), Sha256Hash.ZERO_HASH, reqInfo.getOfferValue(),
-					reqInfo.getOfferTokenid(), false, false, null, reqInfo.getTargetValue(), reqInfo.getTargetTokenid(),
-					reqInfo.getBeneficiaryPubKey(), reqInfo.getValidToTime(), reqInfo.getValidFromTime(), side.name(),
-					reqInfo.getBeneficiaryAddress(), reqInfo.getOrderBaseToken(), reqInfo.getPrice(), decimals);
-			versionPrice(record, reqInfo);
-			List<OrderRecord> orders = new ArrayList<>();
-			orders.add(record);
-			blockStore.insertOrder(orders);
-		} catch (IOException e) {
-			throw new RuntimeException(e);
-		}
-	}
-
-	public void connectContractEvent(Block block, BlockStoreInterface blockStore) throws BlockStoreException {
-		try {
-			ContractEventInfo reqInfo = new ContractEventInfo().parse(block.getTransactions().get(0).getData());
-
-			ContractEventRecord record = new ContractEventRecord(block.getHash(), Sha256Hash.ZERO_HASH,
-					reqInfo.getContractTokenid(), false, false, null, reqInfo.getOfferValue(),
-					reqInfo.getOfferTokenid(), reqInfo.getBeneficiaryAddress());
-			List<ContractEventRecord> events = new ArrayList<>();
-			events.add(record);
-			blockStore.insertContractEvent(events);
-		} catch (IOException e) {
-			throw new RuntimeException(e);
 		}
 	}
 

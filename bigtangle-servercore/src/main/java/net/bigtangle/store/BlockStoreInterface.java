@@ -130,24 +130,6 @@ public interface BlockStoreInterface {
 	/** Confirmed outputs of a token that were unspent as of a reward chainlength. */
 	List<UTXO> getOutputsAsOf(String tokenid, long chainlength) throws UTXOProviderException;
 
-	void insertSecuritySnapshot(net.bigtangle.core.SecuritySnapshot snapshot) throws BlockStoreException;
-
-	net.bigtangle.core.SecuritySnapshot getSecuritySnapshot(String actionId) throws BlockStoreException;
-
-	void insertSecurityEntitlements(List<net.bigtangle.core.SecurityEntitlement> entitlements)
-			throws BlockStoreException;
-
-	List<net.bigtangle.core.SecurityEntitlement> getSecurityEntitlements(String actionId)
-			throws BlockStoreException;
-
-	net.bigtangle.core.SecurityEntitlement getSecurityEntitlement(String actionId, String addressHash)
-			throws BlockStoreException;
-
-	void markSecurityEntitlementClaimed(String actionId, String addressHash, Sha256Hash claimBlockHash,
-			Sha256Hash claimTxHash) throws BlockStoreException;
-
-	void unmarkSecurityEntitlementClaimed(String actionId, String addressHash) throws BlockStoreException;
-
 	boolean getOutputConfirmation(Sha256Hash blockHash, Sha256Hash hash, long index) throws BlockStoreException;
 
 	/** True when the given block is marked confirmed (blocks.confirmed). */

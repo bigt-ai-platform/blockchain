@@ -9,6 +9,7 @@ import net.bigtangle.bridge.AnchorService;
 import net.bigtangle.bridge.BridgeService;
 import net.bigtangle.core.BlockType;
 import net.bigtangle.params.NetworkParameters;
+import net.bigtangle.server.handler.TokenCreationHandler;
 import net.bigtangle.server.service.base.ServiceBase;
 import net.bigtangle.server.stablecoin.StablecoinPolicyHandler;
 import net.bigtangle.server.stablecoin.StablecoinTransferHandler;

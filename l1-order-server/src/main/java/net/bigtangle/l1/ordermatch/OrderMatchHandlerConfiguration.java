@@ -8,15 +8,21 @@ import org.springframework.context.annotation.Configuration;
 import net.bigtangle.bridge.BridgeConfiguration;
 import net.bigtangle.bridge.ChainIssuanceKey;
 import net.bigtangle.core.BlockType;
+import net.bigtangle.l1.order.security.SecurityActionHandler;
+import net.bigtangle.l1.order.security.SecurityClaimHandler;
+import net.bigtangle.l1.order.order.OrderMatchingConfirmation;
+import net.bigtangle.l1.order.order.OrderTransactionValidator;
+import net.bigtangle.l1.order.security.SecurityTokenPolicy;
 import net.bigtangle.l1.prediction.handler.PredictionContractEventCancelHandler;
 import net.bigtangle.l1.prediction.handler.PredictionContractEventHandler;
 import net.bigtangle.layer1.handler.OrderCancelHandler;
 import net.bigtangle.layer1.handler.OrderOpenHandler;
 import net.bigtangle.params.NetworkParameters;
-import net.bigtangle.server.layer0.handler.TokenCreationHandler;
-import net.bigtangle.server.security.SecurityActionHandler;
-import net.bigtangle.server.security.SecurityClaimHandler;
+import net.bigtangle.server.handler.TokenCreationHandler;
+import net.bigtangle.server.service.TransactionDataValidatorRegistry;
 import net.bigtangle.server.service.base.ServiceBase;
+import net.bigtangle.server.service.base.handler.OrderConfirmationExtensionRegistry;
+import net.bigtangle.server.service.base.handler.TokenCreationPolicyRegistry;
 import net.bigtangle.server.stablecoin.StablecoinPolicyHandler;
 import net.bigtangle.server.stablecoin.StablecoinTransferHandler;
 
@@ -36,6 +42,9 @@ public class OrderMatchHandlerConfiguration {
 
 	@PostConstruct
 	public void registerHandlers() throws Exception {
+		TokenCreationPolicyRegistry.register(new SecurityTokenPolicy());
+		OrderConfirmationExtensionRegistry.register(new OrderMatchingConfirmation());
+		TransactionDataValidatorRegistry.register(new OrderTransactionValidator(networkParameters));
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_ORDER_OPEN, OrderOpenHandler::new);
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_ORDER_CANCEL, OrderCancelHandler::new);
 		// Token creation was handled by the fallback switch on L1-order; the

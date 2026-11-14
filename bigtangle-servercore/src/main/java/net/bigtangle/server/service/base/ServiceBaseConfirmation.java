@@ -80,7 +80,8 @@ import net.bigtangle.server.data.Contractresult;
 import net.bigtangle.server.data.TransactionStatus;
 import net.bigtangle.server.data.TransactionStatusRecord;
 import net.bigtangle.server.service.base.handler.ContractConnectSupport;
-import net.bigtangle.server.service.base.handler.ContractExecutorRegistry;
+import net.bigtangle.server.service.base.handler.ContractExecutionExtensionRegistry;
+import net.bigtangle.server.service.base.handler.OrderConfirmationExtensionRegistry;
 import net.bigtangle.server.service.base.handler.SolidityContext;
 import net.bigtangle.server.data.OrderMatchingResult;
 import net.bigtangle.server.data.Orderresult;
@@ -2263,14 +2264,22 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// provisioned for those domains (l1-order / l1-contract). A Layer-0
 			// store has no order or contract tables; l1-order provisions both
 			// (it also hosts the prediction-market engine).
-			if (blockStore.hasOrderDomain()) {
-				confirmOrderMatching(block, confirmation, blockStore);
-			}
-			if (blockStore.hasContractDomain()) {
-				confirmContractExecution(block, confirmation, blockStore);
-				confirmEVMExecution(block, confirmation, blockStore);
-				confirmPredictionExecution(block, confirmation, blockStore);
-			}
+			OrderConfirmationExtensionRegistry.get()
+					.ifPresent(ext -> {
+						try {
+							ext.confirmOrderMatching(this, block, confirmation, blockStore);
+						} catch (BlockStoreException e) {
+							throw new RuntimeException(e);
+						}
+					});
+			ContractExecutionExtensionRegistry.get()
+					.ifPresent(ext -> {
+						try {
+							ext.confirmContractExecution(this, block, confirmation, blockStore);
+						} catch (BlockStoreException e) {
+							throw new RuntimeException(e);
+						}
+					});
 			updateBlockConfirmOnly(block.getBlockHash(), chainlength, confirmation, blockStore);
 			break;
 		case BLOCKTYPE_TOKEN_CREATION:
@@ -2320,350 +2329,12 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		}
 	}
 
-	public void confirmOrderMatching(BlockWrap block, boolean confirmation, BlockStoreInterface blockStore)
-			throws BlockStoreException {
-		// Get list of consumed orders, virtual order matching tx and newly
-		// generated remaining order book
-
-		OrderMatchingResult actualCalculationResult = generateOrderMatching(block.getBlock(), blockStore);
-		confirmOrderMatching(block.getBlock(), actualCalculationResult, confirmation, blockStore);
-
-	}
-
-	private void confirmOrderMatching(Block block, OrderMatchingResult actualCalculationResult, boolean confirmation,
-			BlockStoreInterface blockStore) throws BlockStoreException {
-		if (confirmation) {
-			confirmOrderMatching(block, actualCalculationResult, blockStore);
-		} else {
-			unconfirmOrderMatching(block, actualCalculationResult, blockStore);
-		}
-
-	}
-
-	private void confirmOrderMatching(Block block, OrderMatchingResult actualCalculationResult,
-			BlockStoreInterface blockStore) throws BlockStoreException {
-
-		// All consumed order records are now spent by this block
-		for (OrderRecord o : actualCalculationResult.getSpentOrders()) {
-			o.setSpent(true);
-			o.setSpenderBlockHash(block.getHash());
-		}
-
-		blockStore.updateOrderSpent(actualCalculationResult.getSpentOrders());
-		// Set virtual outputs confirmed
-		syncVirtualOutputConfirmation(block, true, blockStore);
-		// Set new orders confirmed
-
-		blockStore.updateOrderConfirmed(actualCalculationResult.getRemainingOrders(), true);
-
-		// Update the matching history in db
-		addMatchingEvents(actualCalculationResult, actualCalculationResult.getOutputTx().getHashAsString(),
-				block.getTimeSeconds(), blockStore);
-	}
-
-	private void unconfirmOrderMatching(Block block, OrderMatchingResult matchingResult, BlockStoreInterface blockStore)
-			throws BlockStoreException {
-
-		// All consumed order records are now unspent by this block
-		Set<OrderRecord> updateOrder = new HashSet<>(matchingResult.getSpentOrders());
-		for (OrderRecord o : updateOrder) {
-			o.setSpent(false);
-			o.setSpenderBlockHash(null);
-		}
-		blockStore.updateOrderSpent(updateOrder);
-		// Set virtual outputs unconfirmed
-		syncVirtualOutputConfirmation(block, false, blockStore);
-		blockStore.updateOrderConfirmed(matchingResult.getRemainingOrders(), false);
-		// Update the matching history in db
-		removeMatchingEvents(matchingResult.getOutputTx().getHash(), blockStore);
-	}
-
 	/**
 	 * Applies inline contract execution state changes during reward confirmation
 	 * when the execution chain is disabled. The contract results were already
 	 * computed during reward creation; this method applies the state transitions
 	 * (mark events spent, confirm outputs, update contract results).
 	 */
-	private void confirmContractExecution(BlockWrap blockWrap, boolean confirmation,
-			BlockStoreInterface blockStore) throws BlockStoreException {
-		try {
-			if (!confirmation) return;
-			RewardInfo rewardInfo = new RewardInfo()
-					.parseChecked(blockWrap.getBlock().getTransactions().get(0).getData());
-			if (rewardInfo.getContractResult() == null
-					|| rewardInfo.getContractResult().equals(Sha256Hash.ZERO_HASH)) {
-				return;
-			}
-			ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-					cacheBlockService, jsonmapper);
-			long cutoff = serviceBase.getCurrentCutoffHeight(
-					cacheBlockService.getMaxConfirmedReward(blockStore), blockStore);
-			Set<BlockWrap> refs = new HashSet<>();
-			List<BlockType> types = List.of(BlockType.BLOCKTYPE_CONTRACT_EVENT,
-					BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL);
-			serviceBase.dagBlockHashesFrom(refs,
-					serviceBase.getBlockWrap(blockWrap.getBlock().getPrevBlockHash(), blockStore),
-					cutoff, rewardInfo.getChainlength(), types, true, false, blockStore);
-			serviceBase.dagBlockHashesFrom(refs,
-					serviceBase.getBlockWrap(blockWrap.getBlock().getPrevBranchBlockHash(), blockStore),
-					cutoff, rewardInfo.getChainlength(), types, true, false, blockStore);
-
-			List<Token> openContracts = blockStore.getTokenTypeList(TokenType.contract.ordinal());
-			for (Token contract : openContracts) {
-				Contractresult lastConfirmed = blockStore.getMaxConfirmedContractresult(contract.getTokenid());
-				if (lastConfirmed == null) continue;
-
-				ContractExecutionResult result = ContractExecutorRegistry.get()
-						.map(exec -> {
-							try {
-								return exec.executeContract(
-										(ContractConnectSupport) serviceBase, networkParameters,
-										blockWrap.getBlock(), blockStore, contract.getTokenid(),
-										lastConfirmed, serviceBase.getHashSet(refs));
-							} catch (BlockStoreException e) {
-								throw new RuntimeException(e);
-							}
-						})
-						.orElse(null);
-				if (result == null || result.getOutputTx().getOutputs().isEmpty()) continue;
-
-				for (Sha256Hash ref : result.getReferencedBlocks()) {
-					blockStore.updateContractEventBlockhash(ref, Sha256Hash.ZERO_HASH, true, true,
-							blockWrap.getBlockHash());
-					confirmContractEventTransaction(getBlock(ref, blockStore), true,
-							blockWrap.getBlockEvaluation().getChainlength(), blockStore);
-				}
-				blockStore.updateContractEventPrevhash(result.getPrevblockhash(), true, true,
-						blockWrap.getBlockHash());
-				for (ContractEventRecord c : result.getRemainderContractEventRecord()) {
-					c.setConfirmed(true);
-					c.setSpent(false);
-					c.setSpenderBlockHash(null);
-					c.setCollectinghash(blockWrap.getBlockHash());
-				}
-				blockStore.updateContractEventSpent(result.getRemainderContractEventRecord());
-				blockStore.updateContractresultChainlength(blockWrap.getBlockHash(),
-						blockWrap.getBlockEvaluation().getChainlength());
-				blockStore.updateContractResultConfirmed(blockWrap.getBlockHash(), true);
-				confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), blockStore);
-				blockStore.updateContractResultSpent(result.getPrevblockhash(), blockWrap.getBlockHash(), true);
-				blockStore.updateContractEventCancelSpent(result.getCancelRecords(), blockWrap.getBlockHash(), true);
-			}
-		} catch (Exception e) {
-			logger.error("Failed to verify inline contract execution", e);
-		}
-	}
-
-	/**
-	 * Confirms EVM contract execution for the given beacon block: collects the
-	 * referenced {@code BLOCKTYPE_EVM_DEPLOY} / {@code BLOCKTYPE_EVM_CALL}
-	 * blocks, runs the registered EVM executor per EVM contract token and
-	 * persists the resulting state root (world-state snapshot inside the
-	 * {@code ContractExecutionResult} blob) plus the EVM receipts.
-	 *
-	 * <p>Unlike the lottery path this always records a Contractresult, even when
-	 * the execution produced no UTXO payouts, because the EVM state itself is
-	 * the consensus output.
-	 */
-	private void confirmEVMExecution(BlockWrap blockWrap, boolean confirmation, BlockStoreInterface blockStore)
-			throws BlockStoreException {
-		try {
-			if (!confirmation) return;
-			RewardInfo rewardInfo = new RewardInfo()
-					.parseChecked(blockWrap.getBlock().getTransactions().get(0).getData());
-			ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-					cacheBlockService, jsonmapper);
-			long cutoff = serviceBase.getCurrentCutoffHeight(
-					cacheBlockService.getMaxConfirmedReward(blockStore), blockStore);
-			Set<BlockWrap> refs = new HashSet<>();
-			List<BlockType> types = List.of(BlockType.BLOCKTYPE_EVM_DEPLOY, BlockType.BLOCKTYPE_EVM_CALL);
-			serviceBase.dagBlockHashesFrom(refs,
-					serviceBase.getBlockWrap(blockWrap.getBlock().getPrevBlockHash(), blockStore),
-					cutoff, rewardInfo.getChainlength(), types, true, false, blockStore);
-			serviceBase.dagBlockHashesFrom(refs,
-					serviceBase.getBlockWrap(blockWrap.getBlock().getPrevBranchBlockHash(), blockStore),
-					cutoff, rewardInfo.getChainlength(), types, true, false, blockStore);
-			if (refs.isEmpty()) return;
-
-			Set<Sha256Hash> referencedBlocks = serviceBase.getHashSet(refs);
-			// group collected EVM blocks by their contract token
-			Map<String, Set<Sha256Hash>> byContract = new TreeMap<>();
-			for (Sha256Hash h : referencedBlocks) {
-				Block b = getBlock(h, blockStore);
-				EVMTransactionInfo info = new EVMTransactionInfo()
-						.parseChecked(b.getTransactions().get(0).getData());
-				byContract.computeIfAbsent(info.getContractTokenid(), k -> new TreeSet<>()).add(h);
-			}
-
-			long chainlength = blockWrap.getBlockEvaluation().getChainlength();
-			for (Map.Entry<String, Set<Sha256Hash>> e : byContract.entrySet()) {
-				String contractid = e.getKey();
-				Contractresult lastConfirmed = blockStore.getMaxConfirmedContractresult(contractid);
-				Contractresult prev = lastConfirmed == null ? Contractresult.firstContractresult() : lastConfirmed;
-
-				Token contract = blockStore.getTokenID(contractid).get(0);
-				String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
-
-				ContractExecutionResult result = ContractExecutorRegistry.get(classname)
-						.map(exec -> {
-							try {
-								return exec.executeContract(
-										(ContractConnectSupport) serviceBase, networkParameters,
-										blockWrap.getBlock(), blockStore, contractid, prev,
-										referencedBlocks);
-							} catch (BlockStoreException ex) {
-								throw new RuntimeException(ex);
-							}
-						})
-						.orElse(null);
-				if (result == null) continue;
-
-				for (Sha256Hash ref : result.getReferencedBlocks()) {
-					Block refBlock = getBlock(ref, blockStore);
-					confirmContractEventTransaction(refBlock, true, chainlength, blockStore);
-				}
-
-				Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), contractid);
-				blockStore.insertContractResult(result, resultKey);
-				blockStore.updateContractresultChainlength(resultKey, chainlength);
-				blockStore.updateContractResultConfirmed(resultKey, true);
-				if (!result.getOutputTx().getOutputs().isEmpty()) {
-					confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), blockStore);
-				}
-				blockStore.updateContractResultSpent(result.getPrevblockhash(), resultKey, true);
-			}
-		} catch (Exception e) {
-			logger.error("Failed to verify EVM contract execution", e);
-		}
-	}
-
-	/** Deterministic Contractresult key for an EVM contract in a beacon block. */
-	public static Sha256Hash evmContractResultKey(Sha256Hash beaconHash, String contractTokenid) {
-		return Sha256Hash.of(
-				(beaconHash.toString() + ":" + contractTokenid).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-	}
-
-	/**
-	 * Confirms prediction-market contract execution for the given beacon block:
-	 * collects the referenced {@code BLOCKTYPE_CONTRACT_EVENT} /
-	 * {@code BLOCKTYPE_CONTRACTEVENT_CANCEL} blocks, groups them by contract
-	 * token (cancel blocks are attributed to the contract of the event they
-	 * void), runs the registered prediction executor per contract and persists
-	 * the resulting state checkpoint (vault snapshot inside the
-	 * {@code ContractExecutionResult.extraData} blob) plus the payout tx.
-	 *
-	 * <p>Mirrors {@link #confirmEVMExecution}: the EVM state root is the
-	 * consensus output there, here the prediction vault state is. Executors are
-	 * dispatched by the contract token's {@code classname} keyvalue, so other
-	 * contract chains without a registered prediction executor skip these
-	 * blocks entirely.
-	 */
-	private void confirmPredictionExecution(BlockWrap blockWrap, boolean confirmation, BlockStoreInterface blockStore)
-			throws BlockStoreException {
-		try {
-			if (!confirmation) return;
-			RewardInfo rewardInfo = new RewardInfo()
-					.parseChecked(blockWrap.getBlock().getTransactions().get(0).getData());
-			ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-					cacheBlockService, jsonmapper);
-			// The beacon's RewardInfo already lists every eligible unconfirmed
-			// block it references (ServiceBaseReward.calcRewardInfo ->
-			// addAllUnconfirmedBlocks). Walking backwards from the beacon's
-			// parent never reaches a contract event referenced by THIS beacon
-			// (it is a child of the parent, not a predecessor), so collect the
-			// contract-event blocks straight from the reward set; otherwise the
-			// prediction engine never runs and create/split/merge never apply.
-			Set<Sha256Hash> referencedBlocks = new TreeSet<>();
-			for (Sha256Hash h : rewardInfo.getBlocks()) {
-				Block b = getBlock(h, blockStore);
-				if (b == null) continue;
-				if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT
-						|| b.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
-					referencedBlocks.add(h);
-				}
-			}
-			if (referencedBlocks.isEmpty()) {
-				logger.debug("prediction: beacon {} rewardBlocks={} contractRefs=0",
-						blockWrap.getBlockHash(), rewardInfo.getBlocks().size());
-				return;
-			}
-
-			// group collected blocks by their contract token: events carry the
-			// contract token directly, cancels are attributed via the event they void
-			Map<String, Set<Sha256Hash>> byContract = new TreeMap<>();
-			for (Sha256Hash h : referencedBlocks) {
-				Block b = getBlock(h, blockStore);
-				String contractid = null;
-				if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
-					ContractEventInfo info = new ContractEventInfo()
-							.parseChecked(b.getTransactions().get(0).getData());
-					contractid = info.getContractTokenid();
-				} else {
-					ContractEventCancelInfo cancel = new ContractEventCancelInfo()
-							.parseChecked(b.getTransactions().get(0).getData());
-					Block event = getBlock(cancel.getBlockHash(), blockStore);
-					if (event != null && event.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
-						contractid = new ContractEventInfo()
-								.parseChecked(event.getTransactions().get(0).getData()).getContractTokenid();
-					}
-				}
-				if (contractid == null) continue;
-				byContract.computeIfAbsent(contractid, k -> new TreeSet<>()).add(h);
-			}
-
-			long chainlength = blockWrap.getBlockEvaluation().getChainlength();
-			logger.info("prediction: beacon {} contractRefs={} byContract={}", blockWrap.getBlockHash(),
-					referencedBlocks.size(),
-					byContract.keySet().stream().map(ServiceBaseConfirmation::shortId).collect(Collectors.toList()));
-			for (Map.Entry<String, Set<Sha256Hash>> e : byContract.entrySet()) {
-				String contractid = e.getKey();
-				Token contract = blockStore.getTokenID(contractid).get(0);
-				String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
-				if (classname == null || !ContractExecutorRegistry.get(classname).isPresent()) continue;
-
-				Contractresult lastConfirmed = blockStore.getMaxConfirmedContractresult(contractid);
-				Contractresult prev = lastConfirmed == null ? Contractresult.firstContractresult() : lastConfirmed;
-
-				ContractExecutionResult result = ContractExecutorRegistry.get(classname)
-						.map(exec -> {
-							try {
-								return exec.executeContract(
-										(ContractConnectSupport) serviceBase, networkParameters,
-										blockWrap.getBlock(), blockStore, contractid, prev,
-										e.getValue());
-							} catch (BlockStoreException ex) {
-								throw new RuntimeException(ex);
-							}
-						})
-						.orElse(null);
-				if (result == null) continue;
-				logger.info("prediction: contract {} refs={} payoutOutputs={} prevLen={}", shortId(contractid),
-						result.getReferencedBlocks().size(), result.getOutputTx().getOutputs().size(),
-						result.getChainlength());
-
-				for (Sha256Hash ref : result.getReferencedBlocks()) {
-					Block refBlock = getBlock(ref, blockStore);
-					confirmContractEventTransaction(refBlock, true, chainlength, blockStore);
-				}
-
-				Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), contractid);
-				blockStore.insertContractResult(result, resultKey);
-				blockStore.updateContractresultChainlength(resultKey, chainlength);
-				blockStore.updateContractResultConfirmed(resultKey, true);
-				if (!result.getOutputTx().getOutputs().isEmpty()) {
-					confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), blockStore);
-					// The payout tx is virtual (never part of a block), so nothing else
-					// indexes its outputs: connect them here, as order matching does with
-					// insertVirtualUTXOs, or the beneficiary never sees the payout.
-					connectUTXOs(blockWrap.getBlock(), List.of(result.getOutputTx()), blockStore);
-				}
-				blockStore.updateContractResultSpent(result.getPrevblockhash(), resultKey, true);
-			}
-		} catch (Exception e) {
-			logger.error("Failed to verify prediction contract execution", e);
-		}
-	}
-
 	public void checkSum(BlockStoreInterface blockStore) {
 		// Debug-only audit: a full open-output/order/contract scan per call is
 		// wasted on every beacon confirm. Only run when trace-level diagnostics
@@ -2735,27 +2406,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		blockStore.updateTokenConfirmed(block.getBlock().getHash(), confirm);
 	}
 
-	private void confirmContractEventTransaction(Block block, boolean confirm, long chainlength,
-			BlockStoreInterface blockStore) throws BlockStoreException {
-
-		blockStore.updateBlockEvaluationConfirmed(block.getHash(), confirm);
-		blockStore.updateBlockEvaluationChainlength(block.getHash(), chainlength);
-		confirmTransaction(block, confirm, blockStore);
-		evictTransactionsAndBlockEva(block, blockStore);
-	}
-
-	private void confirmOrderAndTransaction(Block block, boolean confirm, long chainlength,
-			BlockStoreInterface blockStore) throws BlockStoreException {
-
-		blockStore.updateBlockEvaluationConfirmed(block.getHash(), confirm);
-		blockStore.updateBlockEvaluationChainlength(block.getHash(), chainlength);
-
-		confirmTransaction(block, confirm, blockStore);
-		evictTransactionsAndBlockEva(block, blockStore);
-	}
-
-
-	private void confirmTransaction(Block block, boolean confirm, BlockStoreInterface blockStore)
+	public void confirmTransaction(Block block, boolean confirm, BlockStoreInterface blockStore)
 			throws BlockStoreException {
 
 		// un/confirm transactions
@@ -2764,7 +2415,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		}
 	}
 
-	private void confirmTransaction(Block block, boolean confirm, Transaction tx, BlockStoreInterface blockStore)
+	public void confirmTransaction(Block block, boolean confirm, Transaction tx, BlockStoreInterface blockStore)
 			throws BlockStoreException {
 
 		// Set previous outputs as spent

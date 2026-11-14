@@ -1,4 +1,4 @@
-package net.bigtangle.store;
+package net.bigtangle.l1.order.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -22,6 +22,7 @@ import net.bigtangle.core.SecuritySnapshot;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.Utils;
 import net.bigtangle.params.TestParams;
+import net.bigtangle.store.OrderPostgreSQLFullBlockStore;
 
 /** PostgreSQL integration for the security snapshot/entitlement projection. */
 public class SecuritySnapshotStoreDbTest {
@@ -32,7 +33,7 @@ public class SecuritySnapshotStoreDbTest {
     private static final String USER = System.getenv().getOrDefault("DB_USERNAME", "root");
     private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "test1234");
 
-    private PostgreSQLFullBlockStore store;
+    private OrderPostgreSQLFullBlockStore store;
 
     @BeforeEach
     public void setUp() throws Exception {
@@ -52,7 +53,7 @@ public class SecuritySnapshotStoreDbTest {
             Assumptions.abort("cannot open scratch database " + SCRATCH_DB + ": " + e.getMessage());
             return;
         }
-        store = new PostgreSQLFullBlockStore(TestParams.get(), conn);
+        store = new OrderPostgreSQLFullBlockStore(TestParams.get(), conn);
         store.create();
     }
 

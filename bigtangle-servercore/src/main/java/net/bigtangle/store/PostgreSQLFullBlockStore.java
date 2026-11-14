@@ -415,28 +415,6 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "   inserttime bigint NOT NULL,\n"
             + "   PRIMARY KEY (blockhash) )";
 
-    private static final String CREATE_SECURITY_SNAPSHOT_TABLE = "CREATE TABLE IF NOT EXISTS security_snapshot (\n"
-            + "   actionid TEXT NOT NULL PRIMARY KEY,\n"
-            + "   tokenid TEXT NOT NULL,\n"
-            + "   recordchainlength bigint NOT NULL,\n"
-            + "   blockhash BYTEA,\n"
-            + "   holdercount bigint NOT NULL,\n"
-            + "   totalamount BYTEA NOT NULL,\n"
-            + "   merkleroot TEXT NOT NULL,\n"
-            + "   registrarsignature TEXT,\n"
-            + "   createdtime bigint NOT NULL )";
-
-    private static final String CREATE_SECURITY_ENTITLEMENT_TABLE = "CREATE TABLE IF NOT EXISTS security_entitlement (\n"
-            + "   actionid TEXT NOT NULL,\n"
-            + "   addresshash TEXT NOT NULL,\n"
-            + "   address TEXT,\n"
-            + "   amount BYTEA NOT NULL,\n"
-            + "   proof TEXT,\n"
-            + "   claimed boolean NOT NULL,\n"
-            + "   claimblockhash BYTEA,\n"
-            + "   claimtxhash BYTEA,\n"
-            + "   PRIMARY KEY (actionid, addresshash) )";
-
     //  the order execution result
     private static final String CREATE_ORDER_RESULT_TABLE = "CREATE TABLE orderresult (\n"
             + "   blockhash BYTEA NOT NULL,\n"  
@@ -609,10 +587,6 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             sqlStatements.add(CREATE_EVM_RECEIPT_TABLE);
         }
         sqlStatements.add(CREATE_ORDER_RESULT_TABLE);
-        sqlStatements.add(CREATE_SECURITY_SNAPSHOT_TABLE);
-        sqlStatements.add(CREATE_SECURITY_ENTITLEMENT_TABLE);
-        sqlStatements.add("CREATE INDEX IF NOT EXISTS security_entitlement_action_idx ON security_entitlement (actionid)");
-        sqlStatements.add("CREATE INDEX IF NOT EXISTS security_snapshot_token_idx ON security_snapshot (tokenid, recordchainlength)");
         sqlStatements.add(CREATE_CHAINBLOCKQUEUE_TABLE);
         sqlStatements.add(CREATE_LOCKOBJECT_TABLE);
         sqlStatements.add(CREATE_MATCHINGDAILY_TABLE);

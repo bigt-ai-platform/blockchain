@@ -21,6 +21,8 @@ import java.util.concurrent.FutureTask;
 import jakarta.annotation.Nullable;
 
 import net.bigtangle.server.service.base.handler.SolidityContext;
+import net.bigtangle.server.service.base.handler.TokenCreationPolicy;
+import net.bigtangle.server.service.base.handler.TokenCreationPolicyRegistry;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,6 +51,7 @@ import net.bigtangle.core.SlotData;
 import net.bigtangle.core.StakeRecord;
 import net.bigtangle.crypto.pq.PQScriptUtils;
 import net.bigtangle.core.Token;
+import net.bigtangle.core.SecurityProfile;
 import net.bigtangle.core.TokenInfo;
 import net.bigtangle.core.TokenType;
 import net.bigtangle.core.TXReward;
@@ -58,7 +61,6 @@ import net.bigtangle.core.TransactionInput;
 import net.bigtangle.core.TransactionOutPoint;
 import net.bigtangle.core.TransactionOutput;
 import net.bigtangle.core.UTXO;
-import net.bigtangle.core.SecurityProfile;
 import net.bigtangle.core.UtilGeneseBlock;
 import net.bigtangle.core.Utils;
 import net.bigtangle.exception.BlockStoreException;
@@ -641,39 +643,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			break;
 		case BLOCKTYPE_USERDATA:
 			break;
-		case BLOCKTYPE_ORDER_OPEN:
-			SolidityState openSolidityState = checkFullOrderOpenSolidity(block, height, throwExceptions, store);
-			if (!(openSolidityState.getState() == State.Success)) {
-				return openSolidityState;
-			}
-			break;
-		case BLOCKTYPE_ORDER_CANCEL:
-			SolidityState opSolidityState = checkFullOrderOpSolidity(block, height, throwExceptions, store);
-			if (!(opSolidityState.getState() == State.Success)) {
-				return opSolidityState;
-			}
-			break;
-		case BLOCKTYPE_CONTRACT_EVENT:
-			SolidityState check = checkFullContractEventSolidity(block, height, throwExceptions, store);
-			if (!(check.getState() == State.Success)) {
-				return check;
-			}
-			break;
-		case BLOCKTYPE_CONTRACTEVENT_CANCEL:
-			break;
 		case BLOCKTYPE_STABLECOIN_POLICY:
 			break;
-		case BLOCKTYPE_SECURITY_ACTION:
-		case BLOCKTYPE_SECURITY_CLAIM:
-			break;
-		case BLOCKTYPE_EVM_DEPLOY:
-		case BLOCKTYPE_EVM_CALL: {
-			SolidityState evmState = checkFullEVMTransactionSolidity(block, throwExceptions, store);
-			if (!(evmState.getState() == State.Success)) {
-				return evmState;
-			}
-			break;
-		}
 		case BLOCKTYPE_STAKE: {
 			SolidityState stakeState = checkStakeDepositSolidity(block, throwExceptions, store);
 			if (!(stakeState.getState() == State.Success)) {
@@ -1424,349 +1395,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		return SolidityState.getSuccessState();
 	}
 
-	private SolidityState checkFullContractEventSolidity(Block block, long height, boolean throwExceptions,
-			BlockStoreInterface store) throws BlockStoreException {
-		return checkFormalContractEventSolidity(block, throwExceptions, store);
-	}
-
-	public SolidityState checkFullEVMTransactionSolidity(Block block, boolean throwExceptions,
-			BlockStoreInterface store) throws BlockStoreException {
-		List<Transaction> transactions = block.getTransactions();
-
-		if (transactions.get(0).getData() == null) {
-			if (throwExceptions)
-				throw new MissingTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		EVMTransactionInfo info;
-		try {
-			info = new EVMTransactionInfo().parse(transactions.get(0).getData());
-		} catch (IOException e) {
-			if (throwExceptions)
-				throw new MalformedTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		if (!transactions.get(0).getDataClassName().equals("EVMTransactionInfo")) {
-			if (throwExceptions)
-				throw new MalformedTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		if (info.getContractTokenid() == null || info.getFromAddress() == null) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("Invalid EVM contract tokenid or sender");
-			return SolidityState.getFailState();
-		}
-
-		Token contract = store.getTokenID(info.getContractTokenid()).get(0);
-		String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
-		if (!"net.bigtangle.l1.evm.EVMContract".equals(classname)) {
-			if (throwExceptions)
-				throw new VerificationException("Not an EVM contract");
-			return SolidityState.getFailState();
-		}
-
-		if (info.getValue() == null || info.getGasPrice() == null) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("EVM value and gasPrice are required");
-			return SolidityState.getFailState();
-		}
-		if (info.getGasLimit() <= 0) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("Invalid EVM gas limit");
-			return SolidityState.getFailState();
-		}
-		if (info.getValue().signum() < 0) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("Invalid EVM value");
-			return SolidityState.getFailState();
-		}
-
-		// The deposited amount must match the burned UTXOs of the block.
-		String tokenid = info.getTokenid() != null ? info.getTokenid() : contract.getTokenid();
-		Coin burned = countBurnedToken(block, store, tokenid);
-		if (burned == null || !burned.getValue().equals(info.getValue())) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("EVM deposit value does not match burned UTXOs");
-			return SolidityState.getFailState();
-		}
-
-		if (info.isCall() && info.getTo() != null) {
-			String to = info.getTo().startsWith("0x") || info.getTo().startsWith("0X") ? info.getTo().substring(2)
-					: info.getTo();
-			if (to.length() != 40 || !to.matches("[0-9a-fA-F]+")) {
-				if (throwExceptions)
-					throw new InvalidTransactionDataException("Invalid EVM recipient address");
-				return SolidityState.getFailState();
-			}
-		}
-
-		return SolidityState.getSuccessState();
-	}
-
-	public SolidityState checkFullOrderOpenSolidity(Block block, long height, boolean throwExceptions,
-			BlockStoreInterface store) throws BlockStoreException {
-		List<Transaction> transactions = block.getTransactions();
-
-		if (transactions.get(0).getData() == null) {
-			if (throwExceptions)
-				throw new MissingTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		// Check that the tx has correct data
-		OrderOpenInfo orderInfo;
-		try {
-			orderInfo = new OrderOpenInfo().parse(transactions.get(0).getData());
-		} catch (IOException e) {
-			if (throwExceptions)
-				throw new MalformedTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		if (!transactions.get(0).getDataClassName().equals("OrderOpen")) {
-			if (throwExceptions)
-				throw new MalformedTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		// NotNull checks
-		if (orderInfo.getTargetTokenid() == null) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("Invalid target tokenid");
-			return SolidityState.getFailState();
-		}
-
-		// Check bounds for target coin values
-		if (orderInfo.getTargetValue() < 1 || orderInfo.getTargetValue() > Long.MAX_VALUE) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("Invalid target value");
-			return SolidityState.getFailState();
-		}
-
-		// Check that the tx inputs only burn one type of tokens, only for offerTokenid
-		Coin burnedCoins = null;
-		if (orderInfo.getVersion() > 1) {
-			burnedCoins = countBurnedToken(block, store, orderInfo.getOfferTokenid());
-		} else {
-			burnedCoins = countBurnedToken(block, store);
-		}
-
-		if (burnedCoins == null || burnedCoins.getValue().longValue() == 0) {
-			if (throwExceptions)
-				// throw new InvalidOrderException("No tokens were offered.");
-				return SolidityState.getFailState();
-		}
-
-		if (burnedCoins.getValue().longValue() > Long.MAX_VALUE) {
-			if (throwExceptions)
-				throw new InvalidOrderException("The order is too large.");
-			return SolidityState.getFailState();
-		}
-		// calculate the offervalue for version == 1
-		if (orderInfo.getVersion() == 1) {
-			orderInfo.setOfferValue(burnedCoins.getValue().longValue());
-			orderInfo.setOfferTokenid(burnedCoins.getTokenHex());
-		}
-
-		// Check that the tx inputs only burn must be the offerValue
-		if (burnedCoins.isBIG()) {
-			// fee
-			if (!burnedCoins.subtract(Coin.FEE_DEFAULT)
-					.equals(new Coin(orderInfo.getOfferValue(), Utils.HEX.decode(orderInfo.getOfferTokenid())))) {
-				if (throwExceptions)
-					throw new InvalidOrderException("The Transaction data burnedCoins is not same as OfferValue .");
-				return SolidityState.getFailState();
-
-			}
-		} else {
-			if (!burnedCoins
-					.equals(new Coin(orderInfo.getOfferValue(), Utils.HEX.decode(orderInfo.getOfferTokenid())))) {
-				if (throwExceptions)
-					throw new InvalidOrderException("The Transaction data burnedCoins is not same as OfferValue .");
-				return SolidityState.getFailState();
-			}
-		}
-		// Check that either the burnt token or the target token base token
-		if (checkOrderBaseToken(orderInfo, burnedCoins)) {
-			if (throwExceptions)
-				throw new InvalidOrderException(
-						"Invalid exchange combination. Ensure order base token is sold or bought.");
-			return SolidityState.getFailState();
-		}
-
-		// Check that we have a correct price given in full Base Token
-		if (orderInfo.getPrice() != null && orderInfo.getPrice() <= 0 && orderInfo.getVersion() > 1) {
-			if (throwExceptions)
-				throw new InvalidOrderException("The given order's price is not integer.");
-			return SolidityState.getFailState();
-		}
-
-		if (orderInfo.getValidToTime() > Math.addExact(orderInfo.getValidFromTime(),
-				NetworkParameters.ORDER_TIMEOUT_MAX)) {
-			if (throwExceptions)
-				throw new InvalidOrderException("The given order's timeout is too long.");
-			return SolidityState.getFailState();
-		}
-
-		if (!PQKey.fromPublicOnly(orderInfo.getBeneficiaryPubKey()).toAddress(networkParameters).toBase58()
-				.equals(orderInfo.getBeneficiaryAddress())) {
-			if (throwExceptions)
-				throw new InvalidOrderException("The address does not match with the given pubkey.");
-			return SolidityState.getFailState();
-		}
-
-		return SolidityState.getSuccessState();
-	}
-
-	private boolean checkOrderBaseToken(OrderOpenInfo orderInfo, Coin burnedCoins) {
-		return burnedCoins.getTokenHex().equals(orderInfo.getOrderBaseToken())
-				&& orderInfo.getTargetTokenid().equals(orderInfo.getOrderBaseToken())
-				|| !burnedCoins.getTokenHex().equals(orderInfo.getOrderBaseToken())
-						&& !orderInfo.getTargetTokenid().equals(orderInfo.getOrderBaseToken());
-	}
-
-	public Coin countBurnedToken(Block block, BlockStoreInterface store) throws BlockStoreException {
-		Coin burnedCoins = null;
-		for (final Transaction tx : block.getTransactions()) {
-			for (int index = 0; index < tx.getInputs().size(); index++) {
-				TransactionInput in = tx.getInputs().get(index);
-				UTXO prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
-						in.getOutpoint().getIndex());
-				if (prevOut == null) {
-					// Cannot happen due to solidity checks before
-					throw new RuntimeException("Block attempts to spend a not yet existent output block: "
-							+ getBlock(in.getOutpoint().getBlockHash(), store).toString()
-							+ " \n countBurnedToken block = " + block.toString());
-				}
-
-				if (burnedCoins == null)
-					burnedCoins = Coin.valueOf(0, Utils.HEX.encode(prevOut.getValue().getTokenid()));
-
-				try {
-					burnedCoins = burnedCoins.add(prevOut.getValue());
-				} catch (IllegalArgumentException e) {
-					throw new InvalidOrderException(e.getMessage());
-				}
-			}
-
-			for (int index = 0; index < tx.getOutputs().size(); index++) {
-				TransactionOutput out = tx.getOutputs().get(index);
-
-				try {
-					burnedCoins = burnedCoins.subtract(out.getValue());
-				} catch (IllegalArgumentException e) {
-					throw new InvalidOrderException(e.getMessage());
-				}
-			}
-		}
-		return burnedCoins;
-	}
-
-	/**
-	 * Counts the number tokens that are being burned in this block. If multiple
-	 * tokens exist in the transaction, throws InvalidOrderException.
-	 * 
-	 * @param block
-	 * @return
-	 * @throws BlockStoreException
-	 */
-	public Coin countBurnedToken(Block block, BlockStoreInterface store, String tokenid) throws BlockStoreException {
-		Coin burnedCoins = null;
-		for (final Transaction tx : block.getTransactions()) {
-
-			for (int index = 0; index < tx.getInputs().size(); index++) {
-				TransactionInput in = tx.getInputs().get(index);
-				UTXO prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
-						in.getOutpoint().getIndex());
-				if (prevOut == null) {
-					// Cannot happen due to solidity checks before
-					throw new RuntimeException(
-							"Block attempts to spend a not yet existent output: " + in.getOutpoint().toString());
-
-				}
-				if (Utils.HEX.encode(prevOut.getValue().getTokenid()).equals(tokenid)) {
-					if (burnedCoins == null)
-						burnedCoins = Coin.valueOf(0, Utils.HEX.encode(prevOut.getValue().getTokenid()));
-
-					try {
-						burnedCoins = burnedCoins.add(prevOut.getValue());
-					} catch (IllegalArgumentException e) {
-						throw new InvalidOrderException(e.getMessage());
-					}
-				}
-			}
-
-			for (int index = 0; index < tx.getOutputs().size(); index++) {
-				TransactionOutput out = tx.getOutputs().get(index);
-
-				try {
-					if (Utils.HEX.encode(out.getValue().getTokenid()).equals(tokenid)) {
-						burnedCoins = burnedCoins.subtract(out.getValue());
-					}
-				} catch (IllegalArgumentException e) {
-					throw new InvalidOrderException(e.getMessage());
-				}
-			}
-		}
-		return burnedCoins;
-	}
-
-	public SolidityState checkFullOrderOpSolidity(Block block, long height, boolean throwExceptions,
-			BlockStoreInterface store) throws BlockStoreException {
-
-		// No output creation
-		if (!block.getTransactions().get(0).getOutputs().isEmpty()) {
-			if (throwExceptions)
-				throw new TransactionOutputsDisallowedException();
-			return SolidityState.getFailState();
-		}
-
-		Transaction tx = block.getTransactions().get(0);
-		if (tx.getData() == null) {
-			if (throwExceptions)
-				throw new MissingTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		OrderCancelInfo info = null;
-		try {
-			info = new OrderCancelInfo().parse(tx.getData());
-		} catch (IOException e) {
-			if (throwExceptions)
-				throw new MalformedTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		// NotNull checks
-		if (info.getBlockHash() == null) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("Invalid target txhash");
-			return SolidityState.getFailState();
-		}
-
-		// Ensure the predecessing order exists
-		OrderRecord order = store.getOrder(info.getBlockHash(), Sha256Hash.ZERO_HASH);
-		if (order == null) {
-			return SolidityState.from(info.getBlockHash(), true);
-		}
-
-		byte[] pubKey = order.getBeneficiaryPubKey();
-		byte[] data = tx.getHash().getBytes();
-		byte[] signature = block.getTransactions().get(0).getDataSignature();
-
-		// If signature of beneficiary is missing, fail
-		if (!PQScriptUtils.verifyPQ(pubKey, signature, Sha256Hash.wrap(data))) {
-			if (throwExceptions)
-				throw new InsufficientSignaturesException();
-			return SolidityState.getFailState();
-		}
-
-		return SolidityState.getSuccessState();
-	}
-
 	public SolidityState checkFullRewardSolidity(Block block, BlockWrap storedPrev, BlockWrap storedPrevBranch,
 			long height, boolean throwExceptions, BlockStoreInterface store) throws BlockStoreException {
 		List<Transaction> transactions = block.getTransactions();
@@ -2198,14 +1826,26 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 		}
 
-		// Equity/bond tokens may only be created on a chain that accepts the
-		// typed security blocks, and their profile must be account-able.
-		if (!SecurityProfile.securityCreationAllowed(networkParameters, currentToken.getToken())
-				|| !SecurityProfile.isValidProfile(currentToken.getToken())) {
-			if (throwExceptions)
+		// A security token is only representable on a chain whose allow-set
+		// includes the typed security block. This capability gate stays in the
+		// core (like the stablecoin gate) so a chain without the L1-order policy
+		// cannot accept the token; the profile/cap rules are module policy below.
+		if (!SecurityProfile.securityCreationAllowed(networkParameters, currentToken.getToken())) {
+			if (throwExceptions) {
 				throw new InvalidTransactionDataException(
-						"Security token requires a chain/profile that supports security actions");
+						"Security token requires a chain that supports security actions");
+			}
 			return SolidityState.getFailState();
+		}
+
+		// Chain-module token policies (stablecoin, security, ...). The core
+		// validates only the generic token fields; a module owns its asset-class
+		// rules and registers a policy at startup.
+		for (TokenCreationPolicy policy : TokenCreationPolicyRegistry.policies()) {
+			SolidityState policyState = policy.validate(currentToken, networkParameters, store, throwExceptions);
+			if (policyState != null && policyState.getState() != State.Success) {
+				return policyState;
+			}
 		}
 
 		// Check field correctness: amount
@@ -2218,31 +1858,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				throw new InvalidTransactionDataException("Incorrect amount field" + currentToken.getToken().getAmount() + " !="
 					+ block.getTransactions().get(0).getOutputSum());
 				}
-		}
-
-		// Enforce the authorized-share/principal cap for security tokens. This
-		// is intentionally only applied to asset.class=equity|bond; ordinary
-		// tokens keep the existing behaviour.
-		if (SecurityProfile.isSecurityToken(currentToken.getToken()) && store != null) {
-			BigInteger authorized = SecurityProfile.authorizedAmount(currentToken.getToken());
-			BigInteger existing = BigInteger.ZERO;
-			try {
-				for (UTXO utxo : store.getOpenAllOutputs(currentToken.getToken().getTokenid())) {
-					if (utxo != null && utxo.getValue() != null) {
-						existing = existing.add(utxo.getValue().getValue());
-					}
-				}
-			} catch (Exception e) {
-				if (throwExceptions)
-					throw new InvalidTransactionDataException("Cannot compute security supply");
-				return SolidityState.getFailState();
-			}
-			if (authorized == null
-					|| existing.add(currentToken.getToken().getAmount()).compareTo(authorized) > 0) {
-				if (throwExceptions)
-					throw new InvalidTransactionDataException("Security issuance exceeds authorized amount");
-				return SolidityState.getFailState();
-			}
 		}
 
 		// Check all token issuance transaction outputs are actually of the
@@ -2777,29 +2392,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			break;
 		case BLOCKTYPE_USERDATA:
 			break;
-		case BLOCKTYPE_ORDER_OPEN:
-			SolidityState openSolidityState = checkFormalOrderOpenSolidity(block, throwExceptions);
-			if (!(openSolidityState.getState() == State.Success)) {
-				return openSolidityState;
-			}
-			break;
-		case BLOCKTYPE_ORDER_CANCEL:
-			SolidityState opSolidityState = checkFormalOrderOpSolidity(block, throwExceptions);
-			if (!(opSolidityState.getState() == State.Success)) {
-				return opSolidityState;
-			}
-			break;
-		case BLOCKTYPE_CONTRACT_EVENT:
-			break;
-		case BLOCKTYPE_CONTRACTEVENT_CANCEL:
-			break;
 		case BLOCKTYPE_STABLECOIN_POLICY:
-			break;
-		case BLOCKTYPE_SECURITY_ACTION:
-		case BLOCKTYPE_SECURITY_CLAIM:
-			break;
-		case BLOCKTYPE_EVM_DEPLOY:
-		case BLOCKTYPE_EVM_CALL:
 			break;
 		case BLOCKTYPE_STAKE: {
 			SolidityState stakeState = checkStakeDepositSolidity(block, throwExceptions, null);
@@ -2824,137 +2417,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		default:
 			throw new RuntimeException("No Implementation");
-		}
-
-		return SolidityState.getSuccessState();
-	}
-
-	public SolidityState checkFormalOrderOpenSolidity(Block block, boolean throwExceptions)
-			throws BlockStoreException {
-		List<Transaction> transactions = block.getTransactions();
-
-		if (transactions.get(0).getData() == null) {
-			if (throwExceptions)
-				throw new MissingTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		// Check that the tx has correct data
-		OrderOpenInfo orderInfo;
-		try {
-			orderInfo = new OrderOpenInfo().parse(transactions.get(0).getData());
-		} catch (IOException e) {
-			if (throwExceptions)
-				throw new MalformedTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		if (!transactions.get(0).getDataClassName().equals("OrderOpen")) {
-			if (throwExceptions)
-				throw new MalformedTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		// NotNull checks
-		if (orderInfo.getTargetTokenid() == null) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("Invalid target tokenid");
-			return SolidityState.getFailState();
-		}
-
-		// Check bounds for target coin values
-		if (orderInfo.getTargetValue() < 1 || orderInfo.getTargetValue() > Long.MAX_VALUE) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("Invalid target long value: " + orderInfo.getTargetValue());
-			return SolidityState.getFailState();
-		}
-
-		if (orderInfo.getValidToTime() > Math.addExact(orderInfo.getValidFromTime(),
-				NetworkParameters.ORDER_TIMEOUT_MAX)) {
-			if (throwExceptions)
-				throw new InvalidOrderException("The given order's timeout is too long.");
-			return SolidityState.getFailState();
-		}
-
-		if (!PQKey.fromPublicOnly(orderInfo.getBeneficiaryPubKey()).toAddress(networkParameters).toBase58()
-				.equals(orderInfo.getBeneficiaryAddress())) {
-			if (throwExceptions)
-				throw new InvalidOrderException("The address does not match with the given pubkey.");
-			return SolidityState.getFailState();
-		}
-
-		return SolidityState.getSuccessState();
-	}
-
-	public SolidityState checkFormalContractEventSolidity(Block block, boolean throwExceptions,
-			BlockStoreInterface store) throws BlockStoreException {
-		List<Transaction> transactions = block.getTransactions();
-
-		if (transactions.get(0).getData() == null) {
-			if (throwExceptions)
-				throw new MissingTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		// Check that the tx has correct data
-		ContractEventInfo contractEventInfo;
-		try {
-			contractEventInfo = new ContractEventInfo().parse(transactions.get(0).getData());
-		} catch (IOException e) {
-			if (throwExceptions)
-				throw new MalformedTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		if (!transactions.get(0).getDataClassName().equals("ContractEventInfo")) {
-			if (throwExceptions)
-				throw new MalformedTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		// NotNull checks
-		if (contractEventInfo.getContractTokenid() == null) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("Invalid contract tokenid");
-			return SolidityState.getFailState();
-		}
-
-		new Utils().checkContractBase(contractEventInfo,
-				store.getTokenID(contractEventInfo.getContractTokenid()).get(0));
-
-		return SolidityState.getSuccessState();
-	}
-
-	public SolidityState checkFormalOrderOpSolidity(Block block, boolean throwExceptions) throws BlockStoreException {
-
-		// No output creation
-		if (!block.getTransactions().get(0).getOutputs().isEmpty()) {
-			if (throwExceptions)
-				throw new TransactionOutputsDisallowedException();
-			return SolidityState.getFailState();
-		}
-
-		Transaction tx = block.getTransactions().get(0);
-		if (tx.getData() == null) {
-			if (throwExceptions)
-				throw new MissingTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		OrderCancelInfo info = null;
-		try {
-			info = new OrderCancelInfo().parse(tx.getData());
-		} catch (IOException e) {
-			if (throwExceptions)
-				throw new MalformedTransactionDataException();
-			return SolidityState.getFailState();
-		}
-
-		// NotNull checks
-		if (info.getBlockHash() == null) {
-			if (throwExceptions)
-				throw new InvalidTransactionDataException("Invalid target txhash");
-			return SolidityState.getFailState();
 		}
 
 		return SolidityState.getSuccessState();

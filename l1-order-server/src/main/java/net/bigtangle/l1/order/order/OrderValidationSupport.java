@@ -1,0 +1,335 @@
+package net.bigtangle.l1.order.order;
+
+import java.io.IOException;
+import java.util.List;
+
+import net.bigtangle.core.Block;
+import net.bigtangle.core.Coin;
+import net.bigtangle.core.OrderCancelInfo;
+import net.bigtangle.core.OrderOpenInfo;
+import net.bigtangle.core.OrderRecord;
+import net.bigtangle.core.PQKey;
+import net.bigtangle.core.Sha256Hash;
+import net.bigtangle.core.Side;
+import net.bigtangle.core.Transaction;
+import net.bigtangle.core.TransactionInput;
+import net.bigtangle.core.TransactionOutput;
+import net.bigtangle.core.UTXO;
+import net.bigtangle.core.Utils;
+import net.bigtangle.crypto.pq.PQScriptUtils;
+import net.bigtangle.exception.BlockStoreException;
+import net.bigtangle.exception.VerificationException.InsufficientSignaturesException;
+import net.bigtangle.exception.VerificationException.InvalidOrderException;
+import net.bigtangle.exception.VerificationException.InvalidTransactionDataException;
+import net.bigtangle.exception.VerificationException.MalformedTransactionDataException;
+import net.bigtangle.exception.VerificationException.MissingTransactionDataException;
+import net.bigtangle.exception.VerificationException.TransactionOutputsDisallowedException;
+import net.bigtangle.params.NetworkParameters;
+import net.bigtangle.server.data.SolidityState;
+import net.bigtangle.store.BlockStoreInterface;
+
+/**
+ * L1-order order-open/order-cancel validation. This used to live in the shared
+ * {@code ServiceBaseCheck}; the order handlers own it now.
+ */
+public final class OrderValidationSupport {
+
+    private final NetworkParameters networkParameters;
+    private final BlockStoreInterface store;
+
+    public OrderValidationSupport(NetworkParameters networkParameters, BlockStoreInterface store) {
+        this.networkParameters = networkParameters;
+        this.store = store;
+    }
+
+    public SolidityState checkFullOrderOpen(Block block, long height, boolean throwExceptions)
+            throws BlockStoreException {
+        List<Transaction> transactions = block.getTransactions();
+        if (transactions.get(0).getData() == null) {
+            if (throwExceptions) throw new MissingTransactionDataException();
+            return SolidityState.getFailState();
+        }
+        OrderOpenInfo orderInfo;
+        try {
+            orderInfo = new OrderOpenInfo().parse(transactions.get(0).getData());
+        } catch (IOException e) {
+            if (throwExceptions) throw new MalformedTransactionDataException();
+            return SolidityState.getFailState();
+        }
+        if (!"OrderOpen".equals(transactions.get(0).getDataClassName())) {
+            if (throwExceptions) throw new MalformedTransactionDataException();
+            return SolidityState.getFailState();
+        }
+        if (orderInfo.getTargetTokenid() == null) {
+            if (throwExceptions) throw new InvalidTransactionDataException("Invalid target tokenid");
+            return SolidityState.getFailState();
+        }
+        if (orderInfo.getTargetValue() < 1 || orderInfo.getTargetValue() > Long.MAX_VALUE) {
+            if (throwExceptions) throw new InvalidTransactionDataException("Invalid target value");
+            return SolidityState.getFailState();
+        }
+        Coin burnedCoins = orderInfo.getVersion() > 1
+                ? countBurnedToken(block, orderInfo.getOfferTokenid())
+                : countBurnedToken(block);
+        if (burnedCoins == null || burnedCoins.getValue().longValue() == 0) {
+            return SolidityState.getFailState();
+        }
+        if (burnedCoins.getValue().longValue() > Long.MAX_VALUE) {
+            if (throwExceptions) throw new InvalidOrderException("The order is too large.");
+            return SolidityState.getFailState();
+        }
+        if (orderInfo.getVersion() == 1) {
+            orderInfo.setOfferValue(burnedCoins.getValue().longValue());
+            orderInfo.setOfferTokenid(burnedCoins.getTokenHex());
+        }
+        if (burnedCoins.isBIG()) {
+            if (!burnedCoins.subtract(Coin.FEE_DEFAULT)
+                    .equals(new Coin(orderInfo.getOfferValue(), Utils.HEX.decode(orderInfo.getOfferTokenid())))) {
+                if (throwExceptions)
+                    throw new InvalidOrderException("The Transaction data burnedCoins is not same as OfferValue .");
+                return SolidityState.getFailState();
+            }
+        } else if (!burnedCoins
+                .equals(new Coin(orderInfo.getOfferValue(), Utils.HEX.decode(orderInfo.getOfferTokenid())))) {
+            if (throwExceptions)
+                throw new InvalidOrderException("The Transaction data burnedCoins is not same as OfferValue .");
+            return SolidityState.getFailState();
+        }
+        if (checkOrderBaseToken(orderInfo, burnedCoins)) {
+            if (throwExceptions)
+                throw new InvalidOrderException(
+                        "Invalid exchange combination. Ensure order base token is sold or bought.");
+            return SolidityState.getFailState();
+        }
+        if (orderInfo.getPrice() != null && orderInfo.getPrice() <= 0 && orderInfo.getVersion() > 1) {
+            if (throwExceptions) throw new InvalidOrderException("The given order's price is not integer.");
+            return SolidityState.getFailState();
+        }
+        if (orderInfo.getValidToTime() > Math.addExact(orderInfo.getValidFromTime(),
+                NetworkParameters.ORDER_TIMEOUT_MAX)) {
+            if (throwExceptions) throw new InvalidOrderException("The given order's timeout is too long.");
+            return SolidityState.getFailState();
+        }
+        if (!PQKey.fromPublicOnly(orderInfo.getBeneficiaryPubKey()).toAddress(networkParameters).toBase58()
+                .equals(orderInfo.getBeneficiaryAddress())) {
+            if (throwExceptions) throw new InvalidOrderException("The address does not match with the given pubkey.");
+            return SolidityState.getFailState();
+        }
+        return SolidityState.getSuccessState();
+    }
+
+    public SolidityState checkFormalOrderOpen(Block block, boolean throwExceptions) {
+        List<Transaction> transactions = block.getTransactions();
+        if (transactions.get(0).getData() == null) {
+            if (throwExceptions) throw new MissingTransactionDataException();
+            return SolidityState.getFailState();
+        }
+        OrderOpenInfo orderInfo;
+        try {
+            orderInfo = new OrderOpenInfo().parse(transactions.get(0).getData());
+        } catch (IOException e) {
+            if (throwExceptions) throw new MalformedTransactionDataException();
+            return SolidityState.getFailState();
+        }
+        if (!"OrderOpen".equals(transactions.get(0).getDataClassName())) {
+            if (throwExceptions) throw new MalformedTransactionDataException();
+            return SolidityState.getFailState();
+        }
+        if (orderInfo.getTargetTokenid() == null) {
+            if (throwExceptions) throw new InvalidTransactionDataException("Invalid target tokenid");
+            return SolidityState.getFailState();
+        }
+        if (orderInfo.getTargetValue() < 1 || orderInfo.getTargetValue() > Long.MAX_VALUE) {
+            if (throwExceptions)
+                throw new InvalidTransactionDataException("Invalid target long value: " + orderInfo.getTargetValue());
+            return SolidityState.getFailState();
+        }
+        if (orderInfo.getValidToTime() > Math.addExact(orderInfo.getValidFromTime(),
+                NetworkParameters.ORDER_TIMEOUT_MAX)) {
+            if (throwExceptions) throw new InvalidOrderException("The given order's timeout is too long.");
+            return SolidityState.getFailState();
+        }
+        if (!PQKey.fromPublicOnly(orderInfo.getBeneficiaryPubKey()).toAddress(networkParameters).toBase58()
+                .equals(orderInfo.getBeneficiaryAddress())) {
+            if (throwExceptions) throw new InvalidOrderException("The address does not match with the given pubkey.");
+            return SolidityState.getFailState();
+        }
+        return SolidityState.getSuccessState();
+    }
+
+    public SolidityState checkFullOrderCancel(Block block, long height, boolean throwExceptions)
+            throws BlockStoreException {
+        if (!block.getTransactions().get(0).getOutputs().isEmpty()) {
+            if (throwExceptions) throw new TransactionOutputsDisallowedException();
+            return SolidityState.getFailState();
+        }
+        Transaction tx = block.getTransactions().get(0);
+        if (tx.getData() == null) {
+            if (throwExceptions) throw new MissingTransactionDataException();
+            return SolidityState.getFailState();
+        }
+        OrderCancelInfo info;
+        try {
+            info = new OrderCancelInfo().parse(tx.getData());
+        } catch (IOException e) {
+            if (throwExceptions) throw new MalformedTransactionDataException();
+            return SolidityState.getFailState();
+        }
+        if (info.getBlockHash() == null) {
+            if (throwExceptions) throw new InvalidTransactionDataException("Invalid target txhash");
+            return SolidityState.getFailState();
+        }
+        OrderRecord order = store.getOrder(info.getBlockHash(), Sha256Hash.ZERO_HASH);
+        if (order == null) {
+            return SolidityState.from(info.getBlockHash(), true);
+        }
+        byte[] pubKey = order.getBeneficiaryPubKey();
+        byte[] data = tx.getHash().getBytes();
+        byte[] signature = block.getTransactions().get(0).getDataSignature();
+        if (!PQScriptUtils.verifyPQ(pubKey, signature, Sha256Hash.wrap(data))) {
+            if (throwExceptions) throw new InsufficientSignaturesException();
+            return SolidityState.getFailState();
+        }
+        return SolidityState.getSuccessState();
+    }
+
+    public SolidityState checkFormalOrderCancel(Block block, boolean throwExceptions) {
+        if (!block.getTransactions().get(0).getOutputs().isEmpty()) {
+            if (throwExceptions) throw new TransactionOutputsDisallowedException();
+            return SolidityState.getFailState();
+        }
+        Transaction tx = block.getTransactions().get(0);
+        if (tx.getData() == null) {
+            if (throwExceptions) throw new MissingTransactionDataException();
+            return SolidityState.getFailState();
+        }
+        OrderCancelInfo info;
+        try {
+            info = new OrderCancelInfo().parse(tx.getData());
+        } catch (IOException e) {
+            if (throwExceptions) throw new MalformedTransactionDataException();
+            return SolidityState.getFailState();
+        }
+        if (info.getBlockHash() == null) {
+            if (throwExceptions) throw new InvalidTransactionDataException("Invalid target txhash");
+            return SolidityState.getFailState();
+        }
+        return SolidityState.getSuccessState();
+    }
+
+    private boolean checkOrderBaseToken(OrderOpenInfo orderInfo, Coin burnedCoins) {
+        return burnedCoins.getTokenHex().equals(orderInfo.getOrderBaseToken())
+                && orderInfo.getTargetTokenid().equals(orderInfo.getOrderBaseToken())
+                || !burnedCoins.getTokenHex().equals(orderInfo.getOrderBaseToken())
+                        && !orderInfo.getTargetTokenid().equals(orderInfo.getOrderBaseToken());
+    }
+
+    public Coin countBurnedToken(Block block) throws BlockStoreException {
+        Coin burnedCoins = null;
+        for (Transaction tx : block.getTransactions()) {
+            for (TransactionInput in : tx.getInputs()) {
+                UTXO prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
+                        in.getOutpoint().getIndex());
+                if (prevOut == null) {
+                    throw new IllegalStateException("block spends a non-existent output " + in.getOutpoint());
+                }
+                if (burnedCoins == null) {
+                    burnedCoins = Coin.valueOf(0, Utils.HEX.encode(prevOut.getValue().getTokenid()));
+                }
+                try {
+                    burnedCoins = burnedCoins.add(prevOut.getValue());
+                } catch (IllegalArgumentException e) {
+                    throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
+                }
+            }
+            for (TransactionOutput out : tx.getOutputs()) {
+                if (burnedCoins == null) {
+                    burnedCoins = Coin.valueOf(0, Utils.HEX.encode(out.getValue().getTokenid()));
+                }
+                try {
+                    try {
+                        burnedCoins = burnedCoins.subtract(out.getValue());
+                    } catch (IllegalArgumentException e) {
+                        throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
+                    }
+                } catch (IllegalArgumentException e) {
+                    throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
+                }
+            }
+        }
+        return burnedCoins;
+    }
+
+    public Coin countBurnedToken(Block block, String tokenid) throws BlockStoreException {
+        Coin burnedCoins = null;
+        for (Transaction tx : block.getTransactions()) {
+            for (TransactionInput in : tx.getInputs()) {
+                UTXO prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
+                        in.getOutpoint().getIndex());
+                if (prevOut == null) {
+                    throw new IllegalStateException("block spends a non-existent output " + in.getOutpoint());
+                }
+                if (Utils.HEX.encode(prevOut.getValue().getTokenid()).equals(tokenid)) {
+                    if (burnedCoins == null) {
+                        burnedCoins = Coin.valueOf(0, Utils.HEX.encode(prevOut.getValue().getTokenid()));
+                    }
+                    try {
+                    burnedCoins = burnedCoins.add(prevOut.getValue());
+                } catch (IllegalArgumentException e) {
+                    throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
+                }
+                }
+            }
+            for (TransactionOutput out : tx.getOutputs()) {
+                if (burnedCoins != null && Utils.HEX.encode(out.getValue().getTokenid()).equals(tokenid)) {
+                    try {
+                    try {
+                        burnedCoins = burnedCoins.subtract(out.getValue());
+                    } catch (IllegalArgumentException e) {
+                        throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
+                    }
+                } catch (IllegalArgumentException e) {
+                    throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
+                }
+                }
+            }
+        }
+        return burnedCoins;
+    }
+    public void connectOrder(Block block) throws BlockStoreException {
+        try {
+            OrderOpenInfo reqInfo = new OrderOpenInfo().parse(block.getTransactions().get(0).getData());
+            if (reqInfo.getVersion() == 1) {
+                Coin burned = countBurnedToken(block);
+                reqInfo.setOfferValue(burned.getValue().longValue());
+                reqInfo.setOfferTokenid(burned.getTokenHex());
+            }
+            boolean buy = reqInfo.buy();
+            Side side = buy ? Side.BUY : Side.SELL;
+            int decimals = buy
+                    ? store.getTokenID(reqInfo.getTargetTokenid()).get(0).getDecimals()
+                    : store.getTokenID(reqInfo.getOfferTokenid()).get(0).getDecimals();
+            OrderRecord record = new OrderRecord(block.getHash(), Sha256Hash.ZERO_HASH, reqInfo.getOfferValue(),
+                    reqInfo.getOfferTokenid(), false, false, null, reqInfo.getTargetValue(), reqInfo.getTargetTokenid(),
+                    reqInfo.getBeneficiaryPubKey(), reqInfo.getValidToTime(), reqInfo.getValidFromTime(), side.name(),
+                    reqInfo.getBeneficiaryAddress(), reqInfo.getOrderBaseToken(), reqInfo.getPrice(), decimals);
+            List<OrderRecord> orders = new java.util.ArrayList<>();
+            orders.add(record);
+            store.insertOrder(orders);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    public void connectCancelOrder(Block block) throws BlockStoreException {
+        try {
+            OrderCancelInfo info = new OrderCancelInfo().parse(block.getTransactions().get(0).getData());
+            net.bigtangle.core.OrderCancel record = new net.bigtangle.core.OrderCancel(info.getBlockHash());
+            record.setBlockHash(block.getHash());
+            store.insertCancelOrder(record);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+}

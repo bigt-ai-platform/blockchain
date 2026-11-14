@@ -1,5 +1,6 @@
 package net.bigtangle.server.service.base;
 
+import java.util.EnumSet;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -53,30 +54,24 @@ public class ServiceBaseReward extends ServiceVerifyReward {
 	}
 
 	private List<BlockType> getListedBlockOfType() {
-		List<BlockType> ordertypes = new ArrayList<>();
-
-		ordertypes.add(BlockType.BLOCKTYPE_INITIAL);
-		ordertypes.add(BlockType.BLOCKTYPE_TRANSFER);
-		ordertypes.add(BlockType.BLOCKTYPE_TOKEN_CREATION);
-		ordertypes.add(BlockType.BLOCKTYPE_FILE);
-		ordertypes.add(BlockType.BLOCKTYPE_USERDATA);
-		// Reward can not be as Referenced ordertypes.add(BlockType.BLOCKTYPE_BEACON);
-		ordertypes.add(BlockType.BLOCKTYPE_GOVERNANCE);
-		ordertypes.add(BlockType.BLOCKTYPE_CROSSTANGLE);
-		ordertypes.add(BlockType.BLOCKTYPE_STAKE);
-		ordertypes.add(BlockType.BLOCKTYPE_SLASHING);
-		ordertypes.add(BlockType.BLOCKTYPE_EXIT);
-		ordertypes.add(BlockType.BLOCKTYPE_ORDER_OPEN);
-		ordertypes.add(BlockType.BLOCKTYPE_STABLECOIN_POLICY);
-		ordertypes.add(BlockType.BLOCKTYPE_ORDER_CANCEL);
-		ordertypes.add(BlockType.BLOCKTYPE_CONTRACT_EVENT);
-		ordertypes.add(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL);
-		ordertypes.add(BlockType.BLOCKTYPE_EVM_DEPLOY);
-		ordertypes.add(BlockType.BLOCKTYPE_EVM_CALL);
-		ordertypes.add(BlockType.BLOCKTYPE_SECURITY_ACTION);
-		ordertypes.add(BlockType.BLOCKTYPE_SECURITY_CLAIM);
-
-		return ordertypes;
+		// Core types kept for historical chains, plus whatever this chain's
+		// allow-set enables (order/contract/security/... live in the params
+		// classes of the owning L1 module).
+		EnumSet<BlockType> ordertypes = EnumSet.of(
+				BlockType.BLOCKTYPE_INITIAL,
+				BlockType.BLOCKTYPE_TRANSFER,
+				BlockType.BLOCKTYPE_TOKEN_CREATION,
+				BlockType.BLOCKTYPE_FILE,
+				BlockType.BLOCKTYPE_USERDATA,
+				BlockType.BLOCKTYPE_GOVERNANCE,
+				BlockType.BLOCKTYPE_CROSSTANGLE,
+				BlockType.BLOCKTYPE_STAKE,
+				BlockType.BLOCKTYPE_SLASHING,
+				BlockType.BLOCKTYPE_EXIT);
+		ordertypes.addAll(networkParameters.getAllowedBlockTypes());
+		// A reward block can not reference itself.
+		ordertypes.remove(BlockType.BLOCKTYPE_BEACON);
+		return new ArrayList<>(ordertypes);
 	}
 
 }
