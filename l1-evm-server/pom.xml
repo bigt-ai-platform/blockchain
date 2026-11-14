@@ -10,6 +10,14 @@
 	<artifactId>l1-evm-server</artifactId>
 	<packaging>jar</packaging>
 	<dependencies>
+		<!-- EVM is the contract node plus EVM-only chain parameters. Contract
+		     already brings the L1-order base, but declare it explicitly so the
+		     layering stays visible in this module. -->
+		<dependency>
+			<groupId>net.bigtangle</groupId>
+			<artifactId>l1-order-server</artifactId>
+			<version>${project.version}</version>
+		</dependency>
 		<dependency>
 			<groupId>net.bigtangle</groupId>
 			<artifactId>l1-contract-server</artifactId>

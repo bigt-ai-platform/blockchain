@@ -183,7 +183,7 @@ validadores, base de datos y consenso:
        L1-order        L1-contract       L1-payment
      (order match)    (smart contract)  (transfers only)
             │               │               │
-       L1-PAI           L1-NFT           (more L1s...)
+       L1-NFT           (more L1s...)
      (AI provider)    (non-fungible)
 ```
 
@@ -299,7 +299,6 @@ dentro de una arquitectura unificada.
 | `layer0-server` | 8081 | `info_l0` | Nodo completo L0 |
 | `l1-order-server` | 8083 | `info_order` | Emparejamiento de órdenes L1 |
 | `l1-payment-server` | 8091 | `info_payment` | Pago L1 |
-| `l1-pai-server` | 8087 | `info_pai` | Proveedor de IA L1 |
 | `l1-nft-server` | 8089 | `info_nft` | NFT L1 |
 
 ### Variables de entorno
@@ -318,7 +317,6 @@ dentro de una arquitectura unificada.
 | L0 | Todos los tipos |
 | L1 order match | INITIAL, TRANSFER, BEACON, ORDER_OPEN, ORDER_CANCEL |
 | L1 contract | INITIAL, TRANSFER, BEACON, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
-| L1 PAI | INITIAL, TRANSFER, BEACON, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
 | L1 NFT | Todos los tipos (reutiliza parámetros L0) |
 | L1 payment | Solo INITIAL, TRANSFER, BEACON |
 

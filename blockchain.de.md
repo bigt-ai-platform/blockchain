@@ -190,7 +190,7 @@ Validatoren, eigener Datenbank und eigenem Konsens laufen:
        L1-Order         L1-Contract       L1-Payment
      (Order-Matching)  (Smart Contract)  (nur Transfers)
             │               │               │
-       L1-PAI           L1-NFT           (weitere L1s...)
+       L1-NFT           (weitere L1s...)
      (AI-Provider)    (Non-Fungible)
 ```
 
@@ -307,7 +307,6 @@ Post-Quanten-Sicherheit innerhalb einer einheitlichen Architektur.
 | `layer0-server` | 8081 | `info_l0` | L0-Vollknoten |
 | `l1-order-server` | 8083 | `info_order` | L1-Order-Matching |
 | `l1-payment-server` | 8091 | `info_payment` | L1-Zahlungen |
-| `l1-pai-server` | 8087 | `info_pai` | L1-AI-Provider |
 | `l1-nft-server` | 8089 | `info_nft` | L1-NFT |
 
 ### Umgebungsvariablen
@@ -326,7 +325,6 @@ Post-Quanten-Sicherheit innerhalb einer einheitlichen Architektur.
 | L0 | Alle Typen |
 | L1 Order Match | INITIAL, TRANSFER, BEACON, ORDER_OPEN, ORDER_CANCEL |
 | L1 Contract | INITIAL, TRANSFER, BEACON, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
-| L1 PAI | INITIAL, TRANSFER, BEACON, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
 | L1 NFT | Alle Typen (verwendet L0-Parameter) |
 | L1 Payment | Nur INITIAL, TRANSFER, BEACON |
 

@@ -183,8 +183,8 @@ validators, database, and consensus:
       L1-order        L1-contract       L1-payment
     (order match)    (smart contract)  (transfers only)
            │               │               │
-      L1-PAI           L1-NFT           (more L1s...)
-    (AI provider)    (non-fungible)
+      L1-NFT           (more L1s...)
+    (non-fungible)
 ```
 
 Each L1 chain:

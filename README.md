@@ -11,7 +11,7 @@ One Layer 0 (settlement) chain worldwide; many L1 application chains.
 | Layer | Chains | Purpose |
 |-------|--------|---------|
 | **Layer 0** | `L0` | BIG mint, settlement, anchors |
-| **L1** | `ordermatch`, `L1-contract`, `EVM`, `PAI`, `NFT`, `PAYMENT` | Application-specific |
+| **L1** | `ordermatch`, `L1-contract`, `EVM`, `NFT`, `PAYMENT` | Application-specific |
 
 Full design: [blockchain.md](blockchain.md)
 
@@ -31,10 +31,9 @@ Full design: [blockchain.md](blockchain.md)
 | `bigtangle-servercore` | — | Consensus engine, DB schema, services |
 | `bigtangle-bridge` | — | Cross-layer anchors + peg logic |
 | `layer0-server` | 8081 | L0 full node |
-| `l1-order-server` | 8083 | L1 order-match |
-| `l1-contract-server` | 8085 | L1 smart contracts |
-| `l1-evm-server` | 8093 | L1 EVM (Solidity) smart contracts |
-| `l1-pai-server` | 8087 | L1 AI provider chain |
+| `l1-order-server` | 8083 | L1 base node + order-match |
+| `l1-contract-server` | 8085 | L1 smart contracts (built on `l1-order-server`) |
+| `l1-evm-server` | 8093 | L1 EVM (Solidity) smart contracts (built on `l1-order-server`) |
 | `l1-nft-server` | 8089 | L1 NFT chain |
 | `l1-payment-server` | 8091 | L1 transfer-only chain |
 

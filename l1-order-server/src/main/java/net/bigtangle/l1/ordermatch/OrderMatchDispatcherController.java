@@ -1,4 +1,4 @@
-package net.bigtangle.server;
+package net.bigtangle.l1.ordermatch;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -31,6 +31,7 @@ import net.bigtangle.params.ReqCmd;
 import net.bigtangle.response.AbstractResponse;
 import net.bigtangle.response.ErrorResponse;
 import net.bigtangle.response.OkResponse;
+import net.bigtangle.server.BaseDispatcherController;
 import net.bigtangle.server.data.Contractresult;
 import net.bigtangle.server.service.StakeService;
 import net.bigtangle.server.service.ValidatorDutyService;
@@ -57,7 +58,7 @@ import net.bigtangle.utils.Json;
  */
 @RestController
 @RequestMapping("/")
-public class DispatcherController extends BaseDispatcherController {
+public class OrderMatchDispatcherController extends BaseDispatcherController {
 
 	@Autowired
 	private OrderdataService orderdataService;

@@ -2,7 +2,7 @@
  *  Copyright   2018  Inasset GmbH. 
  *  
  *******************************************************************************/
-package net.bigtangle.server;
+package net.bigtangle.l1.ordermatch;
 
 import javax.sql.DataSource;
 
@@ -18,9 +18,9 @@ import net.bigtangle.store.BlockStoreInterface;
 import net.bigtangle.store.OrderPostgreSQLFullBlockStore;
 
 @Component
-public class BeforeStartup {
+public class OrderMatchBeforeStartup {
 
-	private static final Logger logger = LoggerFactory.getLogger(BeforeStartup.class);
+	private static final Logger logger = LoggerFactory.getLogger(OrderMatchBeforeStartup.class);
 
 	@PostConstruct
 	public void run() throws Exception {

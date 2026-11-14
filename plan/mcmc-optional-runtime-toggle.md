@@ -33,7 +33,7 @@ Status: **Draft — not yet implemented.**
      (`ghostService.getTwoTips`) today.
 3. The MCMC beans (`MCMCService`, `TipsService`, `ScheduleMCMCService`) are
    unconditional `@Component`/`@Service`s in the 4 modules that host MCMC code
-   (`layer0-mcmc`, `l1-contract-server`, `l1-order-server`, `l1-pai-server`), so
+   (`l1-contract-server`, `l1-order-server`), so
    they are constructed even when disabled.
 
 ## Design
@@ -69,8 +69,6 @@ Mechanical one-line swap in every production caller that is NOT MCMC:
 - `bigtangle-servercore/.../service/schedule/UpdateChainService.java:34`
 - `layer0-server/.../service/schedule/ScheduleHealthCheckService.java:34`
 - `layer0-server/.../service/schedule/ScheduleSyncBlockService.java:35`
-- `l1-pai-server/.../service/schedule/ScheduleHealthCheckService.java:25`
-- `l1-pai-server/.../service/schedule/ScheduleSyncBlockService.java:28`
 - `l1-order-server/.../service/schedule/ScheduleHealthCheckService.java:34`
 - `l1-order-server/.../service/schedule/ScheduleSyncBlockService.java:35`
 - `l1-order-server/.../service/schedule/ScheduleAVGPriceService.java:64`
@@ -82,8 +80,7 @@ Mechanical one-line swap in every production caller that is NOT MCMC:
 - `bigtangle-bridge/.../schedule/AnchorWatcherService.java:79`
 
 Keep `isMcmcEnabled()` only on the 4 `ScheduleMCMCService.updatemcmcService()`
-copies (`layer0-mcmc`, `l1-contract-server`, `l1-order-server`,
-`l1-pai-server`).
+copies (`l1-contract-server`, `l1-order-server`).
 
 ### 3. Skip the MCMC beans entirely when disabled
 

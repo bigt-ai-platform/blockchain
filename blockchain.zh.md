@@ -141,7 +141,7 @@ Bigtangle 使用 DAG，其中每个块连接到两个前驱块而不是一个。
        L1-order        L1-contract       L1-payment
      （订单匹配）    （智能合约）    （仅转账）
             │               │               │
-       L1-PAI           L1-NFT           （更多 L1...）
+       L1-NFT           （更多 L1...）
      （AI 提供商）   （非同质化代币）
 ```
 
@@ -234,7 +234,6 @@ Layer 0 提供全局结算。独立的 Layer 1 链实现了跨专业化应用的
 | `layer0-server` | 8081 | `info_l0` | L0 全节点 |
 | `l1-order-server` | 8083 | `info_order` | L1 订单匹配 |
 | `l1-payment-server` | 8091 | `info_payment` | L1 支付 |
-| `l1-pai-server` | 8087 | `info_pai` | L1 AI 提供商 |
 | `l1-nft-server` | 8089 | `info_nft` | L1 NFT |
 
 ### 环境变量
@@ -253,7 +252,6 @@ Layer 0 提供全局结算。独立的 Layer 1 链实现了跨专业化应用的
 | L0 | 所有类型 |
 | L1 订单匹配 | INITIAL, TRANSFER, BEACON, ORDER_OPEN, ORDER_CANCEL |
 | L1 智能合约 | INITIAL, TRANSFER, BEACON, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
-| L1 PAI | INITIAL, TRANSFER, BEACON, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
 | L1 NFT | 所有类型（重用 L0 参数） |
 | L1 支付 | 仅 INITIAL, TRANSFER, BEACON |
 

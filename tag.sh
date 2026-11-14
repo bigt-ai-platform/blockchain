@@ -208,7 +208,7 @@ if [[ "$CLEANUP" = true ]]; then
     if [[ -n "$MODULE" ]]; then
         CLEAN_MODULES=("$MODULE")
     else
-        CLEAN_MODULES=(layer0-server l1-pai-server l1-order-server l1-nft-server
+        CLEAN_MODULES=(layer0-server l1-order-server l1-nft-server
             l1-payment-server l1-contract-server l1-evm-server l1-social-server
             notify-worker)
     fi

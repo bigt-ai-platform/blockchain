@@ -183,7 +183,7 @@ BigtangleはDAGを使用し、各ブロックは1つではなく2つの前のブ
        L1-order        L1-contract       L1-payment
      （注文マッチング） （スマートコントラクト） （転送のみ）
             │               │               │
-       L1-PAI           L1-NFT           （さらにL1...）
+       L1-NFT           （さらにL1...）
      （AIプロバイダー） （非代替性）
 ```
 
@@ -299,7 +299,6 @@ Layer 0はグローバルなセツルメントを提供します。独立したL
 | `layer0-server` | 8081 | `info_l0` | L0フルノード |
 | `l1-order-server` | 8083 | `info_order` | L1注文マッチング |
 | `l1-payment-server` | 8091 | `info_payment` | L1支払い |
-| `l1-pai-server` | 8087 | `info_pai` | L1 AIプロバイダー |
 | `l1-nft-server` | 8089 | `info_nft` | L1 NFT |
 
 ### 環境変数
@@ -318,7 +317,6 @@ Layer 0はグローバルなセツルメントを提供します。独立したL
 | L0 | すべてのタイプ |
 | L1 注文マッチング | INITIAL, TRANSFER, BEACON, ORDER_OPEN, ORDER_CANCEL |
 | L1 コントラクト | INITIAL, TRANSFER, BEACON, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
-| L1 PAI | INITIAL, TRANSFER, BEACON, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
 | L1 NFT | すべてのタイプ（L0パラメータを再利用） |
 | L1 支払い | INITIAL, TRANSFER, BEACONのみ |
 

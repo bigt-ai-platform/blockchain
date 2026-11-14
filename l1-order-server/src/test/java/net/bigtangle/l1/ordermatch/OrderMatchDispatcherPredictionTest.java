@@ -1,4 +1,4 @@
-package net.bigtangle.server;
+package net.bigtangle.l1.ordermatch;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -24,7 +24,7 @@ import net.bigtangle.store.BlockStoreInterface;
 import net.bigtangle.params.ReqCmd;
 import net.bigtangle.utils.Json;
 
-class DispatcherControllerPredictionTest {
+class OrderMatchDispatcherPredictionTest {
     @Test
     void serializesStateThroughDispatcher() throws Exception {
         Map<?, ?> body = dispatch(checkpoint("market", true, PredictionState.FINAL, "yes-token"));
@@ -52,7 +52,7 @@ class DispatcherControllerPredictionTest {
         HttpServletResponse response = (HttpServletResponse) Proxy.newProxyInstance(
                 HttpServletResponse.class.getClassLoader(), new Class<?>[] { HttpServletResponse.class },
                 (proxy, method, args) -> method.getName().equals("getOutputStream") ? output : null);
-        assertEquals(true, new DispatcherController().handleLayerSpecific(ReqCmd.getPredictionState,
+        assertEquals(true, new OrderMatchDispatcherController().handleLayerSpecific(ReqCmd.getPredictionState,
                 "{\"contractTokenid\":\"market\"}".getBytes(StandardCharsets.UTF_8), response,
                 Stopwatch.createStarted(), store(checkpoint),
                 "getPredictionState"));
@@ -82,7 +82,7 @@ class DispatcherControllerPredictionTest {
 
     @Test
     void exposesConfirmedOutcomeAndCheckpoint() throws Exception {
-        Map<String, Object> response = DispatcherController.predictionState("market",
+        Map<String, Object> response = OrderMatchDispatcherController.predictionState("market",
                 store(checkpoint("market", true, PredictionState.FINAL, "yes-token")));
         assertEquals(true, response.get("confirmed"));
         assertEquals("market", response.get("contractTokenid"));
@@ -94,7 +94,7 @@ class DispatcherControllerPredictionTest {
 
     @Test
     void doesNotAdvancePendingState() throws Exception {
-        Map<?, ?> response = DispatcherController.predictionState("market",
+        Map<?, ?> response = OrderMatchDispatcherController.predictionState("market",
                 store(checkpoint("market", true, PredictionState.PENDING, null)));
         assertEquals("PENDING", ((Map<?, ?>) response.get("state")).get("status"));
     }
@@ -103,7 +103,7 @@ class DispatcherControllerPredictionTest {
     void doesNotExposeMissingOrUnconfirmedState() throws Exception {
         for (Contractresult result : new Contractresult[] { Contractresult.firstContractresult(),
                 checkpoint("market", false, PredictionState.FINAL, "yes-token") }) {
-            Map<?, ?> response = DispatcherController.predictionState("market", store(result));
+            Map<?, ?> response = OrderMatchDispatcherController.predictionState("market", store(result));
             assertEquals(false, response.get("confirmed"));
             assertNull(response.get("state"));
         }
@@ -111,16 +111,16 @@ class DispatcherControllerPredictionTest {
 
     @Test
     void rejectsMismatchedAndCorruptCheckpoints() {
-        assertThrows(IllegalStateException.class, () -> DispatcherController.predictionState("market",
+        assertThrows(IllegalStateException.class, () -> OrderMatchDispatcherController.predictionState("market",
                 store(checkpoint("other", true, PredictionState.FINAL, "yes-token"))));
         Contractresult corrupt = checkpoint("market", true, PredictionState.FINAL, "yes-token");
         corrupt.setContractExecutionResult(new byte[] { 0 });
-        assertThrows(Exception.class, () -> DispatcherController.predictionState("market", store(corrupt)));
+        assertThrows(Exception.class, () -> OrderMatchDispatcherController.predictionState("market", store(corrupt)));
     }
 
     @Test
     void requiresContractId() {
         assertThrows(IllegalArgumentException.class,
-                () -> DispatcherController.predictionState("", store(null)));
+                () -> OrderMatchDispatcherController.predictionState("", store(null)));
     }
 }

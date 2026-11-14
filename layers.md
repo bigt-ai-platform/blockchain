@@ -77,10 +77,9 @@ now follows exactly this path (§8).
 | L0 | `layer0-server` | `"L0"` | **true** | minimal settlement: payments, consensus, anchors, PoS | `TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT` |
 | L1-ordermatch | `l1-order-server` | `"ordermatch"` | false | order book / matching, Track B stablecoin, prediction markets, securities | `TRANSFER, BEACON, CROSSTANGLE, TOKEN_CREATION, ORDER_OPEN, ORDER_CANCEL, STAKE, SLASHING, EXIT, STABLECOIN_POLICY, SECURITY_ACTION, SECURITY_CLAIM, CONTRACT_EVENT, CONTRACTEVENT_CANCEL` |
 | L1-social | `l1-social-server` | `"SOCIAL"` | false | social payments | `TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT` |
-| L1-evm | `l1-evm-server` | `"EVM"` | false | EVM smart contracts | `TRANSFER, BEACON, CROSSTANGLE, TOKEN_CREATION, EVM_DEPLOY, EVM_CALL, STAKE, SLASHING, EXIT` |
-| L1-contract | `l1-contract-server` | `"contract"` | false | generic contract events | `TRANSFER, BEACON, CROSSTANGLE, CONTRACT_EVENT, CONTRACTEVENT_CANCEL, STAKE, SLASHING, EXIT` |
+| L1-evm | `l1-evm-server` | `"EVM"` | false | EVM smart contracts (built on `l1-order-server`) | `TRANSFER, BEACON, CROSSTANGLE, TOKEN_CREATION, EVM_DEPLOY, EVM_CALL, STAKE, SLASHING, EXIT` |
+| L1-contract | `l1-contract-server` | `"contract"` | false | generic contract events (built on `l1-order-server`) | `TRANSFER, BEACON, CROSSTANGLE, CONTRACT_EVENT, CONTRACTEVENT_CANCEL, STAKE, SLASHING, EXIT` |
 | L1-payment | `l1-payment-server` | `"PAYMENT"` | false | payments | `TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT` |
-| L1-pai | `l1-pai-server` | `"PAI"` | false | (payment-app-specific) | `TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT` |
 
 The `chainId` is an **identity that must be unique per chain**: anchors, vault
 records and peg-in routing are all keyed on it (§5). `l1-social-server` and
@@ -139,8 +138,7 @@ Base params:
             │
    ┌────────┴────────────────────────────────────────────────┐
    │ L1-ordermatch (chainId "ordermatch") · L1-evm "EVM" ·     │
-   │ L1-social "SOCIAL" · L1-payment "PAYMENT" · L1-contract ·  │
-   │ L1-pai "PAI"                                               │
+   │ L1-social "SOCIAL" · L1-payment "PAYMENT" · L1-contract   │
    │ own genesis · own DB · own PoS validator set              │
    │ genesisMintsBIG = false — bc only via vault peg-in        │
    └───────────────────────────────────────────────────────────┘

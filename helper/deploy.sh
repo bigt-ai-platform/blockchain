@@ -21,7 +21,6 @@ MVN_VERSION="0.6.120"
 # Modules to build (layer0 + L1 servers)
 declare -A MODULES
 MODULES["layer0-server"]="layer0-server/Dockerfile"
-MODULES["l1-pai-server"]="l1-pai-server/Dockerfile"
 MODULES["l1-order-server"]="l1-order-server/Dockerfile"
 MODULES["l1-nft-server"]="l1-nft-server/Dockerfile"
 MODULES["l1-payment-server"]="l1-payment-server/Dockerfile"
@@ -65,7 +64,7 @@ fi
 
 # ── Build all modules ──────────────────────────────────────────────────────
 header "Building all modules with Maven"
-MAVEN_PLUGINS="-pl layer0-server,l1-pai-server,l1-order-server,l1-nft-server,l1-payment-server,l1-contract-server,l1-evm-server,l1-social-server,notify-worker"
+MAVEN_PLUGINS="-pl layer0-server,l1-order-server,l1-nft-server,l1-payment-server,l1-contract-server,l1-evm-server,l1-social-server,notify-worker"
 if [ -n "${MODULE:-}" ]; then
     MAVEN_PLUGINS="-pl $MODULE"
 fi

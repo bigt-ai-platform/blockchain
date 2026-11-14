@@ -8,17 +8,24 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * L1-EVM server node. Dedicated chain for EVM smart contracts (chainId
- * {@code "EVM"}). Reuses the Layer-1 contract server implementation (EVM
- * engine, RPC, services) via {@code l1-contract-server}, but with EVM-only
- * chain parameters. The contract-chain network configuration is excluded so
- * only {@link EVML1NetworkConfiguration} supplies the {@link
- * net.bigtangle.params.NetworkParameters}.
+ * {@code "EVM"}). Built on the L1-order base and the contract server
+ * implementation (EVM engine, RPC, services) via {@code l1-contract-server},
+ * but with EVM-only chain parameters. The order- and contract-chain network
+ * configurations are excluded so only {@link EVML1NetworkConfiguration}
+ * supplies the {@link net.bigtangle.params.NetworkParameters}.
  */
 @SpringBootApplication
 @ComponentScan(basePackages = { "net.bigtangle" }, excludeFilters = {
 		@ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE,
 				classes = { net.bigtangle.l1.contract.ContractL1NetworkConfiguration.class,
-						net.bigtangle.l1.contract.ContractL1ServerStart.class }) })
+						net.bigtangle.l1.contract.ContractL1ServerStart.class,
+						net.bigtangle.server.service.schedule.ScheduleAVGPriceService.class,
+						net.bigtangle.layer1.service.AVGPriceService.class,
+						net.bigtangle.layer1.service.OrderdataService.class,
+						net.bigtangle.layer1.service.OrderTickerService.class,
+						net.bigtangle.layer1.service.SecurityQueryService.class }),
+		@ComponentScan.Filter(type = FilterType.REGEX,
+				pattern = "net\\.bigtangle\\.l1\\.(ordermatch|prediction)\\..*") })
 @EnableScheduling
 public class EVML1ServerStart {
 

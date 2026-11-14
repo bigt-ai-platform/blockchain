@@ -75,7 +75,7 @@ import net.bigtangle.utils.Json;
 
 /**
  * Shared REST dispatcher for the layer-minimal L1 servers (l1-contract,
- * l1-pai, ...). Holds the request plumbing (auth, errors, response helpers)
+ * l1-nft, ...). Holds the request plumbing (auth, errors, response helpers)
  * and the common command handlers. Subclasses register as {@code @RestController}
  * with {@code @RequestMapping("/")} and only supply layer-specific handlers via
  * {@link #handleLayerSpecific(ReqCmd, byte[], HttpServletResponse, Stopwatch, BlockStoreInterface, String)}.

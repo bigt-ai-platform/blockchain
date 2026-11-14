@@ -1,4 +1,4 @@
-package net.bigtangle.layer1.handler;
+package net.bigtangle.l1.ordermatch;
 
 import jakarta.annotation.PostConstruct;
 
@@ -10,6 +10,8 @@ import net.bigtangle.bridge.ChainIssuanceKey;
 import net.bigtangle.core.BlockType;
 import net.bigtangle.l1.prediction.handler.PredictionContractEventCancelHandler;
 import net.bigtangle.l1.prediction.handler.PredictionContractEventHandler;
+import net.bigtangle.layer1.handler.OrderCancelHandler;
+import net.bigtangle.layer1.handler.OrderOpenHandler;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.server.layer0.handler.TokenCreationHandler;
 import net.bigtangle.server.security.SecurityActionHandler;
@@ -24,7 +26,7 @@ import net.bigtangle.server.stablecoin.StablecoinTransferHandler;
  * runtime includes them via {@link ServiceBase#registerGlobalHandler}.
  */
 @Configuration
-public class Layer1HandlerConfiguration {
+public class OrderMatchHandlerConfiguration {
 
 	@Autowired
 	private NetworkParameters networkParameters;
