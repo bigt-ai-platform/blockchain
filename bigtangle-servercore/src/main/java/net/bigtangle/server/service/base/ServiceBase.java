@@ -233,7 +233,7 @@ public abstract class ServiceBase {
 		case BLOCKTYPE_CROSSTANGLE, BLOCKTYPE_FILE, BLOCKTYPE_GOVERNANCE, BLOCKTYPE_INITIAL, BLOCKTYPE_TRANSFER,
 				BLOCKTYPE_USERDATA, BLOCKTYPE_CONTRACT_EVENT, BLOCKTYPE_ORDER_OPEN, BLOCKTYPE_ORDER_CANCEL,
 				BLOCKTYPE_CONTRACTEVENT_CANCEL, BLOCKTYPE_STAKE, BLOCKTYPE_SLASHING, BLOCKTYPE_EXIT, BLOCKTYPE_EVM_DEPLOY,
-				BLOCKTYPE_EVM_CALL:
+				BLOCKTYPE_EVM_CALL, BLOCKTYPE_SECURITY_ACTION, BLOCKTYPE_SECURITY_CLAIM:
 			break;
 		case BLOCKTYPE_BEACON:
 			RewardInfo rewardInfo = new RewardInfo().parseChecked(transactions.get(0).getData());
@@ -973,8 +973,8 @@ public abstract class ServiceBase {
 	}
 
 	private List<ContractEventRecord> contracts(String tokenid, BlockStoreInterface store) throws BlockStoreException {
-		// A layer-minimal store (e.g. Layer 0 / l1-order) has no contract tables;
-		// skip the read.
+		// A layer-minimal store (e.g. Layer 0 or a contract-less L1) has no
+		// contract tables; skip the read.
 		if (!store.hasContractDomain()) {
 			return new java.util.ArrayList<ContractEventRecord>();
 		}

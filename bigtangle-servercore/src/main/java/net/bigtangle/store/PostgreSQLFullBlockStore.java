@@ -415,6 +415,28 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "   inserttime bigint NOT NULL,\n"
             + "   PRIMARY KEY (blockhash) )";
 
+    private static final String CREATE_SECURITY_SNAPSHOT_TABLE = "CREATE TABLE IF NOT EXISTS security_snapshot (\n"
+            + "   actionid TEXT NOT NULL PRIMARY KEY,\n"
+            + "   tokenid TEXT NOT NULL,\n"
+            + "   recordchainlength bigint NOT NULL,\n"
+            + "   blockhash BYTEA,\n"
+            + "   holdercount bigint NOT NULL,\n"
+            + "   totalamount BYTEA NOT NULL,\n"
+            + "   merkleroot TEXT NOT NULL,\n"
+            + "   registrarsignature TEXT,\n"
+            + "   createdtime bigint NOT NULL )";
+
+    private static final String CREATE_SECURITY_ENTITLEMENT_TABLE = "CREATE TABLE IF NOT EXISTS security_entitlement (\n"
+            + "   actionid TEXT NOT NULL,\n"
+            + "   addresshash TEXT NOT NULL,\n"
+            + "   address TEXT,\n"
+            + "   amount BYTEA NOT NULL,\n"
+            + "   proof TEXT,\n"
+            + "   claimed boolean NOT NULL,\n"
+            + "   claimblockhash BYTEA,\n"
+            + "   claimtxhash BYTEA,\n"
+            + "   PRIMARY KEY (actionid, addresshash) )";
+
     //  the order execution result
     private static final String CREATE_ORDER_RESULT_TABLE = "CREATE TABLE orderresult (\n"
             + "   blockhash BYTEA NOT NULL,\n"  
@@ -578,7 +600,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         List<String> sqlStatements = new ArrayList<String>();
         sqlStatements.add(CREATE_ACCESS_PERMISSION_TABLE);
         sqlStatements.add(CREATE_ACCESS_GRANT_TABLE);
-        // Contract/EVM tables are only provisioned on the L1-contract layer.
+        // Contract/EVM tables are provisioned on the contract-capable layers
+        // (l1-contract and l1-order, which also hosts prediction markets).
         if (hasContractDomain()) {
             sqlStatements.add(CREATE_CONTRACT_EVENT_TABLE);
             sqlStatements.add(CREATE_CONTRACTEVENT_CANCEL_TABLE);
@@ -586,6 +609,10 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             sqlStatements.add(CREATE_EVM_RECEIPT_TABLE);
         }
         sqlStatements.add(CREATE_ORDER_RESULT_TABLE);
+        sqlStatements.add(CREATE_SECURITY_SNAPSHOT_TABLE);
+        sqlStatements.add(CREATE_SECURITY_ENTITLEMENT_TABLE);
+        sqlStatements.add("CREATE INDEX IF NOT EXISTS security_entitlement_action_idx ON security_entitlement (actionid)");
+        sqlStatements.add("CREATE INDEX IF NOT EXISTS security_snapshot_token_idx ON security_snapshot (tokenid, recordchainlength)");
         sqlStatements.add(CREATE_CHAINBLOCKQUEUE_TABLE);
         sqlStatements.add(CREATE_LOCKOBJECT_TABLE);
         sqlStatements.add(CREATE_MATCHINGDAILY_TABLE);
@@ -624,9 +651,45 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             updateTables(posStateIndexes);
             dbupdateversion("08");
         }
+        ensureContractTables();
         ensureOutputsUniqueIndex();
 
      }
+
+    /**
+     * Provision the contract tables on a database that predates the layer's
+     * contract domain. {@link #create()} only runs the full DDL when no tables
+     * exist at all, so an existing l1-order database would otherwise never get
+     * the prediction-market tables after the l1-prediction merge. No-op once
+     * {@code contractevent} exists (fresh stores create it in {@code create()}).
+     */
+    protected void ensureContractTables() throws BlockStoreException, SQLException {
+        if (!hasContractDomain() || tableExists("contractevent")) {
+            return;
+        }
+        List<String> tables = new ArrayList<String>();
+        tables.add(CREATE_CONTRACT_EVENT_TABLE);
+        tables.add(CREATE_CONTRACTEVENT_CANCEL_TABLE);
+        tables.add(CREATE_CONTRACT_RESULT_TABLE);
+        tables.add(CREATE_EVM_RECEIPT_TABLE);
+        updateTables(tables);
+        List<String> indexes = new ArrayList<String>();
+        indexes.add(CREATE_CONTRACT_EVENT_CONTRACTTOKENID_TABLE_INDEX);
+        indexes.add(CREATE_CONTRACT_EVENT_COLLECTINGHASH_TABLE_INDEX);
+        indexes.add(CREATE_CONTRACT_EXECUTION_CONTRACTTOKENID_TABLE_INDEX);
+        updateTables(indexes);
+        log.info("contract tables: provisioned contractevent/contractresult on this store");
+    }
+
+    protected boolean tableExists(String tableName) throws SQLException {
+        try (PreparedStatement ps = getConnection()
+                .prepareStatement("SELECT 1 FROM pg_class WHERE relname = ? AND relkind IN ('r', 'p')")) {
+            ps.setString(1, tableName);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
 
     /**
      * Dedupe + uniquely index {@code outputs} on databases that predate the

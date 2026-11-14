@@ -1863,6 +1863,33 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	}
 
 	@Override
+	public List<UTXO> getOutputsAsOf(String tokenid, long chainlength) throws UTXOProviderException {
+		List<UTXO> outputs = new ArrayList<>();
+		String sql = "SELECT outputs.hash, coinvalue, scriptbytes, outputs.outputindex, coinbase, "
+				+ "outputs.toaddress, addresstargetable, blockhash, tokenid, fromaddress, memo, spent, "
+				+ "outputs.confirmed AS confirmed, spendpending, spendpendingtime, minimumsign, time, spenderblockhash "
+				+ "FROM outputs JOIN blocks b ON outputs.blockhash = b.hash "
+				+ "LEFT JOIN blocks sb ON outputs.spenderblockhash = sb.hash "
+				+ "WHERE outputs.tokenid = ? AND outputs.confirmed = true AND b.chainlength > 0 "
+				+ "AND b.chainlength <= ? AND (outputs.spent = false OR (sb.hash IS NOT NULL AND sb.chainlength > ?)) "
+				+ "ORDER BY outputs.hash, outputs.outputindex";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			s.setString(1, tokenid);
+			s.setLong(2, chainlength);
+			s.setLong(3, chainlength);
+			try (ResultSet results = s.executeQuery()) {
+				while (results.next()) {
+					outputs.add(setUTXO(Sha256Hash.wrap(results.getBytes("hash")),
+							results.getLong("outputindex"), results));
+				}
+			}
+			return outputs;
+		} catch (SQLException e) {
+			throw new UTXOProviderException(e);
+		}
+	}
+
+	@Override
 	public List<UTXO> getOpenTransactionOutputs(List<Address> addresses) throws UTXOProviderException {
 		if (addresses == null || addresses.isEmpty()) {
 			return new ArrayList<>();

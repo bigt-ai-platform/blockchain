@@ -32,7 +32,11 @@ public class OrderMatchL1TestParams extends TestParams {
                 BlockType.BLOCKTYPE_STAKE,
                 BlockType.BLOCKTYPE_SLASHING,
                 BlockType.BLOCKTYPE_EXIT,
-                BlockType.BLOCKTYPE_STABLECOIN_POLICY);
+                BlockType.BLOCKTYPE_STABLECOIN_POLICY,
+                BlockType.BLOCKTYPE_SECURITY_ACTION,
+                BlockType.BLOCKTYPE_SECURITY_CLAIM,
+                BlockType.BLOCKTYPE_CONTRACT_EVENT,
+                BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL);
     }
 
 }

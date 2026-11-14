@@ -13,21 +13,25 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.google.common.base.Stopwatch;
 
 import jakarta.servlet.http.HttpServletResponse;
 import net.bigtangle.core.Address;
+import net.bigtangle.core.ContractExecutionResult;
 import net.bigtangle.core.PQKey;
 import net.bigtangle.core.StakeRecord;
 import net.bigtangle.core.UTXO;
 import net.bigtangle.core.Utils;
 import net.bigtangle.layer1.service.OrderTickerService;
 import net.bigtangle.layer1.service.OrderdataService;
+import net.bigtangle.l1.prediction.contract.PredictionState;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.params.ReqCmd;
 import net.bigtangle.response.AbstractResponse;
 import net.bigtangle.response.ErrorResponse;
 import net.bigtangle.response.OkResponse;
+import net.bigtangle.server.data.Contractresult;
 import net.bigtangle.server.service.StakeService;
 import net.bigtangle.server.service.ValidatorDutyService;
 import net.bigtangle.store.BlockStoreInterface;
@@ -35,12 +39,15 @@ import net.bigtangle.utils.Json;
 
 /**
  * Layer-1 ordermatch node REST API. Extends {@link BaseDispatcherController}
- * with the commands only the order-matching layer provides.
+ * with the commands only the order-matching/prediction layer provides.
  *
- * <p>Order-matching-only commands:
+ * <p>Layer-specific commands:
  * <ul>
  *   <li>{@code getOrders}, {@code getOrdersTicker} — order book / matching
  *       events (order-matching tables)</li>
+ *   <li>{@code getPredictionState} — the latest confirmed prediction-market
+ *       checkpoint for a contract token (the prediction layer is part of this
+ *       node)</li>
  *   <li>{@code stakeDeposit}, {@code activateValidator} — the L1 order chain
  *       runs its own PoS validator set (a separate validator key from Layer 0)</li>
  *   <li>{@code getValidators} — read-only active validator set from this
@@ -60,16 +67,56 @@ public class DispatcherController extends BaseDispatcherController {
 	private StakeService stakeService;
 	@Autowired
 	private ValidatorDutyService validatorDutyService;
+	@Autowired
+	private net.bigtangle.layer1.service.SecurityQueryService securityQueryService;
+	@Autowired
+	private net.bigtangle.server.security.SecuritySnapshotService securitySnapshotService;
 
 	@Override
 	protected String getChainName() {
 		return "Bigtangle";
 	}
 
+	static Map<String, Object> predictionState(String contractTokenid, BlockStoreInterface store) throws Exception {
+		if (contractTokenid == null || contractTokenid.isBlank()) {
+			throw new IllegalArgumentException("contractTokenid is required");
+		}
+		Map<String, Object> response = new HashMap<>();
+		response.put("contractTokenid", contractTokenid);
+		response.put("confirmed", false);
+		response.put("state", null);
+		Contractresult checkpoint = store.getMaxConfirmedContractresult(contractTokenid);
+		if (checkpoint == null || !checkpoint.isConfirmed()) return response;
+		if (!contractTokenid.equals(checkpoint.getContracttokenid())) {
+			throw new IllegalStateException("prediction checkpoint belongs to another contract");
+		}
+		ContractExecutionResult execution = new ContractExecutionResult().parseChecked(checkpoint.getContractExecutionResult());
+		if (!contractTokenid.equals(execution.getContracttokenid()) || execution.getExtraData() == null
+				|| execution.getExtraData().length == 0) {
+			throw new IllegalStateException("prediction checkpoint state is missing or mismatched");
+		}
+		PredictionState state = PredictionState.fromBytes(execution.getExtraData());
+		response.put("confirmed", true);
+		response.put("blockHash", checkpoint.getBlockHash().toString());
+		response.put("chainlength", checkpoint.getChainlength());
+		response.put("state", Json.jsonmapper().readValue(state.toBytes(), Map.class));
+		return response;
+	}
+
 	@Override
 	protected boolean handleLayerSpecific(ReqCmd reqCmd, byte[] bodyByte, HttpServletResponse httpServletResponse,
 			Stopwatch watch, BlockStoreInterface store, String reqCmdName) throws Exception {
 		switch (reqCmd) {
+		case getPredictionState: {
+			Map<String, Object> request = Json.jsonmapper().readValue(bodyByte, Map.class);
+			byte[] data = Json.jsonmapper().copy().setSerializationInclusion(JsonInclude.Include.ALWAYS).writeValueAsBytes(
+					predictionState((String) request.get("contractTokenid"), store));
+			httpServletResponse.setContentType("application/json");
+			httpServletResponse.setContentLength(data.length);
+			httpServletResponse.getOutputStream().write(data);
+			httpServletResponse.getOutputStream().flush();
+			return true;
+		}
 		case getOrders: {
 			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
@@ -184,6 +231,82 @@ public class DispatcherController extends BaseDispatcherController {
 			this.outPrintJSONString(httpServletResponse,
 					net.bigtangle.response.GetStringResponse.create(
 							Json.jsonmapper().writeValueAsString(result)), watch, reqCmdName);
+			return true;
+		}
+		case getSecurityActions: {
+			Map<String, Object> request = Json.jsonmapper().readValue(new String(bodyByte, StandardCharsets.UTF_8),
+					Map.class);
+			String tokenid = (String) request.get("tokenid");
+			this.outPrintJSONString(httpServletResponse,
+					net.bigtangle.response.GetStringResponse.create(Json.jsonmapper()
+							.writeValueAsString(securityQueryService.actions(store, tokenid))),
+					watch, reqCmdName);
+			return true;
+		}
+		case getSecurityAction: {
+			Map<String, Object> request = Json.jsonmapper().readValue(new String(bodyByte, StandardCharsets.UTF_8),
+					Map.class);
+			String actionid = (String) request.get("actionid");
+			this.outPrintJSONString(httpServletResponse,
+					net.bigtangle.response.GetStringResponse.create(Json.jsonmapper()
+							.writeValueAsString(securityQueryService.action(store, actionid))),
+					watch, reqCmdName);
+			return true;
+		}
+		case getSecurityClaims: {
+			Map<String, Object> request = Json.jsonmapper().readValue(new String(bodyByte, StandardCharsets.UTF_8),
+					Map.class);
+			String actionid = (String) request.get("actionid");
+			this.outPrintJSONString(httpServletResponse,
+					net.bigtangle.response.GetStringResponse.create(Json.jsonmapper()
+							.writeValueAsString(securityQueryService.claims(store, actionid))),
+					watch, reqCmdName);
+			return true;
+		}
+		case getSecuritySnapshot: {
+			Map<String, Object> request = Json.jsonmapper().readValue(new String(bodyByte, StandardCharsets.UTF_8),
+					Map.class);
+			String actionid = (String) request.get("actionid");
+			this.outPrintJSONString(httpServletResponse,
+					net.bigtangle.response.GetStringResponse.create(Json.jsonmapper()
+							.writeValueAsString(securityQueryService.snapshot(store, actionid))),
+					watch, reqCmdName);
+			return true;
+		}
+		case getSecurityEntitlements: {
+			Map<String, Object> request = Json.jsonmapper().readValue(new String(bodyByte, StandardCharsets.UTF_8),
+					Map.class);
+			String actionid = (String) request.get("actionid");
+			this.outPrintJSONString(httpServletResponse,
+					net.bigtangle.response.GetStringResponse.create(Json.jsonmapper()
+							.writeValueAsString(securityQueryService.entitlements(store, actionid))),
+					watch, reqCmdName);
+			return true;
+		}
+		case getSecuritySupply: {
+			Map<String, Object> request = Json.jsonmapper().readValue(new String(bodyByte, StandardCharsets.UTF_8),
+					Map.class);
+			String tokenid = (String) request.get("tokenid");
+			this.outPrintJSONString(httpServletResponse,
+					net.bigtangle.response.GetStringResponse.create(Json.jsonmapper()
+							.writeValueAsString(securityQueryService.supply(store, tokenid))),
+					watch, reqCmdName);
+			return true;
+		}
+		case createSecuritySnapshot: {
+			Map<String, Object> request = Json.jsonmapper().readValue(new String(bodyByte, StandardCharsets.UTF_8),
+					Map.class);
+			String actionid = (String) request.get("actionid");
+			net.bigtangle.server.security.SecurityActionSupport.StoredAction stored =
+					net.bigtangle.server.security.SecurityActionSupport.confirmedAction(store, actionid);
+			if (stored == null) {
+				this.outPrintJSONString(httpServletResponse, ErrorResponse.create(404), watch, reqCmdName);
+				return true;
+			}
+			this.outPrintJSONString(httpServletResponse,
+					net.bigtangle.response.GetStringResponse.create(Json.jsonmapper().writeValueAsString(
+							securitySnapshotService.build(store, stored.info, stored.blockHash))),
+					watch, reqCmdName);
 			return true;
 		}
 		default:

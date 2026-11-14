@@ -43,5 +43,8 @@ public enum ReqCmd {
     stakeDeposit, activateValidator, getValidators, getBaseFee, setValidatorKey, getValidatorKey,
     getOptimisticFinality,
     // NFT
-    createNft, saveUserdata;
+    createNft, saveUserdata,
+    // Equity / bond security actions
+    getSecurityActions, getSecurityAction, getSecurityClaims, getSecuritySnapshot,
+    getSecurityEntitlements, getSecuritySupply, createSecuritySnapshot
 }

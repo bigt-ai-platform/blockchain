@@ -10,7 +10,7 @@
 #                the keygen "next steps" output; this script does not deploy);
 #   3. fund      send the minimum stake (default 33,000 BIG) to the validator
 #                address: a plain L0 transfer for L0, or an L0->L1 vault peg-in
-#                for SOCIAL / ordermatch / prediction;
+#                for SOCIAL / ordermatch;
 #   4. register  stakeDeposit + activateValidator through the validator node's
 #                own API (the STAKE tx must be signed by that node's key),
 #                then wait until the validator appears active on chain.
@@ -18,7 +18,7 @@
 # `status` is read-only and can be run against any public node.
 #
 # Usage:
-#   add-validator.sh keygen   --chain <l0|l1|social|order|prediction>
+#   add-validator.sh keygen   --chain <l0|l1|social|order>
 #                              [--name NAME] [--out DIR] [--tool-image IMAGE]
 #   add-validator.sh fund     --chain <...> --validator FILE --wallet FILE
 #                              [--amount-big N | --amount-sat N] [--wait SECS]
@@ -32,7 +32,7 @@
 #   add-validator.sh guide    [--chain <...>]
 #
 #   l1 is an alias for the live SOCIAL L1 chain. Use `social`, `order`
-#   (ordermatch) or `prediction` explicitly for those chains.
+#   (ordermatch) explicitly for that chain.
 #
 # The key file is a KEY=VALUE env file (mode 600):
 #   CHAIN, NAME, POS_VALIDATOR_KEY, VALIDATOR_PUBKEY, PUBKEY_HASH, ADDRESS
@@ -120,14 +120,8 @@ resolve_chain() { # $1=chain name
             PUBLIC_URL="https://ordereu1.bigtangle.org"
             L1_CHAIN_ID="ordermatch"
             ;;
-        prediction|predict|l1-prediction)
-            CHAIN="prediction"; CHAIN_KIND="l1"; CHAIN_ID="prediction"
-            NODE_URL_DEFAULT="http://127.0.0.1:8089"
-            PUBLIC_URL="https://predicteu1.bigtangle.org"
-            L1_CHAIN_ID="prediction"
-            ;;
         *)
-            die "unknown chain '$1' (want l0 | l1 | social | order | prediction)"
+            die "unknown chain '$1' (want l0 | l1 | social | order)"
             ;;
     esac
 }
@@ -432,7 +426,7 @@ cmd_keygen() {
             *) die "unknown keygen option '$1'" ;;
         esac
     done
-    [ -n "$CHAIN" ] || die "keygen requires --chain <l0|l1|social|order|prediction>"
+    [ -n "$CHAIN" ] || die "keygen requires --chain <l0|l1|social|order>"
     require_tools
     [ -n "$name" ] || name="${CHAIN,,}-$(date -u +%Y%m%d-%H%M%S)"
     [[ "$name" =~ ^[A-Za-z0-9_.-]+$ ]] || die "invalid --name '$name' (use letters, digits, _ . -)"
@@ -523,7 +517,7 @@ cmd_fund() {
             *) die "unknown fund option '$1'" ;;
         esac
     done
-    [ -n "$CHAIN" ] || die "fund requires --chain <l0|l1|social|order|prediction>"
+    [ -n "$CHAIN" ] || die "fund requires --chain <l0|l1|social|order>"
     [ -n "$vfile" ] || die "fund requires --validator FILE (from keygen)"
     [ -n "$wallet" ] || die "fund requires --wallet FILE (exported PQ wallet JSON)"
     [[ "$amount_sat" =~ ^[0-9]+$ ]] && [ "$amount_sat" -gt 0 ] || die "--amount must be a positive integer"
@@ -598,7 +592,7 @@ cmd_register() {
             *) die "unknown register option '$1'" ;;
         esac
     done
-    [ -n "$CHAIN" ] || die "register requires --chain <l0|l1|social|order|prediction>"
+    [ -n "$CHAIN" ] || die "register requires --chain <l0|l1|social|order>"
     [ -n "$vfile" ] || [ -n "$pubkey" ] || die "register requires --validator FILE (or --pubkey HEX)"
     [[ "$stake" =~ ^[0-9]+$ ]] || die "--stake-sat must be an integer"
     [ "$stake" -ge "$STAKE_SAT" ] || die "--stake-sat ${stake} is below the minimum ${STAKE_SAT}"
@@ -732,7 +726,7 @@ cmd_status() {
             *) die "unknown status option '$1'" ;;
         esac
     done
-    [ -n "$CHAIN" ] || die "status requires --chain <l0|l1|social|order|prediction>"
+    [ -n "$CHAIN" ] || die "status requires --chain <l0|l1|social|order>"
     require_http_tools
     if [ -n "$vfile" ]; then
         load_validator "$vfile"
@@ -770,7 +764,6 @@ Validator onboarding (${CHAIN:-L0 or L1})
    L0:       helper/prod/prod.sh / helper/prod/validators/
    SOCIAL:   helper/prod/prod-social.sh
    ORDER:    helper/prod/prod-order.sh
-   PREDICTION: helper/prod/prod-prediction.sh
 
 3. Fund the validator address:
      $0 fund --chain ${c} --validator <validator.env> --wallet <wallet.json>

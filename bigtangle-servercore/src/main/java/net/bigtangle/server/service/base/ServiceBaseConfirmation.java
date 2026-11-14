@@ -2254,14 +2254,15 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		case BLOCKTYPE_CROSSTANGLE, BLOCKTYPE_FILE, BLOCKTYPE_GOVERNANCE, BLOCKTYPE_INITIAL, BLOCKTYPE_TRANSFER,
 				BLOCKTYPE_CONTRACT_EVENT,  BLOCKTYPE_ORDER_CANCEL, BLOCKTYPE_CONTRACTEVENT_CANCEL, BLOCKTYPE_STAKE,
 				BLOCKTYPE_SLASHING, BLOCKTYPE_EXIT, BLOCKTYPE_EVM_DEPLOY, BLOCKTYPE_EVM_CALL,
-				BLOCKTYPE_STABLECOIN_POLICY:
+				BLOCKTYPE_STABLECOIN_POLICY, BLOCKTYPE_SECURITY_ACTION, BLOCKTYPE_SECURITY_CLAIM:
 			updateBlockConfirmOnly(block.getBlockHash(), chainlength, confirmation, blockStore);
 			break;
 		case BLOCKTYPE_BEACON:
 			confirmReward(block, confirmation, blockStore);
 			// Order matching / contract execution / EVM only run on a store
 			// provisioned for those domains (l1-order / l1-contract). A Layer-0
-			// store has no order or contract tables.
+			// store has no order or contract tables; l1-order provisions both
+			// (it also hosts the prediction-market engine).
 			if (blockStore.hasOrderDomain()) {
 				confirmOrderMatching(block, confirmation, blockStore);
 			}

@@ -10,4 +10,5 @@ public enum DataClassName {
     TOKEN, PAYMULTISIGN, CONTACTINFO, MYHOMEADDRESS, UPLOADFILE, VOS,
     SERVERURL, LANG,  BlockSolveType, UserSettingDataInfo, OrderOpenInfo, IdentityData, KeyValueList,
     Prescription, Certificate, NFT, SocialRecord,
+    SecurityActionInfo, SecurityClaimInfo,
 }

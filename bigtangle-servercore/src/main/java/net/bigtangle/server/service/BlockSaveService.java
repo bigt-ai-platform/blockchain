@@ -426,11 +426,14 @@ public class BlockSaveService {
 			int window = 0;
 			for (Map.Entry<BlockType, List<Transaction>> typed : txnsByType.entrySet()) {
 				List<Transaction> txns = typed.getValue();
-				if (typed.getKey() == BlockType.BLOCKTYPE_STABLECOIN_POLICY) {
-					// Stablecoin policy blocks are authority-signed governance
-					// messages carrying exactly one transaction (the handler
-					// rejects any other shape). Packing several into one batch
-					// would reject the whole block, so save each on its own.
+				if (typed.getKey() == BlockType.BLOCKTYPE_STABLECOIN_POLICY
+						|| typed.getKey() == BlockType.BLOCKTYPE_SECURITY_ACTION
+						|| typed.getKey() == BlockType.BLOCKTYPE_SECURITY_CLAIM) {
+					// Stablecoin policy and typed security blocks are
+					// authority/holder-signed messages carrying exactly one
+					// transaction (the handler rejects any other shape). Packing
+					// several into one batch would reject the whole block, so save
+					// each on its own.
 					for (Transaction tx : txns) {
 						try {
 							totalBatched += batchTransactionGroup(List.of(tx));
@@ -645,6 +648,12 @@ public class BlockSaveService {
 			break;
 		case "StablecoinPolicy":
 			block.setBlockType(BlockType.BLOCKTYPE_STABLECOIN_POLICY);
+			break;
+		case "SecurityActionInfo":
+			block.setBlockType(BlockType.BLOCKTYPE_SECURITY_ACTION);
+			break;
+		case "SecurityClaimInfo":
+			block.setBlockType(BlockType.BLOCKTYPE_SECURITY_CLAIM);
 			break;
 		case "LayerAnchor":
 			// Cross-chain anchors must keep their CROSSTANGLE type, otherwise

@@ -707,6 +707,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		case BLOCKTYPE_EVM_DEPLOY:
 		case BLOCKTYPE_EVM_CALL:
 		case BLOCKTYPE_STABLECOIN_POLICY:
+		case BLOCKTYPE_SECURITY_ACTION:
+		case BLOCKTYPE_SECURITY_CLAIM:
 			break;
 		case BLOCKTYPE_STAKE:
 			break;

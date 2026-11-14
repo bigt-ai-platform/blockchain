@@ -1027,6 +1027,10 @@ public class MempoolService {
             return BlockType.BLOCKTYPE_USERDATA;
         case "StablecoinPolicy":
             return BlockType.BLOCKTYPE_STABLECOIN_POLICY;
+        case "SecurityActionInfo":
+            return BlockType.BLOCKTYPE_SECURITY_ACTION;
+        case "SecurityClaimInfo":
+            return BlockType.BLOCKTYPE_SECURITY_CLAIM;
         case "LayerAnchor":
             // Cross-chain anchors are CROSSTANGLE blocks: without this mapping
             // the tx would be queued as TRANSFER, the block type would be lost

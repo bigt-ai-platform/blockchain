@@ -764,7 +764,8 @@ public class SlotService {
                     BlockType.BLOCKTYPE_EXIT, BlockType.BLOCKTYPE_ORDER_OPEN,
                     BlockType.BLOCKTYPE_ORDER_CANCEL, BlockType.BLOCKTYPE_CONTRACT_EVENT,
                     BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL, BlockType.BLOCKTYPE_EVM_DEPLOY,
-                    BlockType.BLOCKTYPE_EVM_CALL, BlockType.BLOCKTYPE_STABLECOIN_POLICY);
+                    BlockType.BLOCKTYPE_EVM_CALL, BlockType.BLOCKTYPE_STABLECOIN_POLICY,
+                    BlockType.BLOCKTYPE_SECURITY_ACTION, BlockType.BLOCKTYPE_SECURITY_CLAIM);
             // The epoch-start beacon must REWARD every block confirmed during its
             // epoch (a block may already be confirmed by a mid-epoch beacon that
             // referenced it), so it collects already-confirmed blocks too and then

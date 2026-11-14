@@ -46,8 +46,7 @@ done
 # Same module list as tag.sh / helper/deploy.sh.
 [ ${#REPOS[@]} -eq 0 ] && REPOS=(
     layer0-server l1-pai-server l1-order-server l1-nft-server l1-payment-server
-    l1-contract-server l1-evm-server l1-social-server l1-prediction-server
-    notify-worker
+    l1-contract-server l1-evm-server l1-social-server notify-worker
 )
 
 command -v docker >/dev/null 2>&1 || { echo -e "${RED}docker not found${NC}" >&2; exit 1; }

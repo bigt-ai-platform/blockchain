@@ -11,7 +11,6 @@ cd "$ROOT"
 # On a clean machine use the standard ports (8089/8086/5432).
 L0_PORT="${L0_PORT:-24089}"
 L1_PORT="${L1_PORT:-24086}"
-L1P_PORT="${L1P_PORT:-24088}"
 PG_PORT="${PG_PORT:-21532}"
 # peer/gossip ports (must be unique per process on the same host)
 L0_PEER_UDP="${L0_PEER_UDP:-46307}"
@@ -20,23 +19,16 @@ L0_GOSSIP="${L0_GOSSIP:-25095}"
 L1_PEER_UDP="${L1_PEER_UDP:-46311}"
 L1_PEER_TCP="${L1_PEER_TCP:-46312}"
 L1_GOSSIP="${L1_GOSSIP:-25099}"
-L1P_PEER_UDP="${L1P_PEER_UDP:-46313}"
-L1P_PEER_TCP="${L1P_PEER_TCP:-46314}"
-L1P_GOSSIP="${L1P_GOSSIP:-25101}"
 DB_NAME="${DB_NAME:-info}"
 L1_DB_NAME="${L1_DB_NAME:-info_order}"
-L1P_DB_NAME="${L1P_DB_NAME:-info_prediction}"
 SERVER_URL="http://127.0.0.1:$L0_PORT/"
 L1_URL="http://127.0.0.1:$L1_PORT/"
-L1P_URL="http://127.0.0.1:$L1P_PORT/"
 # Bases without the trailing slash, for the script's own curl calls
 # (a URL like //getTip 404s).
 SERVER_BASE="${SERVER_URL%/}"
 L1_BASE="${L1_URL%/}"
-L1P_BASE="${L1P_URL%/}"
 DB_ARGS="-DDB_HOSTNAME=127.0.0.1 -DDB_USERNAME=root -DDB_PASSWORD=test1234 -DDB_PORT=$PG_PORT -DDB_NAME=$DB_NAME"
 L1_DB_ARGS="-DDB_HOSTNAME=127.0.0.1 -DDB_USERNAME=root -DDB_PASSWORD=test1234 -DDB_PORT=$PG_PORT -DDB_NAME=$L1_DB_NAME"
-L1P_DB_ARGS="-DDB_HOSTNAME=127.0.0.1 -DDB_USERNAME=root -DDB_PASSWORD=test1234 -DDB_PORT=$PG_PORT -DDB_NAME=$L1P_DB_NAME"
 L0_ARGS="--server.net=Test --server.port=$L0_PORT --server.mineraddress=mj61qqqkFDcXFx6P5bMtspDH7tJZ7jVHL4 --spring.main.allow-circular-references=true"
 
 # PoS-era: the L0 HTTP server itself runs the validator duty (beacon proposal +
@@ -63,13 +55,9 @@ L0_VALIDATOR_KEY="${L0_VALIDATOR_KEY:-040404040404040404040404040404040404040404
 # actually holds — the L1 beacon chain starts with no L1 genesis bc. The peg-in
 # mints then confirm and the validator stakes vault-backed bc on top.
 L1_VALIDATOR_KEY="${L1_VALIDATOR_KEY:-0404040404040404040404040404040404040404040404040404040404040404}"
-# The L1-prediction chain is fully isolated from L1-order (own DB, own beacons),
-# so it can reuse the same deterministic validator seed.
-L1P_VALIDATOR_KEY="${L1P_VALIDATOR_KEY:-$L1_VALIDATOR_KEY}"
 # Derived via `ValidatorKeyTool pubkey <seed>` (see below for exact values).
 L0_VALIDATOR_PUBKEY="${L0_VALIDATOR_PUBKEY:-}"
 L1_VALIDATOR_PUBKEY="${L1_VALIDATOR_PUBKEY:-}"
-L1P_VALIDATOR_PUBKEY="${L1P_VALIDATOR_PUBKEY:-}"
 
 # Bridge / vault keys (layers.md §5): the L1 order chain must NOT mint bc at
 # genesis, so its validator + test wallets are funded by VAULT PEG-INS — L0
@@ -133,7 +121,6 @@ fi
 LOG_DIR=/tmp
 L0_LOG="$LOG_DIR/l0-server.log"
 L1_LOG="$LOG_DIR/l1-order-server.log"
-L1P_LOG="$LOG_DIR/l1-prediction-server.log"
 
 # Infra-only mode: start L0/L1 but skip the remote tests and keep everything
 # running until Ctrl+C. Activate with: ./remote.sh infra
@@ -213,7 +200,6 @@ if [ -n "$PG_CONTAINER" ]; then
             PG_PORT="$_pgport"
             DB_ARGS="${DB_ARGS//-DDB_PORT=21532/-DDB_PORT=$PG_PORT}"
             L1_DB_ARGS="${L1_DB_ARGS//-DDB_PORT=21532/-DDB_PORT=$PG_PORT}"
-            L1P_DB_ARGS="${L1P_DB_ARGS//-DDB_PORT=21532/-DDB_PORT=$PG_PORT}"
         fi
         unset _pgport
     fi
@@ -237,10 +223,10 @@ cleanup() {
     # detached (setsid/nohup) and the job table is empty. Match by the exact
     # module class names, or maven spring-boot:run for the two infra modules,
     # so we never kill unrelated JVMs (e.g. dev servers on other ports).
-    for pat in "Layer0ServerStart" "OrderMatchL1ServerStart" "PredictionL1ServerStart"; do
+    for pat in "Layer0ServerStart" "OrderMatchL1ServerStart"; do
         pkill -9 -f "$pat" 2>/dev/null || true
     done
-    for mod in "layer0-server" "l1-order-server" "l1-prediction-server"; do
+    for mod in "layer0-server" "l1-order-server"; do
         pkill -9 -f "spring-boot:run.*-pl $mod" 2>/dev/null || true
         pkill -9 -f "-pl $mod .*spring-boot:run" 2>/dev/null || true
     done
@@ -251,8 +237,8 @@ trap cleanup EXIT INT TERM
 
 # --- Stop mode: kill the running infra (started detached by `infra`) ---
 if [ "$STOP_ONLY" = "true" ]; then
-    echo "=== Stopping infra (ports $L0_PORT/$L1_PORT/$L1P_PORT) ==="
-    for port in "$L0_PORT" "$L1_PORT" "$L1P_PORT"; do
+    echo "=== Stopping infra (ports $L0_PORT/$L1_PORT) ==="
+    for port in "$L0_PORT" "$L1_PORT"; do
         pid=$(ss -tlnp 2>/dev/null | grep -E ":$port " | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2)
         if [ -n "${pid:-}" ]; then
             echo "Killing pid $pid (port $port)"
@@ -260,15 +246,15 @@ if [ "$STOP_ONLY" = "true" ]; then
         fi
     done
     # Also kill any leftover infra JVMs (detached launch leaves orphans)
-    for pat in "Layer0ServerStart" "OrderMatchL1ServerStart" "PredictionL1ServerStart"; do
+    for pat in "Layer0ServerStart" "OrderMatchL1ServerStart"; do
         pkill -9 -f "$pat" 2>/dev/null || true
     done
-    for mod in "layer0-server" "l1-order-server" "l1-prediction-server"; do
+    for mod in "layer0-server" "l1-order-server"; do
         pkill -9 -f "spring-boot:run.*-pl $mod" 2>/dev/null || true
         pkill -9 -f "-pl $mod .*spring-boot:run" 2>/dev/null || true
     done
     sleep 2
-    if ss -tln 2>/dev/null | grep -qE ":(24089|24086|24088) "; then
+    if ss -tln 2>/dev/null | grep -qE ":(24089|24086) "; then
         echo "Ports still in use, forcing..."
         pkill -9 -f "spring-boot:run" 2>/dev/null || true
         sleep 2
@@ -314,9 +300,6 @@ echo "Database '$DB_NAME' ready"
 pg_exec psql -U root -d postgres -p "$PG_INTERNAL_PORT" -c "DROP DATABASE IF EXISTS $L1_DB_NAME;" >/dev/null 2>&1 || true
 pg_exec psql -U root -d postgres -p "$PG_INTERNAL_PORT" -c "CREATE DATABASE $L1_DB_NAME;" >/dev/null 2>&1
 echo "Database '$L1_DB_NAME' ready"
-pg_exec psql -U root -d postgres -p "$PG_INTERNAL_PORT" -c "DROP DATABASE IF EXISTS $L1P_DB_NAME;" >/dev/null 2>&1 || true
-pg_exec psql -U root -d postgres -p "$PG_INTERNAL_PORT" -c "CREATE DATABASE $L1P_DB_NAME;" >/dev/null 2>&1
-echo "Database '$L1P_DB_NAME' ready"
 
 # --- Step 3: Build modules ---
 echo ""
@@ -352,9 +335,6 @@ if [ -z "$L0_VALIDATOR_PUBKEY" ]; then
 fi
 if [ -z "$L1_VALIDATOR_PUBKEY" ]; then
     L1_VALIDATOR_PUBKEY="$(req_pubkey "$L1_VALIDATOR_KEY" || true)"
-fi
-if [ -z "$L1P_VALIDATOR_PUBKEY" ]; then
-    L1P_VALIDATOR_PUBKEY="$(req_pubkey "$L1P_VALIDATOR_KEY" || true)"
 fi
 # The remote tests sign as the L0 genesis wallet (TestParams.genesisPub,
 # ML-DSA-87 seed 0x01). On a fresh PoS chain the genesis coin lives in the
@@ -414,7 +394,7 @@ if [ "$KAFKA_STREAMS" = "1" ]; then
     # validator never activates (remote-test infra deadlock).
     export KAFKA_CONTAINER="${KAFKA_CONTAINER:-l0-remote-kafka}"
     export KAFKA_HOST_PORT="${KAFKA_HOST_PORT:-9292}"
-    export KAFKA_CHAINS="${KAFKA_CHAINS:-L0 ordermatch prediction}" KAFKA_FRESH_TOPICS=1
+    export KAFKA_CHAINS="${KAFKA_CHAINS:-L0 ordermatch}" KAFKA_FRESH_TOPICS=1
     # shellcheck disable=SC1091
     source "${ROOT}/helper/kafka-local.sh"
     kafka_local_ensure || { echo "local kafka broker failed" >&2; exit 1; }
@@ -754,120 +734,6 @@ for i in $(seq 1 60); do
     fi
 done
 
-# --- Step 7d: Start L1 Prediction Server (port $L1P_PORT) ---
-# Optional: skip the prediction chain for targeted L0/L1 tests.
-if [ "${SKIP_PREDICTION:-0}" = "1" ]; then
-    echo "=== Step 7d/7e: L1 Prediction skipped (SKIP_PREDICTION=1) ==="
-else
-echo ""
-echo "=== Step 7d: Start L1 Prediction Server (port $L1P_PORT) ==="
-L1P_PEER_ARGS="-Dpeer.udpPort=$L1P_PEER_UDP -Dpeer.tcpPort=$L1P_PEER_TCP -Dgossip.port=$L1P_GOSSIP"
-# L1-prediction runs on its OWN prediction chain with its OWN database +
-# validator, fully separated from L0 and L1-order. Same no-genesis-mint /
-# vault-peg-in funding model as L1-order (layers.md §5).
-L1P_ARGS="--server.net=Test --server.port=$L1P_PORT --server.mineraddress=mj61qqqkFDcXFx6P5bMtspDH7tJZ7jVHL4 --server.requester=http://127.0.0.1:$L0_PORT --spring.main.allow-circular-references=true"
-L1P_POS_ARGS="-Dpos.validatorKey=$L1P_VALIDATOR_KEY $POS_ARGS -Dpos.dutyEnabled=true"
-L1P_BRIDGE_ARGS="-Dbridge.active=true -Dbridge.vaultPubKeyHex=$VAULT_PUBKEY -Dbridge.issuancePubKeyHex=$ISSUANCE_PUBKEY -Dbridge.issuancePriKeyHex=$ISSUANCE_SEED -Danchor.l0Url=$SERVER_BASE -Dbridge.requireFinality=false -Dbridge.pegInPollMs=2000"
-nohup mvn spring-boot:run -pl l1-prediction-server \
-  -Dspring-boot.run.jvmArguments="$L1P_DB_ARGS $SCHED_ARGS -Dservice.schedule.syncrate=2000 $L1P_PEER_ARGS -Dserver.port=$L1P_PORT $L1P_POS_ARGS $L1P_BRIDGE_ARGS $CORS_ARGS" \
-  -Dspring-boot.run.arguments="$L1P_ARGS" \
-  > "$L1P_LOG" 2>&1 &
-L1P_PID=$!
-echo "L1P PID: $L1P_PID"
-
-echo "Waiting for L1 Prediction Server..."
-for i in $(seq 1 60); do
-    sleep 2
-    if ss -tlnp 2>/dev/null | grep -q ":$L1P_PORT "; then
-        echo "L1 Prediction Server ready after ${i}s (port $L1P_PORT open)"
-        break
-    fi
-    if [ $i -eq 30 ]; then
-        echo "L1 Prediction Server failed to start"
-        tail -30 "$L1P_LOG"
-        exit 1
-    fi
-done
-wait_http_ready "$L1P_PORT" "$L1P_LOG" || exit 1
-
-# --- Step 7e: Bootstrap the L1-prediction chain via vault peg-ins ---
-echo ""
-echo "=== Step 7e: Bootstrap L1-prediction via vault peg-in ==="
-echo "Waiting for the L1-prediction beacon chain to start..."
-for i in $(seq 1 60); do
-    L1P_CL=$(pg_exec psql -U root -d $L1P_DB_NAME -p "$PG_INTERNAL_PORT" -t -A -c \
-        "SELECT max(chainlength) FROM blocks WHERE blocktype='BLOCKTYPE_BEACON';" 2>/dev/null || echo "0")
-    if [ -n "$L1P_CL" ] && [ "${L1P_CL//[^0-9]/}" -ge 1 ]; then
-        echo "L1-prediction beacon chain producing (chainlength=$L1P_CL)"
-        break
-    fi
-    if [ $i -eq 60 ]; then
-        echo "WARNING: L1-prediction beacon chain not producing after 180s, tail:"
-        tail -30 "$L1P_LOG"
-    fi
-    sleep 2
-done
-
-# Peg-in for the prediction validator (>= MIN_STAKE + fee)
-run_pegin "$L0_GENESIS_KEY" "$L1P_VALIDATOR_PUBKEY" "prediction" >/dev/null
-sleep 3
-
-# Peg-ins for the prediction chain's genesis wallet (same seed 0x01). Several
-# confirmed UTXOs so consecutive prediction tests each spend a fresh source.
-L1P_GENESIS_PEGIN_UTXOS="${L1P_GENESIS_PEGIN_UTXOS:-4}"
-for i in $(seq 1 "$L1P_GENESIS_PEGIN_UTXOS"); do
-    run_pegin "$L0_GENESIS_KEY" "$L0_GENESIS_PUBKEY" "prediction" >/dev/null
-    sleep 2
-done
-
-echo "Waiting for L1-prediction wrapped bc mints to confirm..."
-L1P_EXPECTED=$((1 + L1P_GENESIS_PEGIN_UTXOS))
-for i in $(seq 1 300); do
-    COUNT=$(pg_exec psql -U root -d $L1P_DB_NAME -p "$PG_INTERNAL_PORT" -t -A -c \
-        "SELECT count(*) FROM outputs o JOIN blocks b ON b.hash=o.blockhash WHERE b.confirmed AND o.tokenid='bc';" 2>/dev/null || echo "0")
-    if [ -n "$COUNT" ] && [ "${COUNT//[^0-9]/}" -ge "$L1P_EXPECTED" ]; then
-        echo "L1-prediction wrapped bc confirmed: $COUNT/$L1P_EXPECTED UTXOs"
-        break
-    fi
-    if [ $i -eq 300 ]; then
-        echo "WARNING: L1-prediction wrapped bc mints not confirmed after 900s (count=$COUNT), tail:"
-        tail -30 "$L1P_LOG"
-    fi
-    sleep 2
-done
-
-sleep 2
-if post_ok "$L1P_BASE/stakeDeposit" \
-    "{\"pubkey\":\"$L1P_VALIDATOR_PUBKEY\",\"amount\":\"32000000\"}"; then
-    echo "L1-prediction stake deposited (funded via vault peg-in)"
-else
-    echo "L1-prediction stake deposit failed"
-fi
-
-sleep 2
-if post_ok "$L1P_BASE/activateValidator" \
-    "{\"pubkey\":\"$L1P_VALIDATOR_PUBKEY\",\"epoch\":0}"; then
-    echo "L1-prediction validator activated"
-else
-    echo "L1-prediction validator activation failed"
-fi
-
-echo "Waiting for L1-prediction beacon production..."
-for i in $(seq 1 60); do
-    sleep 2
-    L1P_HEIGHT=$(pg_exec psql -U root -d $L1P_DB_NAME -p "$PG_INTERNAL_PORT" -t -A -c \
-        "SELECT max(height) FROM blocks WHERE blocktype <> 'BLOCKTYPE_INITIAL';" 2>/dev/null || echo "0")
-    if [ -n "$L1P_HEIGHT" ] && [ "$L1P_HEIGHT" -gt 0 ]; then
-        echo "L1-prediction beacon produced, height=$L1P_HEIGHT"
-        break
-    fi
-    if [ "$i" -eq 60 ]; then
-        echo "WARNING: L1-prediction beacon not produced after 180s, tail:"
-        tail -20 "$L1P_LOG"
-    fi
-done
-fi
-
 # Wait until the L0 beacon chain is STABLE before running token-creating tests.
 # A token block built on an early beacon parent can be orphaned when the beacon
 # chain still reorganises; once a few beacons have confirmed the chain is
@@ -894,9 +760,8 @@ if [ "$INFRA_ONLY" = "true" ]; then
     echo "============================================="
     echo "  INFRA RUNNING (Ctrl+C to stop)"
     echo "  L0   : http://127.0.0.1:$L0_PORT (log: $L0_LOG)"
-    echo "  L1   : http://127.0.0.1:$L1_PORT (log: $L1_LOG)"
-    echo "  L1P  : http://127.0.0.1:$L1P_PORT (log: $L1P_LOG)"
-    echo "  DB   : postgres:$PG_PORT db=$DB_NAME/$L1_DB_NAME/$L1P_DB_NAME"
+    echo "  L1   : http://127.0.0.1:$L1_PORT (log: $L1_LOG; order + prediction)"
+    echo "  DB   : postgres:$PG_PORT db=$DB_NAME/$L1_DB_NAME"
     echo "============================================="
     while true; do sleep 3600; done
 fi
@@ -913,7 +778,6 @@ mvn test -pl layer0-server \
     -Dtest="$TEST_CLASS" \
     -Dserver.url="$SERVER_URL" \
     -Dl1.url="$L1_URL" \
-    -Dl1p.url="$L1P_URL" \
     -Dbigtangle.stablecoin.e2e="${STABLECOIN_E2E:-false}" \
     $DB_ARGS \
     -Dsurefire.failIfNoSpecifiedTests=false

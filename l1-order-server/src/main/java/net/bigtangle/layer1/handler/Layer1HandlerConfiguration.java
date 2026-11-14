@@ -8,8 +8,12 @@ import org.springframework.context.annotation.Configuration;
 import net.bigtangle.bridge.BridgeConfiguration;
 import net.bigtangle.bridge.ChainIssuanceKey;
 import net.bigtangle.core.BlockType;
+import net.bigtangle.l1.prediction.handler.PredictionContractEventCancelHandler;
+import net.bigtangle.l1.prediction.handler.PredictionContractEventHandler;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.server.layer0.handler.TokenCreationHandler;
+import net.bigtangle.server.security.SecurityActionHandler;
+import net.bigtangle.server.security.SecurityClaimHandler;
 import net.bigtangle.server.service.base.ServiceBase;
 import net.bigtangle.server.stablecoin.StablecoinPolicyHandler;
 import net.bigtangle.server.stablecoin.StablecoinTransferHandler;
@@ -38,6 +42,14 @@ public class Layer1HandlerConfiguration {
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_TOKEN_CREATION, TokenCreationHandler::new);
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_STABLECOIN_POLICY, StablecoinPolicyHandler::new);
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_TRANSFER, StablecoinTransferHandler::new);
+		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_SECURITY_ACTION, SecurityActionHandler::new);
+		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_SECURITY_CLAIM, SecurityClaimHandler::new);
+		// Prediction-market contract events (create/split/merge/resolve/...)
+		// and their pre-resolution voids. The engine executes on this chain;
+		// the L1-prediction server was merged into this module.
+		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CONTRACT_EVENT, PredictionContractEventHandler::new);
+		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+				PredictionContractEventCancelHandler::new);
 		String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,
 				bridgeConfiguration.getIssuancePubKeyHex());
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CROSSTANGLE,

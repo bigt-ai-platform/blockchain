@@ -41,6 +41,8 @@ import net.bigtangle.core.OutputsMulti;
 import net.bigtangle.core.PayMultiSign;
 import net.bigtangle.core.PayMultiSignAddress;
 import net.bigtangle.core.Sha256Hash;
+import net.bigtangle.core.SecuritySnapshot;
+import net.bigtangle.core.SecurityEntitlement;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -53,6 +55,7 @@ import net.bigtangle.core.UTXO;
 import net.bigtangle.core.UserData;
 import net.bigtangle.core.Utils;
 import net.bigtangle.exception.BlockStoreException;
+import net.bigtangle.exception.UTXOProviderException;
 import net.bigtangle.exception.ProtocolException;
 import net.bigtangle.exception.VerificationException;
 import net.bigtangle.ordermatch.AVGMatchResult;
@@ -949,6 +952,180 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				}
 			}
 		}
+	}
+
+	@Override
+	public List<UserData> getUserDataListByBlocktype(int blocktype) throws BlockStoreException {
+		List<UserData> list = new ArrayList<>();
+		try (PreparedStatement preparedStatement = getConnection()
+				.prepareStatement("select blockhash, dataclassname, data, pubKey, blocktype from userdata where blocktype = ?")) {
+			preparedStatement.setLong(1, blocktype);
+			try (ResultSet resultSet = preparedStatement.executeQuery()) {
+				while (resultSet.next()) {
+					UserData userData = new UserData();
+					byte[] hash = resultSet.getBytes("blockhash");
+					userData.setBlockhash(hash == null ? null : Sha256Hash.wrap(hash));
+					userData.setData(resultSet.getBytes("data"));
+					userData.setDataclassname(resultSet.getString("dataclassname"));
+					userData.setPubKey(resultSet.getString("pubKey"));
+					userData.setBlocktype(resultSet.getLong("blocktype"));
+					list.add(userData);
+				}
+			}
+			return list;
+		} catch (SQLException ex) {
+			throw new BlockStoreException(ex);
+		}
+	}
+
+	@Override
+	public void insertSecuritySnapshot(SecuritySnapshot snapshot) throws BlockStoreException {
+		String sql = "INSERT INTO security_snapshot (actionid, tokenid, recordchainlength, blockhash, holdercount, "
+				+ "totalamount, merkleroot, registrarsignature, createdtime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+				+ "ON CONFLICT (actionid) DO NOTHING";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			s.setString(1, snapshot.getActionId());
+			s.setString(2, snapshot.getTokenId());
+			s.setLong(3, snapshot.getRecordChainlength());
+			s.setBytes(4, snapshot.getBlockHash() == null ? null : snapshot.getBlockHash().getBytes());
+			s.setLong(5, snapshot.getHolderCount());
+			s.setBytes(6, snapshot.getTotalAmount().toByteArray());
+			s.setString(7, snapshot.getMerkleRoot());
+			s.setString(8, snapshot.getRegistrarSignature());
+			s.setLong(9, snapshot.getCreatedTime());
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public SecuritySnapshot getSecuritySnapshot(String actionId) throws BlockStoreException {
+		String sql = "SELECT actionid, tokenid, recordchainlength, blockhash, holdercount, totalamount, merkleroot, "
+				+ "registrarsignature, createdtime FROM security_snapshot WHERE actionid = ?";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			s.setString(1, actionId);
+			try (ResultSet r = s.executeQuery()) {
+				if (!r.next()) {
+					return null;
+				}
+				SecuritySnapshot snapshot = new SecuritySnapshot();
+				snapshot.setActionId(r.getString("actionid"));
+				snapshot.setTokenId(r.getString("tokenid"));
+				snapshot.setRecordChainlength(r.getLong("recordchainlength"));
+				byte[] blockHash = r.getBytes("blockhash");
+				snapshot.setBlockHash(blockHash == null ? null : Sha256Hash.wrap(blockHash));
+				snapshot.setHolderCount(r.getLong("holdercount"));
+				snapshot.setTotalAmount(new BigInteger(r.getBytes("totalamount")));
+				snapshot.setMerkleRoot(r.getString("merkleroot"));
+				snapshot.setRegistrarSignature(r.getString("registrarsignature"));
+				snapshot.setCreatedTime(r.getLong("createdtime"));
+				return snapshot;
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void insertSecurityEntitlements(List<SecurityEntitlement> entitlements) throws BlockStoreException {
+		if (entitlements == null || entitlements.isEmpty()) {
+			return;
+		}
+		String sql = "INSERT INTO security_entitlement (actionid, addresshash, address, amount, proof, claimed, "
+				+ "claimblockhash, claimtxhash) VALUES (?, ?, ?, ?, ?, false, null, null) "
+				+ "ON CONFLICT (actionid, addresshash) DO NOTHING";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			for (SecurityEntitlement e : entitlements) {
+				s.setString(1, e.getActionId());
+				s.setString(2, e.getAddressHash());
+				s.setString(3, e.getAddress());
+				s.setBytes(4, e.getAmount().toByteArray());
+				s.setString(5, e.getProof());
+				s.addBatch();
+			}
+			s.executeBatch();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public List<SecurityEntitlement> getSecurityEntitlements(String actionId) throws BlockStoreException {
+		List<SecurityEntitlement> list = new ArrayList<>();
+		String sql = "SELECT actionid, addresshash, address, amount, proof, claimed, claimblockhash, claimtxhash "
+				+ "FROM security_entitlement WHERE actionid = ? ORDER BY addresshash";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			s.setString(1, actionId);
+			try (ResultSet r = s.executeQuery()) {
+				while (r.next()) {
+					list.add(readEntitlement(r));
+				}
+			}
+			return list;
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public SecurityEntitlement getSecurityEntitlement(String actionId, String addressHash)
+			throws BlockStoreException {
+		String sql = "SELECT actionid, addresshash, address, amount, proof, claimed, claimblockhash, claimtxhash "
+				+ "FROM security_entitlement WHERE actionid = ? AND addresshash = ?";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			s.setString(1, actionId);
+			s.setString(2, addressHash);
+			try (ResultSet r = s.executeQuery()) {
+				return r.next() ? readEntitlement(r) : null;
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void markSecurityEntitlementClaimed(String actionId, String addressHash, Sha256Hash claimBlockHash,
+			Sha256Hash claimTxHash) throws BlockStoreException {
+		String sql = "UPDATE security_entitlement SET claimed = true, claimblockhash = ?, claimtxhash = ? "
+				+ "WHERE actionid = ? AND addresshash = ?";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			s.setBytes(1, claimBlockHash == null ? null : claimBlockHash.getBytes());
+			s.setBytes(2, claimTxHash == null ? null : claimTxHash.getBytes());
+			s.setString(3, actionId);
+			s.setString(4, addressHash);
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void unmarkSecurityEntitlementClaimed(String actionId, String addressHash) throws BlockStoreException {
+		String sql = "UPDATE security_entitlement SET claimed = false, claimblockhash = null, claimtxhash = null "
+				+ "WHERE actionid = ? AND addresshash = ?";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			s.setString(1, actionId);
+			s.setString(2, addressHash);
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	private SecurityEntitlement readEntitlement(ResultSet r) throws SQLException {
+		SecurityEntitlement e = new SecurityEntitlement();
+		e.setActionId(r.getString("actionid"));
+		e.setAddressHash(r.getString("addresshash"));
+		e.setAddress(r.getString("address"));
+		e.setAmount(new BigInteger(r.getBytes("amount")));
+		e.setProof(r.getString("proof"));
+		e.setClaimed(r.getBoolean("claimed"));
+		byte[] blockHash = r.getBytes("claimblockhash");
+		e.setClaimBlockHash(blockHash == null ? null : Sha256Hash.wrap(blockHash));
+		byte[] txHash = r.getBytes("claimtxhash");
+		e.setClaimTxHash(txHash == null ? null : Sha256Hash.wrap(txHash));
+		return e;
 	}
 
 	@Override

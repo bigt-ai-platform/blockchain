@@ -1783,6 +1783,66 @@ public class Wallet extends WalletBase {
 		return tx;
 	}
 
+	/**
+	 * Build a signed {@code BLOCKTYPE_SECURITY_ACTION} transaction. The
+	 * transaction pays the normal BIG fee and carries the issuer/trustee
+	 * signature over the action payload + chain id. For an M-of-N authority,
+	 * merge the remaining {@link MultiSignBy} entries before submitting.
+	 */
+	public Transaction createSecurityActionTransaction(net.bigtangle.core.SecurityActionInfo action,
+			PQKey key, KeyParameter aesKey) throws Exception {
+		return createSecurityActionTransaction(action, key, aesKey, params.getChainId());
+	}
+
+	public Transaction createSecurityActionTransaction(net.bigtangle.core.SecurityActionInfo action,
+			PQKey key, KeyParameter aesKey, String chainId) throws Exception {
+		Transaction tx = new Transaction(params);
+		tx.setDataClassName(net.bigtangle.core.SecurityActionInfo.DATA_CLASS_NAME);
+		tx.setData(action.toByteArray());
+
+		if (Coin.FEE_DEFAULT.signum() > 0) {
+			Coin missing = new Coin(Coin.FEE_DEFAULT.getValue(), NetworkParameters.BIGTANGLE_TOKENID);
+			List<FreeStandingTransactionOutput> coinList = filterTokenid(NetworkParameters.BIGTANGLE_TOKENID,
+					calculateAllSpendCandidates(aesKey, false));
+			for (FreeStandingTransactionOutput co : coinList) {
+				if (missing.signum() <= 0) {
+					break;
+				}
+				tx.addInput(co.getUTXO().getBlockHash(), co);
+				tx.getInputs().get(tx.getInputs().size() - 1).getOutpoint().connectedOutput = co;
+				Coin value = co.getValue();
+				if (value.compareTo(missing) >= 0) {
+					Coin change = value.subtract(missing);
+					if (change.getValue().signum() > 0) {
+						tx.addOutput(change, getECKey(aesKey, co.getUTXO().getAddress()));
+					}
+					missing = new Coin(java.math.BigInteger.ZERO, NetworkParameters.BIGTANGLE_TOKENID);
+				} else {
+					missing = missing.subtract(value);
+				}
+			}
+			if (missing.signum() > 0) {
+				throw new InsufficientMoneyException("security action fee: " + missing);
+			}
+		}
+
+		Sha256Hash sighash = net.bigtangle.core.SecurityActionInfo.signingHash(chainId, action);
+		SignatureBundle signature = key.sign(sighash, aesKey);
+		MultiSignBy multiSignBy = new MultiSignBy();
+		multiSignBy.setTokenid(action.getTokenId());
+		multiSignBy.setTokenindex(0);
+		multiSignBy.setAddress(key.toAddress(params).toBase58());
+		multiSignBy.setPublickey(Utils.HEX.encode(key.getPubKey()));
+		multiSignBy.setSignature(Utils.HEX.encode(signature.serialize()));
+		tx.setDataSignature(Json.jsonmapper().writeValueAsBytes(
+				MultiSignByRequest.create(List.of(multiSignBy))));
+
+		if (Coin.FEE_DEFAULT.signum() > 0) {
+			signTransaction(tx, aesKey);
+		}
+		return tx;
+	}
+
 	public Block getBlock(String hashHex) throws IOException {
 
 		Map<String, Object> requestParam = new HashMap<>();

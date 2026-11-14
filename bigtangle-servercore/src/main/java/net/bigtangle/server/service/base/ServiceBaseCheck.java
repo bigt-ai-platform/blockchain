@@ -58,6 +58,7 @@ import net.bigtangle.core.TransactionInput;
 import net.bigtangle.core.TransactionOutPoint;
 import net.bigtangle.core.TransactionOutput;
 import net.bigtangle.core.UTXO;
+import net.bigtangle.core.SecurityProfile;
 import net.bigtangle.core.UtilGeneseBlock;
 import net.bigtangle.core.Utils;
 import net.bigtangle.exception.BlockStoreException;
@@ -661,6 +662,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		case BLOCKTYPE_CONTRACTEVENT_CANCEL:
 			break;
 		case BLOCKTYPE_STABLECOIN_POLICY:
+			break;
+		case BLOCKTYPE_SECURITY_ACTION:
+		case BLOCKTYPE_SECURITY_CLAIM:
 			break;
 		case BLOCKTYPE_EVM_DEPLOY:
 		case BLOCKTYPE_EVM_CALL: {
@@ -2194,6 +2198,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 		}
 
+		// Equity/bond tokens may only be created on a chain that accepts the
+		// typed security blocks, and their profile must be account-able.
+		if (!SecurityProfile.securityCreationAllowed(networkParameters, currentToken.getToken())
+				|| !SecurityProfile.isValidProfile(currentToken.getToken())) {
+			if (throwExceptions)
+				throw new InvalidTransactionDataException(
+						"Security token requires a chain/profile that supports security actions");
+			return SolidityState.getFailState();
+		}
+
 		// Check field correctness: amount
 		if (!currentToken.getToken().getAmount().equals(block.getTransactions().get(0).getOutputSum())) {
 		//	logger.debug("Incorrect amount field" + currentToken.getToken().getAmount() + " !="
@@ -2204,6 +2218,31 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				throw new InvalidTransactionDataException("Incorrect amount field" + currentToken.getToken().getAmount() + " !="
 					+ block.getTransactions().get(0).getOutputSum());
 				}
+		}
+
+		// Enforce the authorized-share/principal cap for security tokens. This
+		// is intentionally only applied to asset.class=equity|bond; ordinary
+		// tokens keep the existing behaviour.
+		if (SecurityProfile.isSecurityToken(currentToken.getToken()) && store != null) {
+			BigInteger authorized = SecurityProfile.authorizedAmount(currentToken.getToken());
+			BigInteger existing = BigInteger.ZERO;
+			try {
+				for (UTXO utxo : store.getOpenAllOutputs(currentToken.getToken().getTokenid())) {
+					if (utxo != null && utxo.getValue() != null) {
+						existing = existing.add(utxo.getValue().getValue());
+					}
+				}
+			} catch (Exception e) {
+				if (throwExceptions)
+					throw new InvalidTransactionDataException("Cannot compute security supply");
+				return SolidityState.getFailState();
+			}
+			if (authorized == null
+					|| existing.add(currentToken.getToken().getAmount()).compareTo(authorized) > 0) {
+				if (throwExceptions)
+					throw new InvalidTransactionDataException("Security issuance exceeds authorized amount");
+				return SolidityState.getFailState();
+			}
 		}
 
 		// Check all token issuance transaction outputs are actually of the
@@ -2755,6 +2794,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		case BLOCKTYPE_CONTRACTEVENT_CANCEL:
 			break;
 		case BLOCKTYPE_STABLECOIN_POLICY:
+			break;
+		case BLOCKTYPE_SECURITY_ACTION:
+		case BLOCKTYPE_SECURITY_CLAIM:
 			break;
 		case BLOCKTYPE_EVM_DEPLOY:
 		case BLOCKTYPE_EVM_CALL:

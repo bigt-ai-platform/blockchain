@@ -33,8 +33,8 @@ import net.bigtangle.wallet.FreeStandingTransactionOutput;
 import net.bigtangle.wallet.Wallet;
 
 /**
- * Remote IT for the L1-prediction chain (chainId {@code "prediction"},
- * port from {@code -Dl1p.url}, default 24088 — see remote.sh Step 7d/7e).
+ * Remote IT for prediction-market contracts on the L1-order chain
+ * ({@code -Dl1.url}, default 8086 — see remote.sh Step 7).
  *
  * <p>Exercises the full path unit tests cannot: contract-event submission
  * (action JSON in {@code ContractEventInfo.offerSystem}), mempool/solidity
@@ -57,8 +57,8 @@ public class RemotePredictionIT extends RemoteTestBase {
     private static final int COMMITTEE_SIZE = 3;
 
     public RemotePredictionIT() {
-        // All operations run against the L1-prediction server.
-        contextRoot = System.getProperty("l1p.url", "http://localhost:24088/");
+        // Prediction markets run on the L1-order node.
+        contextRoot = l1Url;
     }
 
     private static PQKey fixedKey(byte seed) {
@@ -102,7 +102,7 @@ public class RemotePredictionIT extends RemoteTestBase {
         //    constraints, so checkContractBase stays permissive).
         long resolutionTimeSec = System.currentTimeMillis() / 1000 + 7 * 24 * 3600;
         createPredictionContract(contractKey, contractId, yesId, noId, resolutionTimeSec);
-        assertNotNull(waitForToken(contractId, 60), "contract token should exist on the prediction chain");
+        assertNotNull(waitForToken(contractId, 60), "contract token should exist on the order chain");
 
         // 3. create: escrow the pre-minted S YES + S NO into the vault.
         Map<String, BigInteger> createBurns = new LinkedHashMap<>();

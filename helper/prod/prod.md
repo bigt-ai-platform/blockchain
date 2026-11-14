@@ -816,30 +816,31 @@ readiness, HTTPS, catch-up, and finalized-root agreement.
   `hk1004.bigt.ai=ubuntu`) and prefixes non-root remote commands with
   `sudo -n`, matching `prod-social.sh`; without it, the rolling pre-read and
   agreement gates could not reach hk1004 as root.
-- The prediction chain is configured in `prod-prediction.sh` but has no
-  running containers (`status` reports `container=missing`); it was not part
-  of this rollout. Deploying it remains a separate first-deploy operation
-  with validator keys, genesis funding, and Kafka topics.
+- The prediction chain had no running containers at the time of this rollout
+  (`status` reports `container=missing`); it was not part of it. It has since
+  been merged into the order chain, so `prod-prediction.sh` is retired.
 
 #### Three-site chain topology (2026-10-24)
 
 `helper/prod/topology.env` is required by `prod.sh`, `prod-order.sh`,
-`prod-prediction.sh`, `prod-social.sh`, and `upgrade.sh`. It defines one node
-per chain on s1001, one on s2001, and one on the chain-specific HK host:
+`prod-social.sh`, and `upgrade.sh`. It defines one node per chain on s1001,
+one on s2001, and one on the chain-specific HK host:
 
 | Chain | s1001 | s2001 | HK |
 |---|---|---|---|
 | L0 | eu1 | eu2 | hk1003 (`hk1.bigtangle.org`) |
 | ORDER | ordereu1 | ordereu2 | hk1004 (`orderhk1.bigtangle.org`) |
 | SOCIAL | socialeu1 | socialeu2 | hk1004 (`socialhk1.bigtangle.org`) |
-| PREDICTION | predicteu1 | predicteu2 | hk1002 (`predicthk1.bigtangle.org`) |
+
+Prediction markets run on the ORDER chain; the former `l1-prediction-server`
+module was merged into `l1-order-server`.
 
 The file also pins per-node containers, API ports, database names, PostgreSQL
 containers, and P2P/gossip ports. `SSH_USER_MAP` maps hk1001/hk1004 to
 `ubuntu`; they run privileged commands through `sudo -n`. hk1002/hk1003 use
 root. The scripts fail fast if `topology.env` is missing.
 
-`prod.sh`, `prod-order.sh`, `prod-prediction.sh`, and `prod-social.sh` expose
+`prod.sh`, `prod-order.sh`, and `prod-social.sh` expose
 `key IDX KEYFILE PASSFILE` to stage one node's validator keystore and password
 file at `/data/<container>-keystore.{json,pass}` (uid 10001, mode 400) without
 starting the container.

@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+# prod-prediction.sh — retired.
+#
+# The l1-prediction-server module was merged into l1-order-server: prediction
+# markets now run on the ordermatch chain. This script is kept only as a
+# historical reference and refuses to run.
+echo "prod-prediction.sh is retired: l1-prediction-server was merged into l1-order-server" >&2
+exit 1
+#
+# Original header follows.
+#
 # prod-prediction.sh — deploy l1-prediction-server on s1001 + s2001 (bigt.ai).
 #
 # One container per host (--network host), each with its own prediction-chain

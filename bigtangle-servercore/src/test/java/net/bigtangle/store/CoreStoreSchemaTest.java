@@ -12,7 +12,8 @@ import net.bigtangle.params.TestParams;
 /**
  * Verifies the concrete layer store classes produce the right DDL: the CORE
  * store used by Layer 0 must not create contract/EVM tables, while the CONTRACT
- * store must.
+ * store must, and the ORDER store (which now also hosts prediction markets)
+ * creates the contract tables too.
  */
 public class CoreStoreSchemaTest {
 
@@ -55,11 +56,12 @@ public class CoreStoreSchemaTest {
     }
 
     @Test
-    public void orderStoreIncludesOrderTablesExcludesContractTables() {
+    public void orderStoreIncludesOrderAndContractTables() {
         String ddl = orderDdl();
         assertTrue(ddl.contains("CREATE TABLE orders"), "order store must create orders");
-        assertFalse(ddl.contains("contractevent"), "order store must not create contractevent");
-        assertFalse(ddl.contains("evm_receipt"), "order store must not create evm_receipt");
+        // The prediction-market engine was merged into l1-order.
+        assertTrue(ddl.contains("CREATE TABLE contractevent"), "order store must create contractevent");
+        assertTrue(ddl.contains("CREATE TABLE contractresult"), "order store must create contractresult");
     }
 
     @Test

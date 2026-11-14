@@ -167,6 +167,8 @@ public class ServiceBaseConnect extends ServiceBaseConfirmation
 			connectContractEvent(block, blockStore);
 		case BLOCKTYPE_EVM_DEPLOY:
 		case BLOCKTYPE_EVM_CALL:
+		case BLOCKTYPE_SECURITY_ACTION:
+		case BLOCKTYPE_SECURITY_CLAIM:
 			break;
 		default:
 			break;

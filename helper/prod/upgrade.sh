@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # upgrade.sh — rolling, zero-downtime upgrade of the prod chains.
 #
-# Upgrades L0 (prod.sh), ordermatch (prod-order.sh), SOCIAL (prod-social.sh)
-# and prediction (prod-prediction.sh) to a pinned image tag, ONE NODE AT A
-# TIME. At most one node per chain is ever restarting, so every chain keeps
-# serving while its nodes roll forward:
-#   L0 / order / prediction  nodes restart in listed order (eu1 → eu2 → eu3, …).
+# Upgrades L0 (prod.sh), ordermatch (prod-order.sh) and SOCIAL
+# (prod-social.sh) to a pinned image tag, ONE NODE AT A TIME. At most one
+# node per chain is ever restarting, so every chain keeps serving while its
+# nodes roll forward:
+#   L0 / order   nodes restart in listed order (eu1 → eu2 → eu3, …).
 #   SOCIAL       nodes restart in REVERSE order, so attest-only nodes go
 #                first and the single proposer (index 0 by default) last.
 #
@@ -31,12 +31,11 @@
 #
 # Usage:
 #   upgrade.sh [--yes] [--dry-run] [chain ...]
-#     chain ∈ {l0, order, social, prediction}; default is all four, in that
-#     order.
+#     chain ∈ {l0, order, social}; default is all three, in that order.
 #     --dry-run prints the plan (chains, tags, node order) and exits.
 #
-# Env: IMAGE_TAG (all chains) or L0_TAG / ORDER_TAG / SOCIAL_TAG /
-# PREDICTION_TAG (per-chain, wins over IMAGE_TAG), each defaulting to the
+# Env: IMAGE_TAG (all chains) or L0_TAG / ORDER_TAG / SOCIAL_TAG
+# (per-chain, wins over IMAGE_TAG), each defaulting to the
 # latest numeric GH container tag for its image (needs the gh CLI; export
 # explicit tags without it);
 # SSH_USER SSH_OPTS SSH_USER_MAP JUMP_HOST (same defaults as the prod scripts);
@@ -46,11 +45,8 @@
 #   intentionally run without validator keys);
 # POS_DUTY (L0 only — when false, L0 validator keys are not required).
 #
-# Per-chain validator keys are read from POS_VALIDATOR_KEY(S)/KEYFILE(S) for
-# l0/order/social and from PREDICTION_VALIDATOR_KEY(S)/KEYFILE(S) for the
-# prediction chain (so the two key CSVs never collide when several chains are
-# rolled in one run); the container env var the servers read is always
-# POS_VALIDATOR_KEY.
+# Per-chain validator keys are read from POS_VALIDATOR_KEY(S)/KEYFILE(S); the
+# container env var the servers read is always POS_VALIDATOR_KEY.
 #
 # Deploy/upgrade separation: an upgrade needs NO secrets on the workstation.
 # up-one reuses the live container's validator key (hex or keystore mounts),
@@ -139,7 +135,7 @@ node_json() { # $1=host $2=port → raw getChainNumber body (via host loopback)
 }
 
 # $1=json → "cl fin root" (fin/root are NA when the chain exposes no finality,
-# e.g. L1 order/prediction; empty when unparseable)
+# e.g. an L1 order node; empty when unparseable)
 parse_heights() {
     python3 -c '
 import sys, json, base64
@@ -164,7 +160,7 @@ try:
         root = f
     if cl is None:
         raise ValueError("incomplete")
-    # L1 chains (e.g. order/prediction) expose no finalized height/root; mark
+    # L1 chains (e.g. order) expose no finalized height/root; mark
     # them NA so callers can roll those chains on chainlength progress alone.
     finv = int(fin) if fin is not None else "NA"
     rootv = root if root else "NA"
@@ -256,9 +252,8 @@ upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
         return 0
     fi
     log "${label}: pre cl=${pre_cl} fin=${pre_fin}; restarting on ${image}:${tag}"
-    # Per-chain validator-key env namespace (see header): PREDICTION_VALIDATOR_*
-    # for the prediction chain, POS_VALIDATOR_* otherwise. The live container
-    # env var the servers read is always POS_VALIDATOR_KEY / POS_VALIDATORKEYFILE.
+    # The live container env var the servers read is always
+    # POS_VALIDATOR_KEY / POS_VALIDATORKEYFILE.
     local kp="${KEY_PREFIX:-POS_VALIDATOR}" ev_key ev_keys ev_kf ev_kfs
     eval "ev_key=\${${kp}_KEY:-}"
     eval "ev_keys=\${${kp}_KEYS:-}"
@@ -315,7 +310,7 @@ check_agreement() { # $1=script $2=label — one mesh, one finalized root
     na="$(printf '%b' "$roots" | awk '{print $1}' | grep -c '^NA$' || true)"
     if [ "$na" -eq "$total" ]; then
         EXPECTED_ROOT="NA"
-        log "WARN ${label}: chain exposes no finalized root (e.g. L1 prediction) — skipping finalized-root gate; verify chain progress manually"
+        log "WARN ${label}: chain exposes no finalized root (e.g. an L1 chain) — skipping finalized-root gate; verify chain progress manually"
         return 0
     fi
     if [ "$na" -gt 0 ]; then
@@ -335,10 +330,8 @@ check_agreement() { # $1=script $2=label — one mesh, one finalized root
 upgrade_chain() { # $1=chain $2=script $3=tag $4=order (asc|desc)
     local chain="$1" script="$2" tag="$3" order="$4"
     log "=== chain ${chain} → ${tag} (${order}ending node order)"
-    # Validator-key env namespace for this chain (prediction uses its own so a
-    # combined run can't feed order's parallel CSV into prod-prediction.sh).
     CURRENT_CHAIN="$chain"
-    if [ "$chain" = "prediction" ]; then KEY_PREFIX="PREDICTION_VALIDATOR"; else KEY_PREFIX="POS_VALIDATOR"; fi
+    KEY_PREFIX="POS_VALIDATOR"
     local need_keys=true
     if [ "${ALLOW_NO_VALIDATOR:-false}" = "true" ]; then
         need_keys=false
@@ -382,24 +375,24 @@ for arg in "$@"; do
     case "$arg" in
         --yes) YES=true ;;
         --dry-run) DRY_RUN=true ;;
-        l0 | order | social | prediction) CHAINS+=("$arg") ;;
+        l0 | order | social) CHAINS+=("$arg") ;;
         -h | --help) awk 'NR>=2 && /^set -euo pipefail/{exit} NR>=2' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) die "unknown argument '${arg}' (want --yes, --dry-run, or a chain: l0, order, social, prediction)" ;;
+        *) die "unknown argument '${arg}' (want --yes, --dry-run, or a chain: l0, order, social)" ;;
     esac
 done
-[ "${#CHAINS[@]}" -gt 0 ] || CHAINS=(l0 order social prediction)
+[ "${#CHAINS[@]}" -gt 0 ] || CHAINS=(l0 order social)
 # Canonical order, deduplicated (a repeated chain would otherwise roll twice).
 ordered=()
-for c in l0 order social prediction; do
+for c in l0 order social; do
     for x in "${CHAINS[@]}"; do
         if [ "$x" = "$c" ]; then ordered+=("$c"); break; fi
     done
 done
 CHAINS=("${ordered[@]}")
 
-declare -A SCRIPT_FOR=([l0]="${PROD_DIR}/prod.sh" [order]="${PROD_DIR}/prod-order.sh" [social]="${PROD_DIR}/prod-social.sh" [prediction]="${PROD_DIR}/prod-prediction.sh")
-declare -A ORDER_FOR=([l0]="asc" [order]="asc" [social]="desc" [prediction]="asc")
-declare -A TAGENV_FOR=([l0]="L0_TAG" [order]="ORDER_TAG" [social]="SOCIAL_TAG" [prediction]="PREDICTION_TAG")
+declare -A SCRIPT_FOR=([l0]="${PROD_DIR}/prod.sh" [order]="${PROD_DIR}/prod-order.sh" [social]="${PROD_DIR}/prod-social.sh")
+declare -A ORDER_FOR=([l0]="asc" [order]="asc" [social]="desc")
+declare -A TAGENV_FOR=([l0]="L0_TAG" [order]="ORDER_TAG" [social]="SOCIAL_TAG")
 
 # Resolve every tag up front so a mid-rollout surprise is impossible.
 declare -A TAG_FOR=()

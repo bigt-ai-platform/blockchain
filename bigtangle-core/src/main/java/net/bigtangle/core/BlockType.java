@@ -29,7 +29,9 @@ public enum BlockType {
 	BLOCKTYPE_NFT(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false), // NFT creation / user data
 	BLOCKTYPE_EVM_DEPLOY(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false), // EVM contract creation
 	BLOCKTYPE_EVM_CALL(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false), // EVM contract call / deposit / withdraw
-	BLOCKTYPE_STABLECOIN_POLICY(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false); // stablecoin allow/deny policy
+	BLOCKTYPE_STABLECOIN_POLICY(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false), // stablecoin allow/deny policy
+	BLOCKTYPE_SECURITY_ACTION(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false), // equity/bond corporate action
+	BLOCKTYPE_SECURITY_CLAIM(false, NetworkParameters.MAX_DEFAULT_BLOCK_SIZE, false); // equity/bond entitlement claim
 
 	private final boolean allowCoinbaseTransaction;
 	private final int maxSize;

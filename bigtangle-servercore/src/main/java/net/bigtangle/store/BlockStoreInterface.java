@@ -127,6 +127,27 @@ public interface BlockStoreInterface {
 
 	List<UTXO> getOpenAllOutputs(String tokenid) throws UTXOProviderException;
 
+	/** Confirmed outputs of a token that were unspent as of a reward chainlength. */
+	List<UTXO> getOutputsAsOf(String tokenid, long chainlength) throws UTXOProviderException;
+
+	void insertSecuritySnapshot(net.bigtangle.core.SecuritySnapshot snapshot) throws BlockStoreException;
+
+	net.bigtangle.core.SecuritySnapshot getSecuritySnapshot(String actionId) throws BlockStoreException;
+
+	void insertSecurityEntitlements(List<net.bigtangle.core.SecurityEntitlement> entitlements)
+			throws BlockStoreException;
+
+	List<net.bigtangle.core.SecurityEntitlement> getSecurityEntitlements(String actionId)
+			throws BlockStoreException;
+
+	net.bigtangle.core.SecurityEntitlement getSecurityEntitlement(String actionId, String addressHash)
+			throws BlockStoreException;
+
+	void markSecurityEntitlementClaimed(String actionId, String addressHash, Sha256Hash claimBlockHash,
+			Sha256Hash claimTxHash) throws BlockStoreException;
+
+	void unmarkSecurityEntitlementClaimed(String actionId, String addressHash) throws BlockStoreException;
+
 	boolean getOutputConfirmation(Sha256Hash blockHash, Sha256Hash hash, long index) throws BlockStoreException;
 
 	/** True when the given block is marked confirmed (blocks.confirmed). */
@@ -501,6 +522,9 @@ public interface BlockStoreInterface {
 	List<UserData> getUserDataListWithBlocktypePubKeyList(int blocktype, List<String> pubKeyList)
 			throws BlockStoreException;
 
+	/** All user-data rows for a block type (used by typed security blocks). */
+	List<UserData> getUserDataListByBlocktype(int blocktype) throws BlockStoreException;
+
 	byte[] getSettingValue(String name) throws BlockStoreException;
 
 	Token getCalMaxTokenIndex(String tokenid) throws BlockStoreException;
@@ -860,19 +884,24 @@ public interface BlockStoreInterface {
 
 	/** True when this store owns the contract/EVM tables. */
 	default boolean hasContractDomain() {
-		return getStoreDomain() == StoreDomain.CONTRACT || getStoreDomain() == StoreDomain.PREDICTION
-				|| getStoreDomain() == StoreDomain.ALL;
+		return getStoreDomain() == StoreDomain.CONTRACT || getStoreDomain() == StoreDomain.ORDER
+				|| getStoreDomain() == StoreDomain.PREDICTION || getStoreDomain() == StoreDomain.ALL;
 	}
 
 	/** Which domain's tables a store is provisioned with. */
 	enum StoreDomain {
 		/** Layer 0 / core chain tables only (blocks, UTXO, token, stake, ...). */
 		CORE,
-		/** Core + order-matching tables (l1-order). */
+		/**
+		 * Core + order-matching + contract tables (l1-order). The prediction
+		 * market engine was merged into l1-order, so its contract tables are
+		 * provisioned here as well.
+		 */
 		ORDER,
 		/** Core + contract/EVM tables (l1-contract). */
 		CONTRACT,
-		/** Core + order-matching + contract tables (l1-prediction). */
+		/** @deprecated l1-prediction was merged into l1-order; use {@link #ORDER}. */
+		@Deprecated
 		PREDICTION,
 		/** All domains (legacy full store). */
 		ALL

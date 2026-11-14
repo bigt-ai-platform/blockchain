@@ -12,8 +12,9 @@ import net.bigtangle.params.TestParams;
 
 /**
  * Verifies the per-layer store split: a Layer-0 (CORE) store must not create
- * order-matching / contract tables, an ORDER store must not create contract
- * tables, and a CONTRACT store must not create order tables.
+ * contract tables, an ORDER store creates both order-matching and contract
+ * tables (the prediction engine runs on l1-order), and a CONTRACT store must
+ * not create order tables.
  *
  * <p>Asserts on the DDL each domain store produces (the mechanism that stops
  * Layer 0 from provisioning order/contract tables). Runs without a database.
@@ -60,12 +61,14 @@ public class StoreDomainTest {
     }
 
     @Test
-    public void testOrderStoreHasNoContractTables() {
+    public void testOrderStoreHasOrderAndContractTables() {
         String all = allDdl(BlockStoreInterface.StoreDomain.ORDER);
         assertTrue(all.contains(ORDER_TABLE), "order store must create orders");
         assertTrue(all.contains(MATCHING_TABLE), "order store must create matching");
-        assertFalse(all.contains(CONTRACT_EVENT_TABLE), "order store must not create contractevent");
-        assertFalse(all.contains(EVM_RECEIPT_TABLE), "order store must not create evm_receipt");
+        // The prediction-market engine was merged into l1-order, so its
+        // contract tables are provisioned on the order domain too.
+        assertTrue(all.contains(CONTRACT_EVENT_TABLE), "order store must create contractevent");
+        assertTrue(all.contains(CONTRACT_RESULT_TABLE), "order store must create contractresult");
     }
 
     @Test
