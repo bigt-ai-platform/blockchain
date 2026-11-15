@@ -208,9 +208,17 @@ and configured validator key.
 ### 4.4 Slashing / exit
 
 `BLOCKTYPE_SLASHING` (misbehaviour proof) and `BLOCKTYPE_EXIT` (voluntary
-withdrawal) are allowed on L0 and every L1. Slashing burns a fraction of the
-validator's bond (`amount/32`, see `StakeService`); `SlashingService` reports
-equivocation (conflicting votes from the same validator). The withdrawal delay
+withdrawal) are allowed on L0 and every L1. Slashing burns a **correlation-scaled**
+fraction of the validator's bond — `max(bond/16, 3 × slashedStakeInWindow /
+totalEffectiveStake)`, capped at the whole bond (see
+`StakeService.slashingPenalty`), so a lone misbehaving validator pays the 1/16
+floor while a coordinated set at the 1/3 threshold loses everything. The
+residual bond is refunded as a reorg-aware store-level UTXO that stays **locked
+until the withdrawal delay** (refund-lock record + the bonded-output spend
+guard), which is what makes the exit forced rather than nominal. Both the
+schedule and the lock are gated by the consensus parameter
+`pos.correlationSlashingActivationEpoch`. `SlashingService` reports equivocation
+(conflicting votes from the same validator). The withdrawal delay
 is defined in slots (`WITHDRAWAL_DELAY_SLOTS` ≈ 256 epochs × 32 slots) and
 converted to epochs per network via `withdrawalDelayEpochs(slotsPerEpoch)`.
 

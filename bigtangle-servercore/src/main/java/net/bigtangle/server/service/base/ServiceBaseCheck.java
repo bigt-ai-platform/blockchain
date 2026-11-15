@@ -345,7 +345,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					allInputTx.add(in.getOutpoint());
 					String bondKey = in.getOutpoint().getBlockHash().toString()
 							+ ":" + in.getOutpoint().getTxHash().toString();
-					if (in.getOutpoint().getIndex() == 0 && checkedBondedOutputs.add(bondKey)) {
+					long inIndex = in.getOutpoint().getIndex();
+					// Index 0 is the bonded deposit itself; the slashing refund
+					// mint sits at SLASHING_REFUND_OUTPUT_INDEX and is registered
+					// in the stake table too, so a slashed validator cannot spend
+					// its residual bond before the withdrawal delay (forced exit).
+					if ((inIndex == 0 || inIndex == net.bigtangle.server.service.StakeService.SLASHING_REFUND_OUTPUT_INDEX)
+							&& checkedBondedOutputs.add(bondKey)) {
 						try {
 							net.bigtangle.core.StakeRecord bonded = store.getStakeDepositByOutput(
 									in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash());
@@ -1312,7 +1318,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	private boolean bootstrapProposerOk(BlockStoreInterface store, net.bigtangle.core.SlotData sd) {
 		try {
 			for (net.bigtangle.core.StakeRecord dep : store.getAllStakeDeposits()) {
-				if (dep == null || dep.getPubkey() == null) {
+				if (dep == null || dep.getPubkey() == null || dep.isRefundLock()) {
 					continue;
 				}
 				if (verifySlotDataSignature(dep.getPubkey(), sd)) {
@@ -1515,6 +1521,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			long __depStart = System.currentTimeMillis();
 			java.util.Set<String> depositorAddresses = new java.util.HashSet<>();
 			for (net.bigtangle.core.StakeRecord v : store.getAllStakeDeposits()) {
+				if (v.isRefundLock()) {
+					continue; // a refund lock is not a depositor
+				}
 				depositorAddresses.add(net.bigtangle.core.Address
 						.fromHash160(networkParameters, Utils.sha256hash160(v.getPubkey())).toBase58());
 			}

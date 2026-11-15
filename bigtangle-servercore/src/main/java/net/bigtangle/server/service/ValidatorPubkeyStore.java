@@ -50,6 +50,9 @@ public class ValidatorPubkeyStore {
                 return key;
             }
             for (StakeRecord s : store.getAllStakeDeposits()) {
+                if (s.isRefundLock()) {
+                    continue;
+                }
                 if (java.util.Arrays.equals(Utils.sha256hash160(s.getPubkey()), hash160)) {
                     remember(s.getPubkey(), store);
                     return s.getPubkey();

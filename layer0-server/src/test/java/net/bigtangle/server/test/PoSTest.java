@@ -73,6 +73,9 @@ public class PoSTest extends AbstractIntegrationTest {
     @Autowired
     private net.bigtangle.server.service.ValidatorDutyService validatorDutyService;
 
+    @Autowired
+    private net.bigtangle.server.config.ServerConfiguration serverConfiguration;
+
     private PQKey validatorKey;
 
     @Override
@@ -712,11 +715,10 @@ public class PoSTest extends AbstractIntegrationTest {
     }
 
     @Test
-    public void testGradedSlashingMintsRefund() throws Exception {
-        // Graded slashing (Ethereum 1/32 penalty): the bonded output is burned,
-        // but amount - amount/32 is minted back to the slashed validator as a
-        // store-level refund UTXO keyed to the slashing block. Net burn = 1/32,
-        // not 100%.
+    public void testSoloValidatorSlashBurnsWholeBond() throws Exception {
+        // Correlation penalty: a validator that IS the entire active set is, by
+        // definition, 100% of the correlated slashed stake (3 x 1 = 3, capped at
+        // 1), so the whole bond is burned and no refund is minted.
         StakeRecord seeded = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
                 validatorKey.getPubKeyHash());
         seeded.setBlockHash(Sha256Hash.of("stakeblock".getBytes()));
@@ -724,6 +726,108 @@ public class PoSTest extends AbstractIntegrationTest {
         store.saveStakeDeposit(seeded);
         stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
 
+        Block slashBlock = buildSlashBlockFor(validatorKey);
+        stakeService.applySlashingBlock(slashBlock, store);
+
+        assertTrue(store.getStakeDeposit(validatorKey.getPubKey()).isSlashed());
+
+        Sha256Hash mintHash = slashBlock.getTransactions().get(0).getHash();
+        assertNull(store.getTransactionOutput(slashBlock.getHash(), mintHash,
+                StakeService.SLASHING_REFUND_OUTPUT_INDEX),
+                "a fully correlated slash burns the bond: nothing is refunded");
+        assertNull(store.getStakeDeposit(mintHash.getBytes()),
+                "no refund lock is created when there is nothing to lock");
+    }
+
+    @Test
+    public void testUncorrelatedSlashPaysFloorAndLocksRefund() throws Exception {
+        // With 49 active validators one slash is 3/49 = 6.12% of the stake,
+        // below the 1/16 floor, so only the floor is burned and the rest is
+        // refunded -- but locked until the withdrawal delay (forced exit).
+        StakeRecord seeded = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
+                validatorKey.getPubKeyHash());
+        seeded.setBlockHash(Sha256Hash.of("stakeblock".getBytes()));
+        seeded.setTxHash(Sha256Hash.of("staketx".getBytes()));
+        store.saveStakeDeposit(seeded);
+        stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
+        for (int i = 0; i < 48; i++) {
+            StakeRecord other = new StakeRecord(
+                    Sha256Hash.of(("other-validator-" + i).getBytes()).getBytes(),
+                    StakeService.MIN_STAKE,
+                    Sha256Hash.of(("other-creds-" + i).getBytes()).getBytes());
+            other.setActivatedEpoch(0);
+            store.saveStakeDeposit(other);
+        }
+
+        Block slashBlock = buildSlashBlockFor(validatorKey);
+        stakeService.applySlashingBlock(slashBlock, store);
+
+        assertTrue(store.getStakeDeposit(validatorKey.getPubKey()).isSlashed());
+
+        Sha256Hash mintHash = slashBlock.getTransactions().get(0).getHash();
+        UTXO refund = store.getTransactionOutput(slashBlock.getHash(), mintHash,
+                StakeService.SLASHING_REFUND_OUTPUT_INDEX);
+        assertNotNull(refund, "an uncorrelated slash refunds the bond minus the floor");
+        BigInteger floor = StakeService.MIN_STAKE
+                .divide(BigInteger.valueOf(StakeService.SLASH_PENALTY_DIVISOR));
+        assertEquals(StakeService.MIN_STAKE.subtract(floor), refund.getValue().getValue(),
+                "the 1/16 floor is burned, the remainder is refunded");
+
+        // Forced exit: the refund is unspendable until the withdrawal delay.
+        StakeRecord lock = store.getStakeDeposit(mintHash.getBytes());
+        assertNotNull(lock, "the refund must be registered as a lock row");
+        assertTrue(lock.isSlashed());
+        assertTrue(lock.getWithdrawableEpoch() < 0,
+                "the refund lock's withdrawable epoch is fixed at confirmation");
+
+        stakeService.applySlashingConfirmed(slashBlock, 10, store);
+        long withdrawable = 10 + StakeService.withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch());
+        assertEquals(withdrawable, store.getStakeDeposit(mintHash.getBytes()).getWithdrawableEpoch());
+
+        stakeService.processWithdrawals(0, store);
+        assertNotNull(store.getStakeDeposit(mintHash.getBytes()),
+                "the refund stays locked before the withdrawal delay elapses");
+        stakeService.processWithdrawals(withdrawable, store);
+        assertNull(store.getStakeDeposit(mintHash.getBytes()),
+                "the withdrawal releases the refund lock, making the UTXO spendable");
+    }
+
+    @Test
+    public void testLegacySlashBeforeActivationIsUnchanged() throws Exception {
+        // A slashing block that PRECEDES the activation epoch (i.e. history
+        // replayed on an upgraded node) must behave exactly like the old code:
+        // the 1/16 floor is burned, the refund is minted, and NO refund lock is
+        // created -- so refunds the chain already made spendable are not frozen.
+        long previous = serverConfiguration.getCorrelationSlashingActivationEpoch();
+        serverConfiguration.setCorrelationSlashingActivationEpoch(Long.MAX_VALUE);
+        try {
+            StakeRecord seeded = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
+                    validatorKey.getPubKeyHash());
+            seeded.setBlockHash(Sha256Hash.of("stakeblock".getBytes()));
+            seeded.setTxHash(Sha256Hash.of("staketx".getBytes()));
+            store.saveStakeDeposit(seeded);
+            stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
+
+            Block slashBlock = buildSlashBlockFor(validatorKey);
+            stakeService.applySlashingBlock(slashBlock, store);
+
+            Sha256Hash mintHash = slashBlock.getTransactions().get(0).getHash();
+            UTXO refund = store.getTransactionOutput(slashBlock.getHash(), mintHash,
+                    StakeService.SLASHING_REFUND_OUTPUT_INDEX);
+            assertNotNull(refund, "the legacy path still mints the refund");
+            BigInteger floor = StakeService.MIN_STAKE
+                    .divide(BigInteger.valueOf(StakeService.SLASH_PENALTY_DIVISOR));
+            assertEquals(StakeService.MIN_STAKE.subtract(floor), refund.getValue().getValue(),
+                    "the legacy path burns exactly the 1/16 floor, even for a solo validator");
+            assertNull(store.getStakeDeposit(mintHash.getBytes()),
+                    "no refund lock is created before the activation epoch");
+        } finally {
+            serverConfiguration.setCorrelationSlashingActivationEpoch(previous);
+        }
+    }
+
+    /** A consensus SLASHING block (double vote) for {@code key}, parented on the confirmed head. */
+    private Block buildSlashBlockFor(PQKey key) throws Exception {
         makeRewardBlock();
         mcmcService.update(store);
         blockGraph.confirmDo(store);
@@ -731,17 +835,15 @@ public class PoSTest extends AbstractIntegrationTest {
         AttestationData att1 = new AttestationData();
         att1.setSlot(5);
         att1.setBeaconBlockHash(Sha256Hash.of("headA".getBytes()));
-        att1.setValidatorPubkey(validatorKey.getPubKey());
-        signAttestation(validatorKey, att1);
+        att1.setValidatorPubkey(key.getPubKey());
+        signAttestation(key, att1);
 
         AttestationData att2 = new AttestationData();
         att2.setSlot(5);
         att2.setBeaconBlockHash(Sha256Hash.of("headB".getBytes()));
-        att2.setValidatorPubkey(validatorKey.getPubKey());
-        signAttestation(validatorKey, att2);
+        att2.setValidatorPubkey(key.getPubKey());
+        signAttestation(key, att2);
 
-        // Build the consensus SLASHING block directly (mirrors
-        // submitSlashing) so the block reference is in scope.
         TXReward maxReward = store.getMaxConfirmedReward();
         Block head = store.get(maxReward.getBlockHash());
         Block slashBlock = Block.createBlock(networkParameters, head, head);
@@ -751,21 +853,7 @@ public class PoSTest extends AbstractIntegrationTest {
         tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of(
                 "attestation1", att1, "attestation2", att2)));
         slashBlock.addTransaction(tx);
-
-        stakeService.applySlashingBlock(slashBlock, store);
-
-        StakeRecord slashed = store.getStakeDeposit(validatorKey.getPubKey());
-        assertTrue(slashed.isSlashed());
-
-        Sha256Hash mintHash = slashBlock.getTransactions().get(0).getHash();
-        UTXO refund = store.getTransactionOutput(slashBlock.getHash(), mintHash, 1);
-        assertNotNull(refund, "a refund UTXO must be minted for the slashed bond");
-        BigInteger expected = StakeService.MIN_STAKE
-                .subtract(StakeService.MIN_STAKE.divide(BigInteger.valueOf(StakeService.SLASH_PENALTY_DIVISOR)));
-        assertEquals(expected, refund.getValue().getValue(),
-                "refund = amount - amount/32 (net burn is exactly 1/32)");
-        assertEquals(slashBlock.getHash(), refund.getBlockHash(),
-                "the refund is keyed to the slashing block");
+        return slashBlock;
     }
 
     @Test

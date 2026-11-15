@@ -465,7 +465,7 @@ public class ValidatorDutyService {
             String myPk = Utils.HEX.encode(validatorKey.getPubKey());
             String minPk = null;
             for (StakeRecord r : store.getAllStakeDeposits()) {
-                if (r == null || r.getPubkey() == null) {
+                if (r == null || r.getPubkey() == null || r.isRefundLock()) {
                     continue;
                 }
                 String pk = Utils.HEX.encode(r.getPubkey());
@@ -560,7 +560,7 @@ public class ValidatorDutyService {
                         String myPk = Utils.HEX.encode(validatorKey.getPubKey());
                         String minPk = null;
                         for (StakeRecord r : store.getAllStakeDeposits()) {
-                            if (r == null || r.getPubkey() == null) {
+                            if (r == null || r.getPubkey() == null || r.isRefundLock()) {
                                 continue;
                             }
                             String pk = Utils.HEX.encode(r.getPubkey());

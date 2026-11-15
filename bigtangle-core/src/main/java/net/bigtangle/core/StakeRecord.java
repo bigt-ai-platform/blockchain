@@ -12,6 +12,13 @@ public class StakeRecord {
     private boolean slashed = false;
     private boolean exiting = false;
     private long withdrawableEpoch = -1;
+    /**
+     * True when this record is not a validator deposit but a spend LOCK on a
+     * slashing refund mint (forced exit). Refund locks are keyed by the
+     * synthetic mint tx hash, are never active stake, and are ignored by every
+     * validator-set computation.
+     */
+    private boolean refundLock = false;
     private Sha256Hash blockHash;
     private Sha256Hash txHash;
 
@@ -36,6 +43,8 @@ public class StakeRecord {
     public void setActivatedEpoch(long e) { this.activatedEpoch = e; }
     public boolean isSlashed() { return slashed; }
     public void setSlashed(boolean s) { this.slashed = s; }
+    public boolean isRefundLock() { return refundLock; }
+    public void setRefundLock(boolean refundLock) { this.refundLock = refundLock; }
     public long getWithdrawableEpoch() { return withdrawableEpoch; }
     public void setWithdrawableEpoch(long e) { this.withdrawableEpoch = e; }
     public Sha256Hash getBlockHash() { return blockHash; }

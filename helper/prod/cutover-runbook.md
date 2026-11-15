@@ -166,6 +166,27 @@ blocker:
 grep -i "SECURITY:" node-0-server.log && echo "UNSAFE: fix warnings above" || echo "OK: no security warnings"
 ```
 
+### 6.1 Slashing-schedule activation (consensus parameter)
+
+The correlation-penalty slashing schedule (bond/16 floor → whole bond for a
+coordinated set) and its refund lock are gated by
+`pos.correlationSlashingActivationEpoch`, which **must be identical on every
+node**. Its default `0` is only correct for a chain at genesis: replaying a
+historical `SLASHING` block under a lower activation epoch than the one in force
+when it was applied re-scores that block and the nodes diverge.
+
+Before enabling it on a running chain:
+
+```bash
+# current chain epoch = chainlength / SLOTS_PER_EPOCH
+curl -X POST http://127.0.0.1:8081/getChainNumber -H 'Content-Type: application/json' -d '{}'
+# set the SAME value on every node, strictly ABOVE the current epoch:
+#   --pos.correlationSlashingActivationEpoch=<currentEpoch+1>
+```
+
+Verify convergence afterwards with the `getValidators` and finality checks
+above, and confirm each node logged the same effective value.
+
 ## 7. Post-cutover audit
 
 - `SUM(coinvalue)` over open outputs still == `10^17`; every snapshot address

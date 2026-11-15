@@ -105,12 +105,33 @@ public class StakeService {
      */
     public static final int SLASH_PENALTY_DIVISOR = 16;
     /**
+     * Correlation-penalty multiplier: the bond actually burned is at least
+     * {@code CORRELATION_PENALTY_MULTIPLIER × (stake slashed in the window /
+     * total effective stake)}, capped at the whole bond.
+     *
+     * <p>
+     * A fixed 1/16 hit is not a deterrent for a COORDINATED equivocation: the
+     * attacker keeps 15/16 of the bond while gaining the double-spend. Scaling
+     * the penalty by how much stake was slashed at the same time makes the cost
+     * rise with the size of the attack, so the threshold where an attack becomes
+     * possible (1/3 of stake) is exactly the point where the whole bond is at
+     * risk: 3 × 1/3 = 1. A lone misbehaving validator in a large set still pays
+     * only the {@link #SLASH_PENALTY_DIVISOR} floor.
+     */
+    public static final int CORRELATION_PENALTY_MULTIPLIER = 3;
+    /**
+     * Rolling window (in epochs) over which concurrently-slashed stake is
+     * summed for the correlation penalty. Must be identical on every node; this
+     * is a consensus constant, not a tunable.
+     */
+    public static final long CORRELATION_PENALTY_WINDOW_EPOCHS = 64;
+    /**
      * Whistleblower share of the slashed penalty (Ethereum's
      * WHISTLEBLOWER_REWARD_QUOTIENT).
      */
     public static final int WHISTLEBLOWER_REWARD_DIVISOR = 512;
     /** Synthetic output index for the store-level slashing refund UTXO mint. */
-    private static final long SLASHING_REFUND_OUTPUT_INDEX = 1L;
+    public static final long SLASHING_REFUND_OUTPUT_INDEX = 1L;
     /**
      * Synthetic output index for the store-level whistleblower reward UTXO mint.
      */
@@ -121,6 +142,9 @@ public class StakeService {
 
     @Autowired
     private NetworkParameters networkParameters;
+
+    @Autowired(required = false)
+    private net.bigtangle.server.config.ServerConfiguration serverConfiguration;
 
     @Autowired
     @Lazy
@@ -657,10 +681,11 @@ public class StakeService {
             if (stake == null || stake.isSlashed()) {
                 return;
             }
+            BigInteger penalty = slashingPenalty(stake, block, store);
             store.updateStakeSlashing(proposer, -1L);
             confiscateBond(proposer, stake, store);
-            mintSlashingRefund(block, proposer, stake, store);
-            mintWhistleblowerReward(block, data, stake, store);
+            mintSlashingRefund(block, proposer, stake, penalty, store);
+            mintWhistleblowerReward(block, data, penalty, store);
             log.info("Validator slashed for proposal equivocation via consensus block {}: slot={}",
                     block.getHashAsString(), sd1.getSlot());
             return;
@@ -683,10 +708,11 @@ public class StakeService {
         if (stake == null || stake.isSlashed()) {
             return;
         }
+        BigInteger penalty = slashingPenalty(stake, block, store);
         store.updateStakeSlashing(pubkey, -1L);
         confiscateBond(pubkey, stake, store);
-        mintSlashingRefund(block, pubkey, stake, store);
-        mintWhistleblowerReward(block, data, stake, store);
+        mintSlashingRefund(block, pubkey, stake, penalty, store);
+        mintWhistleblowerReward(block, data, penalty, store);
         log.info("Validator slashed via consensus block {}: pubkey={} (withdrawable set at confirmation)",
                 block.getHashAsString(), Utils.HEX.encode(pubkey));
     }
@@ -748,7 +774,9 @@ public class StakeService {
         }
         store.updateStakeSlashing(pubkey, chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
         // The slashing block confirmed: its refund/reporter mints ride the
-        // normal confirm lifecycle (restored even after a prior revert).
+        // normal confirm lifecycle (restored even after a prior revert), and
+        // the refund lock now gets its authoritative withdrawable epoch.
+        releaseRefundLockAt(block, chainEpoch, store);
         confirmSlashingMints(block, store);
         log.info("Slash withdrawable set at confirmation: pubkey={}, withdrawable at epoch={}",
                 Utils.HEX.encode(pubkey), chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
@@ -805,8 +833,10 @@ public class StakeService {
         }
         store.clearStakeSlashing(evidencePubkey);
         // Cancel the refund/reporter mints the slashing block created so they
-        // cannot be claimed after the slash is reverted.
+        // cannot be claimed after the slash is reverted, and drop the refund
+        // lock that gated the refund UTXO.
         cancelSlashingMints(block, store);
+        deleteRefundLock(block, store);
         log.info("Reorg: un-slashed validator for pubkey={} (block {})",
                 Utils.HEX.encode(evidencePubkey), block.getHashAsString());
     }
@@ -871,20 +901,119 @@ public class StakeService {
     }
 
     /**
-     * Graded-slash refund: mints the slashed validator's remaining bond
-     * (amount - amount/32) back to them as a STORE-LEVEL UTXO keyed to the
-     * slashing block. A plain transaction output on the SLASHING block would
-     * break value conservation (the block is not a minting block), so the mint
-     * is a store-level reorg-aware write: created (idempotently) when the
-     * slashing block is applied, confirmed with the block by
-     * {@link #applySlashingConfirmed}, and cancelled by
-     * {@link #revertSlashingBlock} on unconfirm. Net protocol effect: the
-     * validator is burned exactly amount/32 instead of the full bond.
+     * Whether the correlation-penalty schedule applies at {@code epoch}. Gated
+     * by {@code pos.correlationSlashingActivationEpoch} so an already-running L0
+     * never re-scores historical slashings: a live chain must set the activation
+     * epoch above its current tip before upgrading.
      */
-    private void mintSlashingRefund(Block block, byte[] pubkey, StakeRecord stake,
+    public boolean isCorrelationSlashingActive(long epoch) {
+        long activation = serverConfiguration == null ? 0L
+                : serverConfiguration.getCorrelationSlashingActivationEpoch();
+        return epoch >= activation;
+    }
+
+    /**
+     * The amount of a validator's bond burned for a slashing applied at
+     * {@code block}. Deterministic by construction: every input is chain state
+     * plus the block's own position — never a local clock — so all nodes derive
+     * the same value for the same block.
+     *
+     * <p>
+     * The penalty is {@code max(1/16, 3 × slashedStakeInWindow/totalEffectiveStake)}
+     * of the bond, capped at the whole bond. A lone misbehaving validator in a
+     * large set pays the 1/16 floor; a coordinated set that reaches the 1/3
+     * threshold where an attack becomes possible loses the entire bond.
+     */
+    public BigInteger slashingPenalty(StakeRecord stake, Block block, BlockStoreInterface store) {
+        if (stake == null || stake.getAmount() == null || stake.getAmount().signum() <= 0) {
+            return BigInteger.ZERO;
+        }
+        BigInteger bond = stake.getAmount();
+        BigInteger basePenalty = bond.divide(BigInteger.valueOf(SLASH_PENALTY_DIVISOR));
+        if (!isCorrelationSlashingActive(chainEpochOrZero(block, store))) {
+            return basePenalty;
+        }
+        try {
+            long currentEpoch = chainEpochOf(block, store);
+            BigInteger totalEffective = BigInteger.ZERO;
+            for (StakeRecord v : store.getActiveStakeDeposits(currentEpoch)) {
+                totalEffective = totalEffective.add(effectiveWeight(v));
+            }
+            if (totalEffective.signum() <= 0) {
+                // Nothing else protects the chain: this slash IS the correlated
+                // set, so the whole bond is at risk.
+                return bond;
+            }
+            BigInteger slashedWeight = BigInteger.ZERO;
+            for (StakeRecord s : store.getAllStakeDeposits()) {
+                if (!s.isSlashed() || s.isRefundLock()) {
+                    continue; // the refund-lock rows are not validator stake
+                }
+                if (currentEpoch - slashingEpochOf(s, currentEpoch) > CORRELATION_PENALTY_WINDOW_EPOCHS) {
+                    continue;
+                }
+                slashedWeight = slashedWeight.add(effectiveWeight(s));
+            }
+            // The validator being slashed right now is still ACTIVE, so it is
+            // already in the denominator; it must be added to the numerator.
+            slashedWeight = slashedWeight.add(effectiveWeight(stake));
+            BigInteger correlated = slashedWeight
+                    .multiply(BigInteger.valueOf(CORRELATION_PENALTY_MULTIPLIER))
+                    .multiply(bond)
+                    .divide(totalEffective);
+            return correlated.min(bond).max(basePenalty);
+        } catch (Exception e) {
+            log.debug("Correlation penalty unavailable at {}: {} (base penalty applied)",
+                    block.getHashAsString(), e.getMessage());
+            return basePenalty;
+        }
+    }
+
+    private long chainEpochOrZero(Block block, BlockStoreInterface store) {
+        try {
+            return chainEpochOf(block, store);
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static BigInteger effectiveWeight(StakeRecord stake) {
+        if (stake == null || stake.getAmount() == null) {
+            return BigInteger.ZERO;
+        }
+        return stake.getAmount().min(MAX_EFFECTIVE_BALANCE);
+    }
+
+    /** Chain epoch at which a slashed validator was slashed (-1 means unknown). */
+    private long slashingEpochOf(StakeRecord stake, long currentEpoch) {
+        long withdrawable = stake.getWithdrawableEpoch();
+        long delay = withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch());
+        if (withdrawable >= 0 && withdrawable >= delay) {
+            return withdrawable - delay;
+        }
+        return currentEpoch;
+    }
+
+    /**
+     * Graded-slash refund: mints the slashed validator's remaining bond
+     * (amount - penalty, see {@link #slashingPenalty}) back to them as a
+     * STORE-LEVEL UTXO keyed to the slashing block. A plain transaction output
+     * on the SLASHING block would break value conservation (the block is not a
+     * minting block), so the mint is a store-level reorg-aware write: created
+     * (idempotently) when the slashing block is applied, confirmed with the
+     * block by {@link #applySlashingConfirmed}, and cancelled by
+     * {@link #revertSlashingBlock} on unconfirm.
+     *
+     * <p>
+     * FORCED EXIT: the refund is not spendable on mint. It is registered as a
+     * refund-lock record (see {@link #registerRefundLock}) so the bonded-output
+     * spend guard rejects it until the withdrawal delay elapses and
+     * {@link #processWithdrawals} releases it. Without the lock a slashed
+     * validator keeps 15/16 of its bond liquid at the slashing block and can
+     * re-stake under a fresh key immediately — the exit would be nominal.
+     */
+    private void mintSlashingRefund(Block block, byte[] pubkey, StakeRecord stake, BigInteger penalty,
             BlockStoreInterface store) throws Exception {
-        BigInteger penalty = stake.getAmount()
-                .divide(BigInteger.valueOf(SLASH_PENALTY_DIVISOR));
         BigInteger refund = stake.getAmount().subtract(penalty);
         if (refund.signum() <= 0) {
             return;
@@ -897,8 +1026,80 @@ public class StakeService {
                 Utils.HEX.decode(bonded[0]), bonded[1], store);
         if (utxo != null) {
             store.addUnspentTransactionOutput(List.of(utxo));
+            // The refund lock is part of the forced-exit schedule, so it is
+            // gated with it: a slashing block PRECEDATING the activation epoch
+            // must reproduce the legacy behaviour byte-for-byte (refund minted,
+            // spendable), otherwise replaying history on an upgraded node would
+            // freeze refunds that the chain already made spendable.
+            if (isCorrelationSlashingActive(chainEpochOrZero(block, store))) {
+                registerRefundLock(block, stake, refund, store);
+            }
             log.info("Slashing refund of {} minted to slashed pubkey={} (block {})",
                     refund, Utils.HEX.encode(pubkey), block.getHashAsString());
+        }
+    }
+
+    /**
+     * Locks a slashed validator's refund until the withdrawal delay elapses.
+     *
+     * <p>
+     * The refund mint cannot use the validator's own stake record: that record
+     * tracks the CONFISCATED bonded output, and repointing it would destroy the
+     * original bond amount needed by {@link #revertSlashingBlock}. So the lock
+     * is a separate record keyed by the synthetic mint tx hash (a 32-byte key no
+     * real validator key can collide with), slashed=TRUE and activated_epoch=-1
+     * so it is never counted as active stake and never included in the
+     * correlation denominator, while {@code getStakeDepositByOutput} still
+     * resolves it for the bonded-output spend guard.
+     *
+     * <p>
+     * The withdrawable epoch is set at CONFIRMATION (see
+     * {@link #applySlashingConfirmed}) from the confirming beacon's chain epoch,
+     * exactly like the validator's own slash withdrawable epoch. Until then the
+     * refund is unspendable; {@link #processWithdrawals} deletes the record at
+     * that epoch, which is what finally frees the UTXO.
+     */
+    private void registerRefundLock(Block block, StakeRecord stake, BigInteger refund,
+            BlockStoreInterface store) throws Exception {
+        Sha256Hash mintHash = slashingMintTxHash(block);
+        StakeRecord existing = store.getStakeDeposit(mintHash.getBytes());
+        if (existing != null) {
+            return; // idempotent: re-apply of the same slashing block
+        }
+        StakeRecord lock = new StakeRecord(mintHash.getBytes(), refund, stake.getWithdrawalCredentials());
+        lock.setBlockHash(block.getHash());
+        lock.setTxHash(mintHash);
+        lock.setActivatedEpoch(-1);
+        lock.setSlashed(true);
+        lock.setRefundLock(true);
+        lock.setWithdrawableEpoch(-1);
+        store.saveStakeDeposit(lock);
+    }
+
+    /**
+     * Confirmation-time: gives the refund lock its authoritative withdrawable
+     * epoch, derived from the CONFIRMING beacon's chain epoch (never the
+     * submitter's choice), mirroring the validator's own slash withdrawable
+     * epoch. Always overwrites so a stale value from an unconfirmed beacon can
+     * never be frozen.
+     */
+    private void releaseRefundLockAt(Block block, long chainEpoch, BlockStoreInterface store) throws Exception {
+        StakeRecord lock = store.getStakeDeposit(slashingMintTxHash(block).getBytes());
+        if (lock == null) {
+            return;
+        }
+        store.updateStakeSlashing(lock.getPubkey(),
+                chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
+        log.info("Slashing refund unlocked at confirmation: pubkey={}, withdrawable at epoch={}",
+                Utils.HEX.encode(lock.getPubkey()),
+                chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
+    }
+
+    /** Drops the refund lock on reorg so a reverted slash cannot strand a lock row. */
+    private void deleteRefundLock(Block block, BlockStoreInterface store) throws Exception {
+        byte[] key = slashingMintTxHash(block).getBytes();
+        if (store.getStakeDeposit(key) != null) {
+            store.deleteStakeDeposit(key);
         }
     }
 
@@ -906,11 +1107,11 @@ public class StakeService {
      * Whistleblower reward: mints 1/512 of the slashed penalty (the reporter's
      * share) to the reporter identity embedded in the slashing proof. The
      * reporter is whoever proposed the proof (finders-keepers); no protocol
-     * value is created or destroyed — the reward is carved out of the
-     * validator's 1/32 penalty, and nodes are indifferent to who receives it.
+     * value is created or destroyed — the reward is carved out of the penalty,
+     * and nodes are indifferent to who receives it.
      */
     private void mintWhistleblowerReward(Block block, Map<String, Object> data,
-            StakeRecord stake, BlockStoreInterface store) throws Exception {
+            BigInteger penalty, BlockStoreInterface store) throws Exception {
         Object reporterObj = data.get("reporter");
         if (!(reporterObj instanceof String)) {
             return;
@@ -921,7 +1122,6 @@ public class StakeService {
         } catch (Exception e) {
             return;
         }
-        BigInteger penalty = stake.getAmount().divide(BigInteger.valueOf(SLASH_PENALTY_DIVISOR));
         BigInteger reward = penalty.divide(BigInteger.valueOf(WHISTLEBLOWER_REWARD_DIVISOR));
         if (reward.signum() <= 0) {
             return;

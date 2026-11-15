@@ -79,10 +79,27 @@ choice all changed; single-node tests don't prove multi-node convergence.
 1. **Rewards — issuance vs fee-only.** **DECIDED: fee-only.** No `base_reward`;
    2.1's voter-filtered fee split is kept. Issuance would require relaxing the
    fixed `10^17` supply (inflation) — a governance decision left post-launch.
-2. **Slashing — graded (2.3).** **IMPLEMENTED.** The reorg-aware refund UTXO
-   mint (`amount - amount/32`, net burn 1/32) + whistleblower reward
-   (`slashed/512` to the reporter embedded in the proof) land in
-   `applySlashingBlock`/`applySlashingConfirmed`/`revertSlashingBlock`.
+2. **Slashing — correlation-scaled, near-full for coordinated attacks.**
+   **IMPLEMENTED.** `StakeService.slashingPenalty` burns
+   `max(bond/16, 3 × slashedStakeInWindow/totalEffectiveStake)` of the bond,
+   capped at the whole bond: a lone misbehaving validator in a large set pays the
+   1/16 floor, while a coordinated set at the 1/3 threshold loses the entire
+   bond. The refund (`bond - penalty`) is minted as a reorg-aware store-level
+   UTXO **and locked** until the withdrawal delay (forced exit) by a refund-lock
+   record, so a slashed validator can neither keep its residual bond liquid at
+   the slashing block nor re-stake under a fresh key immediately. The
+   whistleblower reward (`penalty/512`) rides the same confirm/revert lifecycle.
+   Gated by the consensus parameter
+   `pos.correlationSlashingActivationEpoch` (default `0`; a **live L0 must set
+   it above its current tip before upgrading**).
+
+   *Residual risk / follow-up:* the penalty's denominator is
+   `getActiveStakeDeposits(epoch)` — the same eventually-consistent deposit set
+   the epoch-reward split already validates against. A node that is temporarily
+   behind on stake confirmation could therefore derive a different penalty.
+   The robust fix is to commit the slashed-weight/denominator snapshot in the
+   beacon's `SlotData` (like the fee-pool snapshot) and validate the penalty
+   against that committed value instead of re-deriving it.
 3. **Inactivity leak — real balance bleed.** **IMPLEMENTED.**
    `CasperService.applyInactivityLeak` reduces the actual `stake.amount` of
    non-voters (quadratic) at the epoch boundary with reorg revert; the virtual
@@ -90,7 +107,8 @@ choice all changed; single-node tests don't prove multi-node convergence.
 
 ### Acceptance
 - Each decision documented; 2.3 + real-leak implemented and tested (incl. reorg).
-- Covered by `PoSTest.testGradedSlashingMintsRefund`,
+- Covered by `PoSTest.testSoloValidatorSlashBurnsWholeBond`,
+  `PoSTest.testUncorrelatedSlashPaysFloorAndLocksRefund`,
   `PoSTest.testInactivityLeakRestoresFinality`.
 
 ---

@@ -158,6 +158,28 @@ public class ServerConfiguration {
         return singleProposer;
     }
 
+    /**
+     * Chain epoch from which the correlation-penalty slashing schedule (and the
+     * refund lock that enforces the forced exit) applies. CONSENSUS PARAMETER:
+     * it must be identical on every node of a chain.
+     *
+     * <p>
+     * Default 0 is correct for a chain at genesis. An ALREADY-RUNNING L0 must
+     * set this above its current tip before upgrading, otherwise replaying a
+     * historical SLASHING block re-scores it under the new schedule and the
+     * nodes diverge.
+     */
+    @Value("${pos.correlationSlashingActivationEpoch:0}")
+    private long correlationSlashingActivationEpoch;
+
+    public long getCorrelationSlashingActivationEpoch() {
+        return correlationSlashingActivationEpoch;
+    }
+
+    public void setCorrelationSlashingActivationEpoch(long epoch) {
+        this.correlationSlashingActivationEpoch = epoch;
+    }
+
     /** Base URL for this server's API endpoints */
     private String serverurl;
 

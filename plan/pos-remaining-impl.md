@@ -15,7 +15,7 @@ Status of the Ethereum-Gasper parity work, keyed to the findings in
 | 1.3 reorg-safe checkpoint invalidation | ✅ implemented + tested |
 | 2.1 per-attestation (voter-filtered) rewards | ✅ implemented + tested |
 | 2.2 effective-balance cap | ✅ implemented + tested |
-| 2.3 graded slashing + whistleblower | ✅ refund mint + whistleblower reward implemented (correlation penalty deferred) |
+| 2.3 graded slashing + whistleblower | ✅ correlation penalty (1/16 floor → full bond) + refund lock (forced exit) + whistleblower reward |
 | 3.1 activation delay (MAX_SEED_LOOKAHEAD) | ✅ RE-ENABLED in the chain epoch domain (see note below) |
 | 3.2 activation churn limit | ✅ implemented + tested |
 | 3.3 exit queue (churn-capped withdrawals) | ✅ implemented + tested |
@@ -87,26 +87,46 @@ now passes (`RemoteEpochRewardTests` → SUCCESS).
    Both forms re-enable together once attestations target stable chain-epoch
    boundaries.
 
-## 2.3 Graded slashing + whistleblower reward  (IMPLEMENTED)
+## 2.3 Graded slashing + whistleblower reward  (IMPLEMENTED, correlation penalty INCLUDED)
 
-Ethereum-style slashing — initial burn `effective/32` (not 100%) plus a
-whistleblower reward to the reporter — replaces full confiscation:
+Slashing burns `max(effective/16, 3 × slashedStakeInWindow/totalEffectiveStake)`
+of the bond, capped at the whole bond:
 
 1. **Refund mint (store-level, reorg-aware)** — `confiscateBond` still burns the
-   full bonded output, but `applySlashingBlock` now mints a store-level refund
-   UTXO of `amount - amount/32` back to the slashed validator, keyed to the
-   slashing block (proof-tx hash + index 1). It is `confirmed` when the slashing
-   block confirms (`applySlashingConfirmed` restores/confirms it) and CANCELLED
-   on unconfirm (`revertSlashingBlock`). Net burn = 1/32. A plain transaction
-   output failed value conservation (SLASHING is not a minting block), hence the
-   store-level mint — exactly mirroring `FundAddressesController.fund` but with
-   the normal confirm lifecycle.
-2. **Whistleblower reward** — the proposing node embeds its configured validator
+   full bonded output, but `applySlashingBlock` mints a store-level refund UTXO
+   of `amount - penalty` back to the slashed validator, keyed to the slashing
+   block (proof-tx hash + index 1). It is `confirmed` when the slashing block
+   confirms (`applySlashingConfirmed` restores/confirms it) and CANCELLED on
+   unconfirm (`revertSlashingBlock`). A plain transaction output failed value
+   conservation (SLASHING is not a minting block), hence the store-level mint —
+   exactly mirroring `FundAddressesController.fund` but with the normal confirm
+   lifecycle.
+2. **Correlation penalty** — the penalty scales with how much stake was slashed
+   at the same time, over a 64-epoch window
+   (`CORRELATION_PENALTY_WINDOW_EPOCHS`), using the *effective* weight
+   (`min(amount, MAX_EFFECTIVE_BALANCE)`), which equals one MIN_STAKE per
+   validator. Correlated slashes therefore cost more the larger the attack: 1/3
+   of the stake at risk means 3 × 1/3 = the whole bond. A lone validator in a
+   large set still pays only the 1/16 floor. Deterministic inputs only (chain
+   state + the block's own epoch via `chainEpochOf`), so every node derives the
+   same penalty.
+3. **Forced exit (refund lock)** — the refund is unspendable on mint: it is
+   registered as a refund-lock stake record keyed by the synthetic mint tx hash
+   (`registerRefundLock`), so the bonded-output spend guard
+   (`ServiceBaseCheck`) rejects it until the withdrawal delay elapses, at which
+   point `processWithdrawals` deletes the lock. The withdrawable epoch is fixed
+   at CONFIRMATION from the confirming beacon, exactly like the validator's own
+   slash epoch.
+4. **Whistleblower reward** — the proposing node embeds its configured validator
    pubkey as `reporter` in the slashing proof; `applySlashingBlock` mints
-   `slashed/512` (= `(amount/32)/512`) to it (index 2), reverted alongside the
-   refund. No protocol value is created or destroyed — the reward is carved out
-   of the 1/32 penalty.
-3. **Correlation penalty (day-18) — deferred** (rolling slashing-history table).
+   `penalty/512` to it (index 2), reverted alongside the refund. No protocol
+   value is created or destroyed — the reward is carved out of the penalty.
+5. **Activation** — consensus parameter
+   `pos.correlationSlashingActivationEpoch` (default `0`). An already-running L0
+   must set it above its current tip, otherwise replaying a historical SLASHING
+   block re-scores it under the new schedule and nodes diverge. Tests:
+   `PoSTest.testSoloValidatorSlashBurnsWholeBond`,
+   `PoSTest.testUncorrelatedSlashPaysFloorAndLocksRefund`.
 
 ## Real inactivity leak  (IMPLEMENTED)
 

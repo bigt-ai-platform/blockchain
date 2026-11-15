@@ -3022,8 +3022,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	public void saveStakeDeposit(StakeRecord stake) throws BlockStoreException {
 		try (PreparedStatement s = getConnection()
 				.prepareStatement("INSERT INTO stake_deposits "
-					+ "(pubkey, amount, withdrawal_credentials, activated_epoch, slashed, withdrawable_epoch, blockhash, txhash, pubkey_md5) "
-					+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (pubkey_md5) DO NOTHING")) {
+					+ "(pubkey, amount, withdrawal_credentials, activated_epoch, slashed, withdrawable_epoch, blockhash, txhash, refund_lock, pubkey_md5) "
+					+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (pubkey_md5) DO NOTHING")) {
 			s.setBytes(1, stake.getPubkey());
 			s.setLong(2, stake.getAmount().longValue());
 			s.setBytes(3, stake.getWithdrawalCredentials());
@@ -3032,7 +3032,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			s.setLong(6, stake.getWithdrawableEpoch());
 			s.setBytes(7, stake.getBlockHash() != null ? stake.getBlockHash().getBytes() : null);
 			s.setBytes(8, stake.getTxHash() != null ? stake.getTxHash().getBytes() : null);
-			s.setObject(9, java.util.UUID.nameUUIDFromBytes(stake.getPubkey()));
+			s.setBoolean(9, stake.isRefundLock());
+			s.setObject(10, java.util.UUID.nameUUIDFromBytes(stake.getPubkey()));
 			s.executeUpdate();
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
@@ -3329,6 +3330,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		r.setSlashed(rs.getBoolean("slashed"));
 		r.setExiting(rs.getBoolean("exiting"));
 		r.setWithdrawableEpoch(rs.getLong("withdrawable_epoch"));
+		r.setRefundLock(rs.getBoolean("refund_lock"));
 		byte[] hashBytes = rs.getBytes("blockhash");
 		if (hashBytes != null) r.setBlockHash(Sha256Hash.wrap(hashBytes));
 		byte[] txHashBytes = rs.getBytes("txhash");

@@ -310,6 +310,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
     		+ "    withdrawable_epoch BIGINT DEFAULT -1,\n"
     		+ "    blockhash BYTEA,\n"
     		+ "    txhash BYTEA,\n"
+    		+ "    refund_lock BOOLEAN DEFAULT FALSE,\n"
     		+ "    pubkey_md5 UUID NOT NULL,\n"
     		+ "    CONSTRAINT stake_deposits_unique UNIQUE (pubkey_md5)\n"
     		+ ")";
@@ -506,6 +507,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add("ALTER TABLE vault ADD COLUMN IF NOT EXISTS pegInBlockHash varchar(255)");
         // Migration for databases created before the M-of-N signature list existed.
         sqlStatements.add("ALTER TABLE anchor ADD COLUMN IF NOT EXISTS signatureHexList TEXT");
+        // Migration for databases created before slashing refund locks existed.
+        sqlStatements.add("ALTER TABLE stake_deposits ADD COLUMN IF NOT EXISTS refund_lock BOOLEAN DEFAULT FALSE");
         return sqlStatements;
     }
 
