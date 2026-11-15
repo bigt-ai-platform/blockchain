@@ -88,7 +88,7 @@ choice all changed; single-node tests don't prove multi-node convergence.
    UTXO **and locked** until the withdrawal delay (forced exit) by a refund-lock
    record, so a slashed validator can neither keep its residual bond liquid at
    the slashing block nor re-stake under a fresh key immediately. The
-   whistleblower reward (`penalty/512`) rides the same confirm/revert lifecycle.
+   whistleblower reward (`penalty/32`) rides the same confirm/revert lifecycle.
    Gated by the consensus parameter
    `pos.correlationSlashingActivationEpoch` (default `0`; a **live L0 must set
    it above its current tip before upgrading**).

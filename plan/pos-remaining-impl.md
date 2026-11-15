@@ -119,7 +119,7 @@ of the bond, capped at the whole bond:
    slash epoch.
 4. **Whistleblower reward** — the proposing node embeds its configured validator
    pubkey as `reporter` in the slashing proof; `applySlashingBlock` mints
-   `penalty/512` to it (index 2), reverted alongside the refund. No protocol
+   `penalty/32` to it (index 2), reverted alongside the refund. No protocol
    value is created or destroyed — the reward is carved out of the penalty.
 5. **Activation** — consensus parameter
    `pos.correlationSlashingActivationEpoch` (default `0`). An already-running L0

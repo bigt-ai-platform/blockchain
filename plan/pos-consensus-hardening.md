@@ -213,5 +213,5 @@ Each item is tagged:
 | `MAX_SEED_LOOKAHEAD` = 4 | activation +5 epochs |
 | `CHURN_LIMIT_QUOTIENT` = 65536 | `/65536`, min 4 |
 | `PROPOSER_SCORE_BOOST` = 40% | 40% of total stake |
-| slash initial = effective/32 | `effective/32` |
-| whistleblower = slashed/512 | `slashed/512` |
+| slash initial = effective/32 | floor `effective/16`, correlation-scaled up to the whole bond |
+| whistleblower = slashed/512 | `penalty/32` (raised from 1/512 so detection pays) |

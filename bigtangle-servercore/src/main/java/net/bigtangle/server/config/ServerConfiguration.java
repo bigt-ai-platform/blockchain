@@ -180,6 +180,19 @@ public class ServerConfiguration {
         this.correlationSlashingActivationEpoch = epoch;
     }
 
+    /**
+     * Prints the consensus parameters that must be IDENTICAL on every node of a
+     * chain, so an operator can diff the effective values across nodes instead
+     * of inferring them from config files.
+     */
+    @PostConstruct
+    public void logConsensusParameters() {
+        logger.info("POS: correlation-slashing activation epoch = {} (0 = active from genesis; an "
+                + "already-running L0 must set pos.correlationSlashingActivationEpoch strictly ABOVE "
+                + "its current chain epoch, identically on every node, before upgrading)",
+                correlationSlashingActivationEpoch);
+    }
+
     /** Base URL for this server's API endpoints */
     private String serverurl;
 

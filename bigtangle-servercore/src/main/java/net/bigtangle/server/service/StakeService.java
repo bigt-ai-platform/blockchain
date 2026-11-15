@@ -88,12 +88,13 @@ public class StakeService {
     }
 
     /**
-     * Graded slash (Ethereum's minimum penalty): 1/16 of the bond is
-     * confiscated — 1/512 of that (the "slashed" amount) goes to the
-     * whistleblower who proposed the proof, the rest is burned. The remaining
-     * 15/16 is minted back to the slashed validator as a reorg-aware refund
-     * UTXO (see {@link #mintSlashingRefund}). Enabled by the refund-mint
-     * lifecycle wired in alongside {@link #applySlashingBlock} /
+     * Graded slash: the bond penalty is {@link #slashingPenalty} (1/16 floor,
+     * correlation-scaled up to the whole bond); 1/32 of the PENALTY goes to the
+     * whistleblower who proposed the proof, the rest is burned and the
+     * remainder of the bond is minted back to the slashed validator as a
+     * reorg-aware, withdrawal-delayed refund UTXO (see
+     * {@link #mintSlashingRefund}). Enabled by the refund-mint lifecycle wired
+     * in alongside {@link #applySlashingBlock} /
      * {@link #applySlashingConfirmed} / {@link #revertSlashingBlock}.
      *
      * <p>
@@ -126,10 +127,12 @@ public class StakeService {
      */
     public static final long CORRELATION_PENALTY_WINDOW_EPOCHS = 64;
     /**
-     * Whistleblower share of the slashed penalty (Ethereum's
-     * WHISTLEBLOWER_REWARD_QUOTIENT).
+     * Whistleblower share of the slashed penalty. Raised from 1/512 to 1/32:
+     * with the correlation schedule a coordinated slash burns up to the whole
+     * bond, and a 1/512 cut (0.012% of the bond) is too small to pay for the
+     * monitoring and proof-submission work that detection requires.
      */
-    public static final int WHISTLEBLOWER_REWARD_DIVISOR = 512;
+    public static final int WHISTLEBLOWER_REWARD_DIVISOR = 32;
     /** Synthetic output index for the store-level slashing refund UTXO mint. */
     public static final long SLASHING_REFUND_OUTPUT_INDEX = 1L;
     /**
@@ -165,7 +168,7 @@ public class StakeService {
     /**
      * This node's configured validator key (pos.validatorKey), hex. When set,
      * SLASHING blocks proposed by this node carry it as the whistleblower
-     * identity and receive the 1/512 reporter reward.
+     * identity and receive the 1/32-of-penalty reporter reward.
      */
     @org.springframework.beans.factory.annotation.Value("${pos.validatorKey:}")
     private String configuredValidatorKeyHex = "";
@@ -1104,7 +1107,7 @@ public class StakeService {
     }
 
     /**
-     * Whistleblower reward: mints 1/512 of the slashed penalty (the reporter's
+     * Whistleblower reward: mints 1/32 of the slashed penalty (the reporter's
      * share) to the reporter identity embedded in the slashing proof. The
      * reporter is whoever proposed the proof (finders-keepers); no protocol
      * value is created or destroyed — the reward is carved out of the penalty,
