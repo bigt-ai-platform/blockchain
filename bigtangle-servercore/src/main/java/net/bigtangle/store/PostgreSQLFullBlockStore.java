@@ -365,56 +365,6 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
 
     
 
-    private static final String CREATE_CONTRACT_EVENT_TABLE = "CREATE TABLE contractevent (\n"
-            + "    blockhash BYTEA NOT NULL,\n" 
-            + "    collectinghash BYTEA NOT NULL,\n" 
-            + "    contracttokenid TEXT NOT NULL,\n" 
-             + "   targetcoinvalue BYTEA,\n" 
-            + "    targettokenid TEXT,\n" 
-                // public address  will receive the targettokens
-                // on completion or returned   tokens on cancels 
-            + "    beneficiaryaddress varchar(255) NOT NULL,\n" 
-            // true if a order block of this order is confirmed
-            + "    confirmed boolean NOT NULL,\n" 
-            // true if used by a confirmed  block (either
-            // returned or used for another  )
-            + "    spent boolean NOT NULL,\n" 
-            + "    spenderblockhash  BYTEA,\n" 
-            + "    CONSTRAINT contractevent_pk PRIMARY KEY (blockhash, collectinghash) "
-            + "  \n" + ") \n";
-
-    private static final String CREATE_CONTRACTEVENT_CANCEL_TABLE = "CREATE TABLE contracteventcancel (\n"
-            + "   blockhash BYTEA NOT NULL,\n" 
-            + "   eventblockhash BYTEA NOT NULL,\n"
-            + "   confirmed boolean NOT NULL,\n" 
-            + "   spent boolean NOT NULL,\n"
-            + "   spenderblockhash BYTEA,\n" 
-            + "   time bigint NOT NULL,\n"
-            + "   PRIMARY KEY (blockhash) )";
-
-    // the contract execution result
-    private static final String CREATE_CONTRACT_RESULT_TABLE = "CREATE TABLE contractresult (\n"
-            + "   blockhash BYTEA NOT NULL,\n"  
-            + "   contracttokenid TEXT  NOT NULL,\n" 
-            + "   contractresult BYTEA NOT NULL,\n" 
-            + "   prevblockhash BYTEA NOT NULL,\n" 
-            + "   confirmed boolean NOT NULL,\n" 
-            + "   spent boolean NOT NULL,\n"
-            + "   spenderblockhash BYTEA,\n" 
-            + "    rewardchainlength bigint NOT NULL,\n"
-            + "   chainlength bigint NOT NULL,\n" 
-            + "    inserttime bigint NOT NULL,\n"
-            + "   PRIMARY KEY (blockhash) )";
-
-    // one EVM receipt per EVM transaction block (EVM world state is persisted
-    // in the contractresult blob as the engine's extraData)
-    private static final String CREATE_EVM_RECEIPT_TABLE = "CREATE TABLE IF NOT EXISTS evm_receipt (\n"
-            + "   blockhash BYTEA NOT NULL,\n"  
-            + "   contracttokenid TEXT  NOT NULL,\n" 
-            + "   receipt BYTEA NOT NULL,\n" 
-            + "   inserttime bigint NOT NULL,\n"
-            + "   PRIMARY KEY (blockhash) )";
-
     //  the order execution result
     private static final String CREATE_ORDER_RESULT_TABLE = "CREATE TABLE orderresult (\n"
             + "   blockhash BYTEA NOT NULL,\n"  
@@ -498,9 +448,6 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
     private static final String CREATE_BLOCKS_SOLID_HEIGHT_INDEX = "CREATE INDEX blocks_solid_height_idx ON blocks (solid, height)   ";
     private static final String CREATE_TXREARD_CHAINLENGTH_INDEX = "CREATE INDEX txreard_chainlength_idx ON txreward (chainlength, confirmed)  ";
     private static final String CREATE_TXREWARD_PREVBLOCKHASH_INDEX = "CREATE INDEX IF NOT EXISTS txreward_prevblockhash_idx ON txreward (prevblockhash, blockhash)  ";
-    private static final String CREATE_CONTRACT_EVENT_CONTRACTTOKENID_TABLE_INDEX = "CREATE INDEX contractevent_contracttokenid_idx ON contractevent (md5(contracttokenid)) ";
-    private static final String CREATE_CONTRACT_EVENT_COLLECTINGHASH_TABLE_INDEX = "CREATE INDEX contractevent_collectinghash_idx ON contractevent (collectinghash)";
-    private static final String CREATE_CONTRACT_EXECUTION_CONTRACTTOKENID_TABLE_INDEX = "CREATE INDEX contractresult_contracttokenid_idx ON contractresult (md5(contracttokenid)) ";
     private static final String CREATE_ORDERS_SPENT_TABLE_INDEX = "CREATE INDEX orders_spent_idx ON orders (confirmed, spent) ";
     private static final String CREATE_MATCHING_TOKEN_TABLE_INDEX = "CREATE INDEX matching_inserttime_idx ON matching (inserttime) ";
       
@@ -578,14 +525,6 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         List<String> sqlStatements = new ArrayList<String>();
         sqlStatements.add(CREATE_ACCESS_PERMISSION_TABLE);
         sqlStatements.add(CREATE_ACCESS_GRANT_TABLE);
-        // Contract/EVM tables are provisioned on the contract-capable layers
-        // (l1-contract and l1-order, which also hosts prediction markets).
-        if (hasContractDomain()) {
-            sqlStatements.add(CREATE_CONTRACT_EVENT_TABLE);
-            sqlStatements.add(CREATE_CONTRACTEVENT_CANCEL_TABLE);
-            sqlStatements.add(CREATE_CONTRACT_RESULT_TABLE);
-            sqlStatements.add(CREATE_EVM_RECEIPT_TABLE);
-        }
         sqlStatements.add(CREATE_ORDER_RESULT_TABLE);
         sqlStatements.add(CREATE_CHAINBLOCKQUEUE_TABLE);
         sqlStatements.add(CREATE_LOCKOBJECT_TABLE);
@@ -631,28 +570,11 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
      }
 
     /**
-     * Provision the contract tables on a database that predates the layer's
-     * contract domain. {@link #create()} only runs the full DDL when no tables
-     * exist at all, so an existing l1-order database would otherwise never get
-     * the prediction-market tables after the l1-prediction merge. No-op once
-     * {@code contractevent} exists (fresh stores create it in {@code create()}).
+     * Hook for contract-capable stores (l1-order / l1-contract) to provision
+     * their own schema on an existing database. The core store has no contract
+     * tables to migrate.
      */
     protected void ensureContractTables() throws BlockStoreException, SQLException {
-        if (!hasContractDomain() || tableExists("contractevent")) {
-            return;
-        }
-        List<String> tables = new ArrayList<String>();
-        tables.add(CREATE_CONTRACT_EVENT_TABLE);
-        tables.add(CREATE_CONTRACTEVENT_CANCEL_TABLE);
-        tables.add(CREATE_CONTRACT_RESULT_TABLE);
-        tables.add(CREATE_EVM_RECEIPT_TABLE);
-        updateTables(tables);
-        List<String> indexes = new ArrayList<String>();
-        indexes.add(CREATE_CONTRACT_EVENT_CONTRACTTOKENID_TABLE_INDEX);
-        indexes.add(CREATE_CONTRACT_EVENT_COLLECTINGHASH_TABLE_INDEX);
-        indexes.add(CREATE_CONTRACT_EXECUTION_CONTRACTTOKENID_TABLE_INDEX);
-        updateTables(indexes);
-        log.info("contract tables: provisioned contractevent/contractresult on this store");
     }
 
     protected boolean tableExists(String tableName) throws SQLException {
@@ -762,11 +684,6 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
     }
     protected List<String> getCreateIndexesSQL2() {
         List<String> sqlStatements = new ArrayList<String>(); 
-        if (hasContractDomain()) {
-            sqlStatements.add(CREATE_CONTRACT_EVENT_CONTRACTTOKENID_TABLE_INDEX); 
-            sqlStatements.add(CREATE_CONTRACT_EVENT_COLLECTINGHASH_TABLE_INDEX); 
-            sqlStatements.add(CREATE_CONTRACT_EXECUTION_CONTRACTTOKENID_TABLE_INDEX);
-        }
         sqlStatements.add(CREATE_ORDERS_SPENT_TABLE_INDEX);
         sqlStatements.add(CREATE_MATCHING_TOKEN_TABLE_INDEX);
         sqlStatements.add(CREATE_TOKEN_TOKENID_TABLE_INDEX);

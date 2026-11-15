@@ -17,6 +17,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.google.common.base.Stopwatch;
 
 import jakarta.servlet.http.HttpServletResponse;
+import net.bigtangle.l1.contract.store.ContractBlockStore;
 import net.bigtangle.core.Address;
 import net.bigtangle.core.ContractExecutionResult;
 import net.bigtangle.core.PQKey;
@@ -33,7 +34,7 @@ import net.bigtangle.response.AbstractResponse;
 import net.bigtangle.response.ErrorResponse;
 import net.bigtangle.response.OkResponse;
 import net.bigtangle.server.BaseDispatcherController;
-import net.bigtangle.server.data.Contractresult;
+import net.bigtangle.l1.contract.data.Contractresult;
 import net.bigtangle.server.service.StakeService;
 import net.bigtangle.server.service.ValidatorDutyService;
 import net.bigtangle.store.BlockStoreInterface;
@@ -87,7 +88,7 @@ public class OrderMatchDispatcherController extends BaseDispatcherController {
 		response.put("contractTokenid", contractTokenid);
 		response.put("confirmed", false);
 		response.put("state", null);
-		Contractresult checkpoint = store.getMaxConfirmedContractresult(contractTokenid);
+		Contractresult checkpoint = ContractBlockStore.of(store).getMaxConfirmedContractresult(contractTokenid);
 		if (checkpoint == null || !checkpoint.isConfirmed()) return response;
 		if (!contractTokenid.equals(checkpoint.getContracttokenid())) {
 			throw new IllegalStateException("prediction checkpoint belongs to another contract");

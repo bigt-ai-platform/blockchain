@@ -31,6 +31,7 @@ import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.server.config.ServerConfiguration;
 import net.bigtangle.server.service.EpochRewardService;
 import net.bigtangle.server.service.base.ServiceBaseConnect;
+import net.bigtangle.server.service.base.ServiceBaseReward;
 import net.bigtangle.store.BlockStoreInterface;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -757,15 +758,7 @@ public class SlotService {
             long prevChainLength = store.getRewardChainLength(prevRewardHash);
             long cutoffheight = serviceBase.getRewardCutoffHeight(prevRewardHash, store);
             Set<net.bigtangle.server.core.BlockWrap> blocks = new HashSet<>();
-            List<BlockType> ordertypes = List.of(
-                    BlockType.BLOCKTYPE_INITIAL, BlockType.BLOCKTYPE_TRANSFER, BlockType.BLOCKTYPE_TOKEN_CREATION,
-                    BlockType.BLOCKTYPE_FILE, BlockType.BLOCKTYPE_USERDATA, BlockType.BLOCKTYPE_GOVERNANCE,
-                    BlockType.BLOCKTYPE_CROSSTANGLE, BlockType.BLOCKTYPE_STAKE, BlockType.BLOCKTYPE_SLASHING,
-                    BlockType.BLOCKTYPE_EXIT, BlockType.BLOCKTYPE_ORDER_OPEN,
-                    BlockType.BLOCKTYPE_ORDER_CANCEL, BlockType.BLOCKTYPE_CONTRACT_EVENT,
-                    BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL, BlockType.BLOCKTYPE_EVM_DEPLOY,
-                    BlockType.BLOCKTYPE_EVM_CALL, BlockType.BLOCKTYPE_STABLECOIN_POLICY,
-                    BlockType.BLOCKTYPE_SECURITY_ACTION, BlockType.BLOCKTYPE_SECURITY_CLAIM);
+            List<BlockType> ordertypes = ServiceBaseReward.rewardEligibleBlockTypes(networkParameters);
             // The epoch-start beacon must REWARD every block confirmed during its
             // epoch (a block may already be confirmed by a mid-epoch beacon that
             // referenced it), so it collects already-confirmed blocks too and then

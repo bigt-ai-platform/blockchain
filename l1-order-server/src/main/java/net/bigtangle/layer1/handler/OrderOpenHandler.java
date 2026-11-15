@@ -1,5 +1,6 @@
 package net.bigtangle.layer1.handler;
 
+import net.bigtangle.l1.order.store.OrderBlockStore;
 import net.bigtangle.core.Transaction;
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.l1.order.order.OrderValidationSupport;
@@ -43,7 +44,7 @@ public class OrderOpenHandler implements BlockTypeHandler {
 	public void confirm(SolidityContext ctx) throws BlockStoreException {
 		ServiceBaseConfirmation.queueBlockEvaluation(ctx.blockHash(), ctx.chainlength(), ctx.confirmation(),
 				ctx.store());
-		ctx.store().updateOrderConfirmedOnly(ctx.blockHash(), ctx.confirmation());
+		OrderBlockStore.of(ctx.store()).updateOrderConfirmedOnly(ctx.blockHash(), ctx.confirmation());
 	}
 
 	@Override

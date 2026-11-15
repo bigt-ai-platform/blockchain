@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
+import net.bigtangle.l1.contract.store.ContractBlockStore;
 import net.bigtangle.core.Address;
 import net.bigtangle.core.Block;
 import net.bigtangle.core.BlockType;
@@ -30,7 +31,7 @@ import net.bigtangle.evm.WorldState;
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.script.Script;
-import net.bigtangle.server.data.Contractresult;
+import net.bigtangle.l1.contract.data.Contractresult;
 import net.bigtangle.server.service.base.handler.ContractConnectSupport;
 import net.bigtangle.l1.contract.executor.ContractExecutor;
 import net.bigtangle.store.BlockStoreInterface;
@@ -137,7 +138,7 @@ public class EVMContractEngine implements ContractExecutor {
 		// 5. persist receipts (deterministic side effect)
 		for (int i = 0; i < txs.size(); i++) {
 			if (i < batch.getReceipts().size()) {
-				blockStore.insertEVMReceipt(txBlocks.get(i), contract.getTokenid(),
+				ContractBlockStore.of(blockStore).insertEVMReceipt(txBlocks.get(i), contract.getTokenid(),
 						batch.getReceipts().get(i).toByteArray());
 			}
 		}

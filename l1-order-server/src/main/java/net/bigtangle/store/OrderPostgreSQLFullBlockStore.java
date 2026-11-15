@@ -12,11 +12,13 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
+import net.bigtangle.core.OrderExecutionResult;
 import net.bigtangle.core.SecurityEntitlement;
 import net.bigtangle.core.SecuritySnapshot;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.l1.order.store.OrderBlockStore;
+import net.bigtangle.l1.order.store.Orderresult;
 import net.bigtangle.params.NetworkParameters;
 
 /**
@@ -27,7 +29,26 @@ import net.bigtangle.params.NetworkParameters;
  * market engine and the security snapshot/entitlement tables owned by
  * l1-order.
  */
-public class OrderPostgreSQLFullBlockStore extends PostgreSQLFullBlockStore implements OrderBlockStore {
+public class OrderPostgreSQLFullBlockStore extends ContractStoreBase implements OrderBlockStore {
+
+	protected final String UPDATE_ORDERRESULT_CONFIRMED_SQL = getUpdate() + " orderresult SET confirmed = ? "
+			+ " WHERE blockhash = ?";
+	protected final String INSERT_ORDER_RESULT_SQL = getInsert()
+			+ "  INTO orderresult (blockhash, confirmed, spent, spenderblockhash, "
+			+ " orderresult, prevblockhash, inserttime,  rewardchainlength,chainlength) " + " VALUES (?, ?, ?, ?, ?, ?,?,?,?)"
+			+ duplicateInsert();
+	protected final String SELECT_ORDERRESULT = "  select blockhash, confirmed, spent, spenderblockhash, "
+			+ " orderresult, prevblockhash, inserttime ,  rewardchainlength, chainlength" + " FROM orderresult ";
+	protected final String SELECT_ORDERRESULT_MAX_CONFIRMED_SQL = SELECT_ORDERRESULT
+			+ " WHERE confirmed = true   order by chainlength desc, blockhash asc limit 1  ";
+	protected final String SELECT_ORDERRESULT_LOWER_CONFIRMED_SQL = SELECT_ORDERRESULT
+			+ " WHERE confirmed = true and rewardchainlength < 0  and  chainlength  <=?  ";
+	protected final String SELECT_ORDERRESULT_HASH_SQL = SELECT_ORDERRESULT + " WHERE blockhash=?";
+	protected final String SELECT_ORDERRESULT_PREV_HASH_SQL = SELECT_ORDERRESULT + " WHERE prevblockhash=?";
+	protected final String SELECT_ORDER_RESULT_MAX_CHAINLENGTH_SQL = SELECT_ORDERRESULT
+			+ " WHERE confirmed = true and chainlength >0 and spent=false order by chainlength desc, blockhash asc limit 1";
+	protected final String UPDATE_ORDERRESULT_CHAINLENGTH_SQL = getUpdate()
+			+ " orderresult SET rewardchainlength = ?   WHERE blockhash = ?";
 
     private static final String CREATE_SECURITY_SNAPSHOT_TABLE = "CREATE TABLE IF NOT EXISTS security_snapshot (\n"
             + "   actionid TEXT PRIMARY KEY,\n"
@@ -236,4 +257,186 @@ public class OrderPostgreSQLFullBlockStore extends PostgreSQLFullBlockStore impl
         e.setClaimTxHash(txHash == null ? null : Sha256Hash.wrap(txHash));
         return e;
     }
+
+	@Override
+	public void updateOrderConfirmedOnly(Sha256Hash blockhash, boolean confirm) throws BlockStoreException {
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(
+				"UPDATE orders SET confirmed = ? WHERE blockhash = ? AND collectinghash = ?")) {
+			preparedStatement.setBoolean(1, confirm);
+			preparedStatement.setBytes(2, blockhash.getBytes());
+			preparedStatement.setBytes(3, Sha256Hash.ZERO_HASH.getBytes());
+			preparedStatement.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void insertOrderResult(OrderExecutionResult record, Sha256Hash blockhash) throws BlockStoreException {
+		if (record == null)
+			return;
+
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_ORDER_RESULT_SQL)) {
+			preparedStatement.setBytes(1, blockhash.getBytes());
+
+			preparedStatement.setBoolean(2, record.isConfirmed());
+			preparedStatement.setBoolean(3, record.isSpent());
+			preparedStatement.setBytes(4,
+					record.getSpenderBlockHash() != null ? record.getSpenderBlockHash().getBytes() : null);
+			preparedStatement.setBytes(5, record.toByteArray());
+			preparedStatement.setBytes(6,
+					record.getPrevblockhash() != null ? record.getPrevblockhash().getBytes() : null);
+			preparedStatement.setLong(7, record.getTime());
+			preparedStatement.setLong(8, -1);
+			preparedStatement.setLong(9, record.getChainlength());
+			preparedStatement.executeUpdate();
+
+		} catch (SQLException e) {
+			if (!(e.getSQLState().equals(getDuplicateKeyErrorCode())))
+				throw new BlockStoreException(e);
+
+		}
+
+	}
+
+	@Override
+	public void updateOrderResultSpent(Sha256Hash blockhash, Sha256Hash spentBlock, boolean spent)
+			throws BlockStoreException {
+
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(
+				getUpdate() + " orderresult SET spent = ?, spenderblockhash = ? " + " WHERE blockhash = ? ")) {
+
+			preparedStatement.setBoolean(1, spent);
+			preparedStatement.setBytes(2, spentBlock != null ? spentBlock.getBytes() : null);
+			preparedStatement.setBytes(3, blockhash.getBytes());
+			preparedStatement.executeUpdate();
+
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+
+	}
+
+	@Override
+	public void updateOrderResultConfirmed(Sha256Hash record, boolean confirm) throws BlockStoreException {
+
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(UPDATE_ORDERRESULT_CONFIRMED_SQL)) {
+
+			preparedStatement.setBoolean(1, confirm);
+			preparedStatement.setBytes(2, record.getBytes());
+			preparedStatement.executeUpdate();
+
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+
+	}
+
+	@Override
+	public Orderresult getOrderResult(Sha256Hash blockhash) throws BlockStoreException {
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(SELECT_ORDERRESULT_HASH_SQL)) {
+			preparedStatement.setBytes(1, blockhash.getBytes());
+			ResultSet resultSet = preparedStatement.executeQuery();
+			if (resultSet.next()) {
+				return setOrderresult(resultSet);
+
+			}
+			return Orderresult.zeroOrderresult();
+
+		} catch (Exception e) {
+			throw new BlockStoreException(e);
+		}
+
+	}
+
+	@Override
+	public List<Orderresult> getOrderresultWithPrev(Sha256Hash prevhash) throws BlockStoreException {
+		// one of the block is spent then, return Sha256Hash, otherwise null
+		List<Orderresult> re = new ArrayList<>();
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(SELECT_ORDERRESULT_PREV_HASH_SQL)) {
+
+			preparedStatement.setBytes(1, prevhash.getBytes());
+			ResultSet resultSet = preparedStatement.executeQuery();
+			while (resultSet.next()) {
+				re.add(setOrderresult(resultSet));
+			}
+			return re;
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+
+	}
+
+	@Override
+	public Orderresult getMaxRewardChainlengthOrderresult() throws BlockStoreException {
+
+		try (PreparedStatement preparedStatement = getConnection()
+				.prepareStatement(SELECT_ORDER_RESULT_MAX_CHAINLENGTH_SQL)) {
+			ResultSet resultSet = preparedStatement.executeQuery();
+			if (resultSet.next()) {
+				return setOrderresult(resultSet);
+			} else
+				return Orderresult.zeroOrderresult();
+
+		} catch (SQLException ex) {
+			throw new BlockStoreException(ex);
+		}
+
+	}
+
+	@Override
+	public Orderresult getMaxConfirmedOrderresult() throws BlockStoreException {
+
+		try (PreparedStatement preparedStatement = getConnection()
+				.prepareStatement(SELECT_ORDERRESULT_MAX_CONFIRMED_SQL)) {
+			ResultSet resultSet = preparedStatement.executeQuery();
+			while (resultSet.next()) {
+				return setOrderresult(resultSet);
+			}
+			return Orderresult.zeroOrderresult();
+
+		} catch (SQLException ex) {
+			throw new BlockStoreException(ex);
+		}
+		//
+	}
+
+	@Override
+	public List<Orderresult> getLowerConfirmedOrderresult(long chainlength) throws BlockStoreException {
+		List<Orderresult> result = new ArrayList<>();
+		try (PreparedStatement preparedStatement = getConnection()
+				.prepareStatement(SELECT_ORDERRESULT_LOWER_CONFIRMED_SQL)) {
+			preparedStatement.setLong(1, chainlength);
+			ResultSet resultSet = preparedStatement.executeQuery();
+			while (resultSet.next()) {
+				result.add(setOrderresult(resultSet));
+			}
+			return result;
+
+		} catch (SQLException ex) {
+			throw new BlockStoreException(ex);
+		}
+		//
+	}
+
+	private Orderresult setOrderresult(ResultSet resultSet) throws SQLException {
+		return new Orderresult(Sha256Hash.wrap(resultSet.getBytes("blockhash")), resultSet.getBoolean("confirmed"),
+				resultSet.getBoolean("spent"), Sha256Hash.wrap(resultSet.getBytes("prevblockhash")),
+				Sha256Hash.wrap(resultSet.getBytes("spenderblockhash")), resultSet.getBytes("orderresult"),
+				resultSet.getLong("rewardchainlength"), resultSet.getLong("chainlength"), resultSet.getLong("inserttime"));
+
+	}
+
+	@Override
+	public void updateOrderresultChainlength(Sha256Hash blockhash, long rewardchainlength) throws BlockStoreException {
+
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(UPDATE_ORDERRESULT_CHAINLENGTH_SQL)) {
+			preparedStatement.setLong(1, rewardchainlength);
+			preparedStatement.setBytes(2, blockhash.getBytes());
+			preparedStatement.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+
+	}
 }

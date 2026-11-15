@@ -987,13 +987,14 @@ public abstract class ServiceBase {
 	}
 
 	private List<ContractEventRecord> contracts(String tokenid, BlockStoreInterface store) throws BlockStoreException {
-		// A layer-minimal store (e.g. Layer 0 or a contract-less L1) has no
-		// contract tables; skip the read.
-		if (!store.hasContractDomain()) {
+		// Contract event rows live in the contract-capable store only; the
+		// registered L1 contract extension owns that schema.
+		net.bigtangle.server.service.base.handler.ContractExecutionExtension extension =
+				net.bigtangle.server.service.base.handler.ContractExecutionExtensionRegistry.get().orElse(null);
+		if (extension == null) {
 			return new java.util.ArrayList<ContractEventRecord>();
 		}
-		return store.getContractEventRecordOpen(tokenid);
-
+		return extension.openContractEvents(tokenid, store);
 	}
 
 	public Map<String, BigInteger> tokensumInitial(BlockStoreInterface store) throws BlockStoreException {

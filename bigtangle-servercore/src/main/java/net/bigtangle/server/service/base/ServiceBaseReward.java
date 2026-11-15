@@ -54,9 +54,21 @@ public class ServiceBaseReward extends ServiceVerifyReward {
 	}
 
 	private List<BlockType> getListedBlockOfType() {
-		// Core types kept for historical chains, plus whatever this chain's
-		// allow-set enables (order/contract/security/... live in the params
-		// classes of the owning L1 module).
+		return rewardEligibleBlockTypes(networkParameters);
+	}
+
+	/**
+	 * Block types a beacon may reference and reward. This is the single source
+	 * of truth for both reward construction paths: {@link ServiceBaseReward}
+	 * and the PoS proposer in
+	 * {@link net.bigtangle.server.service.SlotService}.
+	 *
+	 * <p>Chain-specific application types come from the network allow-set.
+	 * Two types are deliberately excluded: BEACON cannot reward itself, and NFT
+	 * was not part of the historical reward set. Keep NFT excluded until a
+	 * coordinated activation changes the reward rule on every node.
+	 */
+	public static List<BlockType> rewardEligibleBlockTypes(NetworkParameters networkParameters) {
 		EnumSet<BlockType> ordertypes = EnumSet.of(
 				BlockType.BLOCKTYPE_INITIAL,
 				BlockType.BLOCKTYPE_TRANSFER,
@@ -69,8 +81,8 @@ public class ServiceBaseReward extends ServiceVerifyReward {
 				BlockType.BLOCKTYPE_SLASHING,
 				BlockType.BLOCKTYPE_EXIT);
 		ordertypes.addAll(networkParameters.getAllowedBlockTypes());
-		// A reward block can not reference itself.
 		ordertypes.remove(BlockType.BLOCKTYPE_BEACON);
+		ordertypes.remove(BlockType.BLOCKTYPE_NFT);
 		return new ArrayList<>(ordertypes);
 	}
 

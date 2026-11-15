@@ -24,13 +24,9 @@ import net.bigtangle.core.Block;
 import net.bigtangle.core.BlockEvaluation;
 import net.bigtangle.core.BlockEvaluationDisplay;
 import net.bigtangle.core.Coin;
-import net.bigtangle.core.ContractEventCancel;
-import net.bigtangle.core.ContractEventRecord;
-import net.bigtangle.core.ContractExecutionResult;
 import net.bigtangle.core.MultiSign;
 import net.bigtangle.core.MultiSignAddress;
 import net.bigtangle.core.OrderCancel;
-import net.bigtangle.core.OrderExecutionResult;
 import net.bigtangle.core.OrderRecord;
 import net.bigtangle.core.OutputsMulti;
 import net.bigtangle.core.PayMultiSign;
@@ -39,7 +35,6 @@ import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.SpentBlockData;
 import net.bigtangle.core.AttestationData;
 import net.bigtangle.core.StakeRecord;
-
 
 import net.bigtangle.core.TXReward;
 import net.bigtangle.core.Token;
@@ -57,9 +52,7 @@ import net.bigtangle.server.data.AnchorRecord;
 import net.bigtangle.server.data.VaultRecord;
 import net.bigtangle.server.data.BatchBlock;
 import net.bigtangle.server.data.ChainBlockQueue;
-import net.bigtangle.server.data.Contractresult;
 import net.bigtangle.server.data.LockObject;
-import net.bigtangle.server.data.Orderresult;
 
 /**
  * <p>
@@ -258,7 +251,6 @@ public interface BlockStoreInterface {
 	 * collects it, and the ORDER_OPEN confirmation must never clobber that
 	 * (otherwise a fully-matched order reappears as open in the order book).
 	 */
-	void updateOrderConfirmedOnly(Sha256Hash blockhash, boolean confirm) throws BlockStoreException;
 
 	void updateOrderSpent(Collection<OrderRecord> orderRecords) throws BlockStoreException;
 
@@ -642,80 +634,12 @@ public interface BlockStoreInterface {
 
 	List<AVGMatchResult> queryTickerByTime(long starttime, long endtime) throws BlockStoreException;
 
-	void insertContractEvent(Collection<ContractEventRecord> records) throws BlockStoreException;
-
-	ContractEventRecord getContractEvent(Sha256Hash blockhash, Sha256Hash collectionhash) throws BlockStoreException;
-
-	List<ContractEventRecord> getContractEvents(Sha256Hash blockhash) throws BlockStoreException;
-
-	void updateContractEventSpent(Collection<ContractEventRecord> records) throws BlockStoreException;
-
-	void updateContractEventBlockhash(Sha256Hash blockhash, Sha256Hash collectinghash, boolean confirm, boolean spent,
-			Sha256Hash spentBlock) throws BlockStoreException;
 	
-	void updateContractEventPrevhash(Sha256Hash collectinghash, boolean confirm, boolean spent,
-			Sha256Hash spentBlock) throws BlockStoreException;
 	
-	Map<Sha256Hash, ContractEventRecord> getContractEventPrev(String contractid, Sha256Hash prevHash)
-			throws BlockStoreException;
-
-	void insertContractResult(ContractExecutionResult record, Sha256Hash blockhash) throws BlockStoreException;
-
-	/** Persists a serialized EVM transaction receipt keyed by its EVM block hash. */
-	void insertEVMReceipt(Sha256Hash blockhash, String contracttokenid, byte[] receipt) throws BlockStoreException;
-
-	/** Reads the serialized EVM receipt for the given EVM block hash, or null. */
-	byte[] getEVMReceipt(Sha256Hash blockhash) throws BlockStoreException;
-
-	/** Lists the serialized EVM receipts for the given contract token, newest first. */
-	List<byte[]> getEVMReceiptsByToken(String contracttokenid) throws BlockStoreException;
-
-	void updateContractResultSpent(Sha256Hash contractResult, Sha256Hash spentBlock, boolean spent)
-			throws BlockStoreException;
-
-	void updateContractResultConfirmed(Sha256Hash contract, boolean confirm) throws BlockStoreException;
-
-	Contractresult getContractresult(Sha256Hash blockhash) throws BlockStoreException;
-
-	List<Contractresult> getContractresultWithPrev(Sha256Hash prev) throws BlockStoreException;
-
-	void updateOrderResultConfirmed(Sha256Hash contract, boolean confirm) throws BlockStoreException;
-
-	Orderresult getOrderResult(Sha256Hash blockhash) throws BlockStoreException;
-
-	List<Orderresult> getOrderresultWithPrev(Sha256Hash prevhash) throws BlockStoreException;
-
-	void insertOrderResult(OrderExecutionResult record, Sha256Hash blockhash) throws BlockStoreException;
-
-	void updateOrderResultSpent(Sha256Hash result, Sha256Hash spentBlock, boolean spent) throws BlockStoreException;
 
 	List<Coin> getAccountBalance(String address, String tokenid) throws BlockStoreException;
 
 	void calculateAccount(String address, String tokenid) throws BlockStoreException;
-
-	void insertContractEventCancel(ContractEventCancel contractEventCancel) throws BlockStoreException;
-
-	void updateContractEventCancelSpent(Set<Sha256Hash> cancels, Sha256Hash blockhash, Boolean spent)
-			throws BlockStoreException;
-
-	Orderresult getMaxRewardChainlengthOrderresult() throws BlockStoreException;
-
-	Orderresult getMaxConfirmedOrderresult() throws BlockStoreException;
-
-	List<Orderresult> getLowerConfirmedOrderresult(long chainlength) throws BlockStoreException;
-
-	void updateContractresultChainlength(Sha256Hash blockhash, long chainlength) throws BlockStoreException;
-
-	void updateOrderresultChainlength(Sha256Hash blockhash, long chainlength) throws BlockStoreException;
-
-	Contractresult getMaxRewardChainlengthContractresult(String contracttokenid) throws BlockStoreException;
-
-	Contractresult getMaxConfirmedContractresult(String contracttokenid) throws BlockStoreException;
-
-	List<Contractresult> getLowerConfirmedContractresult(String contracttokenid, long chainlength)
-			throws BlockStoreException;
-
-	List<ContractEventRecord> getContractEventRecordOpen(String tokenid) throws BlockStoreException;
 
 	SpentBlockData getTransactionSpentBlock(Sha256Hash blockHash, Sha256Hash hash, long index)
 			throws BlockStoreException;
@@ -851,24 +775,11 @@ public interface BlockStoreInterface {
 	void deletePosState(String service, String key) throws BlockStoreException;
 
 	/**
-	 * The domain the store is provisioned for. A layer-minimal store only creates
-	 * the tables of its own domain (plus the shared core domain), so cross-domain
-	 * reads must be skipped — see {@link #hasOrderDomain()} and
-	 * {@link #hasContractDomain()}.
+	 * The domain the store is provisioned for. Module-specific schema is owned
+	 * by the module store subclasses; core code must not branch on this to read
+	 * chain-specific tables.
 	 */
 	StoreDomain getStoreDomain();
-
-	/** True when this store owns the order-matching tables. */
-	default boolean hasOrderDomain() {
-		return getStoreDomain() == StoreDomain.ORDER || getStoreDomain() == StoreDomain.PREDICTION
-				|| getStoreDomain() == StoreDomain.ALL;
-	}
-
-	/** True when this store owns the contract/EVM tables. */
-	default boolean hasContractDomain() {
-		return getStoreDomain() == StoreDomain.CONTRACT || getStoreDomain() == StoreDomain.ORDER
-				|| getStoreDomain() == StoreDomain.PREDICTION || getStoreDomain() == StoreDomain.ALL;
-	}
 
 	/** Which domain's tables a store is provisioned with. */
 	enum StoreDomain {
@@ -882,9 +793,6 @@ public interface BlockStoreInterface {
 		ORDER,
 		/** Core + contract/EVM tables (l1-contract). */
 		CONTRACT,
-		/** @deprecated l1-prediction was merged into l1-order; use {@link #ORDER}. */
-		@Deprecated
-		PREDICTION,
 		/** All domains (legacy full store). */
 		ALL
 	}

@@ -2,6 +2,7 @@ package net.bigtangle.l1.order.store;
 
 import java.util.List;
 
+import net.bigtangle.core.OrderExecutionResult;
 import net.bigtangle.core.SecurityEntitlement;
 import net.bigtangle.core.SecuritySnapshot;
 import net.bigtangle.core.Sha256Hash;
@@ -28,6 +29,26 @@ public interface OrderBlockStore extends BlockStoreInterface {
             Sha256Hash claimTxHash) throws BlockStoreException;
 
     void unmarkSecurityEntitlementClaimed(String actionId, String addressHash) throws BlockStoreException;
+
+    void updateOrderConfirmedOnly(Sha256Hash blockhash, boolean confirm) throws BlockStoreException;
+
+    void insertOrderResult(OrderExecutionResult record, Sha256Hash blockhash) throws BlockStoreException;
+
+    void updateOrderResultSpent(Sha256Hash result, Sha256Hash spentBlock, boolean spent) throws BlockStoreException;
+
+    void updateOrderResultConfirmed(Sha256Hash result, boolean confirm) throws BlockStoreException;
+
+    Orderresult getOrderResult(Sha256Hash blockhash) throws BlockStoreException;
+
+    List<Orderresult> getOrderresultWithPrev(Sha256Hash prevhash) throws BlockStoreException;
+
+    Orderresult getMaxRewardChainlengthOrderresult() throws BlockStoreException;
+
+    Orderresult getMaxConfirmedOrderresult() throws BlockStoreException;
+
+    List<Orderresult> getLowerConfirmedOrderresult(long chainlength) throws BlockStoreException;
+
+    void updateOrderresultChainlength(Sha256Hash blockhash, long chainlength) throws BlockStoreException;
 
     /** Requires the security state; throws if this store is not an order store. */
     static OrderBlockStore of(BlockStoreInterface store) {

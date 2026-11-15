@@ -11,6 +11,7 @@ import java.util.TreeSet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import net.bigtangle.l1.contract.store.ContractBlockStore;
 import net.bigtangle.core.Block;
 import net.bigtangle.core.BlockType;
 import net.bigtangle.core.ContractEventCancelInfo;
@@ -25,7 +26,8 @@ import net.bigtangle.core.TokenType;
 import net.bigtangle.core.Utils;
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.server.core.BlockWrap;
-import net.bigtangle.server.data.Contractresult;
+import net.bigtangle.server.core.ConflictCandidate;
+import net.bigtangle.l1.contract.data.Contractresult;
 import net.bigtangle.server.service.base.ServiceBaseConfirmation;
 import net.bigtangle.server.service.base.ServiceBaseConnect;
 import net.bigtangle.server.service.base.handler.ContractConnectSupport;
@@ -75,7 +77,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
 
             List<Token> openContracts = store.getTokenTypeList(TokenType.contract.ordinal());
             for (Token contract : openContracts) {
-                Contractresult lastConfirmed = store.getMaxConfirmedContractresult(contract.getTokenid());
+                Contractresult lastConfirmed = ContractBlockStore.of(store).getMaxConfirmedContractresult(contract.getTokenid());
                 if (lastConfirmed == null) continue;
                 ContractExecutionResult result = ContractExecutorRegistry.get()
                         .map(exec -> {
@@ -91,12 +93,12 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                         .orElse(null);
                 if (result == null || result.getOutputTx().getOutputs().isEmpty()) continue;
                 for (Sha256Hash ref : result.getReferencedBlocks()) {
-                    store.updateContractEventBlockhash(ref, Sha256Hash.ZERO_HASH, true, true,
+                    ContractBlockStore.of(store).updateContractEventBlockhash(ref, Sha256Hash.ZERO_HASH, true, true,
                             blockWrap.getBlockHash());
                     confirmContractEventTransaction(base, base.getBlock(ref, store), true,
                             blockWrap.getBlockEvaluation().getChainlength(), store);
                 }
-                store.updateContractEventPrevhash(result.getPrevblockhash(), true, true,
+                ContractBlockStore.of(store).updateContractEventPrevhash(result.getPrevblockhash(), true, true,
                         blockWrap.getBlockHash());
                 for (ContractEventRecord c : result.getRemainderContractEventRecord()) {
                     c.setConfirmed(true);
@@ -104,13 +106,13 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     c.setSpenderBlockHash(null);
                     c.setCollectinghash(blockWrap.getBlockHash());
                 }
-                store.updateContractEventSpent(result.getRemainderContractEventRecord());
-                store.updateContractresultChainlength(blockWrap.getBlockHash(),
+                ContractBlockStore.of(store).updateContractEventSpent(result.getRemainderContractEventRecord());
+                ContractBlockStore.of(store).updateContractresultChainlength(blockWrap.getBlockHash(),
                         blockWrap.getBlockEvaluation().getChainlength());
-                store.updateContractResultConfirmed(blockWrap.getBlockHash(), true);
+                ContractBlockStore.of(store).updateContractResultConfirmed(blockWrap.getBlockHash(), true);
                 base.confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), store);
-                store.updateContractResultSpent(result.getPrevblockhash(), blockWrap.getBlockHash(), true);
-                store.updateContractEventCancelSpent(result.getCancelRecords(), blockWrap.getBlockHash(), true);
+                ContractBlockStore.of(store).updateContractResultSpent(result.getPrevblockhash(), blockWrap.getBlockHash(), true);
+                ContractBlockStore.of(store).updateContractEventCancelSpent(result.getCancelRecords(), blockWrap.getBlockHash(), true);
             }
         } catch (Exception e) {
             logger.error("Failed to verify inline contract execution", e);
@@ -146,7 +148,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
             long chainlength = blockWrap.getBlockEvaluation().getChainlength();
             for (Map.Entry<String, Set<Sha256Hash>> e : byContract.entrySet()) {
                 String contractid = e.getKey();
-                Contractresult lastConfirmed = store.getMaxConfirmedContractresult(contractid);
+                Contractresult lastConfirmed = ContractBlockStore.of(store).getMaxConfirmedContractresult(contractid);
                 Contractresult prev = lastConfirmed == null ? Contractresult.firstContractresult() : lastConfirmed;
                 Token contract = store.getTokenID(contractid).get(0);
                 String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
@@ -167,13 +169,13 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     confirmContractEventTransaction(base, refBlock, true, chainlength, store);
                 }
                 Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), contractid);
-                store.insertContractResult(result, resultKey);
-                store.updateContractresultChainlength(resultKey, chainlength);
-                store.updateContractResultConfirmed(resultKey, true);
+                ContractBlockStore.of(store).insertContractResult(result, resultKey);
+                ContractBlockStore.of(store).updateContractresultChainlength(resultKey, chainlength);
+                ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, true);
                 if (!result.getOutputTx().getOutputs().isEmpty()) {
                     base.confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), store);
                 }
-                store.updateContractResultSpent(result.getPrevblockhash(), resultKey, true);
+                ContractBlockStore.of(store).updateContractResultSpent(result.getPrevblockhash(), resultKey, true);
             }
         } catch (Exception e) {
             logger.error("Failed to verify EVM contract execution", e);
@@ -222,7 +224,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 Token contract = store.getTokenID(contractid).get(0);
                 String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
                 if (classname == null || ContractExecutorRegistry.get(classname).isEmpty()) continue;
-                Contractresult lastConfirmed = store.getMaxConfirmedContractresult(contractid);
+                Contractresult lastConfirmed = ContractBlockStore.of(store).getMaxConfirmedContractresult(contractid);
                 Contractresult prev = lastConfirmed == null ? Contractresult.firstContractresult() : lastConfirmed;
                 ContractExecutionResult result = ContractExecutorRegistry.get(classname)
                         .map(exec -> {
@@ -241,14 +243,14 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     confirmContractEventTransaction(base, refBlock, true, chainlength, store);
                 }
                 Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), contractid);
-                store.insertContractResult(result, resultKey);
-                store.updateContractresultChainlength(resultKey, chainlength);
-                store.updateContractResultConfirmed(resultKey, true);
+                ContractBlockStore.of(store).insertContractResult(result, resultKey);
+                ContractBlockStore.of(store).updateContractresultChainlength(resultKey, chainlength);
+                ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, true);
                 if (!result.getOutputTx().getOutputs().isEmpty()) {
                     base.confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), store);
                     base.connectVirtualUTXOs(blockWrap.getBlock(), List.of(result.getOutputTx()), store);
                 }
-                store.updateContractResultSpent(result.getPrevblockhash(), resultKey, true);
+                ContractBlockStore.of(store).updateContractResultSpent(result.getPrevblockhash(), resultKey, true);
             }
         } catch (Exception e) {
             logger.error("Failed to verify prediction contract execution", e);
@@ -266,5 +268,76 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
     private static Sha256Hash evmContractResultKey(Sha256Hash beaconHash, String contractTokenid) {
         return Sha256Hash.of(
                 (beaconHash.toString() + ":" + contractTokenid).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Override
+    public long conflictDependency(ServiceBaseConfirmation base, ConflictCandidate candidate,
+            boolean checkChainlength, BlockStoreInterface store) throws BlockStoreException {
+        ContractExecutionResult connected = candidate.getConflictPoint().getConnectedContractExecute();
+        List<Contractresult> allWithPrev = ContractBlockStore.of(store).getContractresultWithPrev(connected.getPrevblockhash());
+        for (Contractresult result : allWithPrev) {
+            if (!candidate.getBlock().getBlockHash().equals(result.getBlockHash())
+                    && !candidate.getBlock().getBlockHash().equals(result.getSpenderBlockHash())) {
+                if (checkChainlength) {
+                    if (result.getChainlength() > 0) {
+                        return result.getChainlength();
+                    }
+                } else {
+                    if (result.getChainlength() > 0) {
+                        return result.getChainlength();
+                    }
+                    if (result.isConfirmed()) {
+                        return ServiceBaseConfirmation.ConflictWithConfirmed;
+                    }
+                }
+            }
+        }
+        for (Contractresult result : allWithPrev) {
+            if (candidate.getBlock().getBlockHash().equals(result.getBlockHash())) {
+                return ServiceBaseConfirmation.NoConflict;
+            }
+        }
+        return checkReferencedBlocks(base, connected.getReferencedBlocks(), checkChainlength, store);
+    }
+
+    @Override
+    public boolean usedConfirmed(ConflictCandidate candidate, BlockStoreInterface store) throws BlockStoreException {
+        ContractExecutionResult connected = candidate.getConflictPoint().getConnectedContractExecute();
+        if (Sha256Hash.ZERO_HASH.equals(connected.getPrevblockhash())) {
+            return true;
+        }
+        Contractresult result = ContractBlockStore.of(store).getContractresult(connected.getPrevblockhash());
+        return result != null && result.isConfirmed();
+    }
+
+    @Override
+    public BlockWrap spendingBlock(ServiceBaseConfirmation base, ConflictCandidate candidate,
+            BlockStoreInterface store) throws BlockStoreException {
+        ContractExecutionResult connected = candidate.getConflictPoint().getConnectedContractExecute();
+        Sha256Hash spender = connected.getSpenderBlockHash();
+        return spender == null ? null : base.getBlockWrap(spender, store);
+    }
+
+    @Override
+    public List<ContractEventRecord> openContractEvents(String tokenid, BlockStoreInterface store)
+            throws BlockStoreException {
+        return ContractBlockStore.of(store).getContractEventRecordOpen(tokenid);
+    }
+
+    private long checkReferencedBlocks(ServiceBaseConfirmation base, Set<Sha256Hash> referencedBlocks,
+            boolean checkChainlength, BlockStoreInterface store) throws BlockStoreException {
+        for (Sha256Hash ref : referencedBlocks) {
+            BlockWrap refBlock = base.getBlockWrap(ref, store);
+            if (refBlock == null) {
+                return ServiceBaseConfirmation.NoConflict;
+            }
+            for (ConflictCandidate referenced : refBlock.toConflictCandidates()) {
+                long check = base.hasConflictDependencyChainlength(referenced, checkChainlength, store);
+                if (check > ServiceBaseConfirmation.NoConflict) {
+                    return check;
+                }
+            }
+        }
+        return ServiceBaseConfirmation.NoConflict;
     }
 }

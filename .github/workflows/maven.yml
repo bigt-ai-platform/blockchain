@@ -27,6 +27,8 @@ jobs:
       with:
         java-version: '25'
         distribution: 'temurin'
+    - name: Check L0/L1 layer boundaries
+      run: helper/check-layer-deps.sh
     - name: Build with Maven
       run: mvn -B package  -DskipTests=true  --file pom.xml
     - name: Get current project version

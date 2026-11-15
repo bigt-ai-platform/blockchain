@@ -65,6 +65,9 @@ jobs:
 
 
 
+      - name: Check L0/L1 layer boundaries
+        run: helper/check-layer-deps.sh
+
       - name: Run Maven tests + integration tests
         # `verify` runs surefire (*Test) AND failsafe (*IT — e.g.
         # ReorgFinalityGuardIT, NodeWedgeReorgIT, DivergedSyncCutoffIT).

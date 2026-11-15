@@ -7,7 +7,7 @@ import net.bigtangle.core.ContractExecutionResult;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.params.NetworkParameters;
-import net.bigtangle.server.data.Contractresult;
+import net.bigtangle.l1.contract.data.Contractresult;
 import net.bigtangle.server.service.base.handler.ContractConnectSupport;
 import net.bigtangle.store.BlockStoreInterface;
 

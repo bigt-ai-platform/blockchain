@@ -10,10 +10,10 @@ import org.junit.jupiter.api.Test;
 import net.bigtangle.params.TestParams;
 
 /**
- * Verifies the concrete layer store classes produce the right DDL: the CORE
- * store used by Layer 0 must not create contract/EVM tables, while the CONTRACT
- * store must, and the ORDER store (which now also hosts prediction markets)
- * creates the contract tables too.
+ * The shared servercore store is chain-agnostic: it never provisions the
+ * contract/EVM schema, regardless of the configured domain. Contract tables are
+ * owned by {@code ContractStoreBase} in l1-order and covered by the module
+ * schema tests there.
  */
 public class CoreStoreSchemaTest {
 
@@ -22,46 +22,39 @@ public class CoreStoreSchemaTest {
             super(TestParams.get(), null);
             setStoreDomain(domain);
         }
-        List<String> ddl() { return getCreateTablesSQL(); }
-        List<String> indexes() { return getCreateIndexesSQL(); }
+
+        List<String> ddl() {
+            return getCreateTablesSQL();
+        }
+
+        List<String> indexes() {
+            return getCreateIndexesSQL();
+        }
     }
 
-    private String coreDdl() {
-        return String.join("\n", new Probe(BlockStoreInterface.StoreDomain.CORE).ddl());
-    }
-    private String contractDdl() {
-        return String.join("\n", new Probe(BlockStoreInterface.StoreDomain.CONTRACT).ddl());
-    }
-    private String orderDdl() {
-        return String.join("\n", new Probe(BlockStoreInterface.StoreDomain.ORDER).ddl());
+    private String ddl(BlockStoreInterface.StoreDomain domain) {
+        return String.join("\n", new Probe(domain).ddl());
     }
 
     @Test
-    public void coreStoreExcludesContractTables() {
-        String ddl = coreDdl();
-        assertFalse(ddl.contains("contractevent"), "L0 core store must not create contractevent");
-        assertFalse(ddl.contains("contractresult"), "L0 core store must not create contractresult");
-        assertFalse(ddl.contains("evm_receipt"), "L0 core store must not create evm_receipt");
-        // order tables are kept for the shared reward pipeline
+    public void sharedStoreNeverCreatesContractTables() {
+        for (BlockStoreInterface.StoreDomain domain : BlockStoreInterface.StoreDomain.values()) {
+            String ddl = ddl(domain);
+            assertFalse(ddl.contains("CREATE TABLE contractevent"),
+                    "shared store must not create contractevent for " + domain);
+            assertFalse(ddl.contains("CREATE TABLE contractresult"),
+                    "shared store must not create contractresult for " + domain);
+            assertFalse(ddl.contains("CREATE TABLE IF NOT EXISTS evm_receipt"),
+                    "shared store must not create evm_receipt for " + domain);
+        }
+    }
+
+    @Test
+    public void coreStoreKeepsRewardPipelineTables() {
+        String ddl = ddl(BlockStoreInterface.StoreDomain.CORE);
         assertTrue(ddl.contains("CREATE TABLE orders"), "L0 keeps orders for the reward pipeline");
         assertTrue(ddl.contains("CREATE TABLE matching"), "L0 keeps matching for the reward pipeline");
-    }
-
-    @Test
-    public void contractStoreIncludesContractTables() {
-        String ddl = contractDdl();
-        assertTrue(ddl.contains("CREATE TABLE contractevent"), "contract store must create contractevent");
-        assertTrue(ddl.contains("CREATE TABLE contractresult"), "contract store must create contractresult");
-        assertTrue(ddl.contains("CREATE TABLE IF NOT EXISTS evm_receipt"), "contract store must create evm_receipt");
-    }
-
-    @Test
-    public void orderStoreIncludesOrderAndContractTables() {
-        String ddl = orderDdl();
-        assertTrue(ddl.contains("CREATE TABLE orders"), "order store must create orders");
-        // The prediction-market engine was merged into l1-order.
-        assertTrue(ddl.contains("CREATE TABLE contractevent"), "order store must create contractevent");
-        assertTrue(ddl.contains("CREATE TABLE contractresult"), "order store must create contractresult");
+        assertTrue(ddl.contains("CREATE TABLE blocks"), "L0 creates blocks");
     }
 
     @Test

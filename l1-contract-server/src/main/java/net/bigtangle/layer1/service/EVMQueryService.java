@@ -7,6 +7,7 @@ import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import net.bigtangle.l1.contract.store.ContractBlockStore;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.evm.Address;
 import net.bigtangle.evm.BlockContext;
@@ -20,7 +21,7 @@ import net.bigtangle.evm.MinimalEVMInterpreter;
 import net.bigtangle.evm.Word;
 import net.bigtangle.evm.WorldState;
 import net.bigtangle.exception.BlockStoreException;
-import net.bigtangle.server.data.Contractresult;
+import net.bigtangle.l1.contract.data.Contractresult;
 import net.bigtangle.store.BlockStoreInterface;
 
 /**
@@ -37,7 +38,7 @@ public class EVMQueryService {
 	public WorldState loadWorldState(String contractTokenid) throws BlockStoreException {
 		BlockStoreInterface store = storeService.getStore();
 		try {
-			Contractresult last = store.getMaxConfirmedContractresult(contractTokenid);
+			Contractresult last = ContractBlockStore.of(store).getMaxConfirmedContractresult(contractTokenid);
 			return worldStateFrom(last);
 		} finally {
 			store.close();
@@ -91,7 +92,7 @@ public class EVMQueryService {
 	public String getBlockNumber(String contractTokenid) throws BlockStoreException {
 		BlockStoreInterface store = storeService.getStore();
 		try {
-			Contractresult last = store.getMaxConfirmedContractresult(contractTokenid);
+			Contractresult last = ContractBlockStore.of(store).getMaxConfirmedContractresult(contractTokenid);
 			return last == null ? "0" : Long.toString(last.getChainlength());
 		} finally {
 			store.close();
@@ -114,7 +115,7 @@ public class EVMQueryService {
 	public EVMTxReceipt getReceipt(String contractTokenid, String evmBlockHashHex) throws BlockStoreException {
 		BlockStoreInterface store = storeService.getStore();
 		try {
-			byte[] receiptBytes = store.getEVMReceipt(Sha256Hash.wrap(evmBlockHashHex));
+			byte[] receiptBytes = ContractBlockStore.of(store).getEVMReceipt(Sha256Hash.wrap(evmBlockHashHex));
 			return receiptBytes == null ? null : EVMTxReceipt.parse(receiptBytes);
 		} finally {
 			store.close();
@@ -126,7 +127,7 @@ public class EVMQueryService {
 		Address filter = evmAddressHex == null || evmAddressHex.isEmpty() ? null : Address.fromHex(evmAddressHex);
 		BlockStoreInterface store = storeService.getStore();
 		try {
-			for (byte[] receiptBytes : store.getEVMReceiptsByToken(contractTokenid)) {
+			for (byte[] receiptBytes : ContractBlockStore.of(store).getEVMReceiptsByToken(contractTokenid)) {
 				EVMTxReceipt receipt = EVMTxReceipt.parse(receiptBytes);
 				for (EVMLog log : receipt.getLogs()) {
 					if (filter == null || filter.equals(log.getAddress())) {

@@ -10,6 +10,7 @@ import net.bigtangle.bridge.ChainIssuanceKey;
 import net.bigtangle.core.BlockType;
 import net.bigtangle.l1.contract.handler.EVMTransactionHandler;
 import net.bigtangle.params.NetworkParameters;
+import net.bigtangle.server.handler.TokenCreationHandler;
 import net.bigtangle.server.service.base.ServiceBase;
 
 /**
@@ -32,6 +33,9 @@ public class Layer1HandlerConfiguration {
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL, ContractEventCancelHandler::new);
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_EVM_DEPLOY, EVMTransactionHandler::new);
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_EVM_CALL, EVMTransactionHandler::new);
+		// The EVM shell allows token creation but does not load l1-order's
+		// handler configuration; register the shared core handler here.
+		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_TOKEN_CREATION, TokenCreationHandler::new);
 		// Also loaded by l1-evm-server; the key is resolved from the running chain's id.
 		String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,
 				bridgeConfiguration.getIssuancePubKeyHex());

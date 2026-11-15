@@ -19,7 +19,8 @@ import jakarta.servlet.http.HttpServletResponse;
 import net.bigtangle.core.ContractExecutionResult;
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.l1.prediction.contract.PredictionState;
-import net.bigtangle.server.data.Contractresult;
+import net.bigtangle.l1.contract.data.Contractresult;
+import net.bigtangle.l1.contract.store.ContractBlockStore;
 import net.bigtangle.store.BlockStoreInterface;
 import net.bigtangle.params.ReqCmd;
 import net.bigtangle.utils.Json;
@@ -60,8 +61,8 @@ class OrderMatchDispatcherPredictionTest {
     }
 
     private BlockStoreInterface store(Contractresult result) {
-        return (BlockStoreInterface) Proxy.newProxyInstance(BlockStoreInterface.class.getClassLoader(),
-                new Class<?>[] { BlockStoreInterface.class }, (proxy, method, args) -> {
+        return (BlockStoreInterface) Proxy.newProxyInstance(ContractBlockStore.class.getClassLoader(),
+                new Class<?>[] { ContractBlockStore.class }, (proxy, method, args) -> {
                     assertEquals("getMaxConfirmedContractresult", method.getName());
                     assertEquals("market", args[0]);
                     return result;

@@ -117,7 +117,6 @@ import net.bigtangle.script.ScriptBuilder;
 import net.bigtangle.server.config.ScheduleConfiguration;
 import net.bigtangle.server.config.ServerConfiguration;
 import net.bigtangle.server.core.BlockWrap;
-import net.bigtangle.server.data.Contractresult;
 import net.bigtangle.server.service.BlockSaveService;
 import net.bigtangle.server.service.BlockService;
 import net.bigtangle.server.service.BlockServiceCreate;
@@ -1844,14 +1843,6 @@ public abstract class AbstractIntegrationTest {
 		}
 	}
 
-	public void checkContractResult(TokensumsMap newMap, String tokenid) throws Exception {
-		Tokensums a = newMap.getTokensumsMap().get(tokenid);
-		checkContract(a);
-		// checkUTXOSUM(a);
-		checkContractSpent(a, tokenid);
-		// checkUnconfirmedContract(tokenid);
-	}
-
 	public void balance(Tokensums a) throws Exception {
 
 		Map<String, BigInteger> totalMapValue = new HashMap<String, BigInteger>();
@@ -1868,120 +1859,6 @@ public abstract class AbstractIntegrationTest {
 
 		}
 		log.debug(totalMapValue.toString());
-	}
-
-	private void checkUTXOSUM(Tokensums a) throws IOException, BlockStoreException {
-		Map<Sha256Hash, List<ContractEventRecord>> maps = new HashMap<>();
-		a.getUtxos().stream().forEach(n -> {
-			try {
-				for (ContractEventRecord contractEventRecord : store.getContractEvents(n.getBlockHash())) {
-
-					List<ContractEventRecord> f = maps.getOrDefault(contractEventRecord.getBlockHash(),
-							new ArrayList<>());
-					f.add(contractEventRecord);
-					maps.put(contractEventRecord.getBlockHash(), f);
-				}
-			} catch (BlockStoreException e) {
-				// TODO Auto-generated catch block
-				e.printStackTrace();
-			}
-
-		});
-		for (Map.Entry<Sha256Hash, List<ContractEventRecord>> entry : maps.entrySet()) {
-
-			BlockWrap bw = getBlockWrap(entry.getKey());
-
-			boolean spent = true;
-			for (ContractEventRecord c : entry.getValue()) {
-				Contractresult contractresult = store.getContractresult(c.getCollectinghash());
-				if (contractresult.getChainlength() < 0 && bw.getBlockEvaluation().getChainlength() < 0) {
-					spent = false;
-					log.debug(" \n ContractEventRecord :  " + c.toString());
-					log.debug("   execution result:  " + contractresult.toString());
-
-				}
-			}
-			if (!spent) {
-				log.debug(" block:  " + bw);
-			}
-		}
-	}
-
-	private void checkContract(Tokensums a) {
-		a.getContracts().stream().forEach(n -> {
-			// check the contracteven block outputs must be spent
-			try {
-				List<ContractEventRecord> contractEvents = store.getContractEvents(n.getBlockHash());
-				log.debug("all contractevents size=  " + contractEvents.size());
-				for (ContractEventRecord contractEventRecord : contractEvents) {
-					Contractresult contractresult = store.getContractresult(contractEventRecord.getCollectinghash());
-					log.debug(" contractevents:  " + contractEventRecord.toString());
-					log.debug(" execution result:  " + contractresult.toString());
-				}
-
-			} catch (BlockStoreException e) {
-				// TODO Auto-generated catch block
-				e.printStackTrace();
-			}
-		});
-	}
-
-	private void checkUnconfirmedContract(String tokenid) throws BlockStoreException, IOException {
-		List<Contractresult> all = getContractresults();
-		// check all conflicts from Contractresults
-		List<BlockWrap> blocks = new ArrayList<>();
-		for (Contractresult a : all) {
-			if (!a.isConfirmed()) {
-				ContractExecutionResult r = new ContractExecutionResult().parse(a.getContractExecutionResult());
-				for (Sha256Hash b : r.getReferencedBlocks()) {
-					BlockWrap bw = getBlockWrap(b);
-					log.debug("Contractresult  unconfirmed  {}", a);
-					log.debug("size {} getReferencedBlocks {} ", r.getReferencedBlocks().size(), bw);
-					logConfirmed(all, bw);
-					logBlockTransaction(tokenid, bw);
-				}
-			}
-		}
-
-	}
-
-	private void logConfirmed(List<Contractresult> all, BlockWrap bw) throws IOException {
-		for (Contractresult a1 : all) {
-			if (a1.isConfirmed()) {
-				ContractExecutionResult r1 = new ContractExecutionResult().parse(a1.getContractExecutionResult());
-				for (Sha256Hash b1 : r1.getReferencedBlocks()) {
-					if (b1.equals(bw.getBlockHash()))
-						log.debug(" Block find in Contractresult confirmed  {}", a1);
-
-				}
-			}
-		}
-	}
-
-	private void logBlockTransaction(String tokenid, BlockWrap bw) throws BlockStoreException {
-		for (Transaction tx : bw.getBlock().getTransactions()) {
-			for (TransactionOutput txout : tx.getOutputs()) {
-				UTXO u = store.getTransactionOutput(bw.getBlockHash(), tx.getHash(), txout.getIndex());
-				if (u == null)
-					log.debug("TransactionOutput no  UTXO  {}", txout);
-				else {
-					if (u.getTokenId().equals(tokenid)) {
-						log.debug("TransactionOutput  {}", u);
-
-					}
-				}
-			}
-
-			for (int index = 0; index < tx.getInputs().size(); index++) {
-				TransactionInput in = tx.getInputs().get(index);
-				UTXO prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
-						in.getOutpoint().getIndex());
-				if (prevOut.getTokenId().equals(tokenid)) {
-					log.debug(" TransactionInput  {}", prevOut);
-
-				}
-			}
-		}
 	}
 
 	private void checkContractSpent(Tokensums a, String tokenid) {
@@ -2342,48 +2219,6 @@ public abstract class AbstractIntegrationTest {
 		blocksDAG(from, to, dag, withReferenced);
 
 		// drawDAG(filename, dag);
-	}
-
-	public void createExecutionDAGRequired(String filename, long from, long to, boolean withReferenced)
-			throws IOException, BlockStoreException {
-		// 1. Create your DAG using JGraphT
-		DefaultDirectedGraph<String, DefaultEdge> dag = new DefaultDirectedGraph<>(DefaultEdge.class);
-		List<Contractresult> s = getContractresults();
-		List<BlockWrap> blocks = new ArrayList<>();
-		for (Contractresult c : s) {
-			blocks.add(getBlockWrap(c.getBlockHash()));
-		}
-		blocksDAG(dag, withReferenced, blocks);
-		// drawDAG(filename, dag);
-	}
-
-	public List<Contractresult> getContractresults() throws BlockStoreException {
-
-		List<Contractresult> re = new ArrayList<>();
-		try (PreparedStatement preparedStatement = dataSource.getConnection()
-				.prepareStatement("SELECT  blockhash,  contracttokenid, confirmed, spent, spenderblockhash,  "
-						+ " contractresult, prevblockhash, inserttime, rewardchainlength,chainlength "
-						+ " FROM contractresult ")) {
-
-			ResultSet resultSet = preparedStatement.executeQuery();
-			while (resultSet.next()) {
-				re.add(setContractresult(resultSet));
-			}
-			return re;
-
-		} catch (Exception e) {
-			throw new BlockStoreException(e);
-		}
-		// throw new BlockStoreException("Could not close statement");
-	}
-
-	private Contractresult setContractresult(ResultSet resultSet) throws SQLException {
-		return new Contractresult(Sha256Hash.wrap(resultSet.getBytes("blockhash")), resultSet.getBoolean("confirmed"),
-				resultSet.getBoolean("spent"), Sha256Hash.wrap(resultSet.getBytes("prevblockhash")),
-				Sha256Hash.wrap(resultSet.getBytes("spenderblockhash")), resultSet.getBytes("contractresult"),
-				resultSet.getString("contracttokenid"), resultSet.getLong("rewardchainlength"),
-				resultSet.getLong("chainlength"), resultSet.getLong("inserttime"));
-
 	}
 
 	private void blocksDAG(long from, long to, DefaultDirectedGraph<String, DefaultEdge> dag, boolean withReferenced)

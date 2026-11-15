@@ -3,6 +3,8 @@ package net.bigtangle.l1.order.order;
 import java.io.IOException;
 import java.util.List;
 
+import com.google.common.math.LongMath;
+
 import net.bigtangle.core.Block;
 import net.bigtangle.core.Coin;
 import net.bigtangle.core.OrderCancelInfo;
@@ -247,11 +249,7 @@ public final class OrderValidationSupport {
                     burnedCoins = Coin.valueOf(0, Utils.HEX.encode(out.getValue().getTokenid()));
                 }
                 try {
-                    try {
-                        burnedCoins = burnedCoins.subtract(out.getValue());
-                    } catch (IllegalArgumentException e) {
-                        throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
-                    }
+                    burnedCoins = burnedCoins.subtract(out.getValue());
                 } catch (IllegalArgumentException e) {
                     throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
                 }
@@ -274,23 +272,19 @@ public final class OrderValidationSupport {
                         burnedCoins = Coin.valueOf(0, Utils.HEX.encode(prevOut.getValue().getTokenid()));
                     }
                     try {
-                    burnedCoins = burnedCoins.add(prevOut.getValue());
-                } catch (IllegalArgumentException e) {
-                    throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
-                }
+                        burnedCoins = burnedCoins.add(prevOut.getValue());
+                    } catch (IllegalArgumentException e) {
+                        throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
+                    }
                 }
             }
             for (TransactionOutput out : tx.getOutputs()) {
                 if (burnedCoins != null && Utils.HEX.encode(out.getValue().getTokenid()).equals(tokenid)) {
                     try {
-                    try {
                         burnedCoins = burnedCoins.subtract(out.getValue());
                     } catch (IllegalArgumentException e) {
                         throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
                     }
-                } catch (IllegalArgumentException e) {
-                    throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
-                }
                 }
             }
         }
@@ -313,12 +307,33 @@ public final class OrderValidationSupport {
                     reqInfo.getOfferTokenid(), false, false, null, reqInfo.getTargetValue(), reqInfo.getTargetTokenid(),
                     reqInfo.getBeneficiaryPubKey(), reqInfo.getValidToTime(), reqInfo.getValidFromTime(), side.name(),
                     reqInfo.getBeneficiaryAddress(), reqInfo.getOrderBaseToken(), reqInfo.getPrice(), decimals);
+            versionPrice(record, reqInfo);
             List<OrderRecord> orders = new java.util.ArrayList<>();
             orders.add(record);
             store.insertOrder(orders);
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /** Legacy version-1 orders carry no price in the payload; derive it. */
+    void versionPrice(OrderRecord record, OrderOpenInfo reqInfo) {
+        if (reqInfo.getVersion() != 1) {
+            return;
+        }
+        boolean buy = record.getOfferTokenid().equals(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+        if (buy) {
+            record.setPrice(calc(record.getOfferValue(), LongMath.checkedPow(10, record.getTokenDecimals()),
+                    record.getTargetValue()));
+        } else {
+            record.setPrice(calc(record.getTargetValue(), LongMath.checkedPow(10, record.getTokenDecimals()),
+                    record.getOfferValue()));
+        }
+    }
+
+    private long calc(long m, long factor, long d) {
+        return java.math.BigInteger.valueOf(m).multiply(java.math.BigInteger.valueOf(factor))
+                .divide(java.math.BigInteger.valueOf(d)).longValue();
     }
 
     public void connectCancelOrder(Block block) throws BlockStoreException {

@@ -43,9 +43,7 @@ import net.bigtangle.response.AbstractResponse;
 import net.bigtangle.response.GetBlockEvaluationsResponse;
 import net.bigtangle.script.Script;
 import net.bigtangle.server.config.ServerConfiguration;
-import net.bigtangle.server.data.Contractresult;
 import net.bigtangle.server.service.base.handler.SolidityContext;
-import net.bigtangle.server.data.Orderresult;
 import net.bigtangle.server.service.CacheBlockService;
 import net.bigtangle.store.BlockStoreInterface;
 

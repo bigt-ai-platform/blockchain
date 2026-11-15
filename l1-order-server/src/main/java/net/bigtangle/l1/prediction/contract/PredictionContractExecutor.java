@@ -30,7 +30,7 @@ import net.bigtangle.core.Utils;
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.script.Script;
-import net.bigtangle.server.data.Contractresult;
+import net.bigtangle.l1.contract.data.Contractresult;
 import net.bigtangle.server.service.base.handler.ContractConnectSupport;
 import net.bigtangle.l1.contract.executor.ContractExecutor;
 import net.bigtangle.store.BlockStoreInterface;

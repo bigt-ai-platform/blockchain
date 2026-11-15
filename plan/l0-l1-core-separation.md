@@ -1,6 +1,6 @@
 # L0 / L1 server-core separation — plan
 
-Status: **Implemented (Phases 0–7), with two documented residuals.**
+Status: **Implemented (Phases 0–7).**
 
 Implemented:
 
@@ -15,19 +15,33 @@ Implemented:
   `ContractExecutionExtension`; contract/EVM validation and mempool validators
   moved there too.
 - `ContractExecutor` / registry moved to `l1-order-server`.
-- Reward block-type selection derives from the chain allow-set.
-- Layer-dependency guard added at `helper/check-layer-deps.sh`.
+- Reward block-type selection derives from the chain allow-set through one
+  shared helper used by both reward building and PoS proposal. BEACON and NFT
+  remain explicit exclusions to preserve historical reward sets.
+- Runtime stores are selected by module-provided `StoreFactory` hooks
+  (order/contract), with security DDL owned by the order store.
+- The deprecated `PREDICTION` store domain is removed; the order domain owns
+  the merged prediction tables.
+- Contract/EVM **store methods and schema** moved to `ContractStoreBase` and
+  `ContractBlockStore` in `l1-order-server`; `Contractresult`/`Orderresult`
+  moved there too. The shared `BlockStoreInterface` has no contract or order
+  execution methods.
+- Order/contract **conflict dependency** checks moved behind
+  `OrderConfirmationExtension` / `ContractExecutionExtension`. Core conflict
+  resolution and token-sum auditing call the extensions; they never read the
+  order or contract result schema directly.
+- Dead L1 fallback arms removed from beacon confirmation, and token creation is
+  registered on the contract/EVM shell so every allowed type has a handler.
+- Order execution-result storage moved to `OrderBlockStore`; only the order
+  tables the L0 reward pipeline reads remain in the shared store.
+- Layer-dependency guard added at `helper/check-layer-deps.sh` and run in CI.
 
-Residual (deliberate, consensus-sensitive):
+Deliberate protocol metadata (kept in servercore, not L1 service logic):
 
-- `ServiceBaseConfirmation` still contains the order/contract **conflict
-  dependency** checks (`checkOrderSpent`, `checkContractSpentByOther`). They
-  are private switch arms in the reorg/solidity path and should move only with
-  a dedicated conflict-extension test matrix.
 - `DataClassName` → `BlockType` classification remains in
-  `BlockSaveService`/`MempoolService` (protocol classification, prevents L0
-  accepting an L1 payload as TRANSFER), and block-size metadata remains in
-  `BlockWrap`. These are protocol metadata, not L1 service logic.
+  `BlockSaveService`/`MempoolService` so L0 rejects an L1 payload instead of
+  downgrading it to TRANSFER.
+- Block-size/group metadata remains in `BlockWrap`.
 
 Goal: make `bigtangle-servercore` chain-agnostic again. L0-only code should
 live in `layer0-server`; L1-order-only code should live in `l1-order-server`

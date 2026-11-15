@@ -29,13 +29,9 @@ import jakarta.annotation.Nullable;
 import net.bigtangle.core.Block;
 import net.bigtangle.core.BlockType;
 import net.bigtangle.core.Coin;
-import net.bigtangle.core.ContractEventCancel;
-import net.bigtangle.core.ContractEventRecord;
-import net.bigtangle.core.ContractExecutionResult;
 import net.bigtangle.core.MultiSign;
 import net.bigtangle.core.MultiSignAddress;
 import net.bigtangle.core.OrderCancel;
-import net.bigtangle.core.OrderExecutionResult;
 import net.bigtangle.core.OrderRecord;
 import net.bigtangle.core.OutputsMulti;
 import net.bigtangle.core.PayMultiSign;
@@ -65,9 +61,7 @@ import net.bigtangle.server.data.AnchorRecord;
 import net.bigtangle.server.data.VaultRecord;
 import net.bigtangle.server.data.BatchBlock;
 import net.bigtangle.server.data.ChainBlockQueue;
-import net.bigtangle.server.data.Contractresult;
 import net.bigtangle.server.data.LockObject;
-import net.bigtangle.server.data.Orderresult;
 /**
  * <p>
  * A generic full block store for a relational database. This generic class
@@ -1434,24 +1428,6 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	}
 
-	@Override
-	public void updateContractEventCancelSpent(Set<Sha256Hash> cancels, Sha256Hash blockhash, Boolean spent)
-			throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(CONTRACTEVENTCANCEL_UPDATE_SPENT_SQL)) {
-			for (Sha256Hash o : cancels) {
-				preparedStatement.setBoolean(1, spent);
-				preparedStatement.setBytes(2, blockhash != null ? blockhash.getBytes() : null);
-				preparedStatement.setBytes(3, o.getBytes());
-				preparedStatement.addBatch();
-			}
-			preparedStatement.executeBatch();
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
 
 	@Override
 	public void insertOrder(Collection<OrderRecord> records) throws BlockStoreException {
@@ -1507,18 +1483,6 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	}
 
-	@Override
-	public void updateOrderConfirmedOnly(Sha256Hash blockhash, boolean confirm) throws BlockStoreException {
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(
-				"UPDATE orders SET confirmed = ? WHERE blockhash = ? AND collectinghash = ?")) {
-			preparedStatement.setBoolean(1, confirm);
-			preparedStatement.setBytes(2, blockhash.getBytes());
-			preparedStatement.setBytes(3, Sha256Hash.ZERO_HASH.getBytes());
-			preparedStatement.executeUpdate();
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-	}
 
 	@Override
 	public void updateOrderSpent(Collection<OrderRecord> orderRecords) throws BlockStoreException {
@@ -1539,35 +1503,6 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	}
 
-	@Override
-	public void insertContractEvent(Collection<ContractEventRecord> records) throws BlockStoreException {
-		if (records == null)
-			return;
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_CONTRACT_EVENT_SQL)) {
-			for (ContractEventRecord record : records) {
-				preparedStatement.setBytes(1, record.getBlockHash().getBytes());
-
-				preparedStatement.setString(2, record.getContractTokenid());
-				preparedStatement.setBoolean(3, record.isConfirmed());
-				preparedStatement.setBoolean(4, record.isSpent());
-				preparedStatement.setBytes(5,
-						record.getSpenderBlockHash() != null ? record.getSpenderBlockHash().getBytes() : null);
-				preparedStatement.setBytes(6, record.getTargetValue().toByteArray());
-				preparedStatement.setString(7, record.getTargetTokenid());
-				preparedStatement.setString(8, record.getBeneficiaryAddress());
-				preparedStatement.setBytes(9, record.getCollectinghash().getBytes());
-				preparedStatement.addBatch();
-			}
-			preparedStatement.executeBatch();
-
-		} catch (SQLException e) {
-			if (!(e.getSQLState().equals(getDuplicateKeyErrorCode())))
-				throw new BlockStoreException(e);
-
-		}
-
-	}
 
 	@Override
 	public void updateOrderBlockhash(Sha256Hash blockhash, Sha256Hash collectinghash, boolean confirm, boolean spent,
@@ -1610,385 +1545,26 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	}
 
-	@Override
-	public void updateContractEventBlockhash(Sha256Hash blockhash, Sha256Hash collectinghash, boolean confirm,
-			boolean spent, Sha256Hash spenderBlockHash) throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(getUpdate() + " contractevent SET spent = ?, spenderblockhash = ?, confirmed =? "
-						+ " WHERE collectinghash=? and blockhash=? ")) {
-
-			preparedStatement.setBoolean(1, spent);
-			preparedStatement.setBytes(2, spenderBlockHash != null ? spenderBlockHash.getBytes() : null);
-			preparedStatement.setBoolean(3, confirm);
-			preparedStatement.setBytes(4, collectinghash.getBytes());
-			preparedStatement.setBytes(5, blockhash.getBytes());
-			preparedStatement.executeUpdate();
-
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public void updateContractEventPrevhash(Sha256Hash collectinghash, boolean confirm, boolean spent,
-			Sha256Hash spenderBlockHash) throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(getUpdate()
-				+ " contractevent SET spent = ?, spenderblockhash = ?, confirmed =? " + " WHERE collectinghash=?   ")) {
-			preparedStatement.setBoolean(1, spent);
-			preparedStatement.setBytes(2, spenderBlockHash != null ? spenderBlockHash.getBytes() : null);
-			preparedStatement.setBoolean(3, confirm);
-			preparedStatement.setBytes(4, collectinghash.getBytes());
-			preparedStatement.executeUpdate();
-
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public void updateContractEventSpent(Collection<ContractEventRecord> records) throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(getUpdate() + " contractevent SET spent = ?, spenderblockhash = ? , confirmed=?"
-						+ " WHERE blockhash = ? and collectinghash=? ")) {
-
-			for (ContractEventRecord o : records) {
-				preparedStatement.setBoolean(1, o.isSpent());
-				preparedStatement.setBytes(2,
-						o.getSpenderBlockHash() != null ? o.getSpenderBlockHash().getBytes() : null);
-				preparedStatement.setBoolean(3, o.isConfirmed());
-				preparedStatement.setBytes(4, o.getBlockHash().getBytes());
-				preparedStatement.setBytes(5, o.getCollectinghash().getBytes());
-				preparedStatement.addBatch();
-			}
-			preparedStatement.executeBatch();
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public Map<Sha256Hash, ContractEventRecord> getContractEventPrev(String contractid, Sha256Hash prevHash)
-			throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(SELECT_PREV_CONTRACT_SQL)) {
-			preparedStatement.setString(1, contractid);
-			preparedStatement.setBytes(2, prevHash.getBytes());
-			ResultSet resultSet = preparedStatement.executeQuery();
-			Map<Sha256Hash, ContractEventRecord> list = new HashMap<>();
-			while (resultSet.next()) {
-				ContractEventRecord contractEventRecord = setContractEventRecord(resultSet);
-				list.put(contractEventRecord.getBlockHash(), contractEventRecord);
-			}
-			return list;
-
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public List<ContractEventRecord> getContractEvents(Sha256Hash hash) throws BlockStoreException {
-		List<ContractEventRecord> list = new ArrayList<>();
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement("SELECT " + CONTRACT_TEMPLATE + " FROM contractevent WHERE  blockhash = ?   ")) {
-			preparedStatement.setBytes(1, hash.getBytes());
-			ResultSet resultSet = preparedStatement.executeQuery();
-
-			while (resultSet.next()) {
-				list.add(setContractEventRecord(resultSet));
-			}
-			return list;
-
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public ContractEventRecord getContractEvent(Sha256Hash blockhash, Sha256Hash collectinghash)
-			throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(SELECT_CONTRACT_SQL)) {
-			preparedStatement.setBytes(1, blockhash.getBytes());
-			preparedStatement.setBytes(2, collectinghash.getBytes());
-			ResultSet resultSet = preparedStatement.executeQuery();
-
-			if (resultSet.next()) {
-				return setContractEventRecord(resultSet);
-			}
-			return null;
-
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public void insertContractResult(ContractExecutionResult record, Sha256Hash blockhash) throws BlockStoreException {
-		if (record == null)
-			return;
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_CONTRACT_RESULT_SQL)) {
-			preparedStatement.setBytes(1, blockhash.getBytes());
-			preparedStatement.setString(2, record.getContracttokenid());
-			preparedStatement.setBoolean(3, record.isConfirmed());
-			preparedStatement.setBoolean(4, record.isSpent());
-			preparedStatement.setBytes(5,
-					record.getSpenderBlockHash() != null ? record.getSpenderBlockHash().getBytes() : null);
-			preparedStatement.setBytes(6, record.toByteArray());
-			preparedStatement.setBytes(7,
-					record.getPrevblockhash() != null ? record.getPrevblockhash().getBytes() : null);
-			preparedStatement.setLong(8, record.getTime());
-			preparedStatement.setLong(9, -1);
-			preparedStatement.setLong(10, record.getChainlength());
-			preparedStatement.executeUpdate();
-
-		} catch (SQLException e) {
-			if (!(e.getSQLState().equals(getDuplicateKeyErrorCode())))
-				throw new BlockStoreException(e);
-
-		}
-
-	}
-
-	@Override
-	public void insertEVMReceipt(Sha256Hash blockhash, String contracttokenid, byte[] receipt)
-			throws BlockStoreException {
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_EVM_RECEIPT_SQL)) {
-			preparedStatement.setBytes(1, blockhash.getBytes());
-			preparedStatement.setString(2, contracttokenid);
-			preparedStatement.setBytes(3, receipt);
-			preparedStatement.setLong(4, Utils.currentTimeSeconds());
-			preparedStatement.executeUpdate();
-		} catch (SQLException e) {
-			if (!(e.getSQLState().equals(getDuplicateKeyErrorCode())))
-				throw new BlockStoreException(e);
-		}
-	}
-
-	@Override
-	public byte[] getEVMReceipt(Sha256Hash blockhash) throws BlockStoreException {
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(SELECT_EVM_RECEIPT_SQL)) {
-			preparedStatement.setBytes(1, blockhash.getBytes());
-			try (ResultSet rs = preparedStatement.executeQuery()) {
-				if (rs.next()) {
-					return rs.getBytes(2);
-				}
-			}
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-		return null;
-	}
-
-	@Override
-	public List<byte[]> getEVMReceiptsByToken(String contracttokenid) throws BlockStoreException {
-		List<byte[]> receipts = new ArrayList<>();
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(SELECT_EVM_RECEIPTS_BY_TOKEN_SQL)) {
-			preparedStatement.setString(1, contracttokenid);
-			try (ResultSet rs = preparedStatement.executeQuery()) {
-				while (rs.next()) {
-					receipts.add(rs.getBytes(1));
-				}
-			}
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-		return receipts;
-	}
-
-	@Override
-	public void updateContractResultSpent(Sha256Hash contractResult, Sha256Hash spentBlock, boolean spent)
-			throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(
-				getUpdate() + " contractresult SET spent = ?, spenderblockhash = ? " + " WHERE blockhash = ? ")) {
-
-			preparedStatement.setBoolean(1, spent);
-			preparedStatement.setBytes(2, spentBlock != null ? spentBlock.getBytes() : null);
-			preparedStatement.setBytes(3, contractResult.getBytes());
-			preparedStatement.executeUpdate();
-
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public List<Orderresult> getOrderresultWithPrev(Sha256Hash prevhash) throws BlockStoreException {
-		// one of the block is spent then, return Sha256Hash, otherwise null
-		List<Orderresult> re = new ArrayList<>();
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(SELECT_ORDERRESULT_PREV_HASH_SQL)) {
-
-			preparedStatement.setBytes(1, prevhash.getBytes());
-			ResultSet resultSet = preparedStatement.executeQuery();
-			while (resultSet.next()) {
-				re.add(setOrderresult(resultSet));
-			}
-			return re;
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public void updateContractResultConfirmed(Sha256Hash record, boolean confirm) throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(UPDATE_CONTRACTRESULT_CONFIRMED_SQL)) {
-
-			preparedStatement.setBoolean(1, confirm);
-			preparedStatement.setBytes(2, record.getBytes());
-			preparedStatement.executeUpdate();
-
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public Contractresult getContractresult(Sha256Hash blockhash) throws BlockStoreException {
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(SELECT_CONTRACTRESULT_HASH_SQL)) {
-			preparedStatement.setBytes(1, blockhash.getBytes());
-			ResultSet resultSet = preparedStatement.executeQuery();
-			if (resultSet.next()) {
-				return setContractresult(resultSet);
-
-			}
-			return Contractresult.firstContractresult();
-
-		} catch (Exception e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public List<Contractresult> getContractresultWithPrev(Sha256Hash prev) throws BlockStoreException {
-
-		List<Contractresult> re = new ArrayList<>();
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(SELECT_CONTRACTRESULT_PREV_HASH_SQL)) {
-			preparedStatement.setBytes(1, prev.getBytes());
-			ResultSet resultSet = preparedStatement.executeQuery();
-			while (resultSet.next()) {
-				re.add(setContractresult(resultSet));
-			}
-			return re;
-
-		} catch (Exception e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public Orderresult getOrderResult(Sha256Hash blockhash) throws BlockStoreException {
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(SELECT_ORDERRESULT_HASH_SQL)) {
-			preparedStatement.setBytes(1, blockhash.getBytes());
-			ResultSet resultSet = preparedStatement.executeQuery();
-			if (resultSet.next()) {
-				return setOrderresult(resultSet);
-
-			}
-			return Orderresult.zeroOrderresult();
-
-		} catch (Exception e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	private Orderresult setOrderresult(ResultSet resultSet) throws SQLException {
-		return new Orderresult(Sha256Hash.wrap(resultSet.getBytes("blockhash")), resultSet.getBoolean("confirmed"),
-				resultSet.getBoolean("spent"), Sha256Hash.wrap(resultSet.getBytes("prevblockhash")),
-				Sha256Hash.wrap(resultSet.getBytes("spenderblockhash")), resultSet.getBytes("orderresult"),
-				resultSet.getLong("rewardchainlength"), resultSet.getLong("chainlength"), resultSet.getLong("inserttime"));
-
-	}
-
-	private Contractresult setContractresult(ResultSet resultSet) throws SQLException {
-		return new Contractresult(Sha256Hash.wrap(resultSet.getBytes("blockhash")), resultSet.getBoolean("confirmed"),
-				resultSet.getBoolean("spent"), Sha256Hash.wrap(resultSet.getBytes("prevblockhash")),
-				Sha256Hash.wrap(resultSet.getBytes("spenderblockhash")), resultSet.getBytes("contractresult"),
-				resultSet.getString("contracttokenid"), resultSet.getLong("rewardchainlength"),
-				resultSet.getLong("chainlength"), resultSet.getLong("inserttime"));
-
-	}
-
-	@Override
-	public void insertOrderResult(OrderExecutionResult record, Sha256Hash blockhash) throws BlockStoreException {
-		if (record == null)
-			return;
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_ORDER_RESULT_SQL)) {
-			preparedStatement.setBytes(1, blockhash.getBytes());
-
-			preparedStatement.setBoolean(2, record.isConfirmed());
-			preparedStatement.setBoolean(3, record.isSpent());
-			preparedStatement.setBytes(4,
-					record.getSpenderBlockHash() != null ? record.getSpenderBlockHash().getBytes() : null);
-			preparedStatement.setBytes(5, record.toByteArray());
-			preparedStatement.setBytes(6,
-					record.getPrevblockhash() != null ? record.getPrevblockhash().getBytes() : null);
-			preparedStatement.setLong(7, record.getTime());
-			preparedStatement.setLong(8, -1);
-			preparedStatement.setLong(9, record.getChainlength());
-			preparedStatement.executeUpdate();
-
-		} catch (SQLException e) {
-			if (!(e.getSQLState().equals(getDuplicateKeyErrorCode())))
-				throw new BlockStoreException(e);
-
-		}
-
-	}
-
-	@Override
-	public void updateOrderResultSpent(Sha256Hash blockhash, Sha256Hash spentBlock, boolean spent)
-			throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(
-				getUpdate() + " orderresult SET spent = ?, spenderblockhash = ? " + " WHERE blockhash = ? ")) {
-
-			preparedStatement.setBoolean(1, spent);
-			preparedStatement.setBytes(2, spentBlock != null ? spentBlock.getBytes() : null);
-			preparedStatement.setBytes(3, blockhash.getBytes());
-			preparedStatement.executeUpdate();
-
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public void updateOrderResultConfirmed(Sha256Hash record, boolean confirm) throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(UPDATE_ORDERRESULT_CONFIRMED_SQL)) {
-
-			preparedStatement.setBoolean(1, confirm);
-			preparedStatement.setBytes(2, record.getBytes());
-			preparedStatement.executeUpdate();
-
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 	/*
 	 * all spent order and older than a month will be deleted from order table.
@@ -2145,16 +1721,6 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	}
 
-	private ContractEventRecord setContractEventRecord(ResultSet resultSet) throws SQLException {
-		return new ContractEventRecord(Sha256Hash.wrap(resultSet.getBytes("blockhash")),
-				Sha256Hash.wrap(resultSet.getBytes("collectinghash")), resultSet.getString("contractTokenid"),
-				resultSet.getBoolean("confirmed"), resultSet.getBoolean("spent"),
-				resultSet.getBytes("spenderblockhash") == null ? null
-						: Sha256Hash.wrap(resultSet.getBytes("spenderblockhash")),
-				new BigInteger(resultSet.getBytes("targetcoinvalue")), resultSet.getString("targetTokenid"),
-				resultSet.getString("beneficiaryaddress"));
-
-	}
 
 	@Override
 	public List<UTXO> getAllAvailableUTXOsSorted() throws BlockStoreException {
@@ -2511,26 +2077,6 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		}
 	}
 
-	@Override
-	public void insertContractEventCancel(ContractEventCancel orderCancel) throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_OrderCancel_SQL)) {
-			// "blockhash, orderblockhash, confirmed, spent, spenderblockhash,time";
-			preparedStatement.setBytes(1, orderCancel.getBlockHash().getBytes());
-			preparedStatement.setBytes(2, orderCancel.getEventBlockHash().getBytes());
-			preparedStatement.setBoolean(3, true);
-			preparedStatement.setBoolean(4, orderCancel.isSpent());
-			preparedStatement.setBytes(5,
-					orderCancel.getSpenderBlockHash() != null ? orderCancel.getSpenderBlockHash().getBytes() : null);
-			preparedStatement.setLong(6, orderCancel.getTime());
-			preparedStatement.executeUpdate();
-		} catch (SQLException e) {
-			if (!(e.getSQLState().equals(getDuplicateKeyErrorCode())))
-				throw new BlockStoreException(e);
-
-		}
-		//
-	}
 
 	@Override
 	public void updateOrderCancelSpent(Set<Sha256Hash> cancels, Sha256Hash blockhash, Boolean spent)
@@ -3290,142 +2836,12 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		addAccountCoinBatch(toAddressMap);
 	}
 
-	@Override
-	public Contractresult getMaxRewardChainlengthContractresult(String contracttokenid) throws BlockStoreException {
 
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(SELECT_CONTRACTRESULT_MAX_CHAINLENGTH_SQL)) {
-			preparedStatement.setString(1, contracttokenid);
-			ResultSet resultSet = preparedStatement.executeQuery();
-			while (resultSet.next()) {
-				return setContractresult(resultSet);
-			}
-			return Contractresult.firstContractresult();
 
-		} catch (SQLException ex) {
-			throw new BlockStoreException(ex);
-		}
 
-	}
 
-	@Override
-	public Contractresult getMaxConfirmedContractresult(String contracttokenid) throws BlockStoreException {
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(SELECT_CONTRACTRESULT_MAX_CONFIRMED_SQL)) {
-			preparedStatement.setString(1, contracttokenid);
-			ResultSet resultSet = preparedStatement.executeQuery();
 
-			while (resultSet.next()) {
-				return setContractresult(resultSet);
-			}
-			return Contractresult.firstContractresult();
 
-		} catch (SQLException ex) {
-			throw new BlockStoreException(ex);
-		}
-
-	}
-
-	@Override
-	public List<Contractresult> getLowerConfirmedContractresult(String contracttokenid, long chainlenght)
-			throws BlockStoreException {
-		List<Contractresult> result = new ArrayList<>();
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(SELECT_CONTRACTRESULT_LOWER_CONFIRMED_SQL)) {
-			preparedStatement.setString(1, contracttokenid);
-			preparedStatement.setLong(2, chainlenght);
-			ResultSet resultSet = preparedStatement.executeQuery();
-
-			while (resultSet.next()) {
-				result.add(setContractresult(resultSet));
-			}
-			return result;
-
-		} catch (SQLException ex) {
-			throw new BlockStoreException(ex);
-		}
-
-	}
-
-	@Override
-	public Orderresult getMaxRewardChainlengthOrderresult() throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(SELECT_ORDER_RESULT_MAX_CHAINLENGTH_SQL)) {
-			ResultSet resultSet = preparedStatement.executeQuery();
-			if (resultSet.next()) {
-				return setOrderresult(resultSet);
-			} else
-				return Orderresult.zeroOrderresult();
-
-		} catch (SQLException ex) {
-			throw new BlockStoreException(ex);
-		}
-
-	}
-
-	@Override
-	public Orderresult getMaxConfirmedOrderresult() throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(SELECT_ORDERRESULT_MAX_CONFIRMED_SQL)) {
-			ResultSet resultSet = preparedStatement.executeQuery();
-			while (resultSet.next()) {
-				return setOrderresult(resultSet);
-			}
-			return Orderresult.zeroOrderresult();
-
-		} catch (SQLException ex) {
-			throw new BlockStoreException(ex);
-		}
-		//
-	}
-
-	@Override
-	public List<Orderresult> getLowerConfirmedOrderresult(long chainlength) throws BlockStoreException {
-		List<Orderresult> result = new ArrayList<>();
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(SELECT_ORDERRESULT_LOWER_CONFIRMED_SQL)) {
-			preparedStatement.setLong(1, chainlength);
-			ResultSet resultSet = preparedStatement.executeQuery();
-			while (resultSet.next()) {
-				result.add(setOrderresult(resultSet));
-			}
-			return result;
-
-		} catch (SQLException ex) {
-			throw new BlockStoreException(ex);
-		}
-		//
-	}
-
-	@Override
-	public List<ContractEventRecord> getContractEventRecordOpen(String tokenid) throws BlockStoreException {
-		List<ContractEventRecord> result = new ArrayList<>();
-
-		String sql = SELECT_OPEN_CONTRACT_EVENT_SQL + " ORDER BY blockhash, collectinghash ";
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(sql)) {
-			// log.debug(sql);
-			preparedStatement.setString(1, tokenid);
-			ResultSet resultSet = preparedStatement.executeQuery();
-			while (resultSet.next()) {
-				ContractEventRecord c = setContractEventRecord(resultSet);
-				result.add(c);
-			}
-			return result;
-		} catch (SQLException ex) {
-			throw new BlockStoreException(ex);
-		} catch (ProtocolException e) {
-			// Corrupted database.
-			throw new BlockStoreException(e);
-		} catch (VerificationException e) {
-			// Should not be able to happen unless the database contains bad
-			// blocks.
-			throw new BlockStoreException(e);
-		}
-
-	}
 
 	@Override
 	public void saveAnchor(AnchorRecord anchor) throws BlockStoreException {

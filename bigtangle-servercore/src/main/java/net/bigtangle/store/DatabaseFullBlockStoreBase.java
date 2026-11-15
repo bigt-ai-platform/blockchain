@@ -115,9 +115,6 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 
 	private static final String DROP_ACCESS_PERMISSION_TABLE = "DROP TABLE  IF EXISTS access_permission";
 	private static final String DROP_ACCESS_GRANT_TABLE = "DROP TABLE  IF EXISTS access_grant";
-	private static final String DROP_CONTRACT_EVENT_TABLE = "DROP TABLE  IF EXISTS contractevent";
-	private static final String DROP_CONTRACT_EVENT_CANCEL_TABLE = "DROP TABLE  IF EXISTS contracteventcancel";
-	private static final String DROP_CONTRACT_RESULT_TABLE = "DROP TABLE IF EXISTS contractresult";
 	private static final String DROP_ORDER_RESULT_TABLE = "DROP TABLE IF EXISTS orderresult";
 	private static final String DROP_CHAINBLOCKQUEUE_TABLE = "DROP TABLE  IF EXISTS chainblockqueue";
 
@@ -309,68 +306,6 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			+ " INTO ordercancel (blockhash, orderblockhash, confirmed, spent, spenderblockhash,time) "
 			+ " VALUES (?, ?, ?, ?, ?,?)" + duplicateInsert();
 
-	protected final String INSERT_CONTRACT_EVENT_SQL = getInsert()
-			+ "  INTO contractevent (blockhash, contracttokenid, confirmed, spent, spenderblockhash, "
-			+ "targetcoinvalue, targettokenid,    beneficiaryaddress, collectinghash) "
-			+ " VALUES (?, ?, ?, ?, ?, ?, ?, ?,?)" + duplicateInsert();
-	protected final String CONTRACT_TEMPLATE = " blockhash, collectinghash, contracttokenid, confirmed, spent, spenderblockhash,  "
-			+ "targetcoinvalue, targettokenid,    beneficiaryaddress";
-
-	protected final String SELECT_PREV_CONTRACT_SQL = "SELECT " + CONTRACT_TEMPLATE
-			+ " FROM contractevent WHERE contracttokenid = ? AND  collectinghash=? ";
-
-	protected final String SELECT_CONTRACT_SQL = "SELECT " + CONTRACT_TEMPLATE
-			+ " FROM contractevent WHERE blockhash = ? AND  collectinghash=? ";
-	protected final String SELECT_OPEN_CONTRACT_EVENT_SQL = "SELECT " + CONTRACT_TEMPLATE
-			+ " FROM contractevent WHERE confirmed=true AND spent=false AND targettokenid= ? ";
-
-	protected final String UPDATE_CONTRACTRESULT_CONFIRMED_SQL = getUpdate() + " contractresult SET confirmed = ? "
-			+ " WHERE blockhash = ?";
-
-	protected final String INSERT_CONTRACT_RESULT_SQL = getInsert()
-			+ "  INTO contractresult (blockhash,  contracttokenid, confirmed, spent, spenderblockhash, "
-			+ " contractresult, prevblockhash, inserttime, rewardchainlength,chainlength) "
-			+ " VALUES (?, ?, ?, ?, ?, ?,?,?,?,?)" + duplicateInsert();
-	protected final String SELECT_CONTRACTRESULT = "SELECT  blockhash,  contracttokenid, confirmed, spent, spenderblockhash,  "
-			+ " contractresult, prevblockhash, inserttime, rewardchainlength, chainlength" + " FROM contractresult ";
-	protected final String SELECT_CONTRACTRESULT_HASH_SQL = SELECT_CONTRACTRESULT + "  WHERE blockhash=?   ";
-	protected final String SELECT_CONTRACTRESULT_PREV_HASH_SQL = SELECT_CONTRACTRESULT + "  WHERE prevblockhash=?   ";
-
-	protected final String SELECT_CONTRACTRESULT_MAX_CHAINLENGTH_SQL = SELECT_CONTRACTRESULT
-			+ " WHERE confirmed = true and contracttokenid=?  and spent=false  and rewardchainlength >0 order by chainlength desc, blockhash asc limit 1 ";
-	protected final String SELECT_CONTRACTRESULT_MAX_CONFIRMED_SQL = SELECT_CONTRACTRESULT
-			+ " WHERE confirmed = true and contracttokenid=?   order by chainlength desc, blockhash asc limit 1   ";
-	protected final String SELECT_CONTRACTRESULT_LOWER_CONFIRMED_SQL = SELECT_CONTRACTRESULT
-			+ " WHERE rewardchainlength < 0 and  confirmed = true and contracttokenid=? and chainlength <=?   ";
-
-	protected final String UPDATE_CONTRACTRESULT_CHAINLENGTH_SQL = getUpdate()
-			+ " contractresult SET rewardchainlength = ?   WHERE blockhash = ?";
-
-	protected final String INSERT_EVM_RECEIPT_SQL = getInsert() + "  INTO evm_receipt (blockhash, contracttokenid, "
-			+ " receipt, inserttime) " + " VALUES (?, ?, ?, ?)" + duplicateInsert();
-	protected final String SELECT_EVM_RECEIPT_SQL = "SELECT contracttokenid, receipt FROM evm_receipt WHERE blockhash = ?";
-	protected final String SELECT_EVM_RECEIPTS_BY_TOKEN_SQL = "SELECT receipt FROM evm_receipt WHERE contracttokenid = ? ORDER BY inserttime DESC";
-
-
-	protected final String UPDATE_ORDERRESULT_CONFIRMED_SQL = getUpdate() + " orderresult SET confirmed = ? "
-			+ " WHERE blockhash = ?";
-	protected final String INSERT_ORDER_RESULT_SQL = getInsert()
-			+ "  INTO orderresult (blockhash, confirmed, spent, spenderblockhash, "
-			+ " orderresult, prevblockhash, inserttime,  rewardchainlength,chainlength) " + " VALUES (?, ?, ?, ?, ?, ?,?,?,?)"
-			+ duplicateInsert();
-	protected final String SELECT_ORDERRESULT = "  select blockhash, confirmed, spent, spenderblockhash, "
-			+ " orderresult, prevblockhash, inserttime ,  rewardchainlength, chainlength" + " FROM orderresult ";
-	protected final String SELECT_ORDERRESULT_MAX_CONFIRMED_SQL = SELECT_ORDERRESULT
-			+ " WHERE confirmed = true   order by chainlength desc, blockhash asc limit 1  ";
-	protected final String SELECT_ORDERRESULT_LOWER_CONFIRMED_SQL = SELECT_ORDERRESULT
-			+ " WHERE confirmed = true and rewardchainlength < 0  and  chainlength  <=?  ";
-	protected final String SELECT_ORDERRESULT_HASH_SQL = SELECT_ORDERRESULT + " WHERE blockhash=?";
-	protected final String SELECT_ORDERRESULT_PREV_HASH_SQL = SELECT_ORDERRESULT + " WHERE prevblockhash=?";
-	protected final String SELECT_ORDER_RESULT_MAX_CHAINLENGTH_SQL = SELECT_ORDERRESULT
-			+ " WHERE confirmed = true and chainlength >0 and spent=false order by chainlength desc, blockhash asc limit 1";
-	protected final String UPDATE_ORDERRESULT_CHAINLENGTH_SQL = getUpdate()
-			+ " orderresult SET rewardchainlength = ?   WHERE blockhash = ?";
-
 	protected final String INSERT_TOKENS_SQL = getInsert()
 			+ " INTO tokens (blockhash, confirmed, tokenid, tokenindex, amount, "
 			+ "tokenname, description, domainname, signnumber,tokentype, tokenstop,"
@@ -550,8 +485,6 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			+ ") " + " VALUES (?, ?, ?,?,?)" + duplicateInsert();
 	protected final String SELECT_CHAINBLOCKQUEUE = " select " + ChainBlockQueueColumn + " from chainblockqueue  ";
 
-	protected final String CONTRACTEVENTCANCEL_UPDATE_SPENT_SQL = "UPDATE contracteventcancel SET spent = ?, spenderblockhash=?  WHERE blockhash = ? ";
-
 	protected final String INSERT_ANCHOR_SQL = "INSERT INTO anchor (chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 			+ duplicateInsert();
 	protected final String SELECT_ANCHOR_BY_CHAINID_HEIGHT_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE chainId = ? AND l1Height = ?";
@@ -705,7 +638,6 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		sqlStatements.add(DROP_USERDATA_TABLE);
 		sqlStatements.add(DROP_PAYMULTISIGN_TABLE);
 		sqlStatements.add(DROP_PAYMULTISIGNADDRESS_TABLE);
-		sqlStatements.add(DROP_CONTRACT_RESULT_TABLE);
 		sqlStatements.add(DROP_ORDER_RESULT_TABLE);
 		sqlStatements.add(DROP_ORDERCANCEL_TABLE);
 		sqlStatements.add("DROP TABLE IF EXISTS pos_state");
@@ -718,8 +650,6 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		sqlStatements.add(DROP_MYSERVERBLOCKS_TABLE);
 		sqlStatements.add(DROP_ACCESS_PERMISSION_TABLE);
 		sqlStatements.add(DROP_ACCESS_GRANT_TABLE);
-		sqlStatements.add(DROP_CONTRACT_EVENT_TABLE);
-		sqlStatements.add(DROP_CONTRACT_EVENT_CANCEL_TABLE);
 		sqlStatements.add(DROP_CHAINBLOCKQUEUE_TABLE);
 		sqlStatements.add(DROP_LOCKOBJECT_TABLE);
 		sqlStatements.add(DROP_TIPSQUEUE_TABLE);
@@ -729,7 +659,6 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		sqlStatements.add(DROP_ACCOUNT_TABLE);
 		sqlStatements.add("DROP TABLE IF EXISTS anchor");
 		sqlStatements.add("DROP TABLE IF EXISTS vault");
-		sqlStatements.add("DROP TABLE IF EXISTS evm_receipt");
 		return sqlStatements;
 	}
 
@@ -3038,30 +2967,5 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		return stringBuffer.substring(1);
 	}
 
-	@Override
-	public void updateOrderresultChainlength(Sha256Hash blockhash, long rewardchainlength) throws BlockStoreException {
 
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(UPDATE_ORDERRESULT_CHAINLENGTH_SQL)) {
-			preparedStatement.setLong(1, rewardchainlength);
-			preparedStatement.setBytes(2, blockhash.getBytes());
-			preparedStatement.executeUpdate();
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
-
-	@Override
-	public void updateContractresultChainlength(Sha256Hash blockhash, long rewardchainlength) throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection()
-				.prepareStatement(UPDATE_CONTRACTRESULT_CHAINLENGTH_SQL)) {
-			preparedStatement.setLong(1, rewardchainlength);
-			preparedStatement.setBytes(2, blockhash.getBytes());
-			preparedStatement.executeUpdate();
-		} catch (SQLException e) {
-			throw new BlockStoreException(e);
-		}
-
-	}
 }

@@ -14,7 +14,7 @@ import net.bigtangle.params.NetworkParameters;
  * contractresult, evm_receipt). Order-matching tables are not created. Used by
  * the L1-contract layer.
  */
-public class ContractPostgreSQLFullBlockStore extends PostgreSQLFullBlockStore {
+public class ContractPostgreSQLFullBlockStore extends ContractStoreBase {
 
     public ContractPostgreSQLFullBlockStore(NetworkParameters params, Connection conn) {
         super(params, conn);

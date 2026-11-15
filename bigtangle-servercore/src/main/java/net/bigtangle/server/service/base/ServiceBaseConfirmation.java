@@ -38,20 +38,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import net.bigtangle.core.Block;
 import net.bigtangle.core.BlockType;
-import net.bigtangle.core.EVMTransactionInfo;
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.exception.VerificationException;
 import net.bigtangle.exception.VerificationException.InfeasiblePrototypeException;
 import net.bigtangle.exception.VerificationException.MissingDependencyException;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.core.BlockEvaluation;
-import net.bigtangle.core.ContractEventCancelInfo;
-import net.bigtangle.core.ContractEventInfo;
-import net.bigtangle.core.ContractEventRecord;
-import net.bigtangle.core.ContractExecutionResult;
 import net.bigtangle.core.DataClassName;
 import net.bigtangle.core.PQKey;
-import net.bigtangle.core.OrderExecutionResult;
 import net.bigtangle.core.OrderRecord;
 import net.bigtangle.core.RewardInfo;
 import net.bigtangle.core.Sha256Hash;
@@ -76,15 +70,15 @@ import net.bigtangle.server.config.ServerConfiguration;
 import net.bigtangle.server.core.BlockWrap;
 import net.bigtangle.server.core.ConflictCandidate;
 import net.bigtangle.server.core.ConflictPoint;
-import net.bigtangle.server.data.Contractresult;
 import net.bigtangle.server.data.TransactionStatus;
 import net.bigtangle.server.data.TransactionStatusRecord;
 import net.bigtangle.server.service.base.handler.ContractConnectSupport;
+import net.bigtangle.server.service.base.handler.ContractExecutionExtension;
 import net.bigtangle.server.service.base.handler.ContractExecutionExtensionRegistry;
+import net.bigtangle.server.service.base.handler.OrderConfirmationExtension;
 import net.bigtangle.server.service.base.handler.OrderConfirmationExtensionRegistry;
 import net.bigtangle.server.service.base.handler.SolidityContext;
 import net.bigtangle.server.data.OrderMatchingResult;
-import net.bigtangle.server.data.Orderresult;
 import net.bigtangle.server.service.CacheBlockService;
  
  
@@ -95,8 +89,10 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	private static final Logger logger = LoggerFactory.getLogger(ServiceBaseConfirmation.class);
 
-	private static final long NoConflict = -10;
-	private static final long ConflictWithConfirmed = -5;
+	/** Sentinel: no conflicting spend/issuance exists. */
+	public static final long NoConflict = -10;
+	/** Sentinel: the conflicting spend/issuance is already confirmed. */
+	public static final long ConflictWithConfirmed = -5;
 
 	/** True while the mempool is below half its configured admission cap. */
 	private boolean mempoolHasRoom() {
@@ -1456,10 +1452,16 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 			return checkChainlength ? NoConflict : ConflictWithConfirmed;
 		}
-		case CONTRACTEXECUTE:
-			return checkContractSpentByOther(c, checkChainlength, store);
-		case ORDEREXECUTE:
-			return checkOrderSpent(c, checkChainlength, store);
+		case CONTRACTEXECUTE: {
+			ContractExecutionExtension extension = ContractExecutionExtensionRegistry.get().orElse(null);
+			return extension == null ? NoConflict
+					: extension.conflictDependency(this, c, checkChainlength, store);
+		}
+		case ORDEREXECUTE: {
+			OrderConfirmationExtension extension = OrderConfirmationExtensionRegistry.get().orElse(null);
+			return extension == null ? NoConflict
+					: extension.conflictDependency(this, c, checkChainlength, store);
+		}
 		default:
 			throw new RuntimeException("Not Implemented");
 		}
@@ -1489,83 +1491,6 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 		}
 		return NoConflict;
-	}
-
-	private long checkContractSpentByOther(ConflictCandidate c, boolean checkChainlength, BlockStoreInterface store)
-			throws BlockStoreException {
-		final ContractExecutionResult connectedContracExecute = c.getConflictPoint().getConnectedContractExecute();
-		// check spent by other chainlength or confirm
-		List<Contractresult> allWithPrev = store.getContractresultWithPrev(connectedContracExecute.getPrevblockhash());
-		for (Contractresult s : allWithPrev) {
-			if (!c.getBlock().getBlockHash().equals(s.getBlockHash())) {
-				if (!c.getBlock().getBlockHash().equals(s.getSpenderBlockHash())) {
-					if (checkChainlength) {
-						if (s.getChainlength() > 0) {
-							return s.getChainlength();
-						}
-					} else {
-						if (s.getChainlength() > 0)
-							return s.getChainlength();
-						if (s.isConfirmed())
-							return ConflictWithConfirmed;
-					}
-				}
-			}
-		}
-		// check myself
-		for (Contractresult s : allWithPrev) {
-			if (c.getBlock().getBlockHash().equals(s.getBlockHash())) {
-				return NoConflict;
-			}
-		}
-		// the referenced check
-		return checkReferencedBlocksConflictDependency(
-				c.getConflictPoint().getConnectedContractExecute().getReferencedBlocks(), checkChainlength, store);
-	}
-
-	private long checkReferencedBlocksConflictDependency(Set<Sha256Hash> referencedBlocks, boolean checkChainlength,
-			BlockStoreInterface store) throws BlockStoreException {
-		for (Sha256Hash ref : referencedBlocks) {
-			BlockWrap refBlock = getBlockWrap(ref, store);
-			if (refBlock == null)
-				return NoConflict;
-			for (ConflictCandidate r : refBlock.toConflictCandidates()) {
-				long check = hasConflictDependencyChainlength(r, checkChainlength, store);
-				if (check > NoConflict)
-					return check;
-			}
-		}
-		return NoConflict;
-	}
-
-	private long checkOrderSpent(ConflictCandidate c, boolean checkChainlength, BlockStoreInterface store)
-			throws BlockStoreException {
-		final OrderExecutionResult connectedContracExecute = c.getConflictPoint().getConnectedOrderExecute();
-		List<Orderresult> allWithPrev = store.getOrderresultWithPrev(connectedContracExecute.getPrevblockhash());
-		for (Orderresult s : allWithPrev) {
-			if (!c.getBlock().getBlockHash().equals(s.getBlockHash())) {
-				if (!c.getBlock().getBlockHash().equals(s.getSpenderBlockHash())) {
-					if (checkChainlength) {
-						if (s.getChainlength() > 0) {
-							return s.getChainlength();
-						}
-					} else {
-						if (s.getChainlength() > 0)
-							return s.getChainlength();
-						if (s.isConfirmed())
-							return ConflictWithConfirmed;
-					}
-				}
-			}
-		}
-		for (Orderresult s : allWithPrev) {
-			if (c.getBlock().getBlockHash().equals(s.getBlockHash())) {
-				return NoConflict;
-			}
-		}
-		// the referenced check
-		return checkReferencedBlocksConflictDependency(connectedContracExecute.getReferencedBlocks(), checkChainlength,
-				store);
 	}
 
 	/*
@@ -1598,23 +1523,14 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				return false;
 			else
 				return s.isConfirmed();
-		case CONTRACTEXECUTE:
-			final ContractExecutionResult connectedContractExecute = c.getConflictPoint().getConnectedContractExecute();
-			if (Sha256Hash.ZERO_HASH.equals(connectedContractExecute.getPrevblockhash()))
-				return true;
-			Contractresult b = store.getContractresult(connectedContractExecute.getPrevblockhash());
-			if (b != null)
-				return b.isConfirmed();
-			return false;
-		case ORDEREXECUTE:
-			final OrderExecutionResult connectedOrderExecute = c.getConflictPoint().getConnectedOrderExecute();
-			if (Sha256Hash.ZERO_HASH.equals(connectedOrderExecute.getPrevblockhash()))
-				return true;
-			Orderresult a = store
-					.getOrderResult(connectedOrderExecute != null ? connectedOrderExecute.getPrevblockhash() : null);
-			if (a != null)
-				return a.isConfirmed();
-			return false;
+		case CONTRACTEXECUTE: {
+			ContractExecutionExtension extension = ContractExecutionExtensionRegistry.get().orElse(null);
+			return extension != null && extension.usedConfirmed(c, store);
+		}
+		case ORDEREXECUTE: {
+			OrderConfirmationExtension extension = OrderConfirmationExtensionRegistry.get().orElse(null);
+			return extension != null && extension.usedConfirmed(c, store);
+		}
 		case POLICYISSUANCE:
 			StablecoinPolicy connectedPolicy = c.getConflictPoint().getConnectedPolicy();
 			return StablecoinPolicySupport.confirmedPolicyBlockHash(store, connectedPolicy.getTokenid(),
@@ -2045,18 +1961,14 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// predecessing domain tokenid that is confirmed
 			return store.getDomainIssuingConfirmedBlock(connectedDomainToken.getTokenname(),
 					connectedDomainToken.getDomainNameBlockHash(), connectedDomainToken.getTokenindex());
-		case CONTRACTEXECUTE:
-			final ContractExecutionResult connectedContracExecute = c.getConflictPoint().getConnectedContractExecute();
-			Sha256Hash t = connectedContracExecute.getSpenderBlockHash();
-			if (t == null)
-				return null;
-			return getBlockWrap(t, store);
-		case ORDEREXECUTE:
-			final OrderExecutionResult connectedOrderExecute = c.getConflictPoint().getConnectedOrderExecute();
-			Sha256Hash spent = connectedOrderExecute.getSpenderBlockHash();
-			if (spent == null)
-				return null;
-			return getBlockWrap(spent, store);
+		case CONTRACTEXECUTE: {
+			ContractExecutionExtension extension = ContractExecutionExtensionRegistry.get().orElse(null);
+			return extension == null ? null : extension.spendingBlock(this, c, store);
+		}
+		case ORDEREXECUTE: {
+			OrderConfirmationExtension extension = OrderConfirmationExtensionRegistry.get().orElse(null);
+			return extension == null ? null : extension.spendingBlock(this, c, store);
+		}
 		case POLICYISSUANCE:
 			StablecoinPolicy connectedPolicy = c.getConflictPoint().getConnectedPolicy();
 			Sha256Hash policyBlock = StablecoinPolicySupport.confirmedPolicyBlockHash(store,
@@ -2253,9 +2165,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		// type-specific updates (fallback when no handler registered)
 		switch (block.getBlock().getBlockType()) {
 		case BLOCKTYPE_CROSSTANGLE, BLOCKTYPE_FILE, BLOCKTYPE_GOVERNANCE, BLOCKTYPE_INITIAL, BLOCKTYPE_TRANSFER,
-				BLOCKTYPE_CONTRACT_EVENT,  BLOCKTYPE_ORDER_CANCEL, BLOCKTYPE_CONTRACTEVENT_CANCEL, BLOCKTYPE_STAKE,
-				BLOCKTYPE_SLASHING, BLOCKTYPE_EXIT, BLOCKTYPE_EVM_DEPLOY, BLOCKTYPE_EVM_CALL,
-				BLOCKTYPE_STABLECOIN_POLICY, BLOCKTYPE_SECURITY_ACTION, BLOCKTYPE_SECURITY_CLAIM:
+				BLOCKTYPE_STAKE, BLOCKTYPE_SLASHING, BLOCKTYPE_EXIT:
 			updateBlockConfirmOnly(block.getBlockHash(), chainlength, confirmation, blockStore);
 			break;
 		case BLOCKTYPE_BEACON:
@@ -2289,12 +2199,6 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		case BLOCKTYPE_USERDATA:
 			updateBlockConfirmOnly(block.getBlockHash(), chainlength, confirmation, blockStore);
 			confirmVOSOrUserData(block, confirmation, blockStore);
-			break;
-		case BLOCKTYPE_ORDER_OPEN:
-			updateBlockConfirmOnly(block.getBlockHash(), chainlength, confirmation, blockStore);
-			// Confirmation only — never reset spent/spenderblockhash (the
-			// matcher owns those; see OrderOpenHandler.confirm).
-			blockStore.updateOrderConfirmedOnly(block.getBlockHash(), confirmation);
 			break;
 		default:
 			throw new RuntimeException("Not Implemented");

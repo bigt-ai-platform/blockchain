@@ -47,6 +47,10 @@ public class StoreService {
     @Autowired
     protected NetworkParameters networkParameters;
 
+    /** Optional module-provided store implementation (order/contract/core). */
+    @Autowired(required = false)
+    private StoreFactory storeFactory;
+
     /** Layer domain this node is provisioned for (core / order / contract / all). */
     @Value("${store.domain:all}")
     private String storeDomain;
@@ -68,7 +72,9 @@ public class StoreService {
                 c.rollback();
                 c.setAutoCommit(true);
             }
-            BlockStoreInterface store = new PostgreSQLFullBlockStore(networkParameters, c);
+            BlockStoreInterface store = storeFactory != null
+                    ? storeFactory.create(networkParameters, c, domain)
+                    : new PostgreSQLFullBlockStore(networkParameters, c);
             if (domain != StoreDomain.ALL && store instanceof DatabaseFullBlockStoreBase base) {
                 base.setStoreDomain(domain);
             }

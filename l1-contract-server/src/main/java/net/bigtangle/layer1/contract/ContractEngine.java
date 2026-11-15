@@ -12,6 +12,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 
+import net.bigtangle.l1.contract.store.ContractBlockStore;
 import net.bigtangle.core.Address;
 import net.bigtangle.core.Block;
 import net.bigtangle.core.BlockType;
@@ -30,7 +31,7 @@ import net.bigtangle.core.Utils;
 import net.bigtangle.exception.BlockStoreException;
 import net.bigtangle.params.NetworkParameters;
 import net.bigtangle.script.Script;
-import net.bigtangle.server.data.Contractresult;
+import net.bigtangle.l1.contract.data.Contractresult;
 import net.bigtangle.server.service.base.handler.ContractConnectSupport;
 import net.bigtangle.l1.contract.executor.ContractExecutor;
 import net.bigtangle.store.BlockStoreInterface;
@@ -93,7 +94,7 @@ public class ContractEngine implements ContractExecutor {
 
 		if (!Sha256Hash.ZERO_HASH.equals(prevContractresult.getBlockHash())) {
 			// new must be from collectedBlocks
-			toBeSpent.putAll(store.getContractEventPrev(contract.getTokenid(), prevContractresult.getBlockHash()));
+			toBeSpent.putAll(ContractBlockStore.of(store).getContractEventPrev(contract.getTokenid(), prevContractresult.getBlockHash()));
 		}
 
 		collectWithCancel(support, collectedBlocks, cancels, toBeSpent, store);
@@ -167,12 +168,12 @@ public class ContractEngine implements ContractExecutor {
 			Block b = support.getBlock(bHash, store);
 			if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
 
-				ContractEventRecord event = store.getContractEvent(b.getHash(), Sha256Hash.ZERO_HASH);
+				ContractEventRecord event = ContractBlockStore.of(store).getContractEvent(b.getHash(), Sha256Hash.ZERO_HASH);
 				// order is null, write it to
 				if (event == null) {
 					support.connectUTXOs(b, store);
 					support.connectTypeSpecificUTXOs(b, store);
-					event = store.getContractEvent(b.getHash(), Sha256Hash.ZERO_HASH);
+					event = ContractBlockStore.of(store).getContractEvent(b.getHash(), Sha256Hash.ZERO_HASH);
 				}
 				if (event != null) {
 					ContractEventRecord cloneOrderRecord = ContractEventRecord.cloneOrderRecord(event);

@@ -73,6 +73,16 @@ public class ConflictPoint {
 		return new ConflictPoint(ConflictType.POLICYISSUANCE, null, null, null, null, null, null, policy);
 	}
 
+	/** Contract execution chain conflict on the previous execution result. */
+	public static ConflictPoint fromContractExecution(ContractExecutionResult result) {
+		return new ConflictPoint(ConflictType.CONTRACTEXECUTE, null, null, null, null, result, null, null);
+	}
+
+	/** Order execution chain conflict on the previous execution result. */
+	public static ConflictPoint fromOrderExecution(OrderExecutionResult result) {
+		return new ConflictPoint(ConflictType.ORDEREXECUTE, null, null, null, null, null, result, null);
+	}
+
 	@Override
 	public boolean equals(Object o) {
 		if (this == o)

@@ -1,4 +1,4 @@
-package net.bigtangle.server.data;
+package net.bigtangle.l1.contract.data;
 
 import net.bigtangle.core.Sha256Hash;
 import net.bigtangle.core.SpentBlock;
