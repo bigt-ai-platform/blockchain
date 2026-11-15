@@ -13,6 +13,10 @@ public final class TransactionDataValidatorRegistry {
 
     public static void register(TransactionDataValidator validator) {
         if (validator != null) {
+            // Multiple Spring contexts can share one JVM (tests, local shells);
+            // replace the previous instance of the same validator class instead
+            // of accumulating duplicates.
+            VALIDATORS.removeIf(existing -> existing.getClass().equals(validator.getClass()));
             VALIDATORS.add(validator);
         }
     }

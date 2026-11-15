@@ -56,6 +56,8 @@ public class StoreDomainTest {
                     "shared store must not create contractresult for " + domain);
             assertFalse(all.contains("CREATE TABLE IF NOT EXISTS evm_receipt"),
                     "shared store must not create evm_receipt for " + domain);
+            assertFalse(all.contains("CREATE TABLE orderresult"),
+                    "shared store must not create orderresult for " + domain);
         }
     }
 

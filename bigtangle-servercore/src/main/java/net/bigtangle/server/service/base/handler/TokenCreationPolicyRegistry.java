@@ -17,6 +17,10 @@ public final class TokenCreationPolicyRegistry {
 
     public static void register(TokenCreationPolicy policy) {
         if (policy != null) {
+            // Multiple Spring contexts can share one JVM (tests, local shells);
+            // replace the previous instance of the same policy class instead of
+            // accumulating duplicates.
+            POLICIES.removeIf(existing -> existing.getClass().equals(policy.getClass()));
             POLICIES.add(policy);
         }
     }

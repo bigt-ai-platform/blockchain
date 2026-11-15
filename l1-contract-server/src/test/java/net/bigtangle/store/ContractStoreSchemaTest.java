@@ -35,6 +35,7 @@ public class ContractStoreSchemaTest {
         assertTrue(all.contains("CREATE TABLE contractresult"));
         assertTrue(all.contains("CREATE TABLE IF NOT EXISTS evm_receipt"));
         assertTrue(all.contains("CREATE TABLE orders"), "reward pipeline tables stay available");
+        assertFalse(all.contains("CREATE TABLE orderresult"), "order results are owned by l1-order");
         assertFalse(all.contains("security_snapshot"), "security is owned by l1-order");
         assertFalse(all.contains("security_entitlement"), "security is owned by l1-order");
     }

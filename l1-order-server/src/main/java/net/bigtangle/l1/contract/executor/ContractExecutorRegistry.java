@@ -40,9 +40,24 @@ public final class ContractExecutorRegistry {
 		return Optional.ofNullable(e != null ? e : defaultExecutor);
 	}
 
+	/**
+	 * The executor registered for exactly this classname. Unlike {@link #get},
+	 * this never falls back to the default executor: module-specific execution
+	 * paths (EVM, prediction) must not run the generic default engine.
+	 */
+	public static Optional<ContractExecutor> getExact(String className) {
+		return Optional.ofNullable(className == null ? null : executors.get(className));
+	}
+
 	/** The default executor, if any. */
 	public static Optional<ContractExecutor> get() {
 		return Optional.ofNullable(defaultExecutor);
+	}
+
+	/** Clears all registrations. Test isolation only. */
+	public static void clear() {
+		executors.clear();
+		defaultExecutor = null;
 	}
 
 	private ContractExecutorRegistry() {

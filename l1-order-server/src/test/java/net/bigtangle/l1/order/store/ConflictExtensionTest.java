@@ -98,6 +98,12 @@ class ConflictExtensionTest {
     }
 
     @Test
+    void openContractEventsIsEmptyOnAStoreWithoutContractSchema() throws Exception {
+        L1ContractExecutionConfirmation extension = new L1ContractExecutionConfirmation();
+        assertTrue(extension.openContractEvents("token", mock(BlockStoreInterface.class)).isEmpty());
+    }
+
+    @Test
     void zeroPreviousResultIsTreatedAsConfirmed() throws Exception {
         OrderExecutionResult execution = new OrderExecutionResult();
         execution.setPrevblockhash(Sha256Hash.ZERO_HASH);

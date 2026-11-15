@@ -46,6 +46,8 @@ public class CoreStoreSchemaTest {
                     "shared store must not create contractresult for " + domain);
             assertFalse(ddl.contains("CREATE TABLE IF NOT EXISTS evm_receipt"),
                     "shared store must not create evm_receipt for " + domain);
+            assertFalse(ddl.contains("CREATE TABLE orderresult"),
+                    "shared store must not create orderresult for " + domain);
         }
     }
 

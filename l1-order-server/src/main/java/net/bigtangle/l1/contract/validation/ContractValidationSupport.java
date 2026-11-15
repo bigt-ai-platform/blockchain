@@ -141,14 +141,10 @@ public final class ContractValidationSupport {
             for (TransactionOutput out : tx.getOutputs()) {
                 if (burnedCoins != null && Utils.HEX.encode(out.getValue().getTokenid()).equals(tokenid)) {
                     try {
-                    try {
                         burnedCoins = burnedCoins.subtract(out.getValue());
                     } catch (IllegalArgumentException e) {
                         throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
                     }
-                } catch (IllegalArgumentException e) {
-                    throw new net.bigtangle.exception.VerificationException.InvalidOrderException(e.getMessage());
-                }
                 }
             }
         }

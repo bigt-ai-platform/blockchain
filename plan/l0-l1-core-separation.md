@@ -34,6 +34,10 @@ Implemented:
   registered on the contract/EVM shell so every allowed type has a handler.
 - Order execution-result storage moved to `OrderBlockStore`; only the order
   tables the L0 reward pipeline reads remain in the shared store.
+- Security token creation keeps the core capability gate
+  (`SecurityProfile.securityCreationAllowed`, like the stablecoin gate) so a
+  chain without typed security blocks rejects the token before module policy;
+  the profile and authorized-supply rules live in `SecurityTokenPolicy`.
 - Layer-dependency guard added at `helper/check-layer-deps.sh` and run in CI.
 
 Deliberate protocol metadata (kept in servercore, not L1 service logic):

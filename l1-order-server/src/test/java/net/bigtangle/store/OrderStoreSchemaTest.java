@@ -21,6 +21,10 @@ public class OrderStoreSchemaTest {
         List<String> ddl() {
             return getCreateTablesSQL();
         }
+
+        List<String> drops() {
+            return getDropTablesSQL();
+        }
     }
 
     private String ddl() {
@@ -32,11 +36,20 @@ public class OrderStoreSchemaTest {
         String all = ddl();
         assertTrue(all.contains("CREATE TABLE orders"), "order tables");
         assertTrue(all.contains("CREATE TABLE matching"), "order matching tables");
+        assertTrue(all.contains("CREATE TABLE orderresult"), "order execution-result tables");
         assertTrue(all.contains("CREATE TABLE contractevent"), "contract event tables");
         assertTrue(all.contains("CREATE TABLE contractresult"), "contract result tables");
         assertTrue(all.contains("CREATE TABLE IF NOT EXISTS evm_receipt"), "EVM receipt tables");
         assertTrue(all.contains("CREATE TABLE IF NOT EXISTS security_snapshot"), "security snapshot tables");
         assertTrue(all.contains("CREATE TABLE IF NOT EXISTS security_entitlement"), "security entitlement tables");
+    }
+
+    @Test
+    public void orderStoreDropsItsOwnTablesOnReset() {
+        String drops = String.join("\n", new Probe().drops());
+        assertTrue(drops.contains("orderresult"));
+        assertTrue(drops.contains("security_snapshot"));
+        assertTrue(drops.contains("security_entitlement"));
     }
 
     @Test

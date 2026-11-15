@@ -365,18 +365,6 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
 
     
 
-    //  the order execution result
-    private static final String CREATE_ORDER_RESULT_TABLE = "CREATE TABLE orderresult (\n"
-            + "   blockhash BYTEA NOT NULL,\n"  
-            + "   orderresult BYTEA NOT NULL,\n" 
-            + "   prevblockhash BYTEA NOT NULL,\n" 
-            + "   confirmed boolean NOT NULL,\n" 
-            + "   spent boolean NOT NULL,\n"
-            + "   spenderblockhash BYTEA,\n" 
-            + "    rewardchainlength bigint NOT NULL,\n"
-            + "   chainlength bigint NOT NULL,\n" 
-            + "    inserttime bigint NOT NULL,\n"
-            + "   PRIMARY KEY (blockhash) )";
     private static final String CREATE_CHAINBLOCKQUEUE_TABLE = "CREATE TABLE chainblockqueue (\n" 
             + "    hash BYTEA NOT NULL,\n" 
             + "    block BYTEA NOT NULL,\n" 
@@ -525,7 +513,6 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         List<String> sqlStatements = new ArrayList<String>();
         sqlStatements.add(CREATE_ACCESS_PERMISSION_TABLE);
         sqlStatements.add(CREATE_ACCESS_GRANT_TABLE);
-        sqlStatements.add(CREATE_ORDER_RESULT_TABLE);
         sqlStatements.add(CREATE_CHAINBLOCKQUEUE_TABLE);
         sqlStatements.add(CREATE_LOCKOBJECT_TABLE);
         sqlStatements.add(CREATE_MATCHINGDAILY_TABLE);

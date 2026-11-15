@@ -37,8 +37,6 @@ import net.bigtangle.script.ScriptBuilder;
 import net.bigtangle.server.stablecoin.StablecoinPolicySupport;
 import net.bigtangle.core.MemoInfo;
 import net.bigtangle.core.OrderCancelInfo;
-import net.bigtangle.core.OrderExecutionResult;
-import net.bigtangle.core.OrderOpenInfo;
 import net.bigtangle.core.OrderRecord;
 import net.bigtangle.core.RewardInfo;
 import net.bigtangle.core.Sha256Hash;
@@ -97,58 +95,6 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		}
 	}
 
-	public void addMatchingEventsOrderExecution(OrderExecutionResult orderExecutionResult, String transactionHash,
-			long matchBlockTime, BlockStoreInterface store) throws BlockStoreException {
-		// collect the spend order volumes and ticker to write to database
-		List<MatchResult> matchResultList = new ArrayList<MatchResult>();
-		try {
-			for (Entry<TradePair, List<Event>> entry : orderExecutionResult.getTokenId2Events().entrySet()) {
-				for (Event event : entry.getValue()) {
-					if (event instanceof Match) {
-						MatchResult f = new MatchResult(transactionHash, entry.getKey().getOrderToken(),
-								entry.getKey().getOrderBaseToken(), ((OrderBookEvents.Match) event).price,
-								((OrderBookEvents.Match) event).executedQuantity, matchBlockTime);
-						matchResultList.add(f);
-
-					}
-				}
-			}
-			if (!matchResultList.isEmpty())
-				store.insertMatchingEvent(matchResultList);
-
-		} catch (Exception e) {
-			// this is analysis data and is not consensus relevant
-		}
-	}
-
-	public boolean spentInRemainder(OrderRecord c, Collection<OrderRecord> remainderRecords)
-			throws BlockStoreException, IOException {
-		for (OrderRecord r : remainderRecords) {
-			if (r.getBlockHash().equals(c.getBlockHash()))
-				return true;
-		}
-		return false;
-	}
-
-	public void debugOrderExecutionResult(Block block, OrderExecutionResult check, boolean confirm,
-			BlockStoreInterface blockStore) throws BlockStoreException, IOException {
-
-		for (BlockWrap c : getReferrencedBlockWrap(block, blockStore)) {
-			logger.debug("getReferrencedBlockWrap +  confirm =" + confirm);
-			logger.debug(c.toString());
-		}
-
-	 
-		for (OrderRecord c : check.getRemainderOrderRecord()) {
-			logger.debug("getRemainderOrderRecord +  confirm =" + confirm);
-			logger.debug(c.toString());
-		}
-
-	}
-
-	/*
-	 * price is in version 1 not in OrderOpenInfo
-	 */
 	/*
 	 * Buy order is defined by given targetValue=buy amount, targetToken=buytoken
 	 * 
@@ -162,22 +108,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	 * targetvalue = offervalue * price / 10**offerDecimal
 	 * targetToken=orderBaseToken
 	 */
-	public void versionPrice(OrderRecord record, OrderOpenInfo reqInfo) {
-		if (reqInfo.getVersion() == 1) {
-			boolean buy = record.getOfferTokenid().equals(NetworkParameters.BIGTANGLE_TOKENID_STRING);
-			if (buy) {
-				record.setPrice(calc(record.getOfferValue(), LongMath.checkedPow(10, record.getTokenDecimals()),
-						record.getTargetValue()));
-			} else {
-				record.setPrice(calc(record.getTargetValue(), LongMath.checkedPow(10, record.getTokenDecimals()),
-						record.getOfferValue()));
-			}
-		}
-	}
 
-	public Long calc(long m, long factor, long d) {
-		return BigInteger.valueOf(m).multiply(BigInteger.valueOf(factor)).divide(BigInteger.valueOf(d)).longValue();
-	}
 
 	protected void insertIntoOrderBooks(OrderRecord o, TreeMap<TradePair, OrderBook> orderBooks,
 			ArrayList<OrderRecord> orderId2Order, long orderId, BlockStoreInterface blockStore) throws BlockStoreException {

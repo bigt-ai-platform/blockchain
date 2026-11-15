@@ -115,7 +115,6 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 
 	private static final String DROP_ACCESS_PERMISSION_TABLE = "DROP TABLE  IF EXISTS access_permission";
 	private static final String DROP_ACCESS_GRANT_TABLE = "DROP TABLE  IF EXISTS access_grant";
-	private static final String DROP_ORDER_RESULT_TABLE = "DROP TABLE IF EXISTS orderresult";
 	private static final String DROP_CHAINBLOCKQUEUE_TABLE = "DROP TABLE  IF EXISTS chainblockqueue";
 
 	private static final String DROP_LOCKOBJECT_TABLE = "DROP TABLE  IF EXISTS lockobject";
@@ -638,7 +637,6 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		sqlStatements.add(DROP_USERDATA_TABLE);
 		sqlStatements.add(DROP_PAYMULTISIGN_TABLE);
 		sqlStatements.add(DROP_PAYMULTISIGNADDRESS_TABLE);
-		sqlStatements.add(DROP_ORDER_RESULT_TABLE);
 		sqlStatements.add(DROP_ORDERCANCEL_TABLE);
 		sqlStatements.add("DROP TABLE IF EXISTS pos_state");
 		sqlStatements.add("DROP TABLE IF EXISTS attestation_votes");

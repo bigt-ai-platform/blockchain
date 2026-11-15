@@ -50,6 +50,18 @@ public class OrderPostgreSQLFullBlockStore extends ContractStoreBase implements 
 	protected final String UPDATE_ORDERRESULT_CHAINLENGTH_SQL = getUpdate()
 			+ " orderresult SET rewardchainlength = ?   WHERE blockhash = ?";
 
+    private static final String CREATE_ORDER_RESULT_TABLE = "CREATE TABLE orderresult (\n"
+            + "   blockhash BYTEA NOT NULL,\n"
+            + "   orderresult BYTEA NOT NULL,\n"
+            + "   prevblockhash BYTEA NOT NULL,\n"
+            + "   confirmed boolean NOT NULL,\n"
+            + "   spent boolean NOT NULL,\n"
+            + "   spenderblockhash BYTEA,\n"
+            + "    rewardchainlength bigint NOT NULL,\n"
+            + "   chainlength bigint NOT NULL,\n"
+            + "    inserttime bigint NOT NULL,\n"
+            + "   PRIMARY KEY (blockhash) )";
+
     private static final String CREATE_SECURITY_SNAPSHOT_TABLE = "CREATE TABLE IF NOT EXISTS security_snapshot (\n"
             + "   actionid TEXT PRIMARY KEY,\n"
             + "   tokenid TEXT NOT NULL,\n"
@@ -87,6 +99,7 @@ public class OrderPostgreSQLFullBlockStore extends ContractStoreBase implements 
     @Override
     protected List<String> getCreateTablesSQL2() {
         List<String> sql = super.getCreateTablesSQL2();
+        sql.add(CREATE_ORDER_RESULT_TABLE);
         sql.add(CREATE_SECURITY_SNAPSHOT_TABLE);
         sql.add(CREATE_SECURITY_ENTITLEMENT_TABLE);
         return sql;
@@ -97,6 +110,15 @@ public class OrderPostgreSQLFullBlockStore extends ContractStoreBase implements 
         List<String> sql = super.getCreateIndexesSQL2();
         sql.add(CREATE_SECURITY_ENTITLEMENT_ACTION_INDEX);
         sql.add(CREATE_SECURITY_SNAPSHOT_TOKEN_INDEX);
+        return sql;
+    }
+
+    @Override
+    protected List<String> getDropTablesSQL() {
+        List<String> sql = super.getDropTablesSQL();
+        sql.add("DROP TABLE IF EXISTS orderresult");
+        sql.add("DROP TABLE IF EXISTS security_snapshot");
+        sql.add("DROP TABLE IF EXISTS security_entitlement");
         return sql;
     }
 

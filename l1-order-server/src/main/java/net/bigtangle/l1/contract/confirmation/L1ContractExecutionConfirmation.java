@@ -152,7 +152,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 Contractresult prev = lastConfirmed == null ? Contractresult.firstContractresult() : lastConfirmed;
                 Token contract = store.getTokenID(contractid).get(0);
                 String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
-                ContractExecutionResult result = ContractExecutorRegistry.get(classname)
+                ContractExecutionResult result = ContractExecutorRegistry.getExact(classname)
                         .map(exec -> {
                             try {
                                 return exec.executeContract((ContractConnectSupport) serviceBase,
@@ -223,10 +223,10 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 String contractid = e.getKey();
                 Token contract = store.getTokenID(contractid).get(0);
                 String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
-                if (classname == null || ContractExecutorRegistry.get(classname).isEmpty()) continue;
+                if (classname == null || ContractExecutorRegistry.getExact(classname).isEmpty()) continue;
                 Contractresult lastConfirmed = ContractBlockStore.of(store).getMaxConfirmedContractresult(contractid);
                 Contractresult prev = lastConfirmed == null ? Contractresult.firstContractresult() : lastConfirmed;
-                ContractExecutionResult result = ContractExecutorRegistry.get(classname)
+                ContractExecutionResult result = ContractExecutorRegistry.getExact(classname)
                         .map(exec -> {
                             try {
                                 return exec.executeContract((ContractConnectSupport) serviceBase,
@@ -321,7 +321,12 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
     @Override
     public List<ContractEventRecord> openContractEvents(String tokenid, BlockStoreInterface store)
             throws BlockStoreException {
-        return ContractBlockStore.of(store).getContractEventRecordOpen(tokenid);
+        if (!(store instanceof ContractBlockStore contractStore)) {
+            // The extension is process-wide; a test or mixed harness may call
+            // the debug token-sum audit on a store without the contract schema.
+            return List.of();
+        }
+        return contractStore.getContractEventRecordOpen(tokenid);
     }
 
     private long checkReferencedBlocks(ServiceBaseConfirmation base, Set<Sha256Hash> referencedBlocks,
