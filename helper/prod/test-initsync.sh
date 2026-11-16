@@ -33,9 +33,13 @@
 #                   first label, container name, or exact domain; default 0).
 #                   otherwise: the prod node to WIPE (required).
 #   --check         read-only mesh check; never wipes (default sample 30s)
-#   --timeout S     catch-up budget for the cold node (default 3600)
+#   --timeout S     catch-up budget for the cold node (default 7200: a full
+#                   ~110k-block L0 replay runs at ~25-30 blocks/s, i.e. ~70 min)
 #   --stall S       fail when the DB confirmed tip stays unchanged this long
-#                   (default 240; API 103 while init-sync runs is not a stall)
+#                   (default 240; API 103 while init-sync runs is not a stall).
+#                   Before the first confirmed block exists the startup budget
+#                   STARTUP_GRACE (default 1800) applies instead: building the
+#                   genesis store and replaying the first page takes minutes.
 #   --poll S        poll interval (default 10)
 #   --yes, -y       confirm the destructive action non-interactively
 #   --allow-no-validator  allow wiping a prod node with no validator key source
@@ -57,6 +61,11 @@
 #      LOCAL_PG_USER/PASSWORD  (default root / test1234)
 #      LOCAL_REQUESTER       --server.requester override (comma list); default
 #                            https://<advertised domain of --node SRC>
+#      LOCAL_GENESIS_CSV     local genesis distribution CSV (default: copied
+#                            from the source container's /genesis.csv mount and
+#                            checksum-verified; the source's L1 bootstrap
+#                            pubkeys are inherited too). The genesis must match
+#                            the source byte-for-byte or the node syncs nothing.
 #      LOCAL_KAFKA=1         also attach the local node to prod Kafka
 #                            (default 0 = hermetic, no shared consumer groups)
 #      LOCAL_XMX             JVM heap (default 3g)
@@ -80,7 +89,8 @@ warn() { echo -e "  ${YELLOW}!${NC} $*"; }
 die() { echo -e "[initsync] ${RED}FAIL${NC}: $*" >&2; exit 1; }
 
 # ---- arguments --------------------------------------------------------------
-CHAIN=""; NODE_SEL=""; CHECK=0; SAMPLE=30; TIMEOUT=3600; STALL=240; POLL=10
+CHAIN=""; NODE_SEL=""; CHECK=0; SAMPLE=30; TIMEOUT=7200; STALL=240; POLL=10
+STARTUP_GRACE="${STARTUP_GRACE:-1800}"
 YES=0; ALLOW_NOVAL=0; FORCE=0; DRY=0; LOCAL=0; DOWN=0
 for a in "$@"; do
     case "$a" in
@@ -129,6 +139,8 @@ LOCAL_PG_CONTAINER="${LOCAL_PG_CONTAINER:-}"
 LOCAL_PG_USER="${LOCAL_PG_USER:-root}"
 LOCAL_PG_PASSWORD="${LOCAL_PG_PASSWORD:-test1234}"
 LOCAL_REQUESTER="${LOCAL_REQUESTER:-}"
+LOCAL_GENESIS_CSV="${LOCAL_GENESIS_CSV:-}"
+LOCAL_GENESIS_FILE="${LOCAL_GENESIS_FILE:-${TMPDIR:-/tmp}/initsync-${CHAIN}-genesis.csv}"
 LOCAL_KAFKA="${LOCAL_KAFKA:-0}"
 LOCAL_XMX="${LOCAL_XMX:-3g}"
 LOCAL_READINESS_MIN="${LOCAL_READINESS_MIN:-180}"
@@ -438,6 +450,48 @@ cmd_local() {
     net="$(sed -n 's/^--server.net=//p' <<<"$srccmd" | head -1)"
     net="${LOCAL_NET:-${net:-Mainnet}}"
 
+    # Genesis identity must match the source too. Prod L0 is created from a
+    # distribution CSV mounted at /genesis.csv, and an L1 genesis includes the
+    # bootstrap pubkeys. Falling back to the code-default (multisig) genesis
+    # produces a different block hash, so every peer block is rejected and the
+    # cold node looks wedged. Mirror prod-observer.sh: stage the source CSV,
+    # verify its checksum, and pass the bootstrap env through.
+    local -a genesis_mount=() genesis_arg=() bootstrap_env=()
+    local src_genesis gfile lsum rsum kv v
+    src_genesis="$(remote "$src_host" \
+        "docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/genesis.csv\"}}{{.Source}}{{end}}{{end}}' $src_cname")"
+    if [ -n "$LOCAL_GENESIS_CSV" ] || [ -n "$src_genesis" ]; then
+        gfile="${LOCAL_GENESIS_CSV:-$LOCAL_GENESIS_FILE}"
+        if [ -n "$src_genesis" ]; then
+            if [ -z "$LOCAL_GENESIS_CSV" ]; then
+                log "staging genesis from ${src_host}:${src_genesis}"
+                remote "$src_host" "cat '$src_genesis'" > "${gfile}.tmp.$$" \
+                    || { rm -f "${gfile}.tmp.$$"; die "cannot copy the source genesis CSV"; }
+                mv -f "${gfile}.tmp.$$" "$gfile"
+            fi
+            [ -s "$gfile" ] || die "genesis CSV is empty: $gfile"
+            lsum="$(sha256sum "$gfile" | awk '{print $1}')"
+            rsum="$(remote "$src_host" "sha256sum '$src_genesis'" 2>/dev/null | awk '{print $1}')"
+            [ "$lsum" = "$rsum" ] \
+                || die "genesis checksum mismatch: local=${lsum} source=${rsum:-unreadable}"
+        fi
+        [ -s "$gfile" ] || die "LOCAL_GENESIS_CSV not found or empty: $gfile"
+        # The container runs as an unprivileged user in some images; the mount
+        # is read-only, so world-readable is enough.
+        chmod 644 "$gfile"
+        genesis_mount=(-v "${gfile}:/genesis.csv:ro")
+        genesis_arg=(-Dbigtangle.genesis.csv=/genesis.csv)
+        log "genesis ${gfile} (sha256=$(sha256sum "$gfile" | awk '{print $1}'))"
+    else
+        log "source has no /genesis.csv mount — using the code-default genesis"
+    fi
+    for kv in BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT; do
+        v="$(remote "$src_host" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $src_cname" \
+            | sed -n "s/^${kv}=//p" | head -1)"
+        [ -n "$v" ] && bootstrap_env+=(-e "${kv}=${v}")
+    done
+    [ "${#bootstrap_env[@]}" -gt 0 ] && log "inherited L1 genesis bootstrap from ${src_adv}"
+
     # Local postgres: a dedicated empty database, so the cold start is real.
     local pgc pgport
     pgc="$(local_pg_name)" \
@@ -502,12 +556,15 @@ cmd_local() {
         -e "CONSUMERIDSUFFIX=local-${CHAIN}-${lport}" \
         -e "RUNKAFKASTREAM=${runkafka}" \
         -e "BOOT_STRAP_SERVERS=${kafkabs}" \
+        "${genesis_mount[@]}" \
+        "${bootstrap_env[@]}" \
         --entrypoint java "$image" \
         $jvm -XX:+ExitOnOutOfMemoryError \
         --add-exports java.base/sun.nio.ch=ALL-UNNAMED \
         --add-exports java.base/java.lang=ALL-UNNAMED \
         -Dhazelcast.socket.bind.any=false \
         "-Dbigtangle.readinessTimeoutMinutes=${LOCAL_READINESS_MIN}" \
+        "${genesis_arg[@]}" \
         -jar /app/app.jar \
         "--server.port=${lport}" \
         "--server.address=127.0.0.1" \
@@ -554,9 +611,15 @@ gate() { # $1=index $2=pcl $3=pfin $4=pgc $5=dbn $6=dbu
     # 65k blocks" from a wedge (and would false-stall on a healthy replay).
     local idx="$1" pcl="$2" pfin="$3" pgc="$4" dbn="$5" dbu="$6"
     local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}" port="${APORTS[$idx]}" cname="${CNAMES[$idx]}"
-    local waited=0 last="" since=0 st cl fin head fh ready dbcl="" lastdb="" since_db=0
+    local waited=0 last="" since=0 st cl fin head fh ready dbcl="" lastdb="" since_db=0 stall_limit
     log "init-sync gate: ${adv} must reach cl>=${pcl} fin>=${pfin} (timeout ${TIMEOUT}s, stall ${STALL}s of no DB progress)"
     while [ "$waited" -lt "$TIMEOUT" ]; do
+        if [ "$(remote "$host" "docker inspect -f '{{.State.Running}}' ${cname}")" != "true" ]; then
+            echo -e "\n${RED}--- ${adv} exited before init-sync ---${NC}"
+            remote "$host" "docker logs --tail 80 ${cname} 2>&1" \
+                | sed 's/\x1b\[[0-9;]*m//g' | grep -viE '^\s+at ' | tail -20
+            die "container ${cname} is not running — it exited during startup (see the log above)"
+        fi
         st="$(state_of "$host" "$port")"
         IFS='|' read -r cl fin head fh ready <<<"$st"
         dbcl="$(db_cl_of "$host" "$pgc" "$dbn" "$dbu")"
@@ -579,7 +642,13 @@ gate() { # $1=index $2=pcl $3=pfin $4=pgc $5=dbn $6=dbu
         # Stall = the confirmed DB tip has not moved (API not-ready is expected
         # while init-sync runs; a slow replay must never be reported as a wedge).
         if [ "$dbcl" != "$lastdb" ]; then lastdb="$dbcl"; since_db="$waited"; fi
-        if [ "$waited" -gt 0 ] && [ $((waited - since_db)) -ge "$STALL" ]; then
+        # Freeze detector, with a startup budget: until the first confirmed
+        # block exists the node is still creating the genesis store and
+        # replaying the first page (observed >4 min on a cold Postgres), which
+        # is not a wedge. The overall --timeout still bounds a real startup hang.
+        stall_limit="$STALL"
+        if [ "${dbcl:--1}" -lt 1 ] 2>/dev/null; then stall_limit="$STARTUP_GRACE"; fi
+        if [ "$waited" -gt 0 ] && [ $((waited - since_db)) -ge "$stall_limit" ]; then
             echo -e "\n${RED}--- ${adv} last log lines ---${NC}"
             remote "$host" "docker logs --since ${STALL}s ${cname} 2>&1" | grep -viE '^\s+at |DEBUG' \
                 | grep -iE 'ERROR|WARN|Missing|defer|refus|invalid|stall|sync' | tail -12
