@@ -250,6 +250,24 @@ public class SyncBlockService {
 				touchSyncProgress();
 				requestMissingReferenced(store);
 				touchSyncProgress();
+				// CONNECT WHILE NOT READY. The pos-chain driver is gated by
+				// checkService() (serviceReady), and syncChain(initsync=false)
+				// only QUEUES beacons via addFromSync. startInit() (initsync=true)
+				// connects per page, but once it returns, a cold node that still
+				// has queued-but-unconnected blocks has no connect pass at all:
+				// the readiness loop keeps downloading the same page and the
+				// confirmed tip stays pinned (2026-11-16 L0 cold start froze at
+				// cl=108591 with 804 queued rows and never reached the finalized
+				// checkpoint). Run the same connect pass startInit uses until the
+				// node is ready; in steady state the driver owns it.
+				if (!Boolean.TRUE.equals(serverConfiguration.checkService())) {
+					try {
+						blockgraph.processChainConnected(store, true, false);
+					} catch (Exception e) {
+						log.debug("init-sync connect pass failed: {}", e.getMessage());
+					}
+					touchSyncProgress();
+				}
 				syncMempool(store);
 				touchSyncProgress();
 				store.deleteLockobject(LOCKID);
