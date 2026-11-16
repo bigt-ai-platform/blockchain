@@ -126,6 +126,10 @@
 #     this chain and skips the reset purge; a reset then also needs
 #     ALLOW_KAFKA_PURGE_SKIP=true),
 #   KAFKA_BOOTSTRAP (default the 3 prod mirrors; ignored when RUN_KAFKA=false),
+#   ORDER_XMX_MAP (host=heap list, default "hk1004.bigt.ai=1200m"; replaces
+#     -Xmx in JAVA_OPTS for every node on that host — the 3.7 GiB HK box also
+#     runs SOCIAL, PostgreSQL and MinIO, and a 2500m ORDER heap swapped ~1 GiB
+#     there and stalled block connects on 2026-11-16),
 #   SERVER_APIKEY, JAVA_OPTS.
 #   UPGRADE_ORDER (CSV host indices, default reverse order so index 0
 #     restarts LAST; e.g. "1,0" or "0" for a single node).
@@ -224,6 +228,9 @@ KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtang
 # An OOM exits fast via -XX:+ExitOnOutOfMemoryError (no more half-dead JVMs)
 # and Docker restarts the container.
 JAVA_OPTS="${JAVA_OPTS:--Xmx3g -Xlog:gc:stdout:time,uptime,level,tags}"
+# Per-host heap cap (host=size CSV), same mechanism as SOCIAL_XMX_MAP: the HK
+# Lighthouse node has 3.7 GiB total and co-hosts SOCIAL, PostgreSQL and MinIO.
+ORDER_XMX_MAP="${ORDER_XMX_MAP:-hk1004.bigt.ai=1200m}"
 # Container readiness gate (matches the live boot flag -Dbigtangle.readinessTimeoutMinutes=3).
 READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # wait_api readiness poll budget (iterations × 3 s). Kafka Streams rebalance
@@ -637,6 +644,15 @@ start_one() { # $1=host-index
     fi
 
     gossip_seeds="$(peer_ips "$idx")"
+    # Per-host heap cap: shadow the global JAVA_OPTS so every docker run arg
+    # below (and the -e JAVA_OPTS env) carries this node's -Xmx. Without it a
+    # small co-hosted node swaps its heap and block connects stall.
+    local JAVA_OPTS="$JAVA_OPTS" xmx
+    xmx="$(map_get "$ORDER_XMX_MAP" "$host")"
+    if [ -n "$xmx" ]; then
+        JAVA_OPTS="$(printf '%s' "$JAVA_OPTS" | sed -E 's/(^| )-Xmx[^ ]*//g') -Xmx${xmx}"
+        JAVA_OPTS="${JAVA_OPTS# }"
+    fi
     requester="${L0_REQUESTER:-}"
     if [ -z "$requester" ] && [ "${#ADVS[@]}" -gt 1 ]; then
         # The node API ports are firewalled between sites (only 443 is open),
