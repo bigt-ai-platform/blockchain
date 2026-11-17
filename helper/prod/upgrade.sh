@@ -41,6 +41,9 @@
 # SSH_USER SSH_OPTS SSH_USER_MAP JUMP_HOST (same defaults as the prod scripts);
 # REQUIRE_AGREEMENT (default true — die when a chain's nodes disagree on
 #   the finalized root after the roll; set false to only warn);
+# FINALITY_CONVERGE_S (default 300 — how long the agreement gate waits for a
+#   transient one-epoch finality lag to converge before treating distinct
+#   finalized roots as a fork);
 # ALLOW_NO_VALIDATOR (default false — set true only when a chain is
 #   intentionally run without validator keys);
 # POS_DUTY (L0 only — when false, L0 validator keys are not required).
@@ -72,6 +75,7 @@ SSH_USER_MAP="${SSH_USER_MAP-hk1001.bigt.ai=ubuntu,hk1004.bigt.ai=ubuntu}"
 JUMP_HOST="${JUMP_HOST-}"
 PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 REQUIRE_AGREEMENT="${REQUIRE_AGREEMENT:-true}"
+FINALITY_CONVERGE_S="${FINALITY_CONVERGE_S:-300}"
 EXPECTED_ROOT="NA"
 
 log() { echo "[upgrade] $*"; }
@@ -282,10 +286,20 @@ upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
             || die "${label}: cannot read finalized root after restart — aborting before further nodes"
         if [ "$post_root" != "$EXPECTED_ROOT" ]; then
             log "WARN ${label}: finalized root advanced after restart (${EXPECTED_ROOT} -> ${post_root}); verifying mesh agreement"
-            check_agreement "$script" "$CURRENT_CHAIN"
-            [ "$post_root" = "$EXPECTED_ROOT" ] \
-                || die "${label}: post-restart root ${post_root} is not the mesh's agreed root ${EXPECTED_ROOT} — aborting"
-            log "${label}: accepted new agreed root (${post_root})"
+            # Re-read THIS node after the mesh converges: the value above is a
+            # pre-check sample and is stale once finality advances again.
+            local attempt verify_root=""
+            for attempt in 1 2 3; do
+                check_agreement "$script" "$CURRENT_CHAIN"
+                verify_root="$(node_json "$host" "$port" 2>/dev/null | parse_heights | awk '{print $3}')"
+                [ -n "$verify_root" ] \
+                    || die "${label}: cannot read finalized root after restart — aborting before further nodes"
+                [ "$verify_root" = "$EXPECTED_ROOT" ] && break
+                sleep 5
+            done
+            [ "$verify_root" = "$EXPECTED_ROOT" ] \
+                || die "${label}: post-restart root ${verify_root} is not the mesh's agreed root ${EXPECTED_ROOT} — aborting"
+            log "${label}: accepted new agreed root (${verify_root})"
         else
             log "${label}: finalized root preserved (${post_root})"
         fi
@@ -294,36 +308,48 @@ upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
 
 check_agreement() { # $1=script $2=label — one mesh, one finalized root
     local script="$1" label="$2" line idx host adv port cname image
-    local roots="" root
-    while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        read -r idx host adv port cname image <<< "$line"
-        local body=""
-        body="$(node_json "$host" "$port" 2>/dev/null)" \
-            || die "${label} ${adv}: getChainNumber unreachable in agreement check"
-        root="$(parse_heights "$body" | awk '{print $3}')"
-        [ -n "$root" ] || die "${label} ${adv}: unparseable getChainNumber in agreement check"
-        roots="${roots}${root} ${adv}\n"
-    done < <("$script" nodes)
-    local n na total
-    total="$(printf '%b' "$roots" | grep -c . || true)"
-    na="$(printf '%b' "$roots" | awk '{print $1}' | grep -c '^NA$' || true)"
-    if [ "$na" -eq "$total" ]; then
-        EXPECTED_ROOT="NA"
-        log "WARN ${label}: chain exposes no finalized root (e.g. an L1 chain) — skipping finalized-root gate; verify chain progress manually"
-        return 0
-    fi
-    if [ "$na" -gt 0 ]; then
-        printf '%b' "$roots" >&2
-        die "${label}: some nodes expose a finalized root and others do not — inconsistent, escalate"
-    fi
-    n="$(printf '%b' "$roots" | awk '{print $1}' | sort -u | grep -c . || true)"
-    if [ "$n" -gt 1 ]; then
-        printf '%b' "$roots" >&2
-        die "${label}: ${n} distinct finalized roots — mesh diverged, escalate (bug.md), do not continue"
-    fi
-    EXPECTED_ROOT="$(printf '%b' "$roots" | awk '{print $1}' | sort -u)"
-    log "${label}: finalized roots agree (${EXPECTED_ROOT})"
+    # Finality can legitimately advance by one epoch on the node just restarted
+    # while its peers are still a few slots behind (2026-11-17 L0 roll: hk1 at
+    # 114240/fc69…, eu1/eu2 at 114232/46bb…). That is lag, not a fork: wait for
+    # the mesh to converge instead of aborting on a transient height mismatch.
+    local deadline=$(( $(date +%s) + FINALITY_CONVERGE_S ))
+    while :; do
+        local roots="" root
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            read -r idx host adv port cname image <<< "$line"
+            local body=""
+            body="$(node_json "$host" "$port" 2>/dev/null)" \
+                || die "${label} ${adv}: getChainNumber unreachable in agreement check"
+            root="$(parse_heights "$body" | awk '{print $3}')"
+            [ -n "$root" ] || die "${label} ${adv}: unparseable getChainNumber in agreement check"
+            roots="${roots}${root} ${adv}\n"
+        done < <("$script" nodes)
+        local n na total
+        total="$(printf '%b' "$roots" | grep -c . || true)"
+        na="$(printf '%b' "$roots" | awk '{print $1}' | grep -c '^NA$' || true)"
+        if [ "$na" -eq "$total" ]; then
+            EXPECTED_ROOT="NA"
+            log "WARN ${label}: chain exposes no finalized root (e.g. an L1 chain) — skipping finalized-root gate; verify chain progress manually"
+            return 0
+        fi
+        if [ "$na" -gt 0 ]; then
+            printf '%b' "$roots" >&2
+            die "${label}: some nodes expose a finalized root and others do not — inconsistent, escalate"
+        fi
+        n="$(printf '%b' "$roots" | awk '{print $1}' | sort -u | grep -c . || true)"
+        if [ "$n" -le 1 ]; then
+            EXPECTED_ROOT="$(printf '%b' "$roots" | awk '{print $1}' | sort -u)"
+            log "${label}: finalized roots agree (${EXPECTED_ROOT})"
+            return 0
+        fi
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+            printf '%b' "$roots" >&2
+            die "${label}: ${n} distinct finalized roots after ${FINALITY_CONVERGE_S}s — mesh diverged, escalate (bug.md), do not continue"
+        fi
+        log "${label}: finalized-root lag (${n} distinct) — waiting up to ${FINALITY_CONVERGE_S}s for convergence"
+        sleep 10
+    done
 }
 
 # ---- chain driver -----------------------------------------------------------

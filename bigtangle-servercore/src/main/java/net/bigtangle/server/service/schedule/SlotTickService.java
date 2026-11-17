@@ -28,6 +28,25 @@ public class SlotTickService {
     /** Backoff: skip this many ticks after repeated failures. */
     private static final long FAILURE_BACKOFF_TICKS = 10;
 
+    /**
+     * Failure backoff gate. Returns false while skipping ticks; the counter is
+     * advanced on every skipped tick so the retry window is actually reachable.
+     * The old version returned without advancing, making {@code >= LIMIT} a
+     * permanent disable (a transient store error could stop proposing for good).
+     */
+    static boolean shouldRunAfterFailures(AtomicLong failures) {
+        long n = failures.get();
+        if (n < FAILURE_BACKOFF_LIMIT) {
+            return true;
+        }
+        if (n >= FAILURE_BACKOFF_LIMIT + FAILURE_BACKOFF_TICKS) {
+            failures.set(0); // retry after the backoff window
+            return true;
+        }
+        failures.incrementAndGet();
+        return false;
+    }
+
     @Autowired
     private SlotService slotService;
 
@@ -85,13 +104,13 @@ public class SlotTickService {
             }
 
             // Backoff after repeated failures: skip ticks so a stuck store does
-            // not spin an error hot-loop.
-            if (consecutiveFailures.get() >= FAILURE_BACKOFF_LIMIT) {
-                if (consecutiveFailures.get() >= FAILURE_BACKOFF_LIMIT + FAILURE_BACKOFF_TICKS) {
-                    consecutiveFailures.set(0); // reset and retry
-                } else {
-                    return;
-                }
+            // not spin an error hot-loop. The counter ADVANCES while backing
+            // off — otherwise >= LIMIT is a permanent stop (2026-11-17: the
+            // column-missing errors reached 5 and the duty tick never ran
+            // again, freezing all beacon production mesh-wide even after the
+            // schema was repaired).
+            if (!shouldRunAfterFailures(consecutiveFailures)) {
+                return;
             }
 
             try {
@@ -135,12 +154,8 @@ public class SlotTickService {
             if (!scheduleConfiguration.isChainlength_active() || !serverConfiguration.checkService()) {
                 return;
             }
-            if (epochConsecutiveFailures.get() >= FAILURE_BACKOFF_LIMIT) {
-                if (epochConsecutiveFailures.get() >= FAILURE_BACKOFF_LIMIT + FAILURE_BACKOFF_TICKS) {
-                    epochConsecutiveFailures.set(0);
-                } else {
-                    return;
-                }
+            if (!shouldRunAfterFailures(epochConsecutiveFailures)) {
+                return;
             }
             var store = storeService.getStore();
             try {
