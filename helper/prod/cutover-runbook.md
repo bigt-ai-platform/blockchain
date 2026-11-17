@@ -171,11 +171,34 @@ grep -i "SECURITY:" node-0-server.log && echo "UNSAFE: fix warnings above" || ec
 The correlation-penalty slashing schedule (bond/16 floor → whole bond for a
 coordinated set) and its refund lock are gated by
 `pos.correlationSlashingActivationEpoch`, which **must be identical on every
-node**. Its default `0` is only correct for a chain at genesis: replaying a
-historical `SLASHING` block under a lower activation epoch than the one in force
-when it was applied re-scores that block and the nodes diverge.
+node**. Replaying a historical `SLASHING` block under a lower activation epoch
+than the one in force when it was applied re-scores that block and the nodes
+diverge.
 
-Before enabling it on a running chain:
+#### Empty history (verified): keep the default `0`
+
+If a chain has **no confirmed `SLASHING` block in its entire history**, `0` is
+correct and preferred: it is the code default, so every node — including a
+cold-start bootstrap that never receives the flag — agrees without extra
+configuration. Prove it on every node of the chain (read-only):
+
+```sql
+SELECT count(*) FROM blocks
+ WHERE confirmed = true AND blocktype = 'BLOCKTYPE_SLASHING';
+SELECT count(*) FROM stake_deposits WHERE slashed = true;
+```
+
+Both must be `0` on every node. `helper/prod/forkcheck.sh` also prints the
+per-node slashing count for L0. Re-check immediately before the roll: a
+slashing confirmed by the OLD image between the check and the deploy becomes
+history that a later cold rebuild would re-score under the new schedule. Note
+the whistleblower divisor is not gated by this parameter (only the penalty and
+the refund lock are), so an empty history is what makes `0` replay-safe.
+
+Checked 2026-11-17: L0 (3/3 nodes), ORDER (3/3) and SOCIAL (3/3) all had
+confirmed slashing count `0` and no slashed deposits, so all three keep `0`.
+
+#### Non-empty history: activate above the tip
 
 ```bash
 # current chain epoch = chainlength / SLOTS_PER_EPOCH
