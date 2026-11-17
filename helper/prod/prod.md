@@ -816,9 +816,9 @@ readiness, HTTPS, catch-up, and finalized-root agreement.
   `hk1004.bigt.ai=ubuntu`) and prefixes non-root remote commands with
   `sudo -n`, matching `prod-social.sh`; without it, the rolling pre-read and
   agreement gates could not reach hk1004 as root.
-- The prediction chain had no running containers at the time of this rollout
-  (`status` reports `container=missing`); it was not part of it. It has since
-  been merged into the order chain, so `prod-prediction.sh` is retired.
+- The prediction chain was not part of that rollout. It was merged into the
+  order chain, its deploy script is retired, and its two legacy containers were
+  removed on 2026-11-17 (see "Legacy prediction deployment retired" below).
 
 #### Three-site chain topology (2026-10-24)
 
@@ -834,6 +834,24 @@ one on s2001, and one on the chain-specific HK host:
 
 Prediction markets run on the ORDER chain; the former `l1-prediction-server`
 module was merged into `l1-order-server`.
+
+#### Legacy prediction deployment retired (2026-11-17)
+
+The pre-merge `l1-prediction-server:0.6.112` containers on s1001 and s2001
+(chain `prediction`, API `:8089`, public `predicteu1/2.bigtangle.org`) were
+removed. The chain had been pinned at cl 113000 / fin 112992 and was no longer
+producing blocks (the proposer skipped every slot on an unconfirmed child of the
+confirmed tip).
+
+- Containers `l1-prediction-server` removed on both hosts.
+- Caddy sites `predicteu1.bigtangle.org.caddy` / `predicteu2.bigtangle.org.caddy`
+  removed and Caddy reloaded; the names no longer answer.
+- Databases dropped after a logical backup on each host:
+  `/root/prediction-retire-20261117/prediction.dump` (~819 MB,
+  `pg_dump -Fc`).
+- Port 8089 is free on both hosts; no prediction containers remain on any site.
+- Follow-up: remove the `predicteu1` / `predicteu2` DNS A records (DNS is not
+  managed by this repo), and prune the old GHCR `l1-prediction-server` tags.
 
 The file also pins per-node containers, API ports, database names, PostgreSQL
 containers, and P2P/gossip ports. `SSH_USER_MAP` maps hk1001/hk1004 to
