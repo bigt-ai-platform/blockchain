@@ -290,10 +290,11 @@ upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
             # pre-check sample and is stale once finality advances again. A
             # transient unreadable/NA sample (API busy right after restart) must
             # be retried, not treated as divergence.
-            local attempt verify_root="" verified=false
+            local attempt verify_body="" verify_root="" verified=false
             for attempt in 1 2 3; do
                 check_agreement "$script" "$CURRENT_CHAIN"
-                verify_root="$(node_json "$host" "$port" 2>/dev/null | parse_heights | awk '{print $3}')"
+                verify_body="$(node_json "$host" "$port" 2>/dev/null)"
+                verify_root="$(parse_heights "$verify_body" | awk '{print $3}')"
                 if [ -n "$verify_root" ] && [ "$verify_root" != "NA" ] \
                     && [ "$verify_root" = "$EXPECTED_ROOT" ]; then
                     verified=true
