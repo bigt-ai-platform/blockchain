@@ -55,6 +55,10 @@ helper/check-layer-deps.sh
   `ContractStoreFactory`.
 - Do not reintroduce the retired `PREDICTION` store domain.
 - Keep table and column names stable; migrations must be idempotent.
+- A new column for an existing database belongs in `updateDatabse()` behind a
+  per-column `ensure*` probe (see `PostgreSQLFullBlockStore.ensureAdditiveColumns`).
+  `getCreateTablesSQL()` runs only when the `settings` table is absent, so a
+  column added there alone never reaches a running store.
 
 ## Extension rules
 

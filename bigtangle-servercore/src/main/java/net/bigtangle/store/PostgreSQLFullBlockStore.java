@@ -503,12 +503,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add(CREATE_MATCHING_LAST_DAY_TABLE);
         sqlStatements.add(CREATE_ANCHOR_TABLE);
         sqlStatements.add(CREATE_VAULT_TABLE);
-        // Migration for databases created before pegInBlockHash existed.
-        sqlStatements.add("ALTER TABLE vault ADD COLUMN IF NOT EXISTS pegInBlockHash varchar(255)");
-        // Migration for databases created before the M-of-N signature list existed.
-        sqlStatements.add("ALTER TABLE anchor ADD COLUMN IF NOT EXISTS signatureHexList TEXT");
-        // Migration for databases created before slashing refund locks existed.
-        sqlStatements.add("ALTER TABLE stake_deposits ADD COLUMN IF NOT EXISTS refund_lock BOOLEAN DEFAULT FALSE");
+        // Existing databases do NOT run this list (see tablesExists()); new
+        // columns are added by ensureAdditiveColumns() from updateDatabse().
         return sqlStatements;
     }
 
@@ -556,8 +552,54 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         }
         ensureContractTables();
         ensureOutputsUniqueIndex();
+        ensureAdditiveColumns();
 
      }
+
+    /**
+     * Additive-column migrations for a database created by an earlier release.
+     *
+     * <p>
+     * {@link #getCreateTablesSQL()} runs ONLY when the database is brand new
+     * ({@code tablesExists()} is false), so a column added to a CREATE TABLE
+     * statement never reaches a running store. Every new column must also be
+     * ensured here, or the upgraded server reads it from {@code SELECT *} and
+     * fails with "column ... was not found" (prod L0, 2026-11-17:
+     * {@code stake_deposits.refund_lock}). Each column is probed separately so
+     * a skipped or half-applied migration retries on the next start.
+     */
+    protected void ensureAdditiveColumns() throws BlockStoreException, SQLException {
+        ensureColumn("vault", "pegInBlockHash", "varchar(255)");
+        ensureColumn("anchor", "signatureHexList", "TEXT");
+        ensureColumn("stake_deposits", "refund_lock", "BOOLEAN DEFAULT FALSE");
+    }
+
+    private void ensureColumn(String table, String column, String ddl)
+            throws BlockStoreException, SQLException {
+        if (columnExists(table, column)) {
+            return;
+        }
+        List<String> sqlStatements = new ArrayList<String>();
+        // The table/column names are compile-time constants, never user input.
+        sqlStatements.add("ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS " + column + " " + ddl);
+        updateTables(sqlStatements);
+        log.info("schema: added {}.{}", table, column);
+    }
+
+    protected boolean columnExists(String table, String column) throws SQLException {
+        // CREATE TABLE/ALTER TABLE write unquoted identifiers lowercased, while
+        // the Java-side names keep camelCase (pegInBlockHash, signatureHexList).
+        // Compare case-insensitively so the probe matches what PostgreSQL stored.
+        try (PreparedStatement ps = getConnection().prepareStatement(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()"
+                        + " AND lower(table_name) = lower(?) AND lower(column_name) = lower(?)")) {
+            ps.setString(1, table);
+            ps.setString(2, column);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
 
     /**
      * Hook for contract-capable stores (l1-order / l1-contract) to provision
