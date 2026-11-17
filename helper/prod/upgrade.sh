@@ -287,18 +287,22 @@ upgrade_node() { # $1=script $2=tag $3=node-line $4=need_keys(true/false)
         if [ "$post_root" != "$EXPECTED_ROOT" ]; then
             log "WARN ${label}: finalized root advanced after restart (${EXPECTED_ROOT} -> ${post_root}); verifying mesh agreement"
             # Re-read THIS node after the mesh converges: the value above is a
-            # pre-check sample and is stale once finality advances again.
-            local attempt verify_root=""
+            # pre-check sample and is stale once finality advances again. A
+            # transient unreadable/NA sample (API busy right after restart) must
+            # be retried, not treated as divergence.
+            local attempt verify_root="" verified=false
             for attempt in 1 2 3; do
                 check_agreement "$script" "$CURRENT_CHAIN"
                 verify_root="$(node_json "$host" "$port" 2>/dev/null | parse_heights | awk '{print $3}')"
-                [ -n "$verify_root" ] \
-                    || die "${label}: cannot read finalized root after restart — aborting before further nodes"
-                [ "$verify_root" = "$EXPECTED_ROOT" ] && break
+                if [ -n "$verify_root" ] && [ "$verify_root" != "NA" ] \
+                    && [ "$verify_root" = "$EXPECTED_ROOT" ]; then
+                    verified=true
+                    break
+                fi
                 sleep 5
             done
-            [ "$verify_root" = "$EXPECTED_ROOT" ] \
-                || die "${label}: post-restart root ${verify_root} is not the mesh's agreed root ${EXPECTED_ROOT} — aborting"
+            [ "$verified" = true ] \
+                || die "${label}: post-restart root '${verify_root:-unreadable}' is not the mesh's agreed root ${EXPECTED_ROOT} — aborting"
             log "${label}: accepted new agreed root (${verify_root})"
         else
             log "${label}: finalized root preserved (${post_root})"
