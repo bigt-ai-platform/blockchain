@@ -71,6 +71,15 @@
 # are funded by an L0 peg-in (prod-social-fund.sh pegin with chainId ORDER),
 # then stake+activate. ORDER_GENESIS_CSV is rejected.
 #
+# L1 genesis bootstrap: L1_BOOTSTRAP_PUBKEYS (CSV of validator pubkeys) plus
+# L1_BOOTSTRAP_SAT (default 33000000000) become the genesis coinbase outputs
+# BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB/_SAT. They are part of the GENESIS HASH:
+# a node without them advertises a different genesis and every P2P handshake
+# fails with "genesis hash mismatch" (no peers, Kafka/requester-only recovery).
+# When unset, the value is inherited from the node's live container and then
+# from a peer's live container; a value that disagrees with a peer is refused
+# unless ALLOW_GENESIS_CHANGE=true (deliberate chain reset).
+#
 # Env overrides:
 #   SSH_USER SSH_OPTS JUMP_HOST, ORDER_HOSTS (default
 #     "s1001.bigt.ai,s2001.bigt.ai,s1001.bigt.ai" — ordereu3 co-located on
@@ -274,7 +283,9 @@ P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 # L1 genesis bootstrap: comma-separated validator pubkeys that each receive a
 # small genesis output so a fresh chain can stake its first validators.
 L1_BOOTSTRAP_PUBKEYS="${L1_BOOTSTRAP_PUBKEYS:-}"
-L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-33000000000}"
+# Left empty so a value from the live container can win; start_one falls back
+# to 33000000000 when nothing is set (see the L1 genesis bootstrap block).
+L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-}"
 ORDER_KAFKA_CHAINS="${ORDER_KAFKA_CHAINS:-ordermatch}"
 if [ -n "${ORDER_GENESIS_CSV:-}" ]; then
     echo "[prod-order] FAIL: ORDER_GENESIS_CSV is not supported — only L0 genesis mints BIG; fund ORDER validators by peg-in" >&2
@@ -786,9 +797,63 @@ start_one() { # $1=host-index
     fi
     local bridge_env=""
     local bootstrap_env=""
-    if [ -n "${L1_BOOTSTRAP_PUBKEYS:-}" ]; then
-        bootstrap_env="-e BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB='${L1_BOOTSTRAP_PUBKEYS}' -e BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT='${L1_BOOTSTRAP_SAT}'"
-        log "${host} (${adv}): L1 genesis bootstrap output for ${#L1_BOOTSTRAP_PUBKEYS} bytes of pubkey config"
+    # ── L1 genesis bootstrap: part of the GENESIS HASH ───────────────────
+    # BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB/_SAT feed UtilGeneseBlock for a chain
+    # that does not mint BIG in genesis, so the genesis block hash depends on
+    # them. A node started without them advertises a DIFFERENT genesis to P2P
+    # and every handshake dies with "genesis hash mismatch" — it then has no
+    # P2P peers at all and can only recover through Kafka plus its HTTPS
+    # requester. orderhk1 lost its mesh exactly this way on the 2026-11-16
+    # heap-cap roll (the container was re-created without the operator's
+    # L1_BOOTSTRAP_PUBKEYS) and nobody noticed until the 2026-11-20 HK outage,
+    # when replaying a 6h gap took ~50 min instead of seconds.
+    # Precedence: explicit env → this container's live value → a peer's live
+    # value (the value must be identical mesh-wide, so a peer is authoritative).
+    local boot_pub="${L1_BOOTSTRAP_PUBKEYS:-}" boot_sat="${L1_BOOTSTRAP_SAT:-}"
+    local live_boot_pub live_boot_sat pi ph pc peer_pub
+    live_boot_pub="$(live_env_value "$host" "$cname" BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB)" || true
+    live_boot_sat="$(live_env_value "$host" "$cname" BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT)" || true
+    if [ -z "$boot_pub" ] && [ -n "$live_boot_pub" ]; then
+        boot_pub="$live_boot_pub"
+        log "${host} (${adv}): inherited L1 genesis bootstrap from live container"
+    fi
+    if [ -z "$boot_sat" ]; then
+        boot_sat="${live_boot_sat:-33000000000}"
+    fi
+    if [ -z "$boot_pub" ]; then
+        # No value on this node: a peer that has one proves the mesh's genesis.
+        for pi in "${!HOSTS[@]}"; do
+            [ "$pi" = "$idx" ] && continue
+            ph="${HOSTS[$pi]}"; pc="${CNAMES[$pi]}"
+            peer_pub="$(live_env_value "$ph" "$pc" BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB)" || true
+            [ -n "$peer_pub" ] || continue
+            boot_pub="$peer_pub"
+            boot_sat="$(live_env_value "$ph" "$pc" BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT)" || true
+            if [ -z "$boot_sat" ]; then boot_sat=33000000000; fi
+            log "${host} (${adv}): inherited L1 genesis bootstrap from ${pc} on ${ph} (must match the mesh's genesis hash)"
+            break
+        done
+    fi
+    if [ -n "$boot_pub" ]; then
+        # Never change a running mesh's genesis as a side effect of a restart:
+        # a different value is a different chain hash and cuts the node off P2P.
+        # A deliberate chain reset sets ALLOW_GENESIS_CHANGE=true with the new
+        # value (same escape-hatch style as ALLOW_NO_VALIDATOR).
+        if [ "${ALLOW_GENESIS_CHANGE:-false}" != "true" ]; then
+            for pi in "${!HOSTS[@]}"; do
+                [ "$pi" = "$idx" ] && continue
+                ph="${HOSTS[$pi]}"; pc="${CNAMES[$pi]}"
+                peer_pub="$(live_env_value "$ph" "$pc" BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB)" || true
+                [ -n "$peer_pub" ] || continue
+                if [ "$peer_pub" != "$boot_pub" ]; then
+                    die "${host} (${adv}): L1 genesis bootstrap differs from ${pc} on ${ph} — that is a different genesis hash and would cut this node off P2P. Unset L1_BOOTSTRAP_PUBKEYS to inherit it, or set ALLOW_GENESIS_CHANGE=true for a deliberate chain reset."
+                fi
+            done
+        fi
+        bootstrap_env="-e BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB='${boot_pub}' -e BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT='${boot_sat}'"
+        log "${host} (${adv}): L1 genesis bootstrap output for ${#boot_pub} bytes of pubkey config"
+    else
+        log "WARN ${host} (${adv}): no L1 genesis bootstrap configured and no peer advertises one — if the mesh has one, this node will advertise a different genesis hash and every P2P handshake will fail (genesis hash mismatch)"
     fi
     local chainl_args=""
     if [ -n "$vault_pub" ]; then
@@ -1124,6 +1189,7 @@ cmd_reset() {
         esac
     fi
     # Stop every node first so no connection holds the databases open.
+    capture_live_genesis_bootstrap
     cmd_down
     for i in "${!HOSTS[@]}"; do
         reset_db "$i"
@@ -1151,6 +1217,27 @@ live_env_value() {
     [ "$rc" -eq 255 ] && echo "[prod-order] WARN $1: ssh failed reading live $3 after retries" >&2
     printf '%s\n' "$env" | sed -n "s/^$3=//p" | head -n 1
     return 0
+}
+
+# Preserve the L1 genesis bootstrap across a reset.
+# `reset` removes every container before it redeploys, so start_one can no
+# longer inherit the value from a live node (or from a peer). Capture it from
+# the running mesh first: the bootstrap outputs are part of the genesis hash,
+# so dropping them would silently create a different chain.
+capture_live_genesis_bootstrap() {
+    [ -n "${L1_BOOTSTRAP_PUBKEYS:-}" ] && return 0
+    [ "${ALLOW_GENESIS_CHANGE:-false}" = "true" ] && return 0
+    local i pub sat
+    for i in "${!HOSTS[@]}"; do
+        pub="$(live_env_value "${HOSTS[$i]}" "${CNAMES[$i]}" BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB)" || true
+        [ -n "$pub" ] || continue
+        sat="$(live_env_value "${HOSTS[$i]}" "${CNAMES[$i]}" BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT)" || true
+        L1_BOOTSTRAP_PUBKEYS="$pub"
+        L1_BOOTSTRAP_SAT="${sat:-33000000000}"
+        log "reset: preserving the live L1 genesis bootstrap from ${CNAMES[$i]} on ${HOSTS[$i]} (the genesis hash would change without it)"
+        return 0
+    done
+    log "WARN reset: no live node advertises an L1 genesis bootstrap — the rebuilt chain will have none (export L1_BOOTSTRAP_PUBKEYS if that is wrong)"
 }
 
 # One bind-mount of the live container, re-applied when the operator did not

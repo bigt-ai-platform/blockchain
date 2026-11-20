@@ -898,6 +898,17 @@ bootstrap), and L0 ignores the setting. The values must be identical on every
 node because they are part of the genesis hash. Stake the validators after the
 first boot; later funding still uses the bridge.
 
+A node started without them advertises a different genesis to P2P and every
+handshake fails with `genesis hash mismatch` — it keeps serving reads and
+syncing over Kafka/HTTPS, so the breakage is silent until a cold start has to
+replay a long gap without P2P. `prod-order.sh` therefore resolves the value as
+explicit env → the node's live container → a peer's live container, and refuses
+a value that disagrees with a peer unless `ALLOW_GENESIS_CHANGE=true` (a
+deliberate chain reset). Never drop these two env vars from a restart: they are
+container env, so any `docker run` that omits them changes the node's genesis
+identity (this happened to orderhk1 on 2026-11-16 and left it with no P2P peers
+until the 2026-11-20 outage exposed it).
+
 #### Bitcoin-style P2P transport (opt-in)
 
 Every prod script accepts `P2P_ENABLED=true P2P_PORT=<port>` (and optional
@@ -915,7 +926,12 @@ delay block or vote propagation.
 The scripts manage **host** iptables only. On Tencent Lighthouse hosts
 (hk1002/hk1003/hk1004) the P2P TCP port must also be added to the instance
 firewall, peer-scoped; hk1004/hk1001 also need `SSH_USER=ubuntu` (the script
-already maps it).
+already maps it). Use the port the container actually binds — L0 `30319`,
+ORDER `30519`, SOCIAL `30719` — **not** the `31318`/`31518`/`31618` values in
+`plan/bitcoin-style-p2p.md`. Those were never deployed: the hk1003/hk1004 rules
+were created from that plan, so the real ports stayed closed and every chain
+ran a half-connected mesh (outbound P2P only) until 2026-11-20. Verify with
+`ss -lnt` on the host and a `tccli lighthouse DescribeFirewallRules`.
 
 ### Open hardening items
 
