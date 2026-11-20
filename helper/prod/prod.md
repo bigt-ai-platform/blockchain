@@ -300,13 +300,14 @@ active set). Other PoS endpoints: `processWithdrawal`, `submitSlashingProof`,
 ### 5.1 User onboarding helper (`add-validator.sh`)
 
 `helper/prod/add-validator.sh` packages the identity → fund → stake/activate
-flow for L0 and the live L1 chains (`l1`/`social`, `order`/`ordermatch`,
-`prediction`). It does **not** deploy a node: start your own node with the
+flow for L0 and the live L1 chains (`l1`/`social`, `order`/`ordermatch`).
+Prediction markets run on the ORDER chain and have no chain of their own. It
+does **not** deploy a node: start your own node with the
 generated key first, then register through that node's loopback API (the STAKE
 tx must be signed by the validator's own key).
 
 ```bash
-# L0 example. Use --chain social|order|prediction for an L1.
+# L0 example. Use --chain social|order for an L1.
 helper/prod/add-validator.sh keygen --chain l0 --name alice
 #  -> ~/.bigtangle/validators/alice/validator.env (mode 600; never printed)
 
