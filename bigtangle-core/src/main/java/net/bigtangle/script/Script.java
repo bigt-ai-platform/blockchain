@@ -1465,8 +1465,10 @@ public class Script {
                 // Because I can't verify there aren't more, we use a very generic Exception catch
 
                 // This RuntimeException occurs when signing as we run partial/invalid scripts to see if they need more
-                // signing work to be done inside LocalTransactionSigner.signInputs.
-                if (!e1.getMessage().contains("Reached past end of ASN.1 stream"))
+                // signing work to be done inside LocalTransactionSigner.signInputs. An empty signature is part of
+                // that dry run: decodeFromBitcoin allocates byte[bytes.length - 1] and throws
+                // NegativeArraySizeException, so do not log it as a verification failure.
+                if (sigBytes.length > 0 && !e1.getMessage().contains("Reached past end of ASN.1 stream"))
                     log.warn("Signature checking failed!", e1);
             }
         }
