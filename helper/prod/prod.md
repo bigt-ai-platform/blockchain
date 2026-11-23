@@ -850,9 +850,33 @@ confirmed tip).
 - Databases dropped after a logical backup on each host:
   `/root/prediction-retire-20261117/prediction.dump` (~819 MB,
   `pg_dump -Fc`).
-- Port 8089 is free on both hosts; no prediction containers remain on any site.
+- Port 8089 is free on both hosts; no prediction containers remain there.
 - Follow-up: remove the `predicteu1` / `predicteu2` DNS A records (DNS is not
   managed by this repo), and prune the old GHCR `l1-prediction-server` tags.
+
+#### hk1002 prediction node retired (2026-11-23)
+
+The 2026-11-17 sweep only covered s1001/s2001. A third validator,
+`l1-prediction-server:0.6.112` (`CONSUMERIDSUFFIX=predicthk1`, public
+`predicthk1.bigtangle.org` → `43.128.57.115`), kept running on hk1002 and
+looped on `internal_error` TLS failures against the retired
+`predicteu1.bigtangle.org` checkpoint plus refused gossip to
+`85.215.91.140:9298`. hk1002 only appears as the third Kafka broker and has no
+prediction entry in `topology.env`, which is why the sweep missed it.
+
+- Database `prediction` (1069 MB, 128 256 blocks) dumped to
+  `/root/prediction-retire-20261123/prediction.dump` (`pg_dump -Fc`, verified
+  with `pg_restore -l`, 178 TOC entries; sha256
+  `912653683e59010fd718554b772b7ad812000d40358fc213b50e9215d6a9f609`).
+- Containers `l1-prediction-server` and `prediction-pg` removed,
+  `/data/prediction-pg` deleted; port 8089 is free.
+- Caddy site `predicthk1.bigtangle.org.caddy` removed and Caddy reloaded; the
+  name no longer has a certificate (TLS handshake fails).
+- Validator keystore `/data/l1-prediction-server-keystore.{json,pass}` deleted
+  on operator instruction.
+- All 16 `l1-prediction-server` image tags pruned from hk1002 (~9 GB freed).
+- Follow-up: remove the `predicthk1.bigtangle.org` DNS A record (DNS is not
+  managed by this repo) and the old GHCR `l1-prediction-server` tags.
 
 The file also pins per-node containers, API ports, database names, PostgreSQL
 containers, and P2P/gossip ports. `SSH_USER_MAP` maps hk1001/hk1004 to
