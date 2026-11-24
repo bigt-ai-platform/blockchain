@@ -797,7 +797,7 @@ start_one() { # $1=host-index
     fi
     remote "$host" "docker rm -f ${CONTAINER} >/dev/null 2>&1 || true"
     remote "$host" "docker run -d --name ${CONTAINER} --network host --restart unless-stopped" \
-        "--init --stop-timeout 30${KAFKA_ADD_HOSTS}" \
+        "--init --stop-timeout 30$(kafka_add_hosts "$host")" \
         "-e HEALTHCHECK_PORT=${SOCIAL_PORT}" \
         "-e SERVER_APIKEY='${server_apikey}'" \
         "-e JAVA_OPTS='${JAVA_OPTS}'" \

@@ -884,7 +884,7 @@ start_one() { # $1=host-index
     fi
     remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
     remote "$host" "docker run -d --name ${cname} --network host --restart unless-stopped" \
-        "--init --stop-timeout 30${KAFKA_ADD_HOSTS}" \
+        "--init --stop-timeout 30$(kafka_add_hosts "$host")" \
         "${validator_env}" \
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "-e SERVER_APIKEY='${server_apikey}'" \
