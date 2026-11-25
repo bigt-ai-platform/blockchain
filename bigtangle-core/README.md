@@ -1,6 +1,6 @@
 # bigtangle-core
 
-This module contains the core functionalities of Bigtangle.
+This module contains the core functionalities of Bigt-ai.
 
 ## Building with Maven
 

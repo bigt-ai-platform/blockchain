@@ -84,7 +84,7 @@ Rail {
   displayName         // "HKDAP (Ethereum)", "HKD (L1)", ...
   chainType           // ethereum | bigtangle-l1 | psp | bank
   network             // mainnet / chain id / PSP id
-  tokenId             // bigtangle token id, or null
+  tokenId             // bigt-ai token id, or null
   contractAddress     // ERC-20 contract, verified from issuer
   decimals            // authoritative
   depositEnabled

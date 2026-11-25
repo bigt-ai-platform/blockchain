@@ -1,8 +1,8 @@
-# Bigtangle: Eine skalierbare Multi-Layer-Blockchain
+# Bigt-ai: Eine skalierbare Multi-Layer-Blockchain
 
-## Wie Bigtangle funktioniert
+## Wie Bigt-ai funktioniert
 
-Bigtangle kombiniert zwei Technologien:
+Bigt-ai kombiniert zwei Technologien:
 
 - Ein **DAG (Directed Acyclic Graph)**, der viele Transaktionen gleichzeitig
   verarbeiten kann für hohe Geschwindigkeit.
@@ -19,9 +19,9 @@ macht sie unumkehrbar.
 
 ---
 
-## Warum Bigtangle
+## Warum Bigt-ai
 
-| Problem | Wie Bigtangle es löst |
+| Problem | Wie Bigt-ai es löst |
 |---------|------------------------|
 | **Langsame Transaktionen** — Ethereum Layer 1 schafft ~30 Tx/s, Bitcoin ~7 Tx/s | DAG-Parallelität: Tausende von Transaktionen pro Sekunde parallel |
 | **Single-Leader-Risiko** — wenn ein designierter Leader ausfällt, bleibt die Chain stecken | Die Transaktionsverarbeitung hat keinen Single-Leader-Engpass, da DAG-Blöcke von vielen Knoten parallel erstellt werden können. Beacon-Blöcke werden von einem Validator pro Slot vorgeschlagen, um Finalität zu gewährleisten. |
@@ -33,7 +33,7 @@ macht sie unumkehrbar.
 
 ## Architektur
 
-Bigtangle betreibt zwei unabhängige Layer:
+Bigt-ai betreibt zwei unabhängige Layer:
 
 ```
               Beacon Chain (Sicherheit)
@@ -56,14 +56,14 @@ Beacon 1 -------- Beacon 2 -------- Beacon 3
 
 - Der **DAG** bewältigt den Transaktionsdurchsatz. Da viele Blöcke gleichzeitig
   erstellt werden können, benötigt das Netzwerk eine Möglichkeit zu entscheiden,
-  mit welchen bestehenden Blöcken ein neuer Block verbunden werden soll. Bigtangle
+  mit welchen bestehenden Blöcken ein neuer Block verbunden werden soll. Bigt-ai
   löst dies mit der stake-gewichteten GHOST-Regel: Neue Blöcke hängen sich an
   den Kind-Block mit dem größten akkumulierten Stake-Gewicht, sodass der
   schwerste Zweig gewinnt, während alternative Pfade weiter wachsen können.
 
 - Die **Beacon Chain** sorgt für Finalität. Alle 12 Sekunden erzeugt ein Validator,
   der durch einen unvoreingenommenen Zufallsprozess ausgewählt wird, einen
-  Beacon-Block, der die aktuellen DAG-Aktivitäten bestätigt. Bigtangle verwendet
+  Beacon-Block, der die aktuellen DAG-Aktivitäten bestätigt. Bigt-ai verwendet
   denselben Finalitätsmechanismus wie Ethereum (Casper FFG). Sobald zwei Drittel
   der Validatoren zustimmen, werden die bestätigten Blöcke dauerhaft.
 
@@ -80,7 +80,7 @@ In einer traditionellen Blockchain werden Blöcke nacheinander in einer einzigen
 Linie erstellt. Dies erzeugt einen Engpass — jeder muss auf den nächsten Block
 warten.
 
-Bigtangle verwendet einen DAG, bei dem jeder Block mit zwei vorherigen Blöcken
+Bigt-ai verwendet einen DAG, bei dem jeder Block mit zwei vorherigen Blöcken
 statt einem verbunden wird. Dies ermöglicht die gleichzeitige Erstellung mehrerer
 Blöcke:
 
@@ -231,7 +231,7 @@ Koordinationsaufwand zwischen den Chains.
 
 ## Post-Quanten-Sicherheit
 
-Bigtangle verwendet zwei Post-Quanten-Signaturalgorithmen für jeden
+Bigt-ai verwendet zwei Post-Quanten-Signaturalgorithmen für jeden
 Transaktionseingang. Beide sind von NIST zugelassene Endstandards:
 
 | Algorithmus | Standard | Sicherheitsstufe |
@@ -253,7 +253,7 @@ vorhandene Guthaben ungültig zu machen.
 
 ## Vergleich
 
-| Metrik | Bigtangle | Solana | Ethereum L1 | Visa |
+| Metrik | Bigt-ai | Solana | Ethereum L1 | Visa |
 |--------|-----------|--------|-------------|------|
 | Ledger | DAG + Beacon Chain | Single Chain | Single Chain | Zentralisiert |
 | Konsens | GHOST + Casper FFG | PoH + Tower BFT | Gasper | Autorität |
@@ -283,7 +283,7 @@ ist wesentlich niedriger.
 
 ## Fazit
 
-Bigtangle kombiniert einen parallelen DAG für hohen Durchsatz mit einer
+Bigt-ai kombiniert einen parallelen DAG für hohen Durchsatz mit einer
 Proof-of-Stake-Beacon-Chain für deterministische Finalität. Diese Architektur
 beseitigt den Single-Leader-Engpass traditioneller Blockchains, während starke
 Sicherheitsgarantien erhalten bleiben.

@@ -1,8 +1,8 @@
-# Bigtangle: A Scalable Multi-Layer Blockchain
+# Bigt-ai: A Scalable Multi-Layer Blockchain
 
-## How Bigtangle Works
+## How Bigt-ai Works
 
-Bigtangle combines two technologies:
+Bigt-ai combines two technologies:
 
 - A **DAG (Directed Acyclic Graph)** that allows many transactions to be
   processed simultaneously for high speed.
@@ -18,9 +18,9 @@ beacon confirms all recent transaction activity and makes it irreversible.
 
 ---
 
-## Why Bigtangle
+## Why Bigt-ai
 
-| Problem                                                                         | How Bigtangle Solves It                                                                                                                                                                       |
+| Problem                                                                         | How Bigt-ai Solves It                                                                                                                                                                       |
 | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Slow transactions** — Ethereum Layer 1 does ~30 tx/s, Bitcoin ~7 tx/s         | DAG parallelism: thousands of transactions per second in parallel                                                                                                                             |
 | **Single-leader risk** — if a designated leader fails, the chain stalls         | Transaction processing has no single-leader bottleneck because DAG blocks can be created in parallel by many nodes. Beacon blocks are proposed by one validator per slot to provide finality. |
@@ -32,7 +32,7 @@ beacon confirms all recent transaction activity and makes it irreversible.
 
 ## Architecture
 
-Bigtangle runs two independent layers:
+Bigt-ai runs two independent layers:
 
 ```
               Beacon Chain (Security)
@@ -55,14 +55,14 @@ Beacon 1 -------- Beacon 2 -------- Beacon 3
 
 - The **DAG** handles transaction throughput. Because many blocks can be
   created at the same time, the network needs a way to decide which existing
-  blocks a new block should connect to. Bigtangle solves this with the
+  blocks a new block should connect to. Bigt-ai solves this with the
   stake-weighted GHOST rule: new blocks attach to the child block carrying
   the greatest accumulated stake weight, so the heaviest branch wins while
   alternative paths are still allowed to grow.
 
 - The **beacon chain** provides finality. Every 12 seconds, a validator
   chosen by an unbiased random process produces a beacon block that confirms
-  recent DAG activity. Bigtangle uses the same finality mechanism as
+  recent DAG activity. Bigt-ai uses the same finality mechanism as
   Ethereum (Casper FFG). Once two-thirds of validators agree, the confirmed
   blocks become permanent.
 
@@ -78,7 +78,7 @@ the beacon chain provides security and finality.
 In a traditional blockchain, blocks are created one after another in a single
 line. This creates a bottleneck — everyone must wait for the next block.
 
-Bigtangle uses a DAG, where each block connects to two previous blocks
+Bigt-ai uses a DAG, where each block connects to two previous blocks
 instead of one. This allows multiple blocks to be produced simultaneously:
 
 ```
@@ -224,7 +224,7 @@ coordination overhead.
 
 ## Post-Quantum Security
 
-Bigtangle signs every transaction input with ML-DSA-87 (NIST-approved final
+Bigt-ai signs every transaction input with ML-DSA-87 (NIST-approved final
 standard). The chain ships ML-DSA-87 only and can add the SLH-DSA-SHA2-256s
 backstop at a governance-chosen chain height (`docs/pq-mldsa-only-plan.md`):
 
@@ -248,7 +248,7 @@ funds.
 
 ## Comparison
 
-| Metric             | Bigtangle          | Solana              | Ethereum L1    | Visa        |
+| Metric             | Bigt-ai          | Solana              | Ethereum L1    | Visa        |
 | ------------------ | ------------------ | ------------------- | -------------- | ----------- |
 | Ledger             | DAG + beacon chain | Single chain        | Single chain   | Centralized |
 | Consensus          | GHOST + Casper FFG | PoH + Tower BFT     | Gasper         | Authority   |
@@ -278,7 +278,7 @@ significantly lower.
 
 ## Conclusion
 
-Bigtangle combines a parallel DAG for high throughput with a Proof-of-Stake
+Bigt-ai combines a parallel DAG for high throughput with a Proof-of-Stake
 beacon chain for deterministic finality. This architecture removes the
 single-leader bottleneck found in traditional blockchains while preserving
 strong security guarantees.

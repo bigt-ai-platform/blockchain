@@ -48,7 +48,7 @@ deterministic chain fact.
 
 ---
 
-## 3. Current bigtangle state (what we already have)
+## 3. Current bigt-ai state (what we already have)
 
 - Every validator attests **every slot** (not once/epoch) — `performDuty`.
 - Attestation signature is **ML-DSA** (`PQKey.sign`), verified via
@@ -84,7 +84,7 @@ deterministic chain fact.
 Keep the existing `AttestationData` fields (they already map closely to
 Ethereum's):
 
-| Ethereum | bigtangle today |
+| Ethereum | bigt-ai today |
 |---|---|
 | `slot` | `slot` |
 | `beacon_block_root` | `beaconBlockHash` (head vote) |
@@ -198,7 +198,7 @@ beacon block ──▶ every node confirms → on-chain attestation set
 1. **Committee model (A) vs per-slot cadence (B)** — A is "same as Ethereum",
    B is less disruptive. Recommend A, phased.
 2. **Supply economics for 2.1** — fixed `10^17` total supply vs. minting base
-   reward (inflation) vs. fee-only. Ethereum mints; bigtangle's total supply is
+   reward (inflation) vs. fee-only. Ethereum mints; bigt-ai's total supply is
    fixed, so rewards must be fee-funded or a new issuance schedule approved.
 3. **Aggregation necessity** — if per-slot cadence (B) is kept with ≤N validators,
    un-aggregated inclusion is feasible but O(N) block size; aggregation is the

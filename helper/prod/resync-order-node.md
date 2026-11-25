@@ -143,7 +143,7 @@ within a few epochs once eu3 attests again.
   the shared topic, it will replay and may re-wedge the node; if it does, this is
   a chain-level problem — escalate rather than loop the resync.
 - **Resource starvation is a co-factor.** On s1001 the node shares 8 cores with
-  L0-eu1, ordereu1, SOCIAL-eu1, `bigtangle` and `bigtangle-mysql`; at load ~19
+  L0-eu1, ordereu1, SOCIAL-eu1, `bigt-ai` and `bigtangle-mysql`; at load ~19
   the validators fall behind. Track the co-location/overload question in
   `bug.md`.
 - If the node will not converge after a resync, capture `docker logs`, the

@@ -3,7 +3,7 @@
 Status: **Draft — design; first typed-block implementation exists.**
 Implementation: see [`plan/l1-order-securities.md`](l1-order-securities.md) for the
 shipped on-chain models, handlers, tables, APIs and tests.
-Scope: native bond tokens on a bigtangle L1 chain, plus the full bond-action
+Scope: native bond tokens on a bigt-ai L1 chain, plus the full bond-action
 surface: fixed/floating/zero-coupon/step-up/PIK/inflation-linked coupons,
 accrued interest, amortization, sinking funds, maturity and partial redemption,
 issuer calls, holder puts, tender/buyback/exchange offers, conversion and
@@ -31,7 +31,7 @@ Companion documents:
 
 ## 1. Executive summary
 
-Add a **tokenized debt asset class** to bigtangle:
+Add a **tokenized debt asset class** to bigt-ai:
 
 1. A bond token is a normal native token (`TokenType.token`) with an
    `asset.class=bond` profile in `TokenKeyValues`. The `Token` wire format does

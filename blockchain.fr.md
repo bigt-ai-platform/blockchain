@@ -1,8 +1,8 @@
-# Bigtangle : une blockchain multi-couche scalable
+# Bigt-ai : une blockchain multi-couche scalable
 
-## Comment fonctionne Bigtangle
+## Comment fonctionne Bigt-ai
 
-Bigtangle combine deux technologies :
+Bigt-ai combine deux technologies :
 
 - Un **DAG (graphe acyclique orienté)** qui permet à de nombreuses transactions d'être
   traitées simultanément pour une grande rapidité.
@@ -18,9 +18,9 @@ balise confirme toute l'activité récente des transactions et la rend irrévers
 
 ---
 
-## Pourquoi Bigtangle
+## Pourquoi Bigt-ai
 
-| Problème | Comment Bigtangle le résout |
+| Problème | Comment Bigt-ai le résout |
 |----------|-----------------------------|
 | **Transactions lentes** — Ethereum Layer 1 fait ~30 tx/s, Bitcoin ~7 tx/s | Parallélisme du DAG : des milliers de transactions par seconde en parallèle |
 | **Risque de leader unique** — si un leader désigné échoue, la chaîne s'arrête | Le traitement des transactions n'a pas de goulot d'étranglement de leader unique car les blocs DAG peuvent être créés en parallèle par plusieurs nœuds. Les blocs phares sont proposés par un validateur par slot pour fournir la finalité. |
@@ -32,7 +32,7 @@ balise confirme toute l'activité récente des transactions et la rend irrévers
 
 ## Architecture
 
-Bigtangle exécute deux couches indépendantes :
+Bigt-ai exécute deux couches indépendantes :
 
 ```
               Beacon Chain (Security)
@@ -55,14 +55,14 @@ Beacon 1 -------- Beacon 2 -------- Beacon 3
 
 - Le **DAG** gère le débit des transactions. Parce que de nombreux blocs peuvent être
   créés en même temps, le réseau a besoin d'un moyen de décider à quels blocs
-  existants un nouveau bloc doit se connecter. Bigtangle résout cela avec la règle
+  existants un nouveau bloc doit se connecter. Bigt-ai résout cela avec la règle
   GHOST pondérée par l'enjeu : les nouveaux blocs s'attachent au bloc enfant portant
   le plus grand poids d'enjeu accumulé, de sorte que la branche la plus lourde
   gagne tandis que les chemins alternatifs peuvent encore se développer.
 
 - La **chaîne phare** fournit la finalité. Toutes les 12 secondes, un validateur
   choisi par un processus aléatoire impartial produit un bloc phare qui confirme
-  l'activité récente du DAG. Bigtangle utilise le même mécanisme de finalité que
+  l'activité récente du DAG. Bigt-ai utilise le même mécanisme de finalité que
   Ethereum (Casper FFG). Une fois que les deux tiers des validateurs sont d'accord, les
   blocs confirmés deviennent permanents.
 
@@ -78,7 +78,7 @@ la chaîne phare offre sécurité et finalité.
 Dans une blockchain traditionnelle, les blocs sont créés les uns après les autres en une seule
 ligne. Cela crée un goulot d'étranglement — tout le monde doit attendre le bloc suivant.
 
-Bigtangle utilise un DAG, où chaque bloc se connecte à deux blocs précédents
+Bigt-ai utilise un DAG, où chaque bloc se connecte à deux blocs précédents
 au lieu d'un. Cela permet à plusieurs blocs d'être produits simultanément :
 
 ```
@@ -223,7 +223,7 @@ inter-chaînes.
 
 ## Sécurité post-quantique
 
-Bigtangle utilise deux algorithmes de signature post-quantique sur chaque entrée
+Bigt-ai utilise deux algorithmes de signature post-quantique sur chaque entrée
 de transaction. Les deux sont des normes finales approuvées par le NIST :
 
 | Algorithme | Norme | Niveau de sécurité |
@@ -245,7 +245,7 @@ fonds existants.
 
 ## Comparaison
 
-| Métrique | Bigtangle | Solana | Ethereum L1 | Visa |
+| Métrique | Bigt-ai | Solana | Ethereum L1 | Visa |
 |----------|-----------|--------|-------------|------|
 | Registre | DAG + beacon chain | Single chain | Single chain | Centralisé |
 | Consensus | GHOST + Casper FFG | PoH + Tower BFT | Gasper | Autorité |
@@ -275,7 +275,7 @@ significativement inférieur.
 
 ## Conclusion
 
-Bigtangle combine un DAG parallèle pour un débit élevé avec une chaîne
+Bigt-ai combine un DAG parallèle pour un débit élevé avec une chaîne
 phare Proof-of-Stake pour une finalité déterministe. Cette architecture supprime le
 goulot d'étranglement de leader unique présent dans les blockchains traditionnelles tout en préservant
 de fortes garanties de sécurité.

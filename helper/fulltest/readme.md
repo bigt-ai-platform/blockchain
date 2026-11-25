@@ -1,6 +1,6 @@
 # Layer 0 Full Network Real Tests via Docker
 
-Spin up a full Bigtangle Layer 0 blockchain network entirely in Docker for integration testing and protocol validation. This reproduces production-like topology (validator servers) on a single machine.
+Spin up a full Bigt-ai Layer 0 blockchain network entirely in Docker for integration testing and protocol validation. This reproduces production-like topology (validator servers) on a single machine.
 
 ## Architecture
 
@@ -153,7 +153,7 @@ services:
 
   # Add to each server:
   #   BOOT_STRAP_SERVERS: kafka:9092
-  #   TOPIC_OUT_NAME: bigtangle
+  #   TOPIC_OUT_NAME: bigt-ai
 ```
 
 ## Full Configuration Reference
@@ -184,7 +184,7 @@ All configuration is via environment variables (defined in `layer0-server/src/ma
 | `SERVICE_INITSYNC` | true | Initial sync on startup |
 | `REQUESTER` | (empty) | Bootstrap node URL (e.g., `http://l0-svr-0:8081`) |
 | `BOOT_STRAP_SERVERS` | (empty) | Kafka bootstrap servers |
-| `TOPIC_OUT_NAME` | bigtangle | Kafka topic for block events |
+| `TOPIC_OUT_NAME` | bigt-ai | Kafka topic for block events |
 | `MINIO_URL` | http://localhost:9000 | endpoint |
 | `HIKARI_MAX_POOL` | 50 | HikariCP max pool size |
 | `IPCHECK` | false | Enable IP whitelist/blacklist |

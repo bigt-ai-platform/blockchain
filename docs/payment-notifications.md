@@ -1,7 +1,7 @@
 # Chain finality notifications (webhooks)
 
 A notifier that sends a signed HTTP callback when a payment, trade order, P2P
-order, or prediction-market action becomes **FINALIZED** on a bigtangle chain.
+order, or prediction-market action becomes **FINALIZED** on a bigt-ai chain.
 
 It is a separate, outbound-only worker process. It does not run consensus, does
 not serve chain RPC, and does not sit on the validator's request path.
@@ -260,10 +260,10 @@ Public, no subscription data:
 ### Headers
 
 ```text
-X-Bigtangle-Event-Id: evt_01J...              (stable across retries; dedupe key)
-X-Bigtangle-Signature: t=1761500000,v1=<hex>  (HMAC-SHA256)
-X-Bigtangle-Delivery-Attempt: 1
-X-Bigtangle-Chain: L0
+X-Bigt-ai-Event-Id: evt_01J...              (stable across retries; dedupe key)
+X-Bigt-ai-Signature: t=1761500000,v1=<hex>  (HMAC-SHA256)
+X-Bigt-ai-Delivery-Attempt: 1
+X-Bigt-ai-Chain: L0
 User-Agent: bigtangle-notifier/1.0
 Content-Type: application/json
 ```
@@ -286,7 +286,7 @@ UTF-8 bytes of the `secret` string returned at registration.
 Java sketch:
 
 ```java
-String header = request.getHeader("X-Bigtangle-Signature");
+String header = request.getHeader("X-Bigt-ai-Signature");
 long t = Long.parseLong(header.substring(header.indexOf("t=") + 2, header.indexOf(',')));
 String v1 = header.substring(header.indexOf("v1=") + 3);
 Mac mac = Mac.getInstance("HmacSHA256");
@@ -308,7 +308,7 @@ Node sketch:
 
 ```js
 const crypto = require('crypto');
-const [tPart, v1Part] = req.get('X-Bigtangle-Signature').split(',');
+const [tPart, v1Part] = req.get('X-Bigt-ai-Signature').split(',');
 const t = Number(tPart.slice(2));
 const v1 = v1Part.slice(3);
 const expected = crypto.createHmac('sha256', secret)

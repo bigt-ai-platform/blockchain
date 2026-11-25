@@ -3,7 +3,7 @@
 Status: **Draft — design; first typed-block implementation exists.**
 Implementation: see [`plan/l1-order-securities.md`](l1-order-securities.md) for the
 shipped on-chain models, handlers, tables, APIs and tests.
-Scope: native equity tokens on a bigtangle L1 chain, plus the full corporate-action
+Scope: native equity tokens on a bigt-ai L1 chain, plus the full corporate-action
 surface: cash and stock dividends, forward/reverse splits, bonus issues, rights
 issues, mergers, spin-offs, tender offers/buybacks, redemptions, voting, share-class
 conversions, name/symbol changes, fractional-share handling and delisting.
@@ -30,7 +30,7 @@ Companion documents:
 
 ## 1. Executive summary
 
-Add a **tokenized equity asset class** to bigtangle:
+Add a **tokenized equity asset class** to bigt-ai:
 
 1. A share token is a normal native token (`TokenType.token`) with an
    `asset.class=equity` profile in `TokenKeyValues`. The `Token` wire format does

@@ -320,7 +320,7 @@ bash helper/testall.sh
 
 ## Post-Quantum Signature Design
 
-BigTangle signs with **ML-DSA-87 (FIPS 204)** from genesis. The **SLH-DSA-SHA2-256s (FIPS 205)** backstop is available as a second, mathematically independent scheme and can be activated at a governance-chosen chain height (*dual* mode, see *Governance* below). The two schemes rest on completely different mathematics, so they do not share the same failure mode.
+Bigt-ai signs with **ML-DSA-87 (FIPS 204)** from genesis. The **SLH-DSA-SHA2-256s (FIPS 205)** backstop is available as a second, mathematically independent scheme and can be activated at a governance-chosen chain height (*dual* mode, see *Governance* below). The two schemes rest on completely different mathematics, so they do not share the same failure mode.
 
 | | ML-DSA-87 (FIPS 204) | SLH-DSA-SHA2-256s (FIPS 205) |
 |---|---|---|

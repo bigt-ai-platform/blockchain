@@ -1,6 +1,6 @@
-# BigTangle Blockchain Server
+# Bigt-ai Blockchain Server
 
-BigTangle is a distributed blockchain platform with a **Proof-of-Stake (PoS)**
+Bigt-ai is a distributed blockchain platform with a **Proof-of-Stake (PoS)**
 architecture: stake-weighted GHOST fork choice with slot-based block proposals
 and deterministic Casper FFG finality.
 

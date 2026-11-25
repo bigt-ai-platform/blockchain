@@ -168,7 +168,7 @@ status         active | pilot | disabled
   hex pubkey), or an internal asset id. Tickers collide and are spoofable —
   Anchorpoint explicitly warns about fake “HKDAP” tokens. Always resolve
   through an asset registry to an authoritative `tokenId`/contract.
-- **Not every asset is a bigtangle `Token`.** HKDAP is an Ethereum ERC-20;
+- **Not every asset is a bigt-ai `Token`.** HKDAP is an Ethereum ERC-20;
   RedCoin is an external PSP asset. `assetId` decouples the API from the chain
   representation and lets one API route to different adapters.
 - **A bare top-level `/{token}` collides** with other resources (`/health`,
@@ -531,7 +531,7 @@ the contract has an explicit privileged function to burn or force-transfer it.
 USDC-style blacklisting blocks transfers but does not seize; USDT-style
 `destroyBlackFunds` does.
 
-On bigtangle, none of this exists by default:
+On bigt-ai, none of this exists by default:
 
 - `Token.revoked` is **informational, not consensus**.
 - `Token.tokenstop` only stops future reissuance; it does not stop transfers.
@@ -560,7 +560,7 @@ Track B therefore needs a consensus-enforced policy:
     receive.
 - **Granularity:** Ethereum is account-based, so it can block an address or
   pause the contract, but not a specific fungible unit — an ERC-20 balance is
-  indistinguishable. Bigtangle is UTXO-based, so it can block at two levels:
+  indistinguishable. Bigt-ai is UTXO-based, so it can block at two levels:
   - **address-level** — every input owner/output recipient (compliance freeze);
   - **outpoint-level** — `blockedOutpoints` (`txid:index`) for surgical cases
     such as stolen funds or a disputed settlement.

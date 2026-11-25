@@ -1,4 +1,4 @@
-# Bigtangle Private Batch Payout
+# Bigt-ai Private Batch Payout
 
 ## 1. Goal
 
@@ -230,7 +230,7 @@ the user's fresh refund key to reclaim after expiry. This must use an existing,
 audited chain capability; a new script or consensus rule is out of scope for
 the first implementation.
 
-If Bigtangle cannot provide a user-enforceable timeout, refunds remain
+If Bigt-ai cannot provide a user-enforceable timeout, refunds remain
 service-assisted and the product must disclose that funds can be lost or frozen
 if the service fails. A direct emergency refund may reveal the deposit-to-refund
 link; recovery of funds takes priority over privacy.

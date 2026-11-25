@@ -1,4 +1,4 @@
-# bigtangle bug log
+# bigt-ai bug log
 
 State of record for chain-incident investigations and their fixes across the
 L0 settlement chain, the L1 chains (ORDER / SOCIAL), and the mempool. One entry
@@ -257,7 +257,7 @@ lives in `bug1.md`.
   was the dominant source; see the 0.6.72/0.6.73 entries in the stack table.
 - Remaining watch: the cumulative non-chain beacon history metric (21%) drains
   slowly as the new rate dominates; the s1001 co-location (four validators +
-  bigtangle + mysql on 8 cores) remains a standing overload co-factor.
+  bigt-ai + mysql on 8 cores) remains a standing overload co-factor.
 
 ### Symptom
 
@@ -304,7 +304,7 @@ on the real confirm path); `ckpt_*` restart persistence; queue hygiene
    IT (`mixfinal_`/`validators_` on the real confirm path) and align the GHOST
    root used by proposer, attester and `ghostWinsForkChoice`.
 3. Add a multi-node IT asserting ~1 canonical block per slot with no siblings.
-4. Resource isolation on s1001 (four validators + bigtangle + mysql on 8 cores)
+4. Resource isolation on s1001 (four validators + bigt-ai + mysql on 8 cores)
    — a standing overload co-factor.
 
 ---
@@ -381,7 +381,7 @@ The 2026-10-03 stack additionally addresses the surrounding failure family:
 0.6.70 (deterministic within-epoch reconciliation), 0.6.71 (ingest self-heal
 for rowless / verification-failed beacons), 0.6.72/0.6.73 (proposal
 serialization). Remaining recommendation: stop co-locating four validators,
-bigtangle and mysql on the 8-core s1001 — the overload is a standing co-factor
+bigt-ai and mysql on the 8-core s1001 — the overload is a standing co-factor
 in every wedge.
 
 ---

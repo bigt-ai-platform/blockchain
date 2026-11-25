@@ -10,7 +10,7 @@ Companion to `prod.md`. Covers the five required steps:
 
 ## Facts from the code (constraints)
 
-- Total supply is fixed: `NetworkParameters.BigtangleCoinTotal = 10^(11+6) = 10^17`
+- Total supply is fixed: `NetworkParameters.Bigt-aiCoinTotal = 10^(11+6) = 10^17`
   smallest units = **100,000,000,000 BIG**, token id `"bc"` (`BIGTANGLE_TOKENID`).
   The migration must sum to exactly this.
 - Genesis (`UtilGeneseBlock.createGenesis`) mints the whole supply to

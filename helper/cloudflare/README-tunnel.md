@@ -1,6 +1,6 @@
 # Cloudflare Tunnel Setup
 
-This document describes how to set up Cloudflare Tunnel to expose your BigTangle server via `test.bigtangle.org`.
+This document describes how to set up Cloudflare Tunnel to expose your Bigt-ai server via `test.bigtangle.org`.
 
 > **SECURITY:** the `credentials.json` committed in git history was leaked. Rotate
 > the tunnel first (`cloudflared tunnel delete` + `create`), then copy the NEW
@@ -16,14 +16,14 @@ This document describes how to set up Cloudflare Tunnel to expose your BigTangle
 ## Architecture
 
 ```
-Internet → Cloudflare → Cloudflare Tunnel → Docker Container (BigTangle)
+Internet → Cloudflare → Cloudflare Tunnel → Docker Container (Bigt-ai)
 ```
 
 ## Files
 
 | File | Description |
 |------|-------------|
-| `docker-compose-tunnel.yml` | Main compose file with BigTangle server + cloudflared |
+| `docker-compose-tunnel.yml` | Main compose file with Bigt-ai server + cloudflared |
 | `cloudflared-config.yml` | Tunnel ingress routing configuration |
 | `credentials.json` | Tunnel credentials (you must provide) |
 
@@ -47,7 +47,7 @@ chmod +x ~/.local/bin/cloudflared
 ~/.local/bin/cloudflared tunnel login
 
 # Create tunnel
-~/.local/bin/cloudflared tunnel create test-bigtangle
+~/.local/bin/cloudflared tunnel create test-bigt-ai
 ```
 
 Copy the credentials file:
@@ -58,7 +58,7 @@ cp ~/.cloudflared/<tunnel-id>.json ./credentials.json
 ### 3. Add DNS Records
 
 ```bash
-~/.local/bin/cloudflared tunnel route dns test-bigtangle test.bigtangle.org
+~/.local/bin/cloudflared tunnel route dns test-bigt-ai test.bigtangle.org
 ```
 
 ### 4. Start Services
@@ -93,9 +93,9 @@ INCLUDE_INTEGRATION_TESTS=1 TEST_CONTEXT_ROOT=http://test.bigtangle.org/ npx vit
 docker logs cloudflared
 ```
 
-### Check BigTangle server logs
+### Check Bigt-ai server logs
 ```bash
-docker logs test-bigtangle
+docker logs test-bigt-ai
 ```
 
 ### Restart services
@@ -113,7 +113,7 @@ docker compose -f docker-compose-tunnel.yml restart
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `REQUESTER` | Server requester URL for P2P sync | `http://test-bigtangle:18089` |
+| `REQUESTER` | Server requester URL for P2P sync | `http://test-bigt-ai:18089` |
 | `SERVER_PORT` | Internal server port | `18089` |
 | `DB_HOSTNAME` | PostgreSQL container | `test-bigtangle-postgres` |
 
@@ -121,7 +121,7 @@ docker compose -f docker-compose-tunnel.yml restart
 
 The tunnel routes:
 
-- `test.bigtangle.org` → BigTangle server (port 18089)
+- `test.bigtangle.org` → Bigt-ai server (port 18089)
 
 Edit `cloudflared-config.yml` to modify routing.
 
@@ -134,7 +134,7 @@ docker compose -f docker-compose-tunnel.yml up -d
 ```
 
 This includes:
-- BigTangle server (PoS validator duties + block batching)
+- Bigt-ai server (PoS validator duties + block batching)
 
 ## Stopping
 
@@ -144,9 +144,9 @@ docker compose -f docker-compose-tunnel.yml down
 
 ## Rebuilding Server
 
-If you modify the BigTangle server code:
+If you modify the Bigt-ai server code:
 
 ```bash
-docker compose -f docker-compose-tunnel.yml build test-bigtangle
-docker compose -f docker-compose-tunnel.yml up -d test-bigtangle
+docker compose -f docker-compose-tunnel.yml build test-bigt-ai
+docker compose -f docker-compose-tunnel.yml up -d test-bigt-ai
 ```

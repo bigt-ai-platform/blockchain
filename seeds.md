@@ -96,7 +96,7 @@ health-gated, so the list is already filtered, but never trusted blindly.
 ### P2 — Node self-registration (heartbeat)
 
 - On startup and periodically, `POST /register {"url": serverConfiguration
-  .getServerurl(), "servertype":"bigtangle", "chain": serverConfiguration
+  .getServerurl(), "servertype":"bigt-ai", "chain": serverConfiguration
   .getChain()}` to each configured registry. `serverConfiguration.url` already
   exists (`ServerConfiguration.java:142/433`), as does `getChain()` (`:331`).
 - Idempotent (registry updates in place); re-register on a timer so dead nodes

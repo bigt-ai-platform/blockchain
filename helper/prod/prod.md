@@ -455,7 +455,7 @@ otherwise the script reads the tag the source prod container currently runs.
 | `server.chain` | Chain id; `L0` for the shared Layer-0 chain | `L0` |
 | `server.requester` | Peer node URL for DAG sync (operator override, used alone) | `https://peer.bigtangle.org:8088` |
 | `server.seeds.urls` | bigtangle-seeds registry URLs for discovery when `server.requester` is blank | `NetworkParameters.registrySeeds()` (3 hosts :8089) |
-| `server.seeds.register` / `.interval` / `.servertype` | self-register this node (heartbeat seconds / label) | `true` / `60` / `bigtangle` |
+| `server.seeds.register` / `.interval` / `.servertype` | self-register this node (heartbeat seconds / label) | `true` / `60` / `bigt-ai` |
 | `server.createtable` | Auto-create schema (`true` server only, first start) | `false` |
 | `server.apiKey` | API key guarding the sensitive PoS endpoints (`stakeDeposit`/`activateValidator`/`processWithdrawal`/`setValidatorKey`); send via `X-Api-Key` header. **Required on Mainnet** (env: `SERVER_APIKEY`) | `<openssl rand -hex 32>` |
 | `server.corsAllowedOrigins` | Comma-separated CORS origin allow-list (default: CORS disabled) | `https://app.bigtangle.org` |
@@ -622,7 +622,7 @@ helper/prod/kafka/prod-kafka.sh bootstrap   # print client bootstrap string
 
 Retired during this migration (data volumes kept for rollback):
 - s1001 legacy single-node `kafka` (`apache/kafka:3.9.0`, RF=1 topics such
-  as `bigtangle`/`market-*`/`agent-*`); volume `kafka_kafka-data` (~102M)
+  as `bigt-ai`/`market-*`/`agent-*`); volume `kafka_kafka-data` (~102M)
   still on s1001 — remove with `docker volume rm kafka_kafka-data` only
   when sure.
 - s2001 single-node `bt-kafka` advertising `10.8.0.1` (RF=1
@@ -891,7 +891,7 @@ starting the container.
 #### Supply scale and validator bond
 
 The L0 production genesis (`genesis-l0-5.csv`) mints the full fixed supply
-`BigtangleCoinTotal = 10^17` smallest units = **100,000,000,000 BIG**:
+`Bigt-aiCoinTotal = 10^17` smallest units = **100,000,000,000 BIG**:
 3 × 33,000 BIG to the genesis validators (bootstrap float) and
 99,999,999,901 BIG to `l0-operator-0` (treasury / bridge vault).
 

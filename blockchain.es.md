@@ -1,8 +1,8 @@
-# Bigtangle: Una Cadena de Bloques Multicapa Escalable
+# Bigt-ai: Una Cadena de Bloques Multicapa Escalable
 
-## Cómo Funciona Bigtangle
+## Cómo Funciona Bigt-ai
 
-Bigtangle combina dos tecnologías:
+Bigt-ai combina dos tecnologías:
 
 - Un **DAG (Grafo Acíclico Dirigido)** que permite procesar muchas transacciones
   simultáneamente para alta velocidad.
@@ -18,9 +18,9 @@ faro confirma toda la actividad de transacciones reciente y la hace irreversible
 
 ---
 
-## Por Qué Bigtangle
+## Por Qué Bigt-ai
 
-| Problema | Cómo lo Soluciona Bigtangle |
+| Problema | Cómo lo Soluciona Bigt-ai |
 |---------|------------------------------|
 | **Transacciones lentas** — Ethereum Capa 1 hace ~30 tx/s, Bitcoin ~7 tx/s | Paralelismo DAG: miles de transacciones por segundo en paralelo |
 | **Riesgo de líder único** — si un líder designado falla, la cadena se detiene | El procesamiento de transacciones no tiene cuello de botella de líder único porque los bloques DAG pueden ser creados en paralelo por muchos nodos. Los bloques faro son propuestos por un validador por ranura para proporcionar finalidad. |
@@ -32,7 +32,7 @@ faro confirma toda la actividad de transacciones reciente y la hace irreversible
 
 ## Arquitectura
 
-Bigtangle ejecuta dos capas independientes:
+Bigt-ai ejecuta dos capas independientes:
 
 ```
               Beacon Chain (Security)
@@ -55,14 +55,14 @@ Beacon 1 -------- Beacon 2 -------- Beacon 3
 
 - El **DAG** maneja el rendimiento de transacciones. Debido a que muchos bloques pueden
   crearse al mismo tiempo, la red necesita una forma de decidir a qué bloques
-  existentes debe conectarse un nuevo bloque. Bigtangle lo resuelve con la regla
+  existentes debe conectarse un nuevo bloque. Bigt-ai lo resuelve con la regla
   GHOST ponderada por participación: los bloques nuevos se unen al bloque hijo
   con el mayor peso de participación acumulado, de modo que la rama más pesada
   gana mientras que los caminos alternativos aún pueden crecer.
 
 - La **cadena faro** proporciona finalidad. Cada 12 segundos, un validador
   elegido por un proceso aleatorio imparcial produce un bloque faro que confirma
-  la actividad reciente del DAG. Bigtangle usa el mismo mecanismo de finalidad que
+  la actividad reciente del DAG. Bigt-ai usa el mismo mecanismo de finalidad que
   Ethereum (Casper FFG). Una vez que dos tercios de los validadores están de acuerdo, los bloques
   confirmados se vuelven permanentes.
 
@@ -78,7 +78,7 @@ la cadena faro proporciona seguridad y finalidad.
 En una cadena de bloques tradicional, los bloques se crean uno tras otro en una sola
 línea. Esto crea un cuello de botella — todos deben esperar al siguiente bloque.
 
-Bigtangle usa un DAG, donde cada bloque se conecta a dos bloques anteriores
+Bigt-ai usa un DAG, donde cada bloque se conecta a dos bloques anteriores
 en lugar de uno. Esto permite que múltiples bloques se produzcan simultáneamente:
 
 ```
@@ -223,7 +223,7 @@ entre cadenas.
 
 ## Seguridad Post-Cuántica
 
-Bigtangle usa dos algoritmos de firma post-cuántica en cada entrada de transacción.
+Bigt-ai usa dos algoritmos de firma post-cuántica en cada entrada de transacción.
 Ambos son estándares finales aprobados por NIST:
 
 | Algoritmo | Estándar | Nivel de Seguridad |
@@ -245,7 +245,7 @@ existentes.
 
 ## Comparación
 
-| Métrica | Bigtangle | Solana | Ethereum L1 | Visa |
+| Métrica | Bigt-ai | Solana | Ethereum L1 | Visa |
 |--------|-----------|--------|-------------|------|
 | Libro contable | DAG + cadena faro | Cadena única | Cadena única | Centralizado |
 | Consenso | GHOST + Casper FFG | PoH + Tower BFT | Gasper | Autoridad |
@@ -275,7 +275,7 @@ significativamente menor.
 
 ## Conclusión
 
-Bigtangle combina un DAG paralelo para alto rendimiento con una cadena faro
+Bigt-ai combina un DAG paralelo para alto rendimiento con una cadena faro
 de Prueba de Participación para finalidad determinista. Esta arquitectura elimina el
 cuello de botella de líder único encontrado en las cadenas de bloques tradicionales mientras preserva
 fuertes garantías de seguridad.

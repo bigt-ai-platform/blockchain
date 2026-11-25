@@ -1,6 +1,6 @@
-# Bigtangle Layered Architecture — Concept & Technical Reference
+# Bigt-ai Layered Architecture — Concept & Technical Reference
 
-This document describes the **multi-layer** design of Bigtangle: a settlement
+This document describes the **multi-layer** design of Bigt-ai: a settlement
 chain (Layer 0), a family of purpose-specific application chains (Layer 1), and
 the bridge/vault machinery that controls value flow between them.
 
@@ -13,7 +13,7 @@ the bridge/vault machinery that controls value flow between them.
 
 ## 1. Concept
 
-Bigtangle is not a single chain. It is a family of chains that share the same
+Bigt-ai is not a single chain. It is a family of chains that share the same
 consensus core and data model but are isolated from each other by a
 `chainId` and a per-chain **allowed block-type set**. The chains are grouped
 into two layers:
@@ -389,7 +389,7 @@ passes, so releases are delayed — not lost — while finality catches up.
 
 - Coinbase input script embeds `params.getChainId()` → **every chain has a
   distinct genesis hash**.
-- `genesisMintsBIG()` true (L0): mint the total supply `BigtangleCoinTotal =
+- `genesisMintsBIG()` true (L0): mint the total supply `Bigt-aiCoinTotal =
   10^(11+8)` sat (= 100 billion BIG) to `genesisPub`.
 - If a **distribution CSV** is configured (`-Dbigtangle.genesis.csv`), the CSV
   entries (`address|pubkey, value`) are minted instead, regardless of
@@ -565,11 +565,11 @@ threshold — `AnchorPostService` skips posting unless
 
 The individual mechanisms are each proven in production systems; what is
 **unproven** is the *combination* (the table's "proven" row marks the systems,
-not their sub-mechanisms). Bigtangle is closest to **Cosmos-style app chains
+not their sub-mechanisms). Bigt-ai is closest to **Cosmos-style app chains
 that run their own validator set** + **a Polkadot/rollup-style L0 anchor for
 finality** + **a Liquid/rollup-style vault peg** for value.
 
-| Dimension | Bigtangle | Polkadot | Cosmos | Avalanche | ETH rollups | Bitcoin sidechains |
+| Dimension | Bigt-ai | Polkadot | Cosmos | Avalanche | ETH rollups | Bitcoin sidechains |
 |---|---|---|---|---|---|---|
 | L1 validator set | **own PoS set per chain** | shared (parachains lease relay security) | own set per zone | own set (subnets) | none (sequencer; L1 enforces) | N/A (federation) |
 | L1 finality | **anchored to L0 (Casper FFG)** | GRANDPA (shared) | per-zone Tendermint | per-subnet Snow | L1 settlement (optimistic: challenge window; ZK: proof verification) | federated confirmations |
@@ -585,7 +585,7 @@ finality** + **a Liquid/rollup-style vault peg** for value.
   Ethereum rollups (post state roots to L1, so L1 settles L2 state without
   replaying L2) — the anchor → `confirmedRoot` + SPV proof → L0 Casper finality
   flow. (Rollup "finality" is not instant: optimistic rollups keep a ~7-day
-  fraud-proof window, ZK rollups wait on proof verification; Bigtangle's L0
+  fraud-proof window, ZK rollups wait on proof verification; Bigt-ai's L0
   finality is a single Casper-FFG checkpoint.)
 - **Vault M-of-N peg** ≈ Liquid/RSK (Bitcoin federated multisig): lock on the
   base layer, mint a 1:1 pegged asset on the side chain — the same model as
@@ -593,7 +593,7 @@ finality** + **a Liquid/rollup-style vault peg** for value.
 
 **The defining trade-off**
 
-Bigtangle deliberately keeps **independent security per L1** (a chain's fork,
+Bigt-ai deliberately keeps **independent security per L1** (a chain's fork,
 reorg or slashing does not consume L0 finality — §1.1 point 3), which both
 Polkadot (shared security) and rollups (L1 enforces everything) give up. It
 then layers **L0-anchored finality** back on top, so an L1 borrows *finality*
@@ -603,7 +603,7 @@ The cost is **economic**: an L1's security is bounded by the stake actually
 deposited on that chain (min 32,000,000 BIG, but total L1 supply is only the
 wrapped amount), so a small-stake L1 is cheap to attack *locally*. Polkadot
 closes this with shared security, rollups with L1-enforced fraud/validity
-proofs; Bigtangle's only backstops are the L0 freeze list
+proofs; Bigt-ai's only backstops are the L0 freeze list
 (`anchor.disabledChains`) and the FLOW INVARIANT capping outflow at
 `sumUnspentVaultValue`. This — not any single layer — is the under-tested part
 of the design (§11 trust assumptions).

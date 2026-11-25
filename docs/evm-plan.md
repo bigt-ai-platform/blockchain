@@ -2,7 +2,7 @@
 
 Status: **all phases complete** (last updated 2026-08-02).
 
-Goal: bring EVM smart-contract execution (Solidity/bytecode) to BigTangle by
+Goal: bring EVM smart-contract execution (Solidity/bytecode) to Bigt-ai by
 extending the existing `l1-contract` chain, built as a chain-agnostic
 `bigtangle-evm` library so a dedicated `l1-evm` chain can be extracted later.
 

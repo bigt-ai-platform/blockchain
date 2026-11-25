@@ -166,7 +166,7 @@ public record `genesis-2of3.env` (pubkeys + `EXPECTED_GENESIS`).
       for prod pass the new file). Addresses listed in `GenesisOutputExclude.csv`
       (default: next to the CSV) are skipped from pay, sum, batches and verify.
       Hard rule, enforced by preflight:
-      **CSV sum + batch fees must fit `BigtangleCoinTotal`** (1e17 sat).
+      **CSV sum + batch fees must fit `Bigt-aiCoinTotal`** (1e17 sat).
       The prodsim snapshot sums above it and can never be paid from this
       genesis — trim the prod CSV first.
 - [ ] `genesis-payout.sh preflight` — read-only gates, all must pass:
