@@ -49,7 +49,7 @@ public class SendFromKeystore {
             java.util.Arrays.fill(password, '\0');
         }
 
-        String workDir = args.length > 5 ? args[5] : "/tmp/bigtangle-fund-wallet";
+        String workDir = args.length > 5 ? args[5] : "/tmp/bigt-ai-fund-wallet";
         Wallet wallet = Wallet.fromKeys(params, key, workDir);
         String url = args[4].endsWith("/") ? args[4] : args[4] + "/";
         wallet.setServerURL(url);
@@ -64,7 +64,7 @@ public class SendFromKeystore {
         Address to = Address.fromHash160(params, Utils.HEX.decode(args[2].trim()));
         HashMap<String, BigInteger> give = new HashMap<>();
         give.put(to.toBase58(), BigInteger.valueOf(Long.parseLong(args[3])));
-        Transaction tx = wallet.payToListTransaction(null, give, NetworkParameters.BIGTANGLE_TOKENID,
+        Transaction tx = wallet.payToListTransaction(null, give, NetworkParameters.BIGT_AI_TOKENID,
                 "fund-test-wallets", Collections.singletonList(cands.get(0)));
         if (tx == null) {
             System.err.println("TX_BUILD_FAILED");

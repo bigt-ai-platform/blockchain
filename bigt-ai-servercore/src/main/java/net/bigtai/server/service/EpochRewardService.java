@@ -117,7 +117,7 @@ public class EpochRewardService {
                 txs.add(current);
                 outputsInCurrent = 0;
             }
-            current.addOutput(new Coin(e.getValue(), NetworkParameters.BIGTANGLE_TOKENID),
+            current.addOutput(new Coin(e.getValue(), NetworkParameters.BIGT_AI_TOKENID),
                     net.bigtai.core.Address.fromBase58(networkParameters, e.getKey()));
             outputsInCurrent++;
         }

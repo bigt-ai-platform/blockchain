@@ -160,10 +160,10 @@ public abstract class NetworkParameters {
 	}
 
 	// Token ID for System Coin
-	public static final String BIGTANGLE_TOKENID_STRING = "bc";
-	public static final byte[] BIGTANGLE_TOKENID = HEX.decode(BIGTANGLE_TOKENID_STRING);
-	public static final String BIGTANGLE_TOKENNAME = "BIG";
-	public static final int BIGTANGLE_DECIMAL = 6;
+	public static final String BIGT_AI_TOKENID_STRING = "bc";
+	public static final byte[] BIGT_AI_TOKENID = HEX.decode(BIGT_AI_TOKENID_STRING);
+	public static final String BIGT_AI_TOKENNAME = "BIG";
+	public static final int BIGT_AI_DECIMAL = 6;
 
 	/**
 	 * The version number at the start of the network.
@@ -203,7 +203,7 @@ public abstract class NetworkParameters {
 	public static final long ORDER_TIMEOUT_MAX = 8 * 60 * 60;
 
 	// 10^17 BIG total supply (10^(11 + 6 decimals))
-	public static BigInteger BigtangleCoinTotal = BigInteger.valueOf(LongMath.pow(10, 11 + BIGTANGLE_DECIMAL));
+	public static BigInteger BigtaiCoinTotal = BigInteger.valueOf(LongMath.pow(10, 11 + BIGT_AI_DECIMAL));
 
 	// PoS epoch configuration. Slots per epoch is CONSENSUS-relevant: every
 	// node of a network must derive identical epoch boundaries (attestation
@@ -394,7 +394,7 @@ public abstract class NetworkParameters {
 	public abstract String[] serverSeeds();
 
 	/**
-	 * Bootstrap discovery-registry URLs (bigtangle-seeds {@code /serverinfolist}).
+	 * Bootstrap discovery-registry URLs (bigt-ai-seeds {@code /serverinfolist}).
 	 * Distinct from {@link #serverSeeds()}: these are registries that map a chain
 	 * to live node URLs, not chain API endpoints. Empty means no registry
 	 * discovery. Overridable by {@code server.seeds}.
@@ -418,7 +418,7 @@ public abstract class NetworkParameters {
 	 * the initial set.
 	 */
 	public Integer getOrderPriceShift(String orderBaseTokens) {
-		if (BIGTANGLE_TOKENID_STRING.equals(orderBaseTokens)) {
+		if (BIGT_AI_TOKENID_STRING.equals(orderBaseTokens)) {
 			return 0;
 		} else {
 			return 6;

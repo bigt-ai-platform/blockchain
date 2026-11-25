@@ -527,9 +527,9 @@ public class TokenTest extends AbstractIntegrationTest {
 		payTx.setMemo(memoInfo);
 		payTx.addOutput(TransactionOutput.fromCoinKey(networkParameters, payTx, Coin.SATOSHI, pharmacy));
 		List<FreeStandingTransactionOutput> candidates = userWallet.calculateAllSpendCandidates(null, false);
-		Coin total = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin total = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
 		for (FreeStandingTransactionOutput co : candidates) {
-			if (java.util.Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, co.getUTXO().getTokenidBuf())) {
+			if (java.util.Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, co.getUTXO().getTokenidBuf())) {
 				payTx.addInput(co.getUTXO().getBlockHash(), co);
 				total = total.add(co.getValue());
 				Coin change = total.subtract(Coin.SATOSHI).subtract(Coin.FEE_DEFAULT);
@@ -785,15 +785,15 @@ public class TokenTest extends AbstractIntegrationTest {
 		List<FreeStandingTransactionOutput> coinList = wallet.calculateAllSpendCandidates(null, false);
 		List<FreeStandingTransactionOutput> tokenUtxos = new ArrayList<>();
 		for (FreeStandingTransactionOutput co : coinList) {
-			if (java.util.Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, co.getUTXO().getTokenidBuf())) {
+			if (java.util.Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, co.getUTXO().getTokenidBuf())) {
 				tokenUtxos.add(co);
 			}
 		}
-		Coin total = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
-		Coin totalSend = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin total = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
+		Coin totalSend = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
 		Transaction tx = new Transaction(networkParameters);
 		for (int i = 0; i < 10; i++) {
-			Coin amount = Coin.valueOf((i + 1) * 10000, NetworkParameters.BIGTANGLE_TOKENID);
+			Coin amount = Coin.valueOf((i + 1) * 10000, NetworkParameters.BIGT_AI_TOKENID);
 			tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, amount, userkeys.get(i)));
 			totalSend = totalSend.add(amount);
 		}
@@ -828,7 +828,7 @@ public class TokenTest extends AbstractIntegrationTest {
 
 		payKeys();
 		HashMap<String, Object> requestParam = new HashMap<String, Object>();
-		requestParam.put("tokenid", NetworkParameters.BIGTANGLE_TOKENID_STRING);
+		requestParam.put("tokenid", NetworkParameters.BIGT_AI_TOKENID_STRING);
 		mcmcService.calcNewBlockPrototype(store);
 		makeRewardBlock();
 
@@ -847,12 +847,12 @@ public class TokenTest extends AbstractIntegrationTest {
 		List<FreeStandingTransactionOutput> coinList = wallet.calculateAllSpendCandidates(null, false);
 		List<FreeStandingTransactionOutput> tokenUtxos = new ArrayList<>();
 		for (FreeStandingTransactionOutput co : coinList) {
-			if (java.util.Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, co.getUTXO().getTokenidBuf())) {
+			if (java.util.Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, co.getUTXO().getTokenidBuf())) {
 				tokenUtxos.add(co);
 			}
 		}
-		Coin total = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
-		Coin sendAmount = new Coin(sendValue, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin total = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
+		Coin sendAmount = new Coin(sendValue, NetworkParameters.BIGT_AI_TOKENID);
 		Transaction tx = new Transaction(networkParameters);
 		tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, sendAmount, wallet.walletKeys().get(0)));
 		for (FreeStandingTransactionOutput co : tokenUtxos) {

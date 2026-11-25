@@ -2,7 +2,7 @@
 # Live confirmed-TPS ticker: counts REAL transfer outputs (coinbase=false)
 # absorbed into the CONFIRMED beacon chain (blocks.confirmed=true).
 # Prints rolling 5-sample TPS; cl/finalized alongside.
-DBPSQL="docker exec test-bigtangle-postgres psql -U root -d bt4_0 -tAc"
+DBPSQL="docker exec test-bigtai-postgres psql -U root -d bt4_0 -tAc"
 prev_v=0; prev_t=$(date +%s); win_v=0; win_t=$prev_t
 echo "time     confirmed_total   tps(3s)   tps(15s)   cl/fin"
 while true; do

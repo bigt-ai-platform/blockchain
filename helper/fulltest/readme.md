@@ -39,7 +39,7 @@ selection, validator duties, block batches). Nodes discover each other via the
 ```bash
 # 1. Build the Docker image
 cd /home/jcui/git/blockchain
-docker build -t ghcr.io/bigt-ai-platform/layer0-server -f helper/bigtangle/Dockerfile .
+docker build -t ghcr.io/bigt-ai-platform/layer0-server -f helper/bigt-ai/Dockerfile .
 
 # 2. Start a 3-node L0 test network
 cd /home/jcui/git/blockchain/helper/fulltest

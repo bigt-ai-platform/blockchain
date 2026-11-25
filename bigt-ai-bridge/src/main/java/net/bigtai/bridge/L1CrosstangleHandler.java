@@ -189,7 +189,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             return;
         }
         String hex = Utils.HEX.encode(tokenid);
-        if (NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(hex)) {
+        if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(hex)) {
             return;
         }
         Token token = StablecoinPolicySupport.latestToken(store, hex);

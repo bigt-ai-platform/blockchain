@@ -698,14 +698,14 @@ public class MempoolService {
             }
         }
         if (!feePaid) {
-            net.bigtai.core.Coin bigInput = valueIn.get(NetworkParameters.BIGTANGLE_TOKENID_STRING);
-            net.bigtai.core.Coin bigOutput = valueOut.get(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+            net.bigtai.core.Coin bigInput = valueIn.get(NetworkParameters.BIGT_AI_TOKENID_STRING);
+            net.bigtai.core.Coin bigOutput = valueOut.get(NetworkParameters.BIGT_AI_TOKENID_STRING);
             if (bigOutput == null && bigInput != null
                     && bigInput.compareTo(net.bigtai.core.Coin.FEE_DEFAULT) >= 0) {
                 feePaid = true;
             }
         }
-        if (requireFee && !feePaid && valueIn.containsKey(NetworkParameters.BIGTANGLE_TOKENID_STRING)) {
+        if (requireFee && !feePaid && valueIn.containsKey(NetworkParameters.BIGT_AI_TOKENID_STRING)) {
             log.debug("NoFeeException reject: tx={} inputs={} valueIn={} valueOut={}",
                     tx.getHash(), inputs == null ? 0 : inputs.size(), valueIn, valueOut);
             throw new VerificationException.NoFeeException(net.bigtai.core.Coin.FEE_DEFAULT.toString());
@@ -739,12 +739,12 @@ public class MempoolService {
     private static boolean hasNonBigToken(Map<String, net.bigtai.core.Coin> valueIn,
             Map<String, net.bigtai.core.Coin> valueOut) {
         for (String tokenid : valueIn.keySet()) {
-            if (!NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenid)) {
+            if (!NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
                 return true;
             }
         }
         for (String tokenid : valueOut.keySet()) {
-            if (!NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenid)) {
+            if (!NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
                 return true;
             }
         }

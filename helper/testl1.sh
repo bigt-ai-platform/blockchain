@@ -23,12 +23,12 @@ echo "=== Starting Docker PostgreSQL ==="
 docker compose -f "$COMPOSE_FILE" down -v 2>/dev/null || true
 docker compose -f "$COMPOSE_FILE" up -d || {
     echo "WARNING: docker compose up failed, trying docker start"
-    docker start test-bigtangle-postgres 2>/dev/null || true
+    docker start test-bigtai-postgres 2>/dev/null || true
 }
 
 echo "=== Waiting for PostgreSQL to be healthy ==="
 for i in $(seq 1 30); do
-    if docker exec test-bigtangle-postgres pg_isready -U root -d info >/dev/null 2>&1; then
+    if docker exec test-bigtai-postgres pg_isready -U root -d info >/dev/null 2>&1; then
         echo "PostgreSQL ready"
         break
     fi
@@ -42,8 +42,8 @@ done
 
 echo "=== Recreating databases ==="
 for db in info_nft info_order info_contract info_payment; do
-    docker exec test-bigtangle-postgres psql -U root -d postgres -c "DROP DATABASE IF EXISTS $db;" 2>/dev/null || true
-    docker exec test-bigtangle-postgres psql -U root -d postgres -c "CREATE DATABASE $db;" 2>/dev/null || true
+    docker exec test-bigtai-postgres psql -U root -d postgres -c "DROP DATABASE IF EXISTS $db;" 2>/dev/null || true
+    docker exec test-bigtai-postgres psql -U root -d postgres -c "CREATE DATABASE $db;" 2>/dev/null || true
 done
 
 JVM_ARGS=(-DargLine="-Xmx512m --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED")

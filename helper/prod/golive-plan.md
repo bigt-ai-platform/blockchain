@@ -8,7 +8,7 @@ plan maps it onto the three production hosts).
 
 | Node index | Host     | Role before go-live                        | Role after go-live            |
 |-----------:|----------|--------------------------------------------|-------------------------------|
-| 0          | `s1001`  | Legacy BIG prod node (`p.bigtangle.org`, MySQL `bigtangle-mysql`) | Validator node-0 + snapshot source |
+| 0          | `s1001`  | Legacy BIG prod node (`p.bigtangle.org`, MySQL `bigtai-mysql`) | Validator node-0 + snapshot source |
 | 1          | `s1002`  | (free / other workloads)                   | Validator node-1              |
 | 2          | `hk1002` | (free)                                     | Validator node-2 (geo diversity) |
 
@@ -132,7 +132,7 @@ On **every** node, all must pass:
    `bigt-ai-platform/seeds` service to answer for the three nodes.
 2. Repoint `p.bigtangle.org` (s1001) to the new API; set
    `server.corsAllowedOrigins` if a web app is served cross-origin.
-3. Decommission the legacy stack on s1001 (stop `bigtangle-mysql` etc. after
+3. Decommission the legacy stack on s1001 (stop `bigtai-mysql` etc. after
    final backup; ports freed).
 
 ## Phase 7 — Post-cutover audit & operations

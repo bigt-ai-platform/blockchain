@@ -84,7 +84,7 @@ public class RemoteFromAddressIT extends RemoteTestBase {
 	 */
 	private void fundFromL1Genesis(PQKey beneficiary) throws Exception {
 		for (UTXO u : getBalance(false, beneficiary)) {
-			if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid())
+			if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid())
 					&& u.getValue().getValue().signum() > 0) {
 				return;
 			}

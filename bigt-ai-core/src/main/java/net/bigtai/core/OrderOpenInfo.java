@@ -125,7 +125,7 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
             offerValue = dis.readLong();
             offerTokenid = Utils.readNBytesString(dis);      
         } else {
-            orderBaseToken = NetworkParameters.BIGTANGLE_TOKENID_STRING; 
+            orderBaseToken = NetworkParameters.BIGT_AI_TOKENID_STRING; 
              
         }
         return this;

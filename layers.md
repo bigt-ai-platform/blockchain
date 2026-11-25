@@ -19,7 +19,7 @@ consensus core and data model but are isolated from each other by a
 into two layers:
 
 - **Layer 0 (L0)** — the *settlement chain*. It is the only chain that mints
-  the system coin `bc` (`BIGTANGLE_TOKENID`). It hosts token creation,
+  the system coin `bc` (`BIGT_AI_TOKENID`). It hosts token creation,
   transfer/payment, governance, file/user data and the **PoS validator set**
   for the network. Its `chainId` is `"L0"`.
 - **Layer 1 (L1)** — *application chains*. Each L1 is a separate chain with its

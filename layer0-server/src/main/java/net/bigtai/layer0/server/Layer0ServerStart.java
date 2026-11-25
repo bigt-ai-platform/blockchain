@@ -16,7 +16,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @SpringBootApplication
 @ComponentScan(basePackages = { "net.bigtai" },
                excludeFilters = @ComponentScan.Filter(type = org.springframework.context.annotation.FilterType.REGEX,
-                                                       pattern = "net\\.bigtangle\\.server\\.config\\.NetConfiguration"))
+                                                       pattern = "net\\.bigtai\\.server\\.config\\.NetConfiguration"))
 @EnableScheduling
 @EnableCaching
 public class Layer0ServerStart {

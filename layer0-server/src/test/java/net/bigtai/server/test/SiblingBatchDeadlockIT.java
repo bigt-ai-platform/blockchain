@@ -70,7 +70,7 @@ public class SiblingBatchDeadlockIT extends AbstractIntegrationTest {
 		PQKey genesisKey = PQKey.fromMLDSA(genesisKeySeed());
 		utxo.setAddress(Address.fromHash160(networkParameters, genesisKey.getPubKeyHash()).toBase58());
 		utxo.setBlockHash(genesis.getHash());
-		utxo.setTokenid(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+		utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
 		utxo.setConfirmed(true);
 		utxo.setSpent(false);
 		return utxo;

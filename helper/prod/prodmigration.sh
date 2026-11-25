@@ -2,7 +2,7 @@
 # prodmigration.sh — build the production genesis distribution CSV from the
 # legacy BIG holder snapshot.
 #
-#   1. Snapshot the legacy `bc` holders from bigtangle-mysql via prodtoken.sh
+#   1. Snapshot the legacy `bc` holders from bigtai-mysql via prodtoken.sh
 #      into helper/prodsim/genesis/GenesisOutput1.csv (address + raw amount).
 #   2. Merge that snapshot into helper/prodsim/genesis/GenesisOutput.csv:
 #        - drop addresses listed in GenesisOutputExclude.csv
@@ -10,7 +10,7 @@
 #        - add the validator funding rows from /home/jcui/keys/validators/
 #          (default: genesis-l0-5.csv, only rows at/below MAX_VALIDATOR_FUND_RAW;
 #           that file's large "rest of supply" row is skipped)
-#        - assign the remainder of BigtangleCoinTotal to REST_ADDRESS
+#        - assign the remainder of BigtaiCoinTotal to REST_ADDRESS
 #
 # The output format is the one consumed by helper/prod/genesis-payout.sh and
 # UtilGeneseBlock.loadGenesisOutputsFromCsv():
@@ -42,7 +42,7 @@
 #   MAX_VALIDATOR_FUND_RAW  largest row treated as a fund (default 1e12)
 #   REST_ADDRESS            remainder recipient
 #                           (default 18WwgzVFPg9s2ssj4JSnWjgRb7cq4iTApa)
-#   TOTAL_SUPPLY            BigtangleCoinTotal (default 1e17)
+#   TOTAL_SUPPLY            BigtaiCoinTotal (default 1e17)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -244,7 +244,7 @@ for address, pubkey, value in validator_skipped:
           f"pubkey={pubkey[:24]}… value={value}", file=sys.stderr)
 print(f"remainder     : {rest} → {rest_address}", file=sys.stderr)
 print(f"output rows   : {len(ordered)} → {out_csv}", file=sys.stderr)
-print(f"total         : {final_sum} (BigtangleCoinTotal={total_supply})", file=sys.stderr)
+print(f"total         : {final_sum} (BigtaiCoinTotal={total_supply})", file=sys.stderr)
 PYEOF
 
 say "done: ${OUT_CSV}"

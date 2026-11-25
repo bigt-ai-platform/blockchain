@@ -25,7 +25,7 @@ public class CoinSerializationTest {
         long[] values = {0L, 1L, 1000L, 1000000L, Coin.COIN.getValue().longValue(), Long.MAX_VALUE};
         
         for (long value : values) {
-            Coin coin = Coin.valueOf(value, NetworkParameters.BIGTANGLE_TOKENID);
+            Coin coin = Coin.valueOf(value, NetworkParameters.BIGT_AI_TOKENID);
             
             // Test serialization and deserialization through TransactionOutput
             Transaction transaction = new Transaction(MainNetParams.get());
@@ -52,7 +52,7 @@ public class CoinSerializationTest {
         long value = 123456L;
         
         byte[][] tokenIds = {
-            NetworkParameters.BIGTANGLE_TOKENID,
+            NetworkParameters.BIGT_AI_TOKENID,
             Utils.HEX.decode("0000000000000000000000000000000000000000000000000000000000000001"),
             Utils.HEX.decode("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
         };
@@ -89,7 +89,7 @@ public class CoinSerializationTest {
         };
         
         for (BigInteger value : values) {
-            Coin coin = new Coin(value, NetworkParameters.BIGTANGLE_TOKENID);
+            Coin coin = new Coin(value, NetworkParameters.BIGT_AI_TOKENID);
             
             // Test serialization and deserialization through TransactionOutput
             Transaction transaction = new Transaction(MainNetParams.get());
@@ -169,7 +169,7 @@ public class CoinSerializationTest {
     public void testCoinEqualityAfterSerialization() throws IOException {
         // Test that coins are equal before and after serialization
         BigInteger value = BigInteger.valueOf(777777L);
-        byte[] tokenId = NetworkParameters.BIGTANGLE_TOKENID;
+        byte[] tokenId = NetworkParameters.BIGT_AI_TOKENID;
         Coin coin1 = new Coin(value, tokenId);
         Coin coin2 = new Coin(value, tokenId);
         

@@ -63,7 +63,7 @@ public class SocialFundTool {
     private static final String CHAIN_ID = System.getenv("CHAIN_ID") == null || System.getenv("CHAIN_ID").isEmpty()
             ? "SOCIAL" : System.getenv("CHAIN_ID");
     private static final BigInteger SAT_PER_BIG = BigInteger.TEN.pow(
-            NetworkParameters.BIGTANGLE_DECIMAL); // 1 BIG = 10^6 sat
+            NetworkParameters.BIGT_AI_DECIMAL); // 1 BIG = 10^6 sat
 
     private final NetworkParameters params;
     private final PQKey key;
@@ -152,7 +152,7 @@ public class SocialFundTool {
         List<UTXO> out = new ArrayList<>();
         for (UTXO u : bal.getOutputs()) {
             if (u == null || u.getValue() == null || u.isSpent() || !u.isConfirmed()) continue;
-            if (java.util.Arrays.equals(u.getValue().getTokenid(), NetworkParameters.BIGTANGLE_TOKENID)) {
+            if (java.util.Arrays.equals(u.getValue().getTokenid(), NetworkParameters.BIGT_AI_TOKENID)) {
                 out.add(u);
             }
         }
@@ -217,8 +217,8 @@ public class SocialFundTool {
         tx.setVersion(PQConstants.TX_PQ_VERSION);
         TransactionInput in = tx.addInput(source.getBlockHash(), source.getTxHash(), source.getIndex(),
                 source.getScript() == null ? new Script(new byte[0]) : source.getScript());
-        tx.addOutput(new Coin(sat, NetworkParameters.BIGTANGLE_TOKENID), addr);
-        tx.addOutput(new Coin(change, NetworkParameters.BIGTANGLE_TOKENID), addr);
+        tx.addOutput(new Coin(sat, NetworkParameters.BIGT_AI_TOKENID), addr);
+        tx.addOutput(new Coin(change, NetworkParameters.BIGT_AI_TOKENID), addr);
         signInput(tx, in, source.getScript(), 0);
         submit(tx);
         System.out.println("SPLIT_TXID=" + tx.getHashAsString());
@@ -312,9 +312,9 @@ public class SocialFundTool {
         tx.setVersion(PQConstants.TX_PQ_VERSION);
         TransactionInput in = tx.addInput(src.getBlockHash(), src.getTxHash(), src.getIndex(),
                 src.getScript() == null ? new Script(new byte[0]) : src.getScript());
-        tx.addOutput(new Coin(sat, NetworkParameters.BIGTANGLE_TOKENID), to);
+        tx.addOutput(new Coin(sat, NetworkParameters.BIGT_AI_TOKENID), to);
         if (change.signum() > 0) {
-            tx.addOutput(new Coin(change, NetworkParameters.BIGTANGLE_TOKENID), addr);
+            tx.addOutput(new Coin(change, NetworkParameters.BIGT_AI_TOKENID), addr);
         }
         signInput(tx, in, src.getScript(), 0);
         submit(tx);
@@ -373,7 +373,7 @@ public class SocialFundTool {
             BigInteger total = BigInteger.ZERO;
             for (UTXO x : bal.getOutputs()) {
                 if (x == null || x.getValue() == null || x.isSpent() || !x.isConfirmed()) continue;
-                if (java.util.Arrays.equals(x.getValue().getTokenid(), NetworkParameters.BIGTANGLE_TOKENID)) {
+                if (java.util.Arrays.equals(x.getValue().getTokenid(), NetworkParameters.BIGT_AI_TOKENID)) {
                     total = total.add(x.getValue().getValue());
                 }
             }
@@ -411,7 +411,7 @@ public class SocialFundTool {
                 BigInteger total = BigInteger.ZERO;
                 for (UTXO x : bal.getOutputs()) {
                     if (x == null || x.getValue() == null || x.isSpent() || !x.isConfirmed()) continue;
-                    if (java.util.Arrays.equals(x.getValue().getTokenid(), NetworkParameters.BIGTANGLE_TOKENID)) {
+                    if (java.util.Arrays.equals(x.getValue().getTokenid(), NetworkParameters.BIGT_AI_TOKENID)) {
                         total = total.add(x.getValue().getValue());
                     }
                 }

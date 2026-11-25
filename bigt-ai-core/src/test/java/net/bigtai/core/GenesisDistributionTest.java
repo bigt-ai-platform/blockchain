@@ -46,7 +46,7 @@ public class GenesisDistributionTest {
         PQKey a = PQKey.createNew();
         PQKey b = PQKey.createNew();
 
-        BigInteger total = NetworkParameters.BigtangleCoinTotal;
+        BigInteger total = NetworkParameters.BigtaiCoinTotal;
         List<GenesisOutput> distribution = new ArrayList<>();
         distribution.add(GenesisOutput.toPubkey(total.divide(BigInteger.TWO), Utils.HEX.encode(a.getPubKey())));
         distribution.add(GenesisOutput.toPubkey(total.subtract(total.divide(BigInteger.TWO)), Utils.HEX.encode(b.getPubKey())));

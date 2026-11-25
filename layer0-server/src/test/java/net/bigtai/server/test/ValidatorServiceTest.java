@@ -476,7 +476,7 @@ public class ValidatorServiceTest extends AbstractIntegrationTest {
 			List<UTXO> outputs = getBalance(false, testKey);
 			TransactionOutput spendableOutput = new FreeStandingTransactionOutput(this.networkParameters,
 					outputs.get(0));
-			Coin amount = Coin.valueOf(1, NetworkParameters.BIGTANGLE_TOKENID);
+			Coin amount = Coin.valueOf(1, NetworkParameters.BIGT_AI_TOKENID);
 			Transaction tx2 = new Transaction(networkParameters);
 			tx2.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx2, amount, testKey));
 			tx2.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx2,
@@ -500,7 +500,7 @@ public class ValidatorServiceTest extends AbstractIntegrationTest {
 			List<UTXO> outputs = getBalance(false, testKey);
 			TransactionOutput spendableOutput = new FreeStandingTransactionOutput(this.networkParameters,
 					outputs.get(0));
-			Coin amount = Coin.valueOf(1, NetworkParameters.BIGTANGLE_TOKENID);
+			Coin amount = Coin.valueOf(1, NetworkParameters.BIGT_AI_TOKENID);
 			Transaction tx2 = new Transaction(networkParameters);
 			tx2.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx2, amount, testKey));
 			tx2.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx2,
@@ -533,7 +533,7 @@ public class ValidatorServiceTest extends AbstractIntegrationTest {
 			List<UTXO> outputs = getBalance(false, testKey);
 			TransactionOutput spendableOutput = new FreeStandingTransactionOutput(this.networkParameters,
 					outputs.get(0));
-			Coin amount = Coin.valueOf(-1, NetworkParameters.BIGTANGLE_TOKENID);
+			Coin amount = Coin.valueOf(-1, NetworkParameters.BIGT_AI_TOKENID);
 			Transaction tx2 = new Transaction(networkParameters);
 			tx2.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx2, amount, testKey));
 			tx2.addOutput(
@@ -579,7 +579,7 @@ public class ValidatorServiceTest extends AbstractIntegrationTest {
 			List<UTXO> outputs = getBalance(false, testKey);
 			TransactionOutput spendableOutput = new FreeStandingTransactionOutput(this.networkParameters,
 					outputs.get(0));
-			Coin amount = Coin.valueOf(1, NetworkParameters.BIGTANGLE_TOKENID);
+			Coin amount = Coin.valueOf(1, NetworkParameters.BIGT_AI_TOKENID);
 			Transaction tx2 = new Transaction(networkParameters);
 			tx2.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx2, amount, testKey));
 			tx2.addOutput(
@@ -637,7 +637,7 @@ public class ValidatorServiceTest extends AbstractIntegrationTest {
 		PQKey testKey = wallet.walletKeys(null).get(0);
 		List<UTXO> outputs = getBalance(false, testKey);
 		TransactionOutput spendableOutput = new FreeStandingTransactionOutput(this.networkParameters, outputs.get(0));
-		Coin amount = Coin.valueOf(2, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin amount = Coin.valueOf(2, NetworkParameters.BIGT_AI_TOKENID);
 		tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, amount, testKey));
 		tx.addOutput(
 				TransactionOutput.fromCoinKey(networkParameters, tx, spendableOutput.getValue().subtract(amount), testKey));

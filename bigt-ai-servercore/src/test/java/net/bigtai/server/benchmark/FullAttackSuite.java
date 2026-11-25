@@ -114,7 +114,7 @@ public class FullAttackSuite {
         FreeStandingTransactionOutput coin = new FreeStandingTransactionOutput(params, utxo);
         Wallet w = Wallet.fromKeys(params, from);
         return w.payToListTransaction(null, new HashMap<>(Map.of(toAddr, BigInteger.valueOf(amount))),
-                NetworkParameters.BIGTANGLE_TOKENID, note, List.of(coin));
+                NetworkParameters.BIGT_AI_TOKENID, note, List.of(coin));
     }
 
     private static boolean submitTx(Transaction tx) {

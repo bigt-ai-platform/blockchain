@@ -88,7 +88,7 @@ public class MainNetParams extends NetworkParameters {
     }
 
     /**
-     * bigtangle-seeds registries. These hosts are the discovery
+     * bigt-ai-seeds registries. These hosts are the discovery
      * registries — NOT chain APIs; the old {@link #serverSeeds()} treated them as
      * chain endpoints, which is why bootstrap never worked. Nodes self-register
      * here and clients query {@code /serverinfolist} per chain. asia/us only open

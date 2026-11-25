@@ -15,9 +15,9 @@ import org.springframework.scheduling.annotation.EnableScheduling;
     excludeFilters = @ComponentScan.Filter(type = FilterType.REGEX,
         // Only the contract node's own app/config classes are foreign. The
         // shared contract execution/validation packages live in l1-order too.
-        pattern = "net\\.bigtangle\\.l1\\.contract\\.(ContractL1ServerStart|ContractL1NetworkConfiguration)"
-                + "|net\\.bigtangle\\.l1\\.pai\\..*|net\\.bigtangle\\.l1\\.nft\\..*|net\\.bigtangle\\.l1\\.payment\\..*"
-                + "|net\\.bigtangle\\.server\\.config\\.NetConfiguration"))
+        pattern = "net\\.bigtai\\.l1\\.contract\\.(ContractL1ServerStart|ContractL1NetworkConfiguration)"
+                + "|net\\.bigtai\\.l1\\.pai\\..*|net\\.bigtai\\.l1\\.nft\\..*|net\\.bigtai\\.l1\\.payment\\..*"
+                + "|net\\.bigtai\\.server\\.config\\.NetConfiguration"))
 @EnableScheduling
 public class OrderMatchL1ServerStart {
 

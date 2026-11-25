@@ -25,7 +25,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 						net.bigtai.layer1.service.OrderTickerService.class,
 						net.bigtai.layer1.service.SecurityQueryService.class }),
 		@ComponentScan.Filter(type = FilterType.REGEX,
-				pattern = "net\\.bigtangle\\.l1\\.(order|ordermatch|prediction)\\..*") })
+				pattern = "net\\.bigtai\\.l1\\.(order|ordermatch|prediction)\\..*") })
 @EnableScheduling
 public class EVML1ServerStart {
 

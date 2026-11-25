@@ -333,11 +333,11 @@ public final class MonetaryFormat {
      * Format the given monetary value to a human readable form.
      */
     public String format(Monetary monetary) {
-        return format(monetary, NetworkParameters.BIGTANGLE_DECIMAL);
+        return format(monetary, NetworkParameters.BIGT_AI_DECIMAL);
     }
 
     public String format(long  value) {
-        return format(value, NetworkParameters.BIGTANGLE_DECIMAL);
+        return format(value, NetworkParameters.BIGT_AI_DECIMAL);
     }
     /**
      * Format the given monetary value to a human readable form.
@@ -412,7 +412,7 @@ public final class MonetaryFormat {
      *             if the string cannot be parsed for some reason
      */
     public Coin parse(String str) throws NumberFormatException {
-        return new Coin(parseValue(str, NetworkParameters.BIGTANGLE_DECIMAL), NetworkParameters.BIGTANGLE_TOKENID);
+        return new Coin(parseValue(str, NetworkParameters.BIGT_AI_DECIMAL), NetworkParameters.BIGT_AI_TOKENID);
     }
 
     /**

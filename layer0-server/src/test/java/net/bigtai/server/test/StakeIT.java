@@ -257,13 +257,13 @@ public class StakeIT extends AbstractIntegrationTest {
         funded.setHash(genesis.getTransactions().get(0).getHash());
         funded.setIndex(2_000_000_000L + System.nanoTime() % 1_000_000L);
         funded.setValue(new Coin(stakeAmount.add(BigInteger.valueOf(100000)),
-                net.bigtai.params.NetworkParameters.BIGTANGLE_TOKENID));
+                net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID));
         funded.setCoinbase(true);
         funded.setScript(net.bigtai.script.ScriptBuilder.createOutputScript(validatorKey));
         funded.setAddress(net.bigtai.core.Address
                 .fromHash160(networkParameters, Utils.sha256hash160(validatorKey.getPubKey())).toBase58());
         funded.setBlockHash(genesis.getHash());
-        funded.setTokenid(net.bigtai.params.NetworkParameters.BIGTANGLE_TOKENID_STRING);
+        funded.setTokenid(net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID_STRING);
         funded.setConfirmed(true);
         funded.setSpent(false);
         store.addUnspentTransactionOutput(new ArrayList<>(java.util.List.of(funded)));
@@ -314,13 +314,13 @@ public class StakeIT extends AbstractIntegrationTest {
             UTXO u = new UTXO();
             u.setHash(genesis.getTransactions().get(0).getHash());
             u.setIndex(i);
-            u.setValue(new Coin(BigInteger.valueOf(i), net.bigtai.params.NetworkParameters.BIGTANGLE_TOKENID));
+            u.setValue(new Coin(BigInteger.valueOf(i), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID));
             u.setCoinbase(true);
             u.setScript(new net.bigtai.script.Script(script));
             u.setAddress(genesis.getTransactions().get(0).getOutput(0).getScriptPubKey().getToAddress(networkParameters)
                     .toBase58());
             u.setBlockHash(genesis.getHash());
-            u.setTokenid(net.bigtai.params.NetworkParameters.BIGTANGLE_TOKENID_STRING);
+            u.setTokenid(net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID_STRING);
             u.setConfirmed(true);
             u.setSpent(false);
             toInsert.add(u);

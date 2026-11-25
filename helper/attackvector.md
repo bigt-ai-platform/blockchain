@@ -234,7 +234,7 @@ validation) instead of returning success unconditionally.
 
 ### 18. Container Runtime Hardening — FIXED
 
-All server images (`helper/bigtangle/Dockerfile` + the per-module
+All server images (`helper/bigt-ai/Dockerfile` + the per-module
 Dockerfiles built by `helper/deploy.sh`) now: run as non-root UID 10001,
 carry an actuator-based HEALTHCHECK (`HEALTHCHECK_PORT`/`SERVER_PORT`
 aware), and accept `JAVA_OPTS`. CI scans pushed images with Trivy

@@ -342,7 +342,7 @@ if [ ! -x /opt/jdk25/bin/java ]; then
 fi
 /opt/jdk25/bin/java -version 2>&1 | head -1
 # benchmark host tuning (docs/performance.md: host CPU bound, postgres never the constraint)
-cat >/etc/sysctl.d/99-bigtangle.conf <<'SYS'
+cat >/etc/sysctl.d/99-bigt-ai.conf <<'SYS'
 vm.overcommit_memory=1
 vm.swappiness=1
 net.core.somaxconn=65535
@@ -360,11 +360,11 @@ REMOTE_BOOT
 log "JDK 25 + PostgreSQL + maven installed"
 
 # ── 5. Sync the workspace (code only — no logs, no build output) ─────────────
-info "rsyncing $ROOT -> root@$IP:/opt/bigtangle ..."
+info "rsyncing $ROOT -> root@$IP:/opt/bigtai ..."
 rsync -az --info=stats1 -e "ssh ${SSH_OPTS[*]}" \
     --exclude .git --exclude target --exclude logs --exclude '*.log' \
     --exclude node-*-server.cid --exclude .l1genesispub --exclude .l1validatorpub \
-    "$ROOT/" "root@$IP:/opt/bigtangle/"
+    "$ROOT/" "root@$IP:/opt/bigtai/"
 log "workspace synced"
 
 # ── 6. Build + run ConfirmedPaymentBenchmark ─────────────────────────────────
@@ -377,7 +377,7 @@ TX=$1; CLIENTS=$2; BATCH=$3; MIN_TX=$4; MAX_AGE=$5; SLOT_MS=$6; TPB=$7; HEAP=$8;
 export JAVA_HOME=/opt/jdk25
 export PATH="$JAVA_HOME/bin:$PATH"
 export MAVEN_OPTS="-Xmx4g"
-cd /opt/bigtangle
+cd /opt/bigtai
 java -version 2>&1 | head -1
 
 # same workaround as benchmarklocal.sh: RemoteOrderIT has an undefined symbol

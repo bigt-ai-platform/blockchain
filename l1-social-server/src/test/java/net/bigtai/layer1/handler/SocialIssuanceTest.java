@@ -41,7 +41,7 @@ public class SocialIssuanceTest {
         tx.setDataClassName(L1CrosstangleHandler.ISSUE_WRAPPED_TOKEN_DATA_CLASS);
         tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of("chainId", "SOCIAL",
                 "lockBlockHash", lockBlockHash, "lockIndex", 0)));
-        tx.addOutput(Coin.valueOf(33_000_000, NetworkParameters.BIGTANGLE_TOKENID), to);
+        tx.addOutput(Coin.valueOf(33_000_000, NetworkParameters.BIGT_AI_TOKENID), to);
         return tx;
     }
 

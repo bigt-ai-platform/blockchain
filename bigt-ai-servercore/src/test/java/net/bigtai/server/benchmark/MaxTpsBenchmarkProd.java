@@ -195,7 +195,7 @@ public class MaxTpsBenchmarkProd {
                         Wallet w = Wallet.fromKeys(params, wk);
                         HashMap<String, BigInteger> pay = new HashMap<>();
                         pay.put(recvAddr, BigInteger.valueOf(payAmount));
-                        Transaction tx = w.payToListTransaction(null, pay, NetworkParameters.BIGTANGLE_TOKENID,
+                        Transaction tx = w.payToListTransaction(null, pay, NetworkParameters.BIGT_AI_TOKENID,
                                 "bench", List.of(coin));
                         if (tx != null) {
                             allTxs[idx] = tx;
@@ -383,7 +383,7 @@ public class MaxTpsBenchmarkProd {
         if (gor.getOutputs() != null) {
             for (UTXO u : gor.getOutputs()) {
                 if (u.getValue() != null && u.getValue().getTokenid() != null
-                        && Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid())) {
+                        && Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid())) {
                     total += u.getValue().getValue().longValue();
                 }
             }
@@ -402,7 +402,7 @@ public class MaxTpsBenchmarkProd {
         cands.removeIf(c -> {
             UTXO u = c.getUTXO();
             return u == null || u.getValue() == null || u.getValue().getTokenid() == null
-                    || !Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid());
+                    || !Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid());
         });
         cands.sort((a, b) -> b.getUTXO().getValue().getValue()
                 .compareTo(a.getUTXO().getValue().getValue()));
@@ -481,7 +481,7 @@ public class MaxTpsBenchmarkProd {
                         + chunkNeed + " sat funding batch (best 20-input sum " + coinsSum + ")");
             }
             log.info("  funding batch coins={} sum={} need={}", coins.size(), coinsSum, chunkNeed);
-            wallet.payToList(null, pay, NetworkParameters.BIGTANGLE_TOKENID, "bench-fund", coins);
+            wallet.payToList(null, pay, NetworkParameters.BIGT_AI_TOKENID, "bench-fund", coins);
             log.info("  funded wallets {}-{} ({} x {} sat)", from, to - 1, pay.size(), amountSat);
             Thread.sleep(4000);
         }

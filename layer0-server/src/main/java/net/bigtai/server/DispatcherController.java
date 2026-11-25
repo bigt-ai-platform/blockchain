@@ -352,7 +352,7 @@ public class DispatcherController extends BaseDispatcherController {
 			UTXO selected = null;
 			for (UTXO u : utxos) {
 				if (u.getValue().getValue().compareTo(amount) >= 0
-						&& java.util.Arrays.equals(u.getValue().getTokenid(), NetworkParameters.BIGTANGLE_TOKENID)) {
+						&& java.util.Arrays.equals(u.getValue().getTokenid(), NetworkParameters.BIGT_AI_TOKENID)) {
 					selected = u;
 					break;
 				}

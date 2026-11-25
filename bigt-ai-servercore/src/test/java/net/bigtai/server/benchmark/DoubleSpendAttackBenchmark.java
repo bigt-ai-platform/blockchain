@@ -140,11 +140,11 @@ public class DoubleSpendAttackBenchmark {
                         Wallet w = Wallet.fromKeys(params, wk);
                         HashMap<String, BigInteger> payMerchant = new HashMap<>();
                         payMerchant.put(merchantAddr, BigInteger.valueOf(payAmount));
-                        legit[i] = w.payToListTransaction(null, payMerchant, NetworkParameters.BIGTANGLE_TOKENID,
+                        legit[i] = w.payToListTransaction(null, payMerchant, NetworkParameters.BIGT_AI_TOKENID,
                                 "legit", List.of(coin));
                         HashMap<String, BigInteger> payAttacker = new HashMap<>();
                         payAttacker.put(attackerAddr, BigInteger.valueOf(payAmount));
-                        ds[i] = w.payToListTransaction(null, payAttacker, NetworkParameters.BIGTANGLE_TOKENID,
+                        ds[i] = w.payToListTransaction(null, payAttacker, NetworkParameters.BIGT_AI_TOKENID,
                                 "double-spend", List.of(coin));
                     } catch (Exception e) {
                         log.error("build pair {} failed", i, e);

@@ -340,9 +340,9 @@ public class Token extends SpentBlock implements java.io.Serializable {
 
 
     public static Token genesisToken(NetworkParameters params) {
-        Token genesisToken = Token.buildSimpleTokenInfo(true, null, NetworkParameters.BIGTANGLE_TOKENID_STRING,
-                NetworkParameters.BIGTANGLE_TOKENNAME, "BigTangle Currency", 1, 0, NetworkParameters.BigtangleCoinTotal,
-                true, NetworkParameters.BIGTANGLE_DECIMAL, "");
+        Token genesisToken = Token.buildSimpleTokenInfo(true, null, NetworkParameters.BIGT_AI_TOKENID_STRING,
+                NetworkParameters.BIGT_AI_TOKENNAME, "BigTangle Currency", 1, 0, NetworkParameters.BigtaiCoinTotal,
+                true, NetworkParameters.BIGT_AI_DECIMAL, "");
         genesisToken.setBlockHash(	UtilGeneseBlock.createGenesis(params ).getHash());
         genesisToken.setTokentype(TokenType.currency.ordinal());
         return genesisToken;

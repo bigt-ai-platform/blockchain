@@ -99,7 +99,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
     public void testVaultRecordSaveAndQuery() throws Exception {
         VaultRecord v = new VaultRecord(L1_CHAIN_ID, Sha256Hash.ZERO_HASH,
                 0, 100000,
-                Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID),
+                Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID),
                 "test_addr", false);
         store.saveVaultUTXO(v);
 
@@ -113,7 +113,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
     public void testVaultRecordMarkSpent() throws Exception {
         VaultRecord v = new VaultRecord(L1_CHAIN_ID, Sha256Hash.ZERO_HASH,
                 0, 50000,
-                Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID),
+                Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID),
                 "test_addr", false);
         store.saveVaultUTXO(v);
         store.markVaultUTXOSpent(L1_CHAIN_ID, Sha256Hash.ZERO_HASH, 0);
@@ -188,7 +188,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         UTXO source = null;
         for (UTXO u : getBalance(false, List.of(userKey))) {
             if (u.getValue().getValue().signum() > 0
-                    && java.util.Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid())) {
+                    && java.util.Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid())) {
                 source = u;
                 break;
             }
@@ -275,7 +275,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
             + "harness (quarantined, tracked in bug.md).")
     public void testPerTokenPegOutNeverExceedsPegIn() throws Exception {
         String recipient = Address.fromHash160(networkParameters, testKey.getPubKeyHash()).toBase58();
-        String bigHex = Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID);
+        String bigHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
 
         // Three BIG deposits (L0 -> L1).
         VaultRecord v1 = createRealVault(testKey, recipient, 100000);
@@ -288,7 +288,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         UTXO customSource = null;
         for (UTXO u : getBalance(false, List.of(testKey))) {
             if (u.getValue().getValue().signum() > 0
-                    && !java.util.Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid())) {
+                    && !java.util.Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid())) {
                 customSource = u;
                 break;
             }
@@ -326,7 +326,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
     @Test
     public void testPegOutReleasedWithBurn() throws Exception {
         long amount = 100000;
-        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID);
+        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
         String recipient = Address.fromHash160(networkParameters, testKey.getPubKeyHash()).toBase58();
 
         // A REAL vault, created by a signed peg-in (not hand-inserted), so the
@@ -397,7 +397,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         String recipient = Address.fromHash160(networkParameters, testKey.getPubKeyHash()).toBase58();
         VaultRecord vault = createRealVault(testKey, recipient, amount);
         long locked = vault.getAmount();
-        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID);
+        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
 
         // Leg 1 (L0 -> L1): the vault output holds EXACTLY the recorded amount
         // and token — the L1 wrapped mint is 1:1 on this, so no over-issue.
@@ -484,7 +484,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
     public void testFictiveTokenBurnIsHarmlessNoOp() throws Exception {
         long amount = 100000;
         String recipient = Address.fromHash160(networkParameters, testKey.getPubKeyHash()).toBase58();
-        String bigHex = Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID);
+        String bigHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
         VaultRecord vault = createRealVault(testKey, recipient, amount);
 
         long height = 95;
@@ -560,7 +560,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         preFreezeBurn.setConfirmed(true);
         preFreezeBurn.setBurnJson(new LayerAnchor.AnchorBurn(
                 vault.getUtxoBlockHash().toString() + ":" + vault.getUtxoIndex(), recipient,
-                vault.getAmount(), Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID)).toJson());
+                vault.getAmount(), Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID)).toJson());
         store.saveAnchor(preFreezeBurn);
 
         bridgeService.processPegOut(preFreezeBurn, store);
@@ -612,7 +612,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         Sha256Hash vaultBlockHash = Sha256Hash.wrap("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         long vaultIndex = 0;
         long amount = 100000;
-        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID);
+        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
         String recipient = Address.fromHash160(networkParameters, testKey.getPubKeyHash()).toBase58();
 
         VaultRecord vault = new VaultRecord(L1_CHAIN_ID, vaultBlockHash,
@@ -650,7 +650,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         // the remainder would be stranded (the vault record is marked spent and
         // the change UTXO would have no unspent VaultRecord).
         long amount = 100000;
-        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID);
+        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
         String recipient = Address.fromHash160(networkParameters, testKey.getPubKeyHash()).toBase58();
         VaultRecord vault = createRealVault(testKey, recipient, amount);
 
@@ -707,7 +707,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
 
         LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(
                 vault.getUtxoBlockHash().toString() + ":" + vault.getUtxoIndex(), recipient,
-                vault.getAmount(), Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID));
+                vault.getAmount(), Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID));
         LayerAnchor anchor = new LayerAnchor(L1_CHAIN_ID, L1_CHAIN_ID + ":55",
                 head, 55, root, null, proof, burn);
         anchor.setSignature(anchor.sign(testKey).serialize());
@@ -734,7 +734,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
     public void testPegOutSkippedForUnconfirmedAnchor() throws Exception {
         VaultRecord vault = new VaultRecord(L1_CHAIN_ID, Sha256Hash.ZERO_HASH,
                 0, 100000,
-                Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID),
+                Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID),
                 "addr", false);
         store.saveVaultUTXO(vault);
 
@@ -757,7 +757,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
     public void testPegOutSkippedForNoSpvProof() throws Exception {
         VaultRecord vault = new VaultRecord(L1_CHAIN_ID, Sha256Hash.ZERO_HASH,
                 0, 100000,
-                Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID),
+                Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID),
                 "addr", false);
         store.saveVaultUTXO(vault);
 
@@ -826,7 +826,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
      * free height and runs {@link BridgeService#processPegOut} on it.
      */
     private AnchorRecord confirmBurnAndPegOut(VaultRecord vault, String recipient, long height) throws Exception {
-        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID);
+        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
         Sha256Hash head = Sha256Hash.wrap(String.format("%064x", height));
         List<Sha256Hash> leaves = new ArrayList<>();
         leaves.add(head);

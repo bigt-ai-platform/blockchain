@@ -96,7 +96,7 @@ public class MonetaryFormatTest {
 
 	@Test
 	public void withLocale() throws Exception {
-		final Coin value = Coin.valueOf(-123456789 * LongMath.pow(10, NetworkParameters.BIGTANGLE_DECIMAL - 2));
+		final Coin value = Coin.valueOf(-123456789 * LongMath.pow(10, NetworkParameters.BIGT_AI_DECIMAL - 2));
 		assertEquals("-1234567.89", NO_CODE.withLocale(Locale.US).format(value).toString());
 		assertEquals("-1234567.89", NO_CODE.withLocale(Locale.CHINA).format(value).toString());
 		assertEquals("-1234567,89", NO_CODE.withLocale(Locale.GERMANY).format(value).toString());

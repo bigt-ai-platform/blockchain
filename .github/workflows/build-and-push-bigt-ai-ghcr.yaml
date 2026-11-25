@@ -1,4 +1,4 @@
-name: build-and-push-bigtangle-ghcr
+name: build-and-push-bigt-ai-ghcr
 on:
   push:
     branches:
@@ -13,7 +13,7 @@ env:
   DOCKERHUB_IMAGE_NAME: ${{ vars.DOCKERHUB_REPOSITORY }}
 
 jobs:
-  bigtangle-server-container-ghcr:
+  bigt-ai-server-container-ghcr:
     if: github.repository == 'bigt-ai-platform/blockchain'
     runs-on: ubuntu-latest
     permissions:
@@ -70,9 +70,9 @@ jobs:
           images: |
             ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_IMAGE_NAME }}
           tags: |
-            type=raw,value=bigtangle-server-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
-            type=raw,value=bigtangle-server-${{ steps.branch.outputs.branch_name }}-latest
-            type=sha,enable=true,priority=100,prefix=bigtangle-server:,suffix=,format=long
+            type=raw,value=bigt-ai-server-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
+            type=raw,value=bigt-ai-server-${{ steps.branch.outputs.branch_name }}-latest
+            type=sha,enable=true,priority=100,prefix=bigt-ai-server:,suffix=,format=long
 
       - name: Prepare Docker Hub tags
         id: dh-tags
@@ -80,8 +80,8 @@ jobs:
         shell: bash
         run: |
           TAGS=$(cat <<EOF
-          ${{ env.DOCKERHUB_REGISTRY }}/${{ env.DOCKERHUB_IMAGE_NAME }}:bigtangle-server-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
-          ${{ env.DOCKERHUB_REGISTRY }}/${{ env.DOCKERHUB_IMAGE_NAME }}:bigtangle-server-${{ steps.branch.outputs.branch_name }}-latest
+          ${{ env.DOCKERHUB_REGISTRY }}/${{ env.DOCKERHUB_IMAGE_NAME }}:bigt-ai-server-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
+          ${{ env.DOCKERHUB_REGISTRY }}/${{ env.DOCKERHUB_IMAGE_NAME }}:bigt-ai-server-${{ steps.branch.outputs.branch_name }}-latest
           EOF
           )
           echo "tags<<TAGS_EOF" >> "$GITHUB_OUTPUT"
@@ -94,7 +94,7 @@ jobs:
         with:
           context: .
           push: ${{ github.event_name != 'pull_request' }}
-          file: ./helper/bigtangle/Dockerfile
+          file: ./helper/bigt-ai/Dockerfile
           tags: |
             ${{ steps.meta.outputs.tags }}
             ${{ steps.dh-tags.outputs.tags }}
@@ -104,7 +104,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: aquasecurity/trivy-action@0.28.0
         with:
-          image-ref: ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_IMAGE_NAME }}:bigtangle-server-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
+          image-ref: ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_IMAGE_NAME }}:bigt-ai-server-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
           format: 'table'
           exit-code: '1'
           ignore-unfixed: true

@@ -41,11 +41,11 @@ public class EcToPqMigrationTest extends AbstractIntegrationTest {
         }
 
         // EC key should now hold funds
-        checkBalance(new Coin(fundAmount, NetworkParameters.BIGTANGLE_TOKENID), ecKey);
+        checkBalance(new Coin(fundAmount, NetworkParameters.BIGT_AI_TOKENID), ecKey);
 
         // 3. EC wallet migrates the funds to the PQ key via the wallet API
         BigInteger sendAmount = Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(10));
-        ecWallet.pay(null, pqKey, new Coin(sendAmount, NetworkParameters.BIGTANGLE_TOKENID), "migrate to PQ");
+        ecWallet.pay(null, pqKey, new Coin(sendAmount, NetworkParameters.BIGT_AI_TOKENID), "migrate to PQ");
 
         predecessor = tipsService.getValidatedBlockPair(store).getLeft().getBlock();
         b = drainMempoolAndCreateBlock(predecessor, predecessor);
@@ -54,6 +54,6 @@ public class EcToPqMigrationTest extends AbstractIntegrationTest {
         }
 
         // 4. PQ key should now hold the migrated funds
-        checkBalance(new Coin(sendAmount, NetworkParameters.BIGTANGLE_TOKENID), pqKey);
+        checkBalance(new Coin(sendAmount, NetworkParameters.BIGT_AI_TOKENID), pqKey);
     }
 }

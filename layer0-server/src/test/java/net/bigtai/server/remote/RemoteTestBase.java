@@ -107,18 +107,18 @@ public abstract class RemoteTestBase {
 		List<FreeStandingTransactionOutput> coinList = source.calculateAllSpendCandidates(null, false);
 		List<FreeStandingTransactionOutput> bigUtxos = new ArrayList<>();
 		for (FreeStandingTransactionOutput co : coinList) {
-			if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, co.getUTXO().getTokenidBuf())) {
+			if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, co.getUTXO().getTokenidBuf())) {
 				bigUtxos.add(co);
 			}
 		}
 		if (bigUtxos.isEmpty()) {
 			throw new InsufficientMoneyException(
-					new Coin(amount, NetworkParameters.BIGTANGLE_TOKENID) + " outputs size= 0");
+					new Coin(amount, NetworkParameters.BIGT_AI_TOKENID) + " outputs size= 0");
 		}
-		Coin total = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin total = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
 		Transaction tx = new Transaction(networkParameters);
 		tx.setVersion(PQConstants.TX_PQ_VERSION);
-		Coin sendAmount = new Coin(amount, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin sendAmount = new Coin(amount, NetworkParameters.BIGT_AI_TOKENID);
 		PQKey walletKey = source.walletKeys(null).get(0);
 		for (FreeStandingTransactionOutput co : bigUtxos) {
 			tx.addInput(co.getUTXO().getBlockHash(), co);
@@ -304,7 +304,7 @@ public abstract class RemoteTestBase {
 	protected void waitForConfirmedBc(PQKey key) throws Exception {
 		for (int i = 0; i < 60; i++) {
 			for (UTXO u : getBalance(false, key)) {
-				if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid())
+				if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid())
 						&& u.getValue().getValue().signum() > 0) {
 					return;
 				}
@@ -335,12 +335,12 @@ public abstract class RemoteTestBase {
 
 	public void buy(OrderRecord orderRecord, List<Block> blocksAddedAll) throws Exception {
 
-		if (!NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(orderRecord.getOfferTokenid())) {
+		if (!NetworkParameters.BIGT_AI_TOKENID_STRING.equals(orderRecord.getOfferTokenid())) {
 			// sell order and make buy
 			long price = orderRecord.getTargetValue() / orderRecord.getOfferValue();
 
 			Transaction buyOrderTx = wallet.buyOrder(null, orderRecord.getOfferTokenid(), price, orderRecord.getOfferValue(),
-					null, null, NetworkParameters.BIGTANGLE_TOKENID_STRING, false);
+					null, null, NetworkParameters.BIGT_AI_TOKENID_STRING, false);
 			Block buyOrder = Block.setBlock2(networkParameters, NetworkParameters.BLOCK_VERSION_GENESIS);
 			buyOrder.addTransaction(buyOrderTx);
 			blocksAddedAll.add(buyOrder);

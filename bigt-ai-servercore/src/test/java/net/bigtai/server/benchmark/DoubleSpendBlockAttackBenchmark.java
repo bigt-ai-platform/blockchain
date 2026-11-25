@@ -125,10 +125,10 @@ public class DoubleSpendBlockAttackBenchmark {
                         FreeStandingTransactionOutput coin = new FreeStandingTransactionOutput(params, utxo);
                         Wallet w = Wallet.fromKeys(params, wk);
                         legit[i] = w.payToListTransaction(null, new HashMap<>(Map.of(merchantAddr,
-                                BigInteger.valueOf(payAmount))), NetworkParameters.BIGTANGLE_TOKENID, "legit",
+                                BigInteger.valueOf(payAmount))), NetworkParameters.BIGT_AI_TOKENID, "legit",
                                 List.of(coin));
                         ds[i] = w.payToListTransaction(null, new HashMap<>(Map.of(attackerAddr,
-                                BigInteger.valueOf(payAmount))), NetworkParameters.BIGTANGLE_TOKENID, "double-spend",
+                                BigInteger.valueOf(payAmount))), NetworkParameters.BIGT_AI_TOKENID, "double-spend",
                                 List.of(coin));
                     } catch (Exception e) {
                         log.error("build pair {} failed", i, e);
@@ -144,7 +144,7 @@ public class DoubleSpendBlockAttackBenchmark {
                         Wallet w = Wallet.fromKeys(params, wk);
                         synchronized (controlTxs) {
                             controlTxs.add(w.payToListTransaction(null, new HashMap<>(Map.of(merchantAddr,
-                                    BigInteger.valueOf(payAmount))), NetworkParameters.BIGTANGLE_TOKENID,
+                                    BigInteger.valueOf(payAmount))), NetworkParameters.BIGT_AI_TOKENID,
                                     "control-legit", List.of(coin)));
                         }
                     } catch (Exception e) {

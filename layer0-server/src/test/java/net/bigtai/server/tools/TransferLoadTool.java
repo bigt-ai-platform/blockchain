@@ -113,7 +113,7 @@ public class TransferLoadTool {
                         give.put(recipients[(idx + rot++) % recipients.length],
                                 BigInteger.valueOf(amountSat));
                         Transaction tx = wallet.payToListTransaction(null, give,
-                                NetworkParameters.BIGTANGLE_TOKENID, "tps",
+                                NetworkParameters.BIGT_AI_TOKENID, "tps",
                                 java.util.Collections.singletonList(cands.remove(0)));
                         if (tx == null) {
                             err.incrementAndGet();

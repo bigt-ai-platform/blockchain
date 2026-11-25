@@ -66,7 +66,7 @@ public class FakeTxBuilder {
         TransactionOutput outputToMe =   TransactionOutput.fromAddress(params, t, value, to);
         t.addOutput(outputToMe);
         TransactionOutput change =   TransactionOutput.fromAddress(params, t,
-                valueOf(Coin.COIN.getValue().longValue() * 1 + 11, NetworkParameters.BIGTANGLE_TOKENID), changeOutput);
+                valueOf(Coin.COIN.getValue().longValue() * 1 + 11, NetworkParameters.BIGT_AI_TOKENID), changeOutput);
         t.addOutput(change);
         // Make a previous tx simply to send us sufficient coins. This prev tx
         // is not really valid but it doesn't
@@ -110,7 +110,7 @@ public class FakeTxBuilder {
         // matter for our purposes.
         Transaction prevTx1 = new Transaction(params);
         TransactionOutput prevOut1 =   TransactionOutput.fromAddress(params, prevTx1,
-                Coin.valueOf(split, NetworkParameters.BIGTANGLE_TOKENID), to);
+                Coin.valueOf(split, NetworkParameters.BIGT_AI_TOKENID), to);
         prevTx1.addOutput(prevOut1);
         // Connect it.
         t.addInput(UtilGeneseBlock.createGenesis(params) .getHash(), prevOut1).setScriptSig(ScriptBuilder.createInputScript(TransactionSignature.dummy()));
@@ -119,7 +119,7 @@ public class FakeTxBuilder {
         // Do it again
         Transaction prevTx2 = new Transaction(params);
         TransactionOutput prevOut2 =   TransactionOutput.fromAddress(params, prevTx2,
-                Coin.valueOf(value.getValue().longValue() - split, NetworkParameters.BIGTANGLE_TOKENID), to);
+                Coin.valueOf(value.getValue().longValue() - split, NetworkParameters.BIGT_AI_TOKENID), to);
         prevTx2.addOutput(prevOut2);
         t.addInput(UtilGeneseBlock.createGenesis(params) .getHash(), prevOut2).setScriptSig(ScriptBuilder.createInputScript(TransactionSignature.dummy()));
 
@@ -147,7 +147,7 @@ public class FakeTxBuilder {
         TransactionOutput outputToMe =   TransactionOutput.fromCoinKey(params, t, value, to);
         t.addOutput(outputToMe);
         TransactionOutput change =   TransactionOutput.fromCoinKey(params, t,
-                valueOf(Coin.COIN.getValue().longValue() * 1 + 11, NetworkParameters.BIGTANGLE_TOKENID), PQKey.createNew());
+                valueOf(Coin.COIN.getValue().longValue() * 1 + 11, NetworkParameters.BIGT_AI_TOKENID), PQKey.createNew());
         t.addOutput(change);
         // Make a previous tx simply to send us sufficient coins. This prev tx
         // is not really valid but it doesn't
@@ -174,7 +174,7 @@ public class FakeTxBuilder {
         TransactionOutput outputToMe =   TransactionOutput.fromAddress(params, t, value, to);
         t.addOutput(outputToMe);
         TransactionOutput change =   TransactionOutput.fromAddress(params, t,
-                valueOf(Coin.COIN.getValue().longValue() * 1 + 11, NetworkParameters.BIGTANGLE_TOKENID), Address.fromHash160(params, Utils.sha256hash160(PQKey.createNew().getPubKey())));
+                valueOf(Coin.COIN.getValue().longValue() * 1 + 11, NetworkParameters.BIGT_AI_TOKENID), Address.fromHash160(params, Utils.sha256hash160(PQKey.createNew().getPubKey())));
         t.addOutput(change);
         // Make a feeder tx that sends to the from address specified. This
         // feeder tx is not really valid but it doesn't

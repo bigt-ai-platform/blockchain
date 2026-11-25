@@ -167,13 +167,13 @@ public class ConfirmedPaymentBenchmark extends AbstractIntegrationTest {
 			utxo.setHash(genesis.getTransactions().get(0).getHash());
 			utxo.setIndex(fundIndex++);
 			utxo.setValue(new net.bigtai.core.Coin(BigInteger.valueOf(fundAmount),
-					NetworkParameters.BIGTANGLE_TOKENID));
+					NetworkParameters.BIGT_AI_TOKENID));
 			utxo.setCoinbase(true);
 			utxo.setScript(ScriptBuilder.createOutputScript(
 					Address.fromHash160(networkParameters, k.getPubKeyHash())));
 			utxo.setAddress(addr);
 			utxo.setBlockHash(genesis.getHash());
-			utxo.setTokenid(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+			utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
 			utxo.setConfirmed(true);
 			utxo.setSpent(false);
 			fundBatch.add(utxo);
@@ -219,20 +219,20 @@ public class ConfirmedPaymentBenchmark extends AbstractIntegrationTest {
 						utxo.setHash(genesis.getTransactions().get(0).getHash());
 						utxo.setIndex(1_000_000_000L + idx);
 						utxo.setValue(new net.bigtai.core.Coin(BigInteger.valueOf(fundAmount),
-								NetworkParameters.BIGTANGLE_TOKENID));
+								NetworkParameters.BIGT_AI_TOKENID));
 						utxo.setCoinbase(true);
 						utxo.setScript(ScriptBuilder.createOutputScript(
 								Address.fromHash160(networkParameters, wk.getPubKeyHash())));
 						utxo.setAddress(Address.fromHash160(networkParameters, wk.getPubKeyHash()).toBase58());
 						utxo.setBlockHash(genesis.getHash());
-						utxo.setTokenid(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+						utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
 						utxo.setConfirmed(true);
 						utxo.setSpent(false);
 						FreeStandingTransactionOutput coin = new FreeStandingTransactionOutput(networkParameters, utxo);
 						Wallet w = Wallet.fromKeys(networkParameters, wk);
 						HashMap<String, BigInteger> pay = new HashMap<>();
 						pay.put(recvAddr, BigInteger.valueOf(payAmount));
-						Transaction tx = w.payToListTransaction(null, pay, NetworkParameters.BIGTANGLE_TOKENID,
+						Transaction tx = w.payToListTransaction(null, pay, NetworkParameters.BIGT_AI_TOKENID,
 								"bench", List.of(coin));
 						if (tx == null) {
 							continue;

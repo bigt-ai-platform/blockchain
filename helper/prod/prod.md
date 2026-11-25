@@ -309,19 +309,19 @@ tx must be signed by the validator's own key).
 ```bash
 # L0 example. Use --chain social|order for an L1.
 helper/prod/add-validator.sh keygen --chain l0 --name alice
-#  -> ~/.bigtangle/validators/alice/validator.env (mode 600; never printed)
+#  -> ~/.bigtai/validators/alice/validator.env (mode 600; never printed)
 
 # Start your L0 node with that key (prod.sh / helper/prod/validators) and
 # let it sync. Then fund the validator address and register it:
 helper/prod/add-validator.sh fund --chain l0 \
-  --validator ~/.bigtangle/validators/alice/validator.env --wallet <wallet.json>
+  --validator ~/.bigtai/validators/alice/validator.env --wallet <wallet.json>
 helper/prod/add-validator.sh register --chain l0 \
-  --validator ~/.bigtangle/validators/alice/validator.env \
+  --validator ~/.bigtai/validators/alice/validator.env \
   --url http://127.0.0.1:8082 --api-key-file <file>
 
 # Read-only verification from any public node:
 helper/prod/add-validator.sh status --chain l0 \
-  --validator ~/.bigtangle/validators/alice/validator.env
+  --validator ~/.bigtai/validators/alice/validator.env
 ```
 
 - `keygen` uses `ValidatorKeyTool` from the newest local numeric
@@ -454,7 +454,7 @@ otherwise the script reads the tag the source prod container currently runs.
 | `server.net` | `Mainnet` / `Test` (selects NetworkParameters) | `Mainnet` |
 | `server.chain` | Chain id; `L0` for the shared Layer-0 chain | `L0` |
 | `server.requester` | Peer node URL for DAG sync (operator override, used alone) | `https://peer.bigtangle.org:8088` |
-| `server.seeds.urls` | bigtangle-seeds registry URLs for discovery when `server.requester` is blank | `NetworkParameters.registrySeeds()` (3 hosts :8089) |
+| `server.seeds.urls` | bigt-ai-seeds registry URLs for discovery when `server.requester` is blank | `NetworkParameters.registrySeeds()` (3 hosts :8089) |
 | `server.seeds.register` / `.interval` / `.servertype` | self-register this node (heartbeat seconds / label) | `true` / `60` / `bigt-ai` |
 | `server.createtable` | Auto-create schema (`true` server only, first start) | `false` |
 | `server.apiKey` | API key guarding the sensitive PoS endpoints (`stakeDeposit`/`activateValidator`/`processWithdrawal`/`setValidatorKey`); send via `X-Api-Key` header. **Required on Mainnet** (env: `SERVER_APIKEY`) | `<openssl rand -hex 32>` |
@@ -918,7 +918,7 @@ validator exists. `L1_BOOTSTRAP_PUBKEYS` (comma-separated validator pubkeys)
 plus `L1_BOOTSTRAP_SAT` (default 33000000000 = 33,000 BIG, one 32,000 BIG
 bond plus 1,000 BIG of fee float) make the L1 genesis mint one output
 per validator; the deploy scripts pass them as
-`BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB/_SAT`. Defaults are unchanged (no
+`BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB/_SAT`. Defaults are unchanged (no
 bootstrap), and L0 ignores the setting. The values must be identical on every
 node because they are part of the genesis hash. Stake the validators after the
 first boot; later funding still uses the bridge.

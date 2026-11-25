@@ -83,7 +83,7 @@ public class PegInTool {
                     continue;
                 }
                 if (java.util.Arrays.equals(u.getValue().getTokenid(),
-                        NetworkParameters.BIGTANGLE_TOKENID)) {
+                        NetworkParameters.BIGT_AI_TOKENID)) {
                     source = u;
                     break;
                 }

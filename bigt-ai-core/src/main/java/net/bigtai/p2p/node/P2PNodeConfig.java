@@ -20,7 +20,7 @@ public record P2PNodeConfig(int port, byte[] magic, List<String> seeds, String u
         magic = magic.clone();
         seeds = seeds == null ? List.of() : List.copyOf(new ArrayList<>(seeds));
         if (userAgent == null || userAgent.isBlank()) {
-            userAgent = "bigtangle:dev";
+            userAgent = "bigtai:dev";
         }
         if (maxPeers <= 0) {
             maxPeers = 64;
@@ -67,7 +67,7 @@ public record P2PNodeConfig(int port, byte[] magic, List<String> seeds, String u
 
     public static P2PNodeConfig defaults(int port, byte[] magic, List<String> seeds,
             byte[] genesisHash) {
-        return new P2PNodeConfig(port, magic, seeds, "bigtangle:dev", 0, 64,
+        return new P2PNodeConfig(port, magic, seeds, "bigtai:dev", 0, 64,
                 32 * 1024 * 1024, 120_000, 30_000, genesisHash);
     }
 

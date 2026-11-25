@@ -84,8 +84,8 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
      */
     private Transaction signedIssuance(PQKey signKey, String chainId, Address beneficiary, long amount)
             throws Exception {
-        return buildIssuance(signKey, chainId, amount, Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID),
-                beneficiary.toBase58(), Coin.valueOf(amount, NetworkParameters.BIGTANGLE_TOKENID), beneficiary);
+        return buildIssuance(signKey, chainId, amount, Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID),
+                beneficiary.toBase58(), Coin.valueOf(amount, NetworkParameters.BIGT_AI_TOKENID), beneficiary);
     }
 
     /** Flexible issuance builder so attack tests can diverge the declared lock from the mint. */
@@ -109,7 +109,7 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
     public void testRejectsUnauthenticatedZeroInputMint() throws Exception {
         // The N1 exploit: a zero-input tx minting value with no auth.
         Transaction tx = new Transaction(networkParameters);
-        tx.addOutput(Coin.valueOf(1_000_000, NetworkParameters.BIGTANGLE_TOKENID), addressOf(PQKey.createNew()));
+        tx.addOutput(Coin.valueOf(1_000_000, NetworkParameters.BIGT_AI_TOKENID), addressOf(PQKey.createNew()));
         assertTrue(check(crosstangleBlock(tx)).isFailState(),
                 "an unauthenticated zero-input CROSSTANGLE mint must be rejected");
     }
@@ -119,7 +119,7 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
         Transaction tx = new Transaction(networkParameters);
         tx.setDataClassName(L1CrosstangleHandler.ISSUE_WRAPPED_TOKEN_DATA_CLASS);
         tx.setData(Json.jsonmapper().writeValueAsBytes(java.util.Map.of("chainId", networkParameters.getChainId())));
-        tx.addOutput(Coin.valueOf(1000, NetworkParameters.BIGTANGLE_TOKENID), addressOf(PQKey.createNew()));
+        tx.addOutput(Coin.valueOf(1000, NetworkParameters.BIGT_AI_TOKENID), addressOf(PQKey.createNew()));
         // no dataSignature
         assertTrue(check(crosstangleBlock(tx)).isFailState(),
                 "an unsigned issuance must be rejected");
@@ -166,7 +166,7 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
                 "chainId", networkParameters.getChainId(),
                 "lockBlockHash", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
                 "lockIndex", 999L)));
-        tx.addOutput(Coin.valueOf(1_000_000_000L, NetworkParameters.BIGTANGLE_TOKENID),
+        tx.addOutput(Coin.valueOf(1_000_000_000L, NetworkParameters.BIGT_AI_TOKENID),
                 addressOf(PQKey.createNew()));
         tx.setDataSignature(issuanceKey.sign(tx.getHash()).serialize());
 
@@ -179,8 +179,8 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
         Address beneficiary = addressOf(PQKey.createNew());
         // Declare a lock worth 1000, but mint 1,000,000,000 wrapped BIG.
         Transaction tx = buildIssuance(issuanceKey, networkParameters.getChainId(), 1000L,
-                Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID), beneficiary.toBase58(),
-                Coin.valueOf(1_000_000_000L, NetworkParameters.BIGTANGLE_TOKENID), beneficiary);
+                Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID), beneficiary.toBase58(),
+                Coin.valueOf(1_000_000_000L, NetworkParameters.BIGT_AI_TOKENID), beneficiary);
         assertTrue(check(crosstangleBlock(tx)).isFailState(),
                 "an issuance minting more than its declared lock must be rejected");
     }
@@ -191,7 +191,7 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
         // Declare a foreign token as the backing lock, but mint BIG.
         Transaction tx = buildIssuance(issuanceKey, networkParameters.getChainId(), 1000L,
                 Utils.HEX.encode(PQKey.createNew().getPubKey()), beneficiary.toBase58(),
-                Coin.valueOf(1000, NetworkParameters.BIGTANGLE_TOKENID), beneficiary);
+                Coin.valueOf(1000, NetworkParameters.BIGT_AI_TOKENID), beneficiary);
         assertTrue(check(crosstangleBlock(tx)).isFailState(),
                 "an issuance minting a different token than its declared lock must be rejected");
     }
@@ -201,8 +201,8 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
         Address declared = addressOf(PQKey.createNew());
         // Declare lock beneficiary A, but pay the mint to B.
         Transaction tx = buildIssuance(issuanceKey, networkParameters.getChainId(), 1000L,
-                Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID), declared.toBase58(),
-                Coin.valueOf(1000, NetworkParameters.BIGTANGLE_TOKENID), addressOf(PQKey.createNew()));
+                Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID), declared.toBase58(),
+                Coin.valueOf(1000, NetworkParameters.BIGT_AI_TOKENID), addressOf(PQKey.createNew()));
         assertTrue(check(crosstangleBlock(tx)).isFailState(),
                 "an issuance minting to someone other than the declared lock beneficiary must be rejected");
     }
@@ -218,10 +218,10 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
                 "lockIndex", 0,
                 L1CrosstangleHandler.LOCK_AMOUNT_KEY, 2000L,
                 L1CrosstangleHandler.LOCK_TOKEN_ID_KEY,
-                        Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID),
+                        Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID),
                 L1CrosstangleHandler.LOCK_BENEFICIARY_KEY, beneficiary.toBase58())));
-        tx.addOutput(Coin.valueOf(1000, NetworkParameters.BIGTANGLE_TOKENID), beneficiary);
-        tx.addOutput(Coin.valueOf(1000, NetworkParameters.BIGTANGLE_TOKENID), addressOf(PQKey.createNew()));
+        tx.addOutput(Coin.valueOf(1000, NetworkParameters.BIGT_AI_TOKENID), beneficiary);
+        tx.addOutput(Coin.valueOf(1000, NetworkParameters.BIGT_AI_TOKENID), addressOf(PQKey.createNew()));
         tx.setDataSignature(issuanceKey.sign(tx.getHash()).serialize());
 
         assertTrue(check(crosstangleBlock(tx)).isFailState(),
@@ -280,7 +280,7 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
         List<FreeStandingTransactionOutput> candidates = wallet.calculateAllSpendCandidates(null, false);
         FreeStandingTransactionOutput big = null;
         for (FreeStandingTransactionOutput co : candidates) {
-            if (java.util.Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, co.getUTXO().getTokenidBuf())) {
+            if (java.util.Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, co.getUTXO().getTokenidBuf())) {
                 big = co;
                 break;
             }

@@ -46,7 +46,10 @@ public class UtilGeneseBlock {
 	 * one output per CSV row instead of the single {@code genesisPub} output.
 	 */
 	public static final String GENESIS_CSV_PROPERTY = "bigtangle.genesis.csv";
-	public static final String GENESIS_CSV_ENV = "BIGTANGLE_GENESIS_CSV";
+	public static final String GENESIS_CSV_ENV = "BIGT_AI_GENESIS_CSV";
+	/** Pre-rename name, still honoured: a host that was not updated must keep the
+	 *  same genesis distribution, or it would mint a different chain. */
+	public static final String GENESIS_CSV_ENV_LEGACY = "BIGTANGLE_GENESIS_CSV";
 
 	/**
 	 * L1 bootstrap mint: a comma-separated list of validator pubkeys that each
@@ -55,15 +58,18 @@ public class UtilGeneseBlock {
 	 * first beacon). Ignored on a chain that mints BIG in genesis.
 	 */
 	public static final String L1_BOOTSTRAP_PUB_PROPERTY = "bigtangle.genesis.l1BootstrapPub";
-	public static final String L1_BOOTSTRAP_PUB_ENV = "BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB";
+	public static final String L1_BOOTSTRAP_PUB_ENV = "BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB";
 	public static final String L1_BOOTSTRAP_SAT_PROPERTY = "bigtangle.genesis.l1BootstrapSat";
-	public static final String L1_BOOTSTRAP_SAT_ENV = "BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT";
+	public static final String L1_BOOTSTRAP_SAT_ENV = "BIGT_AI_GENESIS_L1_BOOTSTRAP_SAT";
+	/** Pre-rename names; the bootstrap set is part of the genesis hash. */
+	public static final String L1_BOOTSTRAP_PUB_ENV_LEGACY = "BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB";
+	public static final String L1_BOOTSTRAP_SAT_ENV_LEGACY = "BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT";
 	public static final long L1_BOOTSTRAP_SAT_DEFAULT = 33_000_000_000L;
 
     public static void add(NetworkParameters params, BigInteger amount, String account, Transaction coinbase) {
         // amount, many public keys
         String[] list = account.split(",");
-        Coin base = new Coin(amount,NetworkParameters. BIGTANGLE_TOKENID);
+        Coin base = new Coin(amount,NetworkParameters. BIGT_AI_TOKENID);
         List<PQKey> keys = new ArrayList<>();
         for (String s : list) {
             byte[] pubBytes = Utils.HEX.decode(s.trim());
@@ -129,6 +135,8 @@ public class UtilGeneseBlock {
 	    String csv = System.getProperty(GENESIS_CSV_PROPERTY);
 	    if (csv == null || csv.trim().isEmpty())
 	        csv = System.getenv(GENESIS_CSV_ENV);
+	    if (csv == null || csv.trim().isEmpty())
+	        csv = System.getenv(GENESIS_CSV_ENV_LEGACY);
 	    if (csv != null && !csv.trim().isEmpty())
 	        return createGenesis(params, loadGenesisOutputsFromCsv(csv.trim()));
 	    List<GenesisOutput> bootstrap = l1BootstrapOutputs(params);
@@ -171,7 +179,7 @@ public class UtilGeneseBlock {
 	        for (GenesisOutput out : distribution)
 	            addOutput(params, out, coinbase);
 	    } else if (params.genesisMintsBIG()) {
-	        add(params, NetworkParameters.BigtangleCoinTotal, params.genesisPub, coinbase);
+	        add(params, NetworkParameters.BigtaiCoinTotal, params.genesisPub, coinbase);
 	    }
 	    genesisBlock.addTransaction(coinbase);
 	    genesisBlock.setHeight(0);
@@ -190,9 +198,13 @@ public class UtilGeneseBlock {
 	    String pubs = firstNonBlank(System.getProperty(L1_BOOTSTRAP_PUB_PROPERTY),
 	            System.getenv(L1_BOOTSTRAP_PUB_ENV));
 	    if (pubs == null)
+	        pubs = firstNonBlank(System.getenv(L1_BOOTSTRAP_PUB_ENV_LEGACY), null);
+	    if (pubs == null)
 	        return List.of();
 	    String satText = firstNonBlank(System.getProperty(L1_BOOTSTRAP_SAT_PROPERTY),
 	            System.getenv(L1_BOOTSTRAP_SAT_ENV));
+	    if (satText == null)
+	        satText = firstNonBlank(System.getenv(L1_BOOTSTRAP_SAT_ENV_LEGACY), null);
 	    long sat = L1_BOOTSTRAP_SAT_DEFAULT;
 	    if (satText != null) {
 	        try {
@@ -220,7 +232,7 @@ public class UtilGeneseBlock {
 	}
 
     private static void addOutput(NetworkParameters params, GenesisOutput out, Transaction coinbase) {
-	    Coin base = new Coin(out.amount, NetworkParameters.BIGTANGLE_TOKENID);
+	    Coin base = new Coin(out.amount, NetworkParameters.BIGT_AI_TOKENID);
 	    Script script;
 	    if (out.pubkeyHex != null) {
 	        byte[] pubBytes = Utils.HEX.decode(out.pubkeyHex.trim());

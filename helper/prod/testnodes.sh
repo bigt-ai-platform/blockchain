@@ -94,7 +94,7 @@
 # CHAIN=L0|ordermatch (server chain + store domain + kafka topics + image),
 # PGPORT (local postgres port, default 21532),
 # PGDATA_ROOT (host path backing the postgres datadir,
-#   default /data/vm/test-bigtangle-postgres/var/lib/postgresql/data — survives
+#   default /data/vm/test-bigtai-postgres/var/lib/postgresql/data — survives
 #   container recreation and lives on the big disk, not the root fs),
 # KAFKA (default localhost:9092),
 # SLOT_MS (pos.slotIntervalMs, default 12000 — prod value. With the 8-slot
@@ -215,7 +215,7 @@ cmd_digestcheck() { # every running node must match the recorded digest
     log "digestcheck clean: all running nodes match ${want}"
 }
 PGPORT="${PGPORT:-21532}"
-PGDATA_ROOT="${PGDATA_ROOT:-/data/vm/test-bigtangle-postgres/var/lib/postgresql/data}"
+PGDATA_ROOT="${PGDATA_ROOT:-/data/vm/test-bigtai-postgres/var/lib/postgresql/data}"
 KAFKA="${KAFKA:-localhost:9092}"
 SLOT_MS="${SLOT_MS:-12000}"
 READINESS_MIN="${READINESS_MIN:-10}"
@@ -257,7 +257,7 @@ NO_WIPE="${NO_WIPE:-0}"
 # `digestcheck` fails the run if a running container drifts from it — :latest
 # must never make source and runtime differ silently.
 IMAGE_BUILD="${IMAGE_BUILD:-0}"
-PGCONT=test-bigtangle-postgres
+PGCONT=test-bigtai-postgres
 
 # Postgres container serving node i (per-node isolation, PGSET co-location,
 # or the shared one).

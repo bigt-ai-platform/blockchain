@@ -196,7 +196,7 @@ public class RemoteStablecoinIT extends RemoteTestBase {
         for (int i = 0; i < 180; i++) {
             for (FreeStandingTransactionOutput co : w.calculateAllSpendCandidates(null, false)) {
                 if (co.getUTXO().isConfirmed()
-                        && Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, co.getUTXO().getTokenidBuf())
+                        && Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, co.getUTXO().getTokenidBuf())
                         && co.getValue().getValue().signum() > 0) {
                     return;
                 }

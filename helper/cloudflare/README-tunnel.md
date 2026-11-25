@@ -115,7 +115,7 @@ docker compose -f docker-compose-tunnel.yml restart
 |----------|-------------|---------|
 | `REQUESTER` | Server requester URL for P2P sync | `http://test-bigt-ai:18089` |
 | `SERVER_PORT` | Internal server port | `18089` |
-| `DB_HOSTNAME` | PostgreSQL container | `test-bigtangle-postgres` |
+| `DB_HOSTNAME` | PostgreSQL container | `test-bigtai-postgres` |
 
 ## Tunnel Configuration
 

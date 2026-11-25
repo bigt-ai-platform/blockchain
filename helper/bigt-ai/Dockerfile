@@ -1,18 +1,18 @@
-ARG BIGTANGLEVERSION=0.6.120
+ARG BIG_AI_VERSION=0.6.120
 
 FROM eclipse-temurin:25-jre-jammy
 
-ARG BIGTANGLEVERSION
+ARG BIG_AI_VERSION
 
 # Run as an unprivileged user. Container orchestration mounts (config,
 # keystore, logs) must be readable/writable by UID 10001.
-RUN groupadd -g 10001 bigtangle && useradd -u 10001 -g bigtangle -m -s /bin/bash bigtangle
+RUN groupadd -g 10001 bigtai && useradd -u 10001 -g bigtai -m -s /bin/bash bigtai
 
-COPY --chown=bigtangle:bigtangle layer0-server/target/layer0-server-${BIGTANGLEVERSION}-exec.jar /app/app.jar
+COPY --chown=bigtai:bigtai layer0-server/target/layer0-server-${BIG_AI_VERSION}-exec.jar /app/app.jar
 
 ENV APP_MODULE=layer0-server
 
-USER bigtangle
+USER bigtai
 
 EXPOSE 8088
 

@@ -99,7 +99,7 @@ import net.bigtai.core.Coin;
 import net.bigtai.params.NetworkParameters;
 
 // amount of native BIG token (in smallest units)
-Coin amount = Coin.valueOf(amountValue, NetworkParameters.BIGTANGLE_TOKENID);
+Coin amount = Coin.valueOf(amountValue, NetworkParameters.BIGT_AI_TOKENID);
 
 // EC wallet -> PQ key
 List<Transaction> txs = ecWallet.pay(null, pqKey, amount, "migrate to PQ");
@@ -138,7 +138,7 @@ public void migrateEcToPq(NetworkParameters params, String serverUrl, String ecP
     PQKey pqKey = PQKey.createNew();
 
     // 3. Migrate a specific amount of BIG token
-    Coin amount = Coin.valueOf(1000, NetworkParameters.BIGTANGLE_TOKENID);
+    Coin amount = Coin.valueOf(1000, NetworkParameters.BIGT_AI_TOKENID);
     ecWallet.pay(null, pqKey, amount, "migrate to PQ");
 
     System.out.println("Migrated " + amount + " to " + pqKey.toAddress(params).toHex());

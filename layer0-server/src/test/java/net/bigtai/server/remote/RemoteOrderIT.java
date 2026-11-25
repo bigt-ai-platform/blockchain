@@ -215,7 +215,7 @@ public class RemoteOrderIT extends RemoteTestBase {
         // BC (the CNY-based pairs are covered by testCnyBasedTradePairs).
         PQKey issuer = cnyKey();
         final String tokenId = cnyTokenPub();
-        final String baseToken = NetworkParameters.BIGTANGLE_TOKENID_STRING;
+        final String baseToken = NetworkParameters.BIGT_AI_TOKENID_STRING;
         List<PQKey> buyerKeys = new ArrayList<>();
         for (int i = 0; i < orderCount; i++)
             buyerKeys.add(PQKey.createNew());
@@ -374,7 +374,7 @@ public class RemoteOrderIT extends RemoteTestBase {
         BigInteger issuerTokens = tokenBalance(issuer, tokenId);
         log.info("Issuer holding {} of the reusable {} token after trading", issuerTokens, ORDER_TOKEN_NAME);
         for (UTXO u : getBalance(false, issuer)) {
-            if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid()))
+            if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid()))
                 log.info("  issuer BC UTXO: value {} tx {} key {}", u.getValue().getValue(), u.getTxHash(),
                         u.keyAsString());
         }
@@ -612,8 +612,8 @@ public class RemoteOrderIT extends RemoteTestBase {
         final PQKey usdtIssuer = fixedKey(USDT_KEY_SEED);
         final String usdtId = pqKeyHex(USDT_KEY_SEED);
         final PQKey seller = fixedKey(BIG_USDT_SELLER_SEED);
-        final String bigId = NetworkParameters.BIGTANGLE_TOKENID_STRING;
-        final int bigDecimals = NetworkParameters.BIGTANGLE_DECIMAL;
+        final String bigId = NetworkParameters.BIGT_AI_TOKENID_STRING;
+        final int bigDecimals = NetworkParameters.BIGT_AI_DECIMAL;
 
         int scale = bigDecimals + networkParameters.getOrderPriceShift(usdtId);
         long raw = rawPrice(BIG_USDT_PRICE, BIG_USDT_AMOUNT, scale);
@@ -916,7 +916,7 @@ public class RemoteOrderIT extends RemoteTestBase {
     private BigInteger bigAt(String url, PQKey key) throws Exception {
         BigInteger sum = BigInteger.ZERO;
         for (UTXO u : balanceAt(url, key)) {
-            if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid()))
+            if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid()))
                 sum = sum.add(u.getValue().getValue());
         }
         return sum;
@@ -947,7 +947,7 @@ public class RemoteOrderIT extends RemoteTestBase {
         UTXO best = null;
         BigInteger threshold = BigInteger.valueOf(min);
         for (UTXO u : balanceAt(url, key)) {
-            if (!Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid()))
+            if (!Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid()))
                 continue;
             BigInteger value = u.getValue().getValue();
             if (value.compareTo(threshold) < 0)
@@ -1289,7 +1289,7 @@ public class RemoteOrderIT extends RemoteTestBase {
     private BigInteger totalBc(PQKey key) throws Exception {
         BigInteger sum = BigInteger.ZERO;
         for (UTXO u : getBalance(false, key)) {
-            if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid()))
+            if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid()))
                 sum = sum.add(u.getValue().getValue());
         }
         return sum;
@@ -1376,7 +1376,7 @@ public class RemoteOrderIT extends RemoteTestBase {
     private void awaitSpendable(Wallet w, String tokenId, BigInteger needed) throws Exception {
         // A BIG offer pays the order fee from the same BIG UTXO it sells; every
         // other offer needs a separate BC UTXO for the fee transaction.
-        boolean bigOffer = NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenId);
+        boolean bigOffer = NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenId);
         BigInteger tokenNeed = bigOffer ? needed.add(Coin.FEE_DEFAULT.getValue()) : needed;
         for (int i = 0; i < 90; i++) {
             BigInteger tokens = BigInteger.ZERO;
@@ -1384,7 +1384,7 @@ public class RemoteOrderIT extends RemoteTestBase {
             for (FreeStandingTransactionOutput candidate : w.calculateAllSpendCandidates(null, false)) {
                 if (tokenId.equals(candidate.getUTXO().getTokenId()))
                     tokens = tokens.add(candidate.getValue().getValue());
-                else if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, candidate.getUTXO().getTokenidBuf()))
+                else if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, candidate.getUTXO().getTokenidBuf()))
                     bc = bc.add(candidate.getValue().getValue());
             }
             if (tokens.compareTo(tokenNeed) >= 0
@@ -1446,13 +1446,13 @@ public class RemoteOrderIT extends RemoteTestBase {
         ensureL1WalletBig(sendTotal);
         List<FreeStandingTransactionOutput> bigUtxos = new ArrayList<>();
         for (FreeStandingTransactionOutput candidate : wallet.calculateAllSpendCandidates(null, false)) {
-            if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, candidate.getUTXO().getTokenidBuf()))
+            if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, candidate.getUTXO().getTokenidBuf()))
                 bigUtxos.add(candidate);
         }
-        Coin need = new Coin(sendTotal, NetworkParameters.BIGTANGLE_TOKENID);
+        Coin need = new Coin(sendTotal, NetworkParameters.BIGT_AI_TOKENID);
         Transaction tx = new Transaction(networkParameters);
         tx.setVersion(PQConstants.TX_PQ_VERSION);
-        Coin total = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
+        Coin total = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
         for (FreeStandingTransactionOutput candidate : bigUtxos) {
             tx.addInput(candidate.getUTXO().getBlockHash(), candidate);
             tx.getInputs().get(tx.getInputs().size() - 1).getOutpoint().connectedOutput = candidate;
@@ -1465,7 +1465,7 @@ public class RemoteOrderIT extends RemoteTestBase {
             throw new InsufficientMoneyException(need + " outputs size= " + bigUtxos.size());
         for (int i = 0; i < beneficiaries.size(); i++) {
             tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx,
-                    new Coin(values.get(i), NetworkParameters.BIGTANGLE_TOKENID), beneficiaries.get(i)));
+                    new Coin(values.get(i), NetworkParameters.BIGT_AI_TOKENID), beneficiaries.get(i)));
         }
         if (change.getValue().signum() > 0) {
             tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, change,

@@ -183,12 +183,12 @@ public class DirectExchangeTest extends AbstractIntegrationTest {
 		List<FreeStandingTransactionOutput> coinList = wallet.calculateAllSpendCandidates(null, false);
 		List<FreeStandingTransactionOutput> bigUtxos = new ArrayList<>();
 		for (FreeStandingTransactionOutput co : coinList) {
-			if (java.util.Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, co.getUTXO().getTokenidBuf())) {
+			if (java.util.Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, co.getUTXO().getTokenidBuf())) {
 				bigUtxos.add(co);
 			}
 		}
-		Coin total = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
-		Coin totalSend = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin total = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
+		Coin totalSend = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
 		Transaction tx = new Transaction(networkParameters);
 		for (int i = 0; i < 3; i++) {
 			tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, Coin.COIN, outKeys.get(i)));
@@ -221,7 +221,7 @@ public class DirectExchangeTest extends AbstractIntegrationTest {
 		for (UTXO utxo : balance) {
 
 			assertTrue(utxo.getValue().getValue()
-					.equals(NetworkParameters.BigtangleCoinTotal
+					.equals(NetworkParameters.BigtaiCoinTotal
 							.subtract(Coin.COIN.getValue().multiply(BigInteger.valueOf(3)))
 							.subtract(Coin.FEE_DEFAULT.getValue())));
 
@@ -249,12 +249,12 @@ public class DirectExchangeTest extends AbstractIntegrationTest {
 		List<FreeStandingTransactionOutput> coinList = wallet.calculateAllSpendCandidates(null, false);
 		List<FreeStandingTransactionOutput> bigUtxos = new ArrayList<>();
 		for (FreeStandingTransactionOutput co : coinList) {
-			if (java.util.Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, co.getUTXO().getTokenidBuf())) {
+			if (java.util.Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, co.getUTXO().getTokenidBuf())) {
 				bigUtxos.add(co);
 			}
 		}
-		Coin total = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
-		Coin totalSend = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin total = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
+		Coin totalSend = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
 		Transaction tx = new Transaction(networkParameters);
 		for (int i = 0; i < 3; i++) {
 			tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, Coin.COIN, outKeys.get(i)));
@@ -335,7 +335,7 @@ public class DirectExchangeTest extends AbstractIntegrationTest {
 
 	// Pay BIG
 	public void payToken(PQKey outKey, Wallet wallet) throws Exception {
-		payToken(100, outKey, NetworkParameters.BIGTANGLE_TOKENID, wallet);
+		payToken(100, outKey, NetworkParameters.BIGT_AI_TOKENID, wallet);
 	}
 
 	public void payToken(int amount, PQKey outKey, byte[] tokenbuf, Wallet wallet) throws Exception {
@@ -409,7 +409,7 @@ public class DirectExchangeTest extends AbstractIntegrationTest {
 
 		Address destination = Address.fromBase58(networkParameters, "1NWN57peHapmeNq1ndDeJnjwPmC56Z6x8j");
 
-		Coin amount = Coin.valueOf(2, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin amount = Coin.valueOf(2, NetworkParameters.BIGT_AI_TOKENID);
 
 		List<Block> rollingBlock = wrapTransactions(wallet.pay(null, destination.toString(), amount, ""));
 

@@ -39,7 +39,7 @@
 # Keep POS_VALIDATOR_KEY secret. The pubkey/address are public.
 #
 # Env overrides:
-#   VALIDATOR_DIR       default ~/.bigtangle/validators
+#   VALIDATOR_DIR       default ~/.bigtai/validators
 #   TOOL_IMAGE          layer0-server image providing ValidatorKeyTool
 #                       (default: newest numeric local layer0-server tag)
 #   IMAGE_TAG           used to pull the tool image when TOOL_IMAGE is unset
@@ -58,7 +58,7 @@ PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "${PROD_DIR}/../.." && pwd)"
 FUND_HELPER="${PROD_DIR}/prod-social-fund.sh"
 
-VALIDATOR_DIR="${VALIDATOR_DIR:-${HOME}/.bigtangle/validators}"
+VALIDATOR_DIR="${VALIDATOR_DIR:-${HOME}/.bigtai/validators}"
 TOOL_IMAGE="${TOOL_IMAGE:-}"
 IMAGE_TAG="${IMAGE_TAG:-}"
 API_KEY="${API_KEY:-${SERVER_APIKEY:-}}"

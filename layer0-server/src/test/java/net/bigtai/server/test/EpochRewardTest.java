@@ -88,7 +88,7 @@ public class EpochRewardTest extends AbstractIntegrationTest {
         for (net.bigtai.core.Transaction tx : rewardTxs) {
             for (net.bigtai.core.TransactionOutput out : tx.getOutputs()) {
                 if (java.util.Arrays.equals(
-                        NetworkParameters.BIGTANGLE_TOKENID,
+                        NetworkParameters.BIGT_AI_TOKENID,
                         out.getValue().getTokenid())) {
                     bigOutputs++;
                     totalOutput += out.getValue().getValue().longValue();

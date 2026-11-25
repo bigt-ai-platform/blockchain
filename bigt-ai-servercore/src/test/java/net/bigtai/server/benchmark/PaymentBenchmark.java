@@ -108,7 +108,7 @@ public class PaymentBenchmark {
                                 .fromHash160(params, recipients.get((clientId + p) % clients).getPubKeyHash())
                                 .toBase58(), BigInteger.ONE);
                     }
-                    w.payToList(null, pmt, NetworkParameters.BIGTANGLE_TOKENID, "bench");
+                    w.payToList(null, pmt, NetworkParameters.BIGT_AI_TOKENID, "bench");
                     totalNs.addAndGet(System.nanoTime() - start);
                     ok.addAndGet(paymentsPerClient);
                 } catch (Exception e) {
@@ -176,7 +176,7 @@ public class PaymentBenchmark {
         if (gor.getOutputs() != null) {
             for (UTXO u : gor.getOutputs()) {
                 if (u.getValue() != null && u.getValue().getTokenid() != null
-                        && Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid())) {
+                        && Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid())) {
                     total += u.getValue().getValue().longValue();
                 }
             }
@@ -225,7 +225,7 @@ public class PaymentBenchmark {
             while (sourceBc(base, params, source) < chunkNeed && System.currentTimeMillis() < chunkDeadline) {
                 Thread.sleep(3000);
             }
-            wallet.payToList(null, pay, NetworkParameters.BIGTANGLE_TOKENID, "bench-fund");
+            wallet.payToList(null, pay, NetworkParameters.BIGT_AI_TOKENID, "bench-fund");
             log.info("  funded clients {}-{} ({} x {} sat)", from, to - 1, pay.size(), amountSat);
             Thread.sleep(4000);
         }

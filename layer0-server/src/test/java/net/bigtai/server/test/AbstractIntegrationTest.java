@@ -357,7 +357,7 @@ public abstract class AbstractIntegrationTest {
 		utxo.setScript(genesisOut.getScriptPubKey());
 		utxo.setAddress(Address.fromHash160(networkParameters, genesisKey.getPubKeyHash()).toBase58());
 		utxo.setBlockHash(genesis.getHash());
-		utxo.setTokenid(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+		utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
 		utxo.setConfirmed(true);
 		utxo.setSpent(false);
 		List<UTXO> utxos = new ArrayList<>();
@@ -436,16 +436,16 @@ public abstract class AbstractIntegrationTest {
 		List<FreeStandingTransactionOutput> coinList = wallet.calculateAllSpendCandidates(null, false);
 		List<FreeStandingTransactionOutput> bigUtxos = new ArrayList<>();
 		for (FreeStandingTransactionOutput co : coinList) {
-			if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, co.getUTXO().getTokenidBuf())) {
+			if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, co.getUTXO().getTokenidBuf())) {
 				bigUtxos.add(co);
 			}
 		}
 		if (bigUtxos.isEmpty()) {
-			throw new InsufficientMoneyException(new Coin(amount, NetworkParameters.BIGTANGLE_TOKENID) + " outputs size= 0");
+			throw new InsufficientMoneyException(new Coin(amount, NetworkParameters.BIGT_AI_TOKENID) + " outputs size= 0");
 		}
-		Coin sendAmount = new Coin(amount, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin sendAmount = new Coin(amount, NetworkParameters.BIGT_AI_TOKENID);
 		Coin required = sendAmount.add(Coin.FEE_DEFAULT);
-		Coin total = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin total = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
 		Transaction tx = new Transaction(networkParameters);
 		tx.setVersion(PQConstants.TX_PQ_VERSION);
 		PQKey walletKey = wallet.walletKeys(null).get(0);
@@ -502,12 +502,12 @@ public abstract class AbstractIntegrationTest {
 		UTXO utxo = new UTXO();
 		utxo.setHash(genesis.getTransactions().get(0).getHash());
 		utxo.setIndex(CONFIRMED_FEE_INDEX.getAndIncrement());
-		utxo.setValue(new Coin(value, NetworkParameters.BIGTANGLE_TOKENID));
+		utxo.setValue(new Coin(value, NetworkParameters.BIGT_AI_TOKENID));
 		utxo.setCoinbase(true);
 		utxo.setScript(genesisOut.getScriptPubKey());
 		utxo.setAddress(Address.fromHash160(networkParameters, key.getPubKeyHash()).toBase58());
 		utxo.setBlockHash(genesis.getHash());
-		utxo.setTokenid(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+		utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
 		utxo.setConfirmed(true);
 		utxo.setSpent(false);
 		store.addUnspentTransactionOutput(new ArrayList<>(java.util.List.of(utxo)));
@@ -701,21 +701,21 @@ public abstract class AbstractIntegrationTest {
 			List<Block> addedBlocks) throws Exception {
 
 		return makeAndConfirmSellOrder(beneficiary, tokenId, sellPrice, sellAmount,
-				NetworkParameters.BIGTANGLE_TOKENID_STRING, addedBlocks);
+				NetworkParameters.BIGT_AI_TOKENID_STRING, addedBlocks);
 	}
 
 	protected Block makeAndConfirmSellOrder(PQKey beneficiary, String tokenId, long sellPrice, long sellAmount,
 			List<Block> addedBlocks) throws Exception {
 
 		Block block = makeSellOrder(beneficiary, tokenId, sellPrice, sellAmount,
-				NetworkParameters.BIGTANGLE_TOKENID_STRING, addedBlocks);
+				NetworkParameters.BIGT_AI_TOKENID_STRING, addedBlocks);
 		makeOrderExecutionAndReward(addedBlocks,block);
 		return block;
 	}
 
 	protected void makeSellOrderNoReward(PQKey beneficiary, String tokenId, long sellPrice, long sellAmount,
 			List<Block> addedBlocks) throws Exception {
-		makeSellOrder(beneficiary, tokenId, sellPrice, sellAmount, NetworkParameters.BIGTANGLE_TOKENID_STRING,
+		makeSellOrder(beneficiary, tokenId, sellPrice, sellAmount, NetworkParameters.BIGT_AI_TOKENID_STRING,
 				addedBlocks);
 		executeOrderAndConfirm(addedBlocks);
 
@@ -765,14 +765,14 @@ public abstract class AbstractIntegrationTest {
 			List<Block> addedBlocks) throws Exception {
 
 		Block block = makeAndConfirmBuyOrder(beneficiary, tokenId, buyPrice, buyAmount,
-				NetworkParameters.BIGTANGLE_TOKENID_STRING, addedBlocks);
+				NetworkParameters.BIGT_AI_TOKENID_STRING, addedBlocks);
 		return block;
 	}
 
 	protected void makeBuyOrderNoReward(PQKey beneficiary, String tokenId, long buyPrice, long buyAmount,
 			List<Block> addedBlocks) throws Exception {
 
-		makeBuyOrder(beneficiary, tokenId, buyPrice, buyAmount, NetworkParameters.BIGTANGLE_TOKENID_STRING,
+		makeBuyOrder(beneficiary, tokenId, buyPrice, buyAmount, NetworkParameters.BIGT_AI_TOKENID_STRING,
 				addedBlocks);
 		executeOrderAndConfirm(addedBlocks);
 
@@ -782,7 +782,7 @@ public abstract class AbstractIntegrationTest {
 			List<Block> addedBlocks) throws Exception {
 
 		Block block = makeBuyOrder(beneficiary, tokenId, buyPrice, buyAmount,
-				NetworkParameters.BIGTANGLE_TOKENID_STRING, addedBlocks);
+				NetworkParameters.BIGT_AI_TOKENID_STRING, addedBlocks);
 		
 		makeOrderExecutionAndReward(addedBlocks,block);
 		return block;
@@ -935,7 +935,7 @@ public abstract class AbstractIntegrationTest {
 		// amounts
 		HashMap<String, Long> currTokenAmounts = getCurrentTokenAmounts();
 		for (Entry<String, Long> origTokenAmount : origTokenAmounts.entrySet()) {
-			if (skipBig && origTokenAmount.getKey().equals(NetworkParameters.BIGTANGLE_TOKENID_STRING))
+			if (skipBig && origTokenAmount.getKey().equals(NetworkParameters.BIGT_AI_TOKENID_STRING))
 				continue;
 
 			assertTrue(currTokenAmounts.containsKey(origTokenAmount.getKey()));
@@ -948,7 +948,7 @@ public abstract class AbstractIntegrationTest {
 			}
 		}
 		for (Entry<String, Long> currTokenAmount : currTokenAmounts.entrySet()) {
-			if (skipBig && currTokenAmount.getKey().equals(NetworkParameters.BIGTANGLE_TOKENID_STRING))
+			if (skipBig && currTokenAmount.getKey().equals(NetworkParameters.BIGT_AI_TOKENID_STRING))
 				continue;
 
 			assertTrue(origTokenAmounts.containsKey(currTokenAmount.getKey()));
@@ -1099,7 +1099,7 @@ public abstract class AbstractIntegrationTest {
 		assert outputScript != null : "UTXO script is null";
 		assert outputScript.isSentToAddress() : "UTXO script is not P2PKH: " + outputScript;
 		TransactionOutput spendableOutput = new FreeStandingTransactionOutput(this.networkParameters, output);
-		Coin amount = Coin.valueOf(2, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin amount = Coin.valueOf(2, NetworkParameters.BIGT_AI_TOKENID);
 		Transaction tx = new Transaction(networkParameters);
 		tx.setVersion(PQConstants.TX_PQ_VERSION);
 		tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx, amount, walletKey));
@@ -1959,12 +1959,12 @@ public abstract class AbstractIntegrationTest {
 		Collections.shuffle(utxos);
 		// long q = 8;
 		for (UTXO utxo : utxos) {
-			if (!NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(utxo.getTokenId())
+			if (!NetworkParameters.BIGT_AI_TOKENID_STRING.equals(utxo.getTokenId())
 					&& utxo.getValue().isGreaterThan(Coin.ZERO)) {
 				wallet.setServerURL(contextRoot);
 				try {
 				Block sellOrder = wrapTransaction(wallet.sellOrder(null, utxo.getTokenId(), 100, 1000, null, null,
-						NetworkParameters.BIGTANGLE_TOKENID_STRING, true));
+						NetworkParameters.BIGT_AI_TOKENID_STRING, true));
 				blocksAddedAll.add(sellOrder);
 
 				} catch (InsufficientMoneyException e) {
@@ -2014,12 +2014,12 @@ public abstract class AbstractIntegrationTest {
 
 	public void buy(OrderRecord orderRecord, List<Block> blocksAddedAll) throws Exception {
 
-		if (!NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(orderRecord.getOfferTokenid())) {
+		if (!NetworkParameters.BIGT_AI_TOKENID_STRING.equals(orderRecord.getOfferTokenid())) {
 			// sell order and make buy
 			long price = orderRecord.getTargetValue() / orderRecord.getOfferValue();
 
 			Block buyOrder = wrapTransaction(wallet.buyOrder(null, orderRecord.getOfferTokenid(), price, orderRecord.getOfferValue(),
-					null, null, NetworkParameters.BIGTANGLE_TOKENID_STRING, false));
+					null, null, NetworkParameters.BIGT_AI_TOKENID_STRING, false));
 			blocksAddedAll.add(buyOrder);
 			// makeOrderExecutionAndReward(blocksAddedAll);
 

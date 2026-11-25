@@ -10,7 +10,7 @@ import net.bigtai.utils.Json;
 import net.bigtai.utils.OkHttp3Util;
 
 /**
- * Client for a {@code bigtangle-seeds} discovery registry.
+ * Client for a {@code bigt-ai-seeds} discovery registry.
  *
  * <p>DNS/registry is only a <em>bootstrap</em>: the node queries the registry
  * for the live node URLs of its own chain, then health-checks and ranks those

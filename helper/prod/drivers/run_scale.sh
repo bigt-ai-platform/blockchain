@@ -9,7 +9,7 @@ W=/tmp/opencode
 echo "== SCALE N=$N start $(date +%T)"
 for i in $(seq 0 4); do timeout 15 docker rm -f bt4-node-node-$i-server >/dev/null 2>&1 || true; done
 sleep 2
-for i in $(seq 0 4); do timeout 25 docker exec test-bigtangle-postgres psql -U root -d postgres -c "DROP DATABASE IF EXISTS bt4_$i;" >/dev/null 2>&1 || true; done
+for i in $(seq 0 4); do timeout 25 docker exec test-bigtai-postgres psql -U root -d postgres -c "DROP DATABASE IF EXISTS bt4_$i;" >/dev/null 2>&1 || true; done
 IMAGE=ghcr.io/bigt-ai-platform/layer0-server:bench NNODES=$N timeout 380 bash /config/git/blockchain/helper/prod/testnodes.sh up || exit 1
 IMAGE=ghcr.io/bigt-ai-platform/layer0-server:bench NNODES=$N timeout 650 bash /config/git/blockchain/helper/prod/testnodes.sh stake >/dev/null 2>&1 || exit 1
 cl=0

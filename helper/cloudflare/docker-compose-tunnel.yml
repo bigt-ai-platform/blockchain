@@ -3,10 +3,10 @@ networks:
     driver: bridge
 
 services:
-  test-bigtangle-postgres:
+  test-bigtai-postgres:
     image: postgres:16
-    container_name: test-bigtangle-postgres
-    hostname: test-bigtangle-postgres
+    container_name: test-bigtai-postgres
+    hostname: test-bigtai-postgres
     networks:
       - bigt-ai-bridged-network
     ports:
@@ -16,7 +16,7 @@ services:
       POSTGRES_PASSWORD: test1234
       POSTGRES_DB: info
     volumes:
-      - /data/vm/test-bigtangle-postgres/var/lib/postgresql/data:/var/lib/postgresql/data
+      - /data/vm/test-bigtai-postgres/var/lib/postgresql/data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U root -d info"]
       interval: 5s
@@ -38,7 +38,7 @@ services:
       DB_PORT: 5432
       SERVER_PORT: 18089
       DB_NAME: info
-      DB_HOSTNAME: test-bigtangle-postgres
+      DB_HOSTNAME: test-bigtai-postgres
       SERVER_REQUESTER: http://test-bigtangle:18089
       REQUESTER: http://test-bigtangle:18089
       SERVICE_CHAINLENGTH: "false"
@@ -46,7 +46,7 @@ services:
       SERVER_NET: Test
       SSL: "false"
     depends_on:
-      - test-bigtangle-postgres
+      - test-bigtai-postgres
     restart: always
 
   cloudflared:

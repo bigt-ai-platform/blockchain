@@ -64,7 +64,7 @@ case "$keytype" in
     *) die "wallet keyType=$keytype — only PQ wallets / PQ-SEED keystores supported" ;;
 esac
 
-# 1 BIG = 10^6 satoshis (NetworkParameters.BIGTANGLE_DECIMAL).
+# 1 BIG = 10^6 satoshis (NetworkParameters.BIGT_AI_DECIMAL).
 AMOUNT_SAT="$(python3 -c "print(int($AMOUNT_BIG) * 10**6)")"
 log "wallet=$WALLET amount=${AMOUNT_BIG} BIG = ${AMOUNT_SAT} sat"
 log "L0=$L0_URL"

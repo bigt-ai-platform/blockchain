@@ -77,7 +77,7 @@ http_post() { # $1=path  $2=json-body
 }
 
 # ---- Database --------------------------------------------------------------
-PG_CONTAINER="${PG_CONTAINER:-test-bigtangle-postgres}"
+PG_CONTAINER="${PG_CONTAINER:-test-bigtai-postgres}"
 _pg() { # psql wrapper: local client when present, else exec into the DB container
     if command -v psql >/dev/null 2>&1; then
         PGPASSWORD="${DB_PASSWORD}" psql -h "${DB_HOSTNAME}" -p "${DB_PORT}" -U "${DB_USERNAME}" "$@"
@@ -187,7 +187,7 @@ try:
     d = json.load(sys.stdin)
 except Exception:
     print(0); sys.exit(0)
-# tokenid is the byte[] serialized as base64: BIGTANGLE_TOKENID = {0xbc} ->
+# tokenid is the byte[] serialized as base64: BIGT_AI_TOKENID = {0xbc} ->
 # base64 "vA==". Match the decoded bytes (same source as the wallet/prodsim).
 want = b"\xbc"
 total = 0

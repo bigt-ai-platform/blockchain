@@ -367,7 +367,7 @@ public class GenesisPayoutTool {
             if (bal.getOutputs() == null) continue;
             for (UTXO u : bal.getOutputs()) {
                 if (u == null || u.getValue() == null || u.isSpent() || !u.isConfirmed()) continue;
-                if (!java.util.Arrays.equals(u.getValue().getTokenid(), NetworkParameters.BIGTANGLE_TOKENID))
+                if (!java.util.Arrays.equals(u.getValue().getTokenid(), NetworkParameters.BIGT_AI_TOKENID))
                     continue;
                 if (u.getAddress() == null || u.getAddress().isEmpty()) continue;
                 String k;
@@ -431,7 +431,7 @@ public class GenesisPayoutTool {
         System.out.println("CHANGE_SAT=" + genesisValue().subtract(sum).subtract(fees));
         if (sum.add(fees).compareTo(genesisValue()) > 0) {
             System.err.println("ABORT: CSV sum + fees exceeds the genesis value — "
-                    + "trim the CSV to fit BigtangleCoinTotal");
+                    + "trim the CSV to fit BigtaiCoinTotal");
             System.exit(2);
         }
         Block g = localGenesis();
@@ -532,11 +532,11 @@ public class GenesisPayoutTool {
         for (UtilGeneseBlock.GenesisOutput r : batchRows) {
             Script s = rowScript(params, r);
             tx.addOutput(new TransactionOutput(params, tx,
-                    new Coin(r.amount, NetworkParameters.BIGTANGLE_TOKENID), s.getProgram()));
+                    new Coin(r.amount, NetworkParameters.BIGT_AI_TOKENID), s.getProgram()));
         }
         if (change.signum() > 0) {
             tx.addOutput(new TransactionOutput(params, tx,
-                    new Coin(change, NetworkParameters.BIGTANGLE_TOKENID), multisigScript.getProgram()));
+                    new Coin(change, NetworkParameters.BIGT_AI_TOKENID), multisigScript.getProgram()));
         }
         // 2-of-3, signatures ordered by genesisPub position (CHECKMULTISIG is
         // order-sensitive) — same pattern as BridgeService.signVaultRelease.

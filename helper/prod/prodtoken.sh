@@ -5,13 +5,13 @@
 # Mirrors WalletService.searchTotalNoSave(): sums the raw UTXO value per
 # address, then formats each total using the token decimals the same way
 #   new BigDecimal(MonetaryFormat.FIAT.format(total, decimals).trim())
-# does (BIGTANGLE_DECIMAL = 6, minDecimals 0, trailing zeros trimmed).
+# does (BIGT_AI_DECIMAL = 6, minDecimals 0, trailing zeros trimmed).
 #
 # The prod node's outputsOfTokenid API cannot return the full UTXO set for
 # "bc" (~2.8M outputs): Jackson blows its 2GB response limit while serializing
 # (errorcode 100). So instead of the API this script aggregates directly in
 # the node's MySQL database (the deployed node exposes it via docker, e.g.
-# container bigtangle-mysql). coinvalue is BigInteger.toByteArray() (signed
+# container bigtai-mysql). coinvalue is BigInteger.toByteArray() (signed
 # big-endian); bc values never exceed 8 bytes so CONV(HEX(coinvalue),16,10)
 # decodes them exactly.
 #
@@ -21,18 +21,18 @@
 #   SSH_HOST        node host, default p.bigtangle.org (s1001)
 #   SSH_USER        default root
 #   SSH_KEY         default ~/.ssh/id_rsa
-#   MYSQL_CONTAINER docker mysql container, default bigtangle-mysql
+#   MYSQL_CONTAINER docker mysql container, default bigtai-mysql
 #   MYSQL_USER      default root
 #   MYSQL_PASSWORD  default test1234
 #   DB_NAME         default info
-#   DECIMALS        token decimals, default 6 (BIGTANGLE_DECIMAL)
+#   DECIMALS        token decimals, default 6 (BIGT_AI_DECIMAL)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SSH_HOST="${SSH_HOST:-p.bigtangle.org}"
 SSH_USER="${SSH_USER:-root}"
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_rsa}"
-MYSQL_CONTAINER="${MYSQL_CONTAINER:-bigtangle-mysql}"
+MYSQL_CONTAINER="${MYSQL_CONTAINER:-bigtai-mysql}"
 MYSQL_USER="${MYSQL_USER:-root}"
 MYSQL_PASSWORD="${MYSQL_PASSWORD:-test1234}"
 DB_NAME="${DB_NAME:-info}"

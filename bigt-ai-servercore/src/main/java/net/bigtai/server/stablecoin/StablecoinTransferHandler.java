@@ -72,7 +72,7 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
         NetworkParameters params = ctx.base().getNetworkParameters();
         final long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
         ScrollablePolicyLookup lookup = tokenid -> {
-            if (NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenid)) {
+            if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
                 // Native BIG is never a stablecoin; avoid a policy query on the
                 // hot path for ordinary fee payments/transfers.
                 return null;
@@ -134,7 +134,7 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
             return true;
         }
         ScrollablePolicyLookup lookup = tokenid -> {
-            if (NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenid)) {
+            if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
                 return null;
             }
             StablecoinPolicySupport.ActivePolicy active =
@@ -161,7 +161,7 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
                     continue;
                 }
                 String tokenid = Utils.HEX.encode(out.getValue().getTokenid());
-                if (NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenid)) {
+                if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
                     continue;
                 }
                 StablecoinPolicySupport.ActivePolicy active =
@@ -263,7 +263,7 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
     private static StablecoinPolicy policy(BlockStoreInterface store, String tokenid,
             Map<String, Token> tokenCache, Map<String, StablecoinPolicy> policyCache)
             throws BlockStoreException {
-        if (NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenid)) {
+        if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
             // Native BIG is never a stablecoin; skip the token lookup on the
             // mempool hot path for ordinary fee payments.
             return null;

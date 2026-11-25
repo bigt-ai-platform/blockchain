@@ -730,7 +730,7 @@ start_one() { # $1=host-index
     local bridge_env=""
     local bootstrap_env=""
     # ── L1 genesis bootstrap: part of the GENESIS HASH ───────────────────
-    # BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB/_SAT feed UtilGeneseBlock for a chain
+    # BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB/_SAT feed UtilGeneseBlock for a chain
     # that does not mint BIG in genesis, so the genesis block hash depends on
     # them. A node started without them advertises a DIFFERENT genesis to P2P
     # and every handshake dies with "genesis hash mismatch" — no peers, so
@@ -739,8 +739,8 @@ start_one() { # $1=host-index
     # Precedence: explicit env → this container's live value → a peer's.
     local boot_pub="${L1_BOOTSTRAP_PUBKEYS:-}" boot_sat="${L1_BOOTSTRAP_SAT:-}"
     local live_boot_pub live_boot_sat pi ph pc peer_pub
-    live_boot_pub="$(live_env_value "$host" "$CONTAINER" BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB)" || true
-    live_boot_sat="$(live_env_value "$host" "$CONTAINER" BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT)" || true
+    live_boot_pub="$(live_env_value "$host" "$CONTAINER" BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB)" || true
+    live_boot_sat="$(live_env_value "$host" "$CONTAINER" BIGT_AI_GENESIS_L1_BOOTSTRAP_SAT)" || true
     if [ -z "$boot_pub" ] && [ -n "$live_boot_pub" ]; then
         boot_pub="$live_boot_pub"
         log "${host} (${adv}): inherited L1 genesis bootstrap from live container"
@@ -752,10 +752,10 @@ start_one() { # $1=host-index
         for pi in "${!HOSTS[@]}"; do
             [ "$pi" = "$idx" ] && continue
             ph="${HOSTS[$pi]}"; pc="${SCNames[$pi]}"
-            peer_pub="$(live_env_value "$ph" "$pc" BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB)" || true
+            peer_pub="$(live_env_value "$ph" "$pc" BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB)" || true
             [ -n "$peer_pub" ] || continue
             boot_pub="$peer_pub"
-            boot_sat="$(live_env_value "$ph" "$pc" BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT)" || true
+            boot_sat="$(live_env_value "$ph" "$pc" BIGT_AI_GENESIS_L1_BOOTSTRAP_SAT)" || true
             if [ -z "$boot_sat" ]; then boot_sat=33000000000; fi
             log "${host} (${adv}): inherited L1 genesis bootstrap from ${pc} on ${ph} (must match the mesh's genesis hash)"
             break
@@ -766,14 +766,14 @@ start_one() { # $1=host-index
             for pi in "${!HOSTS[@]}"; do
                 [ "$pi" = "$idx" ] && continue
                 ph="${HOSTS[$pi]}"; pc="${SCNames[$pi]}"
-                peer_pub="$(live_env_value "$ph" "$pc" BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB)" || true
+                peer_pub="$(live_env_value "$ph" "$pc" BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB)" || true
                 [ -n "$peer_pub" ] || continue
                 if [ "$peer_pub" != "$boot_pub" ]; then
                     die "${host} (${adv}): L1 genesis bootstrap differs from ${pc} on ${ph} — that is a different genesis hash and would cut this node off P2P. Unset L1_BOOTSTRAP_PUBKEYS to inherit it, or set ALLOW_GENESIS_CHANGE=true for a deliberate chain reset."
                 fi
             done
         fi
-        bootstrap_env="-e BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB='${boot_pub}' -e BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT='${boot_sat}'"
+        bootstrap_env="-e BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB='${boot_pub}' -e BIGT_AI_GENESIS_L1_BOOTSTRAP_SAT='${boot_sat}'"
         log "${host} (${adv}): L1 genesis bootstrap output for ${#boot_pub} bytes of pubkey config"
     else
         log "WARN ${host} (${adv}): no L1 genesis bootstrap configured and no peer advertises one — if the mesh has one, this node will advertise a different genesis hash and every P2P handshake will fail (genesis hash mismatch)"
@@ -931,9 +931,9 @@ capture_live_genesis_bootstrap() {
     [ "${ALLOW_GENESIS_CHANGE:-false}" = "true" ] && return 0
     local i pub sat
     for i in "${!HOSTS[@]}"; do
-        pub="$(live_env_value "${HOSTS[$i]}" "${SCNames[$i]}" BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB)" || true
+        pub="$(live_env_value "${HOSTS[$i]}" "${SCNames[$i]}" BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB)" || true
         [ -n "$pub" ] || continue
-        sat="$(live_env_value "${HOSTS[$i]}" "${SCNames[$i]}" BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT)" || true
+        sat="$(live_env_value "${HOSTS[$i]}" "${SCNames[$i]}" BIGT_AI_GENESIS_L1_BOOTSTRAP_SAT)" || true
         L1_BOOTSTRAP_PUBKEYS="$pub"
         L1_BOOTSTRAP_SAT="${sat:-33000000000}"
         log "reset: preserving the live L1 genesis bootstrap from ${SCNames[$i]} on ${HOSTS[$i]} (the genesis hash would change without it)"

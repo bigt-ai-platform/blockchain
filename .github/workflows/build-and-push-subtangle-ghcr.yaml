@@ -12,7 +12,7 @@ env:
   DOCKERHUB_IMAGE_NAME: ${{ vars.DOCKERHUB_REPOSITORY }}
 
 jobs:
-  bigtangle-subtangle-container-ghcr:
+  bigt-ai-subtangle-container-ghcr:
     if: github.repository == 'bigt-ai-platform/blockchain'
     runs-on: ubuntu-latest
     permissions:
@@ -69,9 +69,9 @@ jobs:
           images: |
             ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_IMAGE_NAME }}
           tags: |
-            type=raw,value=bigtangle-subtangle-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
-            type=raw,value=bigtangle-subtangle-${{ steps.branch.outputs.branch_name }}-latest
-            type=sha,enable=true,priority=100,prefix=bigtangle-subtangle:,suffix=,format=long
+            type=raw,value=bigt-ai-subtangle-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
+            type=raw,value=bigt-ai-subtangle-${{ steps.branch.outputs.branch_name }}-latest
+            type=sha,enable=true,priority=100,prefix=bigt-ai-subtangle:,suffix=,format=long
 
       - name: Prepare Docker Hub tags
         id: dh-tags
@@ -79,8 +79,8 @@ jobs:
         shell: bash
         run: |
           TAGS=$(cat <<EOF
-          ${{ env.DOCKERHUB_REGISTRY }}/${{ env.DOCKERHUB_IMAGE_NAME }}:bigtangle-subtangle-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
-          ${{ env.DOCKERHUB_REGISTRY }}/${{ env.DOCKERHUB_IMAGE_NAME }}:bigtangle-subtangle-${{ steps.branch.outputs.branch_name }}-latest
+          ${{ env.DOCKERHUB_REGISTRY }}/${{ env.DOCKERHUB_IMAGE_NAME }}:bigt-ai-subtangle-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
+          ${{ env.DOCKERHUB_REGISTRY }}/${{ env.DOCKERHUB_IMAGE_NAME }}:bigt-ai-subtangle-${{ steps.branch.outputs.branch_name }}-latest
           EOF
           )
           echo "tags<<TAGS_EOF" >> "$GITHUB_OUTPUT"
@@ -93,7 +93,7 @@ jobs:
         with:
           context: .
           push: ${{ github.event_name != 'pull_request' }}
-          file: ./helper/bigtangle-subtangle/Dockerfile
+          file: ./helper/bigt-ai-subtangle/Dockerfile
           tags: |
             ${{ steps.meta.outputs.tags }}
             ${{ steps.dh-tags.outputs.tags }}

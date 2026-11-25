@@ -45,7 +45,7 @@ x-common-server: &common-server
     # Validators are funded IN GENESIS (the shared distribution CSV), so every
     # node derives the same funded genesis and stake blocks apply cross-node.
     # The /fundAddresses faucet has been removed.
-    BIGTANGLE_GENESIS_CSV: /genesis/GenesisOutput.csv
+    BIGT_AI_GENESIS_CSV: /genesis/GenesisOutput.csv
 
 services:
 

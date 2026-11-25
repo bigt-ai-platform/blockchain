@@ -14,7 +14,7 @@ cycle () { # $1=N  $2=tag
   local N=$1 TAG=$2
   echo "== CYCLE N=$N $(date +%T)" | tee -a $SUM
   for i in $(seq 0 4); do timeout 15 docker rm -f bt4-node-node-$i-server >/dev/null 2>&1 || true; done; sleep 2
-  for i in $(seq 0 4); do timeout 25 docker exec test-bigtangle-postgres psql -U root -d postgres -c "DROP DATABASE IF EXISTS bt4_$i;" >/dev/null 2>&1 || true; done
+  for i in $(seq 0 4); do timeout 25 docker exec test-bigtai-postgres psql -U root -d postgres -c "DROP DATABASE IF EXISTS bt4_$i;" >/dev/null 2>&1 || true; done
   IMAGE=ghcr.io/bigt-ai-platform/layer0-server:bench NNODES=$N timeout 380 bash $T up || { echo "UP_FAIL N=$N" | tee -a $SUM; return; }
   IMAGE=ghcr.io/bigt-ai-platform/layer0-server:bench NNODES=$N timeout 700 bash $T stake >/dev/null 2>&1
   cl=0; for k in $(seq 1 14); do sleep 25; cl=$(curl -s -m 4 -X POST http://127.0.0.1:8281/getChainNumber -H 'Content-Type: application/json' -d '{}' | python3 -c 'import sys,json; print((json.load(sys.stdin).get("txReward") or {}).get("chainLength") or 0)' 2>/dev/null); [ "${cl:-0}" -ge 18 ] && break; done
@@ -52,7 +52,7 @@ for round in 1 2; do
   ( IMAGE=ghcr.io/bigt-ai-platform/layer0-server:bench NNODES=5 timeout 900 bash $T join 4 ) >> $W/joinstorm.log 2>&1
   sleep 60
   cl_after=$(curl -s -m 4 -X POST http://127.0.0.1:8281/getChainNumber -H 'Content-Type: application/json' -d '{}' | python3 -c 'import sys,json; print((json.load(sys.stdin).get("txReward") or {}).get("chainLength") or 0)' 2>/dev/null)
-  snap=$(docker exec test-bigtangle-postgres psql -U root -d bt4_0 -tAc "select count(*) from pos_state where service='posvalidators' and value::text <> ''" 2>/dev/null)
+  snap=$(docker exec test-bigtai-postgres psql -U root -d bt4_0 -tAc "select count(*) from pos_state where service='posvalidators' and value::text <> ''" 2>/dev/null)
   vals=$(NNODES=5 bash $T status 2>/dev/null | grep -oE "validators=[0-9]+" | head -1)
   echo "STORM round=$round cl $cl_before -> $cl_after | snapshots=$snap | $vals" | tee -a $SUM
 done

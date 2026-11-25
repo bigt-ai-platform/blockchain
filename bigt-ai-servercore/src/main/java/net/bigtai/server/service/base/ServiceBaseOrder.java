@@ -329,7 +329,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			return true;
 		}
 		for (String tokenid : new String[] { order.getOfferTokenid(), order.getTargetTokenid() }) {
-			if (tokenid == null || NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenid)) {
+			if (tokenid == null || NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
 				continue;
 			}
 			StablecoinPolicySupport.ActivePolicy active =

@@ -4,7 +4,7 @@
 # Reads the confirmed, unspent outputs of the legacy PostgreSQL database
 # (table `outputs`, tokenid 'bc') and aggregates them per address. The
 # resulting CSV is consumed by layer-0 genesis creation
-# (UtilGeneseBlock.createGenesis via bigtangle.genesis.csv / BIGTANGLE_GENESIS_CSV).
+# (UtilGeneseBlock.createGenesis via bigtangle.genesis.csv / BIGT_AI_GENESIS_CSV).
 #
 # Usage:
 #   DB_HOST=1.2.3.4 DB_NAME=legacy DB_USER=root DB_PASSWORD=secret ./genesis.sh
@@ -23,7 +23,7 @@ DB_NAME="${DB_NAME:-layer0}"
 TOKENID="${TOKENID:-bc}"
 OUT_CSV="${OUT_CSV:-GenesisOutput.csv}"
 
-# Total BIG supply in satoshis: BigtangleCoinTotal = 10^(11 + 6) = 10^17
+# Total BIG supply in satoshis: BigtaiCoinTotal = 10^(11 + 6) = 10^17
 TOTAL_SUPPLY="${TOTAL_SUPPLY:-100000000000000000}"
 
 psql_cmd() {
@@ -75,4 +75,4 @@ if [ "${sum}" != "${TOTAL_SUPPLY}" ]; then
     exit 1
 fi
 
-echo "OK: total matches BigtangleCoinTotal (${TOTAL_SUPPLY})."
+echo "OK: total matches BigtaiCoinTotal (${TOTAL_SUPPLY})."

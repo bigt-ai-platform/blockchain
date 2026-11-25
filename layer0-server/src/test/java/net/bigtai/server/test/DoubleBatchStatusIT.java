@@ -55,7 +55,7 @@ public class DoubleBatchStatusIT extends AbstractIntegrationTest {
 		List<FreeStandingTransactionOutput> candidates = wallet.calculateAllSpendCandidates(null, false);
 		FreeStandingTransactionOutput coin = null;
 		for (FreeStandingTransactionOutput c : candidates) {
-			if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, c.getUTXO().getTokenidBuf())) {
+			if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, c.getUTXO().getTokenidBuf())) {
 				coin = c;
 				break;
 			}
@@ -65,7 +65,7 @@ public class DoubleBatchStatusIT extends AbstractIntegrationTest {
 		String addr = Address.fromHash160(networkParameters, recipient.getPubKeyHash()).toBase58();
 		return wallet.payToListTransaction(null,
 				new HashMap<>(Map.of(addr, BigInteger.valueOf(1000))),
-				NetworkParameters.BIGTANGLE_TOKENID, memo, List.of(coin));
+				NetworkParameters.BIGT_AI_TOKENID, memo, List.of(coin));
 	}
 
 	/**
@@ -192,7 +192,7 @@ public class DoubleBatchStatusIT extends AbstractIntegrationTest {
 		List<FreeStandingTransactionOutput> candidates = wallet.calculateAllSpendCandidates(null, false);
 		FreeStandingTransactionOutput coin = null;
 		for (FreeStandingTransactionOutput c : candidates) {
-			if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, c.getUTXO().getTokenidBuf())) {
+			if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, c.getUTXO().getTokenidBuf())) {
 				coin = c;
 				break;
 			}

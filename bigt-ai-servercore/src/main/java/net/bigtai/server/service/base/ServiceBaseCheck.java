@@ -593,9 +593,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		// add check fee, no big in valueOut, but valueInput contain fee
 		if (!checkFee) {
-			if (valueOut.get(NetworkParameters.BIGTANGLE_TOKENID_STRING) == null) {
-				if (valueInput.get(NetworkParameters.BIGTANGLE_TOKENID_STRING) != null && valueInput
-						.get(NetworkParameters.BIGTANGLE_TOKENID_STRING).compareTo(Coin.FEE_DEFAULT) >= 0) {
+			if (valueOut.get(NetworkParameters.BIGT_AI_TOKENID_STRING) == null) {
+				if (valueInput.get(NetworkParameters.BIGT_AI_TOKENID_STRING) != null && valueInput
+						.get(NetworkParameters.BIGT_AI_TOKENID_STRING).compareTo(Coin.FEE_DEFAULT) >= 0) {
 					checkFee = true;
 				}
 			}
@@ -2146,7 +2146,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				throw new InvalidTransactionDataException("getTokenid is null");
 			return SolidityState.getFailState();
 		}
-		if (currentToken.getToken().getTokenid().equals(NetworkParameters.BIGTANGLE_TOKENID_STRING)) {
+		if (currentToken.getToken().getTokenid().equals(NetworkParameters.BIGT_AI_TOKENID_STRING)) {
 			if (throwExceptions)
 				throw new InvalidTransactionDataException("Not allowed");
 			return SolidityState.getFailState();

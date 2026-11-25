@@ -56,7 +56,7 @@ import net.bigtai.wallet.Wallet;
  */
 public class MeshBm {
     static NetworkParameters params = MainNetParams.get();
-    static final byte[] M_BIG = NetworkParameters.BIGTANGLE_TOKENID;
+    static final byte[] M_BIG = NetworkParameters.BIGT_AI_TOKENID;
 
     /** Deterministic per-wallet key seed: SHA-256 of the 8-byte index, so every
      *  index maps to a UNIQUE wallet (the old MeshBench formula had a period of

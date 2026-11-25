@@ -7,9 +7,9 @@
 # testl1.sh / wallet e2eremote.sh), which talk via `docker exec` or the host
 # port. Set TEST_PG_PORT when 5432 is taken on the host.
 services:
-  test-bigtangle-postgres:
+  test-bigtai-postgres:
     image: postgres:16
-    container_name: test-bigtangle-postgres
+    container_name: test-bigtai-postgres
     network_mode: host
     environment:
       POSTGRES_USER: root
@@ -31,7 +31,7 @@ services:
       -c maintenance_work_mem=256MB
       -c effective_io_concurrency=4
     volumes:
-      - /data/vm/test-bigtangle-postgres/var/lib/postgresql/data:/var/lib/postgresql/data
+      - /data/vm/test-bigtai-postgres/var/lib/postgresql/data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U root -d info"]
       interval: 5s

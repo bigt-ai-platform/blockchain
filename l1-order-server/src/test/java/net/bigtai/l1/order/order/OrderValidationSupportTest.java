@@ -41,7 +41,7 @@ class OrderValidationSupportTest {
 
     @Test
     void versionOneBuyPriceUsesOfferOverTarget() {
-        OrderRecord r = record(NetworkParameters.BIGTANGLE_TOKENID_STRING, 1_000_000, "target", 2_000_000, 2);
+        OrderRecord r = record(NetworkParameters.BIGT_AI_TOKENID_STRING, 1_000_000, "target", 2_000_000, 2);
         OrderOpenInfo info = new OrderOpenInfo();
         info.setVersion(1);
         new OrderValidationSupport(params, null).versionPrice(r, info);
@@ -59,7 +59,7 @@ class OrderValidationSupportTest {
 
     @Test
     void versionTwoPriceIsLeftAlone() {
-        OrderRecord r = record(NetworkParameters.BIGTANGLE_TOKENID_STRING, 20, "target", 10, 2);
+        OrderRecord r = record(NetworkParameters.BIGT_AI_TOKENID_STRING, 20, "target", 10, 2);
         r.setPrice(7L);
         OrderOpenInfo info = new OrderOpenInfo();
         info.setVersion(2);
@@ -83,7 +83,7 @@ class OrderValidationSupportTest {
         info.setTargetValue(2_000_000);
         info.setBeneficiaryPubKey(new byte[0]);
         info.setBeneficiaryAddress("");
-        info.setOrderBaseToken(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+        info.setOrderBaseToken(NetworkParameters.BIGT_AI_TOKENID_STRING);
         info.setValidFromTime(1L);
         info.setValidToTime(2L);
         info.setPrice(0L);

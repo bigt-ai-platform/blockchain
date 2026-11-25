@@ -17,7 +17,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @SpringBootApplication
 @ComponentScan(basePackages = { "net.bigtai" }, excludeFilters = {
 		@ComponentScan.Filter(type = FilterType.REGEX,
-				pattern = "net\\.bigtangle\\.l1\\.(order|ordermatch|prediction)\\..*"),
+				pattern = "net\\.bigtai\\.l1\\.(order|ordermatch|prediction)\\..*"),
 		@ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE,
 				classes = { net.bigtai.server.service.schedule.ScheduleAVGPriceService.class,
 						net.bigtai.layer1.service.AVGPriceService.class,

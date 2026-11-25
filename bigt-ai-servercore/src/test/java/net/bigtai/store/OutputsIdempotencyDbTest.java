@@ -156,12 +156,12 @@ public class OutputsIdempotencyDbTest {
         UTXO utxo = new UTXO();
         utxo.setHash(txHash);
         utxo.setIndex(index);
-        utxo.setValue(new Coin(BigInteger.valueOf(1_000_000L), NetworkParameters.BIGTANGLE_TOKENID));
+        utxo.setValue(new Coin(BigInteger.valueOf(1_000_000L), NetworkParameters.BIGT_AI_TOKENID));
         utxo.setCoinbase(false);
         utxo.setScript(ScriptBuilder.createOutputScript(address));
         utxo.setAddress(address.toBase58());
         utxo.setBlockHash(Sha256Hash.of(("block-" + txHash.toString()).getBytes(StandardCharsets.UTF_8)));
-        utxo.setTokenid(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+        utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
         utxo.setConfirmed(true);
         utxo.setSpent(false);
         utxo.setMinimumsign(1);
@@ -182,7 +182,7 @@ public class OutputsIdempotencyDbTest {
             ps.setNull(6, java.sql.Types.BIGINT);
             ps.setBoolean(7, utxo.isCoinbase());
             ps.setBytes(8, utxo.getBlockHash().getBytes());
-            ps.setString(9, NetworkParameters.BIGTANGLE_TOKENID_STRING);
+            ps.setString(9, NetworkParameters.BIGT_AI_TOKENID_STRING);
             ps.setString(10, utxo.getFromaddress());
             ps.setString(11, utxo.getMemo());
             ps.setBoolean(12, spent);

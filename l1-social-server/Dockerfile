@@ -2,13 +2,13 @@ FROM eclipse-temurin:25-jre-jammy
 
 # Run as an unprivileged user. Container orchestration mounts (config,
 # keystore, logs) must be readable/writable by UID 10001.
-RUN groupadd -g 10001 bigtangle && useradd -u 10001 -g bigtangle -m -s /bin/bash bigtangle
+RUN groupadd -g 10001 bigtai && useradd -u 10001 -g bigtai -m -s /bin/bash bigtai
 
 WORKDIR /app
-COPY --chown=bigtangle:bigtangle target/l1-social-server-0.6.120.jar app.jar
-RUN mkdir -p /app/logs && chown bigtangle:bigtangle /app/logs
+COPY --chown=bigtai:bigtai target/l1-social-server-0.6.120.jar app.jar
+RUN mkdir -p /app/logs && chown bigtai:bigtai /app/logs
 
-USER bigtangle
+USER bigtai
 
 EXPOSE 8080
 

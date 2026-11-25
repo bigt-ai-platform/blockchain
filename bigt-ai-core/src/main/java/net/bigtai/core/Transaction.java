@@ -90,7 +90,7 @@ public class Transaction extends ChildMessage {
 	 * If feePerKb is lower than this, Bitcoin Core will treat it as if there were
 	 * no fee.
 	 */
-	public static final Coin REFERENCE_DEFAULT_MIN_TX_FEE = Coin.valueOf(5000, NetworkParameters.BIGTANGLE_TOKENID); // 0.05
+	public static final Coin REFERENCE_DEFAULT_MIN_TX_FEE = Coin.valueOf(5000, NetworkParameters.BIGT_AI_TOKENID); // 0.05
 	// mBTC
 
 	// mBTC
@@ -100,7 +100,7 @@ public class Transaction extends ChildMessage {
 	 * will most likely be rejected by the network. This is calculated by assuming a
 	 * standard output will be 34 bytes, and then using the formula used in .
 	 */
-	public static final Coin MIN_NONDUST_OUTPUT = Coin.valueOf(2730, NetworkParameters.BIGTANGLE_TOKENID); // satoshis
+	public static final Coin MIN_NONDUST_OUTPUT = Coin.valueOf(2730, NetworkParameters.BIGT_AI_TOKENID); // satoshis
 
 	// These are bitcoin serialized.
 	private long version;

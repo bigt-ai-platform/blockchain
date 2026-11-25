@@ -39,7 +39,7 @@ public class JsonMapperTest {
     	sha256Hash = Json.jsonmapper().readValue(jsonStr, Sha256Hash.class);
     	System.out.println(Utils.HEX.encode(sha256Hash.getBytes()));
     	
-    	Coin coin = Coin.valueOf(10000, NetworkParameters.BIGTANGLE_TOKENID);
+    	Coin coin = Coin.valueOf(10000, NetworkParameters.BIGT_AI_TOKENID);
     	jsonStr = Json.jsonmapper().writeValueAsString(coin);
     	
     	System.out.println(jsonStr);

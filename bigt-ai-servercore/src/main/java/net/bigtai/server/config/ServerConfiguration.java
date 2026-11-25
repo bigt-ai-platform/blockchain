@@ -120,7 +120,7 @@ public class ServerConfiguration {
     private String requester;
 
     /**
-     * bigtangle-seeds discovery registry settings ({@code server.seeds.*}). When
+     * bigt-ai-seeds discovery registry settings ({@code server.seeds.*}). When
      * {@code server.requester} is blank the node discovers peers per chain from
      * these registries and can self-register here.
      */

@@ -130,7 +130,7 @@ public class TransactionOutPointSerializationTest {
         Transaction transaction = new Transaction(PARAMS);
         PQKey key = PQKey.createNew();
         Address address = Address.fromHash160(PARAMS, Utils.sha256hash160(key.getPubKey()));
-        Coin coinValue = Coin.valueOf(100000L, NetworkParameters.BIGTANGLE_TOKENID);
+        Coin coinValue = Coin.valueOf(100000L, NetworkParameters.BIGT_AI_TOKENID);
         TransactionOutput connectedOutput = TransactionOutput.fromAddress(PARAMS, transaction, coinValue, address);
         
         // Connect the output to the outpoint (this is normally done internally)
@@ -190,7 +190,7 @@ public class TransactionOutPointSerializationTest {
         Transaction transaction = new Transaction(PARAMS);
         PQKey key = PQKey.createNew();
         Address address = Address.fromHash160(PARAMS, Utils.sha256hash160(key.getPubKey()));
-        Coin coinValue = Coin.valueOf(50000L, NetworkParameters.BIGTANGLE_TOKENID);
+        Coin coinValue = Coin.valueOf(50000L, NetworkParameters.BIGT_AI_TOKENID);
         TransactionOutput connectedOutput = TransactionOutput.fromAddress(PARAMS, transaction, coinValue, address);
         
         // Connect the output to the outpoint

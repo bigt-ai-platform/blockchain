@@ -125,13 +125,13 @@ public class MeshBench {
                         utxo.setIndex(startIndex + idx);
                         utxo.setValue(new net.bigtai.core.Coin(
                                 BigInteger.valueOf(fundAmount),
-                                NetworkParameters.BIGTANGLE_TOKENID));
+                                NetworkParameters.BIGT_AI_TOKENID));
                         utxo.setCoinbase(true);
                         utxo.setScript(net.bigtai.script.ScriptBuilder.createOutputScript(
                                 Address.fromHash160(params, wk.getPubKeyHash())));
                         utxo.setAddress(addrs[idx]);
                         utxo.setBlockHash(genesis.getHash());
-                        utxo.setTokenid(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+                        utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
                         utxo.setConfirmed(true);
                         utxo.setSpent(false);
                         FreeStandingTransactionOutput coin =
@@ -140,7 +140,7 @@ public class MeshBench {
                         HashMap<String, BigInteger> pay = new HashMap<>();
                         pay.put(recvAddr, BigInteger.valueOf(payAmount));
                         Transaction tx = w.payToListTransaction(null, pay,
-                                NetworkParameters.BIGTANGLE_TOKENID, "mesh",
+                                NetworkParameters.BIGT_AI_TOKENID, "mesh",
                                 List.of(coin));
                         if (tx == null) continue;
                         int node = (int) (((long)(idx / FUND_CHUNK)) % nnodes);

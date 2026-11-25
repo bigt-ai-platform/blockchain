@@ -32,7 +32,7 @@ ATTACK_FUND="${ATTACK_FUND:-30000}"
 XMX="${XMX:-2g}"
 # Batch-block confirmation on this HEAD regresses under per-node PG (sweep
 # rejects every candidate: skipConflict=4/skipChain=4 -> txs stuck BATCHED,
-# 0 confirmed across 3 runs), while the default SHARED test-bigtangle-postgres
+# 0 confirmed across 3 runs), while the default SHARED test-bigtai-postgres
 # confirmed 1610/2000 in the benchmark. Use the default shared DB for the
 # soak; combined with the small genesis (block verify ~1.2s vs ~8s) the mesh
 # stays converged and confirmations flow.

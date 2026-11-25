@@ -16,7 +16,7 @@ import net.bigtai.utils.Json;
 import net.bigtai.utils.OkHttp3Util;
 
 /**
- * Self-registration heartbeat for the {@code bigtangle-seeds} discovery
+ * Self-registration heartbeat for the {@code bigt-ai-seeds} discovery
  * registry (P2).
  *
  * <p>Periodically POSTs this node's public URL + chain to every configured

@@ -1,7 +1,7 @@
-# Adopting the `bigtangle-seeds` registry (`../seeds`)
+# Adopting the `bigt-ai-seeds` registry (`../seeds`)
 
 Status: plan. Goal: replace the broken IP/`enrtree` bootstrap with the
-`bigtangle-seeds` HTTPS registry so L0 and every L1 chain are discovered from a
+`bigt-ai-seeds` HTTPS registry so L0 and every L1 chain are discovered from a
 live, per-chain, health-checked node list.
 
 ## Problem
@@ -25,7 +25,7 @@ Discovery today is dead or misleading:
 
 ## What `../seeds` already provides
 
-`bigtangle-seeds` is a minimal HTTPS registry, **wire-compatible with
+`bigt-ai-seeds` is a minimal HTTPS registry, **wire-compatible with
 `OkHttp3Util`** (gzip request body + `Content-Encoding: gzip`; response is
 gzipped with `Content-Type: application/octet-stream` and clients gunzip
 unconditionally). No external deps; Node >= 18; persists a JSON store.

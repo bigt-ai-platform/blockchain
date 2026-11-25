@@ -3,7 +3,7 @@ server:
 
 spring:
   application:
-    name: bigtangle-notify-worker
+    name: bigt-ai-notify-worker
   task:
     scheduling:
       pool:

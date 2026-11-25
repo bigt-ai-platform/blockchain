@@ -105,7 +105,7 @@ public class RequesterSeedDiscovery implements DisposableBean {
                 add(found, s);
             }
         } else {
-            // Discovery registries (bigtangle-seeds): per-chain live node URLs.
+            // Discovery registries (bigt-ai-seeds): per-chain live node URLs.
             // Registry entries are hints only — each URL is still health-checked
             // and ranked by the sync path (SyncBlockService.syncChain).
             for (String registry : registrySeeds()) {

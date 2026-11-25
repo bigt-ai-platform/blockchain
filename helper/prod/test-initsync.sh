@@ -57,7 +57,7 @@
 #      LOCAL_GOSSIP_PORT     gossip port (default 19094; never 9093/KRaft)
 #      LOCAL_PEER_UDP/TCP    peer ports (default 30313/30314)
 #      LOCAL_PG_CONTAINER    postgres container (default: first of
-#                            test-bigtangle-postgres, bt-test-pg-5432 that runs)
+#                            test-bigtai-postgres, bt-test-pg-5432 that runs)
 #      LOCAL_PG_USER/PASSWORD  (default root / test1234)
 #      LOCAL_REQUESTER       --server.requester override (comma list); default
 #                            https://<advertised domain of --node SRC>
@@ -364,7 +364,7 @@ cmd_wipe() {
 local_pg_name() {
     if [ -n "$LOCAL_PG_CONTAINER" ]; then printf '%s' "$LOCAL_PG_CONTAINER"; return 0; fi
     local c
-    for c in test-bigtangle-postgres bt-test-pg-5432; do
+    for c in test-bigtai-postgres bt-test-pg-5432; do
         docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$c" && { printf '%s' "$c"; return 0; }
     done
     return 1
@@ -485,7 +485,7 @@ cmd_local() {
     else
         log "source has no /genesis.csv mount — using the code-default genesis"
     fi
-    for kv in BIGTANGLE_GENESIS_L1_BOOTSTRAP_PUB BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT; do
+    for kv in BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB BIGT_AI_GENESIS_L1_BOOTSTRAP_SAT; do
         v="$(remote "$src_host" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $src_cname" \
             | sed -n "s/^${kv}=//p" | head -1)"
         [ -n "$v" ] && bootstrap_env+=(-e "${kv}=${v}")

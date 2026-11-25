@@ -95,7 +95,7 @@ import net.bigtai.wallet.Wallet;
  */
 public class MeshChaos {
     static NetworkParameters params = MainNetParams.get();
-    static final byte[] M_BIG = NetworkParameters.BIGTANGLE_TOKENID;
+    static final byte[] M_BIG = NetworkParameters.BIGT_AI_TOKENID;
 
     static byte[] seedFor(long idx) {
         byte[] in = new byte[8];

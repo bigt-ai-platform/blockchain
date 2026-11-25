@@ -108,7 +108,7 @@ public class CrossChainFlowTest extends AbstractIntegrationTest {
                 store.get(proto.getPrevBranchBlockHash()));
         l1Block.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
         Transaction tx = new Transaction(networkParameters);
-        tx.addOutput(new Coin(BigInteger.valueOf(bridged), NetworkParameters.BIGTANGLE_TOKENID), bobKey);
+        tx.addOutput(new Coin(BigInteger.valueOf(bridged), NetworkParameters.BIGT_AI_TOKENID), bobKey);
         l1Block.addTransaction(tx);
         store.put(l1Block);
         blockGraph.updateChain(false);

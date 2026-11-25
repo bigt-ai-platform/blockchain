@@ -42,9 +42,9 @@ public class OrderCrosstangleHandlerTest {
         tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of("chainId", params.getChainId(),
                 "lockBlockHash", "aa", "lockIndex", 0,
                 L1CrosstangleHandler.LOCK_AMOUNT_KEY, 33_000_000L,
-                L1CrosstangleHandler.LOCK_TOKEN_ID_KEY, Utils.HEX.encode(NetworkParameters.BIGTANGLE_TOKENID),
+                L1CrosstangleHandler.LOCK_TOKEN_ID_KEY, Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID),
                 L1CrosstangleHandler.LOCK_BENEFICIARY_KEY, to.toBase58())));
-        tx.addOutput(Coin.valueOf(33_000_000, NetworkParameters.BIGTANGLE_TOKENID), to);
+        tx.addOutput(Coin.valueOf(33_000_000, NetworkParameters.BIGT_AI_TOKENID), to);
         if (signer != null) {
             tx.setDataSignature(signer.sign(tx.getHash()).serialize());
         }

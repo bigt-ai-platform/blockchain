@@ -36,7 +36,7 @@
 #   MYSQL_CONTAINER   default mysql-cc
 #   DB_NAME           default info
 #   MYSQL_PASSWORD    default read from MYSQL_ROOT_PASSWORD inside the container
-#   DECIMALS          default 6 (BIGTANGLE_DECIMAL)
+#   DECIMALS          default 6 (BIGT_AI_DECIMAL)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

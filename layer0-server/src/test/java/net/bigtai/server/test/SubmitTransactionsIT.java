@@ -40,15 +40,15 @@ public class SubmitTransactionsIT extends AbstractIntegrationTest {
         Transaction fundingTx = new Transaction(networkParameters);
         for (PQKey k : walletKeys) {
             fundingTx.addOutput(TransactionOutput.fromCoinKey(networkParameters, fundingTx,
-                    new Coin(BigInteger.valueOf(20000), NetworkParameters.BIGTANGLE_TOKENID), k));
+                    new Coin(BigInteger.valueOf(20000), NetworkParameters.BIGT_AI_TOKENID), k));
         }
         List<FreeStandingTransactionOutput> candidates = wallet.calculateAllSpendCandidates(null, false);
-        Coin need = Coin.valueOf(20000L * walletKeys.size(), NetworkParameters.BIGTANGLE_TOKENID)
+        Coin need = Coin.valueOf(20000L * walletKeys.size(), NetworkParameters.BIGT_AI_TOKENID)
                 .add(Coin.FEE_DEFAULT);
-        Coin totalIn = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
+        Coin totalIn = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
         PQKey walletKey = wallet.walletKeys(null).get(0);
         for (FreeStandingTransactionOutput co : candidates) {
-            if (!java.util.Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, co.getUTXO().getTokenidBuf()))
+            if (!java.util.Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, co.getUTXO().getTokenidBuf()))
                 continue;
             fundingTx.addInput(co.getUTXO().getBlockHash(), co);
             totalIn = totalIn.add(co.getValue());
@@ -93,7 +93,7 @@ public class SubmitTransactionsIT extends AbstractIntegrationTest {
             Wallet w = Wallet.fromKeys(networkParameters, k, contextRoot);
             Transaction tx = w.payToListTransaction(null,
                     new HashMap<>(java.util.Map.of(recipientAddr, BigInteger.valueOf(15000))),
-                    NetworkParameters.BIGTANGLE_TOKENID, "pq-test", List.of(coins.get(i)));
+                    NetworkParameters.BIGT_AI_TOKENID, "pq-test", List.of(coins.get(i)));
             assertTrue(tx != null, "Transaction should be created");
             spendTxs.add(tx);
         }

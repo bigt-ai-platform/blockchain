@@ -77,7 +77,7 @@ public class PaymentServiceTest extends AbstractIntegrationTest {
 
 		Script scriptPubKey = ScriptBuilder.createMultiSigOutputScript(2, wallet1Keys_part);
 
-		Coin amount0 = Coin.valueOf(15, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin amount0 = Coin.valueOf(15, NetworkParameters.BIGT_AI_TOKENID);
 
 		mcmcService.calcNewBlockPrototype(store);
 		wallet.payToScript(null, amount0, new MemoInfo("multi signs"), scriptPubKey);
@@ -95,7 +95,7 @@ public class PaymentServiceTest extends AbstractIntegrationTest {
 		TransactionOutput multisigOutput = new FreeStandingTransactionOutput(this.networkParameters, ulist.get(0));
 		Script multisigScript1 = multisigOutput.getScriptPubKey();
 
-		Coin amount1 = Coin.valueOf(3, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin amount1 = Coin.valueOf(3, NetworkParameters.BIGT_AI_TOKENID);
 
 		Coin outputCoin = multisigOutput.getValue().subtract(amount1).subtract(Coin.FEE_DEFAULT);
 
@@ -140,7 +140,7 @@ public class PaymentServiceTest extends AbstractIntegrationTest {
 	// transfer the coin to address
 	public void testTransferWallet() throws Exception {
 
-		Coin amount = Coin.valueOf(1, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin amount = Coin.valueOf(1, NetworkParameters.BIGT_AI_TOKENID);
 		PQKey toKey = PQKey.createNew();
 		payBigTo(toKey, amount.getValue(), null);
 
@@ -151,7 +151,7 @@ public class PaymentServiceTest extends AbstractIntegrationTest {
 	// transfer the coin to address
     public void testPossibleConflict() throws Exception {
 
-		Coin amount = Coin.valueOf(1, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin amount = Coin.valueOf(1, NetworkParameters.BIGT_AI_TOKENID);
 		PQKey toKey = PQKey.createNew();
 		payBigTo(toKey, amount.getValue(), null);
 
@@ -189,7 +189,7 @@ public class PaymentServiceTest extends AbstractIntegrationTest {
 
 		PQKey to = PQKey.createNew();
 		payBigTo(to, Coin.FEE_DEFAULT.getValue(), null);
-		Coin aCoin = Coin.valueOf(1, NetworkParameters.BIGTANGLE_TOKENID);
+		Coin aCoin = Coin.valueOf(1, NetworkParameters.BIGT_AI_TOKENID);
 		testPartsToOne(aCoin, to);
 		checkBalance(aCoin, to);
 

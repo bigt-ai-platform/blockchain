@@ -97,7 +97,7 @@ public class RemoteBridgeIT extends RemoteTestBase {
         UTXO source = null;
         for (UTXO u : getBalance(false, List.of(user))) {
             if (u.getValue().getValue().signum() > 0
-                    && Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid())
+                    && Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid())
                     && u.getValue().getValue().compareTo(BigInteger.valueOf(AMOUNT_SAT)) >= 0) {
                 source = u;
                 break;
@@ -162,7 +162,7 @@ public class RemoteBridgeIT extends RemoteTestBase {
         if (balances.getOutputs() != null) {
             for (UTXO u : balances.getOutputs()) {
                 if (u.getValue() != null
-                        && Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid())) {
+                        && Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid())) {
                     total = total.add(u.getValue().getValue());
                 }
             }

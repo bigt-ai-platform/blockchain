@@ -321,7 +321,7 @@ public final class OrderValidationSupport {
         if (reqInfo.getVersion() != 1) {
             return;
         }
-        boolean buy = record.getOfferTokenid().equals(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+        boolean buy = record.getOfferTokenid().equals(NetworkParameters.BIGT_AI_TOKENID_STRING);
         if (buy) {
             record.setPrice(calc(record.getOfferValue(), LongMath.checkedPow(10, record.getTokenDecimals()),
                     record.getTargetValue()));

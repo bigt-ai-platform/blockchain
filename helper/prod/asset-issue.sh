@@ -32,7 +32,7 @@
 #   ISSUER_M                    signature threshold (default 1)
 #   VALIDATOR_KEYSTORE_PASSWORD_FILE   password file for an encrypted keystore
 #   ALLOW_MAINNET=1             required for create/sign/policy on Mainnet
-#   CACHE                       unpack dir (default /tmp/bigtangle-asset-issue)
+#   CACHE                       unpack dir (default /tmp/bigt-ai-asset-issue)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -66,7 +66,7 @@ esac
 EXEC_JAR="$(ls "${ROOT}"/l1-order-server/target/l1-order-server-*-exec.jar 2>/dev/null | sort -V | tail -1 || true)"
 [ -n "$EXEC_JAR" ] || die "no l1-order exec jar in l1-order-server/target/ — run: mvn -q package -DskipTests"
 
-CACHE_DIR="${CACHE:-/tmp/bigtangle-asset-issue}"
+CACHE_DIR="${CACHE:-/tmp/bigt-ai-asset-issue}"
 if [ ! -d "${CACHE_DIR}/BOOT-INF/classes" ]; then
     log "unpacking ${EXEC_JAR##*/} -> ${CACHE_DIR}"
     rm -rf "$CACHE_DIR" && mkdir -p "$CACHE_DIR"

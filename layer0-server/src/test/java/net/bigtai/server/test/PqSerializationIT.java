@@ -123,7 +123,7 @@ public class PqSerializationIT extends AbstractIntegrationTest {
         assertTrue(coinList.size() > 0, "must have spend candidates");
 
         Transaction tx = w.payToListTransaction(null, payment,
-                NetworkParameters.BIGTANGLE_TOKENID, "pqtest", coinList);
+                NetworkParameters.BIGT_AI_TOKENID, "pqtest", coinList);
         assertNotNull(tx);
         w.signTransaction(tx, null);
         assertTrue(tx.getVersion() >= PQConstants.TX_PQ_VERSION,

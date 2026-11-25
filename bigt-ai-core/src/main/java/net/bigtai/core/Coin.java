@@ -41,27 +41,27 @@ public final class Coin implements Monetary, Comparable<Coin> {
 	/**
 	 * Zero .
 	 */
-	public static final Coin ZERO = Coin.valueOf(0, NetworkParameters.BIGTANGLE_TOKENID);
+	public static final Coin ZERO = Coin.valueOf(0, NetworkParameters.BIGT_AI_TOKENID);
 
 	/**
 	 * One .
 	 */
-	public static final Coin COIN = Coin.valueOf(LongMath.pow(10, NetworkParameters.BIGTANGLE_DECIMAL),
-			NetworkParameters.BIGTANGLE_TOKENID);
+	public static final Coin COIN = Coin.valueOf(LongMath.pow(10, NetworkParameters.BIGT_AI_DECIMAL),
+			NetworkParameters.BIGT_AI_TOKENID);
 
 	/**
 	 * A satoshi is the smallest unit that can be transferred.
 	 */
-	public static final Coin SATOSHI = Coin.valueOf(1, NetworkParameters.BIGTANGLE_TOKENID);
+	public static final Coin SATOSHI = Coin.valueOf(1, NetworkParameters.BIGT_AI_TOKENID);
 
 	/**
 	 * Represents a monetary value of minus one satoshi.
 	 */
-	public static final Coin NEGATIVE_SATOSHI = Coin.valueOf(-1, NetworkParameters.BIGTANGLE_TOKENID);
+	public static final Coin NEGATIVE_SATOSHI = Coin.valueOf(-1, NetworkParameters.BIGT_AI_TOKENID);
 
 	public static final Coin FEE_DEFAULT = Coin.valueOf(
 			Long.parseLong(System.getProperty("bigtangle.fee.default", "1000")),
-			NetworkParameters.BIGTANGLE_TOKENID);
+			NetworkParameters.BIGT_AI_TOKENID);
 
 	/**
 	 * The number of satoshis of this monetary value.
@@ -85,7 +85,7 @@ public final class Coin implements Monetary, Comparable<Coin> {
     }
 
 	public static Coin valueOf(final long satoshis) {
-		return new Coin(satoshis, NetworkParameters.BIGTANGLE_TOKENID);
+		return new Coin(satoshis, NetworkParameters.BIGT_AI_TOKENID);
 	}
 
 	public static Coin valueOf(final long satoshis, byte[] tokenid) {
@@ -190,7 +190,7 @@ public final class Coin implements Monetary, Comparable<Coin> {
 	}
 
 	public boolean isBIG() {
-		return Arrays.equals(this.tokenid, NetworkParameters.BIGTANGLE_TOKENID);
+		return Arrays.equals(this.tokenid, NetworkParameters.BIGT_AI_TOKENID);
 
 	}
 

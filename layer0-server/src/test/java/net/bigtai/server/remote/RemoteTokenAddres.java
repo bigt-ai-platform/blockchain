@@ -48,7 +48,7 @@ import okhttp3.Response;
  * <li>accumulate {@code utxo.value.value} (raw smallest unit) per address</li>
  * <li>format each total with the token decimals the way
  * {@code new BigDecimal(MonetaryFormat.FIAT.format(total, decimals).trim())}
- * does (BIGTANGLE_DECIMAL = 6, minDecimals 0, trailing zeros trimmed).</li>
+ * does (BIGT_AI_DECIMAL = 6, minDecimals 0, trailing zeros trimmed).</li>
  * </ol>
  *
  * The deployed node (p.bigtangle.org:8088, HTTPS) gzips both the request body
@@ -92,7 +92,7 @@ public class RemoteTokenAddres extends RemoteTestBase {
 
 	@Test
 	public void searchTotalNoSave() throws Exception {
-		String tokenid = NetworkParameters.BIGTANGLE_TOKENID_STRING;
+		String tokenid = NetworkParameters.BIGT_AI_TOKENID_STRING;
 		HashMap<String, Object> requestParam = new HashMap<String, Object>();
 		requestParam.put("tokenid", tokenid);
 		byte[] resp = postGzip(contextRoot + ReqCmd.outputsOfTokenid.name(),
@@ -124,7 +124,7 @@ public class RemoteTokenAddres extends RemoteTestBase {
 		} catch (Exception e) {
 			log.warn("could not load token {}: {}", tokenid, e.getMessage());
 		}
-		int decimals = t == null ? NetworkParameters.BIGTANGLE_DECIMAL : t.getDecimals();
+		int decimals = t == null ? NetworkParameters.BIGT_AI_DECIMAL : t.getDecimals();
 
 		Map<String, BigDecimal> tokenaddresses = new TreeMap<String, BigDecimal>();
 		BigInteger grandTotal = BigInteger.ZERO;

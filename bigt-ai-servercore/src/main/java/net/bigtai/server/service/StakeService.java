@@ -1161,8 +1161,8 @@ public class StakeService {
         UTXO utxo = new UTXO();
         utxo.setHash(slashingMintTxHash(block));
         utxo.setIndex(index);
-        utxo.setValue(new Coin(value, NetworkParameters.BIGTANGLE_TOKENID));
-        utxo.setTokenid(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+        utxo.setValue(new Coin(value, NetworkParameters.BIGT_AI_TOKENID));
+        utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
         utxo.setScript(new Script(scriptProgram));
         utxo.setAddress(address);
         utxo.setCoinbase(true);

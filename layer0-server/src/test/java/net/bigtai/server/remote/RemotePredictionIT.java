@@ -117,8 +117,8 @@ public class RemotePredictionIT extends RemoteTestBase {
         // 4. split: burn C collateral -> vault pays C YES + C NO.
         BigInteger bcBeforeSplit = totalBc();
         awaitFeeSpendable();
-        w.payContractMulti(null, singletonBurn(NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT),
-                NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT, null, null, contractId,
+        w.payContractMulti(null, singletonBurn(NetworkParameters.BIGT_AI_TOKENID_STRING, SPLIT_AMOUNT),
+                NetworkParameters.BIGT_AI_TOKENID_STRING, SPLIT_AMOUNT, null, null, contractId,
                 "{\"action\":\"split\"}");
         assertTrue(waitFor(() -> tokenBalance(yesId).compareTo(SPLIT_AMOUNT) >= 0
                 && tokenBalance(noId).compareTo(SPLIT_AMOUNT) >= 0, 90),
@@ -182,8 +182,8 @@ public class RemotePredictionIT extends RemoteTestBase {
                 "create should escrow the full YES+NO supply");
 
         awaitFeeSpendable();
-        w.payContractMulti(null, singletonBurn(NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT),
-                NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT, null, null, contractId,
+        w.payContractMulti(null, singletonBurn(NetworkParameters.BIGT_AI_TOKENID_STRING, SPLIT_AMOUNT),
+                NetworkParameters.BIGT_AI_TOKENID_STRING, SPLIT_AMOUNT, null, null, contractId,
                 "{\"action\":\"split\"}");
         assertTrue(waitFor(() -> tokenBalance(yesId).compareTo(SPLIT_AMOUNT) >= 0
                 && tokenBalance(noId).compareTo(SPLIT_AMOUNT) >= 0, 90), "staked split should pay out YES+NO");
@@ -241,8 +241,8 @@ public class RemotePredictionIT extends RemoteTestBase {
 
         // split: burn C collateral -> vault pays C of EACH outcome
         awaitFeeSpendable();
-        w.payContractMulti(null, singletonBurn(NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT),
-                NetworkParameters.BIGTANGLE_TOKENID_STRING, SPLIT_AMOUNT, null, null, contractId,
+        w.payContractMulti(null, singletonBurn(NetworkParameters.BIGT_AI_TOKENID_STRING, SPLIT_AMOUNT),
+                NetworkParameters.BIGT_AI_TOKENID_STRING, SPLIT_AMOUNT, null, null, contractId,
                 "{\"action\":\"split\"}");
         assertTrue(waitFor(() -> outcomes.stream().allMatch(o -> {
             try {
@@ -311,7 +311,7 @@ public class RemotePredictionIT extends RemoteTestBase {
         TokenKeyValues tokenKeyValues = new TokenKeyValues();
         addKv(tokenKeyValues, "classname", "net.bigtai.server.service.PredictionContract");
         addKv(tokenKeyValues, "S", SUPPLY.toString());
-        addKv(tokenKeyValues, "collateralTokenid", NetworkParameters.BIGTANGLE_TOKENID_STRING);
+        addKv(tokenKeyValues, "collateralTokenid", NetworkParameters.BIGT_AI_TOKENID_STRING);
         addKv(tokenKeyValues, "yesTokenid", yesId);
         addKv(tokenKeyValues, "noTokenid", noId);
         addKv(tokenKeyValues, "question", "will the prediction IT pass?");
@@ -350,7 +350,7 @@ public class RemotePredictionIT extends RemoteTestBase {
         TokenKeyValues tokenKeyValues = new TokenKeyValues();
         addKv(tokenKeyValues, "classname", "net.bigtai.server.service.PredictionContract");
         addKv(tokenKeyValues, "S", SUPPLY.toString());
-        addKv(tokenKeyValues, "collateralTokenid", NetworkParameters.BIGTANGLE_TOKENID_STRING);
+        addKv(tokenKeyValues, "collateralTokenid", NetworkParameters.BIGT_AI_TOKENID_STRING);
         addKv(tokenKeyValues, "outcomeTokenids", String.join(",", outcomes));
         addKv(tokenKeyValues, "question", "which multi-outcome IT wins?");
         addKv(tokenKeyValues, "resolutionTimeSec", String.valueOf(resolutionTimeSec));
@@ -403,7 +403,7 @@ public class RemotePredictionIT extends RemoteTestBase {
      */
     private void awaitFeeSpendable() throws Exception {
         assertTrue(waitFor(() -> wallet.calculateAllSpendCandidates(null, false).stream()
-                .anyMatch(o -> Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, o.getUTXO().getTokenidBuf())), 60),
+                .anyMatch(o -> Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, o.getUTXO().getTokenidBuf())), 60),
                 "wallet has no spendable BIG output for the fee (the previous change is still unconfirmed)");
     }
 
@@ -421,7 +421,7 @@ public class RemotePredictionIT extends RemoteTestBase {
         for (int attempt = 0; attempt < 30; attempt++) {
             List<FreeStandingTransactionOutput> bigs = new ArrayList<>();
             for (FreeStandingTransactionOutput o : wallet.calculateAllSpendCandidates(null, false)) {
-                if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, o.getUTXO().getTokenidBuf()))
+                if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, o.getUTXO().getTokenidBuf()))
                     bigs.add(o);
             }
             if (bigs.size() >= MIN_FEE_OUTPUTS) return;
@@ -449,7 +449,7 @@ public class RemotePredictionIT extends RemoteTestBase {
             PQKey self = wallet.walletKeys(null).get(0);
             for (int i = 0; i < n; i++) {
                 tx.addOutput(TransactionOutput.fromCoinKey(networkParameters, tx,
-                        new Coin(part, NetworkParameters.BIGTANGLE_TOKENID), self));
+                        new Coin(part, NetworkParameters.BIGT_AI_TOKENID), self));
             }
             wallet.signTransaction(tx, null);
             wallet.submitTransaction(tx);
@@ -473,7 +473,7 @@ public class RemotePredictionIT extends RemoteTestBase {
     private BigInteger totalBc() throws Exception {
         BigInteger sum = BigInteger.ZERO;
         for (UTXO u : getBalance(false, wallet.walletKeys(null))) {
-            if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, u.getValue().getTokenid()))
+            if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid()))
                 sum = sum.add(u.getValue().getValue());
         }
         return sum;

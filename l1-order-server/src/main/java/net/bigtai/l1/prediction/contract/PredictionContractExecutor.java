@@ -186,7 +186,7 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     private boolean isCollateralAllowed(BlockStoreInterface store, String collateralTokenid) throws BlockStoreException {
-        if (NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(collateralTokenid)) {
+        if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(collateralTokenid)) {
             return true;
         }
         Token t = firstToken(store, collateralTokenid);

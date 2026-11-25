@@ -361,14 +361,14 @@ public class Wallet extends WalletBase {
 		return block;
 	}
 
-	// pay the BIGTANGLE_TOKENID from the list HashMap<String, Long>
+	// pay the BIGT_AI_TOKENID from the list HashMap<String, Long>
 	// giveMoneyResult of
 	// address and amount and return the remainder back to fromkey.
 
 	public Transaction payMoneyToECKeyList(KeyParameter aesKey, HashMap<String, BigInteger> giveMoneyResult, String memo)
 			throws IOException, InsufficientMoneyException {
 
-		return payMoneyToECKeyList(aesKey, giveMoneyResult, NetworkParameters.BIGTANGLE_TOKENID, memo,
+		return payMoneyToECKeyList(aesKey, giveMoneyResult, NetworkParameters.BIGT_AI_TOKENID, memo,
 				calculateAllSpendCandidates(aesKey, false));
 	}
 
@@ -381,7 +381,7 @@ public class Wallet extends WalletBase {
 	public Transaction payMoneyToECKeyList(KeyParameter aesKey, HashMap<String, BigInteger> giveMoneyResult, String memo,
 			List<FreeStandingTransactionOutput> coinList) throws IOException, InsufficientMoneyException {
 
-		return payMoneyToECKeyList(aesKey, giveMoneyResult, NetworkParameters.BIGTANGLE_TOKENID, memo, coinList);
+		return payMoneyToECKeyList(aesKey, giveMoneyResult, NetworkParameters.BIGT_AI_TOKENID, memo, coinList);
 	}
 
 	public Transaction payMoneyToECKeyList(KeyParameter aesKey, HashMap<String, BigInteger> giveMoneyResult, byte[] tokenid,
@@ -607,7 +607,7 @@ public class Wallet extends WalletBase {
 		Transaction multispent = payToListTransaction(aesKey, giveMoneyResult, tokenid, memo, coinList);
 
 		submitTransaction(multispent);
-		if (getFee() && !Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, tokenid)) {
+		if (getFee() && !Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, tokenid)) {
 			submitTransaction(feeTransaction(aesKey, coinList));
 		}
 		return multispent;
@@ -667,8 +667,8 @@ public class Wallet extends WalletBase {
 		// Fixed fee in BIG
 		Coin amount = Coin.FEE_DEFAULT.negate();
 		Key beneficiary = null;
-		// filter only for NetworkParameters.BIGTANGLE_TOKENID
-		List<FreeStandingTransactionOutput> coinListTokenid = filterTokenid(NetworkParameters.BIGTANGLE_TOKENID,
+		// filter only for NetworkParameters.BIGT_AI_TOKENID
+		List<FreeStandingTransactionOutput> coinListTokenid = filterTokenid(NetworkParameters.BIGT_AI_TOKENID,
 				coinList);
 		for (FreeStandingTransactionOutput spendableOutput : coinListTokenid) {
 			// Never re-select an outpoint the main tx (or an earlier submission)
@@ -788,7 +788,7 @@ public class Wallet extends WalletBase {
 		Coin toBePaid = new Coin(
 				totalAmount(buyPrice, targetValue, targetToken.getDecimals() + priceshift, allowRemainder),
 				Utils.HEX.decode(orderBaseToken)).negate();
-		if (getFee() && NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(orderBaseToken)) {
+		if (getFee() && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(orderBaseToken)) {
 			toBePaid = toBePaid.add(Coin.FEE_DEFAULT.negate());
 		}
 		Transaction tx = new Transaction(params);
@@ -831,7 +831,7 @@ public class Wallet extends WalletBase {
 		signTransaction(tx, aesKey);
 
 		submitOrder(tx);
-		if (getFee() && !NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(orderBaseToken)) {
+		if (getFee() && !NetworkParameters.BIGT_AI_TOKENID_STRING.equals(orderBaseToken)) {
 			submitTransaction(feeTransaction(aesKey, candidates));
 		}
 		return tx;
@@ -877,7 +877,7 @@ public class Wallet extends WalletBase {
 		// Burn tokens to sell
 		Coin myCoin = Coin.valueOf(offervalue, t.getTokenid()).negate();
 
-		if (getFee() && NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(t.getTokenid())) {
+		if (getFee() && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(t.getTokenid())) {
 			myCoin = myCoin.add(Coin.FEE_DEFAULT.negate());
 		}
 
@@ -901,7 +901,7 @@ public class Wallet extends WalletBase {
 					: candidates;
 			List<FreeStandingTransactionOutput> sellOutputs = filterTokenid(sellTokenBytes, spendableCandidates);
 			Coin requiredAmount = Coin.valueOf(offervalue, t.getTokenid());
-			if (getFee() && NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(t.getTokenid())) {
+			if (getFee() && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(t.getTokenid())) {
 				requiredAmount = requiredAmount.add(Coin.FEE_DEFAULT);
 			}
 			Coin availableCoin = sumOutputs(sellTokenBytes, sellOutputs);
@@ -927,7 +927,7 @@ public class Wallet extends WalletBase {
 		signTransaction(tx, aesKey);
 
 		submitOrder(tx);
-		if (getFee() && !NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(t.getTokenid())) {
+		if (getFee() && !NetworkParameters.BIGT_AI_TOKENID_STRING.equals(t.getTokenid())) {
 			submitTransaction(feeTransaction(aesKey, candidates));
 		}
 		return tx;
@@ -1016,7 +1016,7 @@ public class Wallet extends WalletBase {
 
 		Coin amount = new Coin(payAmount, tokenId).negate();
 
-		if (getFee() && NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenId)) {
+		if (getFee() && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenId)) {
 			amount = amount.add(Coin.FEE_DEFAULT.negate());
 		}
 
@@ -1049,7 +1049,7 @@ public class Wallet extends WalletBase {
 		signTransaction(tx, aesKey);
 
 		submitTransaction(tx);
-		if (getFee() && !NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenId)) {
+		if (getFee() && !NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenId)) {
 			submitTransaction(feeTransaction(aesKey, coinList));
 		}
 		return tx;
@@ -1122,7 +1122,7 @@ public class Wallet extends WalletBase {
 
 		Coin amount = new Coin(value, tokenId).negate();
 
-		if (getFee() && NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenId)) {
+		if (getFee() && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenId)) {
 			amount = amount.add(Coin.FEE_DEFAULT.negate());
 		}
 
@@ -1153,7 +1153,7 @@ public class Wallet extends WalletBase {
 		signTransaction(tx, aesKey);
 
 		submitTransaction(tx);
-		if (getFee() && !NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenId)) {
+		if (getFee() && !NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenId)) {
 			submitTransaction(feeTransaction(aesKey, coinList));
 		}
 		return tx;
@@ -1447,7 +1447,7 @@ public class Wallet extends WalletBase {
 			}
 		}
 		//
-		if (getFee() && Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, tokenid)) {
+		if (getFee() && Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, tokenid)) {
 			summe = summe.subtract(Coin.FEE_DEFAULT);
 		}
 		return pay(aesKey, destination, summe, new MemoInfo(memo));
@@ -1735,8 +1735,8 @@ public class Wallet extends WalletBase {
 		// fee is deliberately outside the issuer's signature, so the issuer can
 		// sign first and any funded wallet can pay.
 		if (Coin.FEE_DEFAULT.signum() > 0) {
-			Coin missing = new Coin(Coin.FEE_DEFAULT.getValue(), NetworkParameters.BIGTANGLE_TOKENID);
-			List<FreeStandingTransactionOutput> coinList = filterTokenid(NetworkParameters.BIGTANGLE_TOKENID,
+			Coin missing = new Coin(Coin.FEE_DEFAULT.getValue(), NetworkParameters.BIGT_AI_TOKENID);
+			List<FreeStandingTransactionOutput> coinList = filterTokenid(NetworkParameters.BIGT_AI_TOKENID,
 					calculateAllSpendCandidates(aesKey, false));
 			for (FreeStandingTransactionOutput co : coinList) {
 				if (missing.signum() <= 0) {
@@ -1750,7 +1750,7 @@ public class Wallet extends WalletBase {
 					if (change.getValue().signum() > 0) {
 						tx.addOutput(change, getECKey(aesKey, co.getUTXO().getAddress()));
 					}
-					missing = new Coin(java.math.BigInteger.ZERO, NetworkParameters.BIGTANGLE_TOKENID);
+					missing = new Coin(java.math.BigInteger.ZERO, NetworkParameters.BIGT_AI_TOKENID);
 				} else {
 					missing = missing.subtract(value);
 				}
@@ -1801,8 +1801,8 @@ public class Wallet extends WalletBase {
 		tx.setData(action.toByteArray());
 
 		if (Coin.FEE_DEFAULT.signum() > 0) {
-			Coin missing = new Coin(Coin.FEE_DEFAULT.getValue(), NetworkParameters.BIGTANGLE_TOKENID);
-			List<FreeStandingTransactionOutput> coinList = filterTokenid(NetworkParameters.BIGTANGLE_TOKENID,
+			Coin missing = new Coin(Coin.FEE_DEFAULT.getValue(), NetworkParameters.BIGT_AI_TOKENID);
+			List<FreeStandingTransactionOutput> coinList = filterTokenid(NetworkParameters.BIGT_AI_TOKENID,
 					calculateAllSpendCandidates(aesKey, false));
 			for (FreeStandingTransactionOutput co : coinList) {
 				if (missing.signum() <= 0) {
@@ -1816,7 +1816,7 @@ public class Wallet extends WalletBase {
 					if (change.getValue().signum() > 0) {
 						tx.addOutput(change, getECKey(aesKey, co.getUTXO().getAddress()));
 					}
-					missing = new Coin(java.math.BigInteger.ZERO, NetworkParameters.BIGTANGLE_TOKENID);
+					missing = new Coin(java.math.BigInteger.ZERO, NetworkParameters.BIGT_AI_TOKENID);
 				} else {
 					missing = missing.subtract(value);
 				}

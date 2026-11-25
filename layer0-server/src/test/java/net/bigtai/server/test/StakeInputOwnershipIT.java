@@ -46,12 +46,12 @@ public class StakeInputOwnershipIT extends AbstractIntegrationTest {
         u.setHash(genesis.getTransactions().get(0).getHash());
         u.setIndex(2_000_000_000L + System.nanoTime() % 1_000_000L);
         u.setValue(new Coin(StakeService.MIN_STAKE.add(BigInteger.valueOf(100_000)),
-                NetworkParameters.BIGTANGLE_TOKENID));
+                NetworkParameters.BIGT_AI_TOKENID));
         u.setCoinbase(true);
         u.setScript(ScriptBuilder.createOutputScript(owner));
         u.setAddress(Address.fromHash160(networkParameters, Utils.sha256hash160(owner.getPubKey())).toBase58());
         u.setBlockHash(genesis.getHash());
-        u.setTokenid(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+        u.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
         u.setConfirmed(true);
         u.setSpent(false);
         store.addUnspentTransactionOutput(new ArrayList<>(List.of(u)));

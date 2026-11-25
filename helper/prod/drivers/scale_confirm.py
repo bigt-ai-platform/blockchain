@@ -11,7 +11,7 @@ def spent_count(dbi):
     for i in range(0,len(addrs),500):
         ch=addrs[i:i+500]
         inl=",".join("'"+a+"'" for a in ch)
-        out=subprocess.run(["docker","exec","test-bigtangle-postgres","psql","-U","root","-d",f"bt4_{dbi}","-tAc",
+        out=subprocess.run(["docker","exec","test-bigtai-postgres","psql","-U","root","-d",f"bt4_{dbi}","-tAc",
           f"select coalesce(sum(spent::int),0) from outputs where toaddress in ({inl})"],
           capture_output=True,text=True).stdout.strip()
         try: tot+=int(out)

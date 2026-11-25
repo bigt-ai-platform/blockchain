@@ -27,7 +27,7 @@ keytool -genkeypair \
     -alias bigtangle \
     -keyalg RSA -keysize 2048 -sigalg SHA256withRSA \
     -validity 825 \
-    -dname "CN=${HOSTNAME}, O=BigTangle" \
+    -dname "CN=${HOSTNAME}, O=Bigt-ai" \
     -storetype PKCS12 -keystore "${OUT}" \
     -storepass "${PASSWORD}" -keypass "${PASSWORD}"
 

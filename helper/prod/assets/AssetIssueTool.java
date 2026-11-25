@@ -340,7 +340,7 @@ public class AssetIssueTool {
         if (candidates == null) return total;
         for (FreeStandingTransactionOutput out : candidates) {
             if (out.getUTXO() == null || out.getUTXO().getTokenidBuf() == null) continue;
-            if (Arrays.equals(NetworkParameters.BIGTANGLE_TOKENID, out.getUTXO().getTokenidBuf())) {
+            if (Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, out.getUTXO().getTokenidBuf())) {
                 total = total.add(out.getValue().getValue());
             }
         }

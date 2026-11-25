@@ -44,8 +44,8 @@ public class CoinTest {
         // assertEquals(CENT, valueOf(0,
         // 1,NetworkParameters.BIGNETCOIN_TOKENID));
 
-        valueOf(Long.MAX_VALUE, NetworkParameters.BIGTANGLE_TOKENID);
-        valueOf(Long.MIN_VALUE, NetworkParameters.BIGTANGLE_TOKENID);
+        valueOf(Long.MAX_VALUE, NetworkParameters.BIGT_AI_TOKENID);
+        valueOf(Long.MIN_VALUE, NetworkParameters.BIGT_AI_TOKENID);
 
     }
 
@@ -56,18 +56,18 @@ public class CoinTest {
         assertFalse(ZERO.isNegative());
         assertTrue(ZERO.isZero());
 
-        assertTrue(valueOf(2, NetworkParameters.BIGTANGLE_TOKENID)
-                .isGreaterThan(valueOf(1, NetworkParameters.BIGTANGLE_TOKENID)));
-        assertFalse(valueOf(2, NetworkParameters.BIGTANGLE_TOKENID)
-                .isGreaterThan(valueOf(2, NetworkParameters.BIGTANGLE_TOKENID)));
-        assertFalse(valueOf(1, NetworkParameters.BIGTANGLE_TOKENID)
-                .isGreaterThan(valueOf(2, NetworkParameters.BIGTANGLE_TOKENID)));
-        assertTrue(valueOf(1, NetworkParameters.BIGTANGLE_TOKENID)
-                .isLessThan(valueOf(2, NetworkParameters.BIGTANGLE_TOKENID)));
-        assertFalse(valueOf(2, NetworkParameters.BIGTANGLE_TOKENID)
-                .isLessThan(valueOf(2, NetworkParameters.BIGTANGLE_TOKENID)));
-        assertFalse(valueOf(2, NetworkParameters.BIGTANGLE_TOKENID)
-                .isLessThan(valueOf(1, NetworkParameters.BIGTANGLE_TOKENID)));
+        assertTrue(valueOf(2, NetworkParameters.BIGT_AI_TOKENID)
+                .isGreaterThan(valueOf(1, NetworkParameters.BIGT_AI_TOKENID)));
+        assertFalse(valueOf(2, NetworkParameters.BIGT_AI_TOKENID)
+                .isGreaterThan(valueOf(2, NetworkParameters.BIGT_AI_TOKENID)));
+        assertFalse(valueOf(1, NetworkParameters.BIGT_AI_TOKENID)
+                .isGreaterThan(valueOf(2, NetworkParameters.BIGT_AI_TOKENID)));
+        assertTrue(valueOf(1, NetworkParameters.BIGT_AI_TOKENID)
+                .isLessThan(valueOf(2, NetworkParameters.BIGT_AI_TOKENID)));
+        assertFalse(valueOf(2, NetworkParameters.BIGT_AI_TOKENID)
+                .isLessThan(valueOf(2, NetworkParameters.BIGT_AI_TOKENID)));
+        assertFalse(valueOf(2, NetworkParameters.BIGT_AI_TOKENID)
+                .isLessThan(valueOf(1, NetworkParameters.BIGT_AI_TOKENID)));
     }
 
     /**
@@ -76,7 +76,7 @@ public class CoinTest {
     @Test
     public void testToPlainString() {
         MonetaryFormat format = MonetaryFormat.FIAT.noCode();
-        assertEquals("0.15", format.format(Coin.valueOf(150000, NetworkParameters.BIGTANGLE_TOKENID)));
+        assertEquals("0.15", format.format(Coin.valueOf(150000, NetworkParameters.BIGT_AI_TOKENID)));
         assertEquals("1.23", format.format(format.parse("1.23")));
 
         assertEquals("0.1", format.format(format.parse("0.1")));
@@ -114,7 +114,7 @@ public class CoinTest {
         OrderRecord orderRecord = new OrderRecord();
         orderRecord.setOfferValue(48);
         orderRecord.setTargetValue(24);
-        orderRecord.setOfferTokenid(NetworkParameters.BIGTANGLE_TOKENID_STRING);
+        orderRecord.setOfferTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
         // "SELL"
         Token t = new Token();
         t.setDecimals(2);

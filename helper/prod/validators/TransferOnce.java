@@ -30,7 +30,7 @@ public class TransferOnce {
         }
         NetworkParameters params = MainNetParams.get();
         PQKey key = PQKey.fromPrivateKeyHex(args[0].trim());
-        String workDir = args.length > 4 ? args[4] : "/tmp/bigtangle-transfer-wallet";
+        String workDir = args.length > 4 ? args[4] : "/tmp/bigt-ai-transfer-wallet";
         Wallet wallet = Wallet.fromKeys(params, key, workDir);
         String url = args[3].endsWith("/") ? args[3] : args[3] + "/";
         wallet.setServerURL(url);
@@ -43,7 +43,7 @@ public class TransferOnce {
         Address to = Address.fromHash160(params, Utils.HEX.decode(args[1].trim()));
         HashMap<String, BigInteger> give = new HashMap<>();
         give.put(to.toBase58(), BigInteger.valueOf(Long.parseLong(args[2])));
-        Transaction tx = wallet.payToListTransaction(null, give, NetworkParameters.BIGTANGLE_TOKENID,
+        Transaction tx = wallet.payToListTransaction(null, give, NetworkParameters.BIGT_AI_TOKENID,
                 "testnodes-transfer", Collections.singletonList(cands.get(0)));
         if (tx == null) {
             System.err.println("TX_BUILD_FAILED");

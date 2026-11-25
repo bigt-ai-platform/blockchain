@@ -67,7 +67,7 @@ public class Tokensums  extends DataClass implements java.io.Serializable {
     }
 
     public boolean check() {
-        if (NetworkParameters.BIGTANGLE_TOKENID_STRING.equals(tokenid)) {
+        if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
         	//fee payment, only create reward block will fee to miner
             return initial.compareTo(unspent.add(order).add(contract)) >= 0;
         } else {

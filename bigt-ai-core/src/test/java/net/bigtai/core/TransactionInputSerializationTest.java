@@ -37,7 +37,7 @@ public class TransactionInputSerializationTest {
     @Test
     public void testTransactionInputSerializationWithCoin() throws IOException {
         // Create a transaction output with a specific coin value
-        Coin coinValue = Coin.valueOf(1000000L, NetworkParameters.BIGTANGLE_TOKENID);
+        Coin coinValue = Coin.valueOf(1000000L, NetworkParameters.BIGT_AI_TOKENID);
         TransactionOutput output = TransactionOutput.fromAddress(PARAMS, transaction, coinValue, address);
         
         // Add the output to the transaction so getIndex() works
@@ -71,7 +71,7 @@ public class TransactionInputSerializationTest {
         long[] values = {1L, 1000L, 1000000L, Long.MAX_VALUE};
         
         for (long value : values) {
-            Coin coinValue = Coin.valueOf(value, NetworkParameters.BIGTANGLE_TOKENID);
+            Coin coinValue = Coin.valueOf(value, NetworkParameters.BIGT_AI_TOKENID);
             TransactionOutput output = TransactionOutput.fromAddress(PARAMS, transaction, coinValue, address);
             
             // Add the output to the transaction so getIndex() works
@@ -94,7 +94,7 @@ public class TransactionInputSerializationTest {
     @Test
     public void testTransactionInputSerializationWithScript() throws IOException {
         // Create a transaction output
-        Coin coinValue = Coin.valueOf(500000L, NetworkParameters.BIGTANGLE_TOKENID);
+        Coin coinValue = Coin.valueOf(500000L, NetworkParameters.BIGT_AI_TOKENID);
         TransactionOutput output = TransactionOutput.fromAddress(PARAMS, transaction, coinValue, address);
         
         // Add the output to the transaction so getIndex() works
@@ -124,7 +124,7 @@ public class TransactionInputSerializationTest {
     @Test
     public void testTransactionInputSerializationWithSequenceNumber() throws IOException {
         // Create a transaction output
-        Coin coinValue = Coin.valueOf(250000L, NetworkParameters.BIGTANGLE_TOKENID);
+        Coin coinValue = Coin.valueOf(250000L, NetworkParameters.BIGT_AI_TOKENID);
         TransactionOutput output = TransactionOutput.fromAddress(PARAMS, transaction, coinValue, address);
         
         // Add the output to the transaction so getIndex() works
@@ -155,7 +155,7 @@ public class TransactionInputSerializationTest {
     @Test
     public void testTransactionInputSerializationWithOutpoint() throws IOException {
         // Create a transaction output
-        Coin coinValue = Coin.valueOf(123456L, NetworkParameters.BIGTANGLE_TOKENID);
+        Coin coinValue = Coin.valueOf(123456L, NetworkParameters.BIGT_AI_TOKENID);
         TransactionOutput output = TransactionOutput.fromAddress(PARAMS, transaction, coinValue, address);
         
         // Add the output to the transaction so getIndex() works
@@ -192,7 +192,7 @@ public class TransactionInputSerializationTest {
     @Test
     public void testTransactionInputSerializationRoundTrip() throws IOException {
         // Create a complex transaction input with all components
-        Coin coinValue = Coin.valueOf(999999L, NetworkParameters.BIGTANGLE_TOKENID);
+        Coin coinValue = Coin.valueOf(999999L, NetworkParameters.BIGT_AI_TOKENID);
         TransactionOutput output = TransactionOutput.fromAddress(PARAMS, transaction, coinValue, address);
         
         // Add the output to the transaction so getIndex() works
@@ -224,7 +224,7 @@ public class TransactionInputSerializationTest {
     @Test
     public void testTransactionInputSerializationWithEmptyScript() throws IOException {
         // Create a transaction output
-        Coin coinValue = Coin.valueOf(555555L, NetworkParameters.BIGTANGLE_TOKENID);
+        Coin coinValue = Coin.valueOf(555555L, NetworkParameters.BIGT_AI_TOKENID);
         TransactionOutput output = TransactionOutput.fromAddress(PARAMS, transaction, coinValue, address);
         
         // Add the output to the transaction so getIndex() works

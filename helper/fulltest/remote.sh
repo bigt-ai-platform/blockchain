@@ -7,7 +7,7 @@ cd "$ROOT"
 
 # --- Config (override any via env, e.g. L0_PORT=8089 PG_PORT=5432 ./remote.sh) ---
 # Defaults below are tuned to avoid colliding with other infra running on this
-# dev machine (dev servers on 808x/909x, test-bigtangle-postgres on 21532).
+# dev machine (dev servers on 808x/909x, test-bigtai-postgres on 21532).
 # On a clean machine use the standard ports (8089/8086/5432).
 L0_PORT="${L0_PORT:-24089}"
 L1_PORT="${L1_PORT:-24086}"
@@ -166,7 +166,7 @@ export PGPASSWORD="${PG_PASSWORD:-test1234}"
 PG_CONTAINER="${PG_CONTAINER:-}"
 PG_WRAPPER=""
 if [ -z "$PG_CONTAINER" ] && command -v docker >/dev/null 2>&1; then
-    for cand in l0-pg-0 test-bigtangle-postgres; do
+    for cand in l0-pg-0 test-bigtai-postgres; do
         if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${cand}$"; then
             PG_CONTAINER="$cand"
             break
