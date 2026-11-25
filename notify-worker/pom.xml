@@ -3,8 +3,8 @@
 	xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 	<modelVersion>4.0.0</modelVersion>
 	<parent>
-		<groupId>net.bigtangle</groupId>
-		<artifactId>bigtangle</artifactId>
+		<groupId>net.bigtai</groupId>
+		<artifactId>bigt-ai</artifactId>
 		<version>0.6.120</version>
 	</parent>
 	<artifactId>notify-worker</artifactId>
@@ -12,13 +12,13 @@
 	<description>Standalone payment-finality webhook worker (reads a chain DB, sends signed callbacks)</description>
 	<dependencies>
 		<dependency>
-			<groupId>net.bigtangle</groupId>
-			<artifactId>bigtangle-servercore</artifactId>
+			<groupId>net.bigtai</groupId>
+			<artifactId>bigt-ai-servercore</artifactId>
 			<version>${project.version}</version>
 		</dependency>
 		<dependency>
-			<groupId>net.bigtangle</groupId>
-			<artifactId>bigtangle-core</artifactId>
+			<groupId>net.bigtai</groupId>
+			<artifactId>bigt-ai-core</artifactId>
 			<version>${project.version}</version>
 		</dependency>
 		<dependency>
@@ -83,7 +83,7 @@
 				<groupId>org.springframework.boot</groupId>
 				<artifactId>spring-boot-maven-plugin</artifactId>
 				<configuration>
-					<mainClass>net.bigtangle.notify.NotifyWorkerStart</mainClass>
+					<mainClass>net.bigtai.notify.NotifyWorkerStart</mainClass>
 				</configuration>
 				<executions>
 					<execution>

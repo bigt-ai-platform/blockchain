@@ -41,7 +41,7 @@ jobs:
       id: version_check
       run: |
           VERSION=${{ steps.get_version.outputs.version }}
-          PACKAGE_URL="https://maven.pkg.github.com/bigtangle/server/net/bigtangle/bigtangle/${VERSION}/bigtangle-${VERSION}.pom"
+          PACKAGE_URL="https://maven.pkg.github.com/bigtangle/server/net/bigtai/bigt-ai/${VERSION}/bigt-ai-${VERSION}.pom"
           echo "Checking $PACKAGE_URL"
           if curl --fail --silent --head -u ${{ github.actor }}:${{ secrets.GITHUB_TOKEN }} "$PACKAGE_URL"; then
             echo "exists=true" >> $GITHUB_OUTPUT

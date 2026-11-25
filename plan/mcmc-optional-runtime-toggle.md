@@ -43,7 +43,7 @@ default on) and an **MCMC** flag (drives only the MCMC consensus path).
 
 ### 1. Split the flags in `ScheduleConfiguration`
 
-`bigtangle-servercore/.../server/config/ScheduleConfiguration.java`:
+`bigt-ai-servercore/.../server/config/ScheduleConfiguration.java`:
 
 - Rename field/getter `chainlength_active` → `mcmcEnabled`
   (`isMcmcEnabled()`), keeping the property binding
@@ -64,9 +64,9 @@ default on) and an **MCMC** flag (drives only the MCMC consensus path).
 
 Mechanical one-line swap in every production caller that is NOT MCMC:
 
-- `bigtangle-servercore/.../service/schedule/AbstractScheduleInitService.java:36`
-- `bigtangle-servercore/.../service/schedule/SlotTickService.java:60`
-- `bigtangle-servercore/.../service/schedule/UpdateChainService.java:34`
+- `bigt-ai-servercore/.../service/schedule/AbstractScheduleInitService.java:36`
+- `bigt-ai-servercore/.../service/schedule/SlotTickService.java:60`
+- `bigt-ai-servercore/.../service/schedule/UpdateChainService.java:34`
 - `layer0-server/.../service/schedule/ScheduleHealthCheckService.java:34`
 - `layer0-server/.../service/schedule/ScheduleSyncBlockService.java:35`
 - `l1-order-server/.../service/schedule/ScheduleHealthCheckService.java:34`
@@ -74,10 +74,10 @@ Mechanical one-line swap in every production caller that is NOT MCMC:
 - `l1-order-server/.../service/schedule/ScheduleAVGPriceService.java:64`
 - `l1-contract-server/.../service/schedule/ScheduleHealthCheckService.java:34`
 - `l1-contract-server/.../service/schedule/ScheduleSyncBlockService.java:35`
-- `bigtangle-bridge/.../schedule/PegInWatcherService.java:49`
-- `bigtangle-bridge/.../schedule/AnchorPostService.java:51`
-- `bigtangle-bridge/.../schedule/PegOutRetryService.java:49`
-- `bigtangle-bridge/.../schedule/AnchorWatcherService.java:79`
+- `bigt-ai-bridge/.../schedule/PegInWatcherService.java:49`
+- `bigt-ai-bridge/.../schedule/AnchorPostService.java:51`
+- `bigt-ai-bridge/.../schedule/PegOutRetryService.java:49`
+- `bigt-ai-bridge/.../schedule/AnchorWatcherService.java:79`
 
 Keep `isMcmcEnabled()` only on the 4 `ScheduleMCMCService.updatemcmcService()`
 copies (`l1-contract-server`, `l1-order-server`).

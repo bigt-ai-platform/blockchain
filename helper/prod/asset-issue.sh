@@ -62,7 +62,7 @@ case "$CMD" in
 esac
 
 # The tool targets L1-order, so unpack that module's exec jar: it carries
-# bigtangle-core (Wallet, Token, StablecoinPolicy) plus OrderMatchL1Params.
+# bigt-ai-core (Wallet, Token, StablecoinPolicy) plus OrderMatchL1Params.
 EXEC_JAR="$(ls "${ROOT}"/l1-order-server/target/l1-order-server-*-exec.jar 2>/dev/null | sort -V | tail -1 || true)"
 [ -n "$EXEC_JAR" ] || die "no l1-order exec jar in l1-order-server/target/ — run: mvn -q package -DskipTests"
 

@@ -4,7 +4,7 @@
 #
 # Usage:  N_VALIDATORS=4 ./generate_keys.sh
 #
-# Uses net.bigtangle.tools.ValidatorKeyTool from the packaged layer0-server Docker image.
+# Uses net.bigtai.tools.ValidatorKeyTool from the packaged layer0-server Docker image.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -23,7 +23,7 @@ fi
 for i in $(seq 0 $((N_VALIDATORS - 1))); do
     node_dir="node-${i}"
     mkdir -p "${node_dir}"
-    out="$(docker run --rm --network none --entrypoint java "${TOOL_IMAGE}" -cp /app/app.jar net.bigtangle.tools.ValidatorKeyTool generate)"
+    out="$(docker run --rm --network none --entrypoint java "${TOOL_IMAGE}" -cp /app/app.jar net.bigtai.tools.ValidatorKeyTool generate)"
 
     key="$(echo "$out" | grep '^POS_VALIDATOR_KEY='   | cut -d= -f2-)"
     pub="$(echo "$out" | grep '^VALIDATOR_PUBKEY='    | cut -d= -f2-)"

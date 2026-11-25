@@ -256,12 +256,12 @@ Existing code to reuse:
 
 | Existing component | Role in this integration |
 |---|---|
-| `bigtangle-core` `Token`, `TokenType`, `TokenKeyValues` | Native asset record; `TokenType.currency`; metadata for the stablecoin profile |
+| `bigt-ai-core` `Token`, `TokenType`, `TokenKeyValues` | Native asset record; `TokenType.currency`; metadata for the stablecoin profile |
 | `layer0-server` | BIG mint, settlement, anchors, PoS finality; **no issuer tokens** |
 | `l1-order-server` | **Track B** native HKD issuance, transfers, order book, RWA DvP, net settlement |
 | `l1-contract-server` | Contract events; not an issuance chain in v1 |
-| `l1-evm-server` / `bigtangle-evm` | Optional ERC-20 representation (requires a cross-L1 bridge; not v1) |
-| `bigtangle-bridge` | L0↔L1 BIG vault/peg; **not used for stablecoins or external chains** |
+| `l1-evm-server` / `bigt-ai-evm` | Optional ERC-20 representation (requires a cross-L1 bridge; not v1) |
+| `bigt-ai-bridge` | L0↔L1 BIG vault/peg; **not used for stablecoins or external chains** |
 | `notify-worker` | Signed, at-least-once `FINALIZED` webhooks for on-chain settlement and redemptions |
 | Ethereum mainnet | **Track A** HKDAP (Anchorpoint); access via authorised distributor/custodian, not our issuance |
 | PSP ledger (PayMe channel) | **Track C** RedCoin retail balances, payment intents, merchant settlement. PayMe for Business is merchant-collection only; a consumer ledger requires HSBC-internal or licensed-PSP integration (§8.2) |
@@ -448,8 +448,8 @@ asset.reserveAttestation = "<latest attestation tx id>"
 asset.policyHash         = "<hash of the signed legal/risk policy>"
 ```
 
-- Add a typed `StablecoinProfile` parser/validator in `bigtangle-core`
-  (`net.bigtangle.core.StablecoinProfile`) so consensus code does not parse
+- Add a typed `StablecoinProfile` parser/validator in `bigt-ai-core`
+  (`net.bigtai.core.StablecoinProfile`) so consensus code does not parse
   raw strings ad hoc.
 - `tokenid` remains the issuer public key (existing model). `signnumber` is the
   issuer M-of-N threshold. `domainName` is the regulated permissioned domain.
@@ -1113,19 +1113,19 @@ the fallback redemption-address mechanism can unblock a pilot but not GA.
 
 | Area | Track | File / module | Change |
 |---|---|---|---|
-| Profile model | B | `bigtangle-core/.../core/StablecoinProfile.java` (new) | Typed schema, parser, validation |
-| Metadata keys | B | `bigtangle-core/.../core/Token.java` | Constants for `asset.*` keys; no wire-format change |
-| Block type | B | `bigtangle-core/.../core/BlockType.java` | Append `BLOCKTYPE_STABLECOIN_REDEEM`; optionally `STABLECOIN_POLICY` and `STABLECOIN_SEIZE` at the end |
-| Policy checks | B | `bigtangle-servercore/.../service/base/ServiceBaseCheck.java` | Stablecoin issuance/transfer/redeem validation; allowlist/denylist/pause; optional seize |
-| Redeem handler | B | `bigtangle-servercore/.../layer0/handler/StablecoinRedeemHandler.java` (new) | Burn validation and confirmation |
-| Issuance handler | B | `bigtangle-servercore/.../layer0/handler/StablecoinIssuanceHandler.java` (new) | Mint policy on top of token creation |
+| Profile model | B | `bigt-ai-core/.../core/StablecoinProfile.java` (new) | Typed schema, parser, validation |
+| Metadata keys | B | `bigt-ai-core/.../core/Token.java` | Constants for `asset.*` keys; no wire-format change |
+| Block type | B | `bigt-ai-core/.../core/BlockType.java` | Append `BLOCKTYPE_STABLECOIN_REDEEM`; optionally `STABLECOIN_POLICY` and `STABLECOIN_SEIZE` at the end |
+| Policy checks | B | `bigt-ai-servercore/.../service/base/ServiceBaseCheck.java` | Stablecoin issuance/transfer/redeem validation; allowlist/denylist/pause; optional seize |
+| Redeem handler | B | `bigt-ai-servercore/.../layer0/handler/StablecoinRedeemHandler.java` (new) | Burn validation and confirmation |
+| Issuance handler | B | `bigt-ai-servercore/.../layer0/handler/StablecoinIssuanceHandler.java` (new) | Mint policy on top of token creation |
 | Issuance chain params | B | `l1-order-server/.../params/OrderMatchL1Params.java` | Allow `STABLECOIN_REDEEM` and `USERDATA`; keep `TOKEN_CREATION` |
 | Asset API | A/B/C | `../wallet/services/asset-api` (new) | Generic `/v1/assets/{assetId}` API + registry; transfer/balance/history; per-asset adapter; issuer endpoints separate; reuse `notify-worker` for webhooks |
 | Wallet client | B | `../wallet/packages/bigtangle-ts`, `../wallet/expo-app/sources/services/transaction.ts` | `createToken`/`saveToken`, `payOnLayer1`, `payFromList`, `submitTransaction`; UI for HKD-X |
 | HKDAP adapter | A | `../wallet/services/hkdap-adapter` (new) or distributor SDK | Distributor/custodian API client, allowlisted wallet, Ethereum `finalized` polling, statement reconciliation |
 | PSP adapter / merchant settlement | C | `../wallet/services/psp-settlement` (new) or an issuer-operated service | PSP API adapter, payment intents/refunds, settlement reports, liability-proof ingestion. The consumer ledger stays inside HSBC/PSP |
 | Notifications | B/C | `notify-worker` | `transfer.finalized`, `mint.finalized`, `redeem.finalized`, `settlement.finalized`, `supply.attested` |
-| EVM (deferred) | B | `bigtangle-evm/`, `l1-evm-server/` | ERC-20 adapter only after a bridge exists |
+| EVM (deferred) | B | `bigt-ai-evm/`, `l1-evm-server/` | ERC-20 adapter only after a bridge exists |
 | Ops | A/B/C | `helper/prod/` | Runbooks: mint, redeem, freeze, key rotation, wallet API, distributor reconciliation, PSP settlement |
 | Docs | A/B/C | `docs/stablecoin-integration.md` (new) | API, sequence diagrams, reconciliation spec, trust model per track |
 | Policy/seize plan | B | `plan/stablecoin-policy.md` (new) | Detailed consensus policy, block types, store, transfer checks, activation, tests |

@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SPECIFIC_TEST="${1:-}"
 if [ -n "$SPECIFIC_TEST" ]; then
     TEST_ARG="-Dtest=${SPECIFIC_TEST}"
-    echo "=== Running only ${SPECIFIC_TEST} in bigtangle-servercore ==="
+    echo "=== Running only ${SPECIFIC_TEST} in bigt-ai-servercore ==="
 else
     TEST_ARG=""
 fi
@@ -21,7 +21,7 @@ fi
 # height. Set DUAL_H=<height> to run the suite in post-activation mode.
 DUAL_ARG=""
 if [ -n "${DUAL_H:-}" ]; then
-    DUAL_ARG="-Dnet.bigtangle.pq.dualActivationHeight=${DUAL_H}"
+    DUAL_ARG="-Dnet.bigtai.pq.dualActivationHeight=${DUAL_H}"
 fi
 ARG_LINE="-Xmx512m --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED ${DUAL_ARG}"
 JVM_ARGS=(-DargLine="${ARG_LINE}")
@@ -49,13 +49,13 @@ echo "=== Checking L0/L1 layer boundaries ==="
 "${ROOT}/helper/check-layer-deps.sh"
 
 echo "=== Running core tests ==="
-mvn test -pl bigtangle-core -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" "${KAFKA_SUITE_ARGS[@]}"
+mvn test -pl bigt-ai-core -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" "${KAFKA_SUITE_ARGS[@]}"
 echo "=== Core tests passed ==="
 
 echo "=== Building servercore module ==="
-mvn install -DskipTests -q -f "$ROOT/pom.xml" -am -pl bigtangle-servercore 2>&1 | tail -1
+mvn install -DskipTests -q -f "$ROOT/pom.xml" -am -pl bigt-ai-servercore 2>&1 | tail -1
 echo "=== Build done ==="
 
 echo "=== Running PoS consensus and mempool tests ==="
-mvn test -pl bigtangle-servercore -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" "${KAFKA_SUITE_ARGS[@]}" -Dsurefire.failIfNoSpecifiedTests=false $TEST_ARG
+mvn test -pl bigt-ai-servercore -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" "${KAFKA_SUITE_ARGS[@]}" -Dsurefire.failIfNoSpecifiedTests=false $TEST_ARG
 echo "=== All tests passed ==="

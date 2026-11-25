@@ -108,7 +108,7 @@ fi
 # ── Build modules ──────────────────────────────────────────────────────────
 header "Building project modules..."
 cd "$ROOT"
-mvn install -DskipTests -pl bigtangle-core,bigtangle-servercore,bigtangle-bridge -am -q
+mvn install -DskipTests -pl bigt-ai-core,bigt-ai-servercore,bigt-ai-bridge -am -q
 log "Build complete"
 
 # ── Benchmark: PaymentBenchmark ─────────────────────────────────────────────
@@ -118,9 +118,9 @@ run_payment() {
 
     local tmpfile
     tmpfile=$(mktemp)
-    mvn exec:java -pl bigtangle-servercore \
+    mvn exec:java -pl bigt-ai-servercore \
         -Dexec.classpathScope=test \
-        -Dexec.mainClass=net.bigtangle.server.benchmark.PaymentBenchmark \
+        -Dexec.mainClass=net.bigtai.server.benchmark.PaymentBenchmark \
         -Dbenchmark.clients="${CLIENTS}" \
         -Dbenchmark.payments="${PAYMENTS}" \
         -Dexec.args="${SERVER_URL}" 2>&1 | tee "$tmpfile" || true

@@ -6,23 +6,23 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-import net.bigtangle.core.Address;
-import net.bigtangle.core.AttestationData;
-import net.bigtangle.core.Block;
-import net.bigtangle.core.BlockType;
-import net.bigtangle.core.PQKey;
-import net.bigtangle.core.Sha256Hash;
-import net.bigtangle.core.Transaction;
-import net.bigtangle.core.UTXO;
-import net.bigtangle.core.Utils;
-import net.bigtangle.params.MainNetParams;
-import net.bigtangle.params.NetworkParameters;
-import net.bigtangle.response.GetOutputsResponse;
-import net.bigtangle.response.GetTransactionStatusResponse;
-import net.bigtangle.utils.Json;
-import net.bigtangle.utils.OkHttp3Util;
-import net.bigtangle.wallet.FreeStandingTransactionOutput;
-import net.bigtangle.wallet.Wallet;
+import net.bigtai.core.Address;
+import net.bigtai.core.AttestationData;
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.UTXO;
+import net.bigtai.core.Utils;
+import net.bigtai.params.MainNetParams;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.response.GetOutputsResponse;
+import net.bigtai.response.GetTransactionStatusResponse;
+import net.bigtai.utils.Json;
+import net.bigtai.utils.OkHttp3Util;
+import net.bigtai.wallet.FreeStandingTransactionOutput;
+import net.bigtai.wallet.Wallet;
 
 /**
  * MeshChaos — controlled-validator fixtures + opt-in chaos for the hermetic
@@ -213,8 +213,8 @@ public class MeshChaos {
                     (String) Json.jsonmapper().readValue(tipResp, Map.class).get("dataHex")));
             for (int d = 0; d < walkBack && cur != null; d++) {
                 try {
-                    net.bigtangle.core.SlotData sd =
-                            net.bigtangle.server.service.StakeService.slotDataOfBeacon(cur);
+                    net.bigtai.core.SlotData sd =
+                            net.bigtai.server.service.StakeService.slotDataOfBeacon(cur);
                     if (sd != null && sd.getAttestations() != null && !sd.getAttestations().isEmpty()) {
                         return sd.getAttestations().get(0);
                     }

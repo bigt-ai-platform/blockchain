@@ -2,15 +2,15 @@ import java.math.BigInteger;
 import java.util.Collections;
 import java.util.HashMap;
 
-import net.bigtangle.core.Address;
-import net.bigtangle.core.PQKey;
-import net.bigtangle.core.Transaction;
-import net.bigtangle.core.Utils;
-import net.bigtangle.params.MainNetParams;
-import net.bigtangle.params.NetworkParameters;
-import net.bigtangle.utils.OkHttp3Util;
-import net.bigtangle.wallet.FreeStandingTransactionOutput;
-import net.bigtangle.wallet.Wallet;
+import net.bigtai.core.Address;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.Utils;
+import net.bigtai.params.MainNetParams;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.utils.OkHttp3Util;
+import net.bigtai.wallet.FreeStandingTransactionOutput;
+import net.bigtai.wallet.Wallet;
 
 /**
  * TransferOnce — submit ONE real signed transfer tx (testnodes.sh transfer

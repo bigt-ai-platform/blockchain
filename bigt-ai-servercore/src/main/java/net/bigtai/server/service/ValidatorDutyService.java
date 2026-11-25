@@ -1,0 +1,822 @@
+package net.bigtai.server.service;
+
+import java.util.List;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import jakarta.annotation.PostConstruct;
+import net.bigtai.core.AttestationData;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
+import net.bigtai.core.Utils;
+import net.bigtai.params.ReqCmd;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.config.ScheduleConfiguration;
+import net.bigtai.server.config.ServerConfiguration;
+import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.utils.Json;
+import net.bigtai.utils.OkHttp3Util;
+
+@Service
+public class ValidatorDutyService {
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    protected P2PRelayService p2pRelayService;
+
+
+    private static final Logger log = LoggerFactory.getLogger(ValidatorDutyService.class);
+
+    /** Max epochs a validator's justified checkpoint may trail the chain epoch
+     *  before finality is considered lagging (logged — votes are NEVER withheld,
+     *  see {@link #isFinalityLagging} and attest()). */
+    private static final long ATTEST_MAX_SOURCE_LAG = 8;
+
+    /**
+     * True when this validator's justified checkpoint trails the chain epoch by
+     * more than {@link #ATTEST_MAX_SOURCE_LAG}. Used ONLY to log the situation:
+     * votes are never suppressed for it. Justification is evaluated only for
+     * epochs near the confirmed tip (SlotTickService.epochTick →
+     * processEpoch(chainEpoch-1) → finalizeCheckpoint), so a validator that
+     * stops voting whenever finality lags makes the stall permanent — the
+     * lagging epochs are never re-evaluated and can never recover.
+     */
+    static boolean isFinalityLagging(long sourceEpoch, long chainEpoch) {
+        return sourceEpoch > 0 && sourceEpoch < chainEpoch - ATTEST_MAX_SOURCE_LAG;
+    }
+
+    /** Last source epoch we logged a lagging-finality note for (log rate limiting). */
+    private volatile long lastCatchUpLogEpoch = -1;
+
+    /** Throttles the degenerate source/target abstention log (per epoch pair). */
+    private volatile String lastDegenerateLinkLog = "";
+
+    /** Throttles the same-epoch-conflict abstention log (per epoch/checkpoint pair). */
+    private volatile String lastSameEpochAbstainLog = "";
+
+    @Autowired
+    private SlotService slotService;
+
+    @Autowired
+    private CasperService casperService;
+
+    @Autowired
+    private net.bigtai.kafka.KafkaMessageProducer kafkaMessageProducer;
+
+    @Autowired
+    private GhostService ghostService;
+
+    @Autowired
+    private CacheBlockService cacheBlockService;
+
+    /**
+     * Bootstrap warmup: confirmed chainlength below this runs with a SINGLE
+     * deterministic proposer (the first selection validator). See the gate in
+     * {@link #performDuty()} — prevents same-height sibling forks from
+     * fragmenting a freshly booted mesh before votes can arbitrate.
+     */
+    private static final long WARMUP_SLOTS = Long.getLong("pos.warmupSlots", 32);
+
+    /**
+     * Single-proposer mode for small meshes ({@code pos.proposeEnabled},
+     * default true). A node with this FALSE still attests every slot (its vote
+     * counts toward finality) but NEVER proposes. On a 2-validator chain two
+     * independent producers each build their own branch the moment their views
+     * diverge, and with equal stake neither branch ever reaches 2/3 — finality
+     * is permanently frozen above the divergence. Running ONE producer with the
+     * second validator as a pure attester gives a single linear chain that both
+     * attest (2/2), so justification/finalization resume. Deterministic on the
+     * voting side: every node computes the same election; the non-proposing
+     * node simply skips its elected slots.
+     */
+    @org.springframework.beans.factory.annotation.Value("${pos.proposeEnabled:true}")
+    private boolean proposeEnabled = true;
+
+    @Autowired
+    private ServerConfiguration serverConfiguration;
+
+    @Autowired
+    private RequesterSeedDiscovery requesterSeedDiscovery;
+
+    @Autowired
+    private ScheduleConfiguration scheduleConfiguration;
+
+    @Autowired
+    private NetworkParameters networkParameters;
+
+    @Autowired
+    private StoreService storeService;
+
+    @Autowired
+    private StakeService stakeService;
+
+    @Value("${pos.validatorKey:}")
+    private String configuredValidatorKey;
+
+    /**
+     * Password-protected keystore file holding the validator seed (see
+     * pass.md). When set, it wins over {@code pos.validatorKey}: the seed is
+     * decrypted at boot with the password read from
+     * {@code pos.validatorKeyPasswordFile} and never comes from the process
+     * environment. When unset, the hex property path below applies.
+     */
+    @Value("${pos.validatorKeyFile:}")
+    private String validatorKeyFile;
+
+    @Value("${pos.validatorKeyPasswordFile:}")
+    private String validatorKeyPasswordFile;
+
+    /**
+     * Whether this node performs validator duties (propose beacons, attest).
+     * Disabled on the L0 HTTP server in a split-node setup so only the
+     * consensus node proposes — otherwise two processes sharing the same
+     * validator key both run the slot tick and produce competing beacons,
+     * forking the chain and orphaning transaction blocks (payments stuck in
+     * BATCHED). The validator key must STAY configured for stakeDeposit auth.
+     */
+    @Value("${pos.dutyEnabled:true}")
+    private boolean dutyEnabled = true;
+
+    private PQKey validatorKey;
+
+    private long lastDutySlot = -1;
+
+    // Slashing-protection state (PERSISTED — survives restarts). A validator
+    // that restarts mid-slot must never sign a second, different beacon or
+    // attestation for an already-signed slot: that is equivocation and gets
+    // slashed. These records are the local slashing-protection DB.
+    private long lastProposedSlot = -1;
+    private long lastAttestedSlot = -1;
+    private Sha256Hash lastAttestedHead;
+    private Sha256Hash lastAttestedTarget;
+
+    @PostConstruct
+    public void init() {
+        if (validatorKeyFile != null && !validatorKeyFile.isEmpty()) {
+            loadKeyFromFile();
+        } else if (configuredValidatorKey != null && !configuredValidatorKey.isEmpty()) {
+            try {
+                this.validatorKey = PQKey.fromPrivateKeyHex(configuredValidatorKey);
+            } catch (Exception e) {
+                log.warn("Invalid pos.validatorKey config (expected 64-hex ML-DSA-only or 128-hex dual seed): {}", e.getMessage());
+            }
+        }
+        restoreDutyState();
+    }
+
+    /** Decrypts the keystore file into the duty key. Any failure leaves the key unset (non-validating), never wrong. */
+    private void loadKeyFromFile() {
+        if (validatorKeyPasswordFile == null || validatorKeyPasswordFile.isEmpty()) {
+            log.warn("pos.validatorKeyFile is set but pos.validatorKeyPasswordFile is empty — validator duties disabled");
+            return;
+        }
+        char[] password;
+        try {
+            password = new String(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(validatorKeyPasswordFile)),
+                    java.nio.charset.StandardCharsets.UTF_8).trim().toCharArray();
+        } catch (Exception e) {
+            log.warn("Cannot read pos.validatorKeyPasswordFile {} — validator duties disabled", validatorKeyPasswordFile);
+            return;
+        }
+        try {
+            byte[] seed = net.bigtai.crypto.ValidatorKeyStore
+                    .read(java.nio.file.Path.of(validatorKeyFile), password);
+            try {
+                this.validatorKey = PQKey.fromPrivateKeyHex(Utils.HEX.encode(seed));
+                log.info("Validator key loaded from keystore file {}", validatorKeyFile);
+            } finally {
+                java.util.Arrays.fill(seed, (byte) 0);
+            }
+        } catch (Exception e) {
+            log.warn("Cannot decrypt {} (wrong password?) — validator duties disabled", validatorKeyFile);
+        }
+    }
+
+    /** (Re)loads the persisted slashing-protection records, replacing in-memory state. */
+    public void restoreDutyState() {
+        lastProposedSlot = -1;
+        lastAttestedSlot = -1;
+        lastAttestedHead = null;
+        lastAttestedTarget = null;
+        try {
+            BlockStoreInterface store = storeService.getStore();
+            try {
+                byte[] prop = store.getPosState("duty", "proposed_slot");
+                if (prop != null) {
+                    lastProposedSlot = Long.parseLong(new String(prop, java.nio.charset.StandardCharsets.UTF_8));
+                }
+                byte[] att = store.getPosState("duty", "attested");
+                if (att != null) {
+                    String[] p = new String(att, java.nio.charset.StandardCharsets.UTF_8).split(":");
+                    if (p.length == 3) {
+                        lastAttestedSlot = Long.parseLong(p[0]);
+                        lastAttestedHead = Sha256Hash.wrap(Utils.HEX.decode(p[1]));
+                        lastAttestedTarget = Sha256Hash.wrap(Utils.HEX.decode(p[2]));
+                    }
+                }
+            } finally {
+                store.close();
+            }
+        } catch (Exception e) {
+            log.trace("No prior duty state to restore", e);
+        }
+    }
+
+    /** Slashing protection: never sign a beacon for a slot at or below the last proposed one. */
+    public boolean mayPropose(long slot) {
+        return slot > lastProposedSlot;
+    }
+
+    /**
+     * Slashing protection: one attestation per slot. Re-attesting a slot is only
+     * permitted with BYTE-IDENTICAL content (same head and target) — any other
+     * re-vote for the same slot is a slashable double vote.
+     */
+    public boolean mayAttest(long slot, Sha256Hash head, Sha256Hash target) {
+        if (slot > lastAttestedSlot) {
+            return true;
+        }
+        if (slot < lastAttestedSlot || lastAttestedHead == null || lastAttestedTarget == null) {
+            return false;
+        }
+        return head.equals(lastAttestedHead) && target.equals(lastAttestedTarget);
+    }
+
+    private void recordProposed(long slot, BlockStoreInterface store) {
+        lastProposedSlot = slot;
+        try {
+            store.savePosState("duty", "proposed_slot",
+                    String.valueOf(slot).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.warn("Failed to persist proposal duty for slot {}", slot, e);
+        }
+    }
+
+    /**
+     * A vote must link two DISTINCT checkpoints: the source epoch strictly
+     * behind the target epoch. After a finality catch-up the justified epoch
+     * can reach the chain-top epoch, making source == target; such a vote is
+     * degenerate (it would justify an epoch from itself) and would be refused
+     * by the signing guard — it must never be built in the first place.
+     */
+    static boolean linkIsSignable(long sourceEpoch, long targetEpoch) {
+        return targetEpoch > sourceEpoch;
+    }
+
+    /**
+     * Guard rule: within the SAME target epoch neither the target checkpoint
+     * nor the source epoch may change. A boundary reorg can make this node
+     * derive a different checkpoint for an epoch it already signed; that vote
+     * would be equivocation and must be refused/abstained.
+     */
+    static boolean sameEpochConflict(AttestationData previous, AttestationData att) {
+        return previous != null && att != null
+                && att.getTargetEpoch() == previous.getTargetEpoch()
+                && (!java.util.Objects.equals(att.getTargetCheckpoint(), previous.getTargetCheckpoint())
+                    || att.getSourceEpoch() != previous.getSourceEpoch());
+    }
+
+    /**
+     * Guard rule: within the SAME source epoch the source checkpoint may not
+     * change (a reorged justified checkpoint must not be silently re-voted).
+     */
+    static boolean sameSourceEpochConflict(AttestationData previous, AttestationData att) {
+        return previous != null && att != null
+                && att.getSourceEpoch() == previous.getSourceEpoch()
+                && !java.util.Objects.equals(att.getSourceCheckpoint(), previous.getSourceCheckpoint());
+    }
+
+    /**
+     * The complete signing-guard predicate for a candidate against the last
+     * signed record: any regression (slot, source or target epoch) or any
+     * within-epoch change (source checkpoint, target checkpoint, slot content)
+     * would be refused. Shared by {@link #reserveAttestation} (refuse) and the
+     * attest path (abstain quietly) so the two can never drift apart.
+     */
+    static boolean guardWouldRefuse(AttestationData previous, AttestationData att) {
+        return previous != null && att != null
+                && (!java.util.Arrays.equals(previous.getValidatorPubkey(), att.getValidatorPubkey())
+                    || att.getSlot() < previous.getSlot()
+                    || att.getSourceEpoch() < previous.getSourceEpoch()
+                    || att.getTargetEpoch() < previous.getTargetEpoch()
+                    || sameSourceEpochConflict(previous, att)
+                    || sameEpochConflict(previous, att)
+                    || (att.getSlot() == previous.getSlot()
+                        && !java.util.Objects.equals(att.getMessageHash(), previous.getMessageHash())));
+    }
+
+    /**
+     * Replace the pre-per-validator duty record when this key has none.
+     *
+     * <p>The legacy row ({@code duty/attested}, {@code slot:head:target}) predates
+     * the per-validator guard and cannot say which epochs a given key signed, so
+     * the guard used to refuse forever. That is what a node restored from a
+     * peer's database looks like (its own guard row is missing, the peer's legacy
+     * row is present) — its validator silently stops signing and the chain, while
+     * still producing blocks, never finalizes again.
+     */
+    static boolean needsLegacyDutyMigration(byte[] perKeyRecord, byte[] legacyRecord) {
+        return perKeyRecord == null && legacyRecord != null;
+    }
+
+    /** {@code pos.duty.migrateLegacy=false} keeps the old refuse-and-page behaviour. */
+    private static final boolean MIGRATE_LEGACY_DUTY = !"false"
+            .equalsIgnoreCase(System.getProperty("pos.duty.migrateLegacy", "true"));
+
+    synchronized boolean reserveAttestation(AttestationData att, BlockStoreInterface store) {
+        if (att == null || att.getValidatorPubkey() == null || att.getValidatorPubkey().length == 0
+                || att.getBeaconBlockHash() == null || att.getSourceCheckpoint() == null
+                || att.getTargetCheckpoint() == null || att.getSlot() < 0 || att.getSourceEpoch() < 0
+                || !linkIsSignable(att.getSourceEpoch(), att.getTargetEpoch())) {
+            return false;
+        }
+        String key = "attestation_guard_" + Sha256Hash.of(att.getValidatorPubkey());
+        try {
+            byte[] saved = store.getPosState("duty", key);
+            byte[] legacy = saved == null ? store.getPosState("duty", "attested") : null;
+            if (needsLegacyDutyMigration(saved, legacy)) {
+                if (!MIGRATE_LEGACY_DUTY) {
+                    log.error("Refusing to sign: legacy duty history requires epoch-level signing-history migration"
+                            + " (pos.duty.migrateLegacy=false)");
+                    return false;
+                }
+                // Seed THIS key's guard with the candidate vote and sign it: the
+                // legacy row (another key's, or a pre-migration one) is replaced
+                // by a per-validator, monotonic record. The discontinuity is
+                // logged so the operator can audit it.
+                log.warn("Migrating legacy duty history for validator {}: legacy={} -> signing targetEpoch={} slot={}",
+                        shortPubkey(att.getValidatorPubkey()),
+                        new String(legacy, java.nio.charset.StandardCharsets.UTF_8),
+                        att.getTargetEpoch(), att.getSlot());
+                store.savePosState("duty", key, Json.jsonmapper().writeValueAsBytes(att));
+                store.commitDatabaseBatchWrite();
+                return true;
+            }
+            if (saved != null) {
+                AttestationData previous = Json.jsonmapper().readValue(saved, AttestationData.class);
+                if (guardWouldRefuse(previous, att)) {
+                    log.error("Refusing conflicting attestation: slot={} sourceEpoch={} targetEpoch={}",
+                            att.getSlot(), att.getSourceEpoch(), att.getTargetEpoch());
+                    return false;
+                }
+            }
+            store.savePosState("duty", key, Json.jsonmapper().writeValueAsBytes(att));
+            store.commitDatabaseBatchWrite();
+            return true;
+        } catch (Exception e) {
+            log.error("Refusing to sign: cannot persist attestation safety record", e);
+            return false;
+        }
+    }
+
+    /** Short hex identity of a validator key for logs (never the whole key). */
+    private static String shortPubkey(byte[] pubkey) {
+        String hex = net.bigtai.core.Utils.HEX.encode(pubkey);
+        return hex.length() > 16 ? hex.substring(0, 16) + "…" : hex;
+    }
+
+    /** The last signed attestation recorded by the guard, or null (read-only preview). */
+    private AttestationData lastSignedAttestation(BlockStoreInterface store) {
+        try {
+            byte[] saved = store.getPosState("duty",
+                    "attestation_guard_" + Sha256Hash.of(validatorKey.getPubKey()));
+            return saved == null ? null : Json.jsonmapper().readValue(saved, AttestationData.class);
+        } catch (Exception e) {
+            // Treat as absent: reserveAttestation remains the authority.
+            return null;
+        }
+    }
+
+    private void recordAttested(long slot, Sha256Hash head, Sha256Hash target, BlockStoreInterface store) {
+        lastAttestedSlot = slot;
+        lastAttestedHead = head;
+        lastAttestedTarget = target;
+        try {
+            store.savePosState("duty", "attested",
+                    (slot + ":" + head.toString() + ":" + target.toString())
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.warn("Failed to persist attestation duty for slot {}", slot, e);
+        }
+    }
+
+    public void setValidatorKey(PQKey key) {
+        this.validatorKey = key;
+    }
+
+    public PQKey getValidatorKey() {
+        return validatorKey;
+    }
+
+    /** Current wall-clock slot, for gate memoization in other services. */
+    public long getCurrentSlotPublic() {
+        return slotService.getCurrentSlot();
+    }
+
+    /**
+     * True when this node holds block-building rights for the CURRENT slot:
+     * the same proposer election (+ bootstrap warmup restriction) that gates
+     * beacon proposals.
+     *
+     * <p>Non-beacon block building (mempool → TRANSFER batch blocks) MUST be
+     * gated by this identically. Every node receives every transaction via the
+     * kafka stream, so an ungated builder wraps the same transactions into a
+     * DIFFERENT competing block per node; the copies spend identical outpoints,
+     * conflict pairwise in {@code checkSpentByOther}, and starve each other
+     * forever (observed: payment batches stuck at solid=2 / chainlength<0 with
+     * refs≈1 per sweep, while every replica held its own losing copy).
+     */
+    public boolean isCurrentBlockBuilder() {
+        if (validatorKey == null || !dutyEnabled || !proposeEnabled) {
+            return false;
+        }
+        BlockStoreInterface store = null;
+        try {
+            store = storeService.getStore();
+            long slot = slotService.getCurrentSlot();
+            List<StakeRecord> validators = SlotService.selectionValidators(slot, store,
+                    networkParameters.getSlotsPerEpoch());
+            long proposerIdx = slotService.selectProposer(slot, store);
+            if (!(proposerIdx >= 0 && proposerIdx < validators.size())) {
+                return false;
+            }
+            StakeRecord proposer = validators.get((int) proposerIdx);
+            boolean isProposer = java.util.Arrays.equals(proposer.getPubkey(), validatorKey.getPubKey());
+            if (!isProposer) {
+                return false;
+            }
+            long tipCl;
+            try {
+                tipCl = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
+            } catch (Exception e) {
+                tipCl = 0;
+            }
+            if (tipCl >= WARMUP_SLOTS) {
+                return true;
+            }
+            // Bootstrap warmup: mirror the beacon gate's deterministic
+            // first-validator rule (lexicographically-lowest pubkey among ALL
+            // registered deposits — identical on every node).
+            String myPk = Utils.HEX.encode(validatorKey.getPubKey());
+            String minPk = null;
+            for (StakeRecord r : store.getAllStakeDeposits()) {
+                if (r == null || r.getPubkey() == null || r.isRefundLock()) {
+                    continue;
+                }
+                String pk = Utils.HEX.encode(r.getPubkey());
+                if (minPk == null || pk.compareTo(minPk) < 0) {
+                    minPk = pk;
+                }
+            }
+            return myPk.equals(minPk);
+        } catch (Exception e) {
+            log.debug("isCurrentBlockBuilder failed: {}", e.getMessage());
+            return false;
+        } finally {
+            if (store != null) {
+                try {
+                    store.close();
+                } catch (Exception ignore) {
+                }
+            }
+        }
+    }
+
+    public void performDuty() throws Exception {
+        if (validatorKey == null) {
+            return;
+        }
+        if (!dutyEnabled) {
+            // API/requester node: holds the key for stakeDeposit authorization
+            // but must not propose/attest (a second producer with the same key
+            // double-signs each slot and forks the beacon chain).
+            return;
+        }
+        long slot = slotService.getCurrentSlot();
+        // The slot tick may run several times per slot (the tick period can be
+        // shorter than pos.slotIntervalMs). Proposing/attesting more than once
+        // per slot creates multiple beacons for the same slot, which the
+        // slashing detector treats as a double vote. Perform duty once per
+        // slot. This guard runs BEFORE any DB access so fast tick rates are
+        // cheap. lastDutySlot is set AFTER the duty ran: a failed duty may be
+        // retried within the slot — the persisted slashing-protection records
+        // make any retry safe.
+        if (slot == lastDutySlot) {
+            return;
+        }
+        long epoch = slotService.getEpochForSlot(slot);
+
+        boolean isProposer = false;
+        BlockStoreInterface store = storeService.getStore();
+        try {
+            // The proposer index refers to the SELECTION SNAPSHOT list (two epochs
+            // back), the same list beacon validation recomputes it from — looking
+            // it up in the live set would misidentify the proposer whenever the
+            // two differ (activation/exit/top-up within the lookback window).
+            List<StakeRecord> validators = SlotService.selectionValidators(slot, store,
+                    networkParameters.getSlotsPerEpoch());
+            long proposerIdx = slotService.selectProposer(slot, store);
+            if (proposerIdx >= 0 && proposerIdx < validators.size()) {
+                StakeRecord proposer = validators.get((int) proposerIdx);
+                isProposer = java.util.Arrays.equals(proposer.getPubkey(), validatorKey.getPubKey());
+            }
+            // Single-proposer mode (pos.proposeEnabled=false): never propose,
+            // but STILL attest below — the vote is what matters for finality.
+            isProposer = isProposer && proposeEnabled;
+
+            // BOOTSTRAP WARMUP: while the confirmed chain is shorter than
+            // WARMUP_SLOTS, only the FIRST selection validator produces
+            // beacons. Confirmation (~seconds per connect) lags production
+            // (one beacon per slot per validator), so concurrent
+            // slots seed same-height sibling forks that fragment small
+            // meshes — observed as 4 conflicting heads on a fresh 5-node
+            // boot, with no majority evidence to reconcile them. A single
+            // deterministic producer grows genesis linearly until there is
+            // enough confirmed chain for votes/reconciliation to be decisive.
+            // Deterministic across nodes: the active set is chain-derived.
+            //
+            // NOTE: this warmup restriction is deliberately gated to a short
+            // fresh chain. Applying the "lowest pubkey" rule to the WHOLE
+            // bootstrap window on a live chain stalls the mesh (the deposit set
+            // is only eventually consistent, so nodes disagree on the chosen
+            // proposer and reject honest beacons) — observed on the 3-node prod
+            // mesh. The pre-snapshot window is instead closed by WRITING the
+            // validator snapshot (ServiceVerifyReward.processConfirmedPosState).
+            if (isProposer) {
+                long tipCl = 0;
+                try {
+                    tipCl = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
+                } catch (Exception e) {
+                    log.debug("warmup: confirmed length unavailable: {}", e.getMessage());
+                }
+                if (tipCl < WARMUP_SLOTS) {
+                    boolean firstValidator = false;
+                    try {
+                        String myPk = Utils.HEX.encode(validatorKey.getPubKey());
+                        String minPk = null;
+                        for (StakeRecord r : store.getAllStakeDeposits()) {
+                            if (r == null || r.getPubkey() == null || r.isRefundLock()) {
+                                continue;
+                            }
+                            String pk = Utils.HEX.encode(r.getPubkey());
+                            if (minPk == null || pk.compareTo(minPk) < 0) {
+                                minPk = pk;
+                            }
+                        }
+                        firstValidator = minPk != null && minPk.equals(myPk);
+                    } catch (Exception e) {
+                        log.debug("warmup: first-validator pick failed: {}", e.getMessage());
+                    }
+                    if (!firstValidator) {
+                        log.debug("warmup: confirmed chainlength {} < {} — only the first "
+                                + "selection validator proposes", tipCl, WARMUP_SLOTS);
+                        lastDutySlot = slot;
+                        return;
+                    }
+                }
+            }
+        } finally {
+            store.close();
+        }
+
+        if (isProposer) {
+            store = storeService.getStore();
+            try {
+                if (mayPropose(slot)) {
+                    // Record BEFORE signing: a crash afterwards costs one missed
+                    // slot; an unrecorded proposal followed by a crash could
+                    // produce a second signed beacon for the slot (self-slash).
+                    recordProposed(slot, store);
+                    slotService.proposeBeaconBlock(slot, validatorKey, store);
+                } else {
+                    log.debug("Slashing protection: already proposed for slot {}, skipping", slot);
+                }
+            } finally {
+                store.close();
+            }
+        }
+
+        attest(slot, epoch);
+        lastDutySlot = slot;
+    }
+
+    private void attest(long slot, long epoch) throws Exception {
+        if (slot != AttestationData.assignedSlot(
+                validatorKey.getPubKey(), epoch, networkParameters.getSlotsPerEpoch())) {
+            return;
+        }
+        BlockStoreInterface store = storeService.getStore();
+        try {
+            // Do not attest before this validator's deposit is ACTIVE (the
+            // MAX_SEED_LOOKAHEAD+1 activation delay): every receiver rejects
+            // such votes as non-validator (CasperService.processVote), so
+            // publishing them only burns a signature and
+            // pollutes the attestation stream during bootstrap.
+            if (stakeService.getEffectiveStake(validatorKey.getPubKey(), store) <= 0) {
+                log.debug("Abstaining from attestation slot {}: deposit not active yet", slot);
+                return;
+            }
+            Sha256Hash beaconHead = cacheBlockService.getMaxConfirmedReward(store).getBlockHash();
+            if (beaconHead == null) {
+                beaconHead = ghostService.getDagRoot(store);
+            }
+            // PoS fork choice: attest to the LMD-GHOST head from the SAME root
+            // the proposer and the connect-side fork choice use
+            // (getDagRoot(), the highest justified checkpoint) so proposal,
+            // attestation and reorg-decision all name the same head.
+            try {
+                Sha256Hash ghostRoot = ghostService.getDagRoot(store);
+                Sha256Hash ghostHead = ghostService.executeGhost(ghostRoot, store);
+                if (ghostHead != null) {
+                    beaconHead = ghostHead;
+                }
+            } catch (Exception e) {
+                log.debug("ghost attestation target failed, using confirmed head: {}", e.getMessage());
+            }
+
+            // CHAIN-derived attestation target. The beacon chain advances ~1
+            // confirmed block per proposer slot, so the wall-clock epoch
+            // (slot/slotsPerEpoch) runs FAR ahead of the chain epoch (confirmed
+            // chainlength/slotsPerEpoch) on a
+            // young chain. Targeting the wall-clock epoch makes every node derive
+            // a different (or non-existent) epoch-boundary checkpoint, so
+            // attestations fragment and 2/3 justification never forms. Targeting
+            // the CHAIN epoch (deterministic from confirmed chainlength) makes
+            // all nodes agree on the same checkpoint — the source of convergence.
+            long chainEpoch = SlotService.currentChainEpoch(store, networkParameters.getSlotsPerEpoch());
+
+            // Store-aware: a justified checkpoint this node no longer confirms
+            // must not be published as our vote source (peers would reject it).
+            // Null falls through to the genesis anchor below.
+            CasperService.Checkpoint justified = casperService.getJustifiedCheckpoint(store);
+            // BOOTSTRAP LIVENESS: with no justified checkpoint beyond genesis,
+            // anchor votes at the GENESIS checkpoint (epoch 0 — justified and
+            // finalized by definition, deterministic on every node). Abstaining
+            // until a "real" justified checkpoint exists is self-defeating:
+            // justification NEEDS those votes, so the abstention perpetuated
+            // itself and froze finality permanently on any chain that failed to
+            // justify within its first two epochs (observed: mesh at epoch 14
+            // with justifiedEpoch null forever, every validator abstaining).
+            long sourceEpoch = justified != null ? justified.epoch : 0;
+            long targetEpoch = Math.max(0, chainEpoch);
+            // FINALITY CATCH-UP: a justified checkpoint far behind the chain
+            // epoch is a stall symptom, NOT a reason to abstain — justification
+            // is only ever evaluated for epochs near the confirmed tip, so a
+            // validator that withholds its vote whenever finality lags makes
+            // the lag permanent (the old epochs are never re-evaluated). Keep
+            // voting the chain-top epoch: once the mesh is on one chain, a
+            // supermajority link from the (lagging) justified source straight
+            // to the top re-justifies the head and consecutive-epoch
+            // finalization resumes within ~2 epochs. Vote at the top is also
+            // the ONLY target the evaluation pass can count (processEpoch(chain
+            // epoch-1)); a vote to an older source+1 boundary could never be
+            // re-evaluated.
+            if (isFinalityLagging(sourceEpoch, chainEpoch) && lastCatchUpLogEpoch != sourceEpoch) {
+                lastCatchUpLogEpoch = sourceEpoch;
+                log.info("Finality catch-up: justifiedEpoch={} chainEpoch={} — continuing to vote {} -> {}",
+                        sourceEpoch, chainEpoch, sourceEpoch, targetEpoch);
+            }
+            // STALL LIVENESS + DETERMINISM: the chain epoch is computed from
+            // the live confirmed tip, but an epoch boundary is only derivable
+            // when the tip is strictly past it — with the tip sitting exactly
+            // on an epoch boundary the top epoch's checkpoint is transient and
+            // abstaining here would freeze attestation production forever.
+            // Fall back to the highest epoch whose boundary IS derivable from
+            // the CONFIRMED CHAIN (a pure function of the store tip), NOT to
+            // this node's in-memory checkpoint cache: a stale cache can sit at
+            // a different epoch on each node after a stall, so the two attest
+            // different checkpoints and quorum fragments (live L0 split at
+            // cl 48430, eu1/eu2/eu3 diverging exactly at the epoch 6054
+            // boundary).
+            targetEpoch = casperService.highestConfirmableEpoch(store, targetEpoch);
+
+            // DEGENERATE LINK: after a finality catch-up the justified epoch can
+            // reach the chain-top epoch (source == target). A vote must link two
+            // distinct checkpoints; signing this one is refused by the guard
+            // (source changed within the same target epoch vs the last signed
+            // record — potential equivocation), so abstain and wait for the
+            // chain epoch to advance instead of emitting a refusal every slot.
+            if (!linkIsSignable(sourceEpoch, targetEpoch)) {
+                String pair = sourceEpoch + "->" + targetEpoch;
+                if (!pair.equals(lastDegenerateLinkLog)) {
+                    lastDegenerateLinkLog = pair;
+                    log.info("Abstaining from attestation slot {}: source epoch {} is not behind "
+                            + "target epoch {} — waiting for the chain epoch to advance",
+                            slot, sourceEpoch, targetEpoch);
+                }
+                return;
+            }
+            Sha256Hash targetCheckpoint = casperService.ensureCheckpoint(targetEpoch, store).getBlockHash();
+
+            // ABSTAIN when the epoch boundary is not yet derivable: the fallback
+            // target above is a node-local transient (this node's confirmed head)
+            // that no other validator can match, so attesting it produces
+            // permanently uncountable votes and fragments quorum (observed:
+            // justification pinned at 3/5 while one voter named divergent
+            // targets). A canonical boundary appears within a slot or two.
+            if (!casperService.isCanonicalCheckpoint(targetEpoch, targetCheckpoint)) {
+                log.debug("Abstaining from attestation slot {}: epoch-{} boundary not derivable yet "
+                        + "(transient target {})", slot, targetEpoch,
+                        Utils.HEX.encode(targetCheckpoint.getBytes()));
+                return;
+            }
+
+            // Slashing protection: one attestation per slot; only a
+            // byte-identical re-vote is safe after a restart.
+            if (!mayAttest(slot, beaconHead, targetCheckpoint)) {
+                log.warn("Slashing protection: refusing to re-attest slot {} with different content", slot);
+                return;
+            }
+            AttestationData att = new AttestationData();
+            att.setSlot(slot);
+            att.setEpoch(epoch);
+            att.setSourceEpoch(sourceEpoch);
+            att.setTargetEpoch(targetEpoch);
+            att.setBeaconBlockHash(beaconHead);
+            att.setSourceCheckpoint(justified != null ? justified.getBlockHash()
+                    : casperService.ensureCheckpoint(0, store).getBlockHash());
+            att.setTargetCheckpoint(targetCheckpoint);
+            att.setValidatorPubkey(validatorKey.getPubKey());
+
+            // SAME-EPOCH / REGRESSION ABSTENTION: a reorg can roll the chain
+            // back (target/source epoch regression) or change a boundary the
+            // node already signed. The guard MUST refuse such a vote —
+            // re-signing would be equivocation — so pre-screen against the last
+            // signed record with the FULL guard predicate and abstain quietly
+            // until the chain moves past the recorded epochs instead of
+            // emitting a guard error every slot.
+            AttestationData lastSigned = lastSignedAttestation(store);
+            if (lastSigned != null && guardWouldRefuse(lastSigned, att)) {
+                String pair = att.getSourceEpoch() + "->" + att.getTargetEpoch() + ":"
+                        + Utils.HEX.encode(targetCheckpoint.getBytes());
+                if (!pair.equals(lastSameEpochAbstainLog)) {
+                    lastSameEpochAbstainLog = pair;
+                    log.info("Abstaining from attestation slot {}: the epoch {}-{} link conflicts with the "
+                            + "last signed record (regression or boundary/source change by a reorg) — "
+                            + "waiting for the chain to advance", slot, att.getSourceEpoch(), att.getTargetEpoch());
+                }
+                return;
+            }
+
+            if (!reserveAttestation(att, store)) {
+                return;
+            }
+            recordAttested(slot, beaconHead, targetCheckpoint, store);
+
+            // The signature covers the FULL attestation message (slot, epoch,
+            // checkpoints, head, pubkey), so it is verifiable end-to-end.
+            att.setSignature(validatorKey.sign(att.getMessageHash()).serialize());
+
+            casperService.processVote(att, store);
+
+            // P2P first: the vote must not wait for an optional broker.
+            if (p2pRelayService != null) {
+                p2pRelayService.announceAttestation(att);
+            }
+
+            // Optional second path for consumers; send() is non-blocking.
+            try {
+                kafkaMessageProducer.sendAttestation(Utils.HEX.encode(att.getValidatorPubkey()),
+                        Json.jsonmapper().writeValueAsBytes(att));
+            } catch (Exception e) {
+                log.debug("Kafka attestation publish failed: {}", e.getMessage());
+            }
+
+            // Best-effort loopback broadcast — GOSSIP-FALLBACK ONLY: with the
+            // kafka consumers active (runKafkaStream) the sendAttestation
+            // publish above already delivers this vote to every validator;
+            // the HTTP copies were re-verified and re-gossiped by each
+            // receiver for zero information (measurable CPU burn).
+            // HTTP gossip fallback: with Kafka off, keep it alongside P2P.
+            // Votes decide the justified checkpoint, so a missed P2P vote
+            // delays confirmation; the duplicate HTTP copy is the tested
+            // safety net and only costs one re-verification.
+            if (!serverConfiguration.getRunKafkaStream()) {
+                try {
+                    List<String> discovered = requesterSeedDiscovery.getRequesters();
+                    String[] urls;
+                    if (!discovered.isEmpty()) {
+                        urls = discovered.toArray(new String[0]);
+                    } else {
+                        urls = new String[] { "http://localhost:" + serverConfiguration.getPort() };
+                    }
+                    for (int i = 0; i < urls.length; i++) {
+                        String base = RequesterSeedDiscovery.normalizeBase(urls[i]);
+                        urls[i] = (base.contains("://") ? base : "http://" + base)
+                                + "/" + ReqCmd.submitAttestation.name();
+                    }
+                    OkHttp3Util.postGossip(urls, Json.jsonmapper().writeValueAsBytes(att));
+                } catch (Exception e) {
+                    log.debug("Loopback attestation post failed: {}", e.getMessage());
+                }
+            }
+        } finally {
+            store.close();
+        }
+    }
+}

@@ -56,7 +56,7 @@ Broken / missing (the actual work):
 
 ## Phase 1 — Core key abstraction (crypto layer)
 
-**Files:** `bigtangle-core/src/main/java/net/bigtangle/core/`, `net/bigtangle/crypto/`, `net/bigtangle/crypto/pq/`.
+**Files:** `bigt-ai-core/src/main/java/net/bigtai/core/`, `net/bigtai/crypto/`, `net/bigtai/crypto/pq/`.
 
 1. [ ] Introduce a common `Key` interface (or `KeyType` enum `EC`/`PQ`) with:
    - `KeyType getKeyType()`
@@ -73,11 +73,11 @@ Broken / missing (the actual work):
 4. [ ] Make `PQKey` `implements Key`; add `getKeyType() = PQ`; keep everything else.
 5. [ ] Add `KeyType`-aware factory/helpers: `Key.fromPublicOnly`, `Key.isPQ(byte[])` etc.
 
-**Verify:** `mvn -q compile -pl bigtangle-core -am`.
+**Verify:** `mvn -q compile -pl bigt-ai-core -am`.
 
 ## Phase 2 — Script verification (critical broken stub)
 
-**File:** `bigtangle-core/src/main/java/net/bigtangle/script/Script.java`.
+**File:** `bigt-ai-core/src/main/java/net/bigtai/script/Script.java`.
 
 1. [ ] In `executeCheckSig` (`~line 1455` else branch), replace the bogus
    `PQScriptUtils.verifyPQ(...)` with real ECDSA verify:
@@ -157,8 +157,8 @@ Broken / missing (the actual work):
 
 ```
 mvn -q compile
-mvn test -pl bigtangle-core -am -q
-mvn test -pl bigtangle-servercore -am -q
+mvn test -pl bigt-ai-core -am -q
+mvn test -pl bigt-ai-servercore -am -q
 bash helper/testall.sh
 ```
 

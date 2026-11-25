@@ -8,7 +8,7 @@
 #   2. runs `mvn test` on layer0-server against the prod URL.
 #
 # Usage:
-#   ./prodtest.sh [TestClassPattern]      # default: net.bigtangle.server.remote.Remote*IT
+#   ./prodtest.sh [TestClassPattern]      # default: net.bigtai.server.remote.Remote*IT
 # Env overrides:
 #   PROD_URL       L0 URL      default http://10.8.0.1:8081/
 #   PROD_L1_URL    L1-order URL, default $PROD_URL. Set it to the deployed
@@ -30,7 +30,7 @@ PROD_URL="${PROD_URL:-http://10.8.0.1:8081/}"
 PROD_L1_URL="${PROD_L1_URL:-$PROD_URL}"
 PROD_BASE="${PROD_URL%/}"
 PROD_L1_BASE="${PROD_L1_URL%/}"
-TEST_CLASS="${1:-net.bigtangle.server.remote.Remote*IT}"
+TEST_CLASS="${1:-net.bigtai.server.remote.Remote*IT}"
 # Extra mvn args (order load knobs, timeouts, ...) appended verbatim.
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 
@@ -65,8 +65,8 @@ req_pubkey() {
     # (guava-10 lacks com.google.common.io.BaseEncoding)
     newest() { find "$M2_REPO" -name "$1-*.jar" ! -name '*sources*' ! -name '*javadoc*' ! -name '*android*' | sort -V | tail -1; }
     "$JAVA_HOME/bin/java" -cp \
-        "$ROOT/bigtangle-core/target/classes:$(newest slf4j-api):$(newest guava):$(newest bcprov-jdk18on)" \
-        net.bigtangle.tools.ValidatorKeyTool pubkey "$seed" 2>/dev/null | grep '^VALIDATOR_PUBKEY=' | cut -d= -f2
+        "$ROOT/bigt-ai-core/target/classes:$(newest slf4j-api):$(newest guava):$(newest bcprov-jdk18on)" \
+        net.bigtai.tools.ValidatorKeyTool pubkey "$seed" 2>/dev/null | grep '^VALIDATOR_PUBKEY=' | cut -d= -f2
 }
 
 GENESIS_PUBKEY="${GENESIS_PUBKEY:-$(req_pubkey "$(printf '01%.0s' {1..32})" || true)}"

@@ -26,7 +26,7 @@
 			<AppenderRef ref="RollingFile" />
 		</Root>
 
-		<logger name="net.bigtangle"
+		<logger name="net.bigtai"
 			level="${env:LOGGING_LEVEL_BIGTANGLE:-DEBUG}" />
 
 		<logger name="org.apache.kafka"

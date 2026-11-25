@@ -155,9 +155,9 @@ share the same database.
 
 | Service | Lock ID |
 |---------|---------|
-| `SyncBlockService` | `net.bigtangle.server.service.SyncBlockService` |
-| `BlockStoreService` | `net.bigtangle.store.BlockStoreService` |
-| `AVGPriceService` | `net.bigtangle.layer1.service.AVGPriceService` |
+| `SyncBlockService` | `net.bigtai.server.service.SyncBlockService` |
+| `BlockStoreService` | `net.bigtai.store.BlockStoreService` |
+| `AVGPriceService` | `net.bigtai.layer1.service.AVGPriceService` |
 
 The protocol: `selectLockobject(LOCKID)` → if free, `insertLockobject` and
 proceed; if stale (locktime expired), delete and re-acquire; if active, skip;
@@ -735,7 +735,7 @@ Notes:
 - Keys reach 5.2 KB (TOAST), above the btree row-size limit — never index
   `key` itself; the head/md5 functional indexes are the supported shape and
   must stay in sync with `POS_STATE_KEY_HEAD_LEN` in
-  `bigtangle-servercore` `DatabaseFullBlockStore`.
+  `bigt-ai-servercore` `DatabaseFullBlockStore`.
 
 #### image upgrade to 0.6.20 (2026-09-22)
 
@@ -999,7 +999,7 @@ prefixes) ever appear in docs or logs.
 
 ### 11.1 Generating validator / issuance keys (procedure used 2026-09-08)
 
-Tool: `net.bigtangle.tools.ValidatorKeyTool` from the local exec jar — no
+Tool: `net.bigtai.tools.ValidatorKeyTool` from the local exec jar — no
 docker, no network (pure `SecureRandom` + key derivation):
 
 ```bash
@@ -1007,7 +1007,7 @@ JAR=layer0-server/target/layer0-server-0.6.3-exec.jar
 CPDIR=/tmp/bt-keygen/cp
 mkdir -p "$CPDIR" && unzip -o -q "$JAR" 'BOOT-INF/*' -d "$CPDIR"
 CP="$CPDIR/BOOT-INF/classes:$CPDIR/BOOT-INF/lib/*"
-java -cp "$CP" net.bigtangle.tools.ValidatorKeyTool generate
+java -cp "$CP" net.bigtai.tools.ValidatorKeyTool generate
 # prints: POS_VALIDATOR_KEY=<64 hex> / VALIDATOR_PUBKEY=<PQ bundle> /
 #         PUBKEY_HASH=<…> / ADDRESS=<base58> — store in a chmod 600 .env file
 ```
@@ -1018,7 +1018,7 @@ the same check `initprodtest.sh` runs for the ceremony keys):
 ```bash
 seed="$(grep '^POS_VALIDATOR_KEY=' ordermatch-0.env | cut -d= -f2-)"
 want="$(grep '^VALIDATOR_PUBKEY=' ordermatch-0.env | cut -d= -f2-)"
-got="$(java -cp "$CP" net.bigtangle.tools.ValidatorKeyTool pubkey "$seed" \
+got="$(java -cp "$CP" net.bigtai.tools.ValidatorKeyTool pubkey "$seed" \
     | grep '^VALIDATOR_PUBKEY=' | cut -d= -f2-)"
 [ "$got" = "$want" ] && echo OK || echo MISMATCH
 ```

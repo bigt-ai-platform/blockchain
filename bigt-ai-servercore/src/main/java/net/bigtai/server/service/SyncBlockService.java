@@ -1,0 +1,1989 @@
+/*******************************************************************************
+ *  Copyright   2018  Inasset GmbH. 
+ *  
+ *******************************************************************************/
+package net.bigtai.server.service;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+
+import net.bigtai.p2p.PeerManager;
+import org.springframework.stereotype.Service;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.base.Stopwatch;
+
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.TXReward;
+import net.bigtai.core.Utils;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.NoBlockException;
+import net.bigtai.exception.ProtocolException;
+import net.bigtai.exception.VerificationException;
+import net.bigtai.exception.VerificationException;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.ReqCmd;
+import net.bigtai.response.GetBlockListResponse;
+import net.bigtai.response.GetTransactionListResponse;
+import net.bigtai.response.GetTXRewardListResponse;
+import net.bigtai.response.GetTXRewardResponse;
+import net.bigtai.server.config.ScheduleConfiguration;
+import net.bigtai.server.config.ServerConfiguration;
+import net.bigtai.server.data.ChainBlockQueue;
+import net.bigtai.server.data.LockObject;
+import net.bigtai.server.data.TransactionStatus;
+import net.bigtai.server.data.TransactionStatusRecord;
+import net.bigtai.server.service.base.ServiceBaseConnect;
+import net.bigtai.server.service.base.ServiceVerifyReward;
+import net.bigtai.server.service.base.ServiceBaseCheck;
+import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.BlockStoreService;
+import net.bigtai.utils.Json;
+import net.bigtai.utils.OkHttp3Util;
+
+/**
+ * <p>
+ * Provides services for sync blocks from remote servers via p2p. sync remote
+ * chain data from chainlength, if chainlength = null, then sync the chain data
+ * from the total rating with chain 100% For the sync from given checkpoint, the
+ * server must be restarted.
+ * </p>
+ */
+@Service
+public class SyncBlockService {
+
+	@Autowired
+	protected NetworkParameters networkParameters;
+	@Autowired
+	BlockStoreService blockgraph;
+
+	@Autowired
+	private BlockService blockService;
+
+	@Autowired
+	private net.bigtai.kafka.BlockStreamHandler blockStreamHandler;
+
+	@Autowired
+	protected ObjectMapper jsonmapper;
+
+	@Autowired
+	protected ServerConfiguration serverConfiguration;
+	@Autowired
+	protected RequesterSeedDiscovery requesterSeedDiscovery;
+	/** Optional: scores requester observations so UDP-peer ranking sees chain quality. */
+	@Autowired(required = false)
+	protected PeerManager peerManager;
+	private static final Logger log = LoggerFactory.getLogger(SyncBlockService.class);
+	private static final String LOCKID = "sync";
+
+	// Chain-identity probe cache: peer URL -> {lastCheckMillis, sharesOurGenesis 0/1}.
+	// A peer on a DIFFERENT chain (own genesis) must never be reward-synced: it
+	// cannot be connected (connectRewardBlock refuses foreign history), yet
+	// pulling its blocks pollutes the store and the proposal sweep then
+	// references them, wedging the node behind blocks that can never solidify
+	// (observed: the L1 order chain claiming 589/647 blocks from L0's chain).
+	private final Map<String, long[]> chainIdentityCache = new java.util.concurrent.ConcurrentHashMap<>();
+	private static final long CHAIN_IDENTITY_TTL_MS = 60_000L;
+
+	@Autowired
+	private ScheduleConfiguration scheduleConfiguration;
+	@Autowired
+	protected CacheBlockService cacheBlockService;
+	@Autowired
+	private StoreService storeService;
+	@Autowired
+	private MempoolService mempoolService;
+	// Resolved lazily to avoid store/service cycles involving CasperService.
+	@Autowired
+	protected org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.CasperService> casperServiceProvider;
+	// Resolved lazily to avoid store/service cycles involving GhostService.
+	@Autowired
+	protected org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.GhostService> ghostServiceProvider;
+	 
+
+	// default start sync of chain and non chain data
+	public void startSingleProcess() throws BlockStoreException {
+		TXReward my = null;
+		BlockStoreInterface store = storeService.getStore();
+		try {
+			my = cacheBlockService.getMaxConfirmedReward(store);
+		} finally {
+			store.close();
+		}
+		if (my != null) {
+			startSingleProcess(my.getChainLength() - 100, true);
+		}
+	}
+
+	/**
+	 * Persistent sync worker: a sync cycle that overruns its schedule is
+	 * allowed to FINISH. Cancelling/interrupting it mid-flight (the previous
+	 * submit+get(timeout)+cancel(true)+shutdownNow pattern) killed the in-
+	 * progress block fetch exactly when it reached the slow WAN peer — the
+	 * only peer holding the missing blocks — so a lagging node could never
+	 * download from it and fell permanently behind (observed as
+	 * InterruptedIOException "interrupted" on every getBlockByHash to the far
+	 * node). Overlap is prevented by the flag instead of interruption.
+	 */
+	private final java.util.concurrent.atomic.AtomicBoolean syncRunning = new java.util.concurrent.atomic.AtomicBoolean(
+			false);
+	/**
+	 * Stall watchdog. {@code syncRunning} is cleared in the worker's finally,
+	 * but a cycle that hangs on a peer fetch / DB wait never reaches it — the
+	 * flag then pins the sync worker for the life of the JVM and the node
+	 * silently stops catching up (observed: a node frozen 1400 blocks back for
+	 * 8 h, fixed only by a restart). A cycle must therefore keep touching the
+	 * heartbeat; one that leaves it untouched for {@code sync.stallMs} is
+	 * abandoned so the next tick starts a fresh cycle.
+	 */
+	private static final long SYNC_STALL_MS = Long.getLong("sync.stallMs", 600_000L);
+	private final java.util.concurrent.atomic.AtomicLong syncStartedAt = new java.util.concurrent.atomic.AtomicLong(0);
+	private final java.util.concurrent.atomic.AtomicLong syncProgressAt = new java.util.concurrent.atomic.AtomicLong(0);
+	private final java.util.concurrent.atomic.AtomicLong syncStalls = new java.util.concurrent.atomic.AtomicLong(0);
+
+	/** Heartbeat for the current sync cycle: it is demonstrably doing work. */
+	public void touchSyncProgress() {
+		syncProgressAt.set(System.currentTimeMillis());
+	}
+
+	/** True when a started cycle has not reported progress for {@code stallMs}. */
+	static boolean isStalled(long now, long startedAt, long lastProgressAt, long stallMs) {
+		return startedAt > 0 && lastProgressAt > 0 && now - lastProgressAt > stallMs;
+	}
+
+	/** Cycles abandoned by the watchdog since start (exposed for status/logs). */
+	public long getSyncStalls() {
+		return syncStalls.get();
+	}
+	private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor(r -> {
+		Thread t = new Thread(r, "sync-worker");
+		t.setDaemon(true);
+		return t;
+	});
+
+	public void startSingleProcess(Long chainlength, boolean nonchain) throws BlockStoreException {
+		if (syncRunning.get() && isStalled(System.currentTimeMillis(), syncStartedAt.get(),
+				syncProgressAt.get(), SYNC_STALL_MS)) {
+			// The previous cycle is wedged on a call that never returns; let a
+			// fresh cycle take over (its DB lock has gone stale by now). The old
+			// thread may still finish later — harmless, the DB lock serialises
+			// the actual work.
+			syncStalls.incrementAndGet();
+			log.warn("sync worker made no progress for {}s (cycle {}s) — abandoning it, starting a new cycle",
+					(System.currentTimeMillis() - syncProgressAt.get()) / 1000,
+					(System.currentTimeMillis() - syncStartedAt.get()) / 1000);
+			syncRunning.set(false);
+		}
+		if (!syncRunning.compareAndSet(false, true)) {
+			log.debug(" sync already running, skipping tick ");
+			return;
+		}
+		syncStartedAt.set(System.currentTimeMillis());
+		syncProgressAt.set(System.currentTimeMillis());
+		syncExecutor.submit(() -> {
+			try {
+				startSingleProcessDo(chainlength, nonchain);
+			} catch (Exception e) {
+				log.debug(" sync error ", e);
+			} finally {
+				syncStartedAt.set(0);
+				syncRunning.set(false);
+			}
+		});
+	}
+
+	public void startSingleProcessDo(Long chainlength, boolean nonchain) throws BlockStoreException {
+
+		BlockStoreInterface store = storeService.getStore();
+		try {
+			LockObject lock = store.selectLockobject(LOCKID);
+			boolean canrun = false;
+			if (lock == null) {
+				store.insertLockobject(new LockObject(LOCKID, System.currentTimeMillis()));
+				canrun = true;
+			} else if (lock.getLocktime() < System.currentTimeMillis() - scheduleConfiguration.getSyncrate() * 100) {
+				log.info("sync   out date delete and insert: " + Utils.dateTimeFormat(lock.getLocktime()));
+				store.deleteLockobject(LOCKID);
+				store.insertLockobject(new LockObject(LOCKID, System.currentTimeMillis()));
+				canrun = true;
+			} else {
+				log.info("sync running  at start = " + Utils.dateTimeFormat(lock.getLocktime()));
+			}
+			if (canrun) {
+				Stopwatch watch = Stopwatch.createStarted();
+				// Bulk repair FIRST: pull every non-chain block above our tip
+				// in pages before the expensive reactive walks. When far
+				// behind, the reactive per-reference fetches could never
+				// converge (each 500+ beacon × N refs round-trip took minutes
+				// while the mesh kept producing), and this bulk pass ran last
+				// — effectively never. With transfers present locally, the
+				// passes below connect queued beacons immediately.
+				syncNonChained(store);
+				touchSyncProgress();
+				connectingOrphans(store);
+				touchSyncProgress();
+				syncChain(-1L, false, store);
+				touchSyncProgress();
+				requestMissingReferenced(store);
+				touchSyncProgress();
+				// CONNECT WHILE NOT READY. The pos-chain driver is gated by
+				// checkService() (serviceReady), and syncChain(initsync=false)
+				// only QUEUES beacons via addFromSync. startInit() (initsync=true)
+				// connects per page, but once it returns, a cold node that still
+				// has queued-but-unconnected blocks has no connect pass at all:
+				// the readiness loop keeps downloading the same page and the
+				// confirmed tip stays pinned (2026-11-16 L0 cold start froze at
+				// cl=108591 with 804 queued rows and never reached the finalized
+				// checkpoint). Run the same connect pass startInit uses until the
+				// node is ready; in steady state the driver owns it.
+				if (!Boolean.TRUE.equals(serverConfiguration.checkService())) {
+					try {
+						blockgraph.processChainConnected(store, true, false);
+					} catch (Exception e) {
+						log.debug("init-sync connect pass failed: {}", e.getMessage());
+					}
+					touchSyncProgress();
+				}
+				syncMempool(store);
+				touchSyncProgress();
+				store.deleteLockobject(LOCKID);
+				// if (watch.elapsed(TimeUnit.MILLISECONDS) > 1000)
+				log.info("sync time {} ms.", watch.elapsed(TimeUnit.MILLISECONDS));
+				watch.stop();
+			}
+		} catch (Exception e) {
+			log.error("sync ", e);
+			if (!e.getLocalizedMessage().contains("java.sql.SQLIntegrityConstraintViolationException")) {
+				store.deleteLockobject(LOCKID);
+			}
+		} finally {
+			store.close();
+		}
+
+	}
+
+	public void startInit() throws Exception {
+
+		BlockStoreInterface store = storeService.getStore();
+		try {
+			log.debug(" Start SyncBlockService startInit: ");
+			cleanupChainBlockQueue(store);
+			store.deleteAllLockobject();
+			// BULK NON-CHAIN REPAIR FIRST (same ordering as
+			// startSingleProcessDo). blocksFromChainLength only serves blocks the
+			// remote has already height-assigned; the beacon-referenced transfer
+			// blocks are routinely absent after a chain pull, so pulling the chain
+			// first makes every beacon defer ("awaiting referenced blocks") and the
+			// per-page connect work pathologically slow — the non-chain bulk pass
+			// that supplies those references then only runs AFTER the whole chain
+			// download (hours on a cold node, serviceReady stuck false). Fetching
+			// the non-chain bulk first means the chain pull connects immediately;
+			// the per-hash walk below only handles the leftovers.
+			connectingOrphans(store);
+			syncNonChained(store);
+			syncChain(-1l, true, store);
+			connectingOrphans(store);
+			requestMissingReferenced(store);
+			blockgraph.updateChain();
+			log.debug(" end startInit: ");
+		} finally {
+			store.close();
+		}
+
+	}
+
+	/**
+	 * True when {@code h} is on the LOCAL CONFIRMED reward chain — i.e. it has a
+	 * {@code txreward} row. This is an INDEXED {@code txreward(blockhash)}
+	 * lookup, deliberately NOT the tip&rarr;genesis walk it replaces: that walk
+	 * read a full block blob ({@code store.get}) per confirmed block on every
+	 * pass with a queued beacon (~89k detoasted reads on a ~89k-block chain; one
+	 * observed sync cycle took 75 s) and dominated the node's DB load. A block
+	 * that merely EXISTS in the store but has no {@code txreward} row (present
+	 * but unconnected) is still not a valid anchor.
+	 */
+	private boolean confirmedReward(BlockStoreInterface store, Sha256Hash h) throws BlockStoreException {
+		return h != null && store.getRewardChainLength(h) >= 0;
+	}
+
+	public void requestPrev(Block block, BlockStoreInterface store) {
+		try {
+			if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+				return;
+			}
+
+			Block storedBlock0 = null;
+
+			storedBlock0 = blockService.getBlock(block.getPrevBlockHash(), store);
+
+			if (storedBlock0 == null) {
+				byte[] re = requestBlock(block.getPrevBlockHash(), store);
+				if (re != null) {
+					Block req = (Block) networkParameters.getDefaultSerializer().makeBlock(re);
+					blockgraph.addBlock(req, true, store);
+				}
+			}
+			Block storedBlock1 = null;
+
+			storedBlock1 = blockService.getBlock(block.getPrevBranchBlockHash(), store);
+
+			if (storedBlock1 == null) {
+				byte[] re = requestBlock(block.getPrevBranchBlockHash(), store);
+				if (re != null) {
+					Block req = networkParameters.getDefaultSerializer().makeBlock(re);
+					blockgraph.addBlock(req, true, store);
+				}
+			}
+		} catch (Exception e) {
+			log.debug("", e);
+		}
+	}
+
+	public long getTimeSeconds(int days) throws Exception {
+		return System.currentTimeMillis() / 1000 - days * 60 * 24 * 60L;
+	}
+
+	public byte[] requestBlock(Sha256Hash hash, BlockStoreInterface store) {
+		// block from network peers
+		// log.debug("requestBlock" + hash.toString());
+		// Never HTTP-ask ourselves: the caller already checked the local
+		// store, and a self-request queues behind this node's busy Tomcat
+		// workers (~1 s under repair load) for a block we just said we do
+		// not have. Compare the FULL URL when the node has a configured
+		// serverurl. Do NOT use the port as identity: every node in the prod
+		// mesh listens on :8082, so a port-only check skipped every peer and
+		// a forked/lagging node could never fetch a missing beacon by hash.
+		List<String> re = requesterSeedDiscovery.getRequesters();
+		List<String> badserver = new ArrayList<>();
+		byte[] data = null;
+		for (String s : re) {
+			s = s == null ? null : s.trim();
+			if (s != null && !s.isEmpty() && !isSelfRequester(s) && !badserver(badserver, s)) {
+				HashMap<String, String> requestParam = new HashMap<String, String>();
+				requestParam.put("hashHex", Utils.HEX.encode(hash.getBytes()));
+				try {
+					data = OkHttp3Util.postAndGetBlock(s.trim() + "/" + ReqCmd.getBlockByHash,
+							Json.jsonmapper().writeValueAsString(requestParam));
+					Block block = networkParameters.getDefaultSerializer().makeBlock(data);
+					log.info("   requestBlock {} ", block.getHashAsString());
+					blockgraph.addFromSync(block, true, store);
+					break;
+				} catch (Exception e) {
+					log.debug(hash + s, e);
+
+					badserver.add(s);
+				}
+			}
+		}
+		return data;
+	}
+
+	/**
+	 * True only when the requester URL is this node's own configured serverurl.
+	 * Port alone is not identity: the prod mesh runs every L0 node on :8082.
+	 */
+	private boolean isSelfRequester(String url) {
+		return isSelfRequester(url, serverConfiguration == null ? null : serverConfiguration.getServerurl());
+	}
+
+	static boolean isSelfRequester(String url, String own) {
+		if (url == null || url.trim().isEmpty()) {
+			return false;
+		}
+		if (own == null || own.trim().isEmpty()) {
+			// Requester discovery is peers-only when no self URL is configured.
+			return false;
+		}
+		String a = url.trim();
+		String b = own.trim();
+		while (a.endsWith("/")) {
+			a = a.substring(0, a.length() - 1);
+		}
+		while (b.endsWith("/")) {
+			b = b.substring(0, b.length() - 1);
+		}
+		return a.equalsIgnoreCase(b);
+	}
+
+	public boolean anyMatchConfirmedReward(Block block, List<TXReward> remotes) {
+		if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+			return remotes.stream().anyMatch(s -> s.getBlockHash().equals(block.getHash()));
+		} else {
+			return true;
+		}
+
+	}
+
+	public void requestBlocks(long chainlengthstart, long chainlengthend, String s, BlockStoreInterface store)
+			throws IOException, ProtocolException, BlockStoreException, NoBlockException {
+		List<Block> sortedBlocks = fetchChainRange(chainlengthstart, chainlengthend, s);
+		prewarmRange(sortedBlocks);
+		addRangeFromSync(sortedBlocks, s, store);
+	}
+
+	private List<Block> fetchChainRange(long chainlengthstart, long chainlengthend, String s)
+			throws IOException, ProtocolException {
+
+		HashMap<String, String> requestParam = new HashMap<String, String>();
+		requestParam.put("start", chainlengthstart + "");
+		requestParam.put("end", chainlengthend + "");
+
+		byte[] response = OkHttp3Util.postString(s.trim() + "/" + ReqCmd.blocksFromChainLength,
+				Json.jsonmapper().writeValueAsString(requestParam));
+		GetBlockListResponse blockbytelist = Json.jsonmapper().readValue(response, GetBlockListResponse.class);
+		log.debug("block size: " + blockbytelist.getBlockbytelist().size() + " remote chain start: " + chainlengthstart
+				+ " end: " + chainlengthend + " at server: " + s);
+		List<Block> sortedBlocks = new ArrayList<Block>();
+		for (byte[] data : blockbytelist.getBlockbytelist()) {
+			sortedBlocks.add(networkParameters.getDefaultSerializer().makeBlock(data));
+
+		}
+		Collections.sort(sortedBlocks, new SortbyBlock());
+		return sortedBlocks;
+	}
+
+	private void prewarmRange(List<Block> sortedBlocks) {
+
+		// PARALLEL CRYPTO PREWARM: the serial addFromSync loop below pays the
+		// full proposer/attestation PQ cost per beacon, so a single
+		// 30-block range took ~30 s of sync-worker time — stragglers closed a
+		// 40-block gap in minutes while kafka had delivered everything up
+		// front. Fan the pure-crypto checks out across extra pooled store
+		// connections first; addFromSync then hits memoized verdicts.
+		try {
+			if (!sortedBlocks.isEmpty()) {
+				// During init-sync the connect thread mostly waits on this prewarm, so use every core.
+				int cpus = Runtime.getRuntime().availableProcessors();
+				int workers = Math.max(1,
+						Math.min(8, scheduleConfiguration.isInitSyncRunning() ? cpus : cpus - 1));
+				java.util.List<BlockStoreInterface> prewarmStores = new ArrayList<BlockStoreInterface>(workers);
+				for (int i = 0; i < workers; i++) {
+					try {
+						prewarmStores.add(storeService.getStore());
+					} catch (Exception e2) {
+						break;
+					}
+				}
+				try {
+					if (!prewarmStores.isEmpty()) {
+						new net.bigtai.server.service.base.ServiceBaseCheck(serverConfiguration, networkParameters,
+								cacheBlockService, jsonmapper).prewarmBeaconCrypto(sortedBlocks, prewarmStores);
+					}
+				} finally {
+					for (BlockStoreInterface ws : prewarmStores) {
+						try {
+							ws.close();
+						} catch (Exception ignore) {
+						}
+					}
+				}
+			}
+		} catch (Exception e) {
+			log.debug("range crypto prewarm skipped: {}", e.getMessage());
+		}
+	}
+
+	private void addRangeFromSync(List<Block> sortedBlocks, String s, BlockStoreInterface store)
+			throws BlockStoreException {
+		for (Block block : sortedBlocks) {
+			// no genesis block and no spend pending set
+			if (block.getHeight() > 0) {
+				try {
+					blockgraph.addFromSync(block, true, store);
+				} catch (VerificationException e) {
+					// A single malformed/poisoned remote block must not stall
+					// the whole cross-chain sync forever: skip it and keep
+					// pulling the rest of the chain. The block stays absent
+					// locally; if it is ever needed as a dependency the
+					// regular missing-predecessor handling reports it.
+					log.warn("Skipping unverifiable synced block {} from {}: {}", block.getHash(), s,
+							e.getMessage());
+				}
+			}
+		}
+
+	}
+
+	public void requestNonChainBlocks(String s, BlockStoreInterface store)
+			throws JsonProcessingException, IOException, ProtocolException, BlockStoreException, NoBlockException {
+
+		TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
+		long chainlength = Math.max(0, maxConfirmedReward.getChainLength() - NetworkParameters.CHAINLENGTH_CUTOFF);
+		TXReward confirmedAtHeightReward = store.getRewardConfirmedAtHeight(chainlength);
+		if (confirmedAtHeightReward == null) {
+			// Same diverged-state guard as ServiceBase.getCurrentCutoffHeight:
+			// no confirmed reward at the cutoff chainlength (minority-fork
+			// restart). Skip the auxiliary non-chain bulk repair this pass
+			// instead of NPE-killing the sync worker — the main-chain sync and
+			// orphan paths continue. Loud on purpose (see attackvector §26).
+			log.warn(
+					"SECURITY/STABILITY: no confirmed reward at cutoff chainlength {} (max confirmed {}); "
+							+ "skipping non-chain bulk repair this pass",
+					chainlength, maxConfirmedReward.getChainLength());
+			return;
+		}
+		long cutoffHeight = store.get(confirmedAtHeightReward.getBlockHash()).getHeight();
+
+		// Paged bulk repair: one response per page. A full catch-up can span
+		// hundreds of MB of JSON — a single unbounded response exceeded
+		// Jackson's string limits and silently killed the whole non-chain sync,
+		// permanently stalling lagging nodes.
+		//
+		// The remote serves non-chain blocks in ASCENDING height order
+		// (SELECT_NONCHAIN_BLOCKS_PAGE_SQL: "... order by height asc limit ?"),
+		// so pagination MUST advance the LOWER bound (cutoffHeight) past the
+		// highest height seen. The previous code kept cutoffHeight fixed and
+		// lowered maxHeight below the LOWEST height of page 1, so every page
+		// after the first matched nothing: the bulk repair fetched exactly ONE
+		// page (300 blocks) per peer. A cold or lagging node therefore never
+		// obtained the referenced transfer blocks its queued beacons depend on —
+		// init sync stuck at cl=3 and prod laggards could not rejoin.
+		final int PAGE_LIMIT = 300;
+		final int MAX_PAGES = 500;
+		long pageFrom = Math.max(0, cutoffHeight);
+		for (int page = 0; page < MAX_PAGES; page++) {
+			HashMap<String, String> requestParam = new HashMap<String, String>();
+			requestParam.put("cutoffHeight", pageFrom + "");
+			requestParam.put("maxHeight", String.valueOf(Long.MAX_VALUE));
+			requestParam.put("limit", PAGE_LIMIT + "");
+			byte[] response = OkHttp3Util.postString(s.trim() + "/" + ReqCmd.blocksFromNonChainHeight,
+					Json.jsonmapper().writeValueAsString(requestParam));
+			GetBlockListResponse blockbytelist = Json.jsonmapper().readValue(response, GetBlockListResponse.class);
+			log.info("non-chain sync page {} size {} from {}", page + 1, blockbytelist.getBlockbytelist().size(), s);
+			if (blockbytelist.getBlockbytelist().isEmpty()) {
+				break;
+			}
+			List<Block> sortedBlocks = new ArrayList<Block>();
+			for (byte[] data : blockbytelist.getBlockbytelist()) {
+				sortedBlocks.add(networkParameters.getDefaultSerializer().makeBlock(data));
+			}
+			Collections.sort(sortedBlocks, new SortbyBlock());
+			for (Block block : sortedBlocks) {
+				// A non-minting L1 chain shares no UTXO set with L0, so an L0
+				// CROSSTANGLE block (anchor / peg-in / peg-out spending L0 UTXOs)
+				// cannot be imported: its input UTXOs are foreign and the L1
+				// CROSSTANGLE handler rejects them (see layers.md §5). The L1
+				// learns bridge state through its own watchers (PegInWatcherService,
+				// AnchorWatcherService) instead of importing L0's blocks.
+				if (!networkParameters.genesisMintsBIG()
+						&& block.getBlockType() == BlockType.BLOCKTYPE_CROSSTANGLE) {
+					continue;
+				}
+				// no genesis block and no spend pending set
+				if (block.getHeight() > 0) {
+					blockgraph.addBlock(block, true, store);
+				}
+			}
+			long highest = sortedBlocks.get(sortedBlocks.size() - 1).getHeight();
+			long nextFrom = highest + 1;
+			if (nextFrom <= pageFrom) {
+				break; // no forward progress possible
+			}
+			pageFrom = nextFrom;
+		}
+
+	}
+
+	/*
+	 * The reward chain references its predecessor by prevRewardHash and the
+	 * RewardInfo.getBlocks() set. When a beacon is queued but its referenced
+	 * blocks are not yet local (a fork, or a node that fell behind), nothing
+	 * actively fetched those blocks: processChainConnected only retries the
+	 * queue in place and connectingOrphans only covers orphan=true entries.
+	 * Walk every queued beacon and fetch each missing referenced block from
+	 * the requester mesh, so a lagging node can actually catch up to the
+	 * canonical chain instead of retrying forever.
+	 *
+	 * Fetching is BATCHED: the missing hashes are collected first and pulled
+	 * with getBlocksByHashList (chunks per requester). The old one-HTTP-call-
+	 * per-hash walk lost the race against chain growth on any mesh where the
+	 * nearest requester misses some blocks (two round-trips per ref, single
+	 * thread). Ancestors discovered inside fetched blocks are collected and
+	 * fetched in the next round; rounds repeat until no progress. If no
+	 * requester supports the batch endpoint (rolling upgrade), fall back to
+	 * the legacy per-hash walk.
+	 */
+	public void requestMissingReferenced(BlockStoreInterface store) throws BlockStoreException {
+		// Unrewarded rows only: a queued block already in the reward chain has
+		// nothing left to fetch, and a window full of such dead rows (the same
+		// head-of-line livelock the connect pass hit, observed on 2026-09-26 L0
+		// eu2) made this walk prune-free but useless — it never saw the queued
+		// beacons whose referenced blocks are actually missing.
+		List<ChainBlockQueue> cbs = store.selectChainblockqueueUnrewarded(false,
+				serverConfiguration.getSyncblocks());
+		if (cbs == null || cbs.isEmpty()) {
+			return;
+		}
+		// Membership in the LOCAL CONFIRMED reward chain is answered by an
+		// INDEXED txreward(blockhash) lookup (see confirmedReward), NOT by
+		// materialising the whole chain. The previous tip->genesis walk did a
+		// full block-blob read (store.get) per confirmed block on EVERY pass
+		// with a queued beacon: on a ~89k-block chain that was ~89k detoasted
+		// reads for a single pass (observed: one sync cycle taking 75 s), and it
+		// dominated the node's DB load. A block that merely EXISTS in the store
+		// but has no txreward row (present but unconnected) is still NOT a valid
+		// anchor, so the walk below still fetches every missing ancestor down to
+		// the confirmed chain (or genesis).
+
+		// ---- Collect every missing hash reachable from the queued beacons --
+		// prev-reward chains are walked through LOCAL blocks only; unknown
+		// hashes go straight into the missing set (their own ancestors are
+		// picked up after they arrive, in a later round).
+		Set<Sha256Hash> missing = new LinkedHashSet<>();
+		// BFS through the LOCAL DAG: a queued beacon's referenced blocks may be
+		// present but unsolid because one of THEIR predecessors is absent.
+		// Without expanding requirements recursively, a single deep hole
+		// starves every descendant and the whole queue defers forever while
+		// the fetch set looks empty.
+		java.util.ArrayDeque<Sha256Hash> expand = new java.util.ArrayDeque<>();
+		Set<Sha256Hash> visited = new HashSet<>();
+		int expansions = 0;
+		for (ChainBlockQueue cb : cbs) {
+			Block block = networkParameters.getDefaultSerializer().makeBlock(cb.getBlock());
+			if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+				continue;
+			}
+			try {
+				RewardInfo ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+				Sha256Hash prev = ri.getPrevRewardHash();
+				int guard = 0;
+				while (prev != null && guard++ < 10000) {
+					if (confirmedReward(store, prev) || visited.contains(prev)) {
+						break;
+					}
+					Block local = blockService.getBlock(prev, store);
+					if (local == null) {
+						// Unknown ancestor: fetch it; its own ancestors are
+						// picked up after it arrives, in a later round. The
+						// local-presence check MUST precede the missing.add:
+						// adding first (the previous shape) re-listed blocks
+						// that were already stored, so a cold-start replay
+						// re-fetched the 578 KB cross-chain genesis every
+						// cycle forever (2026-09-28 social resync livelock).
+						missing.add(prev);
+						break;
+					}
+					if (visited.add(prev)) {
+						expand.push(prev);
+					}
+					prev = rewardParent(local);
+				}
+				for (Sha256Hash h : ri.getBlocks()) {
+					Block local = blockService.getBlock(h, store);
+					if (local == null) {
+						missing.add(h);
+					} else if (visited.add(h)) {
+						expand.push(h);
+					}
+				}
+				// The DAG parents are required by connect (checkChainSolidity
+				// reads prevBlockHash/prevBranchBlockHash) but are NOT part of
+				// RewardInfo.getBlocks(): a parallel-branch parent that never
+				// appeared in the chain-length pages left every dependent
+				// beacon deferring with "dependency=absent-local" forever
+				// (2026-09-28 social cold-start wedge).
+				for (Sha256Hash parent : new Sha256Hash[] { block.getPrevBlockHash(),
+						block.getPrevBranchBlockHash() }) {
+					if (parent == null || Sha256Hash.ZERO_HASH.equals(parent)) {
+						continue;
+					}
+					Block local = blockService.getBlock(parent, store);
+					if (local == null) {
+						missing.add(parent);
+					} else if (visited.add(parent)) {
+						expand.push(parent);
+					}
+				}
+			} catch (Exception e) {
+				log.debug("requestMissingReferenced {} : {}", block.getHash(), e.getMessage());
+			}
+		}
+		ServiceBaseCheck serviceBase = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
+				jsonmapper);
+		while (!expand.isEmpty() && expansions++ < 50000) {
+			Sha256Hash h = expand.pop();
+			try {
+				Block local = blockService.getBlock(h, store);
+				if (local == null || local.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+					continue;
+				}
+				for (Sha256Hash req : requiredAndParents(serviceBase, local)) {
+					if (confirmedReward(store, req) || visited.contains(req)) {
+						continue;
+					}
+					Block reqLocal = blockService.getBlock(req, store);
+					if (reqLocal == null) {
+						// Do NOT treat a ChainBlockQueue row as locally
+						// present: its bytes may be queued while its own
+						// predecessor is absent, so the BFS cannot expand
+						// through it and the real ancestor is never fetched.
+						// Fetch the queued hash from a peer; after it arrives
+						// the next pass walks its requirements.
+						missing.add(req);
+					} else if (visited.add(req)) {
+						expand.push(req);
+					}
+				}
+			} catch (Exception e) {
+				log.debug("requestMissingReferenced expand {}: {}", h, e.getMessage());
+			}
+		}
+		if (missing.isEmpty()) {
+			return;
+		}
+		log.info("requestMissingReferenced: fetching {} missing block(s) in batches, sample: {}", missing.size(),
+				missing.stream().limit(3).map(Sha256Hash::toString).reduce((a, b) -> a + "," + b).orElse(""));
+
+		// ---- Batched rounds until no progress ------------------------------
+		int rounds = 0;
+		while (!missing.isEmpty() && rounds++ < 100) {
+			Map<Sha256Hash, Block> fetched = requestBlocksByHashes(missing, store);
+			if (fetched.isEmpty()) {
+				break;
+			}
+			missing.removeAll(fetched.keySet());
+			// Requirements of newly arrived blocks may themselves be missing:
+			// push them through the same recursive expansion.
+			for (Sha256Hash h : fetched.keySet()) {
+				if (visited.add(h)) {
+					expand.push(h);
+				}
+			}
+			while (!expand.isEmpty() && expansions++ < 50000) {
+				Sha256Hash h = expand.pop();
+				try {
+					// A just-fetched block lives ONLY in the pending-connect
+					// queue (its blocks row appears when it connects), so the
+					// store lookup alone returns null and its ancestors would
+					// never be expanded: the backward walk then advanced one
+					// ancestor per sync TICK instead of per round.
+					Block local = fetched.get(h);
+					if (local == null) {
+						local = blockService.getBlock(h, store);
+					}
+					if (local == null || local.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+						continue;
+					}
+					for (Sha256Hash req : requiredAndParents(serviceBase, local)) {
+						if (confirmedReward(store, req) || visited.contains(req)) {
+							continue;
+						}
+						Block reqLocal = blockService.getBlock(req, store);
+						if (reqLocal == null) {
+							// Same rule as the pre-fetch walk: only a block in
+							// the STORE counts as present. A ChainBlockQueue
+							// row whose bytes are not stored cannot be expanded
+							// and must be fetched from a peer, or its missing
+							// ancestor is never discovered.
+							missing.add(req);
+						} else if (visited.add(req)) {
+							expand.push(req);
+						}
+					}
+				} catch (Exception e) {
+					log.debug("requestMissingReferenced expand {}: {}", h, e.getMessage());
+				}
+			}
+		}
+		if (!missing.isEmpty()) {
+			// Last resort before giving up, in two tiers:
+			// (1) this node's OWN pending-connect queue holds the bytes;
+			// (2) the kafka consumer's retry buffer holds raw bytes whose
+			//     ingest kept failing — retry them once here.
+			// Either way the block becomes locally stored and servable.
+			int recovered = 0;
+			try {
+				for (net.bigtai.server.data.ChainBlockQueue cb : store.selectChainblockqueue(false, 10_000)) {
+					if (missing.remove(Sha256Hash.wrap(cb.getHash()))) {
+						blockService.addConnectedFromKafka(cb.getHash(), cb.getBlock());
+						recovered++;
+					}
+				}
+			} catch (Exception e) {
+				log.debug("local queue recovery failed: {}", e.getMessage());
+			}
+			try {
+				java.util.Map<String, byte[]> buffered = blockStreamHandler.retryBytesFor(missing);
+				for (java.util.Map.Entry<String, byte[]> en : buffered.entrySet()) {
+					blockService.addConnectedFromKafka(en.getKey().getBytes(), en.getValue());
+					missing.remove(Sha256Hash.wrap(Utils.HEX.decode(en.getKey())));
+					recovered++;
+				}
+			} catch (Exception e) {
+				log.debug("retry-buffer recovery failed: {}", e.getMessage());
+			}
+			if (recovered > 0) {
+				log.info("requestMissingReferenced: recovered {} block(s) from local pending queue/retry buffer",
+						recovered);
+			}
+		}
+		if (!missing.isEmpty()) {
+			log.info("requestMissingReferenced: {} block(s) not served by any requester, sample: {}", missing.size(),
+					missing.stream().limit(5).map(Sha256Hash::toString)
+							.reduce((a, b) -> a + "," + b).orElse(""));
+		}
+	}
+
+	/** Batch size for getBlocksByHashList chunks (bytes-safe small blocks). */
+	private static final int HASHLIST_CHUNK = 200;
+
+	/** Local confirmed tip's reward-chain length (the readiness position). */
+	public long getLocalConfirmedChainLength(BlockStoreInterface store) throws BlockStoreException {
+		return cacheBlockService.getMaxConfirmedReward(store).getChainLength();
+	}
+
+	/** Fresh store handle for callers coordinating sync/readiness waits. */
+	public BlockStoreInterface getStore() throws BlockStoreException {
+		return storeService.getStore();
+	}
+
+	/**
+	 * Highest FINALIZED reward-chain length advertised by any requester, or -1
+	 * when no requester reports one (old peer, or no finality yet). This is the
+	 * readiness target for a joining node: executing through the peers'
+	 * finalized checkpoint guarantees an identical UTXO state as of that point,
+	 * whereas chasing the moving head may never terminate.
+	 */
+	public long getMaxPeerFinalizedChainLength() {
+		long max = -1;
+		for (String s : syncRequesters()) {
+			s = s == null ? null : s.trim();
+			if (s == null || s.isEmpty()) {
+				continue;
+			}
+			try {
+				GetTXRewardResponse r = getMaxConfirmedRewardResponse(s);
+				if (r != null && r.getFinalizedChainLength() != null
+						&& r.getFinalizedChainLength() > max) {
+					max = r.getFinalizedChainLength();
+				}
+			} catch (Exception e) {
+				log.debug("peer finalized length {}: {}", s, e.getMessage());
+			}
+		}
+		// Cache for the election-bootstrap guard (ServiceBaseCheck): a node whose
+		// confirmed tip is below this has not converged with the mesh's finality
+		// and must not enforce finalized-seeded proposer election.
+		serverConfiguration.setPeerFinalizedChainLength(max);
+		return max;
+	}
+
+	/**
+	 * Highest CONFIRMED chainlength advertised by any requester, or -1. Used as a
+	 * readiness fallback when no peer reports a finalized checkpoint yet (e.g. a
+	 * freshly started mesh or a restarted observer): without it
+	 * {@code AbstractScheduleInitService} skips its sync/retry loop entirely
+	 * (target &lt;= 0) and a one-shot init sync that cannot finish leaves the node
+	 * wedged.
+	 */
+	public long getMaxPeerChainLength() {
+		long max = -1;
+		for (String s : syncRequesters()) {
+			s = s == null ? null : s.trim();
+			if (s == null || s.isEmpty()) {
+				continue;
+			}
+			try {
+				GetTXRewardResponse r = getMaxConfirmedRewardResponse(s);
+				if (r != null && r.getTxReward() != null && r.getTxReward().getChainLength() > max) {
+					max = r.getTxReward().getChainLength();
+				}
+			} catch (Exception e) {
+				log.debug("peer chain length {}: {}", s, e.getMessage());
+			}
+		}
+		return max;
+	}
+
+	/**
+	 * Requester endpoints to sync from: the live discovery registry, falling back
+	 * to the operator-configured {@code server.requester} list when discovery has
+	 * not populated yet (its refresh thread runs independently of the init
+	 * service, so at startup {@link RequesterSeedDiscovery#getRequesters()} can
+	 * still be empty and every peer probe — including the readiness gate — would
+	 * silently see no peers).
+	 */
+	private List<String> syncRequesters() {
+		List<String> live = requesterSeedDiscovery.getRequesters();
+		if (live != null && !live.isEmpty()) {
+			return live;
+		}
+		List<String> fallback = new ArrayList<>();
+		String cfg = serverConfiguration.getRequester();
+		if (cfg != null) {
+			for (String s : cfg.split(",")) {
+				if (s != null && !s.isBlank()) {
+					fallback.add(s.trim());
+				}
+			}
+		}
+		return fallback;
+	}
+
+	/**
+	 * The highest finalized checkpoint advertised by any requester, for the
+	 * cold-start Casper bootstrap. Same peer set and trust model as block
+	 * sync ({@code server.requester} / {@link RequesterSeedDiscovery}); the
+	 * returned hash is still verified against the node's own chain-derived
+	 * epoch boundary before adoption ({@code CasperService
+	 * .adoptFinalizedAnchor}). Null when no requester reports finality.
+	 */
+	public GetTXRewardResponse getBestPeerFinalizedCheckpoint() {
+		long best = -1;
+		GetTXRewardResponse bestResp = null;
+		for (String s : requesterSeedDiscovery.getRequesters()) {
+			s = s == null ? null : s.trim();
+			if (s == null || s.isEmpty()) {
+				continue;
+			}
+			try {
+				byte[] response = OkHttp3Util.postString(s + "/" + ReqCmd.getChainNumber,
+						Json.jsonmapper().writeValueAsString(new HashMap<String, String>()));
+				GetTXRewardResponse r = Json.jsonmapper().readValue(response, GetTXRewardResponse.class);
+				if (r != null && r.getFinalizedChainLength() != null
+						&& r.getFinalizedChainLength() > best) {
+					best = r.getFinalizedChainLength();
+					bestResp = r;
+				}
+			} catch (Exception e) {
+				log.debug("peer finalized checkpoint {}: {}", s, e.getMessage());
+			}
+		}
+		return bestResp;
+	}
+
+	/**
+	 * Pull the given hashes via the getBlocksByHashList batch endpoint, asking
+	 * requesters in order until the chunk is fully served. A requester that
+	 * answers without error but does not HOLD one of the hashes — it sits on a
+	 * different fork, or simply lags — returns a partial or empty list; the
+	 * previous "first responder serves the whole chunk" rule therefore handed
+	 * every chunk to one peer and, whenever that peer was not the holder, the
+	 * fork-gap ancestors below the split were never fetched at all (the gap
+	 * stayed unservable forever and no branch could ever connect). The legacy
+	 * per-hash walk never had this hole: an absent block made the parse throw,
+	 * so it fell through to the next requester. Blocks are added with
+	 * {@code blockgraph.addFromSync(block, true, store)} exactly like the legacy
+	 * path. Returns the fetched blocks by hash (the parsed copies are handed to
+	 * the caller because a just-fetched block is not readable from the store
+	 * until it connects).
+	 */
+	private Map<Sha256Hash, Block> requestBlocksByHashes(Set<Sha256Hash> hashes, BlockStoreInterface store) {
+		Map<Sha256Hash, Block> fetched = new HashMap<>();
+		List<Sha256Hash> list = new ArrayList<>(hashes);
+		// Never HTTP-ask ourselves (same rule as requestBlock): the local store
+		// was already checked and a self-request only burns a Tomcat worker.
+		List<String> re = requesterSeedDiscovery.getRequesters();
+		for (int from = 0; from < list.size(); from += HASHLIST_CHUNK) {
+			List<Sha256Hash> chunk = list.subList(from, Math.min(from + HASHLIST_CHUNK, list.size()));
+			// Still unserved for this chunk; shrinks as requesters answer.
+			LinkedHashSet<Sha256Hash> pending = new LinkedHashSet<>(chunk);
+			boolean served = false;
+			for (String s : re) {
+				if (pending.isEmpty()) {
+					break;
+				}
+				s = s == null ? null : s.trim();
+				if (s == null || s.isEmpty() || isSelfRequester(s)) {
+					continue;
+				}
+				HashMap<String, Object> requestParam = new HashMap<>();
+				List<String> hexs = new ArrayList<>();
+				for (Sha256Hash h : pending) {
+					hexs.add(Utils.HEX.encode(h.getBytes()));
+				}
+				requestParam.put("hashHexs", hexs);
+				try {
+					byte[] response = OkHttp3Util.postString(s + "/" + ReqCmd.getBlocksByHashList,
+							Json.jsonmapper().writeValueAsString(requestParam));
+					GetBlockListResponse blocklist = Json.jsonmapper().readValue(response, GetBlockListResponse.class);
+					served = true;
+					if (blocklist.getBlockbytelist() == null) {
+						continue;
+					}
+					for (byte[] data : blocklist.getBlockbytelist()) {
+						try {
+							Block block = networkParameters.getDefaultSerializer().makeBlock(data);
+							blockgraph.addFromSync(block, true, store);
+							fetched.put(block.getHash(), block);
+							pending.remove(block.getHash());
+						} catch (Exception e) {
+							log.debug("batch fetch parse {}: {}", s, e.getMessage());
+						}
+					}
+				} catch (Exception e) {
+					log.debug("batch fetch from {}: {}", s, e.getMessage());
+				}
+			}
+			if (!served) {
+				// No requester supports the batch endpoint (rolling upgrade):
+				// fall back to the legacy per-hash walk for this chunk.
+				for (Sha256Hash h : chunk) {
+					try {
+						byte[] data = requestBlock(h, store);
+						if (data != null) {
+							Block block = networkParameters.getDefaultSerializer().makeBlock(data);
+							fetched.put(block.getHash(), block);
+						}
+					} catch (Exception e) {
+						log.debug("legacy fetch {}: {}", h, e.getMessage());
+					}
+				}
+			}
+		}
+		return fetched;
+	}
+
+
+    /**
+     * getAllRequiredBlockHashes plus the DAG parents: connect
+     * (checkChainSolidity) requires prevBlockHash/prevBranchBlockHash, but
+     * RewardInfo.getBlocks() does not carry them — so a parallel-branch parent
+     * that never appeared in the chain-length pages was never fetched and
+     * every dependent beacon deferred forever (2026-09-28 cold-start wedge).
+     */
+    private static Set<Sha256Hash> requiredAndParents(ServiceBaseCheck serviceBase, Block block) {
+        Set<Sha256Hash> req = new HashSet<>(serviceBase.getAllRequiredBlockHashes(block));
+        for (Sha256Hash p : serviceBase.getPredecessors(block)) {
+            if (p != null && !Sha256Hash.ZERO_HASH.equals(p)) {
+                req.add(p);
+            }
+        }
+        return req;
+    }
+
+	private Sha256Hash rewardParent(Block b) {
+		if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+			return null;
+		}
+		try {
+			return new RewardInfo().parseChecked(b.getTransactions().get(0).getData()).getPrevRewardHash();
+		} catch (Exception e) {
+			return null;
+		}
+	}
+
+	public GetTXRewardResponse getMaxConfirmedRewardResponse(String server) throws JsonProcessingException, IOException {
+
+		HashMap<String, String> requestParam = new HashMap<String, String>();
+
+		long start = System.currentTimeMillis();
+		try {
+			byte[] response = OkHttp3Util.postString(server.trim() + "/" + ReqCmd.getChainNumber,
+					Json.jsonmapper().writeValueAsString(requestParam));
+			GetTXRewardResponse parsed = Json.jsonmapper().readValue(response, GetTXRewardResponse.class);
+			long chainLength = parsed != null && parsed.getTxReward() != null
+					? parsed.getTxReward().getChainLength() : 0;
+			if (parsed != null) {
+				requesterSeedDiscovery.recordPrunedChainLength(server,
+						parsed.getPrunedChainLength() == null ? 0L : parsed.getPrunedChainLength());
+				// Keep the election-bootstrap guard current. This value used to
+				// be probed only at startup/readiness, so a node that was behind
+				// at boot and later crossed the OLD peer finality started
+				// enforcing finalized-seeded proposer election while still
+				// behind the LIVE mesh finality. Its seed then elected a
+				// different proposer and every new beacon deferred as
+				// MissingCalculation (observed as the L0 observer freeze at
+				// cl=11129). Refresh on every probe; only ever raise it.
+				Long peerFinalized = parsed.getFinalizedChainLength();
+				if (peerFinalized != null && peerFinalized > 0
+						&& peerFinalized > serverConfiguration.getPeerFinalizedChainLength()) {
+					serverConfiguration.setPeerFinalizedChainLength(peerFinalized);
+				}
+			}
+			recordPeerObservation(server, chainLength, System.currentTimeMillis() - start, true);
+			return parsed;
+		} catch (IOException | RuntimeException e) {
+			recordPeerObservation(server, 0, System.currentTimeMillis() - start, false);
+			throw e;
+		}
+	}
+
+	/**
+	 * Feed a requester probe into {@link PeerManager}'s peer scores, matched by
+	 * the requester's host:port. This is the missing input that made
+	 * {@code PeerScore.compute}'s chain/rtt/success terms dead: chain quality is
+	 * observed exactly here, on the sync path, so the UDP-discovered peers can be
+	 * ranked by it (best chain first) instead of by age alone.
+	 */
+	private void recordPeerObservation(String server, long chainLength, long latencyMs, boolean success) {
+		if (peerManager == null || server == null) return;
+		try {
+			java.net.URI uri = java.net.URI.create(server.trim());
+			String host = uri.getHost();
+			int port = uri.getPort();
+			if (host == null || port <= 0) return;
+			peerManager.recordObservation(host, port, chainLength, latencyMs, success);
+		} catch (Exception e) {
+			log.debug("peer observation {}: {}", server, e.getMessage());
+		}
+	}
+	public TXReward getMaxConfirmedReward(String server) throws JsonProcessingException, IOException {
+		return getMaxConfirmedRewardResponse(server).getTxReward();
+	}
+
+	/** False when the peer advertised that block bytes below {@code chainLength} are pruned. */
+	boolean peerServesFrom(String server, long chainLength) {
+		Long pruned = requesterSeedDiscovery.prunedChainLength(server);
+		return pruned == null || pruned <= chainLength;
+	}
+
+	public List<TXReward> getAllConfirmedReward(String s) throws JsonProcessingException, IOException {
+
+		HashMap<String, String> requestParam = new HashMap<String, String>();
+
+		byte[] response = OkHttp3Util.postString(s.trim() + "/" + ReqCmd.getAllConfirmedReward,
+				Json.jsonmapper().writeValueAsString(requestParam));
+		GetTXRewardListResponse aTXRewardResponse = Json.jsonmapper().readValue(response,
+				GetTXRewardListResponse.class);
+
+		return aTXRewardResponse.getTxReward();
+
+	}
+
+	public boolean badserver(List<String> badserver, String s) {
+		for (String d : badserver) {
+			if (d.equals(s))
+				return true;
+		}
+		return false;
+	}
+
+	/*
+	 * switch chain select * from txreward where confirmed=1 chainlength with my
+	 */
+	public static class MaxConfirmedReward {
+		String server;
+		TXReward aTXReward;
+		// Remote's advertised Casper finality (hex hash), null when absent.
+		String finalizedBlockHash;
+		// Accumulated LMD-GHOST fork-choice weight of the remote's head. Higher
+		// wins: the chain with the most validator attestation weight is canonical
+		// in PoS, regardless of raw length.
+		long forkChoiceWeight = Long.MIN_VALUE;
+	}
+
+	public void syncChain(Long chainlength, boolean initsync, BlockStoreInterface store) throws BlockStoreException {
+		List<String> re = requesterSeedDiscovery.getRequesters();
+		MaxConfirmedReward aMaxConfirmedReward = new MaxConfirmedReward();
+		TXReward my = cacheBlockService.getMaxConfirmedReward(store);
+		if (chainlength > -1) {
+			TXReward my1 = store.getRewardConfirmedAtHeight(chainlength);
+			if (my1 != null)
+				my = my1;
+		}
+		log.debug(" my chain length " + my.getChainLength() + " remote " + (re.isEmpty() ? "" : re.get(0)));
+		int skippedPruned = 0;
+		// PoS fork choice: the canonical chain is the LMD-GHOST head
+		// (attestation-weighted from the highest justified checkpoint), NOT the
+		// longest chain. Rank remotes by the fork-choice weight of their
+		// advertised head so a node syncing from a longer but minority fork
+		// (1/3 of validators) prefers the majority chain instead of forever
+		// pulling its own minority fork. Longest-chain remains the tie-break.
+		for (String s : re) {
+			try {
+				if (s != null && !"".equals(s)) {
+					GetTXRewardResponse aTXRewardResponse = getMaxConfirmedRewardResponse(s.trim());
+					if (aTXRewardResponse == null || aTXRewardResponse.getTxReward() == null) {
+						continue;
+					}
+					if (!peerServesFrom(s.trim(), my.getChainLength())) {
+						log.debug("skip sync from {}: pruned below chainlength {}", s,
+								aTXRewardResponse.getPrunedChainLength());
+						skippedPruned++;
+						continue;
+					}
+					if (!remoteOnOurChain(s.trim())) {
+						// Different chain (own genesis): never reward-sync it.
+						// Non-chain blocks (cross-layer transfers) still arrive
+						// via syncNonChained, and the bridge reads L0 over HTTP.
+						continue;
+					}
+					if (finalityConflicts(s.trim(), aTXRewardResponse, store)) {
+						continue;
+					}
+					TXReward aTXReward = aTXRewardResponse.getTxReward();
+					long remoteWeight = remoteForkChoiceWeight(aTXReward.getBlockHash(), store);
+					if (aMaxConfirmedReward.aTXReward == null) {
+						aMaxConfirmedReward.server = s.trim();
+						aMaxConfirmedReward.aTXReward = aTXReward;
+						aMaxConfirmedReward.finalizedBlockHash = aTXRewardResponse.getFinalizedBlockHash();
+						aMaxConfirmedReward.forkChoiceWeight = remoteWeight;
+					} else if (remoteWeight > aMaxConfirmedReward.forkChoiceWeight
+							|| (remoteWeight == aMaxConfirmedReward.forkChoiceWeight
+									&& aTXReward.getChainLength() > aMaxConfirmedReward.aTXReward
+											.getChainLength())) {
+						aMaxConfirmedReward.server = s.trim();
+						aMaxConfirmedReward.aTXReward = aTXReward;
+						aMaxConfirmedReward.finalizedBlockHash = aTXRewardResponse.getFinalizedBlockHash();
+						aMaxConfirmedReward.forkChoiceWeight = remoteWeight;
+					}
+				}
+			} catch (Exception e) {
+				log.debug("", e);
+			}
+		}
+		if (aMaxConfirmedReward.server == null && skippedPruned > 0) {
+			log.warn("no sync peer has block history from chainlength {}: {} peer(s) pruned it; "
+					+ "add a fullnode (archive) peer to server.requester", my.getChainLength(), skippedPruned);
+		}
+		// Sync only from the server with the longest known chain (or an
+		// equal-length competing fork) so a single download pass covers the whole
+		// gap instead of restarting from the beginning for every server.
+		if (aMaxConfirmedReward.server != null) {
+			try {
+				syncMaxConfirmedReward(aMaxConfirmedReward, my, initsync, store);
+			} catch (Exception e) {
+				log.debug("", e);
+			}
+		}
+
+	}
+
+	/**
+	 * A remote that has finalized a DIFFERENT checkpoint than ours cannot be
+	 * synced from: every one of its chains would be refused by
+	 * connectRewardBlock (which never reorgs finalized history), so we would
+	 * download the whole fork and never converge. The skip only fires when we
+	 * can PROVE the remote's finalized block (known in our store) is not our own
+	 * finalized checkpoint — an unknown or absent remote finality is allowed and
+	 * left to the connect-side guard.
+	 */	/**
+	 * PoS fork-choice weight of a remote's advertised head: the accumulated
+	 * LMD-GHOST attestation weight of its subtree. A head on the majority chain
+	 * carries most of the validator weight, so ranking remotes by this prefers
+	 * the canonical chain over a longer but minority (1/3) fork. Falls back to 0
+	 * when the head is unknown locally or GHOST state is unavailable, restoring
+	 * the previous longest-chain behaviour.
+	 */
+	private long remoteForkChoiceWeight(Sha256Hash remoteHead, BlockStoreInterface store) {
+		net.bigtai.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
+		if (ghost == null) {
+			return 0;
+		}
+		try {
+			java.util.Map<Sha256Hash, Long> weights = ghost.getForkChoiceVotes();
+			if (weights == null) {
+				return 0;
+			}
+			// Accumulate the remote head's subtree weight (mirrors
+			// GhostService.executeGhost). The fork-choice weight map is shared
+			// across nodes via gossiped attestations, so this is a peer's
+			// position in the canonical fork choice.
+			java.util.Map<Sha256Hash, Long> memo = new java.util.HashMap<>();
+			java.util.Set<Sha256Hash> inProgress = new java.util.HashSet<>();
+			return subtreeWeightOf(remoteHead, weights, memo, inProgress, store, 0);
+		} catch (Exception e) {
+			log.debug("remoteForkChoiceWeight failed for {}: {}", remoteHead, e.getMessage());
+			return 0;
+		}
+	}
+
+	/**
+	 * Accumulated attestation weight of the subtree rooted at {@code hash},
+	 * mirroring GhostService.subtreeWeight so the sync target ranks by the same
+	 * LMD-GHOST weight the fork choice uses.
+	 */
+	private long subtreeWeightOf(Sha256Hash hash, java.util.Map<Sha256Hash, Long> weights,
+			java.util.Map<Sha256Hash, Long> memo, java.util.Set<Sha256Hash> inProgress,
+			BlockStoreInterface store, int depth) {
+		long lookback = net.bigtai.server.service.CasperService.ATTESTATION_LOOKBACK_EPOCHS
+				* networkParameters.getSlotsPerEpoch();
+		if (hash == null || depth >= lookback) {
+			return 0;
+		}
+		Long cached = memo.get(hash);
+		if (cached != null) {
+			return cached;
+		}
+		if (!inProgress.add(hash)) {
+			return 0;
+		}
+		long sum = weights.getOrDefault(hash, 0L);
+		try {
+			for (Sha256Hash child : store.getRewardChainChildren(hash)) {
+				sum += subtreeWeightOf(child, weights, memo, inProgress, store, depth + 1);
+			}
+		} catch (Exception e) {
+			log.debug("subtreeWeightOf failed for {}: {}", hash, e.getMessage());
+		}
+		inProgress.remove(hash);
+		memo.put(hash, sum);
+		return sum;
+	}
+
+	/** Cached genesis of this store (the chain identity); null until read. */
+	private volatile Sha256Hash storeGenesis;
+
+	/**
+	 * The genesis block this node is on — the chain identity every same-chain peer
+	 * must serve.
+	 *
+	 * <p>Not {@code UtilGeneseBlock.createGenesis(networkParameters)}: that derives
+	 * a genesis from the CURRENT network parameters (genesis CSV, L1 bootstrap
+	 * pubs, issuance preset), which need not be the block the chain was actually
+	 * created with. Comparing against the derived hash made every peer look like a
+	 * different chain, so a node that fell behind skipped all reward sync and could
+	 * never catch up again.
+	 */
+	private Sha256Hash genesisIdentity() {
+		Sha256Hash cached = storeGenesis;
+		if (cached != null) {
+			return cached;
+		}
+		List<byte[]> firstBlocks = null;
+		try {
+			BlockStoreInterface store = storeService.getStore();
+			if (store != null) {
+				firstBlocks = store.blocksFromChainLength(0, 0);
+			}
+		} catch (Exception e) {
+			log.debug("cannot read the stored genesis: {}", e.getMessage());
+		}
+		Sha256Hash genesis = genesisIdentity(networkParameters, firstBlocks);
+		if (firstBlocks != null && !firstBlocks.isEmpty()) {
+			storeGenesis = genesis;
+		}
+		return genesis;
+	}
+
+	/**
+	 * The stored cl-0 block when this node already has a chain (that block IS our
+	 * genesis), else the genesis a chainless node would create from its parameters.
+	 */
+	static Sha256Hash genesisIdentity(NetworkParameters params, List<byte[]> storedGenesis) {
+		if (storedGenesis != null && !storedGenesis.isEmpty()) {
+			try {
+				Block first = params.getDefaultSerializer().makeBlock(storedGenesis.get(0));
+				if (first != null) {
+					return first.getHash();
+				}
+			} catch (Exception e) {
+				log.debug("cannot parse the stored genesis block: {}", e.getMessage());
+			}
+		}
+		return UtilGeneseBlock.createGenesis(params).getHash();
+	}
+
+	/**
+	 * True when {@code server} serves OUR genesis block, i.e. it is a node on the
+	 * SAME chain. Every same-chain node shares the identical genesis (cl 0,
+	 * immutable), so a peer that cannot serve it is provably on a different chain
+	 * and must never be reward-synced — its blocks can never connect here
+	 * (connectRewardBlock refuses non-descendant history) and importing them
+	 * pollutes the store. This is distinct from a lagging same-chain peer (which
+	 * DOES serve our genesis). Result cached per peer; a network error is treated
+	 * as "unknown → assume same chain" so a transiently-unreachable healthy peer
+	 * is not skipped.
+	 */
+	private boolean remoteOnOurChain(String server) {
+		if (server == null || server.isEmpty()) {
+			return false;
+		}
+		String key = server.trim();
+		long now = System.currentTimeMillis();
+		long[] cached = chainIdentityCache.get(key);
+		if (cached != null && (now - cached[0]) < CHAIN_IDENTITY_TTL_MS) {
+			return cached[1] == 1L;
+		}
+		boolean same;
+		Sha256Hash ourGenesis = genesisIdentity();
+		try {
+			HashMap<String, String> requestParam = new HashMap<>();
+			requestParam.put("hashHex", Utils.HEX.encode(ourGenesis.getBytes()));
+			byte[] data = OkHttp3Util.postAndGetBlock(key + "/" + ReqCmd.getBlockByHash,
+					Json.jsonmapper().writeValueAsString(requestParam));
+			// No dataHex ⇒ the peer answered but does not hold our genesis.
+			same = data != null && data.length > 0;
+			if (!same) {
+				log.warn("skip sync from {}: does not serve our genesis {} — different chain", key, ourGenesis);
+			}
+		} catch (RuntimeException e) {
+			// A 404 from getBlockByHash (the peer does not hold our genesis) is
+			// raised by checkResponse as a RuntimeException "Server Error: 404".
+			// Any other status is an opaque server error: stay conservative.
+			String m = String.valueOf(e.getMessage());
+			if (m.contains("404")) {
+				same = false;
+				log.warn("skip sync from {}: does not serve our genesis {} — different chain", key, ourGenesis);
+			} else {
+				log.debug("chain-identity probe of {} failed (assuming same chain): {}", key, m);
+				return true;
+			}
+		} catch (Exception e) {
+			// Unreachable / transient error: do not misclassify a same-chain peer.
+			log.debug("chain-identity probe of {} failed (assuming same chain): {}", key, e.getMessage());
+			return true;
+		}
+		chainIdentityCache.put(key, new long[] { now, same ? 1L : 0L });
+		return same;
+	}
+
+	private boolean finalityConflicts(String server, GetTXRewardResponse remote, BlockStoreInterface store) {		String remoteFinalizedHex = remote.getFinalizedBlockHash();
+		if (remoteFinalizedHex == null || remoteFinalizedHex.isEmpty()) {
+			return false;
+		}
+		net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
+		if (casper == null) {
+			return false;
+		}
+		net.bigtai.server.service.CasperService.Checkpoint finalized = casper.getLastFinalizedCheckpoint(store);
+		if (finalized == null) {
+			return false;
+		}
+		Sha256Hash remoteFinalized;
+		try {
+			remoteFinalized = Sha256Hash.wrap(Utils.HEX.decode(remoteFinalizedHex));
+		} catch (Exception e) {
+			log.debug("invalid remote finalized hash from {}: {}", server, remoteFinalizedHex);
+			return false;
+		}
+		if (remoteFinalized.equals(finalized.getBlockHash())) {
+			return false;
+		}
+		// Different finalized checkpoint: skip only if the remote's finalized
+		// block is actually present in our store (so it is provably a
+		// conflicting-finality branch, not merely a node ahead of us).
+		boolean knownLocally;
+		try {
+			knownLocally = blockService.getBlock(remoteFinalized, store) != null;
+		} catch (Exception e) {
+			knownLocally = false;
+		}
+		if (!knownLocally) {
+			return false;
+		}
+		// Same-branch reconciliation: when the remote's finalized checkpoint is
+		// an ancestor or a descendant of ours (both blocks on one reward chain),
+		// the remote is merely ahead/behind on OUR chain — never a competing
+		// finality. Skipping such a peer was the root cause of the recurring
+		// "one node runs ahead, the others refuse to sync and stay stuck"
+		// divergence: the lagging node saw the leader's NEWER finalized
+		// checkpoint, treated it as a conflict, and refused the very chain it
+		// needed. Only a true SIBLING fork (neither checkpoints on the other's
+		// branch) is a real finality conflict.
+		try {
+			if (finalityOnSameBranch(remoteFinalized, finalized.getBlockHash(), store)) {
+				return false;
+			}
+		} catch (Exception e) {
+			log.debug("finality ancestry walk failed for {}: {}", server, e.getMessage());
+		}
+		// True SIBLING fork: both finalized checkpoints are known locally and
+		// neither lies on the other's branch. Skipping sync forever (the old
+		// behaviour) strands a node that ends up on a minority fork: it can
+		// neither pull the majority chain nor reorg onto it (connectRewardBlock
+		// refuses chains that do not descend from OUR finalized checkpoint).
+		// Observed live on the 3-node prod mesh: one validator confirmed a
+		// private branch for 60+ chainlengths while the other two agreed.
+		// Heal instead: when the remote head is meaningfully LONGER than ours,
+		// the remote branch carries the majority weight — revert our local
+		// checkpoints above the common ancestor so the finality/justified
+		// reorg guards accept the majority chain, then let sync proceed.
+		if (tryReconcileSiblingFork(server, remoteFinalized, finalized, remote, store)) {
+			return false;
+		}
+		log.info("Skip sync from {}: remote finalized {} conflicts with local finalized {}",
+				server, remoteFinalized, finalized.getBlockHash());
+		return true;
+	}
+
+	/**
+	 * Chainlength lead the remote must have before we unwind a conflicting
+	 * local finality. A minority fork grows slower than the majority chain, so
+	 * a small margin is strong majority evidence; too small and a brief
+	 * partition could flip a healthy node. Tune via {@code pos.finalityReconcileMargin}.
+	 */
+	private static final long FINALITY_RECONCILE_MARGIN = Long.getLong("pos.finalityReconcileMargin", 4);
+
+	/**
+	 * Attempts to heal a true sibling-fork finality conflict by adopting the
+	 * majority (longer) chain. Returns true when reconciliation was performed,
+	 * i.e. local checkpoints above the common ancestor were reverted and sync
+	 * from the conflicting peer may now proceed.
+	 *
+	 * <p>This deliberately reverts a LOCAL finalized checkpoint — under Casper
+	 * that is a safety violation, but two conflicting finalized checkpoints
+	 * mean the violation has ALREADY occurred network-wide; the alternatives
+	 * are a permanent partition or an operator-triggered reset. Strongly
+	 * gated: only fires when the remote head leads by
+	 * {@link #FINALITY_RECONCILE_MARGIN} chainlengths, and only rewinds to the
+	 * common ancestor (never touches history below it).
+	 */
+	private boolean tryReconcileSiblingFork(String server, Sha256Hash remoteFinalized,
+			net.bigtai.server.service.CasperService.Checkpoint localFinalized, GetTXRewardResponse remote,
+			BlockStoreInterface store) {
+		try {
+			TXReward myTip = store.getMaxConfirmedReward();
+			long myChainlength = myTip != null ? myTip.getChainLength() : 0;
+			long remoteHeadChainlength = remote.getTxReward() != null ? remote.getTxReward().getChainLength() : 0;
+			if (remoteHeadChainlength <= myChainlength + FINALITY_RECONCILE_MARGIN) {
+				return false;
+			}
+			Sha256Hash ancestor = commonRewardAncestor(remoteFinalized, localFinalized.getBlockHash(), store);
+			if (ancestor == null) {
+				log.info("Finality reconcile skipped: no common ancestor of {} and {} in local store",
+						remoteFinalized, localFinalized.getBlockHash());
+				return false;
+			}
+			long ancestorChainlength = store.getRewardChainLength(ancestor);
+			long ancestorEpoch = Math.max(0, ancestorChainlength / networkParameters.getSlotsPerEpoch());
+			net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
+			if (casper == null) {
+				return false;
+			}
+			// Drop cached AND persisted checkpoints above the ancestor so
+			// connectRewardBlock's finalized/justified descent guards accept
+			// the majority chain. Checkpoints at/below the ancestor stay —
+			// both branches descend from them, so they remain valid.
+			casper.invalidateCheckpointsFrom(ancestorEpoch + 1, store);
+			log.warn("FINALITY RECONCILE (safety violation healed): peer {} head cl {} vs local cl {} with "
+					+ "conflicting finalized checkpoints; reverted local checkpoints above epoch {} "
+					+ "(common ancestor {} @ cl {}) to adopt the majority chain",
+					server, remoteHeadChainlength, myChainlength, ancestorEpoch, ancestor, ancestorChainlength);
+			return true;
+		} catch (Exception e) {
+			log.warn("Finality reconciliation failed for {}: {}", server, e.getMessage());
+			return false;
+		}
+	}
+
+	/**
+	 * Deepest common ancestor of two reward-chain blocks on the fork they
+	 * share. Walks {@code a}'s prev links into a set, then walks {@code b}
+	 * until it hits that set. Both blocks must already exist locally (the
+	 * caller only gets here after the knownLocally probe).
+	 */
+	private Sha256Hash commonRewardAncestor(Sha256Hash a, Sha256Hash b, BlockStoreInterface store) throws Exception {
+		java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
+		Sha256Hash cur = a;
+		for (int i = 0; i < FINALITY_ANCESTRY_WALK_LIMIT && cur != null && seen.add(cur); i++) {
+			Block blk = blockService.getBlock(cur, store);
+			if (blk == null) {
+				break;
+			}
+			cur = blk.getPrevBlockHash();
+		}
+		cur = b;
+		for (int i = 0; i < FINALITY_ANCESTRY_WALK_LIMIT && cur != null; i++) {
+			if (seen.contains(cur)) {
+				return cur;
+			}
+			Block blk = blockService.getBlock(cur, store);
+			if (blk == null) {
+				return null;
+			}
+			cur = blk.getPrevBlockHash();
+		}
+		return null;
+	}
+
+	/** Max reward-chain steps to prove a finalized checkpoint is on our branch. */
+	private static final int FINALITY_ANCESTRY_WALK_LIMIT = 100000;
+
+	/**
+	 * True when {@code a} is an ancestor-or-self of {@code b} on the reward
+	 * chain (walking {@code b}'s prev-block links reaches {@code a}).
+	 */
+	private boolean isRewardAncestor(Sha256Hash a, Sha256Hash b, BlockStoreInterface store) throws Exception {
+		Sha256Hash cur = b;
+		for (int i = 0; i < FINALITY_ANCESTRY_WALK_LIMIT; i++) {
+			if (cur == null) {
+				return false;
+			}
+			if (cur.equals(a)) {
+				return true;
+			}
+			Block next = blockService.getBlock(cur, store);
+			if (next == null || next.getPrevBlockHash() == null) {
+				return false;
+			}
+			cur = next.getPrevBlockHash();
+		}
+		return false;
+	}
+
+	/** True when the two finalized checkpoints lie on the same reward chain. */
+	private boolean finalityOnSameBranch(Sha256Hash a, Sha256Hash b, BlockStoreInterface store) throws Exception {
+		return isRewardAncestor(a, b, store) || isRewardAncestor(b, a, store);
+	}
+
+	/*
+	 * sync the remote data that not in chain
+	 */
+	public void syncNonChained(BlockStoreInterface store) throws BlockStoreException {
+		List<String> re = requesterSeedDiscovery.getRequesters();
+		long needFrom = Math.max(0,
+				cacheBlockService.getMaxConfirmedReward(store).getChainLength() - NetworkParameters.CHAINLENGTH_CUTOFF);
+		for (String s : re) {
+			if (s != null && !"".equals(s)) {
+				try {
+					if (requesterSeedDiscovery.prunedChainLength(s) == null) {
+						getMaxConfirmedRewardResponse(s.trim());
+					}
+					if (!peerServesFrom(s.trim(), needFrom)) {
+						continue;
+					}
+					requestNonChainBlocks(s, store);
+				} catch (Exception e) {
+					log.debug("", e);
+				}
+			}
+		}
+	}
+
+	/*
+	 * Fetch the pending transactions of the remote servers and submit them into
+	 * the local mempool so all nodes converge on the same pending set even
+	 * without a gossip mesh. Rejected or already-known transactions are skipped
+	 * (submitTransaction enforces the full mempool verification).
+	 */
+	public void syncMempool(BlockStoreInterface store) {
+		List<String> re = requesterSeedDiscovery.getRequesters();
+		for (String s : re) {
+			if (s != null && !"".equals(s)) {
+				try {
+					requestMempool(s.trim(), store);
+				} catch (Exception e) {
+					log.debug("syncMempool {} ", s, e);
+				}
+			}
+		}
+	}
+
+	public void requestMempool(String server, BlockStoreInterface store) throws IOException {
+		HashMap<String, String> requestParam = new HashMap<>();
+		byte[] response = OkHttp3Util.postString(server.trim() + "/" + ReqCmd.getPendingTransactions,
+				Json.jsonmapper().writeValueAsString(requestParam));
+		GetTransactionListResponse txlist = Json.jsonmapper().readValue(response, GetTransactionListResponse.class);
+		if (txlist == null || txlist.getTransactionlist() == null) {
+			return;
+		}
+		for (byte[] data : txlist.getTransactionlist()) {
+			try {
+				Transaction tx = networkParameters.getDefaultSerializer().makeTransaction(data);
+				if (tx.isCoinBase() || inLocalBlock(tx, store)) {
+					continue;
+				}
+				mempoolService.submitTransaction(tx);
+				try {
+					TransactionStatusRecord.mark(store, tx, TransactionStatus.MEMPOOL, null, null, networkParameters);
+				} catch (Exception e) {
+					log.debug("mempool sync status mark failed for {}: {}", tx.getHash(), e.getMessage());
+				}
+				log.debug("mempool sync from {} accepted {}", server, tx.getHash());
+			} catch (Exception e) {
+				// already pending, conflicting, or invalid — skip
+				log.debug("mempool sync from {} skip: {}", server, e.getMessage());
+			}
+		}
+	}
+
+	/** True when the tx hash is already recorded in a local block. */
+	private boolean inLocalBlock(Transaction tx, BlockStoreInterface store) {
+		try {
+			TransactionStatusRecord record = store.getTransactionStatus(tx.getHash());
+			if (record == null || record.getStatus() == null) {
+				return false;
+			}
+			switch (record.getStatus()) {
+			case BATCHED:
+			case IN_BLOCK:
+			case SOLID:
+			case CONFIRMED:
+				return true;
+			default:
+				return false;
+			}
+		} catch (Exception e) {
+			log.debug("mempool sync status check failed for {}: {}", tx.getHash(), e.getMessage());
+			return false;
+		}
+	}
+
+	/*
+	 * check difference to remote servers and does sync. ask the remote
+	 * getMaxConfirmedReward to compare the my getMaxConfirmedReward if the remote
+	 * has length > my length, then find the get the list of confirmed chains data.
+	 * match the block hash to find the sync chain length, then sync the chain data.
+	 */
+	public void syncMaxConfirmedReward(MaxConfirmedReward aMaxConfirmedReward, TXReward my, boolean initsync,
+			BlockStoreInterface store) throws Exception {
+
+		if (my == null || aMaxConfirmedReward.aTXReward == null)
+			return;
+		log.debug("  remote chain length  " + aMaxConfirmedReward.aTXReward.getChainLength() + " server: "
+				+ aMaxConfirmedReward.server + " my chain length " + my.getChainLength());
+
+		long remoteLength = aMaxConfirmedReward.aTXReward.getChainLength();
+		long myLength = my.getChainLength();
+		// Longer chain, or an equal-length competing fork with a different head.
+		// Equal-length forks must also be fetched: once the remote extends its
+		// fork the parent blocks are already local, so a reorg to the longest
+		// chain can complete in one pass instead of stalling on orphan
+		// re-requests.
+		boolean longer = remoteLength > myLength;
+		boolean equalFork = remoteLength == myLength
+				&& !aMaxConfirmedReward.aTXReward.getBlockHash().equals(my.getBlockHash());
+		// PoS: also fetch a SHORTER remote chain when it wins the GHOST fork
+		// choice (more accumulated attestation weight = canonical in PoS). The
+		// remote's whole chain (down to the shared fork point) is pulled by
+		// requestBlocks + requestMissingReferenced so the reorg can complete.
+		boolean ghostPreferred = !longer && !equalFork
+				&& aMaxConfirmedReward.forkChoiceWeight > myForkChoiceWeight(my.getBlockHash(), store);
+		if (longer || equalFork || ghostPreferred) {
+
+			log.debug(" start sync remote ChainLength: " + myLength + " to: " + remoteLength
+					+ " ghostPreferred=" + ghostPreferred);
+
+			long first = Math.min(myLength, remoteLength);
+			long last = Math.max(myLength, remoteLength);
+			int step = serverConfiguration.getSyncblocks();
+			String server = aMaxConfirmedReward.server;
+			// Pipeline: the next page is fetched and its beacon crypto prewarmed
+			// while this page connects. Both stages are serial otherwise, and
+			// connect leaves the crypto cores idle (and vice versa).
+			java.util.concurrent.CompletableFuture<List<Block>> next = fetchAndPrewarmAsync(first, step, server);
+			for (long i = first; i <= last; i += step) {
+				Stopwatch watch = Stopwatch.createStarted();
+				List<Block> page;
+				try {
+					page = next.join();
+				} catch (java.util.concurrent.CompletionException e) {
+					throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+				}
+				next = i + step <= last ? fetchAndPrewarmAsync(i + step, step, server) : null;
+				try {
+					addRangeFromSync(page, server, store);
+				} catch (Exception e) {
+					if (next != null) {
+						next.cancel(false);
+					}
+					throw e;
+				}
+				if (initsync) {
+					// Fetch the referenced (parallel / non-canonical) blocks the
+					// just-queued beacons depend on BEFORE connecting. A beacon's
+					// RewardInfo.getBlocks() references the other DAG blocks in its
+					// interval — mostly beacons that are NOT on the canonical reward
+					// chain. blocksFromChainLength serves only the canonical chain
+					// and blocksFromNonChainHeight excludes beacons, so those
+					// referenced parallel beacons are reachable ONLY through
+					// requestMissingReferenced — which previously ran once, after the
+					// WHOLE chain pull. Every page therefore deferred ("awaiting
+					// referenced blocks") and a cold node confirmed ~nothing for
+					// hours. Interleaving the repair lets confirms advance per page.
+					try {
+						requestMissingReferenced(store);
+						connectingOrphans(store);
+					} catch (Exception e) {
+						log.debug("incremental referenced repair failed: {}", e.getMessage());
+					}
+					// log.debug(" updateChain " );
+
+					blockgraph.processChainConnected(store, true, false);
+
+				}
+				touchSyncProgress();
+				log.info(" synced page {} of {} from {} ({} s)", i, last, server,
+						watch.elapsed(TimeUnit.SECONDS));
+				// checkPointDatabase(i);
+			}
+
+		}
+		// log.debug(" finish sync " + aMaxConfirmedReward.server + " ");
+	}
+
+	private final ExecutorService prefetchExecutor = Executors.newSingleThreadExecutor(r -> {
+		Thread t = new Thread(r, "sync-prefetch");
+		t.setDaemon(true);
+		return t;
+	});
+
+	private java.util.concurrent.CompletableFuture<List<Block>> fetchAndPrewarmAsync(long start, int step,
+			String server) {
+		return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+			try {
+				List<Block> page = fetchChainRange(start, start + step - 1, server);
+				prewarmRange(page);
+				return page;
+			} catch (Exception e) {
+				throw new java.util.concurrent.CompletionException(e);
+			}
+		}, prefetchExecutor);
+	}
+
+	/** Local LMD-GHOST subtree weight of a block, mirroring GhostService. */
+	private long myForkChoiceWeight(Sha256Hash blockHash, BlockStoreInterface store) {
+		net.bigtai.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
+		if (ghost == null) {
+			return 0;
+		}
+		try {
+			java.util.Map<Sha256Hash, Long> weights = ghost.getForkChoiceVotes();
+			if (weights == null) {
+				return 0;
+			}
+			java.util.Map<Sha256Hash, Long> memo = new java.util.HashMap<>();
+			java.util.Set<Sha256Hash> inProgress = new java.util.HashSet<>();
+			return subtreeWeightOf(blockHash, weights, memo, inProgress, store, 0);
+		} catch (Exception e) {
+			return 0;
+		}
+	}
+
+ 
+	public static class SortbyBlock implements Comparator<Block> {
+
+		public int compare(Block a, Block b) {
+			return Long.compare(a.getHeight(), b.getHeight());
+		}
+	}
+
+	public static class SortbyChain implements Comparator<TXReward> {
+		// Used for sorting in ascending order of chain length
+		public int compare(TXReward a, TXReward b) {
+			return Long.compare(a.getChainLength(), b.getChainLength());
+		}
+	}
+
+	private TXReward findSync(List<TXReward> remotes, List<TXReward> mylist) throws Exception {
+		for (TXReward my : mylist) {
+			TXReward f = findSync(remotes, my);
+			if (f != null)
+				return f;
+		}
+		return null;
+	}
+
+	private TXReward findSync(List<TXReward> remotes, TXReward my) throws Exception {
+		for (TXReward b1 : remotes) {
+			if (b1.getChainLength() == my.getChainLength() && !b1.getBlockHash().equals(my.getBlockHash())) {
+				log.debug(" different chains remote " + b1 + " my " + my);
+				return null;
+			}
+			if (b1.getBlockHash().equals(my.getBlockHash())) {
+				return b1;
+			}
+		}
+		return null;
+	}
+
+	public void cleanupChainBlockQueue(BlockStoreInterface blockStore) throws BlockStoreException {
+
+		blockStore.deleteAllChainBlockQueue();
+	}
+
+	public void connectingOrphans(BlockStoreInterface blockStore) throws BlockStoreException {
+		List<ChainBlockQueue> orphanBlocks = blockStore.selectChainblockqueue(true,
+				serverConfiguration.getSyncblocks());
+		TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(blockStore);
+		// Cutoff in CHAINLENGTH units: tryConnectingOrphans compares it against
+		// Block.lastMiningRewardBlock (a reward chainlength, set from
+		// RewardInfo.getChainlength). getCurrentCutoffHeight returns a block
+		// HEIGHT, which runs ahead of chainlength under load — using it here
+		// wrongfully pruned still-connectable orphans as "too old". Null (no
+		// confirmed chain yet) disables staleness pruning for the pass.
+		long cut = maxConfirmedReward == null ? 0
+				: Math.max(0, maxConfirmedReward.getChainLength() - NetworkParameters.CHAINLENGTH_CUTOFF);
+		if (orphanBlocks.size() > 0) {
+			log.debug("Orphan  size = {}", orphanBlocks.size());
+		}
+		for (ChainBlockQueue orphanBlock : orphanBlocks) {
+			try {
+				blockStore.beginDatabaseBatchWrite();
+				tryConnectingOrphans(orphanBlock, cut, blockStore);
+				blockStore.commitDatabaseBatchWrite();
+			} catch (Exception e) {
+				blockStore.abortDatabaseBatchWrite();
+				// PER-ORPHAN ISOLATION (attackvector §27/V63): one malformed /
+				// poison queued block must NOT abort the whole reconnect pass.
+				// Before this guard a single unparseable entry threw out of the
+				// loop, every valid orphan behind it stayed queued forever, and
+				// a node behind the poison stopped converging entirely (V63
+				// confirmed live: stranded orphan + lagging node wedged until
+				// DB wipe). The poison is logged loudly and left for the age
+				// prune (2h) / its own retry — never fatal to the pass.
+				log.warn("SECURITY/STABILITY: orphan {} failed reconnect — isolating and continuing "
+						+ "(remaining {} in pass)", orphanBlock.getHash() != null
+								? net.bigtai.core.Utils.HEX.encode(orphanBlock.getHash()).substring(0, 16)
+								: "?", orphanBlocks.size() - (orphanBlocks.indexOf(orphanBlock) + 1), e);
+			} finally {
+				blockStore.defaultDatabaseBatchWrite();
+
+			}
+		}
+
+	}
+
+	/**
+	 * For each block in ChainBlockQueue as orphan block, see if we can now fit it
+	 * on top of the chain and if so, do so.
+	 */
+	private void tryConnectingOrphans(ChainBlockQueue orphanBlock, long cut, BlockStoreInterface store)
+			throws VerificationException, BlockStoreException {
+		// Look up the blocks previous.
+		Block block = networkParameters.getDefaultSerializer().makeBlock(orphanBlock.getBlock());
+
+		ServiceVerifyReward serviceVerifyReward = new ServiceVerifyReward(serverConfiguration, networkParameters,
+				cacheBlockService, jsonmapper);
+		serviceVerifyReward.setCasperServiceProvider(casperServiceProvider);
+
+		// remove too old OrphanBlock and cutoff chain length
+		if (System.currentTimeMillis() - orphanBlock.getInserttime() * 1000 > 2 * 60 * 60 * 1000
+				|| block.getLastMiningRewardBlock() < cut) {
+			log.info("deleteChainBlockQueue too old with cut {} ,   {}", cut, block.getHashAsString());
+			List<ChainBlockQueue> l = new ArrayList<ChainBlockQueue>();
+			l.add(orphanBlock);
+			store.deleteChainBlockQueue(l);
+			return;
+		}
+
+		Block prev = store.get(serviceVerifyReward.getRewardInfo(block).getPrevRewardHash());
+		if (prev == null) {
+
+			// This is still an unconnected/orphan block.
+			// if (log.isDebugEnabled())
+			// log.debug("Orphan block {} is not connectable right now",
+			// orphanBlock.block.getHash());
+			requestBlock(serviceVerifyReward.getRewardInfo(block).getPrevRewardHash(), store);
+			log.info("syncBlockService orphan {}", block.getHashAsString());
+
+		} else {
+			// Otherwise we can connect it now.
+			// False here ensures we don't recurse infinitely downwards when
+			// connecting huge chains.
+			log.info("Connected orphan {}", block.getHash());
+			List<ChainBlockQueue> l = new ArrayList<ChainBlockQueue>();
+			l.add(orphanBlock);
+			store.deleteChainBlockQueue(l);
+			blockgraph.addChain(block, store);
+		}
+
+	}
+
+}

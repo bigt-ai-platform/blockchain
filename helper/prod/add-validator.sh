@@ -438,7 +438,7 @@ cmd_keygen() {
     log "generating validator key with ${tool}"
     local output key pub hash addr
     output="$(docker run --rm --network none --hostname localhost --entrypoint java "$tool" \
-        -Dloader.main=net.bigtangle.tools.ValidatorKeyTool \
+        -Dloader.main=net.bigtai.tools.ValidatorKeyTool \
         -cp /app/app.jar org.springframework.boot.loader.launch.PropertiesLauncher generate 2>/dev/null)" \
         || die "ValidatorKeyTool failed"
     key="$(printf '%s\n' "$output" | grep '^POS_VALIDATOR_KEY=' | cut -d= -f2- || true)"

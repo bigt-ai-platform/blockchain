@@ -5,7 +5,7 @@ Status: **Implemented (Phases 0–7).**
 Implemented:
 
 - L0 handler duplicates removed; `TokenCreationHandler` is shared from
-  `net.bigtangle.server.handler`; `CorePostgreSQLFullBlockStore` lives in
+  `net.bigtai.server.handler`; `CorePostgreSQLFullBlockStore` lives in
   `layer0-server`.
 - Security handlers/policy/store moved to `l1-order-server`; the
   `OrderBlockStore` capability owns the security schema and methods.
@@ -47,10 +47,10 @@ Deliberate protocol metadata (kept in servercore, not L1 service logic):
   downgrading it to TRANSFER.
 - Block-size/group metadata remains in `BlockWrap`.
 
-Goal: make `bigtangle-servercore` chain-agnostic again. L0-only code should
+Goal: make `bigt-ai-servercore` chain-agnostic again. L0-only code should
 live in `layer0-server`; L1-order-only code should live in `l1-order-server`
 (or a small shared L1 module if other L1 runtimes are kept). Protocol data
-(`bigtangle-core`) stays shared.
+(`bigt-ai-core`) stays shared.
 
 This plan is deliberately incremental: every phase is a behaviour-preserving
 move, followed by the existing unit, scoping and full remote tests. No block
@@ -78,9 +78,9 @@ Do not change the `BlockType` ordinals or the `DataClassName` wire values.
 ## 2. Current state
 
 ```
-bigtangle-core          protocol data, BlockType, NetworkParameters, wallet
-bigtangle-servercore    consensus + validation + storage + kafka/notify/p2p + L0/L1 leftovers
-bigtangle-bridge        L0<->L1 anchors, peg vault, issuance keys
+bigt-ai-core          protocol data, BlockType, NetworkParameters, wallet
+bigt-ai-servercore    consensus + validation + storage + kafka/notify/p2p + L0/L1 leftovers
+bigt-ai-bridge        L0<->L1 anchors, peg vault, issuance keys
 layer0-server           L0 runnable node + L0 handlers
 l1-order-server         L1 base: order + prediction + security
 l1-contract-server      generic contract chain (depends on l1-order-server)
@@ -91,7 +91,7 @@ nft / payment / social  other independent L1 runtimes
 Problems found in the current tree:
 
 1. **L1-order-only feature code in servercore**
-   - `net.bigtangle.server.security.*` (5 classes) is imported only by
+   - `net.bigtai.server.security.*` (5 classes) is imported only by
      `l1-order-server`.
    - security store methods and `security_snapshot` / `security_entitlement`
      DDL still live in the shared store.
@@ -136,16 +136,16 @@ Problems found in the current tree:
 
 | Code | Home | Rationale |
 |---|---|---|
-| `BlockType`, `DataClassName`, `NetworkParameters`, block/tx payloads (`Order*Info`, `Contract*Info`, `Security*Info`, `StablecoinPolicy`, `EVMTransactionInfo`) | `bigtangle-core` | Wire/protocol format used by wallets, nodes and block serialization |
-| Consensus core, conflict resolution, MCMC, reward verification, store base, Kafka/notify/p2p | `bigtangle-servercore` | Chain-agnostic |
-| `BlockTypeHandler`, `SolidityContext`, handler registry, `ServiceBase*` base classes | `bigtangle-servercore` | Extension seams shared by every chain |
+| `BlockType`, `DataClassName`, `NetworkParameters`, block/tx payloads (`Order*Info`, `Contract*Info`, `Security*Info`, `StablecoinPolicy`, `EVMTransactionInfo`) | `bigt-ai-core` | Wire/protocol format used by wallets, nodes and block serialization |
+| Consensus core, conflict resolution, MCMC, reward verification, store base, Kafka/notify/p2p | `bigt-ai-servercore` | Chain-agnostic |
+| `BlockTypeHandler`, `SolidityContext`, handler registry, `ServiceBase*` base classes | `bigt-ai-servercore` | Extension seams shared by every chain |
 | L0 params, L0 handlers, L0 network config, `CorePostgreSQLFullBlockStore` | `layer0-server` | L0 runtime only |
 | Order open/cancel validation, order confirmation, order APIs, order/prediction params | `l1-order-server` | L1-order only |
 | Security actions/claims/snapshots and security token policy | `l1-order-server` | Only L1-order accepts security block types |
 | Prediction engine and prediction confirmation | `l1-order-server` | Only L1-order registers the prediction executor |
 | Contract event/EVM execution SPI | `l1-order-server` (or servercore until moved) | l1-contract / l1-evm are built on l1-order |
-| Stablecoin policy support | `bigtangle-servercore` (shared) | Used by L0Test and `bigtangle-bridge`, not L1-only |
-| `DataClassName` → `BlockType` classification | `bigtangle-servercore` | Protocol classification; moving it can let L0 accept a misclassified L1 tx as TRANSFER |
+| Stablecoin policy support | `bigt-ai-servercore` (shared) | Used by L0Test and `bigt-ai-bridge`, not L1-only |
+| `DataClassName` → `BlockType` classification | `bigt-ai-servercore` | Protocol classification; moving it can let L0 accept a misclassified L1 tx as TRANSFER |
 
 ### Explicitly do **not** move
 
@@ -165,15 +165,15 @@ Problems found in the current tree:
 ## 4. Target shape
 
 ```
-bigtangle-core
+bigt-ai-core
   BlockType, payloads, params, wallet
 
-bigtangle-servercore
+bigt-ai-servercore
   consensus, conflict, reward verification, handler SPI, generic store
   no L1-order-only feature packages
   no L0-only handlers
 
-bigtangle-bridge
+bigt-ai-bridge
   anchors, SPV, vault
 
 layer0-server
@@ -201,10 +201,10 @@ bigtangle-l1core
 ### Phase 0 — Boundary guardrails (no production code change)
 
 1. Add `helper/check-layer-deps.sh` that fails if:
-   - `layer0-server` imports any `net.bigtangle.l1.*` class;
-   - `l1-order-server` imports any `net.bigtangle.layer0.server.*` class;
-   - `bigtangle-servercore` contains `net.bigtangle.server.security.*`;
-   - `bigtangle-servercore` imports `net.bigtangle.l1.*`.
+   - `layer0-server` imports any `net.bigtai.l1.*` class;
+   - `l1-order-server` imports any `net.bigtai.layer0.server.*` class;
+   - `bigt-ai-servercore` contains `net.bigtai.server.security.*`;
+   - `bigt-ai-servercore` imports `net.bigtai.l1.*`.
 2. Wire it into the normal test/build helper (`helper/testall.sh` or Maven
    `validate` phase).
 3. Add the script to CI.
@@ -216,17 +216,17 @@ exceptions listed explicitly until moved).
 ### Phase 1 — Remove dead duplicates and L0-only leftovers (safe)
 
 1. Delete the unused servercore copies:
-   - `net.bigtangle.server.layer0.handler.NoOpConfirmHandler`
-   - `net.bigtangle.server.layer0.handler.RewardHandler`
-   - `net.bigtangle.server.layer0.handler.UserDataHandler`
+   - `net.bigtai.server.layer0.handler.NoOpConfirmHandler`
+   - `net.bigtai.server.layer0.handler.RewardHandler`
+   - `net.bigtai.server.layer0.handler.UserDataHandler`
 2. Keep one canonical `TokenCreationHandler`:
-   - move the shared implementation from `net.bigtangle.server.layer0.handler`
-     to `net.bigtangle.server.handler` (servercore);
+   - move the shared implementation from `net.bigtai.server.layer0.handler`
+     to `net.bigtai.server.handler` (servercore);
    - delete the duplicate in `layer0-server`;
    - update `TokenCreationService` and `Layer1HandlerConfiguration`.
 3. Move `CorePostgreSQLFullBlockStore` from servercore to
-   `layer0-server/src/main/java/net/bigtangle/store/` and update `BeforeStartup`.
-4. Keep `Layer0Params` / `Layer0TestParams` in `bigtangle-core` (or servercore)
+   `layer0-server/src/main/java/net/bigtai/store/` and update `BeforeStartup`.
+4. Keep `Layer0Params` / `Layer0TestParams` in `bigt-ai-core` (or servercore)
    because L1 modules use `Layer0TestParams` for the optional `server.chain=L0`
    mode. Do not move them to `layer0-server`.
 
@@ -237,8 +237,8 @@ ownership is clear.
 
 ### Phase 2 — Move the security feature to l1-order
 
-1. Move `net.bigtangle.server.security.*` to
-   `l1-order-server/src/main/java/net/bigtangle/l1/order/security/`:
+1. Move `net.bigtai.server.security.*` to
+   `l1-order-server/src/main/java/net/bigtai/l1/order/security/`:
    - `SecurityActionHandler`
    - `SecurityClaimHandler`
    - `SecurityActionSupport`
@@ -253,14 +253,14 @@ ownership is clear.
    - define `TokenCreationPolicy` in servercore (e.g.
      `validate(TokenInfo, NetworkParameters, store)`);
    - register `SecurityTokenPolicy` from l1-order;
-   - keep the existing `SecurityProfile` data helpers in `bigtangle-core`.
+   - keep the existing `SecurityProfile` data helpers in `bigt-ai-core`.
 5. Keep the security store methods in place for this phase; move them with
    the store split in Phase 3.
 
 Tests: security handler tests, security snapshot DB test, token creation
 tests on L0 and L1, full suite.
 
-Exit: servercore has no `net.bigtangle.server.security` package and no
+Exit: servercore has no `net.bigtai.server.security` package and no
 security-specific token check.
 
 ### Phase 3 — Store capability split + domain schema hooks
@@ -403,7 +403,7 @@ L1-order is now the L1 base:
 | L0 accepts a misclassified L1 tx | consensus/security | Keep `DataClassName` → `BlockType` classification in core; add deny/allow-set tests |
 | L1 modules accidentally depend on l1-order | cyclic/module inversion | Boundary check script; use `bigtangle-l1core` for shared-L1 |
 | Handler registration order changes | different validation path | One handler per block type; registry already enforces replacement; add startup assertion |
-| Spring component scanning changes bean set | missing beans at startup | Keep packages under `net.bigtangle` scanned by the L1 app; add context-start smoke test |
+| Spring component scanning changes bean set | missing beans at startup | Keep packages under `net.bigtai` scanned by the L1 app; add context-start smoke test |
 | Reward list changes | missing/extra reward references | Compare old/new block-type sets in a unit test; run remote order tests |
 
 ---
@@ -431,14 +431,14 @@ ITs).
 
 ## 8. Acceptance criteria
 
-- `bigtangle-servercore` contains no `net.bigtangle.server.security` package.
-- `bigtangle-servercore` contains no prediction engine/confirmation code.
-- `bigtangle-servercore` contains no order-open/cancel validation, connect or
+- `bigt-ai-servercore` contains no `net.bigtai.server.security` package.
+- `bigt-ai-servercore` contains no prediction engine/confirmation code.
+- `bigt-ai-servercore` contains no order-open/cancel validation, connect or
   confirmation methods.
 - `BlockStoreInterface` contains no security/contract/order-domain-specific
   methods beyond what L0's reward pipeline needs.
-- `layer0-server` does not import any `net.bigtangle.l1.*` class.
-- `l1-order-server` does not import `net.bigtangle.layer0.server.*`.
-- No duplicate FQN between `bigtangle-servercore` and `layer0-server`.
+- `layer0-server` does not import any `net.bigtai.l1.*` class.
+- `l1-order-server` does not import `net.bigtai.layer0.server.*`.
+- No duplicate FQN between `bigt-ai-servercore` and `layer0-server`.
 - L0 still rejects every L1 block type; L1-order still accepts its old set.
 - Full `mvn test` and the remote harness pass.

@@ -66,7 +66,7 @@ cd "$ROOT"
 
 # Install core modules locally first, then run tests
 # (avoids stale .m2 cache issues with compiled MinIO references)
-mvn install -DskipTests -pl bigtangle-core,bigtangle-servercore,bigtangle-bridge -am -q
+mvn install -DskipTests -pl bigt-ai-core,bigt-ai-servercore,bigt-ai-bridge -am -q
 
 # Run the standard integration test suite against the Docker network
 mvn test -pl layer0-server -q \

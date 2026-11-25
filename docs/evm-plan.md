@@ -4,7 +4,7 @@ Status: **all phases complete** (last updated 2026-08-02).
 
 Goal: bring EVM smart-contract execution (Solidity/bytecode) to Bigt-ai by
 extending the existing `l1-contract` chain, built as a chain-agnostic
-`bigtangle-evm` library so a dedicated `l1-evm` chain can be extracted later.
+`bigt-ai-evm` library so a dedicated `l1-evm` chain can be extracted later.
 
 ## 0. Decision
 
@@ -16,7 +16,7 @@ extending the existing `l1-contract` chain, built as a chain-agnostic
 | Fits "many L1 chains" vision | Yes | Yes (L1-contract = general contract chain) |
 
 **Chosen:** build the EVM engine once as a chain-agnostic component
-(`bigtangle-evm` library), **integrate into `l1-contract` first** — the
+(`bigt-ai-evm` library), **integrate into `l1-contract` first** — the
 `ContractExecutor` SPI exists precisely for plugging in executors. Prove
 consensus determinism there, then optionally extract a dedicated `l1-evm`
 chain (same engine, new params/genesis) in Phase 7. The EVM machinery is
@@ -27,13 +27,13 @@ identical either way.
 - `l1-contract` chain: `l1-contract-server` (port 8085). Chain params: `ContractL1Params` (chain id `L1-contract`).
 - Contract execution is deterministic and re-run on every node:
   `ContractEngine` (`l1-contract-server/.../layer1/contract/ContractEngine.java`)
-  implements `ContractExecutor` (`bigtangle-servercore/.../handler/ContractExecutor.java`)
+  implements `ContractExecutor` (`bigt-ai-servercore/.../handler/ContractExecutor.java`)
   and is registered via `ContractExecutorRegistry` (`ContractEngineRegistrar.java`).
 - The engine is invoked from `ServiceBaseConfirmation.confirmContractExecution`
-  (`bigtangle-servercore/.../ServiceBaseConfirmation.java:1341`) when a beacon
+  (`bigt-ai-servercore/.../ServiceBaseConfirmation.java:1341`) when a beacon
   reward block confirms. It receives the previous `Contractresult` + the set of
   referenced blocks and must produce a byte-for-byte identical
-  `ContractExecutionResult` (`bigtangle-core/.../core/ContractExecutionResult.java`)
+  `ContractExecutionResult` (`bigt-ai-core/.../core/ContractExecutionResult.java`)
   on every node.
 - Contract event blocks enter the DAG as `BLOCKTYPE_CONTRACT_EVENT` /
   `BLOCKTYPE_CONTRACTEVENT_CANCEL` and are collected via `dagBlockHashesFrom`.
@@ -54,9 +54,9 @@ deterministic given `(world state, ordered tx list, block context, gas)`, so:
 3. The new **state root** is stored in the `ContractExecutionResult` blob, so a
    node that computes a different root disagrees on consensus.
 
-## Phase 1 — EVM interpreter (new `bigtangle-evm` module) ✅ complete
+## Phase 1 — EVM interpreter (new `bigt-ai-evm` module) ✅ complete
 
-Chain-agnostic library module (like `bigtangle-bridge`), no server.
+Chain-agnostic library module (like `bigt-ai-bridge`), no server.
 
 - `EVMInterpreter` interface + minimal deterministic interpreter:
   stack / memory / storage / gas / logs / return data, core opcode subset.
@@ -69,16 +69,16 @@ Chain-agnostic library module (like `bigtangle-bridge`), no server.
 
 ### Files
 
-- `bigtangle-evm/pom.xml` — jar, depends on `bigtangle-core`.
-- `net.bigtangle.evm.Word` — 32-byte word, 256-bit arithmetic.
-- `net.bigtangle.evm.Address` — 20-byte account address (from pubkey hash).
-- `net.bigtangle.evm.EVMAccount` — `{nonce, balance, codeHash, storageRoot}`.
-- `net.bigtangle.evm.EVMStorage` — key/value storage, `byte[]` keys.
-- `net.bigtangle.evm.WorldState` — account + storage sets, immutable snapshots.
-- `net.bigtangle.evm.EVMStateRoot` — deterministic state-root computation
+- `bigt-ai-evm/pom.xml` — jar, depends on `bigt-ai-core`.
+- `net.bigtai.evm.Word` — 32-byte word, 256-bit arithmetic.
+- `net.bigtai.evm.Address` — 20-byte account address (from pubkey hash).
+- `net.bigtai.evm.EVMAccount` — `{nonce, balance, codeHash, storageRoot}`.
+- `net.bigtai.evm.EVMStorage` — key/value storage, `byte[]` keys.
+- `net.bigtai.evm.WorldState` — account + storage sets, immutable snapshots.
+- `net.bigtai.evm.EVMStateRoot` — deterministic state-root computation
   (sorted Merkle tree over accounts/storage with `Sha256Hash`).
-- `net.bigtangle.evm.EVMInterpreter` — the interpreter.
-- `net.bigtangle.evm.EVMTxProcessor` — ordered tx application → receipts + root.
+- `net.bigtai.evm.EVMInterpreter` — the interpreter.
+- `net.bigtai.evm.EVMTxProcessor` — ordered tx application → receipts + root.
 - Tests: opcode/gas vectors, state-root determinism.
 
 ### Delivered (27 tests green, full reactor compiles)
@@ -117,7 +117,7 @@ Chain-agnostic library module (like `bigtangle-bridge`), no server.
 
 - New `BlockType`s: `BLOCKTYPE_EVM_DEPLOY`, `BLOCKTYPE_EVM_CALL` (appended, so
   the enum ordinals of existing types are unchanged). Payload:
-  `EVMTransactionInfo` (`bigtangle-core`) with modes deploy / call / withdraw /
+  `EVMTransactionInfo` (`bigt-ai-core`) with modes deploy / call / withdraw /
   deposit.
 - Wired into `MempoolService.getTransactionType`, `BlockSaveService.setBlockTypeFromTransactions`,
   `ServiceBaseCheck` (formal + full EVM checks incl. deposit == burned UTXOs),
@@ -130,7 +130,7 @@ Chain-agnostic library module (like `bigtangle-bridge`), no server.
 
 - `ContractExecutorRegistry` now dispatches by contract classname; the
   `EVMContractEngine` (l1-contract-server) is registered under
-  `net.bigtangle.l1.evm.EVMContract` alongside the lottery `ContractEngine`.
+  `net.bigtai.l1.evm.EVMContract` alongside the lottery `ContractEngine`.
 - `ServiceBaseConfirmation.confirmEVMExecution` (beacon confirmation) collects
   the EVM blocks, groups by contract token, runs the engine and persists the
   Contractresult (keyed by `evmContractResultKey(beaconHash, tokenid)`), the
@@ -149,7 +149,7 @@ Chain-agnostic library module (like `bigtangle-bridge`), no server.
 
 ## Phase 6 — Tests ✅ complete
 
-- `bigtangle-evm`: Keccak/Word/interpreter/processor suites (27 tests).
+- `bigt-ai-evm`: Keccak/Word/interpreter/processor suites (27 tests).
 - `EVMContractEngineTest` (l1-contract-server, PostgreSQL): deploys an EVM
   contract token, submits deploy + call blocks through the real pipeline, runs
   the engine and verifies deployed code, storage writes, EVM balances and

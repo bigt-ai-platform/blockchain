@@ -113,7 +113,7 @@ Without `solid=2`, the topology query cannot find the block. Without `weight=1`/
 
 ## Slot tick, tip selection and block prototype
 
-In PoS mode the consensus services live in `bigtangle-servercore`:
+In PoS mode the consensus services live in `bigt-ai-servercore`:
 
 1. **Slot tick** — `SlotService`/`SlotTickService` advance at each slot and
    `CasperService` applies attestations/checkpoints at epoch boundaries.
@@ -129,7 +129,7 @@ the slot-selected proposer and confirmed by `ServiceVerifyReward`/Casper FFG.
 
 ## UpdateChainService
 
-Scheduled service in `bigtangle-servercore` that runs every 10 seconds (when `initsync=true`):
+Scheduled service in `bigt-ai-servercore` that runs every 10 seconds (when `initsync=true`):
 
 ```java
 @Scheduled(fixedDelayString = "10000")
@@ -377,7 +377,7 @@ public boolean isPqSuiteActive(int suiteId, long height); // inclusive boundary
 - `SUITE_ML_DSA_ONLY → 0` (active from genesis) on `TestParams` and `MainNetParams`.
 - `SUITE_CAT5_DUAL_1` — **absent by default** (never), so the chain runs ML-DSA-87
   only. The dual suite is armed at a chosen chain length via
-  `-Dnet.bigtangle.pq.dualActivationHeight=H`, which sets its activation height.
+  `-Dnet.bigtai.pq.dualActivationHeight=H`, which sets its activation height.
 - `Block.verifyProposer()` computes `requireSlhDsa = params.isPqSuiteActive(SUITE_CAT5_DUAL_1, block.height)`
   and passes it to `PQScriptUtils.verifyProposerSignature(..., requireSlhDsa)`.
 
@@ -487,7 +487,7 @@ benchmark key store.
 
 ## Test-suite performance work
 
-`testall.sh` runs `bigtangle-core` tests (no DB) then `bigtangle-servercore` PoS consensus + mempool tests. Original runtime was ~11:17 with a surefire fork timeout failure (600 s).
+`testall.sh` runs `bigt-ai-core` tests (no DB) then `bigt-ai-servercore` PoS consensus + mempool tests. Original runtime was ~11:17 with a surefire fork timeout failure (600 s).
 
 ### Bottleneck (historical)
 
@@ -495,10 +495,10 @@ CPU profiling (Java Flight Recorder) showed **88-97% of CPU in SLH-DSA signing**
 
 ### Changes applied
 
-1. **`PQKey.createNew()` is ML-DSA-only by default** — since the chain's root-of-trust (genesis/domain) is now ML-DSA-87 only, `createNew()` always returns an ML-DSA-only key. Dual keys are created explicitly via `fromSeeds` / a 128-hex `fromPrivateKeyHex` and only sign SLH-DSA once the dual suite is active at the block height. The former `-Dnet.bigtangle.pq.mldsaOnlyDefault` test flag is obsolete. Dual-key SLH-DSA coverage is preserved by the dedicated crypto tests and `SuiteActivationTest`.
+1. **`PQKey.createNew()` is ML-DSA-only by default** — since the chain's root-of-trust (genesis/domain) is now ML-DSA-87 only, `createNew()` always returns an ML-DSA-only key. Dual keys are created explicitly via `fromSeeds` / a 128-hex `fromPrivateKeyHex` and only sign SLH-DSA once the dual suite is active at the block height. The former `-Dnet.bigtai.pq.mldsaOnlyDefault` test flag is obsolete. Dual-key SLH-DSA coverage is preserved by the dedicated crypto tests and `SuiteActivationTest`.
 2. **Signature memoization in `BcPQSignatureProvider`** — ML-DSA and SLH-DSA are deterministic (same key+message ⇒ same signature), so results are cached by `(privateKey, message)`. Bounded Guava caches.
 3. **Property-driven argLine** — a hard-coded surefire `<argLine>` previously overrode `-DargLine`; it is now property-driven with an identical default so the JVM flags reach the fork. The PoS-era `helper/testall.sh` passes the JVM flags via `-DargLine` directly.
-4. **`testall.sh`** — the obsolete `-Dnet.bigtangle.pq.mldsaOnlyDefault` flag was removed; `DUAL_H=<height>` optionally runs the suite in post-activation mode.
+4. **`testall.sh`** — the obsolete `-Dnet.bigtai.pq.mldsaOnlyDefault` flag was removed; `DUAL_H=<height>` optionally runs the suite in post-activation mode.
 5. **`pom.xml` fork timeout** — `forkedProcessTimeoutInSeconds` raised 600 → 1500 s (the suite legitimately needs ~6-11 min under PQ crypto).
 6. **`ValidatorService2Test`** — 12 token-owner keys switched from `wallet.walletKeys().get(0)` (dual genesis) to `PQKey.createNew()` (ML-DSA-only).
 
@@ -520,7 +520,7 @@ The layer0 suite is now dominated by `DoubleSpentAttackTest`, which submits up t
 token-creation blocks. The token-creation attack is the single largest cost — each
 iteration does an HTTP `submitTransaction` plus a block prototype calculation, and the
 cost grows as state accumulates across the suite. Scale it with
-`ATTACK_COUNT=1000 bash helper/testall.sh` (or `-Dnet.bigtangle.attackCount=1000`).
+`ATTACK_COUNT=1000 bash helper/testall.sh` (or `-Dnet.bigtai.attackCount=1000`).
 At the default 200 the attack test takes ~52 s in-suite (was ~290 s at 1000).
 
 ### Resolution of the remaining SLH-DSA cost
@@ -533,11 +533,11 @@ The remaining SLH-DSA (~93% of TokenTest CPU) was tied to the **dual genesis/dom
 
 An intermediate attempt to fund an ML-DSA-only spend key in `setUp` made no improvement (change outputs still routed back to the genesis key) and was reverted.
 
-The cost was removed at the source by the **suite-activation governance change** (see *Governance* above): the genesis/domain root is now ML-DSA-87 only, so all genesis-coinbase spends and domain multisig operations sign with the fast lattice scheme. The SLH-DSA backstop remains available and is re-armed at a chosen chain height `H` via `-Dnet.bigtangle.pq.dualActivationHeight=H`.
+The cost was removed at the source by the **suite-activation governance change** (see *Governance* above): the genesis/domain root is now ML-DSA-87 only, so all genesis-coinbase spends and domain multisig operations sign with the fast lattice scheme. The SLH-DSA backstop remains available and is re-armed at a chosen chain height `H` via `-Dnet.bigtai.pq.dualActivationHeight=H`.
 
 ## Bridge: cross-layer peg (L0 ↔ L1)
 
-The bridge module (`bigtangle-bridge`) implements a bidirectional, 1:1 collateral
+The bridge module (`bigt-ai-bridge`) implements a bidirectional, 1:1 collateral
 peg between the permissionless Layer 0 settlement chain and any L1 application
 chain. The trust model is deliberately asymmetric:
 

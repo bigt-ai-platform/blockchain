@@ -1,5 +1,5 @@
 networks:
-  bigtangle-bridged-network:
+  bigt-ai-bridged-network:
     driver: bridge
 
 services:
@@ -8,7 +8,7 @@ services:
     container_name: test-bigtangle-postgres
     hostname: test-bigtangle-postgres
     networks:
-      - bigtangle-bridged-network
+      - bigt-ai-bridged-network
     ports:
       - "5432:5432"
     environment:
@@ -29,7 +29,7 @@ services:
     container_name: test-bigtangle
     hostname: test-bigtangle
     networks:
-      - bigtangle-bridged-network
+      - bigt-ai-bridged-network
     ports:
       - "18089:18089"
     environment:
@@ -54,7 +54,7 @@ services:
     container_name: cloudflared
     hostname: cloudflared
     networks:
-      - bigtangle-bridged-network
+      - bigt-ai-bridged-network
     entrypoint: []
     command: ["cloudflared", "tunnel", "run"]
     restart: always

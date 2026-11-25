@@ -1,0 +1,1034 @@
+package net.bigtai.server.service;
+
+import java.math.BigInteger;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import net.bigtai.core.AttestationData;
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Coin;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.SlotData;
+import net.bigtai.core.StakeRecord;
+import net.bigtai.core.TXReward;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.TransactionInput;
+import net.bigtai.core.TransactionOutput;
+import net.bigtai.core.UTXO;
+import net.bigtai.core.Utils;
+import net.bigtai.exception.BlockStoreException;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.config.ServerConfiguration;
+import net.bigtai.server.service.EpochRewardService;
+import net.bigtai.server.service.base.ServiceBaseConnect;
+import net.bigtai.server.service.base.ServiceBaseReward;
+import net.bigtai.store.BlockStoreInterface;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import net.bigtai.utils.Json;
+
+@Service
+public class SlotService {
+
+    /**
+     * Chain-scoped single-proposer election, mirrored from the consensus
+     * {@link NetworkParameters#isSingleProposer()} flag at startup. Static
+     * because {@link #selectProposerForSlot} is a pure static function shared by
+     * proposing ({@link #selectProposer}) and beacon validation
+     * (ServiceBaseCheck) — both must derive the same proposer for a slot.
+     */
+    private static volatile boolean SINGLE_PROPOSER = false;
+
+    /**
+     * Consensus single-proposer election, read from {@code pos.singleProposer}
+     * (Node-local read of a chain-scoped value; every node of the chain must set
+     * it identically).
+     */
+    @org.springframework.beans.factory.annotation.Value("${pos.singleProposer:false}")
+    private boolean singleProposerProperty;
+
+    /** Copies the consensus flag into the static mirror (once, at startup). */
+    @jakarta.annotation.PostConstruct
+    public void initSingleProposer() {
+        boolean fromParams = networkParameters != null && networkParameters.isSingleProposer();
+        SINGLE_PROPOSER = singleProposerProperty || fromParams;
+        log.info("SlotService: single-proposer election = {} (property={}, params={}, chain={})",
+                SINGLE_PROPOSER, singleProposerProperty, fromParams,
+                networkParameters != null ? networkParameters.getChainId() : "?");
+    }
+
+    public static boolean isSingleProposer() {
+        return SINGLE_PROPOSER;
+    }
+
+    public static void setSingleProposer(boolean v) {
+        SINGLE_PROPOSER = v;
+    }
+
+    private static final Logger log = LoggerFactory.getLogger(SlotService.class);
+
+    public static final long SLOT_DURATION_MS = 12_000L;
+    /**
+     * Default slots per epoch (32) when no NetworkParameters are available.
+     * The consensus value comes from
+     * {@link NetworkParameters#getSlotsPerEpoch()} — per-network, identical on
+     * every node; never node-local config.
+     */
+    public static final long SLOTS_PER_EPOCH_DEFAULT = 32L;
+
+    /** Log the beacon propose sweep when it collects at least this many references. */
+    private static final int PERF_SWEEP_LOG_MIN_BLOCKS = Integer.getInteger("perf.sweepLogMinBlocks", 50);
+
+    /**
+     * Blocks referenced by the most recent (possibly still unconfirmed) beacon.
+     * Passed to the next sweep as a skip set: re-running the O(tx) conflict
+     * resolution on already-referenced blocks every slot dominates beacon
+     * latency under batch load, and the connect re-validates the full set anyway.
+     */
+    private java.util.Set<Sha256Hash> lastBeaconRefs = new java.util.HashSet<>();
+
+    /** Max consecutive proposal skips while a pending child of the confirmed tip exists. */
+    private static final int MAX_PENDING_PROPOSAL_SKIPS = 2;
+
+    /** Proposal-serialization window state (bounded skips per confirmed tip). */
+    private Sha256Hash pendingSkipTip;
+    private int pendingSkipStreak;
+
+    /**
+     * PROPOSAL SERIALIZATION. While an unconfirmed child of the confirmed tip
+     * exists, another beacon on that same parent is only a same-chainlength
+     * sibling: GHOST ignores zero-weight children, so the confirmed-parent gate
+     * inside {@link #proposeBeaconBlock} never fires for this shape and every
+     * elected proposer adds one more sibling until one of them confirms (the
+     * observed 4-8 sibling bursts at a single chainlength). Skip instead —
+     * attesting continues, the pending child confirms within a slot or two,
+     * and the next proposer extends it linearly.
+     *
+     * <p>The skip is BOUNDED per confirmed tip: after
+     * {@link #MAX_PENDING_PROPOSAL_SKIPS} turns this validator proposes anyway
+     * and a fresh window starts, so a stuck child can throttle but never
+     * freeze proposal production. A moved confirmed tip or the disappearance
+     * of the pending child resets the window.
+     *
+     * <p>Package-visible for unit tests.
+     */
+    boolean shouldSerializeProposal(BlockStoreInterface store, Sha256Hash confirmedTip, long nextChainlength) {
+        if (store == null || confirmedTip == null) {
+            return false;
+        }
+        try {
+            boolean pendingChild = store.hasUnconfirmedRewardChild(confirmedTip, nextChainlength);
+            synchronized (this) {
+                if (!confirmedTip.equals(pendingSkipTip)) {
+                    pendingSkipTip = confirmedTip;
+                    pendingSkipStreak = 0;
+                }
+                if (!pendingChild) {
+                    pendingSkipStreak = 0;
+                    return false;
+                }
+                if (pendingSkipStreak < MAX_PENDING_PROPOSAL_SKIPS) {
+                    pendingSkipStreak++;
+                    return true;
+                }
+                // Bounded: propose now and start a fresh window.
+                pendingSkipStreak = 0;
+                return false;
+            }
+        } catch (Exception e) {
+            log.debug("proposal serialization check failed: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    /** Configurable slot-tick interval (pos.slotIntervalMs); the EPOCH length is per-network (slotsPerEpoch, default 32). */
+    @org.springframework.beans.factory.annotation.Value("${pos.slotIntervalMs:12000}")
+    private long slotIntervalMs = SLOT_DURATION_MS;
+
+    /**
+     * Fraction of the slot window a beacon proposal may consume before the
+     * expensive full reference collection (addAllUnconfirmedBlocks) is skipped.
+     * Under submit load a slow DB can push a proposal past its window; a late
+     * beacon built on a stale head forks the chain and resets confirmation for
+     * everyone. Skipping the extra reference sweep keeps the proposal on time —
+     * the DAG-tip walk still references the recent blocks, and the skipped
+     * siblings are referenced by the next beacon.
+     */
+    @org.springframework.beans.factory.annotation.Value("${pos.proposalDeadlineFraction:0.6}")
+    private double proposalDeadlineFraction = 0.6;
+
+    @Autowired
+    private NetworkParameters networkParameters;
+
+    @Autowired
+    private EpochRewardService epochRewardService;
+
+    @Autowired
+    private BlockSaveService blockSaveService;
+
+    @Autowired
+    private CacheBlockService cacheBlockService;
+
+    @Autowired
+    private RandaoService randaoService;
+
+    @Autowired
+    private GhostService ghostService;
+
+    @Autowired
+    private CasperService casperService;
+
+    @Autowired
+    private StakeService stakeService;
+
+    @Autowired
+    private ServerConfiguration serverConfiguration;
+
+    @Autowired
+    private ObjectMapper jsonmapper;
+
+    /**
+     * Bounded clock-skew tolerance ({@code pos.maxClockSkewMs}, default one
+     * slot). Slot derivation is wall-clock based (the chain has no block
+     * timestamps to anchor the "current" slot), so a node whose clock drifts by
+     * up to this much must still behave identically to a well-synced node.
+     * Consensus gates that must NOT reject valid input under a behind clock use
+     * {@link #nowSkewed()}; gates that must not over-restrict under an ahead
+     * clock subtract the skew. Operators should run NTP; this window absorbs
+     * the residual drift. See plan/pos-production-readiness.md Phase 5.1.
+     */
+    @org.springframework.beans.factory.annotation.Value("${pos.maxClockSkewMs:0}")
+    private long maxClockSkewMs = 0;
+
+    /** The configured bounded clock-skew tolerance in ms (0 = disabled). */
+    public long maxClockSkewMs() {
+        return maxClockSkewMs > 0 ? maxClockSkewMs : slotIntervalMs;
+    }
+
+    /**
+     * The latest plausible wall-clock time given the bounded skew. A node whose
+     * clock is behind by up to {@link #maxClockSkewMs()} must use this upper
+     * bound when rejecting far-future input, so valid traffic for the real
+     * current slot is never mistaken for future traffic.
+     */
+    public long nowSkewed() {
+        return System.currentTimeMillis() + maxClockSkewMs();
+    }
+
+    /** The consensus slots-per-epoch value (per-network), default 32. */
+    public long slotsPerEpoch() {
+        return networkParameters != null ? networkParameters.getSlotsPerEpoch() : SLOTS_PER_EPOCH_DEFAULT;
+    }
+
+    public long getCurrentSlot() {
+        return (System.currentTimeMillis() - 1532896109000L) / slotIntervalMs;
+    }
+
+    /** The wall-clock slot's position within its epoch, for the given interval. */
+    public static long currentSlotInEpoch(long slotIntervalMs, long slotsPerEpoch) {
+        long slot = (System.currentTimeMillis() - 1532896109000L) / slotIntervalMs;
+        return slot % slotsPerEpoch;
+    }
+
+    /**
+     * Wall-clock slot-in-epoch for an ABSOLUTE time (used to tolerate clock
+     * skew on gates that must not over-restrict under an ahead clock: the
+     * caller passes the EARLIEST plausible time).
+     */
+    public static long currentSlotInEpoch(long timeMs, long slotIntervalMs, long slotsPerEpoch) {
+        long slot = (timeMs - 1532896109000L) / slotIntervalMs;
+        return slot % slotsPerEpoch;
+    }
+
+    public long getCurrentEpoch() {
+        return getCurrentSlot() / slotsPerEpoch();
+    }
+
+    /**
+     * The CHAIN-derived current epoch (max confirmed reward chainlength /
+     * slotsPerEpoch). Deterministic from chain state (unlike the wall-clock
+     * {@link #getCurrentEpoch()}), used for activation/weighting comparisons
+     * so all nodes agree.
+     */
+    public static long currentChainEpoch(BlockStoreInterface store, long slotsPerEpoch) {
+        try {
+            TXReward tip = store.getMaxConfirmedReward();
+            return tip != null ? tip.getChainLength() / slotsPerEpoch : 0;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Chain-derived epoch for an absolute wall-clock time (genesis-aligned).
+     * Uses the CONFIGURED slot interval ({@code pos.slotIntervalMs}) so it stays
+     * consistent with {@link #getCurrentSlot()}: when the interval is shorter
+     * than the canonical {@link #SLOT_DURATION_MS} (e.g. 2000ms in test), slots
+     * advance faster and their epochs must use the same base, otherwise every
+     * attestation looks like it targets a far-future epoch and is rejected.
+     */
+    public long epochAt(long timeMs) {
+        return ((timeMs - 1532896109000L) / slotIntervalMs) / slotsPerEpoch();
+    }
+
+    /** Static variant for consumers that inject the slot interval themselves. */
+    public static long epochAt(long timeMs, long slotIntervalMs, long slotsPerEpoch) {
+        return ((timeMs - 1532896109000L) / slotIntervalMs) / slotsPerEpoch;
+    }
+
+    public long getSlotInEpoch(long slot) {
+        return slot % slotsPerEpoch();
+    }
+
+    public long getEpochForSlot(long slot) {
+        return slot / slotsPerEpoch();
+    }
+
+    /** Epoch-start (rewarding) beacons are proposed at slot % slotsPerEpoch == 0. */
+    public static boolean isEpochStartSlot(long slot, long slotsPerEpoch) {
+        return slot % slotsPerEpoch == 0;
+    }
+
+    /**
+     * Chain-derived slot sanity for a beacon: the declared epoch must equal
+     * slot/slotsPerEpoch (self-consistent signed data) and slots must strictly
+     * increase along the reward chain ({@code prevSlot} of the prev beacon,
+     * -1 when the prev beacon carries no SlotData, e.g. legacy or genesis).
+     * This anchors the declared slot to the chain WITHOUT binding it to the
+     * reward chainlength — a missed slot must never make the next epoch's
+     * beacons invalid (chainlength lags behind the slot after any miss).
+     */
+    public static boolean slotSequenceValid(long slot, long epoch, long prevSlot, long slotsPerEpoch) {
+        if (epoch != slot / slotsPerEpoch) {
+            return false;
+        }
+        return prevSlot < 0 || slot > prevSlot;
+    }
+
+    /**
+     * Epoch-start classification is SLOT-based: a beacon is epoch-start iff its
+     * signed SlotData slot % slotsPerEpoch == 0; without SlotData it never is.
+     */
+    public static boolean isEpochStartBeacon(Block beacon, RewardInfo ri, long slotsPerEpoch) {
+        if (beacon == null || beacon.getTransactions() == null) {
+            return false;
+        }
+        try {
+            for (Transaction tx : beacon.getTransactions()) {
+                if (net.bigtai.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+                    SlotData sd = net.bigtai.core.SlotDataCodec.decode(tx);
+                    if (sd != null) {
+                        return isEpochStartSlot(sd.getSlot(), slotsPerEpoch);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * The validator set governing {@code slot}: the SNAPSHOTTED active set from
+     * two epochs earlier,
+     * falling back to the live set only before the snapshot exists (bootstrap).
+     * Proposer selection, beacon validation and the epoch-reward split must all
+     * use this exact list so they agree on every node.
+     */
+    public static List<StakeRecord> selectionValidators(long slot, BlockStoreInterface store, long slotsPerEpoch)
+            throws Exception {
+        List<StakeRecord> validators = getValidatorSnapshot(slot / slotsPerEpoch - 2, store);
+        // An EMPTY snapshot is treated as missing: freezing an empty set would
+        // select no proposer for every slot of the epoch — and since snapshots
+        // are only written by confirming beacons, the chain could never recover.
+        if (validators == null || validators.isEmpty()) {
+            // Bootstrap fallback: the LIVE set of validators active as of the
+            // current chain epoch (activation-delay aware), so a not-yet-active
+            // deposit can never be selected as proposer.
+            validators = store.getActiveStakeDeposits(currentChainEpoch(store, slotsPerEpoch));
+        }
+        return validators;
+    }
+
+    public long selectProposer(long slot, BlockStoreInterface store) throws Exception {
+        // Selection uses the SNAPSHOTTED active validator set from two epochs
+        // earlier, never the node's live, locally-confirmed set — otherwise
+        // nodes at different confirmation heights derive different proposers
+        // for the same slot.
+        return selectProposerForSlot(slot, selectionValidators(slot, store, slotsPerEpoch()),
+                randaoService.getSelectionMix(slot, store));
+    }
+
+    /**
+     * Snapshots the active validator set into an immutable {@code validators_}
+     * record at the epoch boundary (first beacon of the following epoch
+     * confirms). Selection and validation read
+     * it two epochs later, so the expected proposer for a slot is a fixed chain
+     * fact, identical on every node.
+     */
+    public static void snapshotValidatorsForEpoch(long epoch, BlockStoreInterface store, long slotsPerEpoch)
+            throws BlockStoreException {
+        if (epoch < 0) {
+            return;
+        }
+        if (store.getPosState("posvalidators", "validators_" + epoch) == null) {
+            // Activation-delay aware: only validators whose activation epoch the
+            // CURRENT CHAIN epoch has reached are frozen into the snapshot, so a
+            // deposit still in its delay window can never influence proposer
+            // selection, rewards or justification.
+            List<StakeRecord> active = store
+                    .getActiveStakeDeposits(SlotService.currentChainEpoch(store, slotsPerEpoch));
+            // Never freeze an EMPTY set: with no fallback the epoch two epochs
+            // later would have no proposer for any slot, no beacons would
+            // confirm, no new snapshot would be written — an unrecoverable halt.
+            if (active.isEmpty()) {
+                return;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (StakeRecord v : active) {
+                if (sb.length() > 0) {
+                    sb.append(';');
+                }
+                sb.append(Utils.HEX.encode(v.getPubkey())).append(':').append(v.getAmount().longValue());
+            }
+            store.savePosState("posvalidators", "validators_" + epoch,
+                    sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    /** The immutable active-validator snapshot for {@code epoch}, or null if not yet written. */
+    public static List<StakeRecord> getValidatorSnapshot(long epoch, BlockStoreInterface store) {
+        try {
+            byte[] raw = epoch >= 0 ? store.getPosState("posvalidators", "validators_" + epoch) : null;
+            if (raw == null) {
+                return null;
+            }
+            String s = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+            List<StakeRecord> list = new java.util.ArrayList<>();
+            if (s.isEmpty()) {
+                return list;
+            }
+            for (String part : s.split(";")) {
+                int idx = part.indexOf(':');
+                if (idx <= 0) {
+                    continue;
+                }
+                StakeRecord v = new StakeRecord(Utils.HEX.decode(part.substring(0, idx)),
+                        java.math.BigInteger.valueOf(Long.parseLong(part.substring(idx + 1))), null);
+                list.add(v);
+            }
+            return list;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Pure, deterministic stake-weighted proposer selection over the full
+     * 32-byte selection seed mixed with the slot. Also used by beacon validation to
+     * verify that a beacon's signer is the actual slot proposer.
+     */
+    public static long selectProposerForSlot(long slot, List<StakeRecord> validators, byte[] mix) {
+        if (validators.isEmpty()) return -1;
+
+        // Single-proposer election (chain-scoped): the FIRST (lowest-pubkey)
+        // snapshot validator proposes EVERY slot; the rest attest only. Keeps a
+        // one-proposer deployment from leaving half the slots empty (and removes
+        // the transient cross-node selection disagreement that forks the slot).
+        if (SINGLE_PROPOSER) return 0;
+
+        BigInteger totalStake = BigInteger.ZERO;
+        for (StakeRecord v : validators) {
+            totalStake = totalStake.add(StakeService.effectiveBalance(v));
+        }
+        if (totalStake.signum() <= 0) return -1;
+
+        byte[] mixBytes = mix != null ? mix : new byte[32];
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(mixBytes.length + 8);
+        buf.put(mixBytes);
+        buf.putLong(slot);
+        byte[] seedBytes = Sha256Hash.of(buf.array()).getBytes();
+        BigInteger seed = new BigInteger(1, seedBytes);
+
+        // Weighted selection: the proposer is chosen with probability
+        // proportional to effective (capped) stake, not uniformly per validator.
+        BigInteger pick = seed.mod(totalStake);
+        BigInteger acc = BigInteger.ZERO;
+        for (int i = 0; i < validators.size(); i++) {
+            acc = acc.add(StakeService.effectiveBalance(validators.get(i)));
+            if (pick.compareTo(acc) < 0) {
+                return i;
+            }
+        }
+        return validators.size() - 1;
+    }
+
+    /**
+     * Deterministic fee surplus of a block: sum over non-coinbase transactions
+     * of (BIG input value − BIG output value) where positive. Used to compute
+     * the epoch reward from the CONFIRMED blocks a beacon references, so both
+     * the proposer and every validator derive the same expected payout from
+     * chain state instead of trusting a declaration.
+     */
+    private static final java.util.Map<Sha256Hash, java.math.BigInteger> FEE_SURPLUS_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static java.math.BigInteger computeFeeSurplus(Block block, BlockStoreInterface store,
+            NetworkParameters params) throws Exception {
+        // Fee surplus of a CONNECTED block is immutable: cache per block hash.
+        // Repeated beacon-connect cycles re-walk the same referenced blocks and
+        // re-resolved every input UTXO each time (hundreds of ms per beacon).
+        java.math.BigInteger cached = FEE_SURPLUS_CACHE.get(block.getHash());
+        if (cached != null) {
+            return cached;
+        }
+        java.math.BigInteger surplus = java.math.BigInteger.ZERO;
+        if (block == null || block.getTransactions() == null) {
+            return surplus;
+        }
+        for (Transaction tx : block.getTransactions()) {
+            if (tx.isCoinBase() || tx.getInputs() == null) {
+                continue;
+            }
+            java.math.BigInteger txIn = java.math.BigInteger.ZERO;
+            java.math.BigInteger txOut = java.math.BigInteger.ZERO;
+            for (TransactionOutput out : tx.getOutputs()) {
+                if (out.getValue().isBIG()) {
+                    txOut = txOut.add(out.getValue().getValue());
+                }
+            }
+            for (TransactionInput in : tx.getInputs()) {
+                Coin inValue = null;
+                TransactionOutput connected = in.getOutpoint().getConnectedOutput();
+                if (connected != null) {
+                    inValue = connected.getValue();
+                } else {
+                    UTXO utxo = store.getTransactionOutput(
+                            in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
+                            in.getOutpoint().getIndex());
+                    if (utxo == null) {
+                        // A bootstrap UTXO of a FOREIGN chain (genesis-CSV
+                        // distribution) lives under that chain's genesis
+                        // outpoint. When the input's containing block is a
+                        // known INITIAL block that is NOT this chain's own
+                        // genesis, the input belongs to the foreign chain: its
+                        // fees can never resolve here, so skip it instead of
+                        // failing the epoch-fee computation. Deterministic:
+                        // every node on
+                        // this chain classifies the same outpoint identically.
+                        Sha256Hash inBlockHash = in.getOutpoint().getBlockHash();
+                        Block inBlock = inBlockHash == null ? null : store.get(inBlockHash);
+                        boolean foreignRoot = inBlock != null
+                                && inBlock.getBlockType() == BlockType.BLOCKTYPE_INITIAL
+                                && !inBlockHash.equals(UtilGeneseBlock.createGenesis(params).getHash());
+                        if (foreignRoot) {
+                            continue;
+                        }
+                        // An unresolvable input of a LOCALLY known block must
+                        // PROPAGATE (fail closed), never contribute zero —
+                        // otherwise nodes with different UTXO availability
+                        // would compute different fee totals and disagree on
+                        // the same beacon.
+                        throw new net.bigtai.exception.BlockStoreException(
+                                "Cannot resolve input UTXO for fee computation: " + in.getOutpoint());
+                    }
+                    inValue = utxo.getValue();
+                }
+                if (inValue != null && inValue.isBIG()) {
+                    txIn = txIn.add(inValue.getValue());
+                }
+            }
+            java.math.BigInteger s = txIn.subtract(txOut);
+            if (s.signum() > 0) {
+                surplus = surplus.add(s);
+            }
+        }
+        if (FEE_SURPLUS_CACHE.size() > 8192) {
+            FEE_SURPLUS_CACHE.clear();
+        }
+        FEE_SURPLUS_CACHE.put(block.getHash(), surplus);
+        return surplus;
+    }
+
+    /**
+     * The set of blocks already rewarded by a previous EPOCH-START beacon within
+     * the reward window, walked back the reward chain. Only epoch-start beacons
+     * (signed slot % SLOTS_PER_EPOCH == 0, see {@link #isEpochStartBeacon})
+     * reward blocks, so only their reference sets count — a block
+     * referenced/confirmed by a mid-epoch beacon is NOT yet rewarded and remains
+     * eligible for this epoch's payout.
+     */
+    private java.util.Set<Sha256Hash> previousEpochRewarded(Sha256Hash prevRewardHash, BlockStoreInterface store)
+            throws BlockStoreException {
+        java.util.Set<Sha256Hash> rewarded = new java.util.HashSet<>();
+        Sha256Hash cursor = prevRewardHash;
+        java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
+        int walkCount = 0;
+        while (cursor != null && visited.add(cursor)
+                && walkCount < net.bigtai.params.NetworkParameters.CHAINLENGTH_CUTOFF) {
+            walkCount++;
+            Block prevBeacon = store.get(cursor);
+            if (prevBeacon == null || prevBeacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                break;
+            }
+            try {
+                RewardInfo prevRi = new RewardInfo().parseChecked(prevBeacon.getTransactions().get(0).getData());
+                if (prevRi != null) {
+                    if (prevRi.getBlocks() != null && isEpochStartBeacon(prevBeacon, prevRi, slotsPerEpoch())) {
+                        rewarded.addAll(prevRi.getBlocks());
+                    }
+                    cursor = prevRi.getPrevRewardHash();
+                } else {
+                    break;
+                }
+            } catch (Exception e) {
+                break;
+            }
+        }
+        return rewarded;
+    }
+
+    public Block proposeBeaconBlock(long slot, PQKey proposerKey, BlockStoreInterface store) throws Exception {
+        long epoch = getEpochForSlot(slot);
+        long proposerIdx = selectProposer(slot, store);
+        if (proposerIdx < 0) return null;
+
+        // PROPOSAL SERIALIZATION: while an unconfirmed child of the confirmed
+        // tip waits to confirm, another beacon on that same parent is only a
+        // same-chainlength sibling. GHOST ignores zero-weight children, so the
+        // confirmed-parent gate further below never fires for this shape and
+        // every elected proposer adds one more sibling until one confirms (the
+        // observed 4-8 sibling bursts). Skip instead — attesting continues, the
+        // pending child confirms within a slot or two, and the next proposer
+        // extends it linearly. Bounded per confirmed tip so a stuck child can
+        // never freeze proposals (see shouldSerializeProposal).
+        TXReward tipReward = cacheBlockService.getMaxConfirmedReward(store);
+        if (tipReward != null
+                && shouldSerializeProposal(store, tipReward.getBlockHash(), tipReward.getChainLength() + 1)) {
+            log.info("propose: an unconfirmed child of the confirmed tip {} is pending — skipping slot {} "
+                    + "to serialize proposals", tipReward.getBlockHash(), slot);
+            return null;
+        }
+
+        // The proposer index refers to the SELECTION SNAPSHOT list — looking it
+        // up in the live set would pick the wrong validator (or fail) whenever
+        // the two differ.
+        List<StakeRecord> validators = selectionValidators(slot, store, slotsPerEpoch());
+        StakeRecord proposer = validators.get((int) proposerIdx);
+
+        // ONE fork-choice snapshot for the whole proposal: the GHOST root, its
+        // head (the reward parent) and the two DAG tips are captured from a
+        // single walk. Reading GHOST three times (tips, reward parent, signed
+        // dagStateRoot) let a concurrent state change make them disagree — the
+        // beacon's reward parent then did not match its DAG parents, so peers
+        // whose walk could not reach prevRewardHash left it non-chain.
+        // The fork-choice snapshot is rooted at the highest LIVE justified
+        // checkpoint (fallback finalized, then genesis). When justification is
+        // stalled that root is far behind the confirmed tip and the walk returns
+        // a stale head. The old code then forced the REWARD parent to the
+        // confirmed tip while keeping the stale DAG parents (trunk/branch), a
+        // reward/DAG parent mismatch peers cannot connect (the beacon lands
+        // non-chain), and consecutive slots re-proposed on the same confirmed
+        // parent as siblings (mesh fork). Re-root the WHOLE snapshot at the
+        // confirmed tip when the justified root is behind it, so the reward
+        // parent and the DAG tips come from ONE consistent view and the next
+        // beacon EXTENDS the fork-choice winner instead of forking it.
+        TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
+        Sha256Hash ghostRoot;
+        Sha256Hash ghostHead;
+        Block trunk;
+        Block branch;
+        try {
+            ghostRoot = ghostService.getDagRoot(store);
+            try {
+                if (ghostRoot == null
+                        || store.getRewardChainLength(ghostRoot) < maxConfirmedReward.getChainLength()) {
+                    ghostRoot = maxConfirmedReward.getBlockHash();
+                }
+            } catch (Exception e) {
+                ghostRoot = maxConfirmedReward.getBlockHash();
+            }
+            List<Sha256Hash> tips = ghostService.getTwoTips(ghostRoot, store);
+            if (tips.isEmpty()) return null;
+            ghostHead = tips.get(0);
+            trunk = store.get(tips.get(0));
+            branch = tips.size() > 1 ? store.get(tips.get(1)) : trunk;
+        } catch (Exception e) {
+            log.debug("Fork-choice tip selection failed: {}", e.getMessage());
+            return null;
+        }
+        if (trunk == null || branch == null) return null;
+
+        Block beaconBlock = Block.createBlock(networkParameters, trunk, branch);
+        beaconBlock.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        // PoS fork choice: use the SAME captured GHOST head as the DAG tips
+        // above, so the reward parent and the DAG parents name one fork-choice
+        // view. The head may be an unconfirmed beacon (no txreward row yet);
+        // its chainlength is read from its own RewardInfo below.
+        Sha256Hash prevRewardHash = ghostHead != null ? ghostHead : maxConfirmedReward.getBlockHash();
+        // RECOVERY GUARD: never build BELOW the confirmed tip. When the
+        // justified/finalized checkpoints are absent or stale, the GHOST walk
+        // can wander into an old reward branch and return a head far behind the
+        // confirmed chain (observed on the prod L0 mesh: proposals at
+        // chainlength 9405 while the confirmed tip was 17328, so every proposal
+        // was built on the stale branch and could never confirm — the chain
+        // froze). Anchoring on the confirmed tip is always valid and lets the
+        // chain advance again.
+        try {
+            long ghostCl = store.getRewardChainLength(prevRewardHash);
+            if (ghostCl < maxConfirmedReward.getChainLength()) {
+                log.warn("propose: GHOST head cl={} is behind the confirmed tip cl={} — building on the confirmed tip",
+                        ghostCl, maxConfirmedReward.getChainLength());
+                prevRewardHash = maxConfirmedReward.getBlockHash();
+            }
+        } catch (Exception e) {
+            log.debug("propose: ghost/confirmed tip comparison failed: {}", e.getMessage());
+        }
+        // CONFIRMED-PARENT GATE. txreward.chainlength is raise-only: a beacon
+        // unwound by a reorg keeps its old (>= tip) length with confirmed=false,
+        // so the comparison above cannot distinguish a live GHOST head from an
+        // orphaned sibling. Building on an unconfirmed parent (or racing other
+        // lagging proposers to build siblings on it) is exactly the stale-head
+        // fan that starves confirmation: only one child can ever confirm, the
+        // rest become chain-queue backlog the driver must drain, and the
+        // proposer's next turn is again stale. Skip the slot instead — attesting
+        // still happens, the parent confirms within a slot or two, and the next
+        // proposer extends it linearly (measured: confirmed length 12 in 900s
+        // vs ~1 beacon per slot once proposals serialize).
+        try {
+            if (prevRewardHash != null && !store.getRewardConfirmed(prevRewardHash)) {
+                log.warn("propose: GHOST head {} is not confirmed locally yet — skipping slot {} "
+                        + "until it confirms (confirmed tip cl={})",
+                        prevRewardHash, slot, maxConfirmedReward.getChainLength());
+                return null;
+            }
+        } catch (Exception e) {
+            log.debug("propose: confirmed-head check failed: {}", e.getMessage());
+            return null;
+        }
+        // chainlength from the parent's own RewardInfo (works for unconfirmed
+        // GHOST heads that have no txreward row yet), falling back to the
+        // confirmed-chain length.
+        long chainlength = store.getRewardChainLength(prevRewardHash) + 1;
+        if (chainlength <= 0) {
+            try {
+                Block prevBlock = store.get(prevRewardHash);
+                if (prevBlock != null && prevBlock.getTransactions() != null && !prevBlock.getTransactions().isEmpty()) {
+                    net.bigtai.core.RewardInfo prevRi = new net.bigtai.core.RewardInfo()
+                            .parseChecked(prevBlock.getTransactions().get(0).getData());
+                    chainlength = prevRi != null ? prevRi.getChainlength() + 1 : maxConfirmedReward.getChainLength() + 1;
+                } else {
+                    chainlength = maxConfirmedReward.getChainLength() + 1;
+                }
+            } catch (Exception e) {
+                chainlength = maxConfirmedReward.getChainLength() + 1;
+            }
+        }
+        RewardInfo rewardInfo = new RewardInfo();
+        rewardInfo.setChainlength(chainlength);
+        rewardInfo.setPrevRewardHash(prevRewardHash);
+        try {
+            // Reference the DAG blocks (token creation, orders, transfers, ...)
+            // so they are confirmed on the reward chain — matching the reward
+            // service's block collection.
+            ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
+                    cacheBlockService, jsonmapper);
+            // Per-cycle conflict cache: a beacon must not reuse conflict results
+            // from a previous slot on this thread once the confirmed state moved
+            // on. The reference collection fills it incrementally per candidate.
+            // The token binds this cycle's results to the confirmed head so the
+            // paired connect reuses them (same token) instead of re-reading the
+            // UTXO set; a moved confirmed head yields a different token and a
+            // fresh resolution.
+            String conflictCacheToken = maxConfirmedReward.getBlockHash() + ":" + maxConfirmedReward.getChainLength();
+            // Keep this thread's conflict resolutions while the confirmed head
+            // is unchanged (see retainConflictCache) instead of re-resolving
+            // every unconfirmed outpoint against the DB each slot.
+            net.bigtai.server.service.base.ServiceBaseConfirmation.retainConflictCache(conflictCacheToken);
+            long prevChainLength = store.getRewardChainLength(prevRewardHash);
+            long cutoffheight = serviceBase.getRewardCutoffHeight(prevRewardHash, store);
+            Set<net.bigtai.server.core.BlockWrap> blocks = new HashSet<>();
+            List<BlockType> ordertypes = ServiceBaseReward.rewardEligibleBlockTypes(networkParameters);
+            // The epoch-start beacon must REWARD every block confirmed during its
+            // epoch (a block may already be confirmed by a mid-epoch beacon that
+            // referenced it), so it collects already-confirmed blocks too and then
+            // subtracts the blocks a previous epoch-start beacon already rewarded.
+            boolean epochStart = getSlotInEpoch(slot) == 0;
+            long refStartMs = System.currentTimeMillis();
+            // Wall-clock deadline for this proposal: the first proposalDeadlineFraction
+            // of the slot window. Past it we drop the expensive full sweep so the
+            // beacon still gets out on time instead of forking the chain.
+            long deadlineMs = slotIntervalMs > 0
+                    ? (long) (slotIntervalMs * Math.min(Math.max(proposalDeadlineFraction, 0.05), 0.95))
+                    : SLOT_DURATION_MS / 2;
+            long trunkStart = System.currentTimeMillis();
+            serviceBase.dagBlockHashesFrom(blocks, serviceBase.getBlockWrap(trunk.getHash(), store), cutoffheight,
+                    prevChainLength, ordertypes, true, true, epochStart, store);
+            long trunkMs = System.currentTimeMillis() - trunkStart;
+            long branchStart = System.currentTimeMillis();
+            serviceBase.dagBlockHashesFrom(blocks, serviceBase.getBlockWrap(branch.getHash(), store), cutoffheight,
+                    prevChainLength, ordertypes, true, true, epochStart, store);
+            long branchMs = System.currentTimeMillis() - branchStart;
+            // Reference EVERY eligible unconfirmed block above the cutoff (not
+            // just the trunk/branch tip paths), so sibling batch blocks from all
+            // producers are confirmed instead of orphaned forever.
+            long refElapsedMs = System.currentTimeMillis() - refStartMs;
+            long allUnconfirmedMs = 0;
+            if (refElapsedMs < deadlineMs) {
+                long allStart = System.currentTimeMillis();
+                serviceBase.addAllUnconfirmedBlocks(blocks, cutoffheight, ordertypes, true, store, lastBeaconRefs);
+                allUnconfirmedMs = System.currentTimeMillis() - allStart;
+            } else {
+                log.warn(
+                        "Beacon proposal reference sweep over deadline ({}ms >= {}ms) at slot {}; skipping addAllUnconfirmedBlocks",
+                        refElapsedMs, deadlineMs, slot);
+            }
+            long sweepMs = System.currentTimeMillis() - refStartMs;
+            // DIAG (temporarily unconditional): the proposer's reference-set
+            // size is the exact number the beacon will carry; a ~0 here is
+            // invisible in every other metric and directly explains stalled
+            // confirmations.
+            log.info("Beacon propose diag: slot={} refs={} sweep={}ms trunk={}ms branch={}ms allUnconfirmed={}ms "
+                    + "addAllUnconfirmed={}", slot, blocks.size(), sweepMs, trunkMs, branchMs, allUnconfirmedMs,
+                    refElapsedMs < deadlineMs);
+            // Publish this cycle's conflict resolutions for the connect to reuse.
+            net.bigtai.server.service.base.ServiceBaseConfirmation.publishConflictCache(conflictCacheToken);
+            // Head-independent hand-off: the paired connect may run after the
+            // confirmed head moved (multi-validator meshes), which misses the
+            // token-keyed cache above and forces a full 300-900ms re-scan.
+            net.bigtai.server.service.base.ServiceBaseConfirmation
+                    .publishLatestSweep(net.bigtai.server.service.base.ServiceBaseConfirmation
+                            .snapshotConflictCache());
+            if (epochStart) {
+                java.util.Set<Sha256Hash> prevRewarded = previousEpochRewarded(prevRewardHash, store);
+                blocks.removeIf(bw -> prevRewarded.contains(bw.getBlock().getHash()));
+            }
+            rewardInfo.setBlocks(serviceBase.getHashSet(blocks));
+            lastBeaconRefs = new java.util.HashSet<>(rewardInfo.getBlocks());
+        } catch (Exception e) {
+            log.debug("Beacon block reference collection failed, using empty set: {}", e.getMessage());
+            rewardInfo.setBlocks(new HashSet<>());
+        }
+
+        Transaction tx = new Transaction(networkParameters);
+        tx.setData(rewardInfo.toByteArray());
+        beaconBlock.setLastMiningRewardBlock(rewardInfo.getChainlength());
+        beaconBlock.addTransaction(tx);
+
+        // The epoch's fee pool is paid out by the PROPOSER in the first beacon
+        // of the epoch — never in a competing beacon from every node. The pool
+        // is recomputed from the CONFIRMED blocks this beacon references
+        // (RewardInfo.getBlocks), so validators derive the same expected payout
+        // deterministically from chain state instead of trusting a declaration.
+        java.math.BigInteger epochFeePool = java.math.BigInteger.ZERO;
+        if (getSlotInEpoch(slot) == 0) {
+            for (Sha256Hash h : rewardInfo.getBlocks()) {
+                Block referenced = store.get(h);
+                if (referenced != null) {
+                    epochFeePool = epochFeePool.add(computeFeeSurplus(referenced, store, networkParameters));
+                }
+            }
+            if (epochFeePool.compareTo(java.math.BigInteger.ZERO) > 0) {
+                // The split is computed over the epoch's SELECTION SNAPSHOT,
+                // restricted to the validators that actually attested the
+                // rewarded epoch (two epochs back — fully confirmed, matching the
+                // snapshot lag), so the outputs are a deterministic
+                // function of chain state.
+                for (Transaction rewardTx : epochRewardService.buildEpochRewardTransactions(
+                        epochFeePool, selectionValidators(slot, store, slotsPerEpoch()),
+                        CasperService.votersForEpoch(epoch - 2, store, slotsPerEpoch()))) {
+                    beaconBlock.addTransaction(rewardTx);
+                }
+                log.info("Epoch reward pool of {} embedded in proposer beacon at slot {}", epochFeePool, slot);
+            }
+        }
+
+        SlotData slotData = new SlotData(slot, epoch, proposerIdx, trunk.getHash());
+        // The SAME captured root as the tips/reward parent above (single
+        // fork-choice snapshot), never a fresh walk.
+        slotData.setDagStateRoot(ghostRoot);
+        // Inclusion commitment: commit the full attestation set the proposer
+        // includes, plus a deterministic root over it in the signed SlotData.
+        List<AttestationData> includedAttestations = casperService.notYetEmbedded(
+                casperService.getAttestationsForSlot(slot, store), prevRewardHash, store);
+        slotData.setAttestationRoot(casperService.computeAttestationRoot(includedAttestations));
+        slotData.setAttestations(includedAttestations);
+        if (getSlotInEpoch(slot) == 0) {
+            // Snapshot the fee pool that funded the reward outputs so validators
+            // can recompute the exact expected payout deterministically.
+            slotData.setFeePool(epochFeePool.longValue());
+        }
+        if (proposerKey != null) {
+            // The proposer signs the slot data so the declared slot and fee
+            // pool are authenticated, not self-declared.
+            slotData.setProposerSignature(proposerKey.sign(slotData.getMessageHash()).serialize());
+        }
+
+        // Commit the slot data on-chain so validators can scope minting to
+        // epoch-start beacons.
+        Transaction slotTx = net.bigtai.core.SlotDataCodec.toTransaction(networkParameters,
+                slotData);
+        beaconBlock.addTransaction(slotTx);
+
+        blockSaveService.saveBlock(beaconBlock, store);
+
+        // Register the full signed attestations embedded in this beacon (the
+        // same list the proposer committed) so remote validators' votes enter
+        // the local GHOST fork-choice weight — the attestation_votes-table
+        // read-back carries no signature and would be rejected as
+        // unauthenticated, leaving each node's GHOST blind to every other
+        // validator's vote and permanently forking the beacon chain.
+        casperService.processSlot(slot, beaconBlock.getHash(), includedAttestations, store);
+
+        log.info("Beacon block proposed at slot {} by validator {} (epoch {}, chainlength {})",
+                slot, proposerIdx, epoch, chainlength);
+        return beaconBlock;
+    }
+
+    public void processEpoch(long epoch, BlockStoreInterface store) throws Exception {
+        casperService.finalizeCheckpoint(epoch, store);
+
+        // Withdrawals are NOT processed here: bond release must happen at the
+        // same chain position on every node, so it is driven by the confirm
+        // batch (BlockStoreService.confirmDo), never by this wall-clock tick —
+        // bond-spend validation reads the stake table, and a wall-clock release
+        // would diverge between nodes that ticked at different times.
+
+        prunePosState(store);
+
+        log.info("Epoch {} ({}) processed: finality updated", epoch, networkParameters.getChainId());
+    }
+
+    /**
+     * Bounds pos_state growth: records older than the read horizon can no
+     * longer influence selection, finality or slashing and are deleted. Runs at
+     * each epoch tick, so the node-local side tables (validator
+     * snapshots/used slots/checkpoints) never grow unboundedly with chain age.
+     *
+     * <p>There are two independent floors because pos_state keys live in two
+     * domains:
+     * <ul>
+     *   <li>{@code chainFloor} — the finalized CHAIN epoch (max confirmed reward
+     *       chainlength / slotsPerEpoch, ~11k on a live L0). {@code ckpt_<epoch>}
+     *       is written with a chain epoch and {@code cl_<chainlength>} with a
+     *       chainlength, so both compare against it.</li>
+     *   <li>{@code wallFloor} — the WALL-CLOCK epoch
+     *       ({@link #getCurrentEpoch()} ≈ 2.7M). {@code validators_} is written
+     *       with {@code getEpochForSlot(slot)} and
+     *       {@code usedslot_}/{@code slotsight_}/{@code beacon_} with the raw
+     *       wall-clock slot. Comparing those against the chain-epoch floor (a
+     *       value ~250× smaller) never matched, so they grew without bound.</li>
+     * </ul>
+     */
+    private void prunePosState(BlockStoreInterface store) throws Exception {
+        long chainFloor = 0;
+        if (casperService != null) {
+            net.bigtai.server.service.CasperService.Checkpoint fin = casperService.getLastFinalizedCheckpoint(store);
+            if (fin != null) {
+                chainFloor = Math.max(0, fin.epoch - 1); // keep one epoch of slack
+            }
+        }
+        // Same read horizon as the attestation lookback (10 epochs > the
+        // CHAINLENGTH_CUTOFF reward walk), expressed in the key's own domain.
+        long wallFloor = pruneFloor(getCurrentEpoch(), CasperService.ATTESTATION_LOOKBACK_EPOCHS);
+        // posvalidators: per-epoch active-validator snapshots (wall-clock epoch).
+        pruneEpochKeys(store, "posvalidators", "validators_", wallFloor);
+        // pos: per-slot used-slot bindings (proposal equivocation) + proposer-boost
+        // sighting registry (wall-clock slot); pruneSlotKeys maps a slot key to
+        // its epoch (slot / slotsPerEpoch), the same domain as wallFloor.
+        pruneSlotKeys(store, "pos", "usedslot_", wallFloor);
+        pruneSlotKeys(store, "pos", "slotsight_", wallFloor);
+        pruneSlotKeys(store, "slotmap", "beacon_", wallFloor);
+        // chainlen: one-confirmed-beacon-per-chainlength markers (cross-slot
+        // reward-height gate). Keyed by reward chainlength; pruneSlotKeys maps
+        // it to a chain epoch via chainlength / slotsPerEpoch, matching chainFloor.
+        pruneSlotKeys(store, "chainlen", "cl_", chainFloor);
+        // casper: per-epoch checkpoints below the floor (genesis is retained).
+        pruneEpochKeys(store, "casper", "ckpt_", chainFloor);
+        // attestation: full signed attestations persisted per slot (chain-read).
+        pruneAttestationKeys(store);
+    }
+
+    /**
+     * Prunes persisted full attestations outside the chain-read lookback.
+     *
+     * <p>Keys are {@code "att_<zero-padded slot>_<pubkeyhex>"} (see
+     * {@link CasperService#attestationKey}), where {@code slot} is the
+     * wall-clock slot ({@link #getCurrentSlot()}) — NOT an epoch-derived slot.
+     * The old bound was {@code finalizedEpoch * slotsPerEpoch}, an epoch-scale
+     * value (~88k on a live L0) compared against slot-scale keys (~21.5M), so
+     * the range never matched and {@code pos_state} attestations grew without
+     * bound. Keep exactly the window the read path can still ask for and drop
+     * everything older (lexicographic order == slot order, one statement).
+     */
+    private void pruneAttestationKeys(BlockStoreInterface store) throws Exception {
+        store.deletePosStateByServiceKeyRange("attestation", "att_",
+                attestationPruneBeforeKey(getCurrentSlot(), attestationLookbackSlots()));
+    }
+
+    /** Slots the chain-read attestation lookback ({@code ATTESTATION_LOOKBACK_EPOCHS}) spans. */
+    long attestationLookbackSlots() {
+        return (long) CasperService.ATTESTATION_LOOKBACK_EPOCHS * slotsPerEpoch();
+    }
+
+    /**
+     * A prune floor {@code max(0, current - lookback)}, clamped so a fresh
+     * chain (or a negative lookback) never underflows into deleting live keys.
+     * Static + pure so each floor's scale contract is unit-tested.
+     */
+    static long pruneFloor(long current, long lookback) {
+        return Math.max(0, current - Math.max(0, lookback));
+    }
+
+    /**
+     * Exclusive upper key bound {@code "att_<slot>_"} below which attestations
+     * are pruned. Static + pure so the scale contract is unit-tested.
+     */
+    static String attestationPruneBeforeKey(long currentSlot, long lookbackSlots) {
+        return "att_" + String.format("%020d", pruneFloor(currentSlot, lookbackSlots)) + "_";
+    }
+
+    private void pruneEpochKeys(BlockStoreInterface store, String service, String prefix, long floor)
+            throws Exception {
+        for (String key : store.getPosStateKeysByServicePrefix(service, prefix)) {
+            if (!key.startsWith(prefix)) {
+                continue;
+            }
+            try {
+                long epoch = Long.parseLong(key.substring(prefix.length()));
+                if (epoch < floor) {
+                    store.deletePosState(service, key);
+                }
+            } catch (NumberFormatException ignored) {
+                // non-numeric key — leave it
+            }
+        }
+    }
+
+    private void pruneSlotKeys(BlockStoreInterface store, String service, String prefix, long floor)
+            throws Exception {
+        for (String key : store.getPosStateKeysByServicePrefix(service, prefix)) {
+            if (!key.startsWith(prefix)) {
+                continue;
+            }
+            try {
+                long slot = Long.parseLong(key.substring(prefix.length()));
+                if (slot / slotsPerEpoch() < floor) {
+                    store.deletePosState(service, key);
+                }
+            } catch (NumberFormatException ignored) {
+                // non-numeric key — leave it
+            }
+        }
+    }
+}

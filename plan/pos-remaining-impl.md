@@ -175,6 +175,6 @@ follow-up.
 
 ## Verification
 
-- Unit: `mvn -pl bigtangle-servercore -am test -Dtest=PosConsensusHardeningTest`
+- Unit: `mvn -pl bigt-ai-servercore -am test -Dtest=PosConsensusHardeningTest`
 - Integration: `helper/testall.sh "PoSTest,StakeIT,ValidatorDutyTest,SlotTickServiceTest,RewardServiceTest"`
 - Full validator convergence: `helper/prod/validators/` scripts after all land.

@@ -15,13 +15,13 @@ check_absent() {
 }
 
 check_absent "layer0-server must not depend on L1 code" \
-    'net\.bigtangle\.l1\.' 'layer0-server/src/main/java'
+    'net\.bigtai\.l1\.' 'layer0-server/src/main/java'
 check_absent "l1-order-server must not depend on the L0 runnable app" \
-    'net\.bigtangle\.layer0\.server\.' 'l1-order-server/src/main/java'
+    'net\.bigtai\.layer0\.server\.' 'l1-order-server/src/main/java'
 check_absent "servercore must not depend on L1 modules" \
-    'net\.bigtangle\.l1\.' 'bigtangle-servercore/src/main/java'
+    'net\.bigtai\.l1\.' 'bigt-ai-servercore/src/main/java'
 
-if [ -d "$ROOT/bigtangle-servercore/src/main/java/net/bigtangle/server/security" ]; then
+if [ -d "$ROOT/bigt-ai-servercore/src/main/java/net/bigtai/server/security" ]; then
     echo "FAIL: servercore still contains the L1 security package" >&2
     fail=1
 fi

@@ -104,7 +104,7 @@ PAUSE_SEC="${PAUSE_SEC:-0}"
 MAX_FAILS="${MAX_FAILS:-3}"
 
 # Positional arg: fully qualified class, Class#method(s), or bare method(s).
-CLASS=net.bigtangle.server.remote.RemoteOrderIT
+CLASS=net.bigtai.server.remote.RemoteOrderIT
 case "${1:-}" in
     "")  TARGET="$CLASS" ;;
     *.*) TARGET="$1" ;;

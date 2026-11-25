@@ -36,7 +36,7 @@ Add a **tokenized equity asset class** to bigt-ai:
    `asset.class=equity` profile in `TokenKeyValues`. The `Token` wire format does
    **not** change. No new persisted `TokenType` ordinal is needed in v1.
 2. A **stock contract** (`TokenType.contract`, classname
-   `net.bigtangle.server.service.StockContract`) holds the issuer/registrar
+   `net.bigtai.server.service.StockContract`) holds the issuer/registrar
    configuration, treasury, dividend reserve and corporate-action state. It uses
    the existing `BLOCKTYPE_CONTRACT_EVENT` / `ContractExecutor` machinery that
    already powers the prediction market, so no new `BlockType` is required for
@@ -162,7 +162,7 @@ These are taken from the current tree and drive the decisions below.
 
 ### 4.1 Token model
 
-- `Token` (`bigtangle-core/.../core/Token.java`) is a binary-serialized UTXO-era
+- `Token` (`bigt-ai-core/.../core/Token.java`) is a binary-serialized UTXO-era
   token record. Fields include `tokenid`, `tokenindex`, `tokenname`,
   `tokentype` (int ordinal), `tokenstop`, `prevblockhash`, `amount`, `decimals`,
   `domainName`, `domainNameBlockHash`, `signnumber`, `revoked` and
@@ -317,7 +317,7 @@ Reasons:
   │      │        │ (allowlist, freeze, halt, lock-up)            │
   │      │                                                        │
   │      ├── stock contract (TokenType.contract)                  │
-  │      │      classname=net.bigtangle.server.service.StockContract
+  │      │      classname=net.bigtai.server.service.StockContract
   │      │      ├── corporate-action events (CONTRACT_EVENT)      │
   │      │      ├── treasury / dividend reserve vault             │
   │      │      ├── snapshot + entitlement Merkle root            │
@@ -419,7 +419,7 @@ Rules:
 The stock contract's key-values:
 
 ```text
-classname                   = "net.bigtangle.server.service.StockContract"
+classname                   = "net.bigtai.server.service.StockContract"
 stockTokenid                = "<share token id>"
 issuerAuthority             = "<comma-separated pubkeys or multi-sign address set>"
 issuerThreshold             = "M"
@@ -1186,7 +1186,7 @@ goes to an address the holder controls.
 
 ### 11.1 New core models
 
-`bigtangle-core/src/main/java/net/bigtangle/core/`:
+`bigt-ai-core/src/main/java/net/bigtai/core/`:
 
 - `EquityProfile.java` — parse/validate the `asset.class=equity` key-values.
 - `EquityActionType.java` — enum of action types (stable ordinals; persisted by
@@ -1203,7 +1203,7 @@ ordinals stable.
 
 ### 11.2 Server / handlers
 
-`bigtangle-servercore/src/main/java/net/bigtangle/server/equity/` (new):
+`bigt-ai-servercore/src/main/java/net/bigtai/server/equity/` (new):
 
 - `EquityIssuanceHandler` — token-creation pre-confirm checks: profile,
   authorized supply, mint eligibility.
@@ -1216,7 +1216,7 @@ ordinals stable.
 - `StockConfig.java` — parse the stock contract's key-values.
 - `StockState.java` — checkpoint state: balances/actions/entitlements/claims.
 - `StockContractExecutor.java` — deterministic corporate-action engine,
-  registered under `net.bigtangle.server.service.StockContract`.
+  registered under `net.bigtai.server.service.StockContract`.
 - `StockContractRegistrar.java` — `@PostConstruct` registration with
   `ContractExecutorRegistry`.
 - `EquityProjectionService` — write `equity_corporate_action`,
@@ -1251,7 +1251,7 @@ Existing classes to modify:
 
 On `L1-order` (recommended v1):
 
-- `l1-order-server/src/main/java/net/bigtangle/layer1/params/OrderMatchL1Params.java`
+- `l1-order-server/src/main/java/net/bigtai/layer1/params/OrderMatchL1Params.java`
   and `OrderMatchL1TestParams.java`:
   - add `BLOCKTYPE_CONTRACT_EVENT`, `BLOCKTYPE_CONTRACTEVENT_CANCEL`;
   - add `BLOCKTYPE_USERDATA` if equity attestations/disclosures need it;
@@ -1277,7 +1277,7 @@ If a dedicated `l1-stock-server` is chosen:
 
 ### 11.4 Store and schema
 
-`bigtangle-servercore/.../store/`:
+`bigt-ai-servercore/.../store/`:
 
 - `BlockStoreInterface`:
   - `getOutputsAsOf(tokenid, chainlength)` (new);
@@ -1296,7 +1296,7 @@ If a dedicated `l1-stock-server` is chosen:
 
 ### 11.5 Wallet and client
 
-`bigtangle-core/src/main/java/net/bigtangle/wallet/Wallet.java` (and the
+`bigt-ai-core/src/main/java/net/bigtai/wallet/Wallet.java` (and the
 `../wallet` client):
 
 - `createEquityToken(...)` — wraps `createToken` with the equity key-values,

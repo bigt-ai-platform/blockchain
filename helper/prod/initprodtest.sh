@@ -35,8 +35,8 @@ need_cmd() { command -v "$1" >/dev/null 2>&1 || { fail "missing command: $1"; re
 # ---- offline check ------------------------------------------------------------
 check() {
     need_cmd java && need_cmd unzip || { log "check done: PASS=$PASS FAIL=$FAIL"; return 1; }
-    [ -f "${ROOT}/bigtangle-core/target/classes/net/bigtangle/tools/ValidatorKeyTool.class" ] \
-        || { fail "ValidatorKeyTool.class missing (run: mvn -q -o -pl bigtangle-core compile)"; \
+    [ -f "${ROOT}/bigt-ai-core/target/classes/net/bigtai/tools/ValidatorKeyTool.class" ] \
+        || { fail "ValidatorKeyTool.class missing (run: mvn -q -o -pl bigt-ai-core compile)"; \
             log "check done: PASS=$PASS FAIL=$FAIL"; return 1; }
 
     # T1: ceremony files + permissions (seeds 600, never committed).
@@ -52,7 +52,7 @@ check() {
     grep -q '^EXPECTED_GENESIS=[0-9a-f]\{64\}$' "${KEYDIR}/genesis-2of3.env" \
         || fail "genesis-2of3.env has no EXPECTED_GENESIS"
     # No seed material inside the repo, ever.
-    if grep -r "^GENESIS_SEED=" "${ROOT}/helper" "${ROOT}/bigtangle-core/src" 2>/dev/null \
+    if grep -r "^GENESIS_SEED=" "${ROOT}/helper" "${ROOT}/bigt-ai-core/src" 2>/dev/null \
         | grep -v genesis-payout.sh | grep -v initprodtest.sh | grep -q .; then
         fail "seed-looking GENESIS_SEED= value found inside the repo"
     else
@@ -76,7 +76,7 @@ check() {
     for i in 0 1 2; do
         seed="$(grep '^GENESIS_SEED=' "${KEYDIR}/genesis-${i}.env" | cut -d= -f2-)"
         want="$(grep '^GENESIS_PUBKEY=' "${KEYDIR}/genesis-${i}.env" | cut -d= -f2-)"
-        got="$(java -cp "$CP" net.bigtangle.tools.ValidatorKeyTool pubkey "$seed" 2>/dev/null \
+        got="$(java -cp "$CP" net.bigtai.tools.ValidatorKeyTool pubkey "$seed" 2>/dev/null \
             | grep '^VALIDATOR_PUBKEY=' | cut -d= -f2-)"
         if [ -n "$got" ] && [ "$got" = "$want" ]; then
             pass "genesis-$i seed derives recorded pubkey"

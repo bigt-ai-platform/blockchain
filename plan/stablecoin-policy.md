@@ -5,15 +5,15 @@ Parent: [`plan/hkd.md`](hkd.md) §6.4 (Track B native HKD on `L1-order`).
 
 Implemented in this slice:
 
-- `bigtangle-core/.../core/StablecoinPolicy.java` — policy model, address hashing,
+- `bigt-ai-core/.../core/StablecoinPolicy.java` — policy model, address hashing,
   list commitment, allow/deny eligibility.
-- `bigtangle-core/.../core/StablecoinPolicyMode.java`.
+- `bigt-ai-core/.../core/StablecoinPolicyMode.java`.
 - `BLOCKTYPE_STABLECOIN_POLICY` appended to `BlockType`.
-- `bigtangle-servercore/.../server/stablecoin/StablecoinPolicySupport.java` —
+- `bigt-ai-servercore/.../server/stablecoin/StablecoinPolicySupport.java` —
   latest confirmed policy lookup, authority M-of-N verification.
-- `bigtangle-servercore/.../server/stablecoin/StablecoinPolicyHandler.java` —
+- `bigt-ai-servercore/.../server/stablecoin/StablecoinPolicyHandler.java` —
   validation + persistence as a `UserData` row.
-- `bigtangle-servercore/.../server/stablecoin/StablecoinTransferHandler.java` —
+- `bigt-ai-servercore/.../server/stablecoin/StablecoinTransferHandler.java` —
   input-owner and output-recipient enforcement for stablecoin transfers.
 - L1-order registration and `OrderMatchL1Params`/`TestParams` allow the new
   block type.
@@ -26,7 +26,7 @@ Implemented in this slice:
   list commitment, allow/deny behavior, profile detection.
 - `StablecoinPolicyHandlerTest` — valid first policy, wrong signer, paused
   policy, blocked input owner, allowed input owner (mocked store; Mockito is
-  a test-scope dependency in `bigtangle-servercore`).
+  a test-scope dependency in `bigt-ai-servercore`).
 - `StablecoinPolicyStoreDbTest` — PostgreSQL scratch-DB integration for
   `userdata` persistence and confirmed-only latest-policy lookup; skipped when
   no local PostgreSQL is reachable (same pattern as `OutputsIdempotencyDbTest`).
@@ -123,7 +123,7 @@ missing consensus rule.
 
 ### 3.1 `StablecoinPolicy` (consensus data)
 
-New `bigtangle-core` class, serialized like `TokenInfo`/`RewardInfo` (extends
+New `bigt-ai-core` class, serialized like `TokenInfo`/`RewardInfo` (extends
 `DataClass`, `toByteArray`/`parse`/`parseChecked`):
 
 ```text
@@ -524,28 +524,28 @@ Migration:
 
 | File | Change |
 |---|---|
-| `bigtangle-core/.../core/BlockType.java` | Append `STABLECOIN_POLICY`, `STABLECOIN_SEIZE` at the end |
-| `bigtangle-core/.../core/StablecoinPolicy.java` (new) | Data model + serialization |
-| `bigtangle-core/.../core/StablecoinSeize.java` (new) | Seize data model |
-| `bigtangle-servercore/.../service/base/ServiceBaseCheck.java` | Optional `policyTx` fee exemption; switch `default` cases; activation gate; seize `Verifier` exception (if seize ships) |
-| `bigtangle-servercore/.../store/BlockStoreService.java` | Fail-closed ingestion for policy/seize blocks; activation gate in `checkAllowedBlockType` |
-| `bigtangle-servercore/.../service/base/ServiceBaseOrder.java` | Eligibility in `generateOrderMatching` payouts and cancel refunds |
+| `bigt-ai-core/.../core/BlockType.java` | Append `STABLECOIN_POLICY`, `STABLECOIN_SEIZE` at the end |
+| `bigt-ai-core/.../core/StablecoinPolicy.java` (new) | Data model + serialization |
+| `bigt-ai-core/.../core/StablecoinSeize.java` (new) | Seize data model |
+| `bigt-ai-servercore/.../service/base/ServiceBaseCheck.java` | Optional `policyTx` fee exemption; switch `default` cases; activation gate; seize `Verifier` exception (if seize ships) |
+| `bigt-ai-servercore/.../store/BlockStoreService.java` | Fail-closed ingestion for policy/seize blocks; activation gate in `checkAllowedBlockType` |
+| `bigt-ai-servercore/.../service/base/ServiceBaseOrder.java` | Eligibility in `generateOrderMatching` payouts and cancel refunds |
 | `l1-order-server/.../handler/OrderOpenHandler.java`, `OrderCancelHandler` | Extend with eligibility checks (do not replace) |
-| `bigtangle-servercore/.../service/base/ServiceBase.java` | Add new types to `getAllRequiredBlockHashes` (policy references previous policy hash) |
-| `bigtangle-servercore/.../server/core/BlockWrap.java` | Add conflict candidates: policy version conflict; seize outpoint conflict |
-| `bigtangle-servercore/.../service/SlotService.java` | Add new types to `ordertypes` so they are rewardable |
-| `bigtangle-servercore/.../service/base/ServiceBaseReward.java` | Add new types to `getListedBlockOfType` |
-| `bigtangle-servercore/.../service/base/ServiceBaseConfirmation.java` | Add fallback cases / handler confirmation |
-| `bigtangle-servercore/.../service/base/ServiceBaseOrder.java` | Add no-op cases |
-| `bigtangle-servercore/.../service/BlockSaveService.java` | Map `"StablecoinPolicy"`/`"StablecoinSeize"` data classes to block types; exclude both from batch grouping; fail-closed in `saveBlockPermissive`; no `markTxValidated` for batches with stablecoin legs |
-| `bigtangle-servercore/.../service/MempoolService.java` | Same mapping for mempool classification; eligibility check at admission |
-| `bigtangle-servercore/.../layer0/handler/` (or a new `stablecoin` package) | `StablecoinPolicyHandler`, `StablecoinTransferHandler`, `StablecoinSeizeHandler` |
+| `bigt-ai-servercore/.../service/base/ServiceBase.java` | Add new types to `getAllRequiredBlockHashes` (policy references previous policy hash) |
+| `bigt-ai-servercore/.../server/core/BlockWrap.java` | Add conflict candidates: policy version conflict; seize outpoint conflict |
+| `bigt-ai-servercore/.../service/SlotService.java` | Add new types to `ordertypes` so they are rewardable |
+| `bigt-ai-servercore/.../service/base/ServiceBaseReward.java` | Add new types to `getListedBlockOfType` |
+| `bigt-ai-servercore/.../service/base/ServiceBaseConfirmation.java` | Add fallback cases / handler confirmation |
+| `bigt-ai-servercore/.../service/base/ServiceBaseOrder.java` | Add no-op cases |
+| `bigt-ai-servercore/.../service/BlockSaveService.java` | Map `"StablecoinPolicy"`/`"StablecoinSeize"` data classes to block types; exclude both from batch grouping; fail-closed in `saveBlockPermissive`; no `markTxValidated` for batches with stablecoin legs |
+| `bigt-ai-servercore/.../service/MempoolService.java` | Same mapping for mempool classification; eligibility check at admission |
+| `bigt-ai-servercore/.../layer0/handler/` (or a new `stablecoin` package) | `StablecoinPolicyHandler`, `StablecoinTransferHandler`, `StablecoinSeizeHandler` |
 | `l1-order-server/.../layer1/handler/Layer1HandlerConfiguration.java` | Register the handlers |
 | `l1-order-server/.../params/OrderMatchL1Params.java` | Allow new block types; expose activation height |
-| `bigtangle-servercore/.../store/BlockStoreInterface.java` | New store methods |
-| `bigtangle-servercore/.../store/DatabaseFullBlockStore.java` | Implement policy/entry/seize persistence |
-| `bigtangle-servercore/.../store/PostgreSQLFullBlockStore.java` | DDL + indexes |
-| `bigtangle-core/.../wallet/Wallet.java` | Build policy/seize blocks (issuer tooling) |
+| `bigt-ai-servercore/.../store/BlockStoreInterface.java` | New store methods |
+| `bigt-ai-servercore/.../store/DatabaseFullBlockStore.java` | Implement policy/entry/seize persistence |
+| `bigt-ai-servercore/.../store/PostgreSQLFullBlockStore.java` | DDL + indexes |
+| `bigt-ai-core/.../wallet/Wallet.java` | Build policy/seize blocks (issuer tooling) |
 | `../wallet/packages/bigtangle-ts` | TS builders for policy/seize (operator tooling) |
 | `../wallet/services/asset-api` | Policy admin endpoints + blocked-address checks |
 
@@ -826,7 +826,7 @@ consensus blockers below are fixed.**
 
     ```bash
     STABLECOIN_E2E=true SKIP_PREDICTION=1 \
-      helper/fulltest/remote.sh net.bigtangle.server.remote.RemoteStablecoinIT
+      helper/fulltest/remote.sh net.bigtai.server.remote.RemoteStablecoinIT
     ```
 
 15. **API/operator surface.** Issuer-only policy endpoints and audit export.

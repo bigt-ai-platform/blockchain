@@ -17,7 +17,7 @@
 #   MAX_FAILS      abort after this many failed iterations     default 3
 #   PROD_URL       L0 URL        default https://eu1.bigtangle.org/
 #   PROD_L1_URL    L1-order URL  default https://ordereu1.bigtangle.org/
-#   TEST_CLASS     default net.bigtangle.server.remote.RemoteOrderIT
+#   TEST_CLASS     default net.bigtai.server.remote.RemoteOrderIT
 #   LOG_DIR        per-iteration logs, default <root>/logs/prodorderloop/<ts>
 set -uo pipefail
 
@@ -33,7 +33,7 @@ PAUSE_SEC="${PAUSE_SEC:-0}"
 MAX_FAILS="${MAX_FAILS:-3}"
 PROD_URL="${PROD_URL:-https://eu1.bigtangle.org/}"
 PROD_L1_URL="${PROD_L1_URL:-https://ordereu1.bigtangle.org/}"
-TEST_CLASS="${TEST_CLASS:-net.bigtangle.server.remote.RemoteOrderIT}"
+TEST_CLASS="${TEST_CLASS:-net.bigtai.server.remote.RemoteOrderIT}"
 LOG_DIR="${LOG_DIR:-$ROOT/logs/prodorderloop/$(date +%Y%m%d-%H%M%S)}"
 
 # Optional jitter overrides (RemoteOrderIT defaults 20% / 10%).

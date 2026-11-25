@@ -1,6 +1,6 @@
 {
   "java.completion.importOrder": [
-    "net.bigtangle",
+    "net.bigtai",
     "jakarta",
     "com",
     "org",

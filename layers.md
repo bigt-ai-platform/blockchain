@@ -95,10 +95,10 @@ and has no dedicated params class (no `chainId` override, no
 out of scope for the vault/bridge flow described here.
 
 Every chain also allows `BLOCKTYPE_INITIAL` (the genesis block). `BlockType`
-enum: `bigtangle-core/.../core/BlockType.java`.
+enum: `bigt-ai-core/.../core/BlockType.java`.
 
 - L0 params: `Layer0Params` / `Layer0TestParams`
-  (`bigtangle-servercore/.../layer0/params/`), `chainId = "L0"`.
+  (`bigt-ai-servercore/.../layer0/params/`), `chainId = "L0"`.
 - L1 params live next to each server, e.g.
   `OrderMatchL1Params`/`OrderMatchL1TestParams`
   (`l1-order-server/.../layer1/params/OrderMatchL1Params.java`), chainId
@@ -108,7 +108,7 @@ enum: `bigtangle-core/.../core/BlockType.java`.
   `Layer0NetworkConfiguration` and `OrderMatchL1NetworkConfiguration`.
 
 Base params:
-- `MainNetParams` (`bigtangle-core/.../params/MainNetParams.java`): `id =
+- `MainNetParams` (`bigt-ai-core/.../params/MainNetParams.java`): `id =
   ID_MAINNET`, legacy EC genesis pubkey, 8 slots/epoch, DNS seeds.
 - `TestParams`: `id = ID_UNITTESTNET` (`"Test"`), ML-DSA-87 genesis pubkey.
   `NetworkParameters.fromID("Test")` resolves to `MainNetParams` (genesis/address
@@ -125,12 +125,12 @@ Base params:
    mints bc (genesisMintsBIG=true)
    ┌──────────────────────────────────────────────────────────────┐
    │  layer0-server  (runnable node)                              │
-   │  bigtangle-servercore  (consensus/validation/staking core)   │
+   │  bigt-ai-servercore  (consensus/validation/staking core)   │
    │  L0AnchorHandler: validates & confirms L1 anchors (CROSSTANGLE)│
    └──────────────────────────────────────────────────────────────┘
             ▲ anchor post (L1 → L0, every ~30s)      ▲ peg-out release (L1→L0)
             │                                         │
-   ┌────────┴─────────── bigtangle-bridge ────────────┴────────────┐
+   ┌────────┴─────────── bigt-ai-bridge ────────────┴────────────┐
    │ AnchorService · BridgeService · L1CrosstangleHandler          │
    │ vault (peg-in locks L0 UTXOs; peg-out spends them)            │
    └───────────────────────────────────────────────────────────────┘
@@ -159,7 +159,7 @@ and configured validator key.
 
 - **Slot**: one time slot per proposer turn. Slot tick:
   `pos.slotIntervalMs` (default **12000 ms**), epoch base
-  `1532896109000` (ms) — `SlotService` (`bigtangle-servercore/.../service/SlotService.java`).
+  `1532896109000` (ms) — `SlotService` (`bigt-ai-servercore/.../service/SlotService.java`).
 - **Epoch**: `slotsPerEpoch` slots. Production sets **8** slots/epoch
   (`MainNetParams.setSlotsPerEpoch(8)`, ~1.6 min/epoch at 12 s slots).
   `SlotService.slotsPerEpoch()` reads `NetworkParameters.getSlotsPerEpoch()`
@@ -224,7 +224,7 @@ converted to epochs per network via `withdrawalDelayEpochs(slotsPerEpoch)`.
 
 ---
 
-## 5. The bridge, vault and cross-layer flow (`bigtangle-bridge`)
+## 5. The bridge, vault and cross-layer flow (`bigt-ai-bridge`)
 
 ### 5.1 Anchor — L1 → L0 checkpoint (`AnchorService`)
 
@@ -481,9 +481,9 @@ All 9 remote ITs (`Remote*IT`) pass under this bootstrap.
 
 | Module | Role |
 |---|---|
-| `bigtangle-core` | data model (`Block`, `Transaction`, `Coin`, `BlockType`), crypto (PQ/EC, ML-DSA-87), params, genesis |
-| `bigtangle-servercore` | consensus/validation (`ServiceBaseCheck`, `ServiceBaseConfirmation`, `BlockTypeHandler`), staking (`StakeService`), duty (`ValidatorDutyService`), slots, sync, L0 params, base dispatcher |
-| `bigtangle-bridge` | anchors (`AnchorService`, `LayerAnchor`), vault & peg (`BridgeService`), `L1CrosstangleHandler`, scheduled watchers (`AnchorPostService`, `AnchorWatcherService`, `PegInWatcherService`, `PegOutRetryService`) |
+| `bigt-ai-core` | data model (`Block`, `Transaction`, `Coin`, `BlockType`), crypto (PQ/EC, ML-DSA-87), params, genesis |
+| `bigt-ai-servercore` | consensus/validation (`ServiceBaseCheck`, `ServiceBaseConfirmation`, `BlockTypeHandler`), staking (`StakeService`), duty (`ValidatorDutyService`), slots, sync, L0 params, base dispatcher |
+| `bigt-ai-bridge` | anchors (`AnchorService`, `LayerAnchor`), vault & peg (`BridgeService`), `L1CrosstangleHandler`, scheduled watchers (`AnchorPostService`, `AnchorWatcherService`, `PegInWatcherService`, `PegOutRetryService`) |
 | `layer0-server` | L0 runnable node (`DispatcherController`, `L0AnchorHandler`) |
 | `l1-*-server` | L1 runnable nodes (order / social / evm / contract / payment / pai) — own `NetworkParameters`, DB, validator set, bridge wiring |
 | `l1-nft-server` | lighter node registering `NFT`/`USERDATA` handlers; no dedicated params (not yet a full L1 — see §2) |

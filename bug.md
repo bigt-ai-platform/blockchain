@@ -52,7 +52,7 @@ L0 and SOCIAL on 2026-10-03; L0/SOCIAL duty records migrated before the rollout 
   (`/data/recovery-backup-<date>/`).
 - **Adoption stalls**: a restart is the last-resort mitigation. Root fixes for
   the ORDER stalls are in 0.6.70 (reconciliation) and 0.6.71 (ingest self-heal).
-- Layer0-server tests resolve `bigtangle-servercore` from the local repo unless
+- Layer0-server tests resolve `bigt-ai-servercore` from the local repo unless
   built with `-am`; run as
   `mvn -o -pl layer0-server -am test -Dtest=… -Dsurefire.failIfNoSpecifiedTests=false`
   with the test DB on port 21532 (`root`/`test1234`).
@@ -462,7 +462,7 @@ to implement the L0 command or move the wallet to the ticker endpoint.
 
 ## References
 
-- Code: `bigtangle-servercore/.../store/BlockStoreService.java` (`updateChain`,
+- Code: `bigt-ai-servercore/.../store/BlockStoreService.java` (`updateChain`,
   `processChainConnected`, `saveChainConnected`, `addBlock`, `addFromSync`),
   `.../server/service/BlockService.java` (`addConnectedBlock`),
   `.../server/service/SlotService.java` (`proposeBeaconBlock`,

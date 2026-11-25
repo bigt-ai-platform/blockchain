@@ -56,7 +56,7 @@ docker compose -f docker-compose.l0-test.yml down -v
 ```
 
 `run-tests.sh` starts the network, waits for the three servers on 8081–8083,
-installs `bigtangle-core,bigtangle-servercore,bigtangle-bridge`, then runs
+installs `bigt-ai-core,bigt-ai-servercore,bigt-ai-bridge`, then runs
 `mvn test -pl layer0-server` against the Docker PostgreSQL.
 
 ## Docker Compose Configuration
@@ -218,7 +218,7 @@ done
 
 # Install core modules, then run the layer0-server integration tests
 cd "$ROOT"
-mvn install -DskipTests -pl bigtangle-core,bigtangle-servercore,bigtangle-bridge -am -q
+mvn install -DskipTests -pl bigt-ai-core,bigt-ai-servercore,bigt-ai-bridge -am -q
 mvn test -pl layer0-server -q \
   -DDB_HOSTNAME=localhost -DDB_PORT=5432 -DDB_USERNAME=root \
   -DDB_PASSWORD=test1234 -DDB_NAME=layer0
@@ -228,7 +228,7 @@ echo "All tests passed."
 
 ### `benchmark.sh` — payment throughput
 
-Starts the network and runs `PaymentBenchmark` (`bigtangle-servercore`) over HTTP:
+Starts the network and runs `PaymentBenchmark` (`bigt-ai-servercore`) over HTTP:
 
 ```bash
 bash helper/fulltest/benchmark.sh                    # 30 clients × 2000 payments
@@ -247,7 +247,7 @@ wall time and OK/fail counts. Tune with `SERVER_URL`, `CLIENTS`, `PAYMENTS`.
 bash helper/testall.sh
 ```
 
-Runs `bigtangle-core` then `bigtangle-servercore` (incl. `PosConsensusHardeningTest`,
+Runs `bigt-ai-core` then `bigt-ai-servercore` (incl. `PosConsensusHardeningTest`,
 `MempoolServiceTest`, `StoreDomainTest`, `CoreStoreSchemaTest`).
 
 ## Test Scenarios
@@ -378,6 +378,6 @@ docker logs l0-svr-0 | tail -20
 
 - [blockchain.md](../../blockchain.md) — PoS consensus architecture (GHOST + Casper FFG), comparison vs Solana, Ethereum PoS, Visa
 - `layer0-server/src/main/resources/application.yml` — all config options
-- `bigtangle-servercore/src/test/java/net/bigtangle/server/service/PosConsensusHardeningTest.java` — PoS consensus/hardening suite
+- `bigt-ai-servercore/src/test/java/net/bigtai/server/service/PosConsensusHardeningTest.java` — PoS consensus/hardening suite
 - `/home/jcui/git/blockchain/helper/testall.sh` — PoS-era test runner (core + servercore, no Docker)
 - `/home/jcui/git/blockchain/helper/docker-compose-base.yml` — base compose (PG)

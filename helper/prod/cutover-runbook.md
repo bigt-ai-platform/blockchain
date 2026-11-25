@@ -111,7 +111,7 @@ fork choice and rewards at chainlength
 POS_BEACON_SLOTDATA_ACTIVATION = 1024   (chainlength)
 ```
 
-Override only for testing: `-Dnet.bigtangle.pos.attestationActivation=<height>`
+Override only for testing: `-Dnet.bigtai.pos.attestationActivation=<height>`
 (system property; every node must use the **same** value, or
 the gate must be identical on every node). Production uses the default 1024.
 
@@ -267,5 +267,5 @@ If a defect is found **after** the activation height:
 - Phased 4-node bootstrap: `helper/prod/validators/` (`setup.sh` phases
   server → stake → verify) verified against the stake-before-beacons
   bootstrap regression; finality/health checks in the `verify` phase.
-- PoS suite: `bash helper/testall.sh` (bigtangle-core + bigtangle-servercore,
+- PoS suite: `bash helper/testall.sh` (bigt-ai-core + bigt-ai-servercore,
   incl. `PosConsensusHardeningTest` and `MempoolServiceTest`).

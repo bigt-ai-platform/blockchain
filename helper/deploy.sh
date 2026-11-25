@@ -69,7 +69,7 @@ if [ -n "${MODULE:-}" ]; then
     MAVEN_PLUGINS="-pl $MODULE"
 fi
 # -Dmaven.jar.forceCreation=true: a module whose OWN classes did not change (e.g.
-# l1-social-server, which bundles bigtangle-servercore) otherwise keeps its OLD
+# l1-social-server, which bundles bigt-ai-servercore) otherwise keeps its OLD
 # fat jar even though a dependency was rebuilt — maven-jar-plugin skips when the
 # jar is newer than the classes — so the image silently ships a stale servercore.
 mvn package -Dmaven.test.skip=true -Dmaven.jar.forceCreation=true -q -f "$ROOT/pom.xml" -am $MAVEN_PLUGINS

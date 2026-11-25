@@ -74,10 +74,10 @@ CP="$CP_DIR/BOOT-INF/classes:$CP_DIR/BOOT-INF/lib/*"
 M2_REPO="$HOME/.m2/repository"
 [ -d "$M2_REPO" ] || M2_REPO="/root/.m2/repository"
 newest() { find "$M2_REPO" -name "$1-*.jar" ! -name '*sources*' ! -name '*javadoc*' ! -name '*android*' | sort -V | tail -1; }
-KEYTOOL_CP="$ROOT/bigtangle-core/target/classes:$(newest slf4j-api):$(newest guava):$(newest bcprov-jdk18on)"
+KEYTOOL_CP="$ROOT/bigt-ai-core/target/classes:$(newest slf4j-api):$(newest guava):$(newest bcprov-jdk18on)"
 
 derive_hash() { # $1 = 64-hex seed
-    "$JAVA_HOME/bin/java" -cp "$KEYTOOL_CP" net.bigtangle.tools.ValidatorKeyTool pubkey "$1" 2>/dev/null \
+    "$JAVA_HOME/bin/java" -cp "$KEYTOOL_CP" net.bigtai.tools.ValidatorKeyTool pubkey "$1" 2>/dev/null \
         | grep '^PUBKEY_HASH=' | cut -d= -f2
 }
 SEED_GENESIS="$(printf '01%.0s' {1..32})"

@@ -1,0 +1,206 @@
+/*******************************************************************************
+ *  Copyright   2018  Inasset GmbH. 
+ *  
+ *******************************************************************************/
+package net.bigtai.server.test;
+
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.google.common.collect.ImmutableList;
+
+import net.bigtai.core.Block;
+import net.bigtai.core.Coin;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.MemoInfo;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.TransactionInput;
+import net.bigtai.core.TransactionOutput;
+import net.bigtai.core.UTXO;
+import net.bigtai.core.Utils;
+import net.bigtai.crypto.pq.SignatureBundle;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.ReqCmd;
+import net.bigtai.response.GetBalancesResponse;
+import net.bigtai.response.GetTXRewardListResponse;
+import net.bigtai.script.Script;
+import net.bigtai.script.ScriptBuilder;
+import net.bigtai.utils.Json;
+import net.bigtai.utils.OkHttp3Util;
+import net.bigtai.wallet.FreeStandingTransactionOutput;
+import net.bigtai.wallet.Wallet;
+
+public class PaymentServiceTest extends AbstractIntegrationTest {
+	private static final Logger log = LoggerFactory.getLogger(PaymentServiceTest.class);
+
+	@Test
+	public void testAllTXReward() throws Exception {
+
+		// get new Block to be used from server
+		HashMap<String, String> requestParam = new HashMap<String, String>();
+		byte[] response = OkHttp3Util.postString(contextRoot + ReqCmd.getAllConfirmedReward.name(),
+				Json.jsonmapper().writeValueAsString(requestParam));
+
+		GetTXRewardListResponse getBalancesResponse = Json.jsonmapper().readValue(response,
+				GetTXRewardListResponse.class);
+		assertTrue(getBalancesResponse.getTxReward().size() > 0);
+	}
+
+	@Test
+	// transfer the coin to address with multisign for spent
+	public void testMultiSigns() throws Exception {
+
+		List<PQKey> wallet1Keys_part = new ArrayList<PQKey>();
+		wallet1Keys_part.add(PQKey.createNew());
+		wallet1Keys_part.add(PQKey.createNew());
+		createMultiSigns( wallet1Keys_part);
+
+	}
+
+	// pay to mutilsigns keys wallet1Keys_part
+	public void createMultiSigns(List<PQKey> wallet1Keys_part) throws Exception {
+		for (PQKey ecKey : wallet1Keys_part)
+			log.debug(ecKey.getPublicKeyAsHex());
+
+		Script scriptPubKey = ScriptBuilder.createMultiSigOutputScript(2, wallet1Keys_part);
+
+		Coin amount0 = Coin.valueOf(15, NetworkParameters.BIGTANGLE_TOKENID);
+
+		mcmcService.calcNewBlockPrototype(store);
+		wallet.payToScript(null, amount0, new MemoInfo("multi signs"), scriptPubKey);
+
+		Block predecessor = tipsService.getValidatedBlockPair(store).getLeft().getBlock();
+		Block payBlock = drainMempoolAndCreateBlock(predecessor, predecessor);
+		makeRewardBlock(payBlock);
+	}
+
+	public void multiSigns(PQKey receiverkey, List<PQKey> wallet1Keys_part) throws Exception {
+		payBigTo(wallet1Keys_part.get(0), Coin.FEE_DEFAULT.getValue().multiply(BigInteger.valueOf(2)), null);
+
+		List<UTXO> ulist = getBalance(false, wallet1Keys_part);
+
+		TransactionOutput multisigOutput = new FreeStandingTransactionOutput(this.networkParameters, ulist.get(0));
+		Script multisigScript1 = multisigOutput.getScriptPubKey();
+
+		Coin amount1 = Coin.valueOf(3, NetworkParameters.BIGTANGLE_TOKENID);
+
+		Coin outputCoin = multisigOutput.getValue().subtract(amount1).subtract(Coin.FEE_DEFAULT);
+
+		Transaction transaction0 = new Transaction(networkParameters);
+		Script scriptPubKey = ScriptBuilder.createMultiSigOutputScript(2, wallet1Keys_part);
+		transaction0.addOutput(amount1, scriptPubKey);
+		// add remainder back
+
+		// transaction0.addOutput(outputCoin, ulist.get(0).getAddress());
+
+		transaction0.addInput(ulist.get(0).getBlockHash(), multisigOutput);
+
+		Transaction transaction_ = networkParameters.getDefaultSerializer()
+				.makeTransaction(transaction0.bitcoinSerialize());
+		transaction0 = transaction_;
+		TransactionInput input2 = transaction0.getInput(0);
+
+		Sha256Hash sighash = transaction0.hashForSignature(0, multisigScript1, Transaction.SigHash.ALL, false);
+		SignatureBundle sig0 = wallet1Keys_part.get(0).sign(sighash);
+		SignatureBundle sig1 = wallet1Keys_part.get(1).sign(sighash);
+		Script inputScript = ScriptBuilder.createMultiSigInputScriptBytes(ImmutableList.of(sig0.serialize(), sig1.serialize()));
+		input2.setScriptSig(inputScript);
+
+		// Ensure tips queue is populated
+		try {
+			mcmcService.update(store);
+		} catch (Exception e) {
+			// If update fails, continue anyway
+		}
+
+		HashMap<String, String> requestParam = new HashMap<String, String>();
+		Block rollingBlock = fetchTipSkeleton();
+		rollingBlock.addTransaction(transaction0);
+
+
+		checkResponse(OkHttp3Util.post(contextRoot + ReqCmd.batchBlock.name(), rollingBlock.bitcoinSerialize()));
+
+		checkBalance(amount1, receiverkey);
+	}
+
+	@Test
+	// transfer the coin to address
+	public void testTransferWallet() throws Exception {
+
+		Coin amount = Coin.valueOf(1, NetworkParameters.BIGTANGLE_TOKENID);
+		PQKey toKey = PQKey.createNew();
+		payBigTo(toKey, amount.getValue(), null);
+
+		checkBalance(amount, toKey);
+	}
+
+	@Test
+	// transfer the coin to address
+    public void testPossibleConflict() throws Exception {
+
+		Coin amount = Coin.valueOf(1, NetworkParameters.BIGTANGLE_TOKENID);
+		PQKey toKey = PQKey.createNew();
+		payBigTo(toKey, amount.getValue(), null);
+
+		checkBalance(amount, toKey);
+	}
+
+	@SuppressWarnings("unused")
+	private void retryBlocksFix(Block rollingBlock) {
+	}
+
+	public void historyUTXOList(String addressString, Coin amount) throws Exception {
+		Map<String, String> param = new HashMap<String, String>();
+
+		param.put("toaddress", addressString);
+
+		byte[] response = OkHttp3Util.postString(contextRoot + ReqCmd.getOutputsHistory.name(),
+				Json.jsonmapper().writeValueAsString(param));
+
+		GetBalancesResponse balancesResponse = Json.jsonmapper().readValue(response, GetBalancesResponse.class);
+
+		int my = 0;
+		for (UTXO utxo : balancesResponse.getOutputs()) {
+			if (utxo.isSpent()) {
+				continue;
+			}
+			if (amount.compareTo(utxo.getValue()) == 0)
+				my = 1;
+		}
+		assertTrue(my == 1);
+	}
+
+	@Test
+	// coins in wallet to one coin to address
+	public void testPartsToOne() throws Exception {
+
+		PQKey to = PQKey.createNew();
+		payBigTo(to, Coin.FEE_DEFAULT.getValue(), null);
+		Coin aCoin = Coin.valueOf(1, NetworkParameters.BIGTANGLE_TOKENID);
+		testPartsToOne(aCoin, to);
+		checkBalance(aCoin, to);
+
+	}
+
+	public void testPartsToOne(Coin amount, PQKey to) throws Exception {
+
+		payBigTo(to, amount.getValue(), null);
+
+	}
+
+
+
+}

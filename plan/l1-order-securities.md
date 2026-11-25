@@ -21,7 +21,7 @@ Implemented in the current tree:
   `SecurityActionCalculator`, `SecuritySnapshot`, `SecurityEntitlement`.
 - Handlers: `SecurityActionHandler`, `SecurityClaimHandler`,
   `SecurityActionSupport`, `SecurityActivation` in
-  `bigtangle-servercore/.../server/security`.
+  `bigt-ai-servercore/.../server/security`.
 - Persistence: actions/claims as `UserData` rows keyed by action id / claim
   nullifier; snapshots/entitlements in `security_snapshot` /
   `security_entitlement` tables.
@@ -72,7 +72,7 @@ present.
 - PoS beacons, finality and reorg handling;
 - HKD-X (Track B stablecoin) as a same-chain settlement asset;
 - the shared `ContractExecutor` / `ContractExecutorRegistry` machinery in
-  `bigtangle-servercore`;
+  `bigt-ai-servercore`;
 - a working domain-contract template, formerly `l1-prediction-server` and now
   merged into `l1-order-server`.
 
@@ -135,7 +135,7 @@ activation step; the code can merge earlier behind `securities.active=false`.
 
 ### 1.4 Is the contract execution chain required?
 
-**No.** The "contract execution chain" in `bigtangle-core` is a per-contract
+**No.** The "contract execution chain" in `bigt-ai-core` is a per-contract
 sequence of `ContractExecutionResult` / `Contractresult` checkpoints:
 
 - each result links to the previous via `prevblockhash`;
@@ -171,7 +171,7 @@ only to the contract-event model; §12 replaces them for the typed-block model.
 
 ### 2.1 Chain parameters
 
-`l1-order-server/src/main/java/net/bigtangle/layer1/params/OrderMatchL1Params.java`
+`l1-order-server/src/main/java/net/bigtai/layer1/params/OrderMatchL1Params.java`
 currently allows:
 
 ```text
@@ -267,7 +267,7 @@ a handler branch, or a separate Spring controller.
 ### 2.7 What is already reusable
 
 - `ContractExecutor`, `ContractExecutorRegistry`, `ContractConnectSupport`,
-  `SolidityContext`, `BlockTypeHandler` in `bigtangle-servercore`.
+  `SolidityContext`, `BlockTypeHandler` in `bigt-ai-servercore`.
 - `PredictionContractExecutor` / `PredictionState` as the template for a
   deterministic state machine and synthetic payout tx.
 - `StablecoinPolicyHandler` / `StablecoinPolicySupport` /
@@ -330,7 +330,7 @@ fresh DB and an upgraded DB.
 ### 3.3 Contract handlers on L1-order
 
 Add local handlers (copy the small classes from `l1-contract-server` or move
-them to `bigtangle-servercore`):
+them to `bigt-ai-servercore`):
 
 - `ContractEventHandler`
 - `ContractEventCancelHandler`
@@ -349,17 +349,17 @@ composes.
 
 ### 3.4 Stock/bond executors
 
-Put the engines in `bigtangle-servercore` so L1-order can register them without
+Put the engines in `bigt-ai-servercore` so L1-order can register them without
 depending on a runnable module:
 
-- `net.bigtangle.server.equity.StockConfig`
-- `net.bigtangle.server.equity.StockState`
-- `net.bigtangle.server.equity.StockContractExecutor`
-- `net.bigtangle.server.equity.StockContractRegistrar`
-- `net.bigtangle.server.bond.BondConfig`
-- `net.bigtangle.server.bond.BondState`
-- `net.bigtangle.server.bond.BondContractExecutor`
-- `net.bigtangle.server.bond.BondContractRegistrar`
+- `net.bigtai.server.equity.StockConfig`
+- `net.bigtai.server.equity.StockState`
+- `net.bigtai.server.equity.StockContractExecutor`
+- `net.bigtai.server.equity.StockContractRegistrar`
+- `net.bigtai.server.bond.BondConfig`
+- `net.bigtai.server.bond.BondState`
+- `net.bigtai.server.bond.BondContractExecutor`
+- `net.bigtai.server.bond.BondContractRegistrar`
 
 Register only on L1-order (and the test chain), not on L0/every L1:
 
@@ -367,10 +367,10 @@ Register only on L1-order (and the test chain), not on L0/every L1:
 @PostConstruct
 public void registerSecurities() {
     ContractExecutorRegistry.register(
-        "net.bigtangle.server.service.StockContract",
+        "net.bigtai.server.service.StockContract",
         new StockContractExecutor());
     ContractExecutorRegistry.register(
-        "net.bigtangle.server.service.BondContract",
+        "net.bigtai.server.service.BondContract",
         new BondContractExecutor());
 }
 ```
@@ -552,16 +552,16 @@ first, then testnet, then production.
 | Chain params | `l1-order-server/.../params/OrderMatchL1Params.java`, `OrderMatchL1TestParams.java` | add contract event/cancel, optional UserData | hard fork |
 | Handlers | `l1-order-server/.../layer1/handler/Layer1HandlerConfiguration.java` | register contract handlers, executors | missing handler = block rejection |
 | Contract handlers | `l1-order-server/.../layer1/handler/ContractEventHandler.java`, `ContractEventCancelHandler.java` | copy from `l1-contract-server` | low |
-| Store domain | `bigtangle-servercore/.../store/BlockStoreInterface.java`, `PostgreSQLFullBlockStore.java`, `l1-order-server/.../store/OrderPostgreSQLFullBlockStore.java` | add `ORDER_CONTRACT`; create contract/security tables | existing DB migration |
-| Contract execution | `bigtangle-servercore/.../service/base/ServiceBaseConfirmation.java` | rename/generalize prediction path; ensure reorg rollback | consensus-critical |
-| Policy | `bigtangle-servercore/.../server/stablecoin/*` | generalize to `AssetPolicy`/`AssetPolicyTransferHandler` | regression on HKD-X |
-| Issuance | `bigtangle-servercore/.../layer0/handler/TokenCreationHandler.java` | add equity/bond mint eligibility | affects all chains unless filtered |
-| Order book | `l1-order-server/.../handler/OrderOpenHandler.java`, `OrderCancelHandler.java`, `bigtangle-servercore/.../service/base/ServiceBaseOrder.java`, `ServiceBaseCheck.java` | halt/lot/tick/eligibility | performance/critical path |
-| Snapshot | `bigtangle-servercore/.../store/*`, new `server/security/*` | as-of query, snapshot, Merkle | DB migration/perf |
-| Equity engine | new `bigtangle-servercore/.../server/equity/*` | profile/config/state/executor/registrar | new consensus logic |
-| Bond engine | new `bigtangle-servercore/.../server/bond/*` | profile/config/state/executor/registrar | new consensus logic |
-| API | `bigtangle-core/.../params/ReqCmd.java`, `l1-order-server/.../server/DispatcherController.java`, new `SecuritiesController` | new commands/endpoints | client compatibility |
-| Wallet | `bigtangle-core/.../wallet/Wallet.java`, `../wallet` | builders | client release |
+| Store domain | `bigt-ai-servercore/.../store/BlockStoreInterface.java`, `PostgreSQLFullBlockStore.java`, `l1-order-server/.../store/OrderPostgreSQLFullBlockStore.java` | add `ORDER_CONTRACT`; create contract/security tables | existing DB migration |
+| Contract execution | `bigt-ai-servercore/.../service/base/ServiceBaseConfirmation.java` | rename/generalize prediction path; ensure reorg rollback | consensus-critical |
+| Policy | `bigt-ai-servercore/.../server/stablecoin/*` | generalize to `AssetPolicy`/`AssetPolicyTransferHandler` | regression on HKD-X |
+| Issuance | `bigt-ai-servercore/.../layer0/handler/TokenCreationHandler.java` | add equity/bond mint eligibility | affects all chains unless filtered |
+| Order book | `l1-order-server/.../handler/OrderOpenHandler.java`, `OrderCancelHandler.java`, `bigt-ai-servercore/.../service/base/ServiceBaseOrder.java`, `ServiceBaseCheck.java` | halt/lot/tick/eligibility | performance/critical path |
+| Snapshot | `bigt-ai-servercore/.../store/*`, new `server/security/*` | as-of query, snapshot, Merkle | DB migration/perf |
+| Equity engine | new `bigt-ai-servercore/.../server/equity/*` | profile/config/state/executor/registrar | new consensus logic |
+| Bond engine | new `bigt-ai-servercore/.../server/bond/*` | profile/config/state/executor/registrar | new consensus logic |
+| API | `bigt-ai-core/.../params/ReqCmd.java`, `l1-order-server/.../server/DispatcherController.java`, new `SecuritiesController` | new commands/endpoints | client compatibility |
+| Wallet | `bigt-ai-core/.../wallet/Wallet.java`, `../wallet` | builders | client release |
 | Notifications | `notify-worker` | `FINALIZED` security events | webhook schema |
 | Build | `l1-order-server/pom.xml` | no new runnable-module dependency; servercore already available | low |
 
@@ -848,7 +848,7 @@ map as the canonical signed payload; sign a canonical byte encoding.
 
 ### 12.3 Handlers
 
-Add in `bigtangle-servercore/.../server/security/`:
+Add in `bigt-ai-servercore/.../server/security/`:
 
 - `SecurityActionInfo` / `SecurityClaimInfo` — typed payloads.
 - `SecurityActionHandler` — `checkFull`, `checkFormal`, `checkPreConfirm`,

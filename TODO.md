@@ -23,7 +23,7 @@ Root cause: a cached checkpoint was never re-validated against the confirmed
 chain, and the anchor lookups accepted a checkpoint whose `txreward` row merely
 existed (a lost sibling keeps a row) rather than one that was **confirmed**.
 
-Fix ([CasperService.java](bigtangle-servercore/src/main/java/net/bigtangle/server/service/CasperService.java)):
+Fix ([CasperService.java](bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java)):
 
 - [x] `repairStaleCheckpoint` re-roots a cached checkpoint whose block is not
       confirmed onto the chain-derived epoch boundary, keeping its
@@ -31,7 +31,7 @@ Fix ([CasperService.java](bigtangle-servercore/src/main/java/net/bigtangle/serve
       this is an identity correction, not a new finality claim). Run from
       `ensureCheckpoint`, from `restoreState` (heals on deploy/restart, before
       the weak-subjectivity check), and from the reorg sweeps in
-      [BlockStoreService.java](bigtangle-servercore/src/main/java/net/bigtangle/store/BlockStoreService.java).
+      [BlockStoreService.java](bigt-ai-servercore/src/main/java/net/bigtai/store/BlockStoreService.java).
 - [x] `getJustifiedCheckpoint(store)` / `getLastFinalizedCheckpoint(store)` and
       the fork-choice guards now require `getRewardConfirmed`, not row presence.
 - [x] `finalizeCheckpoint` refuses to justify/finalize a target that is not on
@@ -39,7 +39,7 @@ Fix ([CasperService.java](bigtangle-servercore/src/main/java/net/bigtangle/serve
       source is store-aware in that mode. `ValidatorDutyService` publishes a
       store-aware source too.
 - [x] Regression tests in
-      [StaleCheckpointRepairTest.java](bigtangle-servercore/src/test/java/net/bigtangle/server/service/StaleCheckpointRepairTest.java)
+      [StaleCheckpointRepairTest.java](bigt-ai-servercore/src/test/java/net/bigtai/server/service/StaleCheckpointRepairTest.java)
       (re-root, anchor filtering, finalize refusal); each fails with the fix
       disabled. `PoSTest`, the servercore suite and the L0 reorg/finality ITs
       pass.
@@ -75,13 +75,13 @@ one-beacon-per-slot gate (`ServiceVerifyReward.sameSlotGateEntry`) keys on
 received first via the extend-head fast path, and two nodes reported different
 confirmed heads at that height until the 15 s reconcile sweep converged them.
 
-Fix ([ServiceVerifyReward.java](bigtangle-servercore/src/main/java/net/bigtangle/server/service/base/ServiceVerifyReward.java)):
+Fix ([ServiceVerifyReward.java](bigt-ai-servercore/src/main/java/net/bigtai/server/service/base/ServiceVerifyReward.java)):
 a `pos_state` `chainlen/cl_<chainlength>` marker mirrors the slot gate — first
 confirmed beacon wins, the higher hash supersedes a confirmed lower-hash marker
 in-batch, and the lower-hash sibling is refused (fork-choice quarantine). A
 stale/unconfirmed marker (after a reorg rewind) reopens the height. The marker
 is recorded only after the beacon confirms; markers below the finalized floor
-are pruned in [SlotService.java](bigtangle-servercore/src/main/java/net/bigtangle/server/service/SlotService.java)
+are pruned in [SlotService.java](bigt-ai-servercore/src/main/java/net/bigtai/server/service/SlotService.java)
 `prunePosState`. The same-slot pre-unwind deferral in `handleNewBestChain` is
 mirrored so a reorg that would collide with a marker outside the unwind set is
 deferred rather than throwing mid-reconnect.
@@ -131,7 +131,7 @@ The detailed evidence is in [bug.md](bug.md) and the recovery procedure is in
 runtime defect was an unsolid canonical beacon being treated as permanently
 invalid during reward-chain reconnect. The current source makes missing or not
 yet solid dependencies retryable in
-[ServiceVerifyReward.java](bigtangle-servercore/src/main/java/net/bigtangle/server/service/base/ServiceVerifyReward.java).
+[ServiceVerifyReward.java](bigt-ai-servercore/src/main/java/net/bigtai/server/service/base/ServiceVerifyReward.java).
 That fix must be in the deployed image; source tests being green do not prove
 that a running container contains it.
 
@@ -230,7 +230,7 @@ refused`, connection-leak warnings, or repeated quarantine of one hash.
 ### P1 - Add a deterministic regression for this reorg
 
 - [x] Extend the Java integration test beyond
-      [ServiceVerifyRewardRetryableTest.java](bigtangle-servercore/src/test/java/net/bigtangle/server/service/base/ServiceVerifyRewardRetryableTest.java).
+      [ServiceVerifyRewardRetryableTest.java](bigt-ai-servercore/src/test/java/net/bigtai/server/service/base/ServiceVerifyRewardRetryableTest.java).
       The existing test checks only state classification. Build two reward branches
       and drive the real `handleNewBestChain` path with a winning beacon whose
       dependency is present but not yet solid.

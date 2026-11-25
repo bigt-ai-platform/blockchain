@@ -5,7 +5,7 @@
             "type": "java",
             "name": "Layer0 ServerStart",
             "request": "launch",
-            "mainClass": "net.bigtangle.layer0.server.Layer0ServerStart",
+            "mainClass": "net.bigtai.layer0.server.Layer0ServerStart",
             "projectName": "layer0-server",
             "vmArgs": "--add-exports java.base/sun.nio.ch=ALL-UNNAMED",
             "env": {
@@ -18,7 +18,7 @@
             "type": "java",
             "name": "Layer1 ServerStart",
             "request": "launch",
-            "mainClass": "net.bigtangle.l1.order.OrderMatchL1ServerStart",
+            "mainClass": "net.bigtai.l1.order.OrderMatchL1ServerStart",
             "projectName": "l1-order-server",
             "vmArgs": "--add-exports java.base/sun.nio.ch=ALL-UNNAMED",
             "env": {

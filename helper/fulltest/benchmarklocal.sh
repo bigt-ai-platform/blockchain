@@ -131,13 +131,13 @@ log "database ${DB_NAME} present"
 # ── Build ─────────────────────────────────────────────────────────────────────
 if [ "$DO_BUILD" = true ]; then
     info "installing reactor deps..."
-    (cd "$ROOT" && mvn -q install -DskipTests -pl bigtangle-core,bigtangle-servercore,bigtangle-bridge -am) \
+    (cd "$ROOT" && mvn -q install -DskipTests -pl bigt-ai-core,bigt-ai-servercore,bigt-ai-bridge -am) \
         || fail "dependency build failed"
     log "reactor deps installed"
 fi
 
 # ── Work around upstream-broken RemoteOrderIT (undefined waitForConfirmedBc) ──
-BROKEN_IT="$ROOT/layer0-server/src/test/java/net/bigtangle/server/remote/RemoteOrderIT.java"
+BROKEN_IT="$ROOT/layer0-server/src/test/java/net/bigtai/server/remote/RemoteOrderIT.java"
 IT_BACKUP=""
 if [ -f "$BROKEN_IT" ] && ! javac -version >/dev/null 2>&1; then true; fi
 if [ -f "$BROKEN_IT" ]; then

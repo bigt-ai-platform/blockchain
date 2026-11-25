@@ -2,7 +2,7 @@
 
 ## Problem
 
-All layers share a single monolith in `bigtangle-servercore`:
+All layers share a single monolith in `bigt-ai-servercore`:
 
 - `BlockStoreInterface` (658 lines) — the full contract (220+ methods)
 - `DatabaseFullBlockStoreBase` (2,489 lines) — shared SQL/DDL + ~74 public methods
@@ -35,7 +35,7 @@ L1 domain, so `layer0-server` no longer implements/creates order or contract tab
 ## Target architecture
 
 ```
-bigtangle-servercore  (shared, layer-agnostic)
+bigt-ai-servercore  (shared, layer-agnostic)
 ├── store/BlockStoreInterface           (core contract — see below)
 ├── store/CoreFullBlockStore            (from DatabaseFullBlockStoreBase)
 └── store/CoreFullBlockStorePostgres   (from PostgreSQLFullBlockStore)
@@ -106,7 +106,7 @@ blocks in `PostgreSQLFullBlockStore`:
 - **L1-contract** (`l1-contract-server`): Core + Contract methods
   (`getContractEvent`, `getMaxConfirmedContractresult`, `getEVMReceipt(sByToken)`).
 - Order/contract **base services** (`ServiceBaseOrder`, `ServiceBaseConfirmation`,
-  `ServiceBaseConnect`, `CheckpointService`) still live in `bigtangle-servercore` and
+  `ServiceBaseConnect`, `CheckpointService`) still live in `bigt-ai-servercore` and
   call both Core and domain methods. They must either (a) split per-layer too, or
   (b) keep depending on the *full* interface until the service layer is split.
   → See *Service layer* below.
@@ -162,7 +162,7 @@ subclasses, carrying only `contractevent`, `contracteventcancel`, `contractresul
 Once L0/L1-order/L1-contract all use the new classes:
 
 1. Delete `DatabaseFullBlockStore` + `DatabaseFullBlockStoreBase` from
-   `bigtangle-servercore` (or keep as deprecated aliases for one release).
+   `bigt-ai-servercore` (or keep as deprecated aliases for one release).
 2. `PostgreSQLFullBlockStore` → renamed to the Core concrete
    class (used by `layer0-server`).
 3. Remove the now-unreachable order/contract table DDL from the core Postgres
@@ -201,13 +201,13 @@ own its DDL; B is tracked as a follow-up.
 | 6 | `l1-contract-server/store/ContractFullBlockStorePostgres` | New; contract methods + contract DDL |
 | 7 | `StoreService` / `DBStoreConfiguration` / `BeforeStartup` (per layer) | Instantiate the layer's concrete store |
 | 8 | `layer0-server` | `PostgreSQLFullBlockStore` → Core concrete (no behavior change) |
-| 9 | tests (`bigtangle-servercore`, `l1-order-server`, `l1-contract-server`) | Point at the layer store; add a test asserting L0 DB has **no** `orders`/`contractevent` tables and L1-order has **no** `contractevent` table |
+| 9 | tests (`bigt-ai-servercore`, `l1-order-server`, `l1-contract-server`) | Point at the layer store; add a test asserting L0 DB has **no** `orders`/`contractevent` tables and L1-order has **no** `contractevent` table |
 
 ---
 
 ## Verification
 
-- **Unit**: `mvn test -pl bigtangle-core` (unchanged).
+- **Unit**: `mvn test -pl bigt-ai-core` (unchanged).
 - **Per-layer integration**: run `testall.sh` (L0) + `remote.sh` against
   `l1-order-server` and `l1-contract-server` — full lifecycle (mempool → batch →
   block → beacon confirm → order match / contract exec) must pass.
@@ -254,7 +254,7 @@ union-wide (services keep using `BlockStoreInterface`).
 2. **`DatabaseFullBlockStoreBase`** — holds the store domain (`setStoreDomain`) and
    exposes it via `getStoreDomain()`.
 3. **Per-layer concrete stores**:
-   - `bigtangle-servercore` — `CorePostgreSQLFullBlockStore` (domain `CORE`, used by
+   - `bigt-ai-servercore` — `CorePostgreSQLFullBlockStore` (domain `CORE`, used by
      `layer0-server`).
    - `l1-order-server` — `OrderPostgreSQLFullBlockStore` (domain `ORDER`).
    - `l1-contract-server` — `ContractPostgreSQLFullBlockStore` (domain `CONTRACT`).

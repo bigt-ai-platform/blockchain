@@ -135,5 +135,5 @@ Generated under `helper/prod/validators/`:
 | Change | File | Status |
 |--------|------|--------|
 | Per-address genesis distribution | `UtilGeneseBlock.createGenesis(params, List<GenesisOutput>)` | implemented |
-| Validator key tool (generate/pubkey from seed) | `net.bigtangle.tools.ValidatorKeyTool` | implemented |
+| Validator key tool (generate/pubkey from seed) | `net.bigtai.tools.ValidatorKeyTool` | implemented |
 | Snapshot → `MainNetParams` genesis distribution | `MainNetParams` (resource/JSON hook) | **TODO** (operator supplies list) |

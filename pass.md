@@ -60,7 +60,7 @@ Notes:
   same bytes `PQKey.fromPrivateKeyHex` accepts as hex.
 - KDF/cipher parameters travel in the file; the loader must honor them, not
   assume defaults (forward-compatible with stronger params later).
-- Implemented in `net.bigtangle.crypto.ValidatorKeyStore` (bigtangle-core):
+- Implemented in `net.bigtai.crypto.ValidatorKeyStore` (bigt-ai-core):
   `write(Path, byte[] seed, char[] password)` / `read(Path, char[]
   password)` (throws on wrong password / tampered pubkey). Password
   `char[]` is zeroed after use.
@@ -92,15 +92,15 @@ File mode wins over hex when both are configured (log which source won).
 ## 4. Tooling (`ValidatorKeyTool`)
 
 ```bash
-java -cp <exec.jar> net.bigtangle.tools.ValidatorKeyTool generate
+java -cp <exec.jar> net.bigtai.tools.ValidatorKeyTool generate
   # unchanged: prints POS_VALIDATOR_KEY / VALIDATOR_PUBKEY / PUBKEY_HASH / ADDRESS
 
-java -cp <exec.jar> net.bigtangle.tools.ValidatorKeyTool encrypt <seedHex> <outFile>
+java -cp <exec.jar> net.bigtai.tools.ValidatorKeyTool encrypt <seedHex> <outFile>
   # password via console prompt, or VALIDATOR_KEYSTORE_PASSWORD_FILE env
   # (a file path — never pass the password as a CLI arg). Prints the
   # plaintext pubkey/address for the ceremony record; never the seed.
 
-java -cp <exec.jar> net.bigtangle.tools.ValidatorKeyTool check <keystoreFile>
+java -cp <exec.jar> net.bigtai.tools.ValidatorKeyTool check <keystoreFile>
   # password via prompt/file; verifies decryption + pubkey match, prints
   # pubkey/address. Use before every deploy (wrong-password files must never
   # reach a host — a node with an undecryptable keystore comes back

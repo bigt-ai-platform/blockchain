@@ -136,7 +136,7 @@ esac
 # hammer CPU/disk while idle:
 #   - blockbatchrate 1000ms makes BlockBatchService log "start" and rescan the
 #     mempool once per second forever; 10000ms is plenty when nothing is loaded.
-#   - net.bigtangle DEBUG floods the console log with per-tick noise (the bridge
+#   - net.bigtai DEBUG floods the console log with per-tick noise (the bridge
 #     "already issued, skipping" vault re-scans alone wrote ~250k lines here).
 # Override per run via env, e.g.:
 #   BLOCKBATCH_RATE_MS=1000 LOGGING_LEVEL_BIGTANGLE=DEBUG ./remote.sh infra
@@ -309,7 +309,7 @@ else
     echo "=== Step 3: Build modules ==="
     # Clean install so spring-boot:run picks up fresh JARs
     mvn clean install -DskipTests -q \
-        -pl bigtangle-core,bigtangle-servercore,bigtangle-bridge,layer0-server,l1-order-server -am
+        -pl bigt-ai-core,bigt-ai-servercore,bigt-ai-bridge,layer0-server,l1-order-server -am
 fi
 
 # Derive validator pubkeys from the configured seeds (authoritative) unless the
@@ -327,8 +327,8 @@ req_pubkey() {
     guava="$(find "$M2_REPO" -name 'guava-*.jar' ! -name '*-sources*' ! -name '*-javadoc*' | sort -V | tail -1)"
     bcprov="$(find "$M2_REPO" -name 'bcprov-jdk18on-*.jar' ! -name '*-sources*' ! -name '*-javadoc*' | sort -V | tail -1)"
     "$JAVA_HOME/bin/java" -cp \
-        "$ROOT/bigtangle-core/target/classes:$slf4j:$guava:$bcprov" \
-        net.bigtangle.tools.ValidatorKeyTool pubkey "$seed" 2>/dev/null | grep '^VALIDATOR_PUBKEY=' | cut -d= -f2
+        "$ROOT/bigt-ai-core/target/classes:$slf4j:$guava:$bcprov" \
+        net.bigtai.tools.ValidatorKeyTool pubkey "$seed" 2>/dev/null | grep '^VALIDATOR_PUBKEY=' | cut -d= -f2
 }
 if [ -z "$L0_VALIDATOR_PUBKEY" ]; then
     L0_VALIDATOR_PUBKEY="$(req_pubkey "$L0_VALIDATOR_KEY" || true)"
@@ -769,10 +769,10 @@ fi
 echo "=== Step 8: Run remote tests ==="
 
 # Default: run ALL remote IT tests (wildcard matches every Remote*IT class in
-# net.bigtangle.server.remote; RemoteTest is the abstract base and has no
+# net.bigtai.server.remote; RemoteTest is the abstract base and has no
 # @Test). Override via first argument, e.g. ./remote.sh RemoteTokenIT or
 # ./remote.sh 'Remote*IT'.
-TEST_CLASS="${1:-net.bigtangle.server.remote.Remote*IT}"
+TEST_CLASS="${1:-net.bigtai.server.remote.Remote*IT}"
 
 mvn test -pl layer0-server \
     -Dtest="$TEST_CLASS" \

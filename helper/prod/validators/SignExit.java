@@ -1,8 +1,8 @@
-import net.bigtangle.core.PQKey;
-import net.bigtangle.core.Sha256Hash;
-import net.bigtangle.core.Utils;
-import net.bigtangle.crypto.pq.PQScriptUtils;
-import net.bigtangle.server.service.StakeService;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Utils;
+import net.bigtai.crypto.pq.PQScriptUtils;
+import net.bigtai.server.service.StakeService;
 
 /**
  * Signs a PoS voluntary-exit request for requestValidatorExit:

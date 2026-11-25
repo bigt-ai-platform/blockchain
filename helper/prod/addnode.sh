@@ -42,7 +42,7 @@ unset _v _CALLER_OV
 KAFKA_DEFAULT="10.8.0.1:9092"
 WG_IFACE="${WG_IFACE:-wg0}"
 KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-${KAFKA_DEFAULT}}"
-SERVER_JAR="${SERVER_JAR:-$(ls -t "${ROOT}"/bigtangle-servercore/target/bigtangle-servercore-*-exec.jar 2>/dev/null | head -1 || true)}"
+SERVER_JAR="${SERVER_JAR:-$(ls -t "${ROOT}"/bigt-ai-servercore/target/bigt-ai-servercore-*-exec.jar 2>/dev/null | head -1 || true)}"
 TOOL_IMAGE="${TOOL_IMAGE:-${SERVER_IMAGE}:${IMAGE_TAG}}"
 API_BASE=""
 NODE_DIR=""
@@ -107,10 +107,10 @@ tool_cp() {
 keygen() {
     local cp
     if cp="$(tool_cp)"; then
-        java -cp "$cp" net.bigtangle.tools.ValidatorKeyTool generate
+        java -cp "$cp" net.bigtai.tools.ValidatorKeyTool generate
     else
         docker run --rm --network none --entrypoint java "${TOOL_IMAGE}" \
-            -cp /app/app.jar net.bigtangle.tools.ValidatorKeyTool generate
+            -cp /app/app.jar net.bigtai.tools.ValidatorKeyTool generate
     fi
 }
 

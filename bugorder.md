@@ -3,7 +3,7 @@
 - **Status:** open
 - **Severity:** high — the BIG/USDT token/order flow is halted
 - **Date:** 2026-10-29
-- **Component:** `l1-order-server` / `bigtangle-servercore`
+- **Component:** `l1-order-server` / `bigt-ai-servercore`
 - **Environment:** ORDER chain (ordereu1, ordereu2, orderhk1), L0 `eu2`, image `0.6.109`
 - **Decision:** **the whole chain will NOT be reset.** No DB drop, no re-genesis, no Kafka purge. See [Policy](#policy-we-never-reset-the-whole-chain).
 
@@ -243,11 +243,11 @@ Suggested follow-ups if option 2 is chosen:
 
 ## References
 
-- `bigtangle-servercore/src/main/java/net/bigtangle/server/service/base/ServiceBaseConfirmation.java:832` (`hasMissingDependency`)
-- `bigtangle-servercore/src/main/java/net/bigtangle/server/service/CacheBlockPrototypeService.java`
-- `bigtangle-servercore/src/main/java/net/bigtangle/health/KafkaTopicsHealthIndicator.java`
-- `bigtangle-servercore/src/main/java/net/bigtangle/store/DatabaseFullBlockStore.java:1991` (`pruneBlockBytes`)
-- `layer0-server/src/test/java/net/bigtangle/server/remote/RemoteOrderIT.java`
-- `layer0-server/src/test/java/net/bigtangle/server/service/base/SweepMissingDependencyIT.java`
+- `bigt-ai-servercore/src/main/java/net/bigtai/server/service/base/ServiceBaseConfirmation.java:832` (`hasMissingDependency`)
+- `bigt-ai-servercore/src/main/java/net/bigtai/server/service/CacheBlockPrototypeService.java`
+- `bigt-ai-servercore/src/main/java/net/bigtai/health/KafkaTopicsHealthIndicator.java`
+- `bigt-ai-servercore/src/main/java/net/bigtai/store/DatabaseFullBlockStore.java:1991` (`pruneBlockBytes`)
+- `layer0-server/src/test/java/net/bigtai/server/remote/RemoteOrderIT.java`
+- `layer0-server/src/test/java/net/bigtai/server/service/base/SweepMissingDependencyIT.java`
 - `helper/prod/testorder.sh`
 - Logs: `/tmp/opencode/bigusdt-run5.log` … `run15.log`

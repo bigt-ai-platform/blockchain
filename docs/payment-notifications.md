@@ -475,9 +475,9 @@ LIMIT 20;
 ## 6. Tests
 
 ```bash
-mvn -pl bigtangle-servercore -am -Dtest='net.bigtangle.notify.*Test' \
+mvn -pl bigt-ai-servercore -am -Dtest='net.bigtai.notify.*Test' \
   -Dsurefire.failIfNoSpecifiedTests=false test
-mvn -pl notify-worker -am -Dtest='net.bigtangle.notify.NotifyWorkerContextTest' \
+mvn -pl notify-worker -am -Dtest='net.bigtai.notify.NotifyWorkerContextTest' \
   -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 

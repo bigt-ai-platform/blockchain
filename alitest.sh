@@ -381,13 +381,13 @@ cd /opt/bigtangle
 java -version 2>&1 | head -1
 
 # same workaround as benchmarklocal.sh: RemoteOrderIT has an undefined symbol
-BROKEN=layer0-server/src/test/java/net/bigtangle/server/remote/RemoteOrderIT.java
+BROKEN=layer0-server/src/test/java/net/bigtai/server/remote/RemoteOrderIT.java
 if [ -f "$BROKEN" ]; then mv "$BROKEN" /tmp/RemoteOrderIT.java.bak; fi
 restore() { [ -f /tmp/RemoteOrderIT.java.bak ] && mv /tmp/RemoteOrderIT.java.bak "$BROKEN" || true; }
 trap restore EXIT
 
 echo "== build reactor deps =="
-mvn -q install -DskipTests -pl bigtangle-core,bigtangle-servercore,bigtangle-bridge -am
+mvn -q install -DskipTests -pl bigt-ai-core,bigt-ai-servercore,bigt-ai-bridge -am
 
 echo "== benchmark: ConfirmedPaymentBenchmark =="
 mvn test -pl layer0-server \

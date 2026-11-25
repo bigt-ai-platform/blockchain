@@ -7,7 +7,7 @@ This repository runs two chain layers:
 - **L0 (`layer0-server`)** — production settlement/consensus deployment.
 - **L1 (`l1-order-server` and the chains built on it)** — application chains.
 
-`bigtangle-servercore` must stay chain-agnostic. See
+`bigt-ai-servercore` must stay chain-agnostic. See
 `plan/l0-l1-core-separation.md` for the full rationale and history.
 
 **Do not change L0 deployment behaviour.** Any change that touches L0
@@ -20,18 +20,18 @@ with the user before implementing it.
 
 | Code | Home |
 |---|---|
-| `BlockType`, `DataClassName`, `NetworkParameters`, wire payloads (`Order*Info`, `Contract*Info`, `Security*Info`, `StablecoinPolicy`, `EVMTransactionInfo`) | `bigtangle-core` |
-| Consensus, conflict resolution, MCMC, reward verification, handler SPI, `ServiceBase*` seams, Kafka/notify/p2p, chain-agnostic store | `bigtangle-servercore` |
+| `BlockType`, `DataClassName`, `NetworkParameters`, wire payloads (`Order*Info`, `Contract*Info`, `Security*Info`, `StablecoinPolicy`, `EVMTransactionInfo`) | `bigt-ai-core` |
+| Consensus, conflict resolution, MCMC, reward verification, handler SPI, `ServiceBase*` seams, Kafka/notify/p2p, chain-agnostic store | `bigt-ai-servercore` |
 | L0 parameters, L0 handlers, L0 config, `CorePostgreSQLFullBlockStore` | `layer0-server` |
 | Order validation, order/prediction confirmation, security, order store schema | `l1-order-server` |
 | Contract/EVM execution, contract store schema | `l1-order-server` (`l1-contract-server` / `l1-evm-server` consume it) |
-| Stablecoin policy and `DataClassName` → `BlockType` classification | `bigtangle-servercore` (shared/protocol) |
+| Stablecoin policy and `DataClassName` → `BlockType` classification | `bigt-ai-servercore` (shared/protocol) |
 
 Dependency directions:
 
-- `layer0-server` must not import `net.bigtangle.l1.*`.
-- `l1-order-server` must not import `net.bigtangle.layer0.server.*`.
-- `bigtangle-servercore` must not import `net.bigtangle.l1.*`.
+- `layer0-server` must not import `net.bigtai.l1.*`.
+- `l1-order-server` must not import `net.bigtai.layer0.server.*`.
+- `bigt-ai-servercore` must not import `net.bigtai.l1.*`.
 - `l1-contract-server` / `l1-evm-server` may depend on `l1-order-server`.
 - `l1-social-server`, `l1-payment-server`, `l1-nft-server` stay independent of
   order/contract feature code.

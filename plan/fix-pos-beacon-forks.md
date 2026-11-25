@@ -81,7 +81,7 @@ beacon that is *not* confirmed), a null provider on L0
 serialization (`Transaction.java:296-301, 1208-1213, 584-590`), and batch
 rollback (writes ride the same `store`, committed at `saveChainConnected:443`).
 The fixes are explicitly unmerged, the live image is pre-fix `0.6.6`, and the
-`layer0-server` module resolves `bigtangle-servercore` from `~/.m2` unless built
+`layer0-server` module resolves `bigt-ai-servercore` from `~/.m2` unless built
 with `-am` — so the artifact that showed an empty `pos_state` most likely did
 **not contain the fix**. The uncommitted `PCC-POS` logger lines are consistent
 with the "never fired" verdict being inferred from an empty table rather than
@@ -402,7 +402,7 @@ no longer asserts any bootstrap-proposer rejection.
      wall-clock loop needs a small `pos.slotIntervalMs` + sleeps.
   2. *3-process soak*: `helper/prod/testnodes.sh` (the real 3-validator mesh:
      `POS_VALIDATOR_KEY`, `--service.schedule.chainlength=true`, gossip peers,
-     `-Dnet.bigtangle.pos.attestationActivation=1`, `POS_SLOTS_PER_EPOCH=8`,
+     `-Dnet.bigtai.pos.attestationActivation=1`, `POS_SLOTS_PER_EPOCH=8`,
      `SLOT_MS=12000`, PG 21532). The docker-compose mesh
      (`helper/fulltest/docker-compose.l0-test.yml`) has **no validator keys,
      no chainlength scheduler and no gossip peers**, so it is a sync mesh only.
@@ -482,7 +482,7 @@ no longer asserts any bootstrap-proposer rejection.
 
 ## 11. Implementation status (working tree, branch `fix/pos-reward-head`)
 
-Implemented and compiling (`mvn -o -pl bigtangle-servercore -am compile`):
+Implemented and compiling (`mvn -o -pl bigt-ai-servercore -am compile`):
 
 | Item | Where | Notes |
 |---|---|---|
@@ -586,7 +586,7 @@ Verified on the local Postgres (`-DDB_PORT=21532`), after the corrections:
 | `SlotTickServiceTest` | 5/5 pass |
 | `EpochRewardTest` | 1 skipped |
 
-Artifact check (0.6.8 jar): the bundled `bigtangle-servercore` jar `javap`-shows
+Artifact check (0.6.8 jar): the bundled `bigt-ai-servercore` jar `javap`-shows
 `BlockStoreInterface.getMaxChainblockqueueChainlength` and the
 `GhostService.getTwoTips(Sha256Hash, …)` overload, i.e. the working-tree fixes
 really reached the image — the stall was a code defect, not a deploy gap.

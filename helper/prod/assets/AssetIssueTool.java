@@ -11,31 +11,31 @@ import java.util.Map;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import net.bigtangle.core.Address;
-import net.bigtangle.core.Coin;
-import net.bigtangle.core.KeyValue;
-import net.bigtangle.core.MemoInfo;
-import net.bigtangle.core.MultiSignAddress;
-import net.bigtangle.core.PQKey;
-import net.bigtangle.core.Sha256Hash;
-import net.bigtangle.core.StablecoinPolicy;
-import net.bigtangle.core.StablecoinPolicyMode;
-import net.bigtangle.core.Token;
-import net.bigtangle.core.TokenInfo;
-import net.bigtangle.core.TokenKeyValues;
-import net.bigtangle.core.TokenType;
-import net.bigtangle.core.Transaction;
-import net.bigtangle.core.UtilGeneseBlock;
-import net.bigtangle.core.Utils;
-import net.bigtangle.layer1.params.OrderMatchL1Params;
-import net.bigtangle.layer1.params.OrderMatchL1TestParams;
-import net.bigtangle.params.NetworkParameters;
-import net.bigtangle.params.ReqCmd;
-import net.bigtangle.response.TokenIndexResponse;
-import net.bigtangle.utils.Json;
-import net.bigtangle.utils.OkHttp3Util;
-import net.bigtangle.wallet.FreeStandingTransactionOutput;
-import net.bigtangle.wallet.Wallet;
+import net.bigtai.core.Address;
+import net.bigtai.core.Coin;
+import net.bigtai.core.KeyValue;
+import net.bigtai.core.MemoInfo;
+import net.bigtai.core.MultiSignAddress;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StablecoinPolicy;
+import net.bigtai.core.StablecoinPolicyMode;
+import net.bigtai.core.Token;
+import net.bigtai.core.TokenInfo;
+import net.bigtai.core.TokenKeyValues;
+import net.bigtai.core.TokenType;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
+import net.bigtai.layer1.params.OrderMatchL1Params;
+import net.bigtai.layer1.params.OrderMatchL1TestParams;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.ReqCmd;
+import net.bigtai.response.TokenIndexResponse;
+import net.bigtai.utils.Json;
+import net.bigtai.utils.OkHttp3Util;
+import net.bigtai.wallet.FreeStandingTransactionOutput;
+import net.bigtai.wallet.Wallet;
 
 /**
  * AssetIssueTool — issue and govern the four tradable tokens on the L1 order
@@ -223,7 +223,7 @@ public class AssetIssueTool {
         System.out.println("TOKENID=" + tokenid);
         System.out.println("SIGNNUMBER=" + token.getSignnumber());
         // One signature round per invocation; run from each custodian wallet.
-        net.bigtangle.core.Block block = wallet.multiSign(tokenid, key, null);
+        net.bigtai.core.Block block = wallet.multiSign(tokenid, key, null);
         if (block == null) {
             System.out.println("MULTISIGN=PENDING_OR_COMPLETE");
             System.out.println("HINT=no pending multi-sign for this key — either this key already"
@@ -331,7 +331,7 @@ public class AssetIssueTool {
     // ---- helpers ------------------------------------------------------------
 
     private boolean allowsTokenCreation() {
-        return params.getAllowedBlockTypes().contains(net.bigtangle.core.BlockType.BLOCKTYPE_TOKEN_CREATION);
+        return params.getAllowedBlockTypes().contains(net.bigtai.core.BlockType.BLOCKTYPE_TOKEN_CREATION);
     }
 
     private BigInteger spendableBig() throws Exception {
@@ -422,9 +422,9 @@ public class AssetIssueTool {
         ObjectMapper mapper = Json.jsonmapper();
         Map<String, Object> root = mapper.readValue(new File(path), Map.class);
         if (root.containsKey("cipher") && root.containsKey("kdf")) {
-            char[] password = net.bigtangle.crypto.ValidatorKeyStore.readPassword(
+            char[] password = net.bigtai.crypto.ValidatorKeyStore.readPassword(
                     "Keystore password: ", "VALIDATOR_KEYSTORE_PASSWORD_FILE");
-            byte[] seed = net.bigtangle.crypto.ValidatorKeyStore.read(Path.of(path), password);
+            byte[] seed = net.bigtai.crypto.ValidatorKeyStore.read(Path.of(path), password);
             try {
                 return PQKey.fromPrivateKeyHex(Utils.HEX.encode(seed));
             } finally {

@@ -13,27 +13,27 @@ import java.util.Set;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import net.bigtangle.core.Address;
-import net.bigtangle.core.Block;
-import net.bigtangle.core.Coin;
-import net.bigtangle.core.PQKey;
-import net.bigtangle.core.Sha256Hash;
-import net.bigtangle.core.Transaction;
-import net.bigtangle.core.TransactionInput;
-import net.bigtangle.core.TransactionOutput;
-import net.bigtangle.core.UTXO;
-import net.bigtangle.core.UtilGeneseBlock;
-import net.bigtangle.core.Utils;
-import net.bigtangle.crypto.pq.PQConstants;
-import net.bigtangle.params.MainNetParams;
-import net.bigtangle.params.NetworkParameters;
-import net.bigtangle.params.ReqCmd;
-import net.bigtangle.response.GetBalancesResponse;
-import net.bigtangle.response.GetTXRewardResponse;
-import net.bigtangle.script.Script;
-import net.bigtangle.script.ScriptBuilder;
-import net.bigtangle.utils.Json;
-import net.bigtangle.utils.OkHttp3Util;
+import net.bigtai.core.Address;
+import net.bigtai.core.Block;
+import net.bigtai.core.Coin;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.TransactionInput;
+import net.bigtai.core.TransactionOutput;
+import net.bigtai.core.UTXO;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
+import net.bigtai.crypto.pq.PQConstants;
+import net.bigtai.params.MainNetParams;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.ReqCmd;
+import net.bigtai.response.GetBalancesResponse;
+import net.bigtai.response.GetTXRewardResponse;
+import net.bigtai.script.Script;
+import net.bigtai.script.ScriptBuilder;
+import net.bigtai.utils.Json;
+import net.bigtai.utils.OkHttp3Util;
 
 /**
  * GenesisPayoutTool — distribute the L0 genesis supply from the 2-of-3
@@ -135,10 +135,10 @@ public class GenesisPayoutTool {
             if (s.isEmpty()) continue;
             byte[] pubBytes = Utils.HEX.decode(s);
             if (pubBytes.length > 0 && (pubBytes[0] == 0x02 || pubBytes[0] == 0x03 || pubBytes[0] == 0x04)) {
-                List<net.bigtangle.crypto.pq.KeyBundle.Entry> entries = new ArrayList<>();
-                entries.add(new net.bigtangle.crypto.pq.KeyBundle.Entry(
-                        net.bigtangle.crypto.pq.PQConstants.ALG_ML_DSA_87, pubBytes));
-                out.add(PQKey.fromPublicOnly(new net.bigtangle.crypto.pq.KeyBundle(entries)));
+                List<net.bigtai.crypto.pq.KeyBundle.Entry> entries = new ArrayList<>();
+                entries.add(new net.bigtai.crypto.pq.KeyBundle.Entry(
+                        net.bigtai.crypto.pq.PQConstants.ALG_ML_DSA_87, pubBytes));
+                out.add(PQKey.fromPublicOnly(new net.bigtai.crypto.pq.KeyBundle(entries)));
             } else {
                 out.add(PQKey.fromPublicOnly(pubBytes));
             }
@@ -154,10 +154,10 @@ public class GenesisPayoutTool {
             byte[] pubBytes = Utils.HEX.decode(out.pubkeyHex.trim());
             PQKey key;
             if (pubBytes.length > 0 && (pubBytes[0] == 0x02 || pubBytes[0] == 0x03 || pubBytes[0] == 0x04)) {
-                List<net.bigtangle.crypto.pq.KeyBundle.Entry> entries = new ArrayList<>();
-                entries.add(new net.bigtangle.crypto.pq.KeyBundle.Entry(
-                        net.bigtangle.crypto.pq.PQConstants.ALG_ML_DSA_87, pubBytes));
-                key = PQKey.fromPublicOnly(new net.bigtangle.crypto.pq.KeyBundle(entries));
+                List<net.bigtai.crypto.pq.KeyBundle.Entry> entries = new ArrayList<>();
+                entries.add(new net.bigtai.crypto.pq.KeyBundle.Entry(
+                        net.bigtai.crypto.pq.PQConstants.ALG_ML_DSA_87, pubBytes));
+                key = PQKey.fromPublicOnly(new net.bigtai.crypto.pq.KeyBundle(entries));
             } else {
                 key = PQKey.fromPublicOnly(pubBytes);
             }
@@ -174,10 +174,10 @@ public class GenesisPayoutTool {
             byte[] pubBytes = Utils.HEX.decode(out.pubkeyHex.trim());
             PQKey key;
             if (pubBytes.length > 0 && (pubBytes[0] == 0x02 || pubBytes[0] == 0x03 || pubBytes[0] == 0x04)) {
-                List<net.bigtangle.crypto.pq.KeyBundle.Entry> entries = new ArrayList<>();
-                entries.add(new net.bigtangle.crypto.pq.KeyBundle.Entry(
-                        net.bigtangle.crypto.pq.PQConstants.ALG_ML_DSA_87, pubBytes));
-                key = PQKey.fromPublicOnly(new net.bigtangle.crypto.pq.KeyBundle(entries));
+                List<net.bigtai.crypto.pq.KeyBundle.Entry> entries = new ArrayList<>();
+                entries.add(new net.bigtai.crypto.pq.KeyBundle.Entry(
+                        net.bigtai.crypto.pq.PQConstants.ALG_ML_DSA_87, pubBytes));
+                key = PQKey.fromPublicOnly(new net.bigtai.crypto.pq.KeyBundle(entries));
             } else {
                 key = PQKey.fromPublicOnly(pubBytes);
             }
@@ -283,10 +283,10 @@ public class GenesisPayoutTool {
             byte[] pubBytes = Utils.HEX.decode(out.pubkeyHex.trim());
             PQKey key;
             if (pubBytes.length > 0 && (pubBytes[0] == 0x02 || pubBytes[0] == 0x03 || pubBytes[0] == 0x04)) {
-                List<net.bigtangle.crypto.pq.KeyBundle.Entry> entries = new ArrayList<>();
-                entries.add(new net.bigtangle.crypto.pq.KeyBundle.Entry(
-                        net.bigtangle.crypto.pq.PQConstants.ALG_ML_DSA_87, pubBytes));
-                key = PQKey.fromPublicOnly(new net.bigtangle.crypto.pq.KeyBundle(entries));
+                List<net.bigtai.crypto.pq.KeyBundle.Entry> entries = new ArrayList<>();
+                entries.add(new net.bigtai.crypto.pq.KeyBundle.Entry(
+                        net.bigtai.crypto.pq.PQConstants.ALG_ML_DSA_87, pubBytes));
+                key = PQKey.fromPublicOnly(new net.bigtai.crypto.pq.KeyBundle(entries));
             } else {
                 key = PQKey.fromPublicOnly(pubBytes);
             }
@@ -627,7 +627,7 @@ public class GenesisPayoutTool {
                 Transaction.SigHash.ALL, false);
         List<PQKey> signers = orderedSigners();
         List<byte[]> sigs = new ArrayList<>();
-        for (net.bigtangle.script.ScriptChunk c : tx.getInput(0).getScriptSig().getChunks()) {
+        for (net.bigtai.script.ScriptChunk c : tx.getInput(0).getScriptSig().getChunks()) {
             if (c.data != null && c.data.length > 0) sigs.add(c.data);
         }
         if (sigs.size() != signers.size()) {
@@ -641,7 +641,7 @@ public class GenesisPayoutTool {
             byte[] pubBytes = orderedPubsOrderedBytes(i, signers);
             boolean ok;
             try {
-                ok = net.bigtangle.crypto.pq.PQScriptUtils.verifyPQ(pubBytes, sigs.get(i), sighash);
+                ok = net.bigtai.crypto.pq.PQScriptUtils.verifyPQ(pubBytes, sigs.get(i), sighash);
             } catch (Exception e) {
                 ok = false;
             }
@@ -854,8 +854,8 @@ public class GenesisPayoutTool {
             System.exit(2);
         }
         Block b = fetchBlock(s.blockHash);
-        net.bigtangle.core.Transaction found = null;
-        for (net.bigtangle.core.Transaction t : b.getTransactions()) {
+        net.bigtai.core.Transaction found = null;
+        for (net.bigtai.core.Transaction t : b.getTransactions()) {
             if (t.getHashAsString().equalsIgnoreCase(txHashHex)) {
                 found = t;
                 break;

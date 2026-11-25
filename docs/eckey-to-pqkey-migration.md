@@ -27,7 +27,7 @@ script engine dispatch to the correct verifier.
 ### 2.1 Create or import a legacy EC key
 
 ```java
-import net.bigtangle.core.ECKey;
+import net.bigtai.core.ECKey;
 
 // From an existing private key (hex, 32 bytes)
 ECKey ecKey = ECKey.fromPrivateString("8db6bd17fa4a827619e165bfd4b0f551705ef2d549a799e7f07115e5c3abad55");
@@ -48,7 +48,7 @@ ECKey newKey = ECKey.createNew();
 ### 2.2 Create a PQ destination key
 
 ```java
-import net.bigtangle.core.PQKey;
+import net.bigtai.core.PQKey;
 
 PQKey pqKey = PQKey.createNew();                 // ML-DSA-87 only (default)
 ```
@@ -56,8 +56,8 @@ PQKey pqKey = PQKey.createNew();                 // ML-DSA-87 only (default)
 ### 2.3 Create a wallet for the EC key
 
 ```java
-import net.bigtangle.params.NetworkParameters;
-import net.bigtangle.wallet.Wallet;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.wallet.Wallet;
 
 NetworkParameters params = ...;                  // TestParams.get() / MainNetParams.get()
 
@@ -95,8 +95,8 @@ wallet.importKey(ecKey);                          // now holds both EC and PQ ke
 Use the key-based `pay` API (works for EC **and** PQ destinations):
 
 ```java
-import net.bigtangle.core.Coin;
-import net.bigtangle.params.NetworkParameters;
+import net.bigtai.core.Coin;
+import net.bigtai.params.NetworkParameters;
 
 // amount of native BIG token (in smallest units)
 Coin amount = Coin.valueOf(amountValue, NetworkParameters.BIGTANGLE_TOKENID);

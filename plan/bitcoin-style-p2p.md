@@ -203,7 +203,7 @@ optional.
       vote inclusion and finality for comparison.
 - [x] **P1 — Protocol skeleton.** Bitcoin header, `version/verack/ping`,
       per-chain magic, genesis-bound handshake, self-connection rejection,
-      max-message cap. `net.bigtangle.p2p.wire`, tests green.
+      max-message cap. `net.bigtai.p2p.wire`, tests green.
 - [x] **P2 — Discovery.** `AddrMan`, `addr`/`getaddr`, seeds + bootnodes,
       service bits + pruned floor in `version`/`addr`, checkpoint-aware
       `syncCandidates`, addrman file persistence (`p2p.addrFile`).

@@ -3,26 +3,26 @@
 	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
 	<modelVersion>4.0.0</modelVersion>
 	<parent>
-		<artifactId>bigtangle</artifactId>
-		<groupId>net.bigtangle</groupId>
+		<artifactId>bigt-ai</artifactId>
+		<groupId>net.bigtai</groupId>
 		<version>0.6.120</version>
 	</parent>
 	<artifactId>l1-nft-server</artifactId>
 	<packaging>jar</packaging>
 	<dependencies>
 		<dependency>
-			<groupId>net.bigtangle</groupId>
-			<artifactId>bigtangle-servercore</artifactId>
+			<groupId>net.bigtai</groupId>
+			<artifactId>bigt-ai-servercore</artifactId>
 			<version>${project.version}</version>
 		</dependency>
 		<dependency>
-			<groupId>net.bigtangle</groupId>
-			<artifactId>bigtangle-core</artifactId>
+			<groupId>net.bigtai</groupId>
+			<artifactId>bigt-ai-core</artifactId>
 			<version>${project.version}</version>
 		</dependency>
 		<dependency>
-			<groupId>net.bigtangle</groupId>
-			<artifactId>bigtangle-bridge</artifactId>
+			<groupId>net.bigtai</groupId>
+			<artifactId>bigt-ai-bridge</artifactId>
 			<version>${project.version}</version>
 		</dependency>
 	</dependencies>
@@ -37,7 +37,7 @@
 						<goals><goal>repackage</goal></goals>
 						<configuration>
 							<classifier>exec</classifier>
-							<mainClass>net.bigtangle.l1.nft.NftL1ServerStart</mainClass>
+							<mainClass>net.bigtai.l1.nft.NftL1ServerStart</mainClass>
 						</configuration>
 					</execution>
 				</executions>

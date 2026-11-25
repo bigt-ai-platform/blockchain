@@ -7,23 +7,23 @@ import java.util.Map;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import net.bigtangle.core.Address;
-import net.bigtangle.core.Coin;
-import net.bigtangle.core.PQKey;
-import net.bigtangle.core.Sha256Hash;
-import net.bigtangle.core.Transaction;
-import net.bigtangle.core.TransactionInput;
-import net.bigtangle.core.UTXO;
-import net.bigtangle.core.Utils;
-import net.bigtangle.crypto.pq.KeyBundle;
-import net.bigtangle.crypto.pq.PQConstants;
-import net.bigtangle.params.MainNetParams;
-import net.bigtangle.params.NetworkParameters;
-import net.bigtangle.response.GetBalancesResponse;
-import net.bigtangle.script.Script;
-import net.bigtangle.script.ScriptBuilder;
-import net.bigtangle.utils.Json;
-import net.bigtangle.utils.OkHttp3Util;
+import net.bigtai.core.Address;
+import net.bigtai.core.Coin;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.TransactionInput;
+import net.bigtai.core.UTXO;
+import net.bigtai.core.Utils;
+import net.bigtai.crypto.pq.KeyBundle;
+import net.bigtai.crypto.pq.PQConstants;
+import net.bigtai.params.MainNetParams;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.response.GetBalancesResponse;
+import net.bigtai.script.Script;
+import net.bigtai.script.ScriptBuilder;
+import net.bigtai.utils.Json;
+import net.bigtai.utils.OkHttp3Util;
 
 /**
  * SocialFundTool — fund the L1 SOCIAL chain from an exported PQ wallet
@@ -84,9 +84,9 @@ public class SocialFundTool {
         Map<String, Object> root = m.readValue(new java.io.File(walletJson), Map.class);
         if (root.containsKey("cipher") && root.containsKey("kdf")) {
             // Encrypted validator keystore (pass.md); password from VALIDATOR_KEYSTORE_PASSWORD_FILE.
-            char[] password = net.bigtangle.crypto.ValidatorKeyStore.readPassword(
+            char[] password = net.bigtai.crypto.ValidatorKeyStore.readPassword(
                     "Keystore password: ", "VALIDATOR_KEYSTORE_PASSWORD_FILE");
-            byte[] seed = net.bigtangle.crypto.ValidatorKeyStore.read(java.nio.file.Path.of(walletJson), password);
+            byte[] seed = net.bigtai.crypto.ValidatorKeyStore.read(java.nio.file.Path.of(walletJson), password);
             try {
                 PQKey key = PQKey.fromPrivateKeyHex(Utils.HEX.encode(seed));
                 return new SocialFundTool(params, key, Address.fromHash160(params, key.getPubKeyHash()));
@@ -255,13 +255,13 @@ public class SocialFundTool {
                 Utils.sha256hash160(beneficiary.getPubKey())).getHash160());
         tx.setDataClassName("PegInInfo");
         tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of("chainId", CHAIN_ID)));
-        tx.addInput(source.getBlockHash(), new net.bigtangle.wallet.FreeStandingTransactionOutput(params, source));
+        tx.addInput(source.getBlockHash(), new net.bigtai.wallet.FreeStandingTransactionOutput(params, source));
         tx.getInputs().get(0).getOutpoint().connectedOutput =
-                new net.bigtangle.wallet.FreeStandingTransactionOutput(params, source);
+                new net.bigtai.wallet.FreeStandingTransactionOutput(params, source);
         Script vault = l0VaultScript();
         if (vault != null) {
             System.out.println("VAULT_SCRIPT=" + Utils.HEX.encode(vault.getProgram()).substring(0, 24) + "... (from L0 getBridgeInfo)");
-            tx.addOutput(new net.bigtangle.core.TransactionOutput(params, tx, source.getValue(), vault.getProgram()));
+            tx.addOutput(new net.bigtai.core.TransactionOutput(params, tx, source.getValue(), vault.getProgram()));
         } else {
             tx.addOutput(source.getValue(), addr); // legacy: wallet == vault
         }
@@ -346,7 +346,7 @@ public class SocialFundTool {
         tx.setVersion(PQConstants.TX_PQ_VERSION);
         TransactionInput in = tx.addInput(src.getBlockHash(), src.getTxHash(), src.getIndex(),
                 src.getScript() == null ? new Script(new byte[0]) : src.getScript());
-        tx.addOutput(new net.bigtangle.core.TransactionOutput(params, tx, src.getValue(),
+        tx.addOutput(new net.bigtai.core.TransactionOutput(params, tx, src.getValue(),
                 ScriptBuilder.createOpReturnScript(memo.getBytes(java.nio.charset.StandardCharsets.UTF_8)).getProgram()));
         signInput(tx, in, src.getScript(), 0);
         submit(base, tx);

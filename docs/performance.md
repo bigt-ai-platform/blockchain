@@ -340,7 +340,7 @@ any DB or network work.
 **Fix** (`PQScriptUtils.verifyPQ`): suite-gated verification mirroring the
 existing proposer-sig pattern — ML-DSA always required; a provided SLH-DSA
 signature is always validated; a *missing* one only fails once the dual suite
-is activated via `net.bigtangle.pq.dualActivationHeight`. `PQKey.sign(input)`
+is activated via `net.bigtai.pq.dualActivationHeight`. `PQKey.sign(input)`
 follows the same governance, so default keys sign ML-only (~8 KB smaller per
 input). Explicit `sign(input, true)` still produces dual signatures.
 
@@ -622,7 +622,7 @@ Relevant tunables: `-Dbench.tx` / `-Dbench.clients` / `-Dbench.batch` /
 `-Dserver.maxTxBytes` (single-transaction admission cap; default 1 MiB),
 `-Dpos.slotIntervalMs` / `-Dpos.warmupSlots` (cadence; warmup default 0),
 `server.mempoolMaxTx` (admission cap), `-Ddb.pool.mainMaxSize` /
-`-Ddb.pool.posMaxSize` (connection pools), `net.bigtangle.pq.dualActivationHeight`
+`-Ddb.pool.posMaxSize` (connection pools), `net.bigtai.pq.dualActivationHeight`
 (re-enables mandatory SLH-DSA).
 
 ## Future direction: server-side token assembly

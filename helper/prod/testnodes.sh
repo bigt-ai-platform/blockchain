@@ -458,10 +458,10 @@ gen_keys() { # → ValidatorKeyTool output lines (uses exec jar, falls back to i
             rm -rf "${dir}/BOOT-INF" "${dir}/.stamp"
             unzip -oq "$jar" 'BOOT-INF/*' -d "$dir" && touch "${dir}/.stamp"
         fi
-        java -cp "${dir}/BOOT-INF/classes:${dir}/BOOT-INF/lib/*" net.bigtangle.tools.ValidatorKeyTool generate
+        java -cp "${dir}/BOOT-INF/classes:${dir}/BOOT-INF/lib/*" net.bigtai.tools.ValidatorKeyTool generate
     else
         docker run --rm --network none --entrypoint java "$IMAGE" \
-            -cp /app/app.jar net.bigtangle.tools.ValidatorKeyTool generate
+            -cp /app/app.jar net.bigtai.tools.ValidatorKeyTool generate
     fi
 }
 
@@ -475,10 +475,10 @@ gen_keys_for_seed() { # $1=seedHex → ValidatorKeyTool pubkey output lines (fix
             rm -rf "${dir}/BOOT-INF" "${dir}/.stamp"
             unzip -oq "$jar" 'BOOT-INF/*' -d "$dir" && touch "${dir}/.stamp"
         fi
-        java -cp "${dir}/BOOT-INF/classes:${dir}/BOOT-INF/lib/*" net.bigtangle.tools.ValidatorKeyTool pubkey "$1"
+        java -cp "${dir}/BOOT-INF/classes:${dir}/BOOT-INF/lib/*" net.bigtai.tools.ValidatorKeyTool pubkey "$1"
     else
         docker run --rm --network none --entrypoint java "$IMAGE" \
-            -cp /app/app.jar net.bigtangle.tools.ValidatorKeyTool pubkey "$1"
+            -cp /app/app.jar net.bigtai.tools.ValidatorKeyTool pubkey "$1"
     fi
 }
 

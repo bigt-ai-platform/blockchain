@@ -37,7 +37,7 @@ Add a **tokenized debt asset class** to bigt-ai:
    `asset.class=bond` profile in `TokenKeyValues`. The `Token` wire format does
    **not** change. No new persisted `TokenType` ordinal is needed in v1.
 2. A **bond contract** (`TokenType.contract`, classname
-   `net.bigtangle.server.service.BondContract`) holds the indenture
+   `net.bigtai.server.service.BondContract`) holds the indenture
    configuration, coupon/principal reserves, trustee/registrar authority and
    bond-action state. It uses the existing `BLOCKTYPE_CONTRACT_EVENT` /
    `ContractExecutor` machinery, so no new `BlockType` is required for bond
@@ -246,7 +246,7 @@ the same reasons.
   │      │        │ (allowlist, freeze, halt, lock-up)            │
   │      │                                                        │
   │      ├── bond contract (TokenType.contract)                   │
-  │      │      classname=net.bigtangle.server.service.BondContract
+  │      │      classname=net.bigtai.server.service.BondContract
   │      │      ├── coupon/principal/action events                │
   │      │      ├── coupon reserve + principal reserve            │
   │      │      ├── trustee/registrar authority                   │
@@ -381,7 +381,7 @@ Rules:
 `BondContract` key-values:
 
 ```text
-classname                   = "net.bigtangle.server.service.BondContract"
+classname                   = "net.bigtai.server.service.BondContract"
 bondTokenid                 = "<bond token id>"
 issuerAuthority             = "<comma-separated pubkeys or multi-sign address set>"
 issuerThreshold             = "M"
@@ -1099,7 +1099,7 @@ The as-of query and Merkle tree are identical to equity §10.1–§10.4. The
 
 ### 14.1 New core models
 
-`bigtangle-core/src/main/java/net/bigtangle/core/`:
+`bigt-ai-core/src/main/java/net/bigtai/core/`:
 
 - `BondProfile.java` — parse/validate `asset.class=bond` key-values.
 - `BondType.java` — fixed/zero/step-up/floating/PIK/inflation (persisted by
@@ -1116,7 +1116,7 @@ Do not change `Token` serialization. If a new enum is needed, append it.
 
 ### 14.2 Server / handlers
 
-`bigtangle-servercore/src/main/java/net/bigtangle/server/bond/` (new):
+`bigt-ai-servercore/src/main/java/net/bigtai/server/bond/` (new):
 
 - `BondIssuanceHandler` — token-creation pre-confirm: profile, authorized
   principal, mint eligibility.
@@ -1128,7 +1128,7 @@ Do not change `Token` serialization. If a new enum is needed, append it.
 - `BondState.java` — checkpoint state: principal factor, coupon periods,
   actions, entitlements, claims, default status.
 - `BondContractExecutor.java` — deterministic bond engine, registered under
-  `net.bigtangle.server.service.BondContract`.
+  `net.bigtai.server.service.BondContract`.
 - `BondContractRegistrar.java` — `@PostConstruct` registration with
   `ContractExecutorRegistry`.
 - `CouponCalculator.java` / `AccruedInterestCalculator.java` — exact math.
@@ -1217,7 +1217,7 @@ selection rows and contract result state atomically.
 
 ### 14.5 Wallet and client
 
-`bigtangle-core/src/main/java/net/bigtangle/wallet/Wallet.java` and `../wallet`:
+`bigt-ai-core/src/main/java/net/bigtai/wallet/Wallet.java` and `../wallet`:
 
 - `createBondToken(...)` — `createToken` with bond key-values.
 - `createBondActionTransaction(...)` — `ContractEventInfo` with action JSON +

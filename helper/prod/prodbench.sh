@@ -19,8 +19,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-TEST_SOURCE="$ROOT/bigtangle-servercore/src/test/java/net/bigtangle/server/benchmark/MaxTpsBenchmarkProd.java"
-TEST_CLASS="net.bigtangle.server.benchmark.MaxTpsBenchmarkProd#testProdRealtime"
+TEST_SOURCE="$ROOT/bigt-ai-servercore/src/test/java/net/bigtai/server/benchmark/MaxTpsBenchmarkProd.java"
+TEST_CLASS="net.bigtai.server.benchmark.MaxTpsBenchmarkProd#testProdRealtime"
 
 # ---- Config (override via env, same conventions as prodtest.sh) ------------
 SSH_USER="${SSH_USER:-root}"
@@ -168,7 +168,7 @@ remote "$CHECK_HOST" "true" || fail "cannot reach ${SSH_USER}@${CHECK_HOST}"
 
 if [ "$RUN_LOCAL" != "1" ]; then
 info "syncing benchmark test -> ${SSH_USER}@${CHECK_HOST}:${BUILD_DIR}"
-REMOTE_TEST="$BUILD_DIR/bigtangle-servercore/src/test/java/net/bigtangle/server/benchmark/MaxTpsBenchmarkProd.java"
+REMOTE_TEST="$BUILD_DIR/bigt-ai-servercore/src/test/java/net/bigtai/server/benchmark/MaxTpsBenchmarkProd.java"
 remote "$CHECK_HOST" "mkdir -p '$(dirname "$REMOTE_TEST")'"
 # shellcheck disable=SC2086
 scp $(scp_transport "$CHECK_HOST") "$TEST_SOURCE" "${SSH_USER}@${CHECK_HOST}:${REMOTE_TEST}"
@@ -182,10 +182,10 @@ if [ "$RUN_LOCAL" = "1" ]; then
     # maven in place (no SSH, no reactor install on a remote host).
     info "running MaxTpsBenchmarkProd locally against ${SEED}"
     set +e
-    # -am keeps the reactor modules (bigtangle-core/bridge) on the current
+    # -am keeps the reactor modules (bigt-ai-core/bridge) on the current
     # version; without it a fresh release bump tries to resolve them from Maven
     # Central until someone runs `mvn install`.
-    ( cd "$ROOT" && mvn test -pl bigtangle-servercore -am -Dtest="${TEST_CLASS}" \
+    ( cd "$ROOT" && mvn test -pl bigt-ai-servercore -am -Dtest="${TEST_CLASS}" \
         -Dsurefire.failIfNoSpecifiedTests=false ${MVN_ARGS} 2>&1 ) | tee /tmp/prodbench.out
     MVN_EXIT=${PIPESTATUS[0]}
     set -e
@@ -193,14 +193,14 @@ fi
 
 if [ "$RUN_LOCAL" != "1" ] && [ "$DO_BUILD" = true ]; then
     info "installing reactor deps on ${CHECK_HOST} (JDK 25)"
-    remote "$CHECK_HOST" "export JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64; export PATH=\$JAVA_HOME/bin:\$PATH; cd '${BUILD_DIR}' && mvn -q install -DskipTests -pl bigtangle-core,bigtangle-servercore,bigtangle-bridge -am" || fail "dependency install failed"
+    remote "$CHECK_HOST" "export JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64; export PATH=\$JAVA_HOME/bin:\$PATH; cd '${BUILD_DIR}' && mvn -q install -DskipTests -pl bigt-ai-core,bigt-ai-servercore,bigt-ai-bridge -am" || fail "dependency install failed"
     log "reactor deps installed"
 fi
 
 if [ "$RUN_LOCAL" != "1" ]; then
     info "running MaxTpsBenchmarkProd on ${CHECK_HOST}"
     set +e
-    remote "$CHECK_HOST" "export JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64; export PATH=\$JAVA_HOME/bin:\$PATH; cd '${BUILD_DIR}' && mvn test -pl bigtangle-servercore -Dtest='${TEST_CLASS}' ${MVN_ARGS} 2>&1" | tee /tmp/prodbench.out
+    remote "$CHECK_HOST" "export JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64; export PATH=\$JAVA_HOME/bin:\$PATH; cd '${BUILD_DIR}' && mvn test -pl bigt-ai-servercore -Dtest='${TEST_CLASS}' ${MVN_ARGS} 2>&1" | tee /tmp/prodbench.out
     MVN_EXIT=${PIPESTATUS[0]}
     set -e
 fi

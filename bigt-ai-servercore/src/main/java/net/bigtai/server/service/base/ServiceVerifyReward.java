@@ -1,0 +1,1278 @@
+package net.bigtai.server.service.base;
+
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
+import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.VerificationException;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.core.MemoInfo;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.TXReward;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.server.config.ServerConfiguration;
+import net.bigtai.server.core.BlockWrap;
+import net.bigtai.server.core.ConflictCandidate;
+import net.bigtai.server.data.OrderMatchingResult;
+import net.bigtai.server.data.SolidityState;
+import net.bigtai.server.data.TransactionStatus;
+import net.bigtai.server.data.TransactionStatusRecord;
+import net.bigtai.server.service.CacheBlockService;
+import net.bigtai.server.service.MempoolService;
+import net.bigtai.store.BlockStoreInterface;
+
+/*
+ * ServiceVerifyReward can accept new reward with referenced blocks with no change of the referenced blocks
+ */
+public class ServiceVerifyReward extends ServiceBaseConnect {
+
+	private volatile java.util.function.Supplier<BlockStoreInterface> solidifyStoreSupplier;
+	public void setSolidifyStoreSupplier(java.util.function.Supplier<BlockStoreInterface> s) {
+		this.solidifyStoreSupplier = s;
+	}
+	private java.util.function.Supplier<BlockStoreInterface> getSolidifyStoreSupplier() {
+		return solidifyStoreSupplier;
+	}
+
+	private final MempoolService mempoolService;
+
+	/**
+	 * Lazily-resolved CasperService for the monotone-finality guard; optional
+	 * because this class is constructed manually in several places (tests,
+	 * tools) where no Spring context exists — the guard then simply no-ops.
+	 */
+	private volatile org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.CasperService> casperServiceProvider;
+
+	public void setCasperServiceProvider(
+			org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.CasperService> p) {
+		this.casperServiceProvider = p;
+	}
+
+	/**
+	 * Validator-snapshot service for the PoS confirm path. The per-epoch
+	 * selection state (validators_) is written when a beacon CONFIRMS; in PoS
+	 * mode confirmation runs here (verifyRewardChainConfirmReferenced), not via
+	 * confirmDo, so this path must freeze the epoch snapshots or proposer
+	 * selection falls back to the node-local live set.
+	 */
+	private volatile org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.SlotService> slotServiceProvider;
+
+	public void setSlotServiceProvider(
+			org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.SlotService> p) {
+		this.slotServiceProvider = p;
+	}
+
+	/**
+	 * Test-only synchronization hook for the solidity/reconnect boundary in
+	 * {@link #handleNewBestChain}: receives phase events
+	 * ({@code "materialize-probe-pass"}, {@code "deferred-unsolid:<hash>"},
+	 * {@code "unwind-start"}, {@code "reconnect-block"},
+	 * {@code "reconnect-failed:<hash>"}) so tests
+	 * can assert ordering (e.g. no unwind before the probe passes, no unwind
+	 * at all on the retryable path) without random sleeps. Null (default) =
+	 * no reporting. Never set on production nodes.
+	 */
+	private volatile java.util.function.Consumer<String> reconnectHook;
+
+	public void setReconnectHook(java.util.function.Consumer<String> hook) {
+		this.reconnectHook = hook;
+	}
+
+	private void fireReconnectHook(String event) {
+		java.util.function.Consumer<String> hook = reconnectHook;
+		if (hook != null) {
+			try {
+				hook.accept(event);
+			} catch (Exception ignored) {
+				// Test reporting must never disturb consensus.
+			}
+		}
+	}
+
+	public ServiceVerifyReward(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
+			CacheBlockService cacheBlockService, ObjectMapper jsonmapper) {
+		this(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, null);
+	}
+
+	public ServiceVerifyReward(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
+			CacheBlockService cacheBlockService, ObjectMapper jsonmapper, MempoolService mempoolService) {
+		super(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+		this.mempoolService = mempoolService;
+		setMempoolService(mempoolService);
+	}
+
+	private static final Logger logger = LoggerFactory.getLogger(ServiceVerifyReward.class);
+
+	/** Log the per-beacon connect breakdown when a beacon references this many blocks. */
+	private static final int PERF_CONNECT_LOG_MIN_REFS = Integer.getInteger("perf.connectLogMinRefs", 20);
+
+	/** pos_state service holding the one-confirmed-beacon-per-slot markers. */
+	private static final String SLOTMAP_SERVICE = "slotmap";
+
+	/**
+	 * ONE CONFIRMED BEACON PER SLOT (plan/fix-pos-beacon-forks.md §6.2). Two
+	 * beacons for the same slot can only exist as equivocation: during the
+	 * pre-snapshot bootstrap window every node elects from its own deposit-view
+	 * (SlotService.selectionValidators falls back to the node-local active set
+	 * until validators_&lt;epoch&gt; is written), so parallel first-stakes let two
+	 * validators each believe they won the same slot. Both are authentic
+	 * (bootstrapProposerOk accepts any registered deposit key), both connect —
+	 * and the mesh forks from chainlength 1: each side keeps extending its own
+	 * head, reorg latency (~solidify, measured &gt; slot interval) cannot keep
+	 * up with dual production, attestations split so no finality ever forms,
+	 * and the cross-branch spend conflicts wedge the reference sweep
+	 * (skipConflict=118 / deadlock-break on a dead sibling).
+	 *
+	 * <p>The elected proposer is unknowable pre-snapshot (identity checks
+	 * stalled prod as image 0.6.8 — see bootstrapProposerOk), but slot
+	 * uniqueness is knowable: the slot is signed in the beacon's SlotData.
+	 * The rule is arrival-order independent so every node converges on the
+	 * same single confirmed beacon per slot:
+	 * <ul>
+	 * <li>no marker → this beacon may connect and records the marker;</li>
+	 * <li>marker == this → idempotent retry;</li>
+	 * <li>this &gt; marker (hex order = GhostService's equal-weight tie-break
+	 * direction, higher hash wins) → this supersedes: the old marker block is
+	 * unconfirmed in the same batch, then this records the marker;</li>
+	 * <li>this &lt; marker and the marker block is confirmed → REFUSED
+	 * (non-retryable VerificationException → fork-choice quarantine): the
+	 * losing lineage can never confirm, so its later children cannot rebuild
+	 * a parallel branch and the winner's chain grows alone. This refusal is
+	 * what converges the mesh — measured: with refusal heads unify and
+	 * finality advances (0→16); letting GHOST supersede in both directions
+	 * re-admits the loser, the branches re-flap (~55 reorgs) and finality
+	 * stalls at 0;</li>
+	 * <li>this &lt; marker but the marker block is unconfirmed/absent (stale
+	 * marker after a reorg rewind) → the slot reopens and this records.</li>
+	 * </ul>
+	 *
+	 * <p>Callers that already unwound the old chain must not hit the refusal
+	 * (it would throw mid-reconnect and collapse the confirmed chain) — the
+	 * pre-unwind probe in {@code handleNewBestChainInternal} defers such reorgs.
+	 *
+	 * @return a two-phase gate: entry-phase result held until confirm
+	 *         succeeds (see the call sites in
+	 *         {@link #verifyRewardChainConfirmReferenced})
+	 */
+	private Sha256Hash sameSlotGateEntry(Block beacon, BlockStoreInterface store)
+			throws BlockStoreException, VerificationException {
+		if (beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+			return null; // only beacons are slot-proposed; reward/mined blocks may share slot numbers
+		}
+		net.bigtai.core.SlotData sd = slotDataOf(beacon);
+		if (sd == null || sd.getSlot() < 0) {
+			return null; // genesis — no slot to key on
+		}
+		byte[] raw = store.getPosState(SLOTMAP_SERVICE, "beacon_" + sd.getSlot());
+		Sha256Hash mine = beacon.getHash();
+		if (raw == null || raw.length == 0) {
+			return mine;
+		}
+		Sha256Hash marker = Sha256Hash.wrap(raw);
+		if (marker.equals(mine)) {
+			return null; // already recorded — idempotent
+		}
+		int cmp = mine.toString().compareTo(marker.toString());
+		// "Confirmed" is the txreward.confirmed flag, NOT chainlength >= 0:
+		// unconfirm sets confirmed=false and blocks.chainlength=-1 but leaves
+		// txreward.chainlength (raise-only) intact. Reading chainlength here
+		// made every previously-connected marker look confirmed after a reorg
+		// rewind — the throw then fired mid-reconnect on the stale path and
+		// the stale-marker reopen never worked.
+		boolean markerConfirmed = store.getRewardConfirmed(marker);
+		if (cmp < 0 && markerConfirmed) {
+			throw new VerificationException(" .sameSlot is failed: beacon " + mine
+					+ " loses slot " + sd.getSlot() + " to confirmed " + marker);
+		}
+		if (cmp > 0 && markerConfirmed) {
+			// Supersede the lower-hash confirmed marker in the SAME batch as our
+			// confirm: never leave two confirmed rows for one slot across a commit.
+			unconfirmBlocks(store, List.of(marker));
+		}
+		return mine;
+	}
+
+	/** pos_state service holding the one-confirmed-beacon-per-chainlength markers. */
+	private static final String CHAINLENMAP_SERVICE = "chainlen";
+
+	/** Key prefix for a chainlength marker (the reward height, a positive number). */
+	private static final String CHAINLEN_KEY_PREFIX = "cl_";
+
+	// sameHeightGateDecision outcomes.
+	static final int HEIGHT_GATE_IDEMPOTENT = 0;
+	static final int HEIGHT_GATE_RECORD = 1;
+	static final int HEIGHT_GATE_SUPERSEDE = 2;
+	static final int HEIGHT_GATE_REFUSE = 3;
+
+	/**
+	 * ONE CONFIRMED BEACON PER CHAINLENGTH (reward height). The same-slot gate
+	 * ({@link #sameSlotGateEntry}) keys on {@code SlotData.slot}, so it cannot
+	 * see two beacons that sit at the SAME reward height but occupy DIFFERENT
+	 * slots — exactly what happens when a proposer builds on the confirmed tip
+	 * it last saw while the previous slot's beacon has not solidified yet: both
+	 * beacons carry the same {@code prevRewardHash} and therefore the same
+	 * {@code chainlength}. Each node then confirms whichever it received first
+	 * (the extend-head fast path), so two nodes report different confirmed heads
+	 * at the same chainlength ("head hash mismatch at cl=N").
+	 *
+	 * <p>The rule is the same deterministic, arrival-order-independent order
+	 * used by the slot gate and GHOST's equal-weight tie-break — the HIGHER hash
+	 * wins — so every node converges on the same single confirmed beacon per
+	 * height:
+	 * <ul>
+	 * <li>no marker → this beacon may connect and records the marker;</li>
+	 * <li>marker == this → idempotent retry;</li>
+	 * <li>this &gt; marker and the marker block is confirmed → supersede: the old
+	 * marker is unconfirmed in the same batch, then this records;</li>
+	 * <li>this &lt; marker and the marker block is confirmed → REFUSED
+	 * (non-retryable VerificationException → fork-choice quarantine), so the
+	 * losing sibling can never become a second confirmed head at this height;</li>
+	 * <li>this &lt; marker but the marker block is unconfirmed/absent (stale
+	 * marker after a reorg rewind) → the height reopens and this records.</li>
+	 * </ul>
+	 *
+	 * @return the block hash to record once this beacon confirms, or null when
+	 *         nothing must be recorded (non-beacon, genesis/heightless beacon, or
+	 *         an idempotent re-confirm).
+	 */
+	private Sha256Hash sameChainlengthGateEntry(Block beacon, long chainlength, BlockStoreInterface store)
+			throws BlockStoreException, VerificationException {
+		if (beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+			return null; // only beacons are slot-proposed reward blocks
+		}
+		if (chainlength <= 0) {
+			return null; // genesis / heightless (non-chain) beacon — no height to key on
+		}
+		byte[] raw = store.getPosState(CHAINLENMAP_SERVICE, CHAINLEN_KEY_PREFIX + chainlength);
+		Sha256Hash mine = beacon.getHash();
+		if (raw == null || raw.length == 0) {
+			return mine;
+		}
+		Sha256Hash marker = Sha256Hash.wrap(raw);
+		boolean markerConfirmed = store.getRewardConfirmed(marker);
+		switch (sameHeightGateDecision(mine, marker, markerConfirmed)) {
+		case HEIGHT_GATE_REFUSE:
+			throw new VerificationException(" .sameChainlength is failed: beacon " + mine
+					+ " loses chainlength " + chainlength + " to confirmed " + marker);
+		case HEIGHT_GATE_SUPERSEDE:
+			// Supersede the lower-hash confirmed marker in the SAME batch as our
+			// confirm: never leave two confirmed rows for one height across a commit.
+			unconfirmBlocks(store, List.of(marker));
+			return mine;
+		case HEIGHT_GATE_RECORD:
+			return mine;
+		default:
+			return null; // HEIGHT_GATE_IDEMPOTENT
+		}
+	}
+
+	/**
+	 * True when the one-confirmed-beacon-per-chainlength gate would REFUSE this
+	 * beacon: a DIFFERENT, already-CONFIRMED beacon with a higher hash owns
+	 * {@code chainlength}. Side-effect free and cheap (one {@code pos_state} read
+	 * + a hash compare + a confirmed lookup).
+	 *
+	 * <p>Used to skip the full {@code connect+GHOST} fork choice for a losing
+	 * sibling during replay: a REFUSED beacon can never become a confirmed head,
+	 * so the fork-choice walk (measured ~2.35 s per beacon, invoked for every one
+	 * of the dozens of siblings a storm height carries) is pure waste. The block's
+	 * bytes are stored by the caller regardless, so nothing is lost.
+	 */
+	public boolean chainlengthGateRefuses(Block beacon, long chainlength, BlockStoreInterface store)
+			throws BlockStoreException {
+		if (beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON || chainlength <= 0) {
+			return false;
+		}
+		byte[] raw = store.getPosState(CHAINLENMAP_SERVICE, CHAINLEN_KEY_PREFIX + chainlength);
+		if (raw == null || raw.length == 0) {
+			return false;
+		}
+		Sha256Hash marker = Sha256Hash.wrap(raw);
+		if (marker.equals(beacon.getHash())) {
+			return false;
+		}
+		return sameHeightGateDecision(beacon.getHash(), marker, store.getRewardConfirmed(marker)) == HEIGHT_GATE_REFUSE;
+	}
+
+	/**
+	 * Pure decision core of {@link #sameChainlengthGateEntry}, split out so it can
+	 * be unit-tested without a store. Direction matches the slot gate and GHOST's
+	 * equal-weight tie-break: the HIGHER hash wins. A marker that is not on the
+	 * confirmed chain (stale after a reorg rewind) is reopenable in either
+	 * direction.
+	 */
+	static int sameHeightGateDecision(Sha256Hash mine, Sha256Hash marker, boolean markerConfirmed) {
+		if (marker == null || mine == null || marker.equals(mine)) {
+			return HEIGHT_GATE_IDEMPOTENT;
+		}
+		boolean mineHigher = mine.toString().compareTo(marker.toString()) > 0;
+		if (mineHigher) {
+			return markerConfirmed ? HEIGHT_GATE_SUPERSEDE : HEIGHT_GATE_RECORD;
+		}
+		return markerConfirmed ? HEIGHT_GATE_REFUSE : HEIGHT_GATE_RECORD;
+	}
+
+	public void verifyRewardChainConfirmReferenced(Block newChainlengthBlock, BlockStoreInterface store)
+			throws BlockStoreException {
+
+		long perfStart = System.currentTimeMillis();
+		long perfRequirementsMs = 0, perfSolidifyMs = 0, perfConflictMs = 0, perfSolidifyBlockMs = 0;
+
+		RewardInfo currRewardInfo = new RewardInfo().parseChecked(newChainlengthBlock.getTransactions().get(0).getData());
+		Set<Sha256Hash> referrencedBlocks = currRewardInfo.getBlocks();
+		long cutoffHeight = getRewardCutoffHeight(currRewardInfo.getPrevRewardHash(), store);
+
+		// The reward chainlength for this beacon is authoritative from its own
+		// embedded RewardInfo (verified proposer signature + solidity). Reading
+		// the stored txreward row alone is dangerous: a row corrupted low by an
+		// earlier out-of-order solidify (see solidifyReward raise-to-embedded
+		// repair) makes the reconnect confirm the WHOLE winning chain at the
+		// collapsed value, so the head can never advance — the live-lock wedge.
+		// Take the max of the embedded claim and any stored row, never a lower
+		// stored value that would drag the adopted chain backwards.
+		long storedChainlength = store.getRewardChainLength(newChainlengthBlock.getHash());
+		long chainlength = Math.max(currRewardInfo.getChainlength(), storedChainlength);
+
+		// Refuse a known-losing same-slot sibling before any confirm work.
+		Sha256Hash slotMarkerToRecord = sameSlotGateEntry(newChainlengthBlock, store);
+
+		// Refuse a known-losing same-CHAINLENGTH sibling before any confirm work
+		// (cross-slot proposer race on one reward parent). See
+		// sameChainlengthGateEntry — this is what makes an equal-height split
+		// structurally impossible instead of relying on the reconcile sweep.
+		Sha256Hash chainlenMarkerToRecord = sameChainlengthGateEntry(newChainlengthBlock, chainlength, store);
+
+		// Check all referenced blocks have their requirements
+		long t = System.currentTimeMillis();
+		SolidityState solidityState = checkReferencedBlockRequirements(newChainlengthBlock, cutoffHeight, store);
+		if (solidityState.notSuccessState())
+			throw new VerificationException(" checkReferencedBlockRequirements is failed: " + solidityState);
+		perfRequirementsMs = System.currentTimeMillis() - t;
+
+		// Solidify referenced blocks
+		t = System.currentTimeMillis();
+		solidifyBlocks(currRewardInfo, store, getSolidifyStoreSupplier());
+
+		// Sanity check: No reward blocks are approved
+		checkContainsNoRewardBlocks(newChainlengthBlock, store);
+
+		// Check: At this point, predecessors must be solid
+		solidityState = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+				.checkSolidity(newChainlengthBlock, false, store, false);
+		perfSolidifyMs = System.currentTimeMillis() - t;
+
+		if (solidityState.notSuccessState()) {
+			// A non-success solidity state means the beacon is not yet
+			// materializable on this node: a DAG parent (prevBlockHash /
+			// prevBranchBlockHash) or a referenced block is missing
+			// (MissingPredecessor), or a required predecessor is present but has
+			// not reached solid=2 yet (MissingCalculation). The beacon is VALID —
+			// it connects once its dependencies arrive/solidify — so EVERY
+			// missing-dependency state is retryable, not only the directly-missing
+			// one: the queue wrapper then keeps the beacon queued (and requests
+			// the missing parent) instead of rejecting it.
+			//
+			// Rejecting a merely-unsolid winner is the L0 wedge: a node whose
+			// winning beacon is valid but locally solid=1 (its predecessor branch
+			// not yet solidified) threw a non-retryable VerificationException; in
+			// builds carrying the fork-choice quarantine this then permanently
+			// quarantined the block and froze the node behind a beacon the rest of
+			// the mesh had already confirmed (observed: a node stuck at cl 50484
+			// with winning beacon 3ebb6b5b… solid=1 while its peers had solid=2).
+			//
+			// Only a genuine Invalid state (a real consensus failure with no
+			// missing dependency to fetch) stays non-retryable.
+			if (isRetryableMissingDependency(solidityState)) {
+				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+						"beacon dependency not solid yet: " + solidityState);
+			}
+			throw new VerificationException(
+					" .checkSolidity is failed: " + solidityState + "\n with block = " + newChainlengthBlock);
+		}
+
+		// Reuse the proposal's conflict resolutions when the confirmed head is
+		// unchanged (same token) so the batched prefetch does not re-read the
+		// ~50k UTXOs; a moved confirmed head yields a different token and a
+		// fresh resolution.
+		TXReward confirmed = cacheBlockService.getMaxConfirmedReward(store);
+		String conflictCacheToken = confirmed.getBlockHash() + ":" + confirmed.getChainLength();
+		// Base state from the token-keyed cache, then overlay the proposal
+		// sweep's resolutions (head-independent hand-off): on a healthy chain
+		// the head moves between propose and connect, so the token-keyed cache
+		// misses every slot and a full UTXO re-resolution dominated beacon
+		// connect (300-900ms).
+		loadConflictCache(conflictCacheToken);
+		net.bigtai.server.service.base.ServiceBaseConfirmation.mergeConflictCache(
+				net.bigtai.server.service.base.ServiceBaseConfirmation.loadLatestSweep());
+
+		// Find conflicts in the dependency set.
+		// Bounded per cycle: parse/confirm at most MAX_CONFIRM_PER_CYCLE
+		// referenced blocks (oldest first). Under sustained overload the
+		// unconfirmed backlog — and therefore each beacon's reference list —
+		// grows without limit; materializing ALL referenced blocks as parsed
+		// objects here made peak memory O(lag) and OOM'd the node. Skipped
+		// blocks are simply confirmed by a LATER beacon: every new proposal
+		// sweeps all still-unconfirmed blocks into its own reference set
+		// (SlotService.addAllUnconfirmedBlocks), so nothing is orphaned.
+		HashSet<BlockWrap> allApprovedNewBlocks = new HashSet<>();
+		for (Sha256Hash hash : oldestReferencedBlocks(referrencedBlocks, MAX_CONFIRM_PER_CYCLE, store)) {
+			BlockWrap blockWrap = getBlockWrap(hash, store);
+			if (blockWrap != null) {
+				allApprovedNewBlocks.add(blockWrap);
+			} else {
+				// Never add a null wrap: it used to NPE hasSpentInputs and the
+				// conflict stream below. A block that is unreadable here is
+				// simply confirmed by a later beacon (bounded-confirm design
+				// above); nulls used to appear when a blocksCache miss cached
+				// before the row existed was served forever (see unless on
+				// CacheBlockService.getBlock).
+				logger.debug("referenced block {} unreadable at confirm; left for a later beacon", hash);
+			}
+		}
+
+		// The beacon itself is in hand — never re-read it through the cache for
+		// membership. If the store read comes back null anyway, build the wrap
+		// from the parsed block and the authoritative evaluation row.
+		BlockWrap beaconWrap = getBlockWrap(newChainlengthBlock.getHash(), store);
+		if (beaconWrap == null) {
+			net.bigtai.core.BlockEvaluation eval = store
+					.getBlockEvaluationsByhashs(newChainlengthBlock.getHash());
+			if (eval == null) {
+				eval = net.bigtai.core.BlockEvaluation.buildInitial(newChainlengthBlock);
+			}
+			beaconWrap = new BlockWrap(newChainlengthBlock, eval, networkParameters);
+		}
+		allApprovedNewBlocks.add(beaconWrap);
+
+		// If anything is already spent, remove those blocks and continue
+		// with the rest.  This handles the case where reward blocks are
+		// created faster than UpdateChain processes them — the second reward
+		// block may reference blocks already confirmed by the first.
+		t = System.currentTimeMillis();
+		if (hasSpentInputs(allApprovedNewBlocks, true, store)) {
+			allApprovedNewBlocks.removeIf(bw -> bw.getBlockEvaluation().getChainlength() > 0);
+			if (allApprovedNewBlocks.size() <= 1) return;
+		}
+		perfConflictMs = System.currentTimeMillis() - t;
+		// If any conflicts exist between the current set of
+		// blocks, no-go
+		boolean anyCandidateConflicts = allApprovedNewBlocks.stream().map(BlockWrap::toConflictCandidates)
+				.flatMap(Collection::stream).collect(Collectors.groupingBy(ConflictCandidate::getConflictPoint))
+				.values().stream().anyMatch(l -> l.size() > 1);
+		if (anyCandidateConflicts) {
+			solidityState = SolidityState.getFailState();
+			throw new VerificationException("conflicts exist between the current set of ");
+		}
+
+		// Otherwise, all predecessors exist and were at least
+		// solid > 0, so we should be able to confirm everything
+		t = System.currentTimeMillis();
+		solidifyBlock(newChainlengthBlock, solidityState, true, store);
+		perfSolidifyBlockMs = System.currentTimeMillis() - t;
+
+		confirmBlocksSorted(store, chainlength, allApprovedNewBlocks, new HashSet<>());
+
+		// Record the per-slot marker only after this beacon actually confirmed:
+		// a failed confirm must leave the slot reopenable (see sameSlotGateEntry).
+		if (slotMarkerToRecord != null) {
+			net.bigtai.core.SlotData gateSd = slotDataOf(newChainlengthBlock);
+			if (gateSd != null && gateSd.getSlot() >= 0) {
+				store.savePosState(SLOTMAP_SERVICE, "beacon_" + gateSd.getSlot(),
+						slotMarkerToRecord.getBytes());
+			}
+		}
+		// Record the per-chainlength marker only after this beacon actually
+		// confirmed, for the same reason: a failed confirm must leave the height
+		// reopenable (see sameChainlengthGateEntry).
+		if (chainlenMarkerToRecord != null && chainlength > 0) {
+			store.savePosState(CHAINLENMAP_SERVICE, CHAINLEN_KEY_PREFIX + chainlength,
+					chainlenMarkerToRecord.getBytes());
+		}
+
+		// PoS per-epoch selection state: freeze the just-ended epoch's
+		// active-validator snapshot. This is the PoS-mode replacement for the
+		// identical block in BlockStoreService.confirmDo (which is never reached
+		// because updateChain() runs updateChain(false)). Without it proposer
+		// selection has no validators_ and degrades to each node's live
+		// validator set.
+		processConfirmedPosState(allApprovedNewBlocks, store);
+
+		int referenced = currRewardInfo.getBlocks() == null ? 0 : currRewardInfo.getBlocks().size();
+		long totalMs = System.currentTimeMillis() - perfStart;
+		if (referenced >= PERF_CONNECT_LOG_MIN_REFS || totalMs > 1000) {
+			logger.info(
+					"beacon connect: refs={} chainlength={} requirements={}ms solidify={}ms conflict={}ms "
+							+ "solidifyBlock={}ms total={}ms",
+					referenced, chainlength, perfRequirementsMs, perfSolidifyMs, perfConflictMs, perfSolidifyBlockMs,
+					totalMs);
+		}
+
+	}
+
+	/**
+	 * PoS per-epoch selection state on confirmation: freeze the just-ended
+	 * epoch's active-validator snapshot at the epoch boundary. Called from the
+	 * PoS confirm path because confirmDo is not reached when updateChain runs
+	 * with confirmTimebox=false. Without it proposer selection has no
+	 * validators_ and degrades to each node's live validator set.
+	 */
+	/**
+	 * Diagnostics counters for the PoS selection-state fold (plan
+	 * plan/fix-pos-beacon-forks.md §2). They make a regression in the write path
+	 * observable instead of silently degrading proposer selection to the
+	 * node-local fallbacks.
+	 */
+	private static final java.util.concurrent.atomic.AtomicLong POS_STATE_SNAPSHOTS =
+			new java.util.concurrent.atomic.AtomicLong();
+	private static final java.util.concurrent.atomic.AtomicLong POS_STATE_SLOTDATA_MISSING =
+			new java.util.concurrent.atomic.AtomicLong();
+
+	/** Epoch boundaries where validators_ were (re)computed. */
+	public static long posStateSnapshots() {
+		return POS_STATE_SNAPSHOTS.get();
+	}
+
+	/** Confirmed non-genesis beacons with no SlotData (should stay 0). */
+	public static long posStateSlotDataMissing() {
+		return POS_STATE_SLOTDATA_MISSING.get();
+	}
+
+	private void processConfirmedPosState(java.util.Collection<BlockWrap> blocks, BlockStoreInterface store)
+			throws BlockStoreException {
+		net.bigtai.server.service.SlotService slotService = slotServiceProvider == null ? null
+				: slotServiceProvider.getIfAvailable();
+		if (logger.isDebugEnabled()) {
+			logger.debug("PCC-POS called blocks={} slotService={}", blocks.size(), slotService != null);
+		}
+		if (slotService == null) {
+			return;
+		}
+		java.util.List<Object[]> chainBeacons = new java.util.ArrayList<>();
+		for (BlockWrap b : blocks) {
+			Block blk = b.getBlock();
+			if (blk.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+				continue;
+			}
+			Long chainlength = null;
+			try {
+				RewardInfo ri = new RewardInfo().parseChecked(blk.getTransactions().get(0).getData());
+				if (ri != null) {
+					chainlength = ri.getChainlength();
+				}
+			} catch (Exception e) {
+				logger.warn("Skipping beacon with unparseable reward info {}: {}", blk.getHashAsString(),
+						e.getMessage());
+			}
+			if (chainlength != null) {
+				chainBeacons.add(new Object[] { chainlength, b });
+			}
+		}
+		// Reward-chainlength order so the epoch-boundary beacon (the first
+		// confirmed beacon crossing into the next epoch) is the same chain
+		// position on every node -> identical validators_ snapshot.
+		chainBeacons.sort(java.util.Comparator.comparingLong(o -> (Long) o[0]));
+		for (Object[] entry : chainBeacons) {
+			Block blk = ((BlockWrap) entry[1]).getBlock();
+			long beaconChainlength = (Long) entry[0];
+			net.bigtai.core.SlotData sd = slotDataOf(blk);
+			if (logger.isDebugEnabled()) {
+				logger.debug("PCC-POS beacon={} cl={} slotData={}", blk.getHashAsString(),
+						beaconChainlength, sd != null);
+			}
+			if (sd != null) {
+				long boundaryEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 1;
+				slotService.snapshotValidatorsForEpoch(boundaryEpoch, store,
+						networkParameters.getSlotsPerEpoch());
+				POS_STATE_SNAPSHOTS.incrementAndGet();
+			} else if (beaconChainlength > 0) {
+				// Every non-genesis beacon MUST carry signed SlotData
+				// (verifyBeaconSlotData rejects it otherwise). Reaching
+				// here means the per-epoch selection state was NOT frozen for
+				// this boundary — proposer election would fall back to the
+				// node-local set, so make it loud instead of silent.
+				POS_STATE_SLOTDATA_MISSING.incrementAndGet();
+				logger.warn("Confirmed beacon {} (cl={}) carries no SlotData — "
+						+ "validator snapshot not frozen for its epoch boundary",
+						blk.getHashAsString(), beaconChainlength);
+			}
+		}
+	}
+
+	private net.bigtai.core.SlotData slotDataOf(Block blk) {
+		try {
+			for (Transaction tx : blk.getTransactions()) {
+				if (net.bigtai.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+					return net.bigtai.core.SlotDataCodec.decode(tx);
+				}
+			}
+		} catch (Exception e) {
+			return null;
+		}
+		return null;
+	}
+
+	/** Max referenced blocks parsed+confirmed per beacon-connect cycle. */
+	private static final int MAX_CONFIRM_PER_CYCLE = 40;
+
+	/**
+	 * Oldest-first subset of the referenced blocks, bounded to
+	 * {@code limit} entries. Ordering uses only evaluation rows (cheap);
+	 * blocks with unknown height sort last. Bounds confirm-path memory to
+	 * O(limit) parsed blocks regardless of how far confirmation lags.
+	 */
+	private java.util.List<Sha256Hash> oldestReferencedBlocks(java.util.Set<Sha256Hash> refs, int limit,
+			BlockStoreInterface store) throws BlockStoreException {
+		if (refs.size() <= limit) {
+			return new java.util.ArrayList<>(refs);
+		}
+		java.util.List<Sha256Hash> ordered = new java.util.ArrayList<>(refs);
+		ordered.sort(java.util.Comparator.comparingLong((Sha256Hash h) -> {
+			try {
+				net.bigtai.core.BlockEvaluation e = store.getBlockEvaluationsByhashs(h);
+				return e == null ? Long.MAX_VALUE : e.getInsertTime();
+			} catch (net.bigtai.exception.BlockStoreException ex) {
+				return Long.MAX_VALUE;
+			}
+		}));
+		return ordered.subList(0, limit);
+	}
+
+	/*
+	 * check blocks are in not in chainlength
+	 */
+	private SolidityState checkReferencedBlockRequirements(Block newChainlengthBlock, long cutoffHeight,
+			BlockStoreInterface store) throws BlockStoreException {
+
+		RewardInfo currRewardInfo = new RewardInfo().parseChecked(newChainlengthBlock.getTransactions().get(0).getData());
+
+		for (Sha256Hash hash : currRewardInfo.getBlocks()) {
+			BlockWrap block = getBlockWrap(hash, store);
+			if (block == null)
+				return SolidityState.fromReferenced(hash, true);
+			if (block.getBlock().getHeight() < cutoffHeight)
+				throw new VerificationException("Referenced blocks are below cutoff height.");
+
+			if (cacheBlockService.isTxValidated(hash)) {
+				// Every input of this block was resolved against a local UTXO
+				// when the tx was verified on this node, so its source blocks
+				// existed here and are never pruned while unconfirmed. Skip
+				// the per-required-hash walk — it used to deserialize every
+				// ancestor block and dominated beacon connect under load.
+				continue;
+			}
+
+			Set<Sha256Hash> requiredBlocks = getAllRequiredBlockHashes(block.getBlock());
+			for (Sha256Hash reqHash : requiredBlocks) {
+				// Existence check only: loading the full block here
+				// deserialized megabytes per required hash for no benefit.
+				if (store.getBlockEvaluationsByhashs(reqHash) == null)
+					return SolidityState.from(reqHash, true);
+			}
+		}
+
+		return SolidityState.getSuccessState();
+	}
+
+	private void checkContainsNoRewardBlocks(Block newChainlengthBlock, BlockStoreInterface store)
+			throws BlockStoreException {
+
+		RewardInfo currRewardInfo = new RewardInfo().parseChecked(newChainlengthBlock.getTransactions().get(0).getData());
+		for (Sha256Hash hash : currRewardInfo.getBlocks()) {
+			BlockWrap block = getBlockWrap(hash, store);
+			if (block.getBlock().getBlockType() == BlockType.BLOCKTYPE_BEACON)
+				throw new VerificationException("Reward block referenced block has other reward blocks" + block);
+		}
+	}
+
+	/**
+	 * Computes RewardBuilderResult here for new reward blocks.
+	 * 
+	 */
+	public RewardBuilderResult calcRewardInfo(boolean contractExecute, BlockWrap prevTrunk, BlockWrap prevBranch,
+			Sha256Hash prevRewardHash, long currentTime, Set<Sha256Hash> referenced, BlockStoreInterface store)
+			throws BlockStoreException {
+
+		// Read previous reward block's data
+		long prevChainLength = store.getRewardChainLength(prevRewardHash);
+		// Build transaction for block
+		Transaction tx = new Transaction(networkParameters);
+		// Build the type-specific tx data
+		RewardInfo rewardInfo = new RewardInfo(prevRewardHash, referenced, prevChainLength + 1);
+		tx.setData(rewardInfo.toByteArray());
+		tx.setMemo(new MemoInfo("Reward"));
+		return new RewardBuilderResult(tx);
+	}
+
+	/**
+	 * True when a non-success solidity state means the beacon is merely not yet
+	 * materializable on this node — a missing/unsolid dependency to fetch or wait
+	 * for — so the caller must signal a RETRYABLE
+	 * {@code MissingDependencyException} (keep queued) rather than reject the
+	 * beacon. This covers {@code MissingPredecessor} (directly or indirectly
+	 * missing DAG parent / referenced block) and {@code MissingCalculation}
+	 * (dependency present but not yet solid=2), plus any state that names a
+	 * dependency to fetch. Only a genuine {@code Invalid} (a real consensus
+	 * failure with no dependency to fetch) is non-retryable.
+	 */
+	public static boolean isRetryableMissingDependency(SolidityState solidityState) {
+		return solidityState.getState() != SolidityState.State.Invalid
+				|| solidityState.getMissingDependency() != null;
+	}
+
+	/**
+	 * Called as part of connecting a block when the new block results in a
+	 * different chain having higher total work as longest reward chain.
+	 * 
+	 */
+	/**
+	 * Reward-branch blocks whose reorg was deferred on a missing input, mapped to
+	 * that input. Every later block extending such a branch re-ran the full fork
+	 * choice + reorg probe (~1.4 s) only to defer again on the same hole — on a
+	 * cold replay through an abandoned fork whose input no peer serves, that
+	 * dominated the connect loop.
+	 */
+	private static final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Sha256Hash> branchAwaiting =
+			new java.util.concurrent.ConcurrentHashMap<>();
+	private static final int BRANCH_AWAITING_MAX = 65_536;
+
+	static void clearBranchAwaiting() {
+		branchAwaiting.clear();
+	}
+
+	private void markBranchAwaiting(Block head, Block winning, Sha256Hash missing) {
+		if (branchAwaiting.size() >= BRANCH_AWAITING_MAX) {
+			branchAwaiting.clear();
+		}
+		branchAwaiting.put(winning.getHash(), missing);
+		branchAwaiting.put(head.getHash(), missing);
+	}
+
+	/**
+	 * True when {@code block} extends a reward branch whose reorg is known to be
+	 * blocked on an input that is still absent: fork choice would defer again.
+	 * Re-arms (returns false) as soon as the missing input is stored.
+	 */
+	public boolean branchAwaitsMissingInput(Block block, BlockStoreInterface store) {
+		if (branchAwaiting.isEmpty()) {
+			return false;
+		}
+		try {
+			// Walk the unconfirmed branch back to a marked block; siblings that took
+			// the no-reorg path were never marked themselves.
+			java.util.List<Sha256Hash> walked = new java.util.ArrayList<>();
+			Sha256Hash cursor = block.getHash();
+			Sha256Hash missing = null;
+			for (int i = 0; i < 256 && cursor != null; i++) {
+				missing = branchAwaiting.get(cursor);
+				if (missing != null || store.getRewardConfirmed(cursor)) {
+					break;
+				}
+				Block b = cursor.equals(block.getHash()) ? block : store.get(cursor);
+				if (b == null) {
+					break;
+				}
+				walked.add(cursor);
+				cursor = getRewardInfo(b).getPrevRewardHash();
+			}
+			if (missing == null) {
+				return false;
+			}
+			if (store.get(missing) != null) {
+				final Sha256Hash arrived = missing;
+				branchAwaiting.values().removeIf(arrived::equals);
+				return false;
+			}
+			for (Sha256Hash h : walked) {
+				branchAwaiting.put(h, missing);
+			}
+			return true;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	public void handleNewBestChain(Block newChainHead, BlockStoreInterface store)
+			throws BlockStoreException, VerificationException {
+		handleNewBestChain(newChainHead, store, null);
+	}
+
+	/**
+	 * @param prewarmWorkerStores optional extra store connections (opened and
+	 *        closed by the caller) used to fan beacon-crypto verification out
+	 *        across cores before the serial walk; {@code null} keeps the fully
+	 *        serial path.
+	 */
+	public Sha256Hash handleNewBestChain(Block newChainHead, BlockStoreInterface store,
+			java.util.List<BlockStoreInterface> prewarmWorkerStores)
+			throws BlockStoreException, VerificationException {
+		// Election-state divergence recovery. While adopting a winning branch,
+		// this node's frozen election state (validators_) may differ from the
+		// winner's, so beacons that are authentic under a local deposit can fail
+		// the strict locally-elected-proposer check. The reorg is the only thing
+		// that can rebuild that state, so relax the check for the duration of the
+		// adoption (probe + unwind + reconnect) instead of deadlocking.
+		ServiceBaseCheck.setReorgElectionLenient(true);
+		try {
+			return handleNewBestChainInternal(newChainHead, store, prewarmWorkerStores);
+		} finally {
+			ServiceBaseCheck.setReorgElectionLenient(false);
+		}
+	}
+
+	private Sha256Hash handleNewBestChainInternal(Block newChainHead, BlockStoreInterface store,
+			java.util.List<BlockStoreInterface> prewarmWorkerStores)
+			throws BlockStoreException, VerificationException {
+		// Set when the chosen winning branch fails reward verification: the
+		// caller quarantines it from fork choice so this reorg is not retried
+		// forever against an unconfirmable sibling (GhostService.rejectBlock).
+		Sha256Hash rejected = null;
+		// checkState(lock.isHeldByCurrentThread());
+		// This chain has overtaken the one we currently believe is best.
+		// Reorganize is required.
+		//
+		// Firstly, calculate the block at which the chain diverged. We only
+		// need to examine the
+		// chain from beyond this block to find differences.
+		Block head = getChainHead(store);
+		final Block splitPoint = findSplit(newChainHead, head, store);
+		if (splitPoint == null) {
+			logger.info(" splitPoint is null, the chain ist not complete: {} ", newChainHead);
+			return null;
+		}
+		// NO-OP REORG GUARD.
+		// findSplit returns a block that is an ancestor-or-self of newChainHead.
+		// When it returns newChainHead itself, the "winning" branch is ALREADY
+		// the confirmed chain: either the caller's haveNewBestChain decision
+		// went stale while another chain driver (pos-chain-driver vs. the cold
+		// pre-sync worker) connected it, or the incoming block is an ancestor of
+		// the current tip. getPartialChain's strict "higher > lower"
+		// precondition below would then compare a block against itself and abort
+		// with IllegalArgumentException "higher and lower are reversed"
+		// (observed ~400x/hour on social-eu2 during catch-up, aborting
+		// connectRewardBlock before anything was unwound). Nothing to unwind and
+		// nothing to reconnect, so report "no reorg" exactly like the
+		// splitPoint==null path above.
+		if (splitPoint.getHash().equals(newChainHead.getHash())) {
+			logger.info("reorg no-op: split point {} is already the confirmed chain tip; nothing to unwind",
+					newChainHead.getHash());
+			return null;
+		}
+
+		logger.info("Re-organize after split at height {}", splitPoint.getHeight());
+		// MONOTONE FINALITY GUARD: never unwind chain history BELOW the
+		// highest LIVE finalized checkpoint. resetChainlengthSolid + unconfirm
+		// on a finalized block zeroes its reward-chain row, which (a) violates
+		// "once finalized, never reverted" and (b) makes the advertised
+		// finalizedChainLength collapse to 0 even though an older finality is
+		// perfectly intact. A conflicting-finality reorg must go through the
+		// gated sibling-fork reconciliation instead.
+		//
+		// A split exactly AT the finalized checkpoint is safe and must be
+		// allowed: getPartialChain(head, splitPoint) includes the head and each
+		// block down to (but NOT including) the split point, so the finalized
+		// block itself is never reset — only unfinalized descendants of the
+		// losing branch are. Refusing splitCl == finLen pinned a node whose
+		// local justified checkpoint sat on the losing branch at the shared
+		// finalized block (2026-09-26 L0); the material-lead convergence could
+		// decide but never execute. Only splitCl < finLen actually unwinds
+		// finalized history.
+		//
+		// SCALE: the split MUST be measured in reward-chainlength units, the
+		// same scale as finLen and the same scale the unwind below operates on
+		// (it resets txreward rows by claimed chainlength). Block.getHeight()
+		// is the DAG height, which lags the chainlength whenever beacons build
+		// on stale DAG tips — comparing it against finLen misfires: a reorg
+		// splitting ABOVE finality in reward terms is refused when the split
+		// block's DAG height happens to sit at/below finLen, freezing the
+		// canonical chain while the winning branch grows unconfirmable
+		// (observed on prod L0: reward-split at cl 2272, DAG height 2263,
+		// finLen 2264 — every reorg refused, chain stalled with a 150-block
+		// unconfirmed branch).
+		try {
+			net.bigtai.server.service.CasperService casper =
+					casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null;
+			net.bigtai.server.service.CasperService.Checkpoint fin =
+					casper != null ? casper.getLastFinalizedCheckpoint(store) : null;
+			if (fin != null) {
+				long finLen = store.getRewardChainLength(fin.getBlockHash());
+				long splitCl;
+				try {
+					splitCl = getExecuteChainlength(splitPoint);
+				} catch (RuntimeException e) {
+					// Non-beacon split carries no RewardInfo: fall back to the
+					// legacy DAG-height scale (fail-closed direction).
+					splitCl = splitPoint.getHeight();
+				}
+				if (finLen > 0 && splitCl < finLen) {
+					logger.warn("Reorg REFUSED: reward-split at cl {} would unwind finalized checkpoint epoch={} "
+							+ "(block {}, cl={})", splitCl, fin.getEpoch(), fin.getBlockHash(), finLen);
+					return null;
+				}
+			}
+		} catch (Exception e) {
+			logger.debug("monotone-finality guard skipped: {}", e.getMessage());
+		}
+		logger.info("Old chain head: \n {}", head);
+		logger.info("New chain head: \n {}", newChainHead);
+		logger.info("Split at block: \n {}", splitPoint);
+		// Then build a list of all blocks in the old part of the chain and the
+		// new part.
+		LinkedList<Block> oldBlocks = new LinkedList<>();
+		if (!head.getHash().equals(splitPoint.getHash())) {
+			oldBlocks = getPartialChain(head, splitPoint, store);
+		}
+		final LinkedList<Block> newBlocks = getPartialChain(newChainHead, splitPoint, store);
+		// MATERIALIZE-BEFORE-UNWIND GUARD.
+		//
+		// The unwind below resets the old chain's chainlength rows
+		// (resetChainlengthSolid + unconfirmBlocks) and THEN reconnects the
+		// winning chain via verifyRewardChainConfirmReferenced. If a winning
+		// beacon's required inputs (its prevRewardHash, its referenced blocks,
+		// or the outpoint blocks its txs spend) are NOT yet present locally —
+		// the concurrent-proposer / sync race — the reconnect throws AFTER the
+		// unwind is committed and the node's confirmed chain collapses to ~0.
+		// That is the observed live wedge: a node on a minority fork whose
+		// GhostService adoption fires, handleNewBestChain unwinds, the reconnect
+		// hits a missing block, the chain resets to genesis, and the node can
+		// never catch up or adopt the peers' later finalized checkpoint.
+		//
+		// Fix: BEFORE unwinding any old block, verify every winning block's
+		// required inputs are present in the local store. This is a pure
+		// PRESENCE check (getAllRequiredBlockHashes) — NOT a solidity-inheritance
+		// check, so legitimate chain reorgs whose new blocks reference each other
+		// (all present in the store) are NOT deferred. A missing input defers the
+		// reorg: the node keeps its current best chain, the periodic sync loop
+		// fetches the missing winner inputs, and a later slot retries the reorg.
+		// We never unwind into a hole.
+		for (Block winning : newBlocks) {
+			if (winning.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters).getHash())) {
+				continue;
+			}
+			try {
+				// DAG parents (trunk/branch) are NOT part of
+				// getAllRequiredBlockHashes for a beacon, but they are equally
+				// required to reconnect it: a winning beacon whose DAG parent is
+				// absent is not connectable, and unwinding for it collapses the
+				// confirmed chain to ~0 (NodeWedgeReorgIT). Defer instead.
+				if (store.get(winning.getPrevBlockHash()) == null
+						|| store.get(winning.getPrevBranchBlockHash()) == null) {
+					logger.warn("Reorg deferred: winning block {} DAG parent not yet local; "
+							+ "keeping current chain until sync delivers it", winning.getHash());
+					markBranchAwaiting(newChainHead, winning,
+							store.get(winning.getPrevBlockHash()) == null ? winning.getPrevBlockHash()
+									: winning.getPrevBranchBlockHash());
+					return null;
+				}
+				for (Sha256Hash required : getAllRequiredBlockHashes(winning, true)) {
+					if (store.get(required) == null) {
+						logger.warn("Reorg deferred: winning block {} requires {} which is not yet local; "
+								+ "keeping current chain until sync delivers it", winning.getHash(), required);
+						markBranchAwaiting(newChainHead, winning, required);
+						return null;
+					}
+				}
+			} catch (Exception e) {
+				// Unparseable reward info / unusual block: let the normal
+				// reconnect path handle it rather than pre-empting here.
+				logger.debug("Reorg materialize probe skipped for {}: {}", winning.getHash(), e.getMessage());
+			}
+		}
+		logger.debug("Reorg proceeding: winning chain ({}) inputs fully local", newBlocks.size());
+		fireReconnectHook("materialize-probe-pass");
+		// UNSOLID-WINNER DEFERRAL. The presence probe above only checks the
+		// winning blocks EXIST locally — not that they are solid. A winner
+		// whose dependency is present but not yet solid (MissingCalculation)
+		// is VALID and connects once the dependency solidifies; unwinding for
+		// it now would collapse the confirmed chain and then fail the
+		// reconnect. Defer instead: keep the current chain, let sync/solidify
+		// finish, retry on a later slot. Genuine Invalid states still proceed
+		// to the unwind+reconnect below (and then to quarantine).
+		for (Block winning : newBlocks) {
+			if (winning.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters).getHash())) {
+				continue;
+			}
+			try {
+				SolidityState st = new ServiceBaseCheck(serverConfiguration, networkParameters,
+						cacheBlockService, jsonmapper).checkSolidity(winning, false, store, false);
+				if (st != null && st.notSuccessState() && isRetryableMissingDependency(st)) {
+					logger.warn("Reorg deferred: winning block {} not yet solid ({}); "
+							+ "keeping current chain until sync solidifies it", winning.getHash(), st);
+					fireReconnectHook("deferred-unsolid:" + winning.getHash().toString());
+					return null;
+				}
+			} catch (Exception e) {
+				logger.debug("Reorg solidity probe skipped for {}: {}", winning.getHash(), e.getMessage());
+			}
+		}
+		// Parallel crypto pre-verification of the incoming beacons: proposer and
+		// attestation PQ signatures dominate catch-up reorgs serially. Fan them
+		// out first so the serial walk below reads memoized results instead.
+		try {
+			if (prewarmWorkerStores != null && !prewarmWorkerStores.isEmpty()) {
+				new net.bigtai.server.service.base.ServiceBaseCheck(serverConfiguration, networkParameters,
+						cacheBlockService, jsonmapper)
+						.prewarmBeaconCrypto(newBlocks, prewarmWorkerStores);
+			}
+		} catch (Exception e) {
+			logger.debug("crypto prewarm skipped: {}", e.getMessage());
+		} finally {
+			// Prewarm stores are only needed for the fan-out above. The serial
+			// walk below uses the main `store`. Holding the extras across a
+			// multi-minute reconnect trips Hikari leak detection (5 min) even
+			// though the caller would close them later — release them now.
+			if (prewarmWorkerStores != null) {
+				for (BlockStoreInterface s : prewarmWorkerStores) {
+					try {
+						s.close();
+					} catch (Exception ignore) {
+					}
+				}
+				prewarmWorkerStores.clear();
+			}
+		}
+		// SAME-SLOT PRE-UNWIND DEFERRAL.
+		//
+		// sameSlotGateEntry throws when the winning chain contains a beacon
+		// whose same-slot marker is confirmed and lower-hashed — but that
+		// throw is only safe BEFORE the unwind (fresh connect → quarantine,
+		// chain intact). Thrown mid-reconnect it fires AFTER the unwind
+		// committed, leaving the confirmed chain collapsed until the periodic
+		// sync loop re-materializes it (observed: "Reorg reconnect failed ...
+		// after unwinding old chain").
+		//
+		// Pre-empt it here, following the materialize/unsolid defer pattern:
+		// if a winning beacon loses its slot to a marker the unwind will NOT
+		// remove (marker not on the old chain path — an orphaned confirmed
+		// sibling), defer the whole reorg: keep the current chain, retry on a
+		// later slot once the marker goes stale. If the marker IS on the old
+		// chain (oldBlocks), the unwind unconfirms it and the stale-marker
+		// rule reopens the slot — no deferral needed. A winning beacon that
+		// supersedes (higher hash) proceeds; the gate unconfirms the marker
+		// in-batch.
+		{
+			java.util.Set<Sha256Hash> oldHashes = new java.util.HashSet<>();
+			for (Block oldB : oldBlocks) {
+				oldHashes.add(oldB.getHash());
+			}
+			for (Block winning : newBlocks) {
+				if (winning.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters).getHash())) {
+					continue;
+				}
+				net.bigtai.core.SlotData wsd = slotDataOf(winning);
+				if (wsd == null || wsd.getSlot() < 0) {
+					continue;
+				}
+				byte[] raw = store.getPosState(SLOTMAP_SERVICE, "beacon_" + wsd.getSlot());
+				if (raw == null || raw.length == 0) {
+					continue;
+				}
+				Sha256Hash marker = Sha256Hash.wrap(raw);
+				if (marker.equals(winning.getHash())) {
+					continue; // this very block is the marker — idempotent
+				}
+				if (!store.getRewardConfirmed(marker)) {
+					continue; // stale/unconfirmed marker — slot reopens at the gate
+					// (confirmed flag, not chainlength: unconfirm leaves
+					// txreward.chainlength intact, so getRewardChainLength >= 0
+					// is not a confirmation test after a reorg rewind)
+				}
+				if (oldHashes.contains(marker)) {
+					continue; // the unwind below unconfirms it — stale rule applies
+				}
+				if (winning.getHash().toString().compareTo(marker.toString()) < 0) {
+					logger.warn("Reorg deferred: winning beacon {} loses slot {} to confirmed marker {} "
+							+ "outside the unwind set; keeping current chain until the marker goes stale",
+							winning.getHash(), wsd.getSlot(), marker);
+					fireReconnectHook("deferred-same-slot:" + winning.getHash().toString());
+					return null;
+				}
+				// winning > marker: gate supersedes the marker in-batch — safe.
+			}
+			// SAME-CHAINLENGTH PRE-UNWIND DEFERRAL (mirror of the same-slot block
+			// above). A winning beacon whose reward height already has a confirmed
+			// marker OUTSIDE the unwind set cannot record: sameChainlengthGateEntry
+			// would throw after the unwind committed and collapse the confirmed
+			// chain. Defer the reorg instead and let the stale-marker rule reopen
+			// the height once the marker goes stale. A marker on the old chain
+			// (oldBlocks) is unconfirmed by the unwind, so the height reopens and
+			// no deferral is needed.
+			for (Block winning : newBlocks) {
+				if (winning.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters).getHash())) {
+					continue;
+				}
+				net.bigtai.core.RewardInfo wri = getRewardInfo(winning);
+				long wcl = wri != null ? wri.getChainlength() : -1L;
+				if (wcl <= 0) {
+					continue;
+				}
+				byte[] craw = store.getPosState(CHAINLENMAP_SERVICE, CHAINLEN_KEY_PREFIX + wcl);
+				if (craw == null || craw.length == 0) {
+					continue;
+				}
+				Sha256Hash clMarker = Sha256Hash.wrap(craw);
+				if (clMarker.equals(winning.getHash())) {
+					continue; // this very block is the marker — idempotent
+				}
+				if (!store.getRewardConfirmed(clMarker)) {
+					continue; // stale/unconfirmed marker — height reopens at the gate
+				}
+				if (oldHashes.contains(clMarker)) {
+					continue; // the unwind below unconfirms it — stale rule applies
+				}
+				if (winning.getHash().toString().compareTo(clMarker.toString()) < 0) {
+					logger.warn("Reorg deferred: winning beacon {} loses chainlength {} to confirmed marker {} "
+							+ "outside the unwind set; keeping current chain until the marker goes stale",
+							winning.getHash(), wcl, clMarker);
+					fireReconnectHook("deferred-same-chainlength:" + winning.getHash().toString());
+					return null;
+				}
+				// winning > marker: gate supersedes the marker in-batch — safe.
+			}
+		}
+		// Disconnect each block in the previous best chain that is no
+		// longer in the new best chain from last to begin
+		oldBlocks.sort(Comparator.comparingLong((Block w) -> w.getHeight()));
+		fireReconnectHook("unwind-start");
+		for (Block oldBlock : oldBlocks) {
+			// Sanity check:
+			if (!oldBlock.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters ).getHash())) {
+				// Unset the chainlength (Chain length) of this one
+				long chainlength = getRewardInfo(oldBlock).getChainlength();
+				List<Sha256Hash> blocksInChainlengthInterval = getBlocksInChainlengthInterval(chainlength,
+						chainlength, store);
+				// all conflicts to this chainlength will reset to initial
+				store.resetChainlengthSolid(chainlength);
+				// Unconfirm anything in chainlength
+				unconfirmBlocks(store, blocksInChainlengthInterval);
+			}
+			// store.commitDatabaseBatchWrite();
+			// store.beginDatabaseBatchWrite();
+		}
+		Block cursor = null;
+		// Walk in ascending chronological order.
+		try {
+			for (Iterator<Block> it = newBlocks.descendingIterator(); it.hasNext();) {
+				cursor = it.next();
+				fireReconnectHook("reconnect-block");
+				verifyRewardChainConfirmReferenced(cursor, store);
+				// if we build a chain longer than head, do a commit, even it may be
+				// failed after this.
+				if (getRewardInfo(cursor).getChainlength() > getRewardInfo(head).getChainlength()) {
+					store.commitDatabaseBatchWrite();
+					store.beginDatabaseBatchWrite();
+				}
+			}
+		} catch (Throwable t) {
+			// RECONNECT-FAILURE RECOVERY. The unwind above already reset the old
+			// chain's chainlength rows; if confirming a new-chain block now throws
+			// (missing/invalid referenced block, intra-chain conflict), the node
+			// would be left with a collapsed confirmed chain (~0) — the live wedge:
+			// a node that fell behind, reconciled to the majority branch, then had
+			// handleNewBestChain unwind its fork and fail to reconnect, resetting
+			// it to genesis where it could never catch up or adopt the peers'
+			// later finalized checkpoint.
+			//
+			// Recovery: log loudly. The independent periodic sync loop
+			// (SyncBlockService.startSingleProcessDo, runs every ~50 s) will pull
+			// the winning chain from the peers and a later slot's
+			// handleNewBestChain retries the reorg cleanly — the node must not
+			// silently sit at ~0. The key improvement over the old code: this
+			// failure is now OBSERVED and recoverable, not a silent collapse.
+			logger.warn("Reorg reconnect failed at {} after unwinding old chain; the periodic sync loop "
+					+ "will re-materialize the winning chain and retry the reorg. Do not restart with a "
+					+ "collapsed chain: {}",
+					cursor == null ? "?" : cursor.getHash(),
+					String.valueOf(t.getMessage()).replace('\n', ' '), t);
+			fireReconnectHook(
+					"reconnect-failed:" + (cursor == null ? "?" : cursor.getHash().toString()));
+		// A verification failure means the CHOSEN winner is invalid and can
+		// never connect. Hand it back so the caller quarantines it from fork
+		// choice; otherwise GHOST re-selects the same block every tick and
+		// never adopts the valid sibling (the live order-chain wedge).
+		//
+		// Retryable failures (MissingDependencyException: the winner is VALID
+		// but a dependency is missing or not yet solid) must NEVER be handed
+		// back: the caller quarantines whatever is returned, and quarantining
+		// a merely-unsolid winner permanently wedges the node behind a beacon
+		// the rest of the mesh already confirmed (observed L0: stuck at cl
+		// 50484 with winning beacon solid=1 while peers had solid=2). The
+		// queue wrapper keeps retryable winners queued and re-materializes
+		// them; quarantine is reserved for genuine consensus failures.
+		if (t instanceof VerificationException
+				&& !(t instanceof net.bigtai.exception.VerificationException.MissingDependencyException)) {
+			rejected = cursor != null ? cursor.getHash() : newChainHead.getHash();
+		}
+		}
+
+		// Update the pointer to the best known block.
+		// setChainHead(storedNewHead);
+		return rejected;
+	}
+
+	private void unconfirmBlocks(BlockStoreInterface store, List<Sha256Hash> blocksInChainlengthInterval)
+			throws BlockStoreException {
+		HashSet<BlockWrap> blocksToRemoveBlocks = new HashSet<>();
+		for (Sha256Hash b : blocksInChainlengthInterval) {
+			BlockWrap bw = getBlockWrap(b, store);
+			if (bw != null) {
+				blocksToRemoveBlocks.add(bw);
+			}
+		}
+		unconfirmBlocksSorted(store, blocksToRemoveBlocks, new HashSet<>());
+		// Dropped by reorg: mark transactions as DROPPED and put them back into
+		// the mempool so they retry on the winner chain. Status writes use the
+		// same store/connection as the reorg to avoid cross-connection lock
+		// contention with the in-flight batch write.
+		for (BlockWrap bw : blocksToRemoveBlocks) {
+			try {
+				TransactionStatusRecord.markBlock(store, bw.getBlock(), TransactionStatus.DROPPED, null,
+						networkParameters);
+			} catch (Exception e) {
+				logger.debug("Failed to record DROPPED status for block {}: {}", bw.getBlockHash(), e.getMessage());
+			}
+			reMempool(bw.getBlock(), store);
+		}
+	}
+
+	private void reMempool(Block block, BlockStoreInterface store) {
+		MempoolService pool = mempool();
+		if (pool == null || block.getTransactions() == null) {
+			return;
+		}
+		for (Transaction tx : block.getTransactions()) {
+			if (tx.isCoinBase() || tx.getInputs() == null || tx.getInputs().isEmpty()) {
+				continue;
+			}
+			try {
+				// reSubmit (not submitTransaction): this is recovery, not a
+				// client retry. The tx must bypass the seenTxIds dedup, its own
+				// outpoint guard must be released, and fee-relaxed verification
+				// lets whole-UTXO locks the chain already accepted re-enter.
+				pool.reSubmit(tx, store);
+				TransactionStatusRecord.mark(store, tx, TransactionStatus.MEMPOOL, null, null, networkParameters);
+			} catch (Exception e) {
+				logger.debug("re-mempool failed for tx {}: {}", tx.getHash(), e.getMessage());
+			}
+		}
+	}
+
+	private Block getChainHead(BlockStoreInterface store) throws BlockStoreException {
+		return store.get(cacheBlockService.getMaxConfirmedReward(store).getBlockHash());
+	}
+
+}

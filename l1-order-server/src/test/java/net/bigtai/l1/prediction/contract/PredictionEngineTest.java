@@ -1,0 +1,502 @@
+package net.bigtai.l1.prediction.contract;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.TreeMap;
+
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.l1.prediction.contract.PredictionContractExecutor.Event;
+
+/**
+ * Unit tests for the prediction-market state machine: conservation of the
+ * vault invariant (design doc §3.4), the resolver/dispute ladder (§3.3), the
+ * staked optimistic oracle (phase 4) and multi-outcome complete sets (phase 5).
+ * Events are driven directly with their UTXO-burn amounts, which is what the
+ * executor computes from blocks before applying.
+ */
+public class PredictionEngineTest {
+
+    private static final BigInteger S = new BigInteger("1000");
+    private static final String COLL = "coll-token";
+    private static final String YES = "yes-token";
+    private static final String NO = "no-token";
+    private static final String A = "a-token";
+    private static final String B = "b-token";
+    private static final String ALICE = "alice";
+    private static final String BOB = "bob";
+    private static final String R1 = "resolver1";
+    private static final String R2 = "resolver2";
+    private static final String R3 = "resolver3";
+
+    private final PredictionContractExecutor executor = new PredictionContractExecutor();
+    private final PredictionConfig cfg = new PredictionConfig("contract-1", S, COLL, YES, NO, "question?", 1000, 100,
+            500, BigInteger.TEN, List.of(R1, R2, R3), 2);
+    private final PredictionConfig multiCfg = new PredictionConfig("contract-3", S, COLL, List.of(YES, A, B),
+            "multi?", 1000, 100, 500, BigInteger.TEN, List.of(R1, R2, R3), 2, false, BigInteger.TEN, 60);
+    private final PredictionState state = PredictionState.fresh();
+    private final TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
+
+    private Event event(String id, String beneficiary, String action, String outcome, long time) {
+        Event e = new Event();
+        e.blockHash = Sha256Hash.of(id.getBytes(StandardCharsets.UTF_8));
+        e.beneficiary = beneficiary;
+        e.action = action;
+        e.outcome = outcome;
+        e.blockTimeSec = time;
+        return e;
+    }
+
+    private static void burn(Event e, String token, String amount) {
+        BigInteger v = new BigInteger(amount);
+        if (COLL.equals(token)) e.burnCollateral = e.burnCollateral.add(v);
+        else e.burns.merge(token, v, BigInteger::add);
+    }
+
+    private Event burning(String id, String beneficiary, String action, String outcome, long time, String token,
+            String amount) {
+        Event e = event(id, beneficiary, action, outcome, time);
+        burn(e, token, amount);
+        return e;
+    }
+
+    private void apply(Event e, long now) {
+        executor.applyEvent(state, cfg, e, payouts, now);
+    }
+
+    private final PredictionConfig stakedCfg = new PredictionConfig("contract-2", S, COLL, YES, NO, "staked?", 1000,
+            100, 500, BigInteger.TEN, List.of(), 1, true, BigInteger.TEN, 60);
+
+    private void applyStaked(Event e, long now) {
+        executor.applyEvent(state, stakedCfg, e, payouts, now);
+    }
+
+    private void livenessStaked(long now) {
+        executor.applyLiveness(state, stakedCfg, now, payouts);
+    }
+
+    private Event createEvent(String id) {
+        Event c = event(id, ALICE, "create", "", 1);
+        burn(c, YES, "1000");
+        burn(c, NO, "1000");
+        return c;
+    }
+
+    private void stakedCreate() {
+        applyStaked(createEvent("create"), 1);
+        assertTrue(state.initialized);
+    }
+
+    private BigInteger payoutOf(String beneficiary, String token) {
+        return payouts.getOrDefault(beneficiary, new TreeMap<>()).getOrDefault(token, BigInteger.ZERO);
+    }
+
+    @Test
+    public void createSplitMergeKeepsConservation() {
+        apply(createEvent("create"), 1);
+        assertTrue(state.initialized);
+        assertEquals(S, state.vault(YES));
+        assertEquals(S, state.vault(NO));
+        assertEquals(BigInteger.ZERO, state.vaultCollateral);
+        state.checkConservation(cfg);
+
+        apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+        assertEquals(new BigInteger("900"), state.vault(YES));
+        assertEquals(new BigInteger("900"), state.vault(NO));
+        assertEquals(new BigInteger("100"), state.vaultCollateral);
+        assertEquals(new BigInteger("100"), payoutOf(BOB, YES));
+        assertEquals(new BigInteger("100"), payoutOf(BOB, NO));
+        state.checkConservation(cfg);
+
+        Event m = burning("merge", BOB, "merge", "", 3, YES, "40");
+        burn(m, NO, "40");
+        apply(m, 3);
+        assertEquals(new BigInteger("940"), state.vault(YES));
+        assertEquals(new BigInteger("60"), state.vaultCollateral);
+        assertEquals(new BigInteger("40"), payoutOf(BOB, COLL));
+        state.checkConservation(cfg);
+    }
+
+    @Test
+    public void resolveQuorumFinalizesAndRedeemPaysWinner() {
+        apply(createEvent("create"), 1);
+        apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+
+        apply(event("r1", R1, "resolve", "yes", 1001), 1001);
+        assertFalse(PredictionState.PENDING.equals(state.status));
+        apply(event("r2", R2, "resolve", "yes", 1002), 1002);
+        assertTrue(PredictionState.PENDING.equals(state.status));
+        assertEquals(1102, state.disputeDeadlineSec);
+
+        executor.applyLiveness(state, cfg, 1101);
+        assertTrue(PredictionState.PENDING.equals(state.status));
+        executor.applyLiveness(state, cfg, 1102);
+        assertTrue(PredictionState.FINAL.equals(state.status));
+        assertEquals(YES, state.outcome);
+
+        apply(burning("redeem", BOB, "redeem", "", 1103, YES, "30"), 1103);
+        assertEquals(new BigInteger("30"), payoutOf(BOB, COLL));
+        assertEquals(new BigInteger("70"), state.vaultCollateral);
+        state.checkConservation(cfg);
+    }
+
+    @Test
+    public void disputeSlashesBondAndReopensResolution() {
+        apply(createEvent("create"), 1);
+        apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+        apply(event("r1", R1, "resolve", "yes", 1001), 1001);
+        apply(event("r2", R2, "resolve", "yes", 1002), 1002);
+        assertTrue(PredictionState.PENDING.equals(state.status));
+
+        apply(burning("dispute", ALICE, "dispute", "no", 1050, COLL, "10"), 1050);
+        assertEquals(1, state.disputes);
+        assertTrue(PredictionState.OPEN.equals(state.status));
+        assertTrue(state.votes.isEmpty());
+        // bond of 10 split across 3 resolvers: 3 each, remainder 1 burned
+        assertEquals(new BigInteger("3"), payoutOf(R1, COLL));
+        assertEquals(new BigInteger("3"), payoutOf(R2, COLL));
+        assertEquals(new BigInteger("3"), payoutOf(R3, COLL));
+
+        apply(event("r1b", R1, "resolve", "no", 1060), 1060);
+        apply(event("r2b", R2, "resolve", "no", 1061), 1061);
+        assertTrue(PredictionState.PENDING.equals(state.status));
+        executor.applyLiveness(state, cfg, 1161);
+        assertTrue(PredictionState.FINAL.equals(state.status));
+        assertEquals(NO, state.outcome);
+
+        apply(burning("redeem", BOB, "redeem", "", 1200, NO, "50"), 1200);
+        assertEquals(new BigInteger("50"), payoutOf(BOB, COLL));
+        state.checkConservation(cfg);
+    }
+
+    @Test
+    public void autoInvalidRedeemsCompleteSets() {
+        apply(createEvent("create"), 1);
+        apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+
+        executor.applyLiveness(state, cfg, 1500);
+        assertTrue(PredictionState.FINAL.equals(state.status));
+        assertEquals("invalid", state.outcome);
+
+        // complete set: burn 40 YES + 40 NO -> 40 collateral
+        Event r = burning("redeem", BOB, "redeem", "", 1501, YES, "40");
+        burn(r, NO, "40");
+        apply(r, 1501);
+        assertEquals(new BigInteger("40"), payoutOf(BOB, COLL));
+        state.checkConservation(cfg);
+
+        // unmatched remainder: min(YES, NO) only
+        Event r2 = burning("redeem2", ALICE, "redeem", "", 1502, YES, "25");
+        burn(r2, NO, "15");
+        apply(r2, 1502);
+        assertEquals(new BigInteger("15"), payoutOf(ALICE, COLL));
+        state.checkConservation(cfg);
+    }
+
+    @Test
+    public void guardsRejectInvalidTransitions() {
+        // split before create is a no-op
+        apply(burning("split0", BOB, "split", "", 1, COLL, "50"), 1);
+        assertFalse(state.initialized);
+        assertTrue(payouts.isEmpty());
+
+        apply(createEvent("create"), 1);
+
+        // double create ignored
+        apply(createEvent("create2"), 2);
+        assertEquals(S, state.vault(YES));
+
+        // split above vault stock ignored
+        apply(burning("split-big", BOB, "split", "", 3, COLL, "1001"), 3);
+        assertEquals(S, state.vault(YES));
+
+        // merge with mismatched sides ignored
+        Event mm = burning("merge-bad", BOB, "merge", "", 4, YES, "10");
+        burn(mm, NO, "9");
+        apply(mm, 4);
+        assertEquals(S, state.vault(YES));
+
+        // resolve before resolutionTime ignored
+        apply(event("early", R1, "resolve", "yes", 999), 999);
+        assertTrue(state.votes.isEmpty());
+
+        // non-committee resolve ignored
+        apply(event("stranger", BOB, "resolve", "yes", 1001), 1001);
+        assertTrue(state.votes.isEmpty());
+
+        // redeem before FINAL ignored
+        apply(burning("early-redeem", BOB, "redeem", "", 1002, YES, "10"), 1002);
+        assertEquals(BigInteger.ZERO, payoutOf(BOB, COLL));
+    }
+
+    @Test
+    public void checkpointRoundTrips() {
+        apply(createEvent("create"), 1);
+        apply(burning("split", BOB, "split", "", 2, COLL, "123"), 2);
+        apply(event("r1", R1, "resolve", "no", 1001), 1001);
+
+        PredictionState back = PredictionState.fromBytes(state.toBytes());
+        assertEquals(state.initialized, back.initialized);
+        assertEquals(state.status, back.status);
+        assertEquals(state.outcome, back.outcome);
+        assertEquals(state.vault(YES), back.vault(YES));
+        assertEquals(state.vault(NO), back.vault(NO));
+        assertEquals(state.vaultCollateral, back.vaultCollateral);
+        assertEquals(state.redeemed(YES), back.redeemed(YES));
+        assertEquals(state.redeemed(NO), back.redeemed(NO));
+        assertEquals(state.votes, back.votes);
+        assertEquals(state.disputeDeadlineSec, back.disputeDeadlineSec);
+        back.checkConservation(cfg);
+    }
+
+    @Test
+    public void oddAmountsNeverCreateValue() {
+        apply(createEvent("create"), 1);
+        String[] amounts = { "33", "7", "1", "101", "2" };
+        for (int i = 0; i < amounts.length; i++) {
+            apply(burning("split" + i, BOB, "split", "", 10 + i, COLL, amounts[i]), 10 + i);
+            state.checkConservation(cfg);
+        }
+        assertEquals(new BigInteger("144"), state.vaultCollateral);
+        // vault stock never went negative and payouts match the burns exactly
+        assertEquals(new BigInteger("144"), payoutOf(BOB, YES));
+        assertEquals(new BigInteger("144"), payoutOf(BOB, NO));
+        // merge an odd subset back
+        Event m = burning("merge", BOB, "merge", "", 20, YES, "31");
+        burn(m, NO, "31");
+        apply(m, 20);
+        state.checkConservation(cfg);
+        assertEquals(new BigInteger("113"), state.vaultCollateral);
+        assertNull(state.outcome);
+    }
+
+    // --- multi-outcome complete sets (phase 5) -----------------------------
+
+    @Test
+    public void multiOutcomeSplitMergeKeepsConservation() {
+        Event c = event("mcreate", ALICE, "create", "", 1);
+        burn(c, YES, "1000");
+        burn(c, A, "1000");
+        burn(c, B, "1000");
+        executor.applyEvent(state, multiCfg, c, payouts, 1);
+        assertTrue(state.initialized);
+        assertEquals(S, state.vault(YES));
+        assertEquals(S, state.vault(A));
+        assertEquals(S, state.vault(B));
+        state.checkConservation(multiCfg);
+
+        // split C collateral mints C of EACH of the three outcomes
+        applyMulti(burning("msplit", BOB, "split", "", 2, COLL, "100"), 2);
+        assertEquals(new BigInteger("100"), payoutOf(BOB, YES));
+        assertEquals(new BigInteger("100"), payoutOf(BOB, A));
+        assertEquals(new BigInteger("100"), payoutOf(BOB, B));
+        assertEquals(new BigInteger("100"), state.vaultCollateral);
+        state.checkConservation(multiCfg);
+
+        // merge requires all three legs present
+        Event shortMerge = burning("mmerge-bad", BOB, "merge", "", 3, YES, "30");
+        burn(shortMerge, A, "30");
+        applyMulti(shortMerge, 3);
+        assertEquals(new BigInteger("100"), state.vaultCollateral);
+
+        Event m = burning("mmerge", BOB, "merge", "", 4, YES, "30");
+        burn(m, A, "30");
+        burn(m, B, "30");
+        applyMulti(m, 4);
+        assertEquals(new BigInteger("70"), state.vaultCollateral);
+        state.checkConservation(multiCfg);
+    }
+
+    @Test
+    public void multiOutcomeResolvePaysWinningTokenOnly() {
+        Event c = event("mcreate", ALICE, "create", "", 1);
+        burn(c, YES, "1000");
+        burn(c, A, "1000");
+        burn(c, B, "1000");
+        executor.applyEvent(state, multiCfg, c, payouts, 1);
+        applyMulti(burning("msplit", BOB, "split", "", 2, COLL, "100"), 2);
+
+        // a committee member names the A token as the winner
+        applyMulti(event("r1", R1, "resolve", A, 1001), 1001);
+        applyMulti(event("r2", R2, "resolve", A, 1002), 1002);
+        assertTrue(PredictionState.PENDING.equals(state.status));
+        executor.applyLiveness(state, multiCfg, 1102, payouts);
+        assertTrue(PredictionState.FINAL.equals(state.status));
+        assertEquals(A, state.outcome);
+
+        applyMulti(burning("redeem", BOB, "redeem", "", 1103, A, "40"), 1103);
+        assertEquals(new BigInteger("40"), payoutOf(BOB, COLL));
+        // losing outcomes are worthless
+        applyMulti(burning("redeem-lose", BOB, "redeem", "", 1104, YES, "40"), 1104);
+        assertEquals(new BigInteger("40"), payoutOf(BOB, COLL));
+        state.checkConservation(multiCfg);
+    }
+
+    @Test
+    public void multiOutcomeInvalidRedeemsEveryLeg() {
+        Event c = event("mcreate", ALICE, "create", "", 1);
+        burn(c, YES, "1000");
+        burn(c, A, "1000");
+        burn(c, B, "1000");
+        executor.applyEvent(state, multiCfg, c, payouts, 1);
+        applyMulti(burning("msplit", BOB, "split", "", 2, COLL, "100"), 2);
+
+        executor.applyLiveness(state, multiCfg, 1500, payouts);
+        assertEquals("invalid", state.outcome);
+
+        // complete set across all three legs: 25 each -> 25 collateral
+        Event r = burning("mredeem", BOB, "redeem", "", 1501, YES, "25");
+        burn(r, A, "25");
+        burn(r, B, "25");
+        applyMulti(r, 1501);
+        assertEquals(new BigInteger("25"), payoutOf(BOB, COLL));
+        state.checkConservation(multiCfg);
+
+        // an incomplete set yields only the minimum leg
+        Event r2 = burning("mredeem2", ALICE, "redeem", "", 1502, YES, "10");
+        burn(r2, A, "6");
+        burn(r2, B, "4");
+        applyMulti(r2, 1502);
+        assertEquals(new BigInteger("4"), payoutOf(ALICE, COLL));
+        state.checkConservation(multiCfg);
+    }
+
+    private void applyMulti(Event e, long now) {
+        executor.applyEvent(state, multiCfg, e, payouts, now);
+    }
+
+    // --- staked optimistic oracle (phase 4) --------------------------------
+
+    @Test
+    public void stakedProposalFinalizesAndRefundsProposerBond() {
+        stakedCreate();
+        applyStaked(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+
+        // anyone may propose after resolutionTime with the bond (no committee)
+        applyStaked(burning("propose", BOB, "resolve", "yes", 1001, COLL, "10"), 1001);
+        assertTrue(PredictionState.PENDING.equals(state.status));
+        assertEquals(BOB, state.proposer);
+        assertEquals(YES, state.proposalOutcome);
+
+        // still live inside the challenge window
+        livenessStaked(1100);
+        assertTrue(PredictionState.PENDING.equals(state.status));
+
+        // window closes with no challenge: proposal stands, bond returned
+        livenessStaked(1101);
+        assertTrue(PredictionState.FINAL.equals(state.status));
+        assertEquals(YES, state.outcome);
+        assertEquals(new BigInteger("10"), payoutOf(BOB, COLL));
+
+        applyStaked(burning("redeem", BOB, "redeem", "", 1102, YES, "30"), 1102);
+        assertEquals(new BigInteger("40"), payoutOf(BOB, COLL));
+        state.checkConservation(stakedCfg);
+    }
+
+    @Test
+    public void stakedBondBelowMinimumIsIgnored() {
+        stakedCreate();
+        // under-bonded proposal is rejected (still OPEN)
+        applyStaked(burning("weak", BOB, "resolve", "yes", 1001, COLL, "9"), 1001);
+        assertTrue(PredictionState.OPEN.equals(state.status));
+        assertNull(state.proposer);
+        // exactly the minimum is accepted, and the proposer need not be a committee member
+        applyStaked(burning("ok", BOB, "resolve", "yes", 1001, COLL, "10"), 1001);
+        assertTrue(PredictionState.PENDING.equals(state.status));
+    }
+
+    @Test
+    public void stakedProposalBeforeResolutionTimeIsIgnored() {
+        stakedCreate();
+        applyStaked(burning("early", BOB, "resolve", "yes", 999, COLL, "10"), 999);
+        assertTrue(PredictionState.OPEN.equals(state.status));
+        assertNull(state.proposer);
+    }
+
+    @Test
+    public void stakedChallengeAndVoteSlashesTheLiar() {
+        stakedCreate();
+        applyStaked(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+
+        // BOB proposes YES with a 10 bond; ALICE challenges NO with a 10 bond
+        applyStaked(burning("propose", BOB, "resolve", "yes", 1001, COLL, "10"), 1001);
+        applyStaked(burning("challenge", ALICE, "dispute", "no", 1050, COLL, "10"), 1050);
+        assertTrue(PredictionState.VOTING.equals(state.status));
+        assertEquals(1110, state.voteDeadlineSec);
+
+        // CAROL backs NO with 20; DAVE backs YES with 5 -> NO wins 30 vs 15
+        applyStaked(burning("vote-no", "carol", "vote", "no", 1060, COLL, "20"), 1060);
+        applyStaked(burning("vote-yes", "dave", "vote", "yes", 1061, COLL, "5"), 1061);
+
+        livenessStaked(1110);
+        assertTrue(PredictionState.FINAL.equals(state.status));
+        assertEquals(NO, state.outcome);
+
+        // loser BOB's 10-bond is shared among the NO winners proportional to stake:
+        // ALICE (challenger, 10) -> 10 + 10*10/30 = 13; CAROL (20) -> 20 + 20*10/30 = 26
+        assertEquals(new BigInteger("13"), payoutOf(ALICE, COLL));
+        assertEquals(new BigInteger("26"), payoutOf("carol", COLL));
+        assertEquals(BigInteger.ZERO, payoutOf(BOB, COLL));
+        assertEquals(BigInteger.ZERO, payoutOf("dave", COLL));
+        state.checkConservation(stakedCfg);
+
+        // NO holders redeem against the vault
+        applyStaked(burning("redeem", BOB, "redeem", "", 1111, NO, "40"), 1111);
+        assertEquals(new BigInteger("40"), payoutOf(BOB, COLL));
+        state.checkConservation(stakedCfg);
+    }
+
+    @Test
+    public void stakedTieVoidsAndRefundsBothBonds() {
+        stakedCreate();
+        applyStaked(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+        applyStaked(burning("propose", BOB, "resolve", "yes", 1001, COLL, "10"), 1001);
+        applyStaked(burning("challenge", ALICE, "dispute", "no", 1050, COLL, "10"), 1050);
+
+        livenessStaked(1110);
+        assertTrue(PredictionState.FINAL.equals(state.status));
+        assertEquals("invalid", state.outcome);
+        assertEquals(new BigInteger("10"), payoutOf(BOB, COLL));
+        assertEquals(new BigInteger("10"), payoutOf(ALICE, COLL));
+        state.checkConservation(stakedCfg);
+    }
+
+    @Test
+    public void stakedNoProposalAutoInvalidates() {
+        stakedCreate();
+        applyStaked(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+        livenessStaked(1500);
+        assertTrue(PredictionState.FINAL.equals(state.status));
+        assertEquals("invalid", state.outcome);
+        state.checkConservation(stakedCfg);
+    }
+
+    @Test
+    public void stakedCheckpointRoundTrips() {
+        stakedCreate();
+        applyStaked(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+        applyStaked(burning("propose", BOB, "resolve", "yes", 1001, COLL, "10"), 1001);
+        applyStaked(burning("challenge", ALICE, "dispute", "no", 1050, COLL, "10"), 1050);
+        applyStaked(burning("vote", "carol", "vote", "no", 1060, COLL, "20"), 1060);
+
+        PredictionState back = PredictionState.fromBytes(state.toBytes());
+        assertEquals(state.status, back.status);
+        assertEquals(state.proposer, back.proposer);
+        assertEquals(state.proposalOutcome, back.proposalOutcome);
+        assertEquals(state.proposerBond, back.proposerBond);
+        assertEquals(state.challenger, back.challenger);
+        assertEquals(state.challengeOutcome, back.challengeOutcome);
+        assertEquals(state.challengerBond, back.challengerBond);
+        assertEquals(state.voteWeights, back.voteWeights);
+        assertEquals(state.voteOutcomeByVoter, back.voteOutcomeByVoter);
+        assertEquals(state.voteAmountByVoter, back.voteAmountByVoter);
+        assertEquals(state.voteDeadlineSec, back.voteDeadlineSec);
+    }
+}

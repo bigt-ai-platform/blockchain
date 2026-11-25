@@ -6,7 +6,7 @@
             "vmArgs": "--add-exports java.base/sun.nio.ch=ALL-UNNAMED -Xmx14g",
             "name": "layer0-server",
             "request": "launch",
-            "mainClass": "net.bigtangle.layer0.server.Layer0ServerStart",
+            "mainClass": "net.bigtai.layer0.server.Layer0ServerStart",
             "projectName": "layer0-server",
             "env": {
                 "REQUESTER": "https://bigtangle.de:8088",
@@ -21,7 +21,7 @@
             "vmArgs": "--add-exports java.base/sun.nio.ch=ALL-UNNAMED -Xmx14g",
             "name": "layer1-server",
             "request": "launch",
-            "mainClass": "net.bigtangle.l1.order.OrderMatchL1ServerStart",
+            "mainClass": "net.bigtai.l1.order.OrderMatchL1ServerStart",
             "projectName": "l1-order-server",
             "env": {
                 "REQUESTER": "https://bigtangle.de:8088",

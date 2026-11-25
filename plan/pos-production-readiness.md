@@ -33,9 +33,9 @@ the test suite never crosses it, so the deterministic chain-read code
 
 1. Make the activation height **configurable**: read
    `POS_BEACON_SLOTDATA_ACTIVATION` from a system property/env with the default
-   `1024` (e.g. `net.bigtangle.pos.attestationActivation`), so a test can lower it
+   `1024` (e.g. `net.bigtai.pos.attestationActivation`), so a test can lower it
    to a small value (64–128). Keep the constant as the production default.
-2. Add `OnChainAttestationIT` (bigtangle-servercore) that:
+2. Add `OnChainAttestationIT` (bigt-ai-servercore) that:
    - sets the activation height low (e.g. 64),
    - drives a beacon chain with `SlotData` + embedded BLS attestations across the
      height (reuse `proposeBeaconBlock` / a helper),
@@ -137,7 +137,7 @@ choice all changed; single-node tests don't prove multi-node convergence.
    `POS_BEACON_SLOTDATA_ACTIVATION` → verify `getChainHeight` + `getValidators`
    converge → enable TLS → confirm `FUND_ENABLED=false`. ✅ documented in
    `helper/prod/cutover-runbook.md` (phased stake-before-beacons, fork height
-   1024 / `net.bigtangle.pos.attestationActivation`, TLS, fund-disable checks,
+   1024 / `net.bigtai.pos.attestationActivation`, TLS, fund-disable checks,
    rollback path). ⏳ staging execution still pending.
 4. Document the fork activation height and rollback path. ✅ in
    `helper/prod/cutover-runbook.md` §4 and Rollback path.

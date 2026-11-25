@@ -27,9 +27,9 @@ Full design: [blockchain.md](blockchain.md)
 
 | Module | Port | Role |
 |--------|------|------|
-| `bigtangle-core` | — | Data model, crypto |
-| `bigtangle-servercore` | — | Consensus engine, DB schema, services |
-| `bigtangle-bridge` | — | Cross-layer anchors + peg logic |
+| `bigt-ai-core` | — | Data model, crypto |
+| `bigt-ai-servercore` | — | Consensus engine, DB schema, services |
+| `bigt-ai-bridge` | — | Cross-layer anchors + peg logic |
 | `layer0-server` | 8081 | L0 full node |
 | `l1-order-server` | 8083 | L1 base node + order-match |
 | `l1-contract-server` | 8085 | L1 smart contracts (built on `l1-order-server`) |

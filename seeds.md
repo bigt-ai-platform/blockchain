@@ -45,8 +45,8 @@ unconditionally). No external deps; Node >= 18; persists a JSON store.
 Deployment (`../seeds/deploy.sh`): HTTP-only, port **8089**, on
 `asia.bigt.ai (43.132.208.9)`, `us.bigt.ai (43.162.118.46)` and
 `seeds (92.5.34.128)`. The Java DTOs already exist:
-`net.bigtangle.response.ServerInfo` and `ServerinfoResponse`
-(`bigtangle-core/src/main/java/net/bigtangle/response/`); the client call was
+`net.bigtai.response.ServerInfo` and `ServerinfoResponse`
+(`bigt-ai-core/src/main/java/net/bigtai/response/`); the client call was
 never ported after the Spring module was replaced.
 
 Observed live: `92.5.34.128:8089` accepts TCP but **does not answer HTTP**
@@ -83,7 +83,7 @@ health-gated, so the list is already filtered, but never trusted blindly.
 
 ### P1 — Registry client + requester merge (Java)
 
-- Add `ServerInfoClient` (in `bigtangle-servercore`) that gzips+POSTs
+- Add `ServerInfoClient` (in `bigt-ai-servercore`) that gzips+POSTs
   `<registry>/serverinfolist` via `OkHttp3Util` and parses
   `ServerinfoResponse` (`ServerInfo` already exists).
 - Extend `RequesterSeedDiscovery` to, when `server.requester` is empty:

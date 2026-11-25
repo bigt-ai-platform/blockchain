@@ -3,10 +3,10 @@
 	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
 	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
 	<modelVersion>4.0.0</modelVersion>
-	<groupId>net.bigtangle</groupId>
-	<artifactId>bigtangle</artifactId>
-	<name>bigtangle</name>
-	<description>The parent project for bigtangle </description>
+	<groupId>net.bigtai</groupId>
+	<artifactId>bigt-ai</artifactId>
+	<name>bigt-ai</name>
+	<description>The parent project for bigt-ai</description>
 	<url>http://www.bigtangle.org</url>
 	<inceptionYear>2010</inceptionYear>
 	<licenses>
@@ -44,10 +44,10 @@
 		<junit.platform.version>1.12.2</junit.platform.version>
 	</properties>
 	<modules>
-		<module>bigtangle-core</module>
-		<module>bigtangle-servercore</module>
-		<module>bigtangle-bridge</module>
-		<module>bigtangle-evm</module>
+		<module>bigt-ai-core</module>
+		<module>bigt-ai-servercore</module>
+		<module>bigt-ai-bridge</module>
+		<module>bigt-ai-evm</module>
 		<module>layer0-server</module>
 		<module>l1-order-server</module>
 		<module>l1-contract-server</module>
