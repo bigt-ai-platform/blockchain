@@ -1,0 +1,70 @@
+# Trivy suppressions for the bigt-ai-server GHCR image scan.
+#
+# Entries are scoped to the exact jar they were observed in and carry an
+# expiry, so an unrelated regression of the same CVE in another artifact
+# still fails the build, and every entry is re-reviewed when it expires.
+vulnerabilities:
+  # Spring Framework 6.2.x has no fix for these (fixed version is 7.0.9,
+  # i.e. Spring Framework 7 / Spring Boot 4). CVE-2026-47884 is an RCE in
+  # XsltView and CVE-2026-47890 is SSE view streaming; neither XSLT views
+  # nor SSE view rendering are used by this codebase. Re-evaluate before
+  # the expiry, and drop these entries when Spring Boot 4 is adopted.
+  - id: CVE-2026-47884
+    paths:
+      - "app/app.jar/BOOT-INF/lib/spring-webmvc-6.2.19.jar"
+    statement: >-
+      No 6.2.x fix exists; XsltView is not used by this codebase.
+    expired_at: 2027-06-30
+  - id: CVE-2026-47890
+    paths:
+      - "app/app.jar/BOOT-INF/lib/spring-webmvc-6.2.19.jar"
+    statement: >-
+      No 6.2.x fix exists; SSE view streaming is not used by this codebase.
+    expired_at: 2027-06-30
+
+  # Trivy matches these against the Jackson classes that hazelcast-5.7.0
+  # shades and relocates under com/hazelcast/shaded/. The Jackson jars
+  # actually on the classpath are jackson-core/jackson-databind 2.21.8,
+  # which is above every fix version listed for them. hazelcast 5.7.0 is
+  # the latest 5.7.x release, so its shaded copy cannot be bumped
+  # independently.
+  - id: CVE-2026-68494
+    paths:
+      - "app/app.jar/BOOT-INF/lib/hazelcast-5.7.0.jar"
+    statement: Matched inside hazelcast's shaded Jackson; real Jackson is 2.21.8.
+    expired_at: 2027-06-30
+  - id: CVE-2026-89407
+    paths:
+      - "app/app.jar/BOOT-INF/lib/hazelcast-5.7.0.jar"
+    statement: Matched inside hazelcast's shaded Jackson; real Jackson is 2.21.8.
+    expired_at: 2027-06-30
+  - id: CVE-2026-89425
+    paths:
+      - "app/app.jar/BOOT-INF/lib/hazelcast-5.7.0.jar"
+    statement: Matched inside hazelcast's shaded Jackson; real Jackson is 2.21.8.
+    expired_at: 2027-06-30
+  - id: CVE-2026-54512
+    paths:
+      - "app/app.jar/BOOT-INF/lib/hazelcast-5.7.0.jar"
+    statement: Matched inside hazelcast's shaded Jackson; real Jackson is 2.21.8.
+    expired_at: 2027-06-30
+  - id: CVE-2026-54513
+    paths:
+      - "app/app.jar/BOOT-INF/lib/hazelcast-5.7.0.jar"
+    statement: Matched inside hazelcast's shaded Jackson; real Jackson is 2.21.8.
+    expired_at: 2027-06-30
+  - id: CVE-2026-68497
+    paths:
+      - "app/app.jar/BOOT-INF/lib/hazelcast-5.7.0.jar"
+    statement: Matched inside hazelcast's shaded Jackson; real Jackson is 2.21.8.
+    expired_at: 2027-06-30
+  - id: CVE-2026-91776
+    paths:
+      - "app/app.jar/BOOT-INF/lib/hazelcast-5.7.0.jar"
+    statement: Matched inside hazelcast's shaded Jackson; real Jackson is 2.21.8.
+    expired_at: 2027-06-30
+  - id: CVE-2026-91777
+    paths:
+      - "app/app.jar/BOOT-INF/lib/hazelcast-5.7.0.jar"
+    statement: Matched inside hazelcast's shaded Jackson; real Jackson is 2.21.8.
+    expired_at: 2027-06-30

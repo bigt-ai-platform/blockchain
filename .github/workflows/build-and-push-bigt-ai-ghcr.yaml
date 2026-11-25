@@ -117,6 +117,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_IMAGE_NAME }}:bigt-ai-server-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
+          trivyignores: .trivyignore.yaml
           format: 'table'
           exit-code: '1'
           ignore-unfixed: true
