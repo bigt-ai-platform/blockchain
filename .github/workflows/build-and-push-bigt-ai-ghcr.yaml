@@ -122,3 +122,57 @@ jobs:
           exit-code: '1'
           ignore-unfixed: true
           severity: 'CRITICAL,HIGH'
+
+      # The finality notifier is a separate deployable image built from the same
+      # Maven reactor (notify-worker/target/notify-worker-<version>.jar).
+      - name: Extract notify-worker Docker metadata
+        id: meta-notify
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_IMAGE_NAME }}
+          tags: |
+            type=raw,value=bigt-ai-notify-worker-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
+            type=raw,value=bigt-ai-notify-worker-${{ steps.branch.outputs.branch_name }}-latest
+            type=sha,enable=true,priority=100,prefix=bigt-ai-notify-worker:,suffix=,format=long
+
+      - name: Prepare notify-worker Docker Hub tags
+        id: dh-tags-notify
+        if: ${{ vars.DOCKERHUB_REPOSITORY != '' }}
+        shell: bash
+        run: |
+          TAGS=$(cat <<EOF
+          ${{ env.DOCKERHUB_REGISTRY }}/${{ env.DOCKERHUB_IMAGE_NAME }}:bigt-ai-notify-worker-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
+          ${{ env.DOCKERHUB_REGISTRY }}/${{ env.DOCKERHUB_IMAGE_NAME }}:bigt-ai-notify-worker-${{ steps.branch.outputs.branch_name }}-latest
+          EOF
+          )
+          echo "tags<<TAGS_EOF" >> "$GITHUB_OUTPUT"
+          echo "$TAGS" >> "$GITHUB_OUTPUT"
+          echo "TAGS_EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push notify-worker image
+        id: build-and-push-notify
+        uses: docker/build-push-action@v6
+        with:
+          # This Dockerfile copies target/notify-worker-<version>.jar, so the
+          # module directory is the context (unlike the server image above).
+          context: ./notify-worker
+          push: ${{ github.event_name != 'pull_request' }}
+          file: ./notify-worker/Dockerfile
+          build-args: |
+            BIG_AI_VERSION=${{ steps.maven-version.outputs.version }}
+          tags: |
+            ${{ steps.meta-notify.outputs.tags }}
+            ${{ steps.dh-tags-notify.outputs.tags }}
+          labels: ${{ steps.meta-notify.outputs.labels }}
+
+      - name: Scan notify-worker image for vulnerabilities
+        if: github.event_name != 'pull_request'
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_IMAGE_NAME }}:bigt-ai-notify-worker-${{ steps.branch.outputs.branch_name }}-${{ steps.maven-version.outputs.version }}
+          trivyignores: .trivyignore.yaml
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL,HIGH'

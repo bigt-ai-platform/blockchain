@@ -1,11 +1,15 @@
+ARG BIG_AI_VERSION=0.6.120
+
 FROM eclipse-temurin:25-jre-jammy
+
+ARG BIG_AI_VERSION
 
 # Outbound-only worker: it reads the chain DB and POSTs callbacks. It does not
 # serve chain RPC, run consensus, or listen for peers.
 RUN groupadd -g 10001 bigtai && useradd -u 10001 -g bigtai -m -s /bin/bash bigtai
 
 WORKDIR /app
-COPY --chown=bigtai:bigtai target/notify-worker-0.6.120.jar app.jar
+COPY --chown=bigtai:bigtai target/notify-worker-${BIG_AI_VERSION}.jar app.jar
 RUN mkdir -p /app/logs && chown bigtai:bigtai /app/logs
 
 USER bigtai
