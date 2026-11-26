@@ -36,6 +36,8 @@
 #   prod-social-fund.sh pegin            vault lock for SOCIAL
 #   prod-social-fund.sh give <toBase58> <sat>        plain L0 transfer
 #   prod-social-fund.sh stakenode <url> <pubkeyHex> <sat>  stake one node
+#   prod-social-fund.sh waitmint <url> <pubkeyHex> <sat> [secs]
+#                                        wait for the L1 mint only (no stake)
 #   prod-social-fund.sh stake            stake + activate the validators
 #   prod-social-fund.sh burn <url> <blockHash> <index> <memo>  OP_RETURN one output (fee-free chain)
 #   prod-social-fund.sh run              check -> split -> pegin -> stake
@@ -107,6 +109,11 @@ case "${1:-run}" in
     stakenode) # stakenode <url> <pubkeyHex> <sat>
         [ -n "${2:-}" ] && [ -n "${3:-}" ] && [ -n "${4:-}" ] || die "usage: prod-social-fund.sh stakenode <url> <pubkeyHex> <sat>"
         run_tool stakenode "${2}" "${3}" "${4}"
+        ;;
+    waitmint) # waitmint <url> <pubkeyHex> <sat> [secs]
+        [ -n "${2:-}" ] && [ -n "${3:-}" ] && [ -n "${4:-}" ] \
+            || die "usage: prod-social-fund.sh waitmint <url> <pubkeyHex> <sat> [secs]"
+        run_tool waitmint "${2}" "${3}" "${4}" "${5:-1800}"
         ;;
     stake)
         run_tool stake "$AMOUNT_SAT"

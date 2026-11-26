@@ -47,7 +47,12 @@
 #   prod-order.sh up        rolling upgrade: pull everywhere, restart one host
 #                             at a time (index 0 last), verify API per host
 #   prod-order.sh reset     stop nodes, DROP the ordermatch databases (fresh genesis),
-#                           purge the ordermatch Kafka topics, then up (destructive — --yes)
+#                           purge the ordermatch Kafka topics, then up (destructive — --yes).
+#                           Ends with the init-setup: peg the existing L0 BIG into
+#                           the new chain once a validator is active.
+#   prod-order.sh init-setup  peg the existing L0 BIG into the running chain
+#                           (the reset step, re-runnable after staking; needs an
+#                           active validator, BRIDGE_VAULT_PUBKEY and the L0 wallet)
 #   prod-order.sh status    container state + API health per host
 #   prod-order.sh logs [N]  tail container logs (default 50 lines)
 #   prod-order.sh down      stop + remove containers (databases kept)
@@ -67,9 +72,28 @@
 #                           and password file without starting the node
 #   prod-order.sh nodes       list nodes as "idx host advertised api-port container image"
 #
-# Genesis funding: ORDER's genesis mints no BIG (only L0 does). Validators
-# are funded by an L0 peg-in (prod-social-fund.sh pegin with chainId ORDER),
-# then stake+activate. ORDER_GENESIS_CSV is rejected.
+# Genesis funding: ORDER's genesis mints no BIG (only L0 does). A fresh chain
+# therefore has no BIG token until a peg-in mint confirms, so `reset` runs an
+# init-setup after `up`: it pegs the EXISTING L0 BIG into chainId ordermatch
+# for the validators (prod-social-fund.sh check/split/pegin + waitmint) and
+# reports when the mint is visible. It does NOT stake — run
+# `add-validator.sh register --chain order` afterwards. ORDER_GENESIS_CSV is
+# rejected (only L0 genesis mints BIG).
+#
+#   ORDER_INIT_PEGIN=1        run the init-setup (0 disables it)
+#   ORDER_INIT_BIG=33000      whole BIG per beneficiary
+#   ORDER_INIT_WALLET         L0 PQ wallet holding the BIG
+#                             (default /home/jcui/keys/validators/v1.json)
+#   ORDER_INIT_L0_URL         L0 API for the lock (default BRIDGE_L0_URL)
+#   ORDER_INIT_PUBKEYS        CSV override; otherwise VALIDATOR_PUBKEY= is
+#                             read from ORDER_VALIDATOR_ENV_DIR/ordermatch-*.env
+#   ORDER_VALIDATOR_ENV_DIR   default /home/jcui/keys/validators
+#   ORDER_INIT_WAIT_SEC=1800  L0-finality + L1-mint wait per beneficiary
+#
+# The init-setup refuses to start unless BRIDGE_VAULT_PUBKEY is set (the ORDER
+# nodes cannot mint without the vault key) and an L1 genesis bootstrap is
+# configured: with no genesis BIG no proposer can be elected, so the peg-in
+# mint could never confirm (ALLOW_NO_L1_BOOTSTRAP=true overrides deliberately).
 #
 # L1 genesis bootstrap: L1_BOOTSTRAP_PUBKEYS (CSV of validator pubkeys) plus
 # L1_BOOTSTRAP_SAT (default 33000000000) become the genesis coinbase outputs
@@ -287,6 +311,19 @@ L1_BOOTSTRAP_PUBKEYS="${L1_BOOTSTRAP_PUBKEYS:-}"
 # to 33000000000 when nothing is set (see the L1 genesis bootstrap block).
 L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-}"
 ORDER_KAFKA_CHAINS="${ORDER_KAFKA_CHAINS:-ordermatch}"
+# ── reset init-setup: move the EXISTING L0 BIG into the fresh ORDER chain ──
+# ORDER genesis mints no BIG, so after a reset the chain has no BIG token at
+# all until a peg-in mint confirms. reset therefore pegs BIG from L0 into
+# l1-order for the validators as its init-setup step (L0 wallet -> vault ->
+# chainId ordermatch). No staking: stake with add-validator.sh register.
+FUND_HELPER="${PROD_DIR}/prod-social-fund.sh"
+ORDER_INIT_PEGIN="${ORDER_INIT_PEGIN:-1}"        # 0 = skip the init-setup
+ORDER_INIT_BIG="${ORDER_INIT_BIG:-33000}"        # whole BIG per beneficiary
+ORDER_INIT_WALLET="${ORDER_INIT_WALLET:-${WALLET:-/home/jcui/keys/validators/v1.json}}"
+ORDER_INIT_L0_URL="${ORDER_INIT_L0_URL:-${BRIDGE_L0_URL:-https://eu1.bigtangle.org}}"
+ORDER_INIT_PUBKEYS="${ORDER_INIT_PUBKEYS:-}"     # CSV override
+ORDER_VALIDATOR_ENV_DIR="${ORDER_VALIDATOR_ENV_DIR:-/home/jcui/keys/validators}"
+ORDER_INIT_WAIT_SEC="${ORDER_INIT_WAIT_SEC:-1800}"
 if [ -n "${ORDER_GENESIS_CSV:-}" ]; then
     echo "[prod-order] FAIL: ORDER_GENESIS_CSV is not supported — only L0 genesis mints BIG; fund ORDER validators by peg-in" >&2
     exit 1
@@ -1316,6 +1353,125 @@ reset_db() { # $1=host-index — drop the node's ordermatch database
 # label (ordereu3), the database (ordermatch_ordereu3) or the container name
 # (l1-order-server-2).
 
+
+# ── reset init-setup ──────────────────────────────────────────────────────
+# The fresh ORDER chain has no BIG token until something mints it, and the
+# only supply-backed source is L0. reset therefore pegs the EXISTING L0 BIG
+# into chainId ordermatch for the validators before it reports success.
+
+# Validator pubkeys for the init-setup. ORDER_INIT_PUBKEYS (CSV) wins;
+# otherwise read VALIDATOR_PUBKEY from the per-validator env files
+# (${ORDER_VALIDATOR_ENV_DIR}/ordermatch-*.env). Fails when neither yields one.
+init_targets() { # fills INIT_PUBKEYS (deduplicated)
+    INIT_PUBKEYS=()
+    local pk f known
+    if [ -n "${ORDER_INIT_PUBKEYS:-}" ]; then
+        local IFS=','
+        for pk in $ORDER_INIT_PUBKEYS; do
+            pk="$(printf '%s' "$pk" | tr -d '[:space:]')"
+            [ -n "$pk" ] || continue
+            known=0
+            for f in "${INIT_PUBKEYS[@]}"; do [ "$f" = "$pk" ] && known=1; done
+            [ "$known" -eq 1 ] || INIT_PUBKEYS+=("$pk")
+        done
+        [ "${#INIT_PUBKEYS[@]}" -gt 0 ]
+        return
+    fi
+    local files=()
+    if [ -d "$ORDER_VALIDATOR_ENV_DIR" ]; then
+        shopt -s nullglob
+        files=("$ORDER_VALIDATOR_ENV_DIR"/ordermatch-*.env)
+        shopt -u nullglob
+    fi
+    for f in "${files[@]}"; do
+        pk="$(sed -n 's/^VALIDATOR_PUBKEY=//p' "$f" | head -n 1 | tr -d '\r[:space:]')"
+        [ -n "$pk" ] || continue
+        known=0
+        for f in "${INIT_PUBKEYS[@]}"; do [ "$f" = "$pk" ] && known=1; done
+        [ "$known" -eq 1 ] || INIT_PUBKEYS+=("$pk")
+    done
+    [ "${#INIT_PUBKEYS[@]}" -gt 0 ]
+}
+
+# Everything the peg-in needs, checked BEFORE the destructive step.
+init_setup_preflight() {
+    [ "$ORDER_INIT_PEGIN" = "1" ] || { log "init-setup: disabled (ORDER_INIT_PEGIN=0) — the fresh chain will have no BIG"; return 0; }
+    [ -x "$FUND_HELPER" ] || die "init-setup: ${FUND_HELPER} not found or not executable"
+    [ -f "$ORDER_INIT_WALLET" ] || die "init-setup: L0 funding wallet not found: ${ORDER_INIT_WALLET} (set ORDER_INIT_WALLET or ORDER_INIT_PEGIN=0)"
+    case "$ORDER_INIT_BIG" in ''|*[!0-9]*) die "init-setup: ORDER_INIT_BIG must be a positive whole number of BIG (got '$ORDER_INIT_BIG')" ;; esac
+    if [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+        local live_vault
+        live_vault="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" BRIDGE_VAULTPUBKEYHEX)" || true
+        if [ -n "$live_vault" ]; then
+            BRIDGE_VAULT_PUBKEY="$live_vault"
+            log "init-setup: BRIDGE_VAULT_PUBKEY inherited from ${CNAMES[0]} on ${HOSTS[0]}"
+        fi
+    fi
+    [ -n "${BRIDGE_VAULT_PUBKEY:-}" ] \
+        || die "init-setup: BRIDGE_VAULT_PUBKEY is unset — the ORDER nodes cannot mint a peg-in without the vault key (and L0 processPegIn validates the lock against it). Export it, or set ORDER_INIT_PEGIN=0."
+    init_targets \
+        || die "init-setup: no validator pubkeys — set ORDER_INIT_PUBKEYS or provide VALIDATOR_PUBKEY= in ${ORDER_VALIDATOR_ENV_DIR}/ordermatch-*.env, or set ORDER_INIT_PEGIN=0"
+    local missing=""
+    if [ -n "${L1_BOOTSTRAP_PUBKEYS:-}" ]; then
+        local p known
+        for p in "${INIT_PUBKEYS[@]}"; do
+            known=0
+            local IFS=','
+            for f in $L1_BOOTSTRAP_PUBKEYS; do
+                [ "$(printf '%s' "$f" | tr -d '[:space:]')" = "$p" ] && known=1
+            done
+            [ "$known" -eq 1 ] || missing="$missing ${p:0:16}…"
+        done
+    fi
+    [ -z "$missing" ] || log "WARN init-setup: peg-in target(s) not in the genesis bootstrap:${missing} — the peg-in still mints, but those keys cannot propose until staked"
+    log "init-setup: ${#INIT_PUBKEYS[@]} target(s), ${ORDER_INIT_BIG} BIG each, L0 ${ORDER_INIT_L0_URL} -> chainId ordermatch"
+}
+
+# A rebuilt chain with no genesis BIG has no proposer at all, so a peg-in mint
+# could never confirm. Only the reset path needs this (a running chain already
+# has a genesis); it must be checked BEFORE the destructive step.
+init_setup_require_bootstrap() {
+    [ "$ORDER_INIT_PEGIN" = "1" ] || return 0
+    if [ -z "${L1_BOOTSTRAP_PUBKEYS:-}" ] && [ "${ALLOW_NO_L1_BOOTSTRAP:-false}" != "true" ]; then
+        die "init-setup: the rebuilt chain has no L1 genesis bootstrap (L1_BOOTSTRAP_PUBKEYS empty) — without genesis BIG no node can stake, so the chain never produces a block and a peg-in mint can never confirm. Set L1_BOOTSTRAP_PUBKEYS (part of the genesis hash), or ALLOW_NO_L1_BOOTSTRAP=true to proceed deliberately."
+    fi
+}
+
+# True when the fresh chain already has an active validator, i.e. its peg-in
+# mint can be included in a block. On a brand-new chain the operator must stake
+# first (add-validator.sh register), which needs the genesis bootstrap.
+init_setup_ready() {
+    local ids count
+    ids="$(mesh_validator_pubkeys)" || ids=""
+    count="$(printf '%s\n' "$ids" | sed '/^$/d' | wc -l | tr -d ' ')"
+    [ "$count" -gt 0 ]
+}
+
+# Peg the existing L0 BIG in for each target and wait for the L1 mint.
+init_setup_pegin() {
+    [ "$ORDER_INIT_PEGIN" = "1" ] || return 0
+    [ "${#INIT_PUBKEYS[@]}" -gt 0 ] || die "init-setup: no targets resolved (call init_setup_preflight first)"
+    local pk api sat
+    api="https://${ADVS[0]}"
+    sat=$(( ORDER_INIT_BIG * 1000000 ))
+    [ "$sat" -gt 0 ] || die "init-setup: ORDER_INIT_BIG must be a positive whole number of BIG"
+    for pk in "${INIT_PUBKEYS[@]}"; do
+        log "init-setup: peg-in ${ORDER_INIT_BIG} BIG -> ${pk:0:16}… (chainId ordermatch)"
+        WALLET="$ORDER_INIT_WALLET" L0_URL="$ORDER_INIT_L0_URL" CHAIN_ID=ordermatch \
+            BENEFICIARY_PUBKEY="$pk" AMOUNT_BIG="$ORDER_INIT_BIG" \
+            "$FUND_HELPER" check
+        WALLET="$ORDER_INIT_WALLET" L0_URL="$ORDER_INIT_L0_URL" CHAIN_ID=ordermatch \
+            BENEFICIARY_PUBKEY="$pk" AMOUNT_BIG="$ORDER_INIT_BIG" \
+            "$FUND_HELPER" split
+        WALLET="$ORDER_INIT_WALLET" L0_URL="$ORDER_INIT_L0_URL" CHAIN_ID=ordermatch \
+            BENEFICIARY_PUBKEY="$pk" AMOUNT_BIG="$ORDER_INIT_BIG" \
+            "$FUND_HELPER" pegin
+        WALLET="$ORDER_INIT_WALLET" "$FUND_HELPER" waitmint "$api" "$pk" "$sat" "$ORDER_INIT_WAIT_SEC"
+        log "init-setup: minted ${ORDER_INIT_BIG} BIG for ${pk:0:16}… on ordermatch"
+    done
+    log "init-setup: BIG is on l1-order. Next: add-validator.sh register --chain order --url ${api} --validator <file> --api-key <SERVER_APIKEY>"
+}
+
 # Pull the pinned image on one host before anything destructive, so a bad or
 # missing tag fails while the old container is still there to fall back to.
 pull_image() { # $1=host
@@ -1495,6 +1651,8 @@ cmd_reset() {
     # their API key, DB password, bridge keys, genesis bootstrap and validator
     # keys can no longer be inherited.
     capture_live_genesis_bootstrap
+    init_setup_preflight
+    init_setup_require_bootstrap
     local ri
     for ri in "${!HOSTS[@]}"; do
         capture_live_node_config "$ri"
@@ -1513,6 +1671,16 @@ cmd_reset() {
     # A reset is the explicit fresh-chain bootstrap: finality and votes do not
     # exist yet, and validators are staked afterwards.
     ALLOW_FRESH_CHAIN=true cmd_up
+    # Init-setup: bring the existing BIG onto the fresh chain (L0 -> L1 peg-in).
+    # The mint can only confirm once a validator is active; on a brand-new chain
+    # that is a separate staking step, so report it instead of hanging.
+    if [ "$ORDER_INIT_PEGIN" = "1" ] && init_setup_ready; then
+        init_setup_pegin
+    elif [ "$ORDER_INIT_PEGIN" = "1" ]; then
+        log "WARN reset: no active ORDER validator yet — the BIG peg-in cannot confirm."
+        log "      Stake first: add-validator.sh register --chain order --url https://${ADVS[0]} --validator <file> --api-key <SERVER_APIKEY>"
+        log "      Then run:   $0 init-setup"
+    fi
 }
 
 # Reuse one setting from the live container's environment when the operator
@@ -1623,6 +1791,18 @@ cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
     verify_finality "$idx"
 }
 
+# Run the reset init-setup on an existing chain: peg the EXISTING L0 BIG into
+# chainId ordermatch for the configured beneficiaries and wait for the mint.
+cmd_init_setup() {
+    init_setup_preflight
+    if ! init_setup_ready; then
+        log "init-setup: no active ORDER validator yet — the peg-in mint cannot confirm."
+        log "            Stake first: add-validator.sh register --chain order --url https://${ADVS[0]} --validator <file> --api-key <SERVER_APIKEY>"
+        return 1
+    fi
+    init_setup_pegin
+}
+
 usage() { awk 'NR>=2 && /^set -euo pipefail/{exit} NR>=2' "$0" | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
@@ -1632,6 +1812,7 @@ case "${1:-}" in
     logs) shift; cmd_logs "$@" ;;
     down) shift; cmd_down "$@" ;;
     resync) shift; cmd_resync "$@" ;;
+    init-setup) shift; cmd_init_setup "$@" ;;
     up-one) shift; cmd_up_one "$@" ;;
     key) shift; cmd_deploy_key "$@" ;;
     nodes) shift; cmd_nodes "$@" ;;
