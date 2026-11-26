@@ -240,7 +240,8 @@ Public, no subscription data:
   "checkpointChainLength": 123468,
   "finalityDepth": 12,
   "payments": [
-    { "address": "1Merchant...", "tokenId": "bc", "amount": "1000000", "outputIndex": 0 }
+    { "address": "1Merchant...", "tokenId": "bc", "amount": "1000000", "outputIndex": 0,
+      "memo": "order-42" }
   ]
 }
 ```
@@ -249,6 +250,11 @@ Public, no subscription data:
   no fiat conversion).
 - For an address subscription, `payments` contains only outputs paying that
   address. For a `txHash` subscription it contains all outputs of the tx.
+- `memo` is the sender-supplied note on that output — the value a wallet puts
+  in a payment request's `memo` field — so a merchant can match a payment to its
+  own order id instead of deriving one address per order. It is omitted when the
+  output has no memo. Treat it as a matching hint, never as proof that the
+  amount or the goods were agreed.
 - `finalityDepth` is `checkpointChainLength - chainLength`; it is the number of
   finalized reward chainlengths after the payment, not a generic confirmation
   count.
@@ -383,6 +389,34 @@ credit.
 ---
 
 ## 5. Deployment
+
+### Image and rollout
+
+CI builds the worker from the same Maven reactor as the server:
+
+```
+ghcr.io/bigt-ai-platform/blockchain:bigt-ai-notify-worker-<branch>-<version>
+ghcr.io/bigt-ai-platform/blockchain:bigt-ai-notify-worker-<branch>-latest
+```
+
+The GHCR job also runs the same `CRITICAL,HIGH` vulnerability gate as the
+server image, using `.trivyignore.yaml`.
+
+Rolling it out on the L0 hosts is a separate, opt-in step — `prod.sh` is
+unchanged and does not start the notifier:
+
+```bash
+NOTIFY_TAG=bigt-ai-notify-worker-main-0.6.120 \
+NOTIFY_HMAC_KEY_FILE=~/.secrets/notify-hmac \
+helper/prod/notify.sh up        # one worker per host, --network host
+helper/prod/notify.sh status
+helper/prod/notify.sh down
+```
+
+It connects to the host's loopback postgres (`NOTIFY_DB_PORT`, default `5441`,
+the instance `prod.sh` creates) and reads `NOTIFY_DB_NAME` (default `layer0`).
+`NOTIFY_TAG` must be pinned; `-latest` is warned about. The worker needs no
+validator key and serves no chain RPC.
 
 ### Env
 

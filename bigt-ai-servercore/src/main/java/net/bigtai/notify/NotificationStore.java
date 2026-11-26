@@ -507,7 +507,7 @@ public class NotificationStore {
     public List<PaymentOutput> findOutputsToAddress(String txHash, String blockHash, String address,
             String tokenId) throws SQLException {
         StringBuilder sql = new StringBuilder(256);
-        sql.append("SELECT outputindex, coinvalue, tokenid, toaddress FROM outputs")
+        sql.append("SELECT outputindex, coinvalue, tokenid, toaddress, memo FROM outputs")
                 .append(" WHERE hash = ? AND blockhash = ? AND toaddress = ? AND confirmed = TRUE");
         boolean filterToken = tokenId != null && !tokenId.isBlank();
         if (filterToken) {
@@ -541,7 +541,7 @@ public class NotificationStore {
     public TxOutputs findFinalizedOutputs(String txHash, long finalizedChainLength, String tokenId)
             throws SQLException {
         StringBuilder sql = new StringBuilder(256);
-        sql.append("SELECT o.blockhash, o.outputindex, o.coinvalue, o.tokenid, o.toaddress, b.chainlength")
+        sql.append("SELECT o.blockhash, o.outputindex, o.coinvalue, o.tokenid, o.toaddress, o.memo, b.chainlength")
                 .append(" FROM outputs o JOIN blocks b ON b.hash = o.blockhash")
                 .append(" WHERE o.hash = ? AND o.confirmed = TRUE AND b.confirmed = TRUE")
                 .append(" AND b.chainlength > 0 AND b.chainlength <= ?");
@@ -645,7 +645,7 @@ public class NotificationStore {
         byte[] raw = rs.getBytes("coinvalue");
         String amount = (raw == null || raw.length == 0) ? "0" : new BigInteger(raw).toString();
         return new PaymentOutput(rs.getString("toaddress"), rs.getString("tokenid"), amount,
-                rs.getLong("outputindex"));
+                rs.getLong("outputindex"), rs.getString("memo"));
     }
 
     private static Long nullableLong(ResultSet rs, String column) throws SQLException {

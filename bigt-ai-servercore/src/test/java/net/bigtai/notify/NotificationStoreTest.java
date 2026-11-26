@@ -51,7 +51,8 @@ public class NotificationStoreTest {
                     + " confirmed BOOLEAN)");
             st.execute("CREATE TABLE outputs (hash VARBINARY(32), blockhash VARBINARY(32),"
                     + " outputindex BIGINT, coinvalue VARBINARY(32), tokenid VARCHAR(32),"
-                    + " toaddress VARCHAR(255), confirmed BOOLEAN, coinbase BOOLEAN)");
+                    + " toaddress VARCHAR(255), confirmed BOOLEAN, coinbase BOOLEAN,"
+                    + " memo VARCHAR(255))");
             st.execute("CREATE TABLE transactionstatus (txhash VARBINARY(32) PRIMARY KEY,"
                     + " status VARCHAR(20), blockhash VARBINARY(32), chainlength BIGINT,"
                     + " address VARCHAR(64), createdtime BIGINT, updatedtime BIGINT)");
@@ -64,9 +65,9 @@ public class NotificationStoreTest {
 
         insertBlock(BLOCK_FINAL, 10);
         insertBlock(BLOCK_LATE, 50);
-        insertOutput(TX_FINAL, BLOCK_FINAL, 0, 100, "bc", "addrA", false);
-        insertOutput(TX_LATE, BLOCK_LATE, 0, 500, "bc", "addrA", false);
-        insertOutput(TX_COINBASE, BLOCK_FINAL, 0, 999, "bc", "addrA", true);
+        insertOutput(TX_FINAL, BLOCK_FINAL, 0, 100, "bc", "addrA", false, "order-42");
+        insertOutput(TX_LATE, BLOCK_LATE, 0, 500, "bc", "addrA", false, null);
+        insertOutput(TX_COINBASE, BLOCK_FINAL, 0, 999, "bc", "addrA", true, null);
         insertStatus(TX_FINAL, "IN_BLOCK", BLOCK_FINAL, 10);
     }
 
@@ -138,6 +139,7 @@ public class NotificationStoreTest {
         assertEquals("100", outputs.get(0).amount());
         assertEquals("bc", outputs.get(0).tokenId());
         assertEquals("addrA", outputs.get(0).address());
+        assertEquals("order-42", outputs.get(0).memo());
     }
 
     @Test
@@ -193,11 +195,11 @@ public class NotificationStoreTest {
     }
 
     private void insertOutput(byte[] txHash, byte[] blockHash, long index, long value, String tokenId,
-            String address, boolean coinbase) throws Exception {
+            String address, boolean coinbase, String memo) throws Exception {
         try (Connection c = dataSource.getConnection();
                 PreparedStatement ps = c.prepareStatement(
                         "INSERT INTO outputs (hash, blockhash, outputindex, coinvalue, tokenid,"
-                                + " toaddress, confirmed, coinbase) VALUES (?, ?, ?, ?, ?, ?, TRUE, ?)")) {
+                                + " toaddress, confirmed, coinbase, memo) VALUES (?, ?, ?, ?, ?, ?, TRUE, ?, ?)")) {
             ps.setBytes(1, txHash);
             ps.setBytes(2, blockHash);
             ps.setLong(3, index);
@@ -205,6 +207,7 @@ public class NotificationStoreTest {
             ps.setString(5, tokenId);
             ps.setString(6, address);
             ps.setBoolean(7, coinbase);
+            ps.setString(8, memo);
             ps.executeUpdate();
         }
     }
