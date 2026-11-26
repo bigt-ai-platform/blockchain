@@ -3,7 +3,6 @@ package net.bigtai.server.service.base;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -53,13 +52,16 @@ public final class SettlementReferences {
     /**
      * Select the blocks a reward chain settles on an ORDER chain.
      *
-     * <p>The first {@value #MAX_PER_CYCLE} references by block hash are
-     * selected. An order-open block may only settle once the value that funds
-     * it is already final: every input's source block must have been confirmed
-     * by an EARLIER beacon (a lower reward chainlength). A funding block that
-     * is merely referenced by this same beacon, or that is unconfirmed
-     * anywhere, defers the order — it stays unconfirmed and a later beacon
-     * retries it.</p>
+     * <p>References are walked in deterministic block-hash order and at most
+     * {@value #MAX_PER_CYCLE} ELIGIBLE blocks are selected. An order-open block
+     * may only settle once the value that funds it is already final: every
+     * input's source block must have been confirmed by an EARLIER beacon (a
+     * lower reward chainlength). A funding block that is merely referenced by
+     * this same beacon, or that is unconfirmed anywhere, defers the order — it
+     * is skipped and does NOT consume a slot, so the funding transfer (even if
+     * it ranks later) can confirm in this beacon and the order settles in the
+     * next one. Slicing the first 40 and removing deferred orders afterwards
+     * could return an empty set and re-reference the same blocks forever.</p>
      *
      * <p>This is deliberately stricter than "settle them together". Generating
      * the virtual payout happens during solidification, before the referenced
@@ -81,23 +83,25 @@ public final class SettlementReferences {
         List<Sha256Hash> ordered = new ArrayList<>(refs);
         ordered.sort(BY_HASH);
 
-        LinkedHashSet<Sha256Hash> accepted = new LinkedHashSet<>(
-                ordered.subList(0, Math.min(MAX_PER_CYCLE, ordered.size())));
+        LinkedHashSet<Sha256Hash> accepted = new LinkedHashSet<>();
         Caches caches = new Caches();
 
-        boolean changed;
-        do {
-            changed = false;
-            for (Sha256Hash order : orderOpenBlocks(accepted, store, caches)) {
-                if (!accepted.contains(order)) {
-                    continue;
-                }
-                if (!fundingConfirmedBefore(order, store, beaconChainlength, caches)) {
-                    accepted.remove(order);
-                    changed = true;
-                }
+        // Walk references in deterministic hash order and take eligible blocks
+        // until the bound is full. A deferred order does NOT consume a slot:
+        // its funding transfer (which may rank later) can then confirm first,
+        // and the order settles in a later beacon. Taking the first 40 and
+        // removing ineligible orders afterwards could return an empty set and
+        // re-reference the same blocks forever.
+        for (Sha256Hash hash : ordered) {
+            if (accepted.size() >= MAX_PER_CYCLE) {
+                break;
             }
-        } while (changed);
+            if (type(hash, store, caches.types) == BlockType.BLOCKTYPE_ORDER_OPEN
+                    && !fundingConfirmedBefore(hash, store, beaconChainlength, caches)) {
+                continue;
+            }
+            accepted.add(hash);
+        }
 
         List<Sha256Hash> result = new ArrayList<>(accepted);
         result.sort(BY_HASH);
@@ -133,19 +137,6 @@ public final class SettlementReferences {
                 && evaluation.getChainlength() < beaconChainlength;
         caches.confirmed.put(hash, before);
         return before;
-    }
-
-    /** The accepted order-open blocks, in hash order for a deterministic walk. */
-    private static List<Sha256Hash> orderOpenBlocks(Set<Sha256Hash> accepted, BlockStoreInterface store,
-            Caches caches) throws BlockStoreException {
-        List<Sha256Hash> orders = new ArrayList<>();
-        for (Sha256Hash hash : accepted) {
-            if (type(hash, store, caches.types) == BlockType.BLOCKTYPE_ORDER_OPEN) {
-                orders.add(hash);
-            }
-        }
-        orders.sort(BY_HASH);
-        return orders;
     }
 
     /**

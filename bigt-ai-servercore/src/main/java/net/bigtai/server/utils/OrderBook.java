@@ -5,14 +5,14 @@
 package net.bigtai.server.utils;
 
 import java.math.BigInteger;
-import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
+import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectRBTreeMap;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import net.bigtai.core.Side;
 import net.bigtai.ordermatch.FillPolicy;
 import net.bigtai.ordermatch.Order;
@@ -116,15 +116,20 @@ public class OrderBook {
     private void buy(String orderId, BigInteger price, BigInteger size, FillPolicy fillPolicy) {
         BigInteger remainingQuantity = size;
 
-        // Snapshot the levels so a skipped (non-payable) level is left in the
-        // map but does not block later prices on this incoming order.
-        for (PriceLevel level : new ArrayList<>(asks.values())) {
-            if (remainingQuantity.signum() <= 0 || level.getPrice().compareTo(price) > 0) {
+        // Traverse levels lazily in price order. A skipped (non-payable) level
+        // stays in the map and does not block later prices; an exhausted level
+        // is removed through the iterator, so rebuilding the book does not
+        // copy the whole opposite side.
+        ObjectIterator<Object2ObjectMap.Entry<BigInteger, PriceLevel>> it =
+                asks.object2ObjectEntrySet().iterator();
+        while (remainingQuantity.signum() > 0 && it.hasNext()) {
+            PriceLevel level = it.next().getValue();
+            if (level.getPrice().compareTo(price) > 0) {
                 break;
             }
             remainingQuantity = level.match(orderId, Side.BUY, remainingQuantity, listener, fillPolicy);
             if (level.isEmpty())
-                asks.remove(level.getPrice());
+                it.remove();
         }
 
         if (remainingQuantity.signum() > 0) {
@@ -137,13 +142,16 @@ public class OrderBook {
     private void sell(String orderId, BigInteger price, BigInteger size, FillPolicy fillPolicy) {
         BigInteger remainingQuantity = size;
 
-        for (PriceLevel level : new ArrayList<>(bids.values())) {
-            if (remainingQuantity.signum() <= 0 || level.getPrice().compareTo(price) < 0) {
+        ObjectIterator<Object2ObjectMap.Entry<BigInteger, PriceLevel>> it =
+                bids.object2ObjectEntrySet().iterator();
+        while (remainingQuantity.signum() > 0 && it.hasNext()) {
+            PriceLevel level = it.next().getValue();
+            if (level.getPrice().compareTo(price) < 0) {
                 break;
             }
             remainingQuantity = level.match(orderId, Side.SELL, remainingQuantity, listener, fillPolicy);
             if (level.isEmpty())
-                bids.remove(level.getPrice());
+                it.remove();
         }
 
         if (remainingQuantity.signum() > 0) {

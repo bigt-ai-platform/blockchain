@@ -110,9 +110,15 @@ settled by this beacon.
 
 A veto anywhere in the chain therefore also defers the order: a vetoed block is
 never confirmed, so it can never be an "earlier confirmed" source, and a child
-cannot be confirmed while its parent is missing. `OrderFundingSupport.
-spendsVetoedFunding` walks the funding chain transitively (stopping at confirmed
-blocks, which are accepted anchors) and is the single predicate used by
+cannot be confirmed while its parent is missing. To make a confirmed transfer a
+real anchor, `StablecoinTransferHandler.checkPreConfirm` on an ORDER chain
+rejects a transfer that spends a block already marked vetoed (`solid < 0`). A
+transfer spending a rejected source is vetoed itself, so a later order cannot
+treat the child as funding for a value the chain rejected. The predicate uses
+the stable veto flag rather than "source confirmed", so it does not depend on
+the confirmation order of same-height siblings. `OrderFundingSupport.spendsVetoedFunding` additionally walks
+the funding chain transitively (stopping at confirmed blocks, which are now
+accepted anchors by that rule) and is the single predicate used by
 `OrderOpenHandler.checkPreConfirm` and the matcher, so both reach the same
 verdict for legacy rows too.
 
@@ -191,7 +197,9 @@ ineligible order.
 
 - `OrderBook` keys prices in `Object2ObjectRBTreeMap<BigInteger, PriceLevel>`
   (reverse for bids, natural for asks). Orders at the same price stay in one
-  `PriceLevel` list, so time priority is unchanged.
+  `PriceLevel` list, so time priority is unchanged. Matching traverses levels
+  lazily in price order through the entry-set iterator and removes exhausted
+  levels there; rebuilding the book does not copy the whole opposite side.
 - `Order`, `PriceLevel`, events and `MatchResult` carry BigInteger quantities
   and prices.
 - `OrderMath.matchedValue(price, amount, scale)` computes
@@ -245,14 +253,20 @@ could throw even though the trade itself was representable.
   token that never moves, accepts a clean governed pair, and shows payout
   eligibility needs no block;
 - `SettlementReferencesTest` proves the subset is bounded to 40, independent of
-  input iteration order, that exactly the 40 smallest hashes settle while the
-  41st waits, that an order funded by confirmed history is settled, that a
-  funding block confirmed by the **same** beacon defers the order (the
-  virtual-payout/confirmation race), that an unconfirmed or vetoed funding block
-  defers it, and that the L0 insertion-time path is still different and intact;
+  input iteration order, that exactly the 40 smallest eligible hashes settle
+  while the 41st waits, that 40 deferred orders do NOT starve the transfer that
+  funds them (it still gets a slot), that an order funded by confirmed history
+  is settled, that a funding block confirmed by the **same** beacon defers the
+  order (the virtual-payout/confirmation race), that an unconfirmed or vetoed
+  funding block defers it, and that the L0 insertion-time path is still
+  different and intact;
+- `StablecoinTransferFundingTest` proves an ORDER-chain transfer cannot confirm
+  on a vetoed source, while a pending or confirmed source is allowed;
 - `OrderFillValueTest` proves a fill that rounds its base leg to zero is not
   settled and, in the reviewer's 2/1/2 scenario, does not consume the ask: the
   later 2-unit bid buys both units;
+- `OrderBookBigIntegerTest` proves multi-level matches traverse in price order
+  and leave untouched levels resting;
 - `OrderFundingSupportTest` proves a veto on `U` reaches an order funded through
   unconfirmed transfer `T`, while a confirmed block is an accepted anchor;
 - `OrderValidationSupportTest` proves a sell target above the limit's yield is

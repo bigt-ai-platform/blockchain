@@ -182,6 +182,38 @@ class SettlementReferencesTest {
     }
 
     @Test
+    void deferredOrdersDoNotStarveTheTransferThatFundsThem() throws Exception {
+        // Reviewer's backlog: 40 order blocks rank ahead of the transfer that
+        // funds them. Taking the first 40 and removing deferred orders would
+        // return nothing and re-reference the same blocks forever.
+        TestParams params = new TestParams();
+        byte[] transferBytes = new byte[32];
+        java.util.Arrays.fill(transferBytes, (byte) 0xff);
+        Sha256Hash transfer = Sha256Hash.wrap(transferBytes);
+
+        Set<Sha256Hash> refs = new LinkedHashSet<>();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockType(any())).thenReturn(BlockType.BLOCKTYPE_TRANSFER);
+        for (int i = 0; i < 40; i++) {
+            Sha256Hash dep = Sha256Hash.of(("pending-funding-" + i).getBytes(StandardCharsets.UTF_8));
+            Block order = orderFundedBy(dep, params);
+            Sha256Hash orderHash = order.getHash();
+            refs.add(orderHash);
+            when(store.getBlockType(orderHash)).thenReturn(BlockType.BLOCKTYPE_ORDER_OPEN);
+            when(store.getBlockWrap(orderHash)).thenReturn(
+                    new BlockWrap(order, BlockEvaluation.build(orderHash, 0, -1, 0, 0, 0, false), params));
+            when(store.getBlockEvaluationsByhashs(dep))
+                    .thenReturn(BlockEvaluation.build(dep, 1, -1, 0, 0, 0, false));
+        }
+        refs.add(transfer);
+
+        // Every order ranks ahead of the transfer and is deferred; the
+        // transfer still gets its slot and can confirm this beacon.
+        assertEquals(List.of(transfer), SettlementReferences.select(refs, store, BEACON),
+                "the eligible transfer is selected even though 40 orders rank ahead");
+    }
+
+    @Test
     void l0KeepsInsertionTimeOrderEvenWhenItDiffersFromHashOrder() throws Exception {
         List<Sha256Hash> refs = refs(41);
         BlockStoreInterface store = mock(BlockStoreInterface.class);

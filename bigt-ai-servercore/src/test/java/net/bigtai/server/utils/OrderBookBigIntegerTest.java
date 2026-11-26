@@ -64,6 +64,33 @@ class OrderBookBigIntegerTest {
     }
 
     @Test
+    void levelsAreMatchedLazilyInPriceOrderAndOnlyExhaustedOnesRemoved() {
+        OrderBookEvents events = new OrderBookEvents();
+        OrderBook book = new OrderBook(events);
+        book.enter("s10", Side.SELL, BigInteger.TEN, BigInteger.ONE);
+        book.enter("s20", Side.SELL, BigInteger.valueOf(20), BigInteger.ONE);
+        book.enter("s30", Side.SELL, BigInteger.valueOf(30), BigInteger.ONE);
+
+        book.enter("b25", Side.BUY, BigInteger.valueOf(25), BigInteger.TWO);
+        List<OrderBookEvents.Match> matches = events.collect().stream()
+                .filter(OrderBookEvents.Match.class::isInstance)
+                .map(OrderBookEvents.Match.class::cast)
+                .toList();
+        assertEquals(2, matches.size(), "only the crossing levels trade");
+        assertEquals(BigInteger.TEN, matches.get(0).price);
+        assertEquals(BigInteger.valueOf(20), matches.get(1).price);
+
+        // The 30 level was untouched and still trades.
+        book.enter("b30", Side.BUY, BigInteger.valueOf(30), BigInteger.ONE);
+        List<OrderBookEvents.Match> after = events.collect().stream()
+                .filter(OrderBookEvents.Match.class::isInstance)
+                .map(OrderBookEvents.Match.class::cast)
+                .toList();
+        assertEquals(3, after.size());
+        assertEquals(BigInteger.valueOf(30), after.get(2).price);
+    }
+
+    @Test
     void eventsKeepTheirEventType() {
         OrderBookEvents events = new OrderBookEvents();
         OrderBook book = new OrderBook(events);

@@ -70,6 +70,40 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
             return true;
         }
         NetworkParameters params = ctx.base().getNetworkParameters();
+        // ORDER chains: a transfer may not confirm value from a block the chain
+        // has already rejected. A confirmed transfer is treated as accepted
+        // funding (an anchor), so a child of a vetoed block must not become
+        // confirmed and launder that rejected value. The predicate is the
+        // stable solid < 0 flag (not "source confirmed") so it does not depend
+        // on the confirmation order of same-height siblings. Apply before the
+        // policy lookup and independently of token policy. L0 and non-ORDER
+        // chains keep their historical rule.
+        if (params.orderSettlementChain()) {
+            for (Transaction tx : ctx.block().getTransactions()) {
+                if (tx.isCoinBase() || tx.getInputs() == null) {
+                    continue;
+                }
+                for (TransactionInput input : tx.getInputs()) {
+                    if (input.getOutpoint() == null) {
+                        continue;
+                    }
+                    net.bigtai.core.Sha256Hash sourceHash = input.getOutpoint().getBlockHash();
+                    if (sourceHash == null || net.bigtai.core.Sha256Hash.ZERO_HASH.equals(sourceHash)
+                            || sourceHash.equals(ctx.blockHash())) {
+                        // Same-block spends are part of this confirmation;
+                        // ZERO is not a real source.
+                        continue;
+                    }
+                    net.bigtai.core.BlockEvaluation source = store
+                            .getBlockEvaluationsByhashs(sourceHash);
+                    if (source != null && source.getSolid() < 0) {
+                        log.debug("funding pre-confirm veto: transfer {} spends vetoed {}",
+                                ctx.blockHash(), sourceHash);
+                        return false;
+                    }
+                }
+            }
+        }
         final long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
         ScrollablePolicyLookup lookup = tokenid -> {
             if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
