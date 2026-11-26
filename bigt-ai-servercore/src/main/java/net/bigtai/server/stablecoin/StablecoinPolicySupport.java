@@ -20,6 +20,8 @@ import net.bigtai.core.StablecoinPolicy;
 import net.bigtai.core.StablecoinPolicyMode;
 import net.bigtai.core.Token;
 import net.bigtai.core.Transaction;
+import net.bigtai.core.TransactionInput;
+import net.bigtai.core.UTXO;
 import net.bigtai.core.UserData;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
@@ -396,17 +398,31 @@ public final class StablecoinPolicySupport {
     public static boolean orderOpenEligible(Block orderBlock, String offerTokenid, String targetTokenid,
             byte[] beneficiaryPubkey, NetworkParameters params, BlockStoreInterface store, long maxChainlength,
             boolean hardened) throws BlockStoreException {
-        StablecoinPolicy offerPolicy = policyAt(store, offerTokenid, maxChainlength);
-        StablecoinPolicy targetPolicy = policyAt(store, targetTokenid, maxChainlength);
-        if (offerPolicy == null && targetPolicy == null) {
-            return true;
-        }
-        if (orderBlock == null || orderBlock.getTransactions().isEmpty()
-                || orderBlock.getTransactions().get(0) == null) {
+        if (orderBlock == null || orderBlock.getTransactions().isEmpty()) {
             return false;
         }
-        Transaction tx = orderBlock.getTransactions().get(0);
-        if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, store, params, maxChainlength)) {
+        // v1 payloads omit the offer token; derive it from what the block burns
+        // so confirmation and matching resolve the same token.
+        if (offerTokenid == null || offerTokenid.isEmpty()) {
+            offerTokenid = burnedTokenid(orderBlock, store);
+        }
+        // EVERY transaction in the block, not just transaction zero: order
+        // funding is counted across the block, and a policy-controlled input or
+        // output outside the declared pair (or in a sibling transaction) must
+        // still be checked.
+        for (Transaction tx : orderBlock.getTransactions()) {
+            if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, store, params, maxChainlength)) {
+                return false;
+            }
+        }
+        StablecoinPolicy offerPolicy = policyAt(store, offerTokenid, maxChainlength);
+        StablecoinPolicy targetPolicy = policyAt(store, targetTokenid, maxChainlength);
+        // Pause is independent of address membership: an order buying a paused
+        // token need not carry that token in its funding transaction.
+        if (offerPolicy != null && offerPolicy.isPaused()) {
+            return false;
+        }
+        if (targetPolicy != null && targetPolicy.isPaused()) {
             return false;
         }
         if (beneficiaryPubkey != null) {
@@ -419,6 +435,26 @@ public final class StablecoinPolicySupport {
             }
         }
         return true;
+    }
+
+    /** The token this order-open block burns (the v1 escrow token). */
+    private static String burnedTokenid(Block block, BlockStoreInterface store) throws BlockStoreException {
+        for (Transaction tx : block.getTransactions()) {
+            if (tx.isCoinBase()) {
+                continue;
+            }
+            for (TransactionInput in : tx.getInputs()) {
+                if (in.getOutpoint() == null) {
+                    continue;
+                }
+                UTXO prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
+                        in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+                if (prevOut != null && prevOut.getValue() != null) {
+                    return Utils.HEX.encode(prevOut.getValue().getTokenid());
+                }
+            }
+        }
+        return null;
     }
 
     private static StablecoinPolicy policyAt(BlockStoreInterface store, String tokenid, long maxChainlength)

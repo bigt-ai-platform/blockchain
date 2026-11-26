@@ -17,6 +17,36 @@ public final class OrderMath {
      * {@code price * amount / 10^scale}, truncated. The scale must be
      * non-negative.
      */
+    /**
+     * How one buy fill splits the escrow debit between the seller's proceeds and
+     * the buyer's price improvement. Rounding each part independently loses a
+     * unit (limit debit 2, execution cost 1, improvement floor(1*5/10)=0); the
+     * improvement must be the rounded difference: {@code limitDebit -
+     * executionCost}. Then {@code executionCost + improvement == limitDebit},
+     * so every debited unit is paid out.
+     */
+    public static final class BuyFill {
+        public final BigInteger limitDebit;
+        public final BigInteger executionCost;
+        public final BigInteger improvement;
+
+        private BuyFill(BigInteger limitDebit, BigInteger executionCost, BigInteger improvement) {
+            this.limitDebit = limitDebit;
+            this.executionCost = executionCost;
+            this.improvement = improvement;
+        }
+    }
+
+    public static BuyFill buyFill(BigInteger amount, BigInteger executionPrice, BigInteger limitPrice, int scale) {
+        BigInteger debit = matchedValue(limitPrice, amount, scale);
+        BigInteger cost = matchedValue(executionPrice, amount, scale);
+        if (cost.compareTo(debit) > 0) {
+            throw new IllegalArgumentException(
+                    "execution cost " + cost + " exceeds the limit debit " + debit);
+        }
+        return new BuyFill(debit, cost, debit.subtract(cost));
+    }
+
     public static BigInteger matchedValue(BigInteger price, BigInteger amount, int scale) {
         if (price == null || amount == null) {
             return BigInteger.ZERO;

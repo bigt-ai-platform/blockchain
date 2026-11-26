@@ -170,6 +170,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		Map<Sha256Hash, OrderRecord> sortedNewOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
 		final boolean moneyFormat = networkParameters.isMoneyFormatActive(rewardInfo.getChainlength());
+		final long policyLimit = rewardInfo.getChainlength() - StablecoinPolicySupport.policyDelay();
+		final boolean hardenedPayout = networkParameters.isHardeningActive(rewardInfo.getChainlength());
 		HashMap<Sha256Hash, OrderRecord> remainingOrders = blockStore.getOrderMatchingIssuedOrders(prevHash);
 		// A version-3 order is invalid below the money-format height. The
 		// confirmation veto rejects such blocks, but an unconfirmed row can
@@ -186,7 +188,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			toBeSpentOrders.add(OrderRecord.cloneOrderRecord(r));
 		}
 		collectOrdersWithCancel(block, collectedBlocks, cancels, sortedNewOrders, toBeSpentOrders, blockStore,
-				moneyFormat);
+				moneyFormat, policyLimit, hardenedPayout);
 		// sort order for execute in deterministic randomness
 		Map<Sha256Hash, OrderRecord> sortedOldOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
@@ -198,8 +200,6 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		timeoutOrdersToCancelled(block, remainingOrders, cancelledOrders);
 		cancelOrderstoCancelled(cancels, remainingOrders, cancelledOrders);
 
-		long policyLimit = rewardInfo.getChainlength() - StablecoinPolicySupport.policyDelay();
-		final boolean hardenedPayout = networkParameters.isHardeningActive(rewardInfo.getChainlength());
 		// A blocked/paused beneficiary must not be refunded either. Dropping the
 		// cancel keeps the order (and its funds) locked until the address is
 		// unblocked; paying it would move value through the policy.
@@ -282,13 +282,19 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 	protected void collectOrdersWithCancel(Block block, Set<Sha256Hash> collectedBlocks, List<OrderCancelInfo> cancels,
 			Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpentOrders, BlockStoreInterface blockStore,
-			boolean moneyFormat) throws BlockStoreException {
+			boolean moneyFormat, long policyLimit, boolean hardenedPayout) throws BlockStoreException {
 		for (Sha256Hash bHash : collectedBlocks) {
 			BlockWrap b = getBlockWrap(bHash, blockStore);
 			if (b == null)
 				throw new MissingDependencyException();
 			if (b.getBlock().getBlockType() == BlockType.BLOCKTYPE_ORDER_OPEN) {
-
+				// Admission eligibility BEFORE the order enters either
+				// collection: a vetoed open must not be carried into the next
+				// beacon (where a later policy change could match or refund it).
+				// Confirmation applies the same decision to the same block.
+				if (!newOrderAdmissible(b.getBlock(), moneyFormat, policyLimit, hardenedPayout, blockStore)) {
+					continue;
+				}
 				OrderRecord order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
 				// order is null, write it to
 				if (order == null) {
@@ -383,10 +389,6 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	 */
 	private boolean stablecoinOrderEligible(OrderRecord order, long policyLimit, BlockStoreInterface blockStore,
 			boolean hardenedPayout) throws BlockStoreException {
-		if (!hasPolicy(order.getOfferTokenid(), policyLimit, blockStore)
-				&& !hasPolicy(order.getTargetTokenid(), policyLimit, blockStore)) {
-			return true;
-		}
 		Block orderBlock = getBlock(order.getBlockHash(), blockStore);
 		if (orderBlock == null) {
 			// Missing history is a dependency to fetch/retry, never an
@@ -399,12 +401,28 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 				hardenedPayout);
 	}
 
-	private boolean hasPolicy(String tokenid, long policyLimit, BlockStoreInterface blockStore)
-			throws BlockStoreException {
-		if (tokenid == null || NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
+	/**
+	 * Admission decision for a newly referenced order-open block: format gate
+	 * plus the shared policy decision on the block itself, before any order
+	 * record is created or added to the matching set.
+	 */
+	private boolean newOrderAdmissible(Block orderBlock, boolean moneyFormat, long policyLimit,
+			boolean hardenedPayout, BlockStoreInterface blockStore) throws BlockStoreException {
+		if (orderBlock.getTransactions().isEmpty() || orderBlock.getTransactions().get(0).getData() == null) {
 			return false;
 		}
-		return StablecoinPolicySupport.activePolicy(blockStore, tokenid, policyLimit) != null;
+		net.bigtai.core.OrderOpenInfo info;
+		try {
+			info = new net.bigtai.core.OrderOpenInfo().parseChecked(orderBlock.getTransactions().get(0).getData());
+		} catch (RuntimeException e) {
+			return false;
+		}
+		if (!moneyFormat && info.getVersion() >= 3) {
+			return false;
+		}
+		return StablecoinPolicySupport.orderOpenEligible(orderBlock, info.getOfferTokenid(),
+				info.getTargetTokenid(), info.getBeneficiaryPubKey(), networkParameters, blockStore, policyLimit,
+				hardenedPayout);
 	}
 
 	protected Transaction createOrderPayoutTransaction(Block block,
@@ -516,17 +534,18 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		// The resting order receives the basetoken according to its price
 		// resting is sell order
 		Integer priceshift = networkParameters.getOrderPriceShift(baseToken);
-		payout(payouts, restingPubKey, baseToken,
-				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift));
+		int scale = incomingOrder.getTokenDecimals() + priceshift;
+		// Split the buyer's limit debit into the seller's proceeds and the
+		// buyer's improvement by ROUNDED DIFFERENCE, not by rounding the price
+		// gap separately: floor(limit) may exceed floor(exec) + floor(gap).
+		OrderMath.BuyFill split = OrderMath.buyFill(executedAmount, executedPrice, incomingPrice, scale);
+		payout(payouts, restingPubKey, baseToken, split.executionCost);
+		if (split.improvement.signum() > 0) {
+			payout(payouts, incomingPubKey, baseToken, split.improvement);
+		}
 
 		// The incoming order receives the tokens
 		payout(payouts, incomingPubKey, incomingOrder.getTargetTokenid(), executedAmount);
-
-		// The difference in price is returned to the incoming
-		// beneficiary
-		BigInteger priceDifference = subtractEscrow(incomingPrice, executedPrice, "price difference");
-		payout(payouts, incomingPubKey, baseToken,
-				totalAmount(executedAmount, priceDifference, incomingOrder.getTokenDecimals() + priceshift));
 
 		OrderFill resting = OrderFill.apply(Side.SELL, restingOrder.getOfferValue(),
 				restingOrder.getTargetValue(), executedAmount,
@@ -535,8 +554,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		restingOrder.setTargetValue(resting.targetValue);
 
 		OrderFill incoming = OrderFill.apply(Side.BUY, incomingOrder.getOfferValue(),
-				incomingOrder.getTargetValue(), executedAmount,
-				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift));
+				incomingOrder.getTargetValue(), executedAmount, split.limitDebit);
 		// A completed bid returns its remaining base escrow.
 		if (incoming.refund.signum() > 0) {
 			payout(payouts, incomingPubKey, baseToken, incoming.refund);

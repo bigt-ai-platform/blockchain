@@ -40,6 +40,13 @@ As defence in depth, fill application (`OrderFill.apply`, used by
 offer/target and throws rather than storing a negative remainder; the whole
 matching aborts before the payout transaction is built.
 
+**A price-improved fill splits by rounded difference.** The buyer's escrow is
+debited the rounded limit cost; the seller receives the rounded execution cost;
+the improvement is `limitDebit - executionCost`, not a separately rounded price
+gap. With scale 1, quantity 1, bid 20 and execution 15 the debit 2 becomes 1
+for the seller and 1 for the buyer (rounding the gap alone gives 0 and loses a
+unit). `OrderMath.buyFill` owns this split.
+
 **A completed bid refunds its remaining base escrow.** A bid escrows at its
 limit price; when fills execute at a better price (or per-fill truncation
 leaves dust), the buyer is owed the difference. `OrderFill` returns that
@@ -47,17 +54,28 @@ remainder as `refund`, and `ServiceBaseOrder` pays it to the beneficiary in the
 same settlement when the bought quantity reaches zero. Without this the excess
 was removed with the order and lost — independently of rounding.
 
+## Admission and surviving orders
+
+A newly referenced order is admitted **before** it enters `sortedNewOrders` or
+`toBeSpentOrders`: `ServiceBaseOrder.newOrderAdmissible` applies the format gate
+and the shared policy decision to the block, so a vetoed open is never carried
+into the next beacon (where a later policy change could match or refund it). An
+already-funded resting order that later becomes frozen is different: it stays in
+`remainingOrders` (escrow retained, not refunded) but is kept out of the book.
+
 ## One eligibility decision
 
 Confirmation and matching call the same
-`StablecoinPolicySupport.orderOpenEligible`: when a policy is in force for
-either side's token, it checks the **whole order-open transaction** (funding
-input owners and outputs) and the **beneficiary's** own eligibility
-(deny-final across both address encodings). Previously the matcher evaluated the
-beneficiary only, so an order funded by one address for a different beneficiary
-could be vetoed at confirmation yet still enter matching. A rejected open now
-yields neither a payout nor a remaining order. With no policy in force the
-decision is `true` without a block read.
+`StablecoinPolicySupport.orderOpenEligible`, which checks **every transaction in
+the order block** (funding input owners and outputs, including a sibling
+transaction or a token outside the declared pair), the **pause flag** on both
+declared tokens independently of address membership (a paused target never moves
+in the funding transaction), and the **beneficiary's** own eligibility
+(deny-final across both address encodings). The v1 offer token is derived from
+the burned funds when the payload omits it, so confirmation and matching resolve
+the same token. A rejected open yields neither a payout nor a remaining order.
+A block whose history is missing is a dependency to fetch/retry, not an
+ineligible order.
 
 ## Matching
 
@@ -105,9 +123,12 @@ could throw even though the trade itself was representable.
 - an overfunded bid (cost + 1) fully fills: `OrderFill` refunds the unit and
   `filled cost + refund == escrowed`, so no unit disappears; a partial fill
   leaves exactly the unspent escrow (refunded on cancel);
+- `OrderMathTest` proves the price-improved split (debit 2 → seller 1 + buyer 1,
+  and `executionCost + improvement == limitDebit` at 10^20/10^20/10^6);
 - `OrderOpenEligibilityTest` proves the shared decision rejects a denylisted
-  funding owner, rejects a denylisted beneficiary with a clean funder, accepts a
-  clean pair, and short-circuits with no policy;
+  funding owner, a denylisted beneficiary with a clean funder, a policy movement
+  in a sibling transaction, and a paused target token that never moves, and
+  accepts a clean governed pair;
 - full validation rejects a zero offer independently of the fee/rounding path;
 - accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
   bound;
