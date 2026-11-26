@@ -289,6 +289,10 @@ UTF-8 bytes of the `secret` string returned at registration.
 5. Respond `2xx` only after durably accepting the event. Any other status is
    retried.
 
+A runnable reference receiver implementing these rules — raw-body HMAC,
+event-id dedupe, and an independent `getOutputsHistory` re-read before
+crediting — lives in `helper/notify-shop-example/` (`node --test` covers it).
+
 Java sketch:
 
 ```java
