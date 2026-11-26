@@ -76,6 +76,19 @@ class OrderValidationSupportTest {
     }
 
     @Test
+    void sellTargetMayNotExceedTheLimitProceeds() {
+        // price 15 / scale 1: two units yield floor(30/10) = 3.
+        assertTrue(OrderValidationSupport.sellTargetWithinLimit(java.math.BigInteger.valueOf(3),
+                java.math.BigInteger.TWO, java.math.BigInteger.valueOf(15), 1));
+        assertTrue(OrderValidationSupport.sellTargetWithinLimit(java.math.BigInteger.TWO,
+                java.math.BigInteger.TWO, java.math.BigInteger.valueOf(15), 1),
+                "asking for less than the limit yields is allowed (informational)");
+        assertFalse(OrderValidationSupport.sellTargetWithinLimit(java.math.BigInteger.valueOf(4),
+                java.math.BigInteger.TWO, java.math.BigInteger.valueOf(15), 1),
+                "asking for more than the limit can yield is inconsistent");
+    }
+
+    @Test
     void versionTwoPriceIsLeftAlone() {
         OrderRecord r = record(NetworkParameters.BIGT_AI_TOKENID_STRING, 20, "target", 10, 2);
         r.setPrice(java.math.BigInteger.valueOf(7));

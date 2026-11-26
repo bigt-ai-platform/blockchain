@@ -539,19 +539,19 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			HashMap<Sha256Hash, OrderRecord> remainingOrders, String baseToken, OrderRecord restingOrder,
 			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, BigInteger executedPrice,
 			BigInteger executedAmount) {
-		BigInteger incomingPrice = incomingOrder.getPrice();
 		Integer priceshift = networkParameters.getOrderPriceShift(baseToken);
 		// The resting order receives the tokens
 		payout(payouts, restingPubKey, restingOrder.getTargetTokenid(), executedAmount);
 
 		// The incoming order receives the base token according to the
-		// resting price
-		payout(payouts, incomingPubKey, baseToken,
-				totalAmount(executedAmount, executedPrice, incomingOrder.getTokenDecimals() + priceshift));
+		// resting price. The same amount is what its expectation is reduced by:
+		// the target tracks actual proceeds, not the seller's limit.
+		BigInteger sellerProceeds = totalAmount(executedAmount, executedPrice,
+				incomingOrder.getTokenDecimals() + priceshift);
+		payout(payouts, incomingPubKey, baseToken, sellerProceeds);
 
 		OrderFill incoming = OrderFill.apply(Side.SELL, incomingOrder.getOfferValue(),
-				incomingOrder.getTargetValue(), executedAmount,
-				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift));
+				incomingOrder.getTargetValue(), executedAmount, sellerProceeds);
 		incomingOrder.setOfferValue(incoming.offerValue);
 		incomingOrder.setTargetValue(incoming.targetValue);
 
@@ -597,8 +597,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		payout(payouts, incomingPubKey, incomingOrder.getTargetTokenid(), executedAmount);
 
 		OrderFill resting = OrderFill.apply(Side.SELL, restingOrder.getOfferValue(),
-				restingOrder.getTargetValue(), executedAmount,
-				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift));
+				restingOrder.getTargetValue(), executedAmount, split.executionCost);
 		restingOrder.setOfferValue(resting.offerValue);
 		restingOrder.setTargetValue(resting.targetValue);
 

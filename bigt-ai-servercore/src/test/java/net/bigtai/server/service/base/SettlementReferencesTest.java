@@ -138,28 +138,53 @@ class SettlementReferencesTest {
         assertEquals(41, selected.size(), "40 ranked references plus one funding companion");
     }
 
-    @Test
-    void anOrdersAlreadyConfirmedFundingIsNotPulledIn() throws Exception {
-        TestParams params = new TestParams();
+    private Block orderFundedBy(Sha256Hash dep, TestParams params) {
         Block orderBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
         Transaction tx = new Transaction(params);
-        // A funding block that is not part of this beacon's references is
-        // already on the confirmed chain; nothing to pull in.
-        tx.addInput(Sha256Hash.of("confirmed-funding".getBytes(StandardCharsets.UTF_8)),
-                Sha256Hash.of("funding-tx".getBytes(StandardCharsets.UTF_8)), 0,
+        tx.addInput(dep, Sha256Hash.of("funding-tx".getBytes(StandardCharsets.UTF_8)), 0,
                 new net.bigtai.script.Script(new byte[] {}));
         orderBlock.addTransaction(tx);
-        Sha256Hash order = orderBlock.getHash();
+        return orderBlock;
+    }
 
+    private BlockStoreInterface storeForOrder(Block orderBlock, Sha256Hash order, TestParams params)
+            throws Exception {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getBlockType(any())).thenReturn(BlockType.BLOCKTYPE_TRANSFER);
         when(store.getBlockType(order)).thenReturn(BlockType.BLOCKTYPE_ORDER_OPEN);
         when(store.getBlockWrap(order)).thenReturn(
                 new BlockWrap(orderBlock, BlockEvaluation.build(order, 0, -1, 0, 0, 0, false), params));
+        return store;
+    }
+
+    @Test
+    void anOrdersAlreadyConfirmedFundingIsNotPulledIn() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("confirmed-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+        when(store.getBlockEvaluationsByhashs(dep))
+                .thenReturn(BlockEvaluation.build(dep, 1, 1, 0, 0, 2, true));
 
         List<Sha256Hash> selected = SettlementReferences.select(Set.of(order), store);
         assertEquals(List.of(order), selected);
+    }
+
+    @Test
+    void anOrdersUnconfirmedOutOfSetFundingDefersTheOrder() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("missing-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+        // Not in this beacon's references and not confirmed: the order's value
+        // is not final, so it may not settle. It stays unconfirmed for retry.
+        when(store.getBlockEvaluationsByhashs(dep))
+                .thenReturn(BlockEvaluation.build(dep, 1, -1, 0, 0, 0, false));
+
+        assertTrue(SettlementReferences.select(Set.of(order), store).isEmpty());
     }
 
     @Test

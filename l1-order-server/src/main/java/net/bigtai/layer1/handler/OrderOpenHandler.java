@@ -48,6 +48,25 @@ public class OrderOpenHandler implements BlockTypeHandler {
 		if (info.getVersion() >= 3 && !moneyFormat) {
 			return false;
 		}
+		// A selected order may settle together with the unconfirmed block that
+		// funds it. If that funding block was itself vetoed earlier in this
+		// confirmation pass (solid < 0), the order's value does not exist on
+		// the chain: reject the order instead of settling it unfunded.
+		for (net.bigtai.core.Transaction tx : ctx.block().getTransactions()) {
+			if (tx.isCoinBase()) {
+				continue;
+			}
+			for (net.bigtai.core.TransactionInput input : tx.getInputs()) {
+				if (input.getOutpoint() == null) {
+					continue;
+				}
+				net.bigtai.core.BlockEvaluation funding = ctx.store()
+						.getBlockEvaluationsByhashs(input.getOutpoint().getBlockHash());
+				if (funding != null && funding.getSolid() < 0) {
+					return false;
+				}
+			}
+		}
 		// The same decision the matcher makes: whole order-open transaction
 		// (funding input owners + outputs) and the beneficiary.
 		return StablecoinPolicySupport.orderOpenEligible(ctx.block(), info.getOfferTokenid(),

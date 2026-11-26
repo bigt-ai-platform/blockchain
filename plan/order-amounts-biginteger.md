@@ -31,9 +31,25 @@ One bound, `OrderLimits.isValid`, is used by **both** the mempool validator
 
 An order must be backed by its stated limit price, not just by "declared offer
 equals the burned funds". At open, `OrderValidationSupport.coversLimitPrice`
-requires the base side to cover `floor(price * quantity / 10^scale)` with the
-settlement rounding (BUY: escrowed `offerValue`; SELL: declared `targetValue`).
-Without this a partial fill can drive the remaining base below zero.
+applies the settlement rounding to the side that holds money:
+
+- **BUY** escrows base, so `offerValue >= floor(price * targetValue / 10^scale)`.
+  Without this a partial fill can drive the remaining escrow below zero.
+- **SELL** escrows tokens; `targetValue` is the expected base at the stated
+  limit, not funds. The limit price is the executable guarantee, so the
+  expectation may not exceed what that limit can yield:
+  `targetValue <= floor(price * offerValue / 10^scale)`. A seller demanding more
+  than its own limit produces is rejected as inconsistent. Below that bound the
+  target is informational.
+
+A sell's target is therefore **not** a funded total minimum. A total minimum is
+not implementable with integer units and truncation across independent buyers:
+one buyer of 2 units at price 15/scale 1 escrows `floor(30/10) = 3`, but two
+1-unit buyers escrow `floor(15/10) + floor(15/10) = 2`; paying 3 would create a
+unit nobody funded. Settlement pays the rounded per-fill proceeds (the limit
+price is the guarantee), and `OrderFill` tracks the actual proceeds: a better
+execution clamps the expectation at zero, a split leaves a positive expectation
+that is not a debt, and a completed sell is removed regardless.
 
 As defence in depth, fill application (`OrderFill.apply`, used by
 `ServiceBaseOrder.processIncomingBuy/Sell`) computes every remaining
@@ -79,6 +95,16 @@ one JVM cannot select the wrong rule. With it false,
 `SettlementReferences.selectOldest` keeps the historical insertion-time order
 and the matcher keeps the full reference set, so an L1 change cannot decide
 which ordinary L0 blocks confirm.
+
+The settled set is dependency-closed for ORDER blocks. A selected order's
+funding block that is in the reference set is pulled in (at most 40 companions);
+a funding block outside the set must be **already confirmed**, otherwise the
+order is deferred. After any removal the closure is re-applied transitively, so
+a child is never returned after its funding block was removed, and an
+unconfirmed dependent is left unconfirmed for a later beacon rather than
+settled unfunded. A funding companion that is itself vetoed during confirmation
+(`solid < 0`) is rejected by `OrderOpenHandler.checkPreConfirm`, so the
+dependent order does not settle against a value the chain rejected.
 
 Confirmation can still drop a block already confirmed by an earlier reward after
 its spent-input check. The matcher applies the equivalent final decision at the
@@ -187,6 +213,10 @@ could throw even though the trade itself was representable.
   leaves exactly the unspent escrow (refunded on cancel);
 - `OrderMathTest` proves the price-improved split (debit 2 → seller 1 + buyer 1,
   and `executionCost + improvement == limitDebit` at 10^20/10^20/10^6);
+- `SellSettlementRoundingTest` documents why a sell total minimum cannot be
+  funded across independent buyers, and `OrderFillTest` proves the expectation
+  tracks actual proceeds (split remainder is not a debt, better execution clamps
+  at zero);
 - `OrderOpenEligibilityTest` proves the shared decision rejects a denylisted
   funding owner, a denylisted beneficiary with a clean funder, a policy movement
   in a **sibling transaction with a clean transaction zero**, and a paused target
@@ -194,8 +224,13 @@ could throw even though the trade itself was representable.
   eligibility needs no block;
 - `SettlementReferencesTest` proves the subset is bounded to 40, independent of
   input iteration order, that exactly the 40 smallest hashes settle while the
-  41st waits, that repeated selection yields the same payout inputs, and that
-  the L0 insertion-time path is still different and intact;
+  41st waits, that repeated selection yields the same payout inputs, that an
+  order's in-set funding block settles with it, that an already-confirmed
+  out-of-set funding block is accepted, that an unconfirmed out-of-set funding
+  block defers the order, and that the L0 insertion-time path is still
+  different and intact;
+- `OrderValidationSupportTest` proves a sell target above the limit's yield is
+  rejected while one at or below it is accepted;
 - `OrderSettlementAdmissionTest` proves a beacon referencing both an already
   settled order and a fresh one admits only the fresh order, an already resting
   order is never re-read or re-added, a spent order is not credited twice, and a

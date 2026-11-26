@@ -50,6 +50,32 @@ class OrderFillTest {
     }
 
     @Test
+    void aSellSplitAcrossIndependentBuyersLeavesAnInformationalRemainder() {
+        // price 15 / scale 1: one 2-unit fill pays floor(30/10) = 3, two
+        // 1-unit fills pay 1 + 1 = 2. The target is the expectation at the
+        // limit, not funds anyone escrowed: the remainder is not a debt.
+        OrderFill first = OrderFill.apply(Side.SELL, BigInteger.TWO, BigInteger.valueOf(3), BigInteger.ONE,
+                BigInteger.ONE);
+        assertEquals(BigInteger.ONE, first.offerValue);
+        assertEquals(BigInteger.TWO, first.targetValue);
+        assertEquals(BigInteger.ZERO, first.refund);
+
+        OrderFill second = OrderFill.apply(Side.SELL, first.offerValue, first.targetValue, BigInteger.ONE,
+                BigInteger.ONE);
+        assertEquals(BigInteger.ZERO, second.offerValue, "quantity is fully sold");
+        assertEquals(BigInteger.ONE, second.targetValue, "split rounding leaves the expectation positive");
+        assertEquals(BigInteger.ZERO, second.refund, "nothing was escrowed against the expectation");
+    }
+
+    @Test
+    void aSellTargetRoundsDownToZeroWhenExecutionBeatsTheExpectation() {
+        OrderFill fill = OrderFill.apply(Side.SELL, BigInteger.TEN, BigInteger.valueOf(5), BigInteger.TEN,
+                BigInteger.valueOf(7));
+        assertEquals(BigInteger.ZERO, fill.offerValue);
+        assertEquals(BigInteger.ZERO, fill.targetValue, "an exceeded expectation is not a negative debt");
+    }
+
+    @Test
     void fillBeyondTheEscrowIsRejected() {
         assertThrows(InvalidTransactionDataException.class,
                 () -> OrderFill.apply(Side.BUY, HUNDRED, HUNDRED, HUNDRED, BigInteger.valueOf(101)));

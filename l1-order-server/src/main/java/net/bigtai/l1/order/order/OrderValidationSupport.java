@@ -117,8 +117,9 @@ public final class OrderValidationSupport {
         }
         if (orderInfo.getVersion() > 1 && !coversLimitPrice(orderInfo)) {
             if (throwExceptions)
-                throw new InvalidOrderException(
-                        "The order's base amount does not cover its quantity at the stated limit price");
+                throw new InvalidOrderException(orderInfo.buy()
+                        ? "The order's base amount does not cover its quantity at the stated limit price"
+                        : "The order's declared base exceeds the proceeds at the stated limit price");
             return SolidityState.getFailState();
         }
         if (orderInfo.getValidToTime() > Math.addExact(orderInfo.getValidFromTime(),
@@ -135,11 +136,19 @@ public final class OrderValidationSupport {
     }
 
     /**
-     * The base side of the order must cover quantity x price at the stated
-     * limit, using the settlement rounding (truncation). Without this a partial
-     * fill can drive the remaining base escrow below zero. For a BUY the
-     * escrowed base is offerValue; for a SELL the declared base expectation is
-     * targetValue.
+     * The base side of the order at the stated limit, using the settlement
+     * rounding (truncation).
+     *
+     * <p>A BUY escrows base, so {@code offerValue} must cover
+     * {@code floor(price * targetValue / scale)}; otherwise a partial fill
+     * drives the escrow below zero.</p>
+     *
+     * <p>A SELL escrows tokens and its {@code targetValue} is the expected base,
+     * not funds. The limit price is the executable guarantee, so the declared
+     * expectation may not exceed what that limit can yield: a seller asking for
+     * more base than {@code floor(price * offerValue / scale)} has stated a
+     * price it is not willing to trade at. Below that bound the target is
+     * informational.</p>
      */
     boolean coversLimitPrice(OrderOpenInfo info) throws BlockStoreException {
         String tradedTokenid = info.buy() ? info.getTargetTokenid() : info.getOfferTokenid();
@@ -150,17 +159,29 @@ public final class OrderValidationSupport {
         int decimals = tokens.get(0).getDecimals();
         Integer shift = networkParameters.getOrderPriceShift(info.getOrderBaseToken());
         int scale = decimals + (shift == null ? 0 : shift);
-        BigInteger base = info.buy() ? info.getOfferValue() : info.getTargetValue();
-        BigInteger quantity = info.buy() ? info.getTargetValue() : info.getOfferValue();
-        return coversLimitPrice(base, quantity, info.getPrice(), scale);
+        if (info.buy()) {
+            return coversLimitPrice(info.getOfferValue(), info.getTargetValue(), info.getPrice(), scale);
+        }
+        return sellTargetWithinLimit(info.getTargetValue(), info.getOfferValue(), info.getPrice(), scale);
     }
 
-    /** Pure rule shared with tests: base >= floor(price * quantity / 10^scale). */
+    /** Pure rule shared with tests: buy escrow >= floor(price * quantity / 10^scale). */
     public static boolean coversLimitPrice(BigInteger base, BigInteger quantity, BigInteger price, int scale) {
         if (base == null || quantity == null || price == null) {
             return false;
         }
         return base.compareTo(OrderMath.matchedValue(price, quantity, scale)) >= 0;
+    }
+
+    /**
+     * Pure rule shared with tests: a sell target must not exceed the base the
+     * stated limit can yield. Below it the target is informational.
+     */
+    public static boolean sellTargetWithinLimit(BigInteger target, BigInteger quantity, BigInteger price, int scale) {
+        if (target == null || quantity == null || price == null) {
+            return false;
+        }
+        return target.compareTo(OrderMath.matchedValue(price, quantity, scale)) <= 0;
     }
 
     public SolidityState checkFormalOrderOpen(Block block, boolean throwExceptions) {

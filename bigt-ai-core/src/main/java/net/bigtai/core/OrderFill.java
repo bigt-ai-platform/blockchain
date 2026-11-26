@@ -11,8 +11,13 @@ import net.bigtai.exception.VerificationException.InvalidTransactionDataExceptio
  * quantity reaches zero the order is complete, and any remaining base escrow —
  * a price improvement over the limit, or rounding dust — belongs to the buyer
  * and must be paid back in the same settlement. A SELL escrows tokens
- * (offerValue); its targetValue is a minimum-base expectation, not funds, so a
- * completed sell refunds nothing.</p>
+ * (offerValue); its targetValue is the expected base at the stated limit, not
+ * funds and not a settlement liability. The executable guarantee on a sell is
+ * its limit price: each fill is paid the rounded execution proceeds, and a
+ * seller that executes better than expected simply keeps a zero remainder.
+ * Per-fill truncation can leave the expectation positive when the same order
+ * is split across independent buyers; that remainder is not money anyone
+ * escrowed, so a completed sell refunds nothing and the order is removed.</p>
  */
 public final class OrderFill {
 
@@ -30,9 +35,10 @@ public final class OrderFill {
     /**
      * @param side BUY or SELL
      * @param offerValue current offer (base escrow for BUY, tokens for SELL)
-     * @param targetValue current target (quantity for BUY, minimum base for SELL)
+     * @param targetValue current target (quantity for BUY, expected base for SELL)
      * @param executedAmount traded quantity in this fill
-     * @param cost base amount charged/credited for this fill
+     * @param cost base amount charged for a BUY, or the base actually credited to
+     *            a SELL for this fill
      */
     public static OrderFill apply(Side side, BigInteger offerValue, BigInteger targetValue,
             BigInteger executedAmount, BigInteger cost) {
@@ -49,7 +55,13 @@ public final class OrderFill {
             return new OrderFill(nextOffer, nextTarget, BigInteger.ZERO);
         }
         BigInteger nextOffer = subtract(offerValue, executedAmount, "sell quantity");
-        BigInteger nextTarget = subtract(targetValue, cost, "sell base expectation");
+        // The target tracks the actual proceeds. Better execution can exceed
+        // the expectation (clamped to zero); worse execution leaves a positive
+        // expectation, which is informational and never a negative debt.
+        BigInteger nextTarget = targetValue.subtract(cost);
+        if (nextTarget.signum() < 0) {
+            nextTarget = BigInteger.ZERO;
+        }
         return new OrderFill(nextOffer, nextTarget, BigInteger.ZERO);
     }
 
