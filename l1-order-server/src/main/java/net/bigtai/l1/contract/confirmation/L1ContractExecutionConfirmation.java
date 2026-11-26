@@ -220,13 +220,15 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 if (contractid == null) continue;
                 byContract.computeIfAbsent(contractid, k -> new TreeSet<>()).add(h);
             }
-            long chainlength = blockWrap.getBlockEvaluation().getChainlength();
+            // The hardening rules (and market validation) key on the beacon's
+            // reward chainlength, never on a contract's execution count.
+            long chainlength = PredictionContractExecutor.beaconChainlength(blockWrap.getBlock(), store);
 
             // Phase 1: reject unsupported markets before any settlement is
             // computed, then execute every supported contract without touching
-            // the store. A failure here aborts the whole beacon settlement
-            // before any write, so sibling contracts are never left half
-            // applied because of an earlier contract's exception.
+            // the store. Only a DETERMINISTIC unsupported (IllegalStateException)
+            // is skipped; a store read failure propagates — it must never be
+            // mistaken for a market verdict.
             List<PendingPrediction> pending = new ArrayList<>();
             for (Map.Entry<String, Set<Sha256Hash>> e : byContract.entrySet()) {
                 String contractid = e.getKey();
@@ -237,9 +239,12 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     try {
                         PredictionContractExecutor.validateMarket(store, base.getNetworkParameters(), contractid,
                                 chainlength);
-                    } catch (Exception unsupported) {
-                        // Unsupported market: leave it (and its events) unsettled
-                        // rather than aborting unrelated contracts in this beacon.
+                    } catch (BlockStoreException readFailure) {
+                        throw new RuntimeException(readFailure);
+                    } catch (RuntimeException unsupported) {
+                        // Unsupported market: its events are vetoed by the
+                        // event pre-confirm, so no spend is recorded for it and
+                        // refusing to settle it cannot lose funds.
                         logger.warn("prediction contract {} rejected before execution: {}", contractid,
                                 unsupported.getMessage());
                         continue;
@@ -262,27 +267,50 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 pending.add(new PendingPrediction(contractid, result));
             }
 
-            // Phase 2: persist. Execution already succeeded for every contract
-            // in this beacon, so no partial settlement results from a rejected
-            // market; a storage failure aborts before later contracts are
-            // applied and the beacon is retried from the same checkpoint.
-            for (PendingPrediction p : pending) {
-                for (Sha256Hash ref : p.result.getReferencedBlocks()) {
-                    Block refBlock = base.getBlock(ref, store);
-                    confirmContractEventTransaction(base, refBlock, true, chainlength, store);
+            // Phase 2: persist as ONE unit. The writes cover several tables
+            // (event confirmation, spend records, contract results, virtual
+            // UTXOs); a failure rolls the whole settlement back instead of
+            // leaving a subset applied for the caller to confirm around.
+            boolean batch = false;
+            try {
+                store.beginDatabaseBatchWrite();
+                batch = true;
+                for (PendingPrediction p : pending) {
+                    for (Sha256Hash ref : p.result.getReferencedBlocks()) {
+                        Block refBlock = base.getBlock(ref, store);
+                        confirmContractEventTransaction(base, refBlock, true, chainlength, store);
+                    }
+                    Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), p.contractid);
+                    ContractBlockStore.of(store).insertContractResult(p.result, resultKey);
+                    ContractBlockStore.of(store).updateContractresultChainlength(resultKey, chainlength);
+                    ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, true);
+                    if (!p.result.getOutputTx().getOutputs().isEmpty()) {
+                        base.confirmTransaction(blockWrap.getBlock(), true, p.result.getOutputTx(), store);
+                        base.connectVirtualUTXOs(blockWrap.getBlock(), List.of(p.result.getOutputTx()), store);
+                    }
+                    ContractBlockStore.of(store).updateContractResultSpent(p.result.getPrevblockhash(), resultKey, true);
                 }
-                Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), p.contractid);
-                ContractBlockStore.of(store).insertContractResult(p.result, resultKey);
-                ContractBlockStore.of(store).updateContractresultChainlength(resultKey, chainlength);
-                ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, true);
-                if (!p.result.getOutputTx().getOutputs().isEmpty()) {
-                    base.confirmTransaction(blockWrap.getBlock(), true, p.result.getOutputTx(), store);
-                    base.connectVirtualUTXOs(blockWrap.getBlock(), List.of(p.result.getOutputTx()), store);
+                store.commitDatabaseBatchWrite();
+                batch = false;
+            } finally {
+                if (batch) {
+                    try {
+                        store.abortDatabaseBatchWrite();
+                    } catch (BlockStoreException abortFailure) {
+                        logger.error("Failed to roll back prediction settlement", abortFailure);
+                    }
                 }
-                ContractBlockStore.of(store).updateContractResultSpent(p.result.getPrevblockhash(), resultKey, true);
             }
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
+            // Propagate: the caller must not confirm this beacon around a
+            // settlement it could not apply. Every validator sees the same.
             logger.error("Failed to verify prediction contract execution", e);
+            throw e;
+        } catch (Exception e) {
+            // Same for checked store/parse failures: never log-and-continue,
+            // which would let the beacon confirm with a partial settlement.
+            logger.error("Failed to verify prediction contract execution", e);
+            throw new RuntimeException(e);
         }
     }
 

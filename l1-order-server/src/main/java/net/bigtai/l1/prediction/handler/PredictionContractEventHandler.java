@@ -1,9 +1,19 @@
 package net.bigtai.l1.prediction.handler;
 
+import org.json.JSONObject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import net.bigtai.core.Block;
+import net.bigtai.core.ContractEventInfo;
+import net.bigtai.core.Token;
+import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
-import net.bigtai.server.data.SolidityState;
-import net.bigtai.l1.contract.validation.ContractValidationSupport;
 import net.bigtai.l1.contract.handler.ContractConnectHelper;
+import net.bigtai.l1.contract.validation.ContractValidationSupport;
+import net.bigtai.l1.prediction.contract.PredictionContractExecutor;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
 import net.bigtai.server.service.base.handler.SolidityContext;
@@ -12,12 +22,100 @@ import net.bigtai.server.service.base.handler.SolidityContext;
  * Solidity/connect/confirm wiring for {@code BLOCKTYPE_CONTRACT_EVENT} on the
  * L1-order chain (copy of the contract-chain handler, kept local so the
  * order/prediction node does not depend on l1-contract-server).
+ *
+ * <p>The pre-confirm veto is what protects prediction funds: confirmation
+ * records the beacon's reference set and spends each block's inputs
+ * independently of the contract executor, so filtering references inside the
+ * engine is too late. Rejecting the event here — before
+ * {@code confirmBlockTransactionSpentBatch} runs — keeps an unauthorized or
+ * unsettleable event's collateral with its sender.</p>
  */
 public class PredictionContractEventHandler implements BlockTypeHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(PredictionContractEventHandler.class);
+    private static final String ACTION_CREATE = "create";
 
     @Override
     public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
         return ContractValidationSupport.checkFormalContractEvent(ctx.block(), ctx.store(), ctx.throwExceptions());
+    }
+
+    /**
+     * Reject a prediction event that could not be settled at the confirming
+     * chainlength: an unsupported market (policy-controlled collateral/outcome
+     * tokens) or a value-moving event whose beneficiary did not authorize the
+     * event transaction. Store failures propagate — a read error must never be
+     * turned into a deterministic rejection.
+     */
+    @Override
+    public boolean checkPreConfirm(SolidityContext ctx) throws BlockStoreException {
+        if (ctx.store() == null || ctx.base() == null || ctx.block() == null) {
+            return true;
+        }
+        NetworkParameters params = ctx.base().getNetworkParameters();
+        if (params == null || !params.isHardeningActive(ctx.chainlength())) {
+            return true;
+        }
+        Block block = ctx.block();
+        if (block.getTransactions().isEmpty()) {
+            return true;
+        }
+        ContractEventInfo info;
+        try {
+            info = new ContractEventInfo().parseChecked(block.getTransactions().get(0).getData());
+        } catch (Exception e) {
+            return true; // malformed payload is checkFull's business
+        }
+        String contractid = info.getContractTokenid();
+        if (contractid == null || contractid.isEmpty()) {
+            return true;
+        }
+        java.util.List<Token> tokens = ctx.store().getTokenID(contractid);
+        if (tokens == null || tokens.isEmpty()) {
+            return true; // unknown contract is checkFull's business
+        }
+        String classname = new Utils().findContractValue(tokens.get(0).getTokenKeyValues(), "classname");
+        if (!PredictionContractExecutor.CLASSNAME.equals(classname)) {
+            return true;
+        }
+
+        // 1. The market must be settleable at this height. An unsupported
+        //    market (stablecoin collateral/outcome tokens) can never produce a
+        //    valid settlement, so its event must not consume the sender's
+        //    collateral. A store read failure is NOT a rejection.
+        try {
+            PredictionContractExecutor.validateMarket(ctx.store(), params, contractid, ctx.chainlength());
+        } catch (BlockStoreException e) {
+            throw e;
+        } catch (RuntimeException unsupported) {
+            log.warn("prediction event rejected: market {} unsupported at chainlength {}: {}", contractid,
+                    ctx.chainlength(), unsupported.getMessage());
+            return false;
+        }
+
+        // 2. A value-moving event must be authorized by the beneficiary in the
+        //    event transaction itself. `create` moves nothing to the
+        //    beneficiary and stays admissible.
+        if (ACTION_CREATE.equals(action(info))) {
+            return true;
+        }
+        byte[] payoutScript = PredictionContractExecutor.verifiedPayoutScript(block,
+                info.getBeneficiaryAddress(), ctx.store(), params);
+        if (payoutScript == null) {
+            log.warn("prediction event rejected: beneficiary did not authorize event transaction {} "
+                    + "(no verified spend by that key)", block.getHash());
+            return false;
+        }
+        return true;
+    }
+
+    private static String action(ContractEventInfo info) {
+        try {
+            String json = info.getOfferSystem();
+            return json == null || json.isEmpty() ? "" : new JSONObject(json).optString("action", "");
+        } catch (RuntimeException e) {
+            return "";
+        }
     }
 
     @Override

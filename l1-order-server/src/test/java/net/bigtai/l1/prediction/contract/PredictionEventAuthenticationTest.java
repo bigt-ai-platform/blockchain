@@ -1,6 +1,7 @@
 package net.bigtai.l1.prediction.contract;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -21,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
+import net.bigtai.core.ContractEventInfo;
+import net.bigtai.core.ContractExecutionResult;
 import net.bigtai.core.KeyValue;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
@@ -30,6 +33,8 @@ import net.bigtai.core.Transaction;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
 import net.bigtai.layer1.params.OrderMatchL1Params;
+import net.bigtai.l1.contract.data.Contractresult;
+import net.bigtai.l1.contract.store.ContractBlockStore;
 import net.bigtai.l1.prediction.contract.PredictionContractExecutor.Event;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
@@ -60,8 +65,17 @@ class PredictionEventAuthenticationTest {
     }
 
     private Transaction eventTransaction(PQKey signer, Sha256Hash prevTx, Script prevScript, boolean signProperly) {
+        return eventTransaction(signer, prevTx, prevScript, signProperly, null);
+    }
+
+    private Transaction eventTransaction(PQKey signer, Sha256Hash prevTx, Script prevScript, boolean signProperly,
+            ContractEventInfo info) {
         Transaction tx = new Transaction(params);
         tx.addInput(Sha256Hash.ZERO_HASH, prevTx, 0, new Script(new byte[] {}));
+        if (info != null) {
+            tx.setData(info.toByteArray());
+            tx.setDataClassName("ContractEventInfo");
+        }
         // Sign the exact transaction that carries the event payload.
         Sha256Hash sighash = tx.hashForSignature(0, prevScript.getProgram(), Transaction.SigHash.ALL, false);
         Script scriptSig = signProperly
@@ -157,7 +171,7 @@ class PredictionEventAuthenticationTest {
     }
 
     @Test
-    void aSettlementWithNoDestinationFailsInsteadOfDroppingThePayout() {
+    void aSettlementWithNoDestinationFailsInsteadOfDroppingThePayout() throws Exception {
         TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
         TreeMap<String, BigInteger> byToken = new TreeMap<>();
         byToken.put("aa", BigInteger.TEN);
@@ -165,10 +179,111 @@ class PredictionEventAuthenticationTest {
         payouts.put("00" + "11".repeat(34), byToken);
         Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
-        assertThrows(IllegalStateException.class,
-                () -> executor.createPayoutTransaction(params, block, payouts, new TreeMap<>(), true));
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        Contractresult first = Contractresult.firstContractresult();
+        assertThrows(IllegalStateException.class, () -> {
+            try {
+                executor.createPayoutTransaction(params, block, payouts, new TreeMap<>(), true, store, first,
+                        "contract", PredictionState.fresh());
+            } catch (net.bigtai.exception.BlockStoreException e) {
+                throw new RuntimeException(e);
+            }
+        });
         // Legacy settlements keep the historical warn-and-skip.
-        executor.createPayoutTransaction(params, block, payouts, new TreeMap<>(), false);
+        executor.createPayoutTransaction(params, block, payouts, new TreeMap<>(), false, store, first, "contract",
+                PredictionState.fresh());
+    }
+
+    @Test
+    void deferredObligationRecoversItsDestinationFromVerifiedHistory() throws Exception {
+        PQKey proposer = PQKey.createNew();
+        Sha256Hash prevTx = Sha256Hash.of("hist-prev".getBytes(StandardCharsets.UTF_8));
+        Script ownerScript = ScriptBuilder.createOutputScript(proposer);
+        ContractEventInfo info = new ContractEventInfo();
+        info.setContractTokenid("contract");
+        info.setBeneficiaryAddress(proposer.toAddressString(params));
+        info.setOfferTokenid("aa");
+        info.setOfferValue(BigInteger.ONE);
+        info.setOfferSystem("{\"action\":\"resolve\"}");
+        Transaction eventTx = eventTransaction(proposer, prevTx, ownerScript, true, info);
+        Block eventBlock = block(eventTx);
+        Sha256Hash eventHash = eventBlock.getHash();
+
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx));
+        when(store.get(eventHash)).thenReturn(eventBlock);
+
+        ContractExecutionResult exec = new ContractExecutionResult("contract", Sha256Hash.ZERO_HASH,
+                new Transaction(params), Sha256Hash.ZERO_HASH, new java.util.HashSet<>(), new java.util.HashSet<>(),
+                0, null, java.util.Set.of(eventHash), 5);
+        Sha256Hash resultKey = Sha256Hash.of("result-key".getBytes(StandardCharsets.UTF_8));
+        Contractresult prevResult = new Contractresult(resultKey, true, false, Sha256Hash.ZERO_HASH, null,
+                exec.toByteArray(), "contract", 5, 5, 0);
+        when(store.getContractresult(resultKey)).thenReturn(prevResult);
+
+        // The pre-activation checkpoint has no payout-script map, and the
+        // proposer is not in this beacon: the destination must come from the
+        // historical event block.
+        TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
+        TreeMap<String, BigInteger> byToken = new TreeMap<>();
+        byToken.put("aa", BigInteger.TEN);
+        payouts.put(proposer.toAddressString(params), byToken);
+        PredictionState state = PredictionState.fresh();
+        Block beacon = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+
+        Transaction tx = executor.createPayoutTransaction(params, beacon, payouts, new TreeMap<>(), true, store,
+                prevResult, "contract", state);
+        assertEquals(1, tx.getOutputs().size());
+        assertArrayEquals(ownerScript.getProgram(), tx.getOutputs().get(0).getScriptPubKey().getProgram());
+        assertTrue(state.payoutScripts.containsKey(proposer.toAddressString(params)));
+    }
+
+    @Test
+    void hardeningHeightComesFromTheBeaconNotTheExecutionCount() throws Exception {
+        // A market created after activation has an execution count of 0/1 while
+        // the chain is far past the activation height. The rules must key on
+        // the confirming beacon's RewardInfo chainlength.
+        Block beacon = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction rewardTx = new Transaction(params);
+        rewardTx.setDataClassName("RewardInfo");
+        rewardTx.setData(new net.bigtai.core.RewardInfo(Sha256Hash.ZERO_HASH,
+                new java.util.HashSet<>(), 500L).toByteArray());
+        beacon.addTransaction(rewardTx);
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getRewardChainLength(beacon.getHash())).thenReturn(0L);
+        assertEquals(500L, PredictionContractExecutor.beaconChainlength(beacon, store));
+
+        // A re-adopted beacon uses the stored (higher) reward chainlength — the
+        // same value ServiceVerifyReward hands to confirmation.
+        when(store.getRewardChainLength(beacon.getHash())).thenReturn(600L);
+        assertEquals(600L, PredictionContractExecutor.beaconChainlength(beacon, store));
+    }
+
+    @Test
+    void nonPayToPublicKeyHashSpendIsNotAuthenticated() throws Exception {
+        PQKey signer = PQKey.createNew();
+        Sha256Hash prevTx = Sha256Hash.of("bare-prev".getBytes(StandardCharsets.UTF_8));
+        // A bare <pubkey> OP_CHECKSIG output is not the supported P2PKH form, so
+        // there is no rule that proves this key authorized the spend.
+        Script bare = new ScriptBuilder().data(signer.getPubKey()).op(0xac).build(); // OP_CHECKSIG
+        Transaction tx = new Transaction(params);
+        tx.addInput(Sha256Hash.ZERO_HASH, prevTx, 0, new Script(new byte[] {}));
+        tx.getInputs().get(0).setScriptSig(new ScriptBuilder()
+                .data(new byte[] { 1, 2, 3, 4 }).data(signer.getPubKey()).build());
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong())).thenReturn(prevOut("addr", bare, prevTx));
+
+        Block eventBlock = block(tx);
+        Event e = new Event();
+        e.beneficiary = signer.toAddressString(params);
+        executor.authenticate(e, eventBlock, store, params);
+        assertFalse(e.authenticated);
+        assertNull(e.payoutScript);
     }
 
     private static Token stablecoinToken(String tokenid) {

@@ -22,6 +22,7 @@ import net.bigtai.core.ContractEventInfo;
 import net.bigtai.core.ContractExecutionResult;
 import net.bigtai.core.MemoInfo;
 import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Token;
 import net.bigtai.core.Transaction;
@@ -33,6 +34,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.l1.contract.data.Contractresult;
+import net.bigtai.l1.contract.store.ContractBlockStore;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.l1.contract.executor.ContractExecutor;
@@ -81,11 +83,15 @@ public class PredictionContractExecutor implements ContractExecutor {
         Token contract = store.getTokenID(contractid).get(0);
         PredictionConfig cfg = PredictionConfig.fromToken(contractid, contract);
         long execChainlength = prevResult.getChainlength() + 1;
-        // Hardened settlement binds only at/above the chain's hardening
-        // chainlength: below it every validator keeps the original result, so a
-        // mixed-version rollout or a replay cannot diverge.
-        final boolean hardening = networkParameters.isHardeningActive(execChainlength);
-        validateVaultTokens(store, cfg, execChainlength, hardening);
+        // The hardening rules bind on the confirming BEACON's chainlength, not
+        // on the contract's execution count: a market created after activation
+        // has prevResult.chainlength 0, so its first execution is "1" while the
+        // chain is already far past the activation height. Using the execution
+        // count let new/infrequent markets keep the legacy rules (and made
+        // prevalidation and execution select different rules).
+        long beaconChainlength = beaconChainlength(beaconBlock, store);
+        final boolean hardening = networkParameters.isHardeningActive(beaconChainlength);
+        validateVaultTokens(store, cfg, beaconChainlength, hardening);
         PredictionState state = loadPrevState(prevResult);
         long now = beaconBlock.getTimeSeconds();
 
@@ -116,16 +122,14 @@ public class PredictionContractExecutor implements ContractExecutor {
             payoutScripts.putIfAbsent(e.beneficiary, e.payoutScript);
         }
 
-        Set<Sha256Hash> ignoredEvents = new HashSet<>();
         for (Event e : events) {
             if (hardening && !e.authenticated && !ACTION_CREATE.equals(e.action)) {
                 // The beneficiary did not sign the event transaction: it must
                 // not move value or count a vote under a key it cannot prove it
-                // holds. Its block is also withheld from the result's confirmed
-                // references so its spends are never confirmed either.
-                // A `create` moves nothing to the beneficiary, so it stays
-                // admissible for clients that leave it empty.
-                ignoredEvents.add(e.blockHash);
+                // holds. Rejecting the EVENT ITSELF happens in its pre-confirm
+                // check (PredictionContractEventHandler) before any spend is
+                // recorded; this guard keeps the engine consistent if a block
+                // from below the activation height is replayed.
                 log.warn("prediction contract {}: ignoring unauthenticated event {} for beneficiary {}",
                         shortId(contractid), e.blockHash, e.beneficiary == null ? "<none>" : "present");
                 continue;
@@ -162,7 +166,8 @@ public class PredictionContractExecutor implements ContractExecutor {
                     shortId(contractid), applied, state.initialized, state.status, beneficiaries, payoutTotals, burned);
         }
 
-        Transaction tx = createPayoutTransaction(networkParameters, beaconBlock, payouts, payoutScripts, hardening);
+        Transaction tx = createPayoutTransaction(networkParameters, beaconBlock, payouts, payoutScripts, hardening,
+                store, prevResult, contractid, state);
         log.info("prediction contract {}: payoutTx outputs={} hash={}", shortId(contractid), tx.getOutputs().size(),
                 tx.getHash().toString().substring(0, 12));
         Set<Sha256Hash> cancelRefs = new HashSet<>();
@@ -174,17 +179,37 @@ public class PredictionContractExecutor implements ContractExecutor {
         cancelRefs.addAll(allRefs);
         cancelRefs.removeAll(eventRefs);
 
-        // An ignored event must not be confirmed: confirmation spends its
-        // inputs, which would destroy collateral without granting shares or a
-        // refund. Withholding it keeps the funds with the sender.
-        Set<Sha256Hash> confirmedRefs = new HashSet<>(referencedBlocks);
-        confirmedRefs.removeAll(ignoredEvents);
-
         ContractExecutionResult result = new ContractExecutionResult(contractid, tx.getHash(), tx,
-                prevResult.getBlockHash(), cancelRefs, eventRefs, now, null, confirmedRefs,
+                prevResult.getBlockHash(), cancelRefs, eventRefs, now, null, referencedBlocks,
                 execChainlength);
         result.setExtraData(state.toBytes());
         return result;
+    }
+
+    /**
+     * The confirming beacon's chainlength. This is the height the hardening
+     * rules key on for validation, authentication and policy lookup — never the
+     * contract's own execution count (see executeContract).
+     *
+     * <p>It is the beacon's {@code RewardInfo.getChainlength()}, raised to the
+     * stored reward chainlength when the beacon is re-adopted. That is exactly
+     * the chainlength {@code ServiceVerifyReward} hands to confirmation, so the
+     * event pre-confirm (which only sees the confirming chainlength) and the
+     * engine select the same rules.</p>
+     */
+    public static long beaconChainlength(Block beaconBlock, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (beaconBlock == null || beaconBlock.getTransactions().isEmpty()) {
+            return -1;
+        }
+        long reward;
+        try {
+            reward = new RewardInfo().parseChecked(beaconBlock.getTransactions().get(0).getData()).getChainlength();
+        } catch (RuntimeException e) {
+            return -1;
+        }
+        long stored = store == null ? 0L : store.getRewardChainLength(beaconBlock.getHash());
+        return Math.max(reward, stored);
     }
 
     private PredictionState loadPrevState(Contractresult prevResult) {
@@ -393,30 +418,48 @@ public class PredictionContractExecutor implements ContractExecutor {
      * become the beneficiary's payout target.</p>
      */
     void authenticate(Event e, Block b, BlockStoreInterface store, NetworkParameters networkParameters)
-            throws BlockStoreException {        e.authenticated = false;
+            throws BlockStoreException {
+        e.authenticated = false;
         e.payoutScript = null;
-        if (b.getTransactions().isEmpty() || e.beneficiary == null || e.beneficiary.isEmpty()) {
-            return;
+        byte[] script = verifiedPayoutScript(b, e.beneficiary, store, networkParameters);
+        if (script != null) {
+            e.authenticated = true;
+            e.payoutScript = script;
         }
-        Transaction eventTx = b.getTransactions().get(0);
+    }
+
+    /**
+     * The payout script of {@code beneficiary} if the event transaction really
+     * was authorized by that key, else {@code null}.
+     *
+     * <p>A public key found in a scriptSig is only a structural parse
+     * ({@code Script.getPubKey()}), not proof that the key was the one
+     * verified. For the supported pay-to-public-key-hash inputs this method
+     * requires the spent output script to be exactly the script derived from
+     * the claimed key — that binds the key to the hash the signature was
+     * checked against — and then verifies the signature with
+     * {@code correctlySpends}. Other script types have no authentication rule
+     * here and are rejected rather than guessed at.</p>
+     */
+    public static byte[] verifiedPayoutScript(Block eventBlock, String beneficiary, BlockStoreInterface store,
+            NetworkParameters networkParameters) throws BlockStoreException {
+        if (eventBlock == null || eventBlock.getTransactions().isEmpty()
+                || beneficiary == null || beneficiary.isEmpty()) {
+            return null;
+        }
+        Transaction eventTx = eventBlock.getTransactions().get(0);
         if (eventTx.isCoinBase()) {
-            return;
+            return null;
         }
         List<TransactionInput> inputs = eventTx.getInputs();
         for (int index = 0; index < inputs.size(); index++) {
             TransactionInput in = inputs.get(index);
-            if (in.getOutpoint() == null) {
+            if (in.getOutpoint() == null || in.getScriptSig() == null) {
                 continue;
             }
             var prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
                     in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
-            if (prevOut == null || prevOut.getScript() == null || in.getScriptSig() == null) {
-                continue;
-            }
-            try {
-                // Consensus signature check against the exact output spent.
-                in.getScriptSig().correctlySpends(eventTx, index, prevOut.getScript(), Script.ALL_VERIFY_FLAGS);
-            } catch (Exception ex) {
+            if (prevOut == null || prevOut.getScript() == null) {
                 continue;
             }
             PQKey key;
@@ -425,13 +468,23 @@ public class PredictionContractExecutor implements ContractExecutor {
             } catch (Exception ex) {
                 continue;
             }
-            if (!e.beneficiary.equalsIgnoreCase(key.toAddress(networkParameters).toHex())) {
+            if (!beneficiary.equalsIgnoreCase(key.toAddress(networkParameters).toHex())) {
                 continue;
             }
-            e.authenticated = true;
-            e.payoutScript = ScriptBuilder.createOutputScript(key).getProgram();
-            return;
+            byte[] derived = ScriptBuilder.createOutputScript(key).getProgram();
+            if (!java.util.Arrays.equals(derived, prevOut.getScript().getProgram())) {
+                // Not the supported P2PKH-to-this-key form: no rule to prove
+                // this key authorized the spend.
+                continue;
+            }
+            try {
+                in.getScriptSig().correctlySpends(eventTx, index, prevOut.getScript(), Script.ALL_VERIFY_FLAGS);
+            } catch (Exception ex) {
+                continue;
+            }
+            return derived;
         }
+        return null;
     }
 
     void applyEvent(PredictionState state, PredictionConfig cfg, Event e,
@@ -742,11 +795,26 @@ public class PredictionContractExecutor implements ContractExecutor {
 
     Transaction createPayoutTransaction(NetworkParameters networkParameters, Block block,
             TreeMap<String, TreeMap<String, BigInteger>> payouts, Map<String, byte[]> payoutScripts,
-            boolean requireDestinations) {
+            boolean requireDestinations, BlockStoreInterface store, Contractresult prevResult, String contractid,
+            PredictionState state) throws BlockStoreException {
         Transaction tx = new Transaction(networkParameters);
         for (Map.Entry<String, TreeMap<String, BigInteger>> payout : payouts.entrySet()) {
             String beneficiary = payout.getKey();
             byte[] script = payoutScripts.get(beneficiary);
+            if (script == null && requireDestinations) {
+                // Migration: a checkpoint written before the hardening carries
+                // no payout-script map, so an obligation created before
+                // activation (a proposer's bond refund) has no destination even
+                // though its event is long past the current reference set.
+                // Recover it from verified historical events of this contract.
+                script = recoverPayoutScript(store, prevResult, beneficiary, networkParameters);
+                if (script != null) {
+                    payoutScripts.put(beneficiary, script);
+                    state.payoutScripts.putIfAbsent(beneficiary, Utils.HEX.encode(script));
+                    log.info("prediction contract {}: recovered payout destination for an outstanding obligation",
+                            shortId(contractid));
+                }
+            }
             for (Map.Entry<String, BigInteger> tokenProceeds : payout.getValue().entrySet()) {
                 Coin value = new Coin(tokenProceeds.getValue(), tokenProceeds.getKey());
                 // A PQ beneficiary's address is a 35-byte PQAddress hex, not base58, and the
@@ -777,6 +845,55 @@ public class PredictionContractExecutor implements ContractExecutor {
         tx.addInput(input);
         tx.setMemo(new MemoInfo("contractExecution"));
         return tx;
+    }
+
+    /** How many historical checkpoints a destination recovery may walk. */
+    private static final int HISTORY_SCAN_LIMIT = 10_000;
+
+    /**
+     * Recover a beneficiary's payout script from the contract's verified event
+     * history. The obligation may predate the hardening, so the current
+     * checkpoint has no record of the destination; its event block does.
+     */
+    byte[] recoverPayoutScript(BlockStoreInterface store, Contractresult prev, String beneficiary,
+            NetworkParameters networkParameters) throws BlockStoreException {
+        Sha256Hash cursor = prev == null ? null : prev.getBlockHash();
+        int scanned = 0;
+        while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor) && scanned++ < HISTORY_SCAN_LIMIT) {
+            Contractresult result = ContractBlockStore.of(store).getContractresult(cursor);
+            if (result == null || result.getContractExecutionResult() == null) {
+                break;
+            }
+            ContractExecutionResult exec;
+            try {
+                exec = new ContractExecutionResult().parseChecked(result.getContractExecutionResult());
+            } catch (RuntimeException e) {
+                break;
+            }
+            for (Sha256Hash h : exec.getReferencedBlocks()) {
+                Block eventBlock = store.get(h);
+                if (eventBlock == null || eventBlock.getBlockType() != BlockType.BLOCKTYPE_CONTRACT_EVENT
+                        || eventBlock.getTransactions().isEmpty()) {
+                    continue;
+                }
+                try {
+                    ContractEventInfo info = new ContractEventInfo()
+                            .parseChecked(eventBlock.getTransactions().get(0).getData());
+                    if (info.getBeneficiaryAddress() == null
+                            || !beneficiary.equalsIgnoreCase(info.getBeneficiaryAddress())) {
+                        continue;
+                    }
+                } catch (Exception e) {
+                    continue;
+                }
+                byte[] script = verifiedPayoutScript(eventBlock, beneficiary, store, networkParameters);
+                if (script != null) {
+                    return script;
+                }
+            }
+            cursor = result.getPrevblockhash();
+        }
+        return null;
     }
 
     private static byte[] decodeScript(String hex) {
