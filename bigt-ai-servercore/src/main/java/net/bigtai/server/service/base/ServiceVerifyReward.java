@@ -430,7 +430,9 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// sweeps all still-unconfirmed blocks into its own reference set
 		// (SlotService.addAllUnconfirmedBlocks), so nothing is orphaned.
 		HashSet<BlockWrap> allApprovedNewBlocks = new HashSet<>();
-		for (Sha256Hash hash : oldestReferencedBlocks(referrencedBlocks, MAX_CONFIRM_PER_CYCLE, store)) {
+		// Deterministic settlement set, shared with the order matcher: a bounded
+		// subset ordered by chainlength then hash, never by local arrival time.
+		for (Sha256Hash hash : SettlementReferences.select(referrencedBlocks, store)) {
 			BlockWrap blockWrap = getBlockWrap(hash, store);
 			if (blockWrap != null) {
 				allApprovedNewBlocks.add(blockWrap);
@@ -627,7 +629,6 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	}
 
 	/** Max referenced blocks parsed+confirmed per beacon-connect cycle. */
-	private static final int MAX_CONFIRM_PER_CYCLE = 40;
 
 	/**
 	 * Oldest-first subset of the referenced blocks, bounded to
@@ -635,22 +636,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 * blocks with unknown height sort last. Bounds confirm-path memory to
 	 * O(limit) parsed blocks regardless of how far confirmation lags.
 	 */
-	private java.util.List<Sha256Hash> oldestReferencedBlocks(java.util.Set<Sha256Hash> refs, int limit,
-			BlockStoreInterface store) throws BlockStoreException {
-		if (refs.size() <= limit) {
-			return new java.util.ArrayList<>(refs);
-		}
-		java.util.List<Sha256Hash> ordered = new java.util.ArrayList<>(refs);
-		ordered.sort(java.util.Comparator.comparingLong((Sha256Hash h) -> {
-			try {
-				net.bigtai.core.BlockEvaluation e = store.getBlockEvaluationsByhashs(h);
-				return e == null ? Long.MAX_VALUE : e.getInsertTime();
-			} catch (net.bigtai.exception.BlockStoreException ex) {
-				return Long.MAX_VALUE;
-			}
-		}));
-		return ordered.subList(0, limit);
-	}
+
 
 	/*
 	 * check blocks are in not in chainlength

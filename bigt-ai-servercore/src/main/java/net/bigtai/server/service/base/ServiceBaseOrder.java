@@ -159,7 +159,9 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 		// Get previous order matching block
 		Sha256Hash prevHash = rewardInfo.getPrevRewardHash();
-		Set<Sha256Hash> collectedBlocks = rewardInfo.getBlocks();
+		// Settle the same bounded, deterministic subset the confirmation confirms.
+		Set<Sha256Hash> collectedBlocks = new java.util.LinkedHashSet<>(
+				SettlementReferences.select(rewardInfo.getBlocks(), blockStore));
 		final Block prevMatchingBlock = getBlock(prevHash, blockStore);
 
 		// Deterministic randomization
@@ -169,9 +171,14 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		List<OrderCancelInfo> cancels = new ArrayList<>();
 		Map<Sha256Hash, OrderRecord> sortedNewOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
-		final boolean moneyFormat = networkParameters.isMoneyFormatActive(rewardInfo.getChainlength());
-		final long policyLimit = rewardInfo.getChainlength() - StablecoinPolicySupport.policyDelay();
-		final boolean hardenedPayout = networkParameters.isHardeningActive(rewardInfo.getChainlength());
+		// The same effective beacon height confirmation uses
+		// (max(embedded, stored) on reconnect), so both evaluate policy at the same
+		// height and cannot disagree when a pause/list update falls between them.
+		long storedChainlength = blockStore.getRewardChainLength(block.getHash());
+		final long beaconChainlength = Math.max(rewardInfo.getChainlength(), storedChainlength);
+		final boolean moneyFormat = networkParameters.isMoneyFormatActive(beaconChainlength);
+		final long policyLimit = beaconChainlength - StablecoinPolicySupport.policyDelay();
+		final boolean hardenedPayout = networkParameters.isHardeningActive(beaconChainlength);
 		HashMap<Sha256Hash, OrderRecord> remainingOrders = blockStore.getOrderMatchingIssuedOrders(prevHash);
 		// A version-3 order is invalid below the money-format height. The
 		// confirmation veto rejects such blocks, but an unconfirmed row can
@@ -389,16 +396,13 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	 */
 	private boolean stablecoinOrderEligible(OrderRecord order, long policyLimit, BlockStoreInterface blockStore,
 			boolean hardenedPayout) throws BlockStoreException {
-		Block orderBlock = getBlock(order.getBlockHash(), blockStore);
-		if (orderBlock == null) {
-			// Missing history is a dependency to fetch/retry, never an
-			// ineligible order: dropping it would give this node a different
-			// remaining book from a peer.
-			throw new MissingDependencyException();
-		}
-		return StablecoinPolicySupport.orderOpenEligible(orderBlock, order.getOfferTokenid(),
-				order.getTargetTokenid(), order.getBeneficiaryPubKey(), networkParameters, blockStore, policyLimit,
-				hardenedPayout);
+		// A resting order's funding is already committed and was checked when it
+		// was admitted. Re-reading the order block and its funding inputs here
+		// made the verdict depend on local history retention (a pruned spent UTXO
+		// is silently skipped by the transfer check). Only the payout-side facts
+		// are evaluated per beacon.
+		return StablecoinPolicySupport.orderPayoutEligible(order.getOfferTokenid(), order.getTargetTokenid(),
+				order.getBeneficiaryPubKey(), networkParameters, blockStore, policyLimit, hardenedPayout);
 	}
 
 	/**

@@ -87,6 +87,13 @@ class OrderOpenEligibilityTest {
         return token;
     }
 
+    private UTXO utxo(Address owner, String tokenid) {
+        UTXO utxo = new UTXO();
+        utxo.setAddress(owner.toBase58());
+        utxo.setValue(new Coin(BigInteger.TEN, Utils.HEX.decode(tokenid)));
+        return utxo;
+    }
+
     private Transaction fundingTx(String txSeed) {
         Transaction tx = new Transaction(params);
         tx.addInput(Sha256Hash.ZERO_HASH, Sha256Hash.of(txSeed.getBytes(StandardCharsets.UTF_8)), 0,
@@ -157,18 +164,44 @@ class OrderOpenEligibilityTest {
         PQKey beneficiary = PQKey.createNew();
         String policyTokenid = Utils.HEX.encode(issuer.getPubKey());
         Address funderAddress = Address.fromHash160(params, Utils.sha256hash160(funder.getPubKey()));
+        Address cleanAddress = Address.fromHash160(params, Utils.sha256hash160(PQKey.createNew().getPubKey()));
+        Sha256Hash orderTx = Sha256Hash.of("order".getBytes(StandardCharsets.UTF_8));
+        Sha256Hash siblingTx = Sha256Hash.of("sibling".getBytes(StandardCharsets.UTF_8));
 
-        // Declared pair (BIG/BIG) has no policy; the sibling transaction spends
-        // a denylisted policy token, which must still veto the open.
+        // Declared pair (BIG/BIG) has no policy. Transaction zero is CLEAN; only
+        // the sibling transaction spends the denylisted policy token, so this
+        // fails only when every transaction in the block is checked.
         BlockStoreInterface store = store(policyTokenid, policy(policyTokenid, StablecoinPolicyMode.DENYLIST, false,
-                funderAddress), funderAddress, policyTokenid);
+                funderAddress), cleanAddress, BIG);
+        when(store.getTransactionOutput(any(), eq(orderTx), anyLong())).thenReturn(utxo(cleanAddress, BIG));
+        when(store.getTransactionOutput(any(), eq(siblingTx), anyLong()))
+                .thenReturn(utxo(funderAddress, policyTokenid));
+
         Block block = orderBlock(fundingTx("order"), fundingTx("sibling"));
-        // tx0 is the order funding (its token in this mock is the policy token as
-        // well, so make the sibling the only denylisted movement by using a
-        // clean token for tx0 is not possible with one UTXO token; instead the
-        // denylist rule must fire whichever transaction carries it).
         assertFalse(StablecoinPolicySupport.orderOpenEligible(block, BIG, BIG, beneficiary.getPubKey(), params,
                 store, 10, true), "a sibling transaction's policy movement is checked");
+        // And without the sibling the same block would be admissible: the test
+        // would pass if only transaction zero were inspected, because tx0 is clean.
+        assertTrue(StablecoinPolicySupport.orderOpenEligible(orderBlock(fundingTx("order")), BIG, BIG,
+                beneficiary.getPubKey(), params, store, 10, true));
+    }
+
+    @Test
+    void payoutEligibilityReadsPolicyOnlyNotTheFundingBlock() throws Exception {
+        String governed = Utils.HEX.encode(PQKey.createNew().getPubKey());
+        PQKey beneficiary = PQKey.createNew();
+        Address beneficiaryAddress = Address.fromHash160(params, Utils.sha256hash160(beneficiary.getPubKey()));
+        BlockStoreInterface store = store(governed, policy(governed, StablecoinPolicyMode.DENYLIST, false,
+                beneficiaryAddress), beneficiaryAddress, governed);
+
+        // No order block is passed at all: a resting order's payout verdict must
+        // not depend on retained funding UTXOs.
+        assertFalse(StablecoinPolicySupport.orderPayoutEligible(governed, BIG, beneficiary.getPubKey(), params,
+                store, 10, true));
+        BlockStoreInterface cleanStore = store(governed, policy(governed, StablecoinPolicyMode.DENYLIST, false),
+                beneficiaryAddress, governed);
+        assertTrue(StablecoinPolicySupport.orderPayoutEligible(governed, BIG, beneficiary.getPubKey(), params,
+                cleanStore, 10, true));
     }
 
     @Test

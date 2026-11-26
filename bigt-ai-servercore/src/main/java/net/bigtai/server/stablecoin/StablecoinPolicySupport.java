@@ -415,6 +415,20 @@ public final class StablecoinPolicySupport {
                 return false;
             }
         }
+        return orderPayoutEligible(offerTokenid, targetTokenid, beneficiaryPubkey, params, store, maxChainlength,
+                hardened);
+    }
+
+    /**
+     * The payout-side decision for an order whose funding is already committed:
+     * pause on both declared tokens (independent of list membership) and the
+     * beneficiary's eligibility. It reads policy state only — never the order
+     * block or its funding inputs — so a node that pruned spent history reaches
+     * the same verdict as one that kept it.
+     */
+    public static boolean orderPayoutEligible(String offerTokenid, String targetTokenid, byte[] beneficiaryPubkey,
+            NetworkParameters params, BlockStoreInterface store, long maxChainlength, boolean hardened)
+            throws BlockStoreException {
         StablecoinPolicy offerPolicy = policyAt(store, offerTokenid, maxChainlength);
         StablecoinPolicy targetPolicy = policyAt(store, targetTokenid, maxChainlength);
         // Pause is independent of address membership: an order buying a paused

@@ -54,6 +54,16 @@ remainder as `refund`, and `ServiceBaseOrder` pays it to the beneficiary in the
 same settlement when the bought quantity reaches zero. Without this the excess
 was removed with the order and lost — independently of rounding.
 
+## Deterministic settlement set
+
+A beacon settles at most 40 referenced blocks, selected by chain data only
+(evaluation chainlength, then block hash — never local insertion time).
+`SettlementReferences.select` is called by **both** `ServiceVerifyReward`
+(what confirmation confirms) and `ServiceBaseOrder` (what the matcher sees), so
+an order can no longer be matched and paid while its funding block sits outside
+the confirmed subset, and two nodes with different arrival order settle the
+same set.
+
 ## Admission and surviving orders
 
 A newly referenced order is admitted **before** it enters `sortedNewOrders` or
@@ -62,6 +72,18 @@ and the shared policy decision to the block, so a vetoed open is never carried
 into the next beacon (where a later policy change could match or refund it). An
 already-funded resting order that later becomes frozen is different: it stays in
 `remainingOrders` (escrow retained, not refunded) but is kept out of the book.
+
+Funding eligibility is checked **once**, at admission/confirmation, while the
+funding UTXOs exist. A resting order's per-beacon verdict is payout-only
+(`orderPayoutEligible`: pause on both tokens + the beneficiary), reading policy
+state and never the order block or its spent inputs. Cleanup that prunes spent
+UTXOs therefore cannot change the verdict — previously a pruned node silently
+skipped the missing input and matched an order a retaining node froze.
+
+Policy height: the matcher uses the same effective beacon height as
+confirmation, `max(RewardInfo.getChainlength(), stored reward chainlength)`, so a
+pause or list update falling between the two values cannot produce opposite
+verdicts.
 
 ## One eligibility decision
 
@@ -127,8 +149,12 @@ could throw even though the trade itself was representable.
   and `executionCost + improvement == limitDebit` at 10^20/10^20/10^6);
 - `OrderOpenEligibilityTest` proves the shared decision rejects a denylisted
   funding owner, a denylisted beneficiary with a clean funder, a policy movement
-  in a sibling transaction, and a paused target token that never moves, and
-  accepts a clean governed pair;
+  in a **sibling transaction with a clean transaction zero**, and a paused target
+  token that never moves, accepts a clean governed pair, and shows payout
+  eligibility needs no block;
+- `SettlementReferencesTest` proves the subset is bounded to the confirmation
+  limit, independent of input iteration order, and ordered by chainlength then
+  hash;
 - full validation rejects a zero offer independently of the fee/rounding path;
 - accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
   bound;
