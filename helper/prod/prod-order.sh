@@ -765,6 +765,12 @@ start_one() { # $1=host-index
         server_apikey="$(live_env_value "$host" "$cname" SERVER_APIKEY)" || true
         [ -n "$server_apikey" ] && log "${host} (${adv}): inherited SERVER_APIKEY from live container"
     fi
+    # The common restart path enforces the Mainnet key gate itself. Before this
+    # check lived only in cmd_up, so up-one/resync could replace a container
+    # with an empty key and expose stakeDeposit/activateValidator.
+    if [ "$SERVER_NET" = "Mainnet" ] && [ -z "$server_apikey" ] && [ "${ALLOW_NO_APIKEY:-false}" != "true" ]; then
+        die "${host} (${adv}): no SERVER_APIKEY from env or live container — refusing to start a Mainnet node whose stakeDeposit/activateValidator would be unauthenticated (set SERVER_APIKEY or ALLOW_NO_APIKEY=true)"
+    fi
     # DB password travels as env (never --db.password CLI). When the operator
     # leaves the default unset, reuse the live container's value so secretless
     # rolling upgrades never downgrade a rotated password back to test1234.
@@ -848,10 +854,19 @@ start_one() { # $1=host-index
                 if [ "$peer_pub" != "$boot_pub" ]; then
                     die "${host} (${adv}): L1 genesis bootstrap differs from ${pc} on ${ph} — that is a different genesis hash and would cut this node off P2P. Unset L1_BOOTSTRAP_PUBKEYS to inherit it, or set ALLOW_GENESIS_CHANGE=true for a deliberate chain reset."
                 fi
+                # The AMOUNT is genesis input too: identical pubkeys with a
+                # different saturation mint a different genesis block. Compare
+                # the effective value, defaulting like the resolution above.
+                local peer_sat
+                peer_sat="$(live_env_value "$ph" "$pc" BIGT_AI_GENESIS_L1_BOOTSTRAP_SAT)" || true
+                [ -n "$peer_sat" ] || peer_sat=33000000000
+                if [ "$peer_sat" != "$boot_sat" ]; then
+                    die "${host} (${adv}): L1 genesis bootstrap AMOUNT differs from ${pc} on ${ph} (${boot_sat} vs ${peer_sat}) — the pubkeys match but the genesis hash would not. Unset L1_BOOTSTRAP_SAT to inherit it, or set ALLOW_GENESIS_CHANGE=true for a deliberate chain reset."
+                fi
             done
         fi
         bootstrap_env="-e BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB='${boot_pub}' -e BIGT_AI_GENESIS_L1_BOOTSTRAP_SAT='${boot_sat}'"
-        log "${host} (${adv}): L1 genesis bootstrap output for ${#boot_pub} bytes of pubkey config"
+        log "${host} (${adv}): L1 genesis bootstrap output for ${#boot_pub} bytes of pubkey config, amount ${boot_sat} (both compared with peers)"
     else
         log "WARN ${host} (${adv}): no L1 genesis bootstrap configured and no peer advertises one — if the mesh has one, this node will advertise a different genesis hash and every P2P handshake will fail (genesis hash mismatch)"
     fi
@@ -918,10 +933,102 @@ check_readiness() { # $1=host $2=port
     remote "$1" "curl -sf -m 5 http://127.0.0.1:$2/readiness 2>/dev/null | grep -Eq '\"status\"[[:space:]]*:[[:space:]]*\"OK\"'" 2>/dev/null
 }
 
-# getChainNumber must answer with a chainLength — proves the dispatcher serves
-# chain data, not just the root page / lifecycle controller.
+# Raw getChainNumber body from the node (empty when unreachable). It carries
+# the confirmed head (chainLength) plus the node's justified/finalized
+# checkpoints, which is what a real post-restart gate needs.
+chain_json() { # $1=host $2=port
+    remote "$1" "curl -sf -m 10 -X POST http://127.0.0.1:$2/getChainNumber -H 'Content-Type: application/json' -d '{}' 2>/dev/null" 2>/dev/null
+}
+
+json_num() { # $1=json $2=field -> first numeric value, empty when absent
+    printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" | head -n 1
+}
+
+json_str() { # $1=json $2=field -> first string value, empty when absent
+    printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+# getChainNumber must answer with a numeric chainLength — proves the dispatcher
+# serves chain data, not just the root page / lifecycle controller.
 check_chain() { # $1=host $2=port
-    remote "$1" "curl -sf -m 10 -X POST http://127.0.0.1:$2/getChainNumber -H 'Content-Type: application/json' -d '{}' 2>/dev/null | grep -q 'chainLength'" 2>/dev/null
+    local body
+    body="$(chain_json "$1" "$2")" || return 1
+    [ -n "$(json_num "$body" chainLength)" ]
+}
+
+# A rolling upgrade may only touch the next validator once the restarted node
+# has proven it is on the mesh's finalized chain. /readiness plus a chainLength
+# field proves only that the API answers: a stale, forked or non-voting
+# container answers the same way. This gate compares the node's finalized
+# checkpoint with every reachable peer, rejects a lag beyond
+# FINALITY_LAG_BLOCKS, and requires the head (or finality) to keep advancing.
+FINALITY_LAG_BLOCKS="${FINALITY_LAG_BLOCKS:-5}"
+FINALITY_PROGRESS_WAIT="${FINALITY_PROGRESS_WAIT:-30}"
+
+verify_finality() { # $1=node-index (after its container restarted)
+    local idx="$1" host="${HOSTS[$idx]}" port="${APORTS[$idx]}"
+    local own_json own_cl own_epoch own_hash own_final_cl
+    own_json="$(chain_json "$host" "$port")" || own_json=""
+    own_cl="$(json_num "$own_json" chainLength)"
+    [ -n "$own_cl" ] || die "${host}: getChainNumber has no numeric chainLength — cannot prove the node serves a chain"
+    own_epoch="$(json_num "$own_json" finalizedEpoch)"
+    own_hash="$(json_str "$own_json" finalizedBlockHash)"
+    own_final_cl="$(json_num "$own_json" finalizedChainLength)"
+
+    local peer_final_seen=false j ph pp pj pcl pepoch phash pnonzero pfinal_cl
+    for j in "${!HOSTS[@]}"; do
+        [ "$j" = "$idx" ] && continue
+        ph="${HOSTS[$j]}"; pp="${APORTS[$j]}"
+        pj="$(chain_json "$ph" "$pp")" || true
+        pcl="$(json_num "$pj" chainLength)"
+        [ -n "$pcl" ] || continue
+        pepoch="$(json_num "$pj" finalizedEpoch)"
+        phash="$(json_str "$pj" finalizedBlockHash)"
+        pfinal_cl="$(json_num "$pj" finalizedChainLength)"
+        pnonzero=false
+        case "$phash" in *[!0]*) pnonzero=true ;; esac
+        if [ -n "$pepoch" ] && [ "$pnonzero" = true ]; then peer_final_seen=true; fi
+        if [ -n "$own_epoch" ] && [ -n "$pepoch" ] && [ -n "$own_hash" ] && [ -n "$phash" ] \
+            && [ "$own_epoch" = "$pepoch" ] && [ "$own_hash" != "$phash" ]; then
+            die "${host}: finalized checkpoint ${own_epoch} is ${own_hash:0:12}… but ${ph} reports ${phash:0:12}… — the node is on a different finalized chain; refusing to upgrade the next validator"
+        fi
+        # A newly restarted (or resynced) node may legitimately lag the HEAD
+        # while it backfills; what must agree is the FINALIZED checkpoint.
+        if [ -n "$pfinal_cl" ] && [ -n "$own_final_cl" ] && [ "$pfinal_cl" -gt "$((own_final_cl + FINALITY_LAG_BLOCKS))" ]; then
+            die "${host}: finalized chainlength ${own_final_cl} is more than ${FINALITY_LAG_BLOCKS} behind ${ph} (${pfinal_cl}) — the restarted node has not executed through the mesh's finality; refusing to upgrade the next validator"
+        fi
+    done
+
+    if [ "$peer_final_seen" = true ]; then
+        local own_nonzero=false
+        case "$own_hash" in *[!0]*) own_nonzero=true ;; esac
+        if [ -z "$own_epoch" ] || [ "$own_nonzero" != true ]; then
+            die "${host}: peers report a finalized checkpoint but this node reports none — finality is not established; refusing to upgrade the next validator"
+        fi
+    else
+        log "WARN ${host}: no peer reports a finalized checkpoint yet (fresh chain?) — skipping the finalized-checkpoint agreement check"
+    fi
+
+    # Continued progress: a node that answers but no longer advances (or moves
+    # finality backwards) must not green-light the next restart.
+    sleep "$FINALITY_PROGRESS_WAIT"
+    local later_json later_cl later_epoch later_final_cl
+    later_json="$(chain_json "$host" "$port")" || later_json=""
+    later_cl="$(json_num "$later_json" chainLength)"
+    later_epoch="$(json_num "$later_json" finalizedEpoch)"
+    later_final_cl="$(json_num "$later_json" finalizedChainLength)"
+    [ -n "$later_cl" ] || die "${host}: getChainNumber stopped answering after the restart"
+    [ "$later_cl" -ge "$own_cl" ] || die "${host}: chainLength went backwards (${own_cl} -> ${later_cl}) after the restart"
+    if [ -n "$own_epoch" ] && [ -n "$later_epoch" ] && [ "$later_epoch" -lt "$own_epoch" ]; then
+        die "${host}: finalized epoch went backwards (${own_epoch} -> ${later_epoch}) after the restart"
+    fi
+    if [ -n "$own_final_cl" ] && [ -n "$later_final_cl" ] && [ "$later_final_cl" -lt "$own_final_cl" ]; then
+        die "${host}: finalized chainlength went backwards (${own_final_cl} -> ${later_final_cl}) after the restart"
+    fi
+    if [ "$later_cl" -le "$own_cl" ] && [ "${later_epoch:-0}" -le "${own_epoch:-0}" ]; then
+        die "${host}: no chain or finality progress in ${FINALITY_PROGRESS_WAIT}s — the container answers but is not advancing; refusing to upgrade the next validator (raise FINALITY_PROGRESS_WAIT if the chain is idle)"
+    fi
+    log "${host}: finality verified (chainLength ${own_cl}->${later_cl}, finalizedEpoch ${own_epoch:-none}->${later_epoch:-none})"
 }
 
 wait_api() { # $1=host $2=adv $3=port $4=cname — up to READINESS_WAIT_ITER*3s (default 10 min) for first boot (schema creation + readiness)
@@ -979,8 +1086,10 @@ wait_api() { # $1=host $2=adv $3=port $4=cname — up to READINESS_WAIT_ITER*3s 
 }
 
 # An ORDER chain with fewer than 3 nodes / failure domains cannot survive a
-# single-host loss without risking finality. Fail closed on Mainnet unless
-# explicitly accepted.
+# single-host loss without risking finality. Hosts alone are not quorum: three
+# containers can run two validator identities (or none, if a restart dropped a
+# key), so when the mesh answers, also require >= 3 distinct active validator
+# identities. Fail closed on Mainnet unless explicitly accepted.
 check_quorum_layout() {
     local distinct n
     distinct="$(printf '%s\n' "${HOSTS[@]}" | sort -u | wc -l | tr -d ' ')"
@@ -997,6 +1106,37 @@ check_quorum_layout() {
         fi
         log "WARN: reduced quorum layout explicitly accepted (${n} nodes on ${distinct} distinct host(s)) — losing one host can stop finality"
     fi
+    check_validator_identities
+}
+
+# Distinct active validator identities reported across the mesh (getValidators).
+# Pubkeys are base64 in the StakeRecord JSON, which the ORDER dispatcher wraps
+# in {text:"..."}; unescape the inner JSON and collect the pubkey values.
+mesh_validator_pubkeys() {
+    local i body
+    for i in "${!HOSTS[@]}"; do
+        body="$(remote "${HOSTS[$i]}" "curl -sf -m 10 -X POST http://127.0.0.1:${APORTS[$i]}/getValidators -H 'Content-Type: application/json' -d '{}' 2>/dev/null" 2>/dev/null)" || body=""
+        [ -n "$body" ] || continue
+        printf '%s' "$body" | sed 's/\\"/"/g' \
+            | grep -o '"pubkey"[[:space:]]*:[[:space:]]*"[^"]*"' \
+            | sed 's/.*"\([^"]*\)"$/\1/' || true
+    done | sort -u || true
+}
+
+check_validator_identities() {
+    local ids count
+    ids="$(mesh_validator_pubkeys)" || ids=""
+    count="$(printf '%s\n' "$ids" | sed '/^$/d' | wc -l | tr -d ' ')"
+    if [ "$count" -eq 0 ]; then
+        # Fresh chain (reset/initial deploy) or every API down: the hostname
+        # layout above is all that can be checked. Warn rather than guess.
+        log "WARN: no node reported active validators — cannot verify validator identities (fresh chain or APIs unreachable)"
+        return 0
+    fi
+    if [ "$count" -lt 3 ] && [ "${ALLOW_SINGLE_HOST_QUORUM:-false}" != "true" ]; then
+        die "refusing deploy: the mesh reports only ${count} distinct active validator identities — 3 containers are not 3 validators, so losing one can stop finality. Activate the missing validators, or set ALLOW_SINGLE_HOST_QUORUM=true to explicitly accept the risk"
+    fi
+    log "validator identities: ${count} distinct active across the mesh"
 }
 
 # Effective per-node API-key resolution mirrors start_one (explicit env, else
@@ -1006,6 +1146,24 @@ node_has_apikey() { # $1=node-index
     if [ -n "${SERVER_APIKEY:-}" ]; then return 0; fi
     if [ -n "$(live_env_value "${HOSTS[$1]}" "${CNAMES[$1]}" SERVER_APIKEY 2>/dev/null || true)" ]; then return 0; fi
     return 1
+}
+
+# Mainnet requires an API key on every ORDER node: stakeDeposit /
+# activateValidator are otherwise reachable unauthenticated. Mode "strict"
+# requires the key in the environment, for destructive paths (reset) that
+# remove the live containers the key could otherwise be inherited from.
+require_apikey_gate() { # [$1="strict"]
+    [ "$SERVER_NET" = "Mainnet" ] || return 0
+    [ "${ALLOW_NO_APIKEY:-false}" = "true" ] && return 0
+    local i
+    for i in "${!HOSTS[@]}"; do
+        if [ "${1:-}" = "strict" ]; then
+            [ -n "${SERVER_APIKEY:-}" ] \
+                || die "refusing reset: SERVER_APIKEY is not set and the operation removes the live ${ADVS[$i]} container it would otherwise be inherited from — stakeDeposit/activateValidator would be left unauthenticated. Export SERVER_APIKEY (or ALLOW_NO_APIKEY=true to explicitly accept the risk)"
+        elif ! node_has_apikey "$i"; then
+            die "refusing deploy: ${ADVS[$i]} has no API key from env or live inheritance on Mainnet — stakeDeposit/activateValidator would be reachable without an API key. Set SERVER_APIKEY (or ALLOW_NO_APIKEY=true to explicitly accept the risk)"
+        fi
+    done
 }
 
 cmd_up() {
@@ -1019,13 +1177,7 @@ cmd_up() {
         # ALTER USER + app restart when convenient.
         log "WARN: default DB_PASSWORD in use (host-local postgres, not remotely exploitable — rotate to a unique password when convenient)"
     fi
-    if [ "$SERVER_NET" = "Mainnet" ] && [ "${ALLOW_NO_APIKEY:-false}" != "true" ]; then
-        for i in "${!HOSTS[@]}"; do
-            if ! node_has_apikey "$i"; then
-                die "refusing deploy: ${ADVS[$i]} has no API key from env or live inheritance on Mainnet — stakeDeposit/activateValidator would be reachable without an API key. Set SERVER_APIKEY (or ALLOW_NO_APIKEY=true to explicitly accept the risk)"
-            fi
-        done
-    fi
+    require_apikey_gate
     pull_all
     # Rolling restart (index 0 last): at least one node keeps serving while
     # each upgraded node must pass its health gate before the next is
@@ -1038,6 +1190,8 @@ cmd_up() {
         start_one "$i"
         wait_api "${HOSTS[$i]}" "${ADVS[$i]}" "${APORTS[$i]}" "${CNAMES[$i]}" \
             || die "${HOSTS[$i]}: upgraded container unhealthy — aborting, remaining hosts still serve the old version"
+        verify_finality "$i" \
+            || die "${HOSTS[$i]}: restarted container did not establish finality — aborting, remaining hosts still serve the old version"
     done
     cmd_status
 }
@@ -1117,13 +1271,23 @@ reset_db() { # $1=host-index — drop the node's ordermatch database
 # (l1-order-server-2).
 cmd_resync() { # $1 = node selector
     local sel="${1:-}" idx=-1 i
-    [ -n "$sel" ] || die "resync requires a node selector (advertised label, db name, or container name)"
+    [ -n "$sel" ] || die "resync requires a node selector (advertised label, preferred because db/container names repeat across hosts)"
+    # ORDER_DB_NAMES / ORDER_CONTAINERS are identical on every host, so those
+    # selectors match all nodes. Silently taking the first match resynced the
+    # wrong node; require exactly one match.
+    local matches=()
     for i in "${!HOSTS[@]}"; do
         if [ "${ADVS[$i]%%.*}" = "$sel" ] || [ "${DBNS[$i]}" = "$sel" ] || [ "${CNAMES[$i]}" = "$sel" ]; then
-            idx="$i"; break
+            matches+=("$i")
         fi
     done
-    [ "$idx" -ge 0 ] || die "no ORDER node matches '${sel}' among advertised[${ADVS[*]}] db[${DBNS[*]}] container[${CNAMES[*]}]"
+    [ "${#matches[@]}" -gt 0 ] || die "no ORDER node matches '${sel}' among advertised[${ADVS[*]}] db[${DBNS[*]}] container[${CNAMES[*]}]"
+    if [ "${#matches[@]}" -gt 1 ]; then
+        local labels=""
+        for i in "${matches[@]}"; do labels+=" ${ADVS[$i]%%.*}"; done
+        die "resync selector '${sel}' is ambiguous (matches:${labels}) — db and container names repeat across hosts. Use the advertised label, e.g. 'resync ${ADVS[${matches[0]}]%%.*}'"
+    fi
+    idx="${matches[0]}"
     local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}" cname="${CNAMES[$idx]}" dbn="${DBNS[$idx]}" pgc
     # Guard: a resynced validator must come back with its validator key, or it
     # returns as a non-validator and finality cannot recover. Refuse unless the
@@ -1137,21 +1301,35 @@ cmd_resync() { # $1 = node selector
     if [ "$has_key" = false ]; then
         if [ -n "$(inherit_mount /validator-keystore.json "$host" "$cname" 2>/dev/null || true)" ]; then has_key=true; fi
     fi
-    if [ "$has_key" = false ]; then
-        if [ -n "$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY 2>/dev/null || true)" ]; then has_key=true; fi
+    if [ "$has_key" = false ] || [ -z "$pk" ]; then
+        # Capture a live env key into the shell BEFORE the container is removed;
+        # start_one can no longer inherit it once this container is gone.
+        local live_pk
+        live_pk="$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY 2>/dev/null || true)"
+        if [ -n "$live_pk" ]; then
+            pk="$live_pk"
+            has_key=true
+            log "resync ${adv}: captured the live POS_VALIDATOR_KEY before removing the container"
+        fi
+    fi
+    if [ -n "$pk" ]; then
+        export POS_VALIDATOR_KEY="$pk"
     fi
     if [ "$has_key" = false ] && [ "${ALLOW_NO_VALIDATOR:-false}" != "true" ]; then
         die "resync ${adv}: no validator key from any source (keystore file, POS_VALIDATOR_KEYS/POS_VALIDATOR_KEY, or live inheritance) — ${adv} would return as a non-validator. Export the deploy env (see resync-order-node.md), or set ALLOW_NO_VALIDATOR=true if this node is intentionally not a validator."
     fi
     pgc="$(pg_container_of "$idx")"
     [ -n "$pgc" ] || die "${host}: no running postgres container found"
+    # Every destructive prerequisite is checked before anything is removed.
     require_image_tag
+    require_apikey_gate
     log "resync ${adv} (${host}): removing container ${cname} and dropping database ${dbn} in ${pgc} (peers untouched)"
     remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
     remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -c 'DROP DATABASE IF EXISTS ${dbn} WITH (FORCE);'" \
         || die "${host}: cannot drop database ${dbn}"
     start_one "$idx"
     wait_api "$host" "$adv" "${APORTS[$idx]}" "$cname"
+    verify_finality "$idx"
     cmd_status
 }
 
@@ -1188,6 +1366,12 @@ cmd_reset() {
             *) log "reset aborted"; return 0 ;;
         esac
     fi
+    # Recovery must not destroy state it needs to come back. Validate the image
+    # tag and the Mainnet API key BEFORE removing containers or dropping
+    # databases: cmd_up performs the same checks, but by then the old
+    # containers (and any group/password the operator relied on) are gone.
+    require_image_tag
+    require_apikey_gate strict
     # Stop every node first so no connection holds the databases open.
     capture_live_genesis_bootstrap
     cmd_down
@@ -1298,8 +1482,13 @@ cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
     local idx="${1:-}"
     [[ "$idx" =~ ^[0-9]+$ ]] && [ "$idx" -lt "${#HOSTS[@]}" ] \
         || die "up-one requires a node index 0..$(( ${#HOSTS[@]} - 1 ))"
+    # Single-node path takes the same gates as `up`: the key is validated
+    # inside start_one before the old container is replaced, and the node must
+    # establish finality before it is considered a good rolling-upgrade step.
+    require_apikey_gate
     start_one "$idx"
     wait_api "${HOSTS[$idx]}" "${ADVS[$idx]}" "${APORTS[$idx]}" "${CNAMES[$idx]}"
+    verify_finality "$idx"
 }
 
 usage() { awk 'NR>=2 && /^set -euo pipefail/{exit} NR>=2' "$0" | sed 's/^# \{0,1\}//'; }

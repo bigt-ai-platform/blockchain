@@ -76,19 +76,28 @@ elsewhere).
 ## 3. Resync the node
 
 ```bash
-helper/prod/prod-order.sh resync ordereu3    # or: resync ordermatch_ordereu3 / resync l1-order-server-2
+helper/prod/prod-order.sh resync ordereu3    # advertised label — the only unambiguous selector
 ```
+
+The db (`ordermatch_ordereu3`) and container (`l1-order-server-2`) names are not
+accepted as selectors: the topology reuses `ordermatch`/`l1-order-server` on
+every host, so such a selector matches all three nodes and `resync` aborts
+instead of guessing.
 
 This:
 
-1. `docker rm -f l1-order-server-2` on s1001;
-2. `DROP DATABASE IF EXISTS ordermatch_ordereu3 WITH (FORCE)` in `social-pg`
+1. verifies the image tag, the Mainnet API key and the validator key **before**
+   removing anything (a live `POS_VALIDATOR_KEY` is captured into the shell
+   first, because it can no longer be inherited once the container is gone);
+2. `docker rm -f l1-order-server-2` on s1001;
+3. `DROP DATABASE IF EXISTS ordermatch_ordereu3 WITH (FORCE)` in `social-pg`
    (only that database — `ordermatch`, `social` untouched);
-3. `start_one ordereu3`: pull the pinned image, ensure the DB exists, start the
+4. `start_one ordereu3`: pull the pinned image, ensure the DB exists, start the
    container with the correct ports (8087/30517-100/30518-100/9297), peers
    (`eu1`,`eu2`) for `--server.requester`, `--gossip.peers` and
    `--pos.gossipPeers`;
-4. wait for the API, then print `status`.
+5. wait for the API, verify the node caught up and agrees with a peer on the
+   finalized checkpoint (`verify_finality`), then print `status`.
 
 The node keeps its Kafka `CONSUMERIDSUFFIX` (`ordereu3`), so it resumes from its
 committed offsets and backfills the fresh database from the requester peers via
