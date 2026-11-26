@@ -86,6 +86,12 @@ public final class OrderValidationSupport {
             orderInfo.setOfferValue(burnedCoins.getValue());
             orderInfo.setOfferTokenid(burnedCoins.getTokenHex());
         }
+        // Independently of the fee subtraction and any rounding: a zero (or
+        // out-of-range) offer is not a valid order.
+        if (!isValidAmount(orderInfo.getOfferValue())) {
+            if (throwExceptions) throw new InvalidOrderException("Invalid offer value: " + orderInfo.getOfferValue());
+            return SolidityState.getFailState();
+        }
         if (burnedCoins.isBIG()) {
             if (!burnedCoins.subtract(Coin.FEE_DEFAULT)
                     .equals(new Coin(orderInfo.getOfferValue(), Utils.HEX.decode(orderInfo.getOfferTokenid())))) {
@@ -181,6 +187,11 @@ public final class OrderValidationSupport {
         if (!isValidAmount(orderInfo.getTargetValue())) {
             if (throwExceptions)
                 throw new InvalidTransactionDataException("Invalid target value: " + orderInfo.getTargetValue());
+            return SolidityState.getFailState();
+        }
+        if (orderInfo.getVersion() > 1 && !isValidAmount(orderInfo.getOfferValue())) {
+            if (throwExceptions)
+                throw new InvalidTransactionDataException("Invalid offer value: " + orderInfo.getOfferValue());
             return SolidityState.getFailState();
         }
         if (orderInfo.getValidToTime() > Math.addExact(orderInfo.getValidFromTime(),

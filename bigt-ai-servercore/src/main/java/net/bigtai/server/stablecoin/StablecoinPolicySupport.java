@@ -5,7 +5,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import java.math.BigInteger;
+import java.util.ArrayList;
+
+import net.bigtai.core.Address;
 import net.bigtai.core.Block;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.KeyValue;
@@ -18,6 +23,7 @@ import net.bigtai.core.Transaction;
 import net.bigtai.core.UserData;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
+import net.bigtai.script.ScriptBuilder;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.response.MultiSignByRequest;
@@ -351,6 +357,77 @@ public final class StablecoinPolicySupport {
             }
         }
         return anyEligible;
+    }
+
+    /** The two literal encodings a PQ key exposes to a policy list. */
+    public static List<String> addressForms(byte[] pubkey, NetworkParameters params) {
+        List<String> forms = new ArrayList<>(2);
+        if (pubkey == null) {
+            return forms;
+        }
+        try {
+            Address address = ScriptBuilder.createOutputScript(PQKey.fromPublicOnly(pubkey)).getToAddress(params);
+            if (address != null) {
+                forms.add(address.toBase58());
+            }
+        } catch (Exception e) {
+            // not a pay-to-address script; the PQ encoding is still checked
+        }
+        try {
+            forms.add(PQKey.fromPublicOnly(pubkey).toAddress(params).toBase58());
+        } catch (Exception e) {
+            // no PQ encoding either
+        }
+        return forms;
+    }
+
+    /**
+     * The one eligibility decision for an ORDER_OPEN block, used by both the
+     * confirmation pre-check and the matcher. They must agree: the matcher used
+     * to evaluate only the beneficiary, while confirmation evaluates the actual
+     * transaction (funding input owners + outputs), so an order funded by one
+     * address for a different beneficiary could be vetoed at confirmation yet
+     * still enter matching.
+     *
+     * <p>No policy on either side means eligible without reading the block. With
+     * a policy: the whole transaction must satisfy the transfer rules and the
+     * beneficiary must be eligible (deny-final once hardened).</p>
+     */
+    public static boolean orderOpenEligible(Block orderBlock, String offerTokenid, String targetTokenid,
+            byte[] beneficiaryPubkey, NetworkParameters params, BlockStoreInterface store, long maxChainlength,
+            boolean hardened) throws BlockStoreException {
+        StablecoinPolicy offerPolicy = policyAt(store, offerTokenid, maxChainlength);
+        StablecoinPolicy targetPolicy = policyAt(store, targetTokenid, maxChainlength);
+        if (offerPolicy == null && targetPolicy == null) {
+            return true;
+        }
+        if (orderBlock == null || orderBlock.getTransactions().isEmpty()
+                || orderBlock.getTransactions().get(0) == null) {
+            return false;
+        }
+        Transaction tx = orderBlock.getTransactions().get(0);
+        if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, store, params, maxChainlength)) {
+            return false;
+        }
+        if (beneficiaryPubkey != null) {
+            List<String> forms = addressForms(beneficiaryPubkey, params);
+            if (offerPolicy != null && !payoutEligible(offerPolicy, forms, hardened)) {
+                return false;
+            }
+            if (targetPolicy != null && !payoutEligible(targetPolicy, forms, hardened)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static StablecoinPolicy policyAt(BlockStoreInterface store, String tokenid, long maxChainlength)
+            throws BlockStoreException {
+        if (tokenid == null || NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
+            return null;
+        }
+        ActivePolicy active = activePolicy(store, tokenid, maxChainlength);
+        return active == null ? null : active.policy;
     }
 
     public static byte[] addressHash(String address) {

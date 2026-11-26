@@ -31,27 +31,28 @@ public class OrderOpenHandler implements BlockTypeHandler {
 			return true;
 		}
 		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
-		boolean moneyFormat = ctx.base().getNetworkParameters().isMoneyFormatActive(ctx.chainlength());
-		for (Transaction tx : ctx.block().getTransactions()) {
-			if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, ctx.store(),
-					ctx.base().getNetworkParameters(), limit)) {
+		net.bigtai.params.NetworkParameters params = ctx.base().getNetworkParameters();
+		boolean moneyFormat = params.isMoneyFormatActive(ctx.chainlength());
+		net.bigtai.core.OrderOpenInfo info;
+		try {
+			Transaction tx = ctx.block().getTransactions().get(0);
+			if (!"OrderOpen".equals(tx.getDataClassName()) || tx.getData() == null) {
 				return false;
 			}
-			// The fixed-width money format is a height-gated consensus rule: a
-			// v3 order confirmed before the agreed ORDER height is invalid.
-			if ("OrderOpen".equals(tx.getDataClassName()) && tx.getData() != null) {
-				try {
-					net.bigtai.core.OrderOpenInfo info = new net.bigtai.core.OrderOpenInfo()
-							.parseChecked(tx.getData());
-					if (info.getVersion() >= 3 && !moneyFormat) {
-						return false;
-					}
-				} catch (RuntimeException e) {
-					return false;
-				}
-			}
+			info = new net.bigtai.core.OrderOpenInfo().parseChecked(tx.getData());
+		} catch (RuntimeException e) {
+			return false;
 		}
-		return true;
+		// The fixed-width money format is a height-gated consensus rule: a v3
+		// order confirmed before the agreed ORDER height is invalid.
+		if (info.getVersion() >= 3 && !moneyFormat) {
+			return false;
+		}
+		// The same decision the matcher makes: whole order-open transaction
+		// (funding input owners + outputs) and the beneficiary.
+		return StablecoinPolicySupport.orderOpenEligible(ctx.block(), info.getOfferTokenid(),
+				info.getTargetTokenid(), info.getBeneficiaryPubKey(), params, ctx.store(), limit,
+				params.isHardeningActive(ctx.chainlength()));
 	}
 
 	@Override

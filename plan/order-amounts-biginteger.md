@@ -35,10 +35,29 @@ requires the base side to cover `floor(price * quantity / 10^scale)` with the
 settlement rounding (BUY: escrowed `offerValue`; SELL: declared `targetValue`).
 Without this a partial fill can drive the remaining base below zero.
 
-As defence in depth, fill application (`ServiceBaseOrder.processIncomingBuy/
-Sell`) computes every remaining offer/target through `subtractEscrow`, which
-throws rather than storing a negative remainder; the whole matching aborts
-before the payout transaction is built.
+As defence in depth, fill application (`OrderFill.apply`, used by
+`ServiceBaseOrder.processIncomingBuy/Sell`) computes every remaining
+offer/target and throws rather than storing a negative remainder; the whole
+matching aborts before the payout transaction is built.
+
+**A completed bid refunds its remaining base escrow.** A bid escrows at its
+limit price; when fills execute at a better price (or per-fill truncation
+leaves dust), the buyer is owed the difference. `OrderFill` returns that
+remainder as `refund`, and `ServiceBaseOrder` pays it to the beneficiary in the
+same settlement when the bought quantity reaches zero. Without this the excess
+was removed with the order and lost — independently of rounding.
+
+## One eligibility decision
+
+Confirmation and matching call the same
+`StablecoinPolicySupport.orderOpenEligible`: when a policy is in force for
+either side's token, it checks the **whole order-open transaction** (funding
+input owners and outputs) and the **beneficiary's** own eligibility
+(deny-final across both address encodings). Previously the matcher evaluated the
+beneficiary only, so an order funded by one address for a different beneficiary
+could be vetoed at confirmation yet still enter matching. A rejected open now
+yields neither a payout nor a remaining order. With no policy in force the
+decision is `true` without a block read.
 
 ## Matching
 
@@ -83,6 +102,13 @@ could throw even though the trade itself was representable.
   fills it, cancels the rest, and replays the same fill from the re-read row —
   identical fill, cancel, payout and payout digest;
 - the same escrow minus one unit is rejected by `coversLimitPrice`;
+- an overfunded bid (cost + 1) fully fills: `OrderFill` refunds the unit and
+  `filled cost + refund == escrowed`, so no unit disappears; a partial fill
+  leaves exactly the unspent escrow (refunded on cancel);
+- `OrderOpenEligibilityTest` proves the shared decision rejects a denylisted
+  funding owner, rejects a denylisted beneficiary with a clean funder, accepts a
+  clean pair, and short-circuits with no policy;
+- full validation rejects a zero offer independently of the fee/rounding path;
 - accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
   bound;
 - proves an old-bigint ORDER database is widened on open while an L0 database

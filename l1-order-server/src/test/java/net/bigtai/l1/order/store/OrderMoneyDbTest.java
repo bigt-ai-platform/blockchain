@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.OrderFill;
 import net.bigtai.core.OrderLimits;
 import net.bigtai.core.OrderMath;
 import net.bigtai.core.OrderRecord;
@@ -107,6 +108,9 @@ class OrderMoneyDbTest {
         assertEquals(BigInteger.valueOf(7), first.remaining);
         assertEquals(BigInteger.valueOf(7), first.canceled);
         assertEquals(OrderMath.matchedValue(PRICE, first.executed, SCALE), first.payout);
+        // Every unit of the bid's escrow is accounted for: the filled cost plus
+        // the escrow still resting (refunded on cancel).
+        assertEquals(ESCROW, first.payout.add(first.remainingEscrow));
         assertTrue(first.payout.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0,
                 "the payout itself is above Long.MAX_VALUE");
 
@@ -121,6 +125,22 @@ class OrderMoneyDbTest {
         assertEquals(first.payout, second.payout);
         // A payout digest over the settled amounts: identical after replay.
         assertEquals(payoutDigest(first), payoutDigest(second));
+    }
+
+    @Test
+    void anOverfundedBidRefundsEveryUnitWhenFullyFilled() {
+        BigInteger cost = OrderMath.matchedValue(PRICE, QUANTITY, SCALE);
+        BigInteger escrow = cost.add(BigInteger.ONE);
+        assertTrue(net.bigtai.l1.order.order.OrderValidationSupport.coversLimitPrice(escrow, QUANTITY, PRICE, SCALE),
+                "an overfunded bid passes the coverage rule");
+
+        // This is the settlement helper the matcher uses: a completed bid must
+        // return the remaining escrow instead of dropping it with the order.
+        OrderFill fill = OrderFill.apply(Side.BUY, escrow, QUANTITY, QUANTITY, cost);
+        assertEquals(BigInteger.ZERO, fill.targetValue);
+        assertEquals(BigInteger.ZERO, fill.offerValue);
+        assertEquals(BigInteger.ONE, fill.refund);
+        assertEquals(escrow, cost.add(fill.refund), "filled cost + refund accounts for every escrowed unit");
     }
 
     @Test
@@ -177,7 +197,8 @@ class OrderMoneyDbTest {
 
     // ---- helpers -----------------------------------------------------------
 
-    private record Outcome(BigInteger executed, BigInteger remaining, BigInteger canceled, BigInteger payout) {
+    private record Outcome(BigInteger executed, BigInteger remaining, BigInteger canceled, BigInteger payout,
+            BigInteger remainingEscrow) {
     }
 
     private Outcome fillCancelAndPayout(OrderRecord maker, BigInteger takerSize) {
@@ -199,7 +220,11 @@ class OrderMoneyDbTest {
                 .filter(e -> e instanceof OrderBookEvents.Cancel)
                 .map(e -> (OrderBookEvents.Cancel) e)
                 .findFirst().orElseThrow();
-        return new Outcome(match.executedQuantity, match.remainingQuantity, cancel.canceledQuantity, payout);
+        // A bid's remaining base escrow is what a cancel refunds; the fill
+        // settles the rest.
+        BigInteger remainingEscrow = maker.getOfferValue().subtract(payout);
+        return new Outcome(match.executedQuantity, match.remainingQuantity, cancel.canceledQuantity, payout,
+                remainingEscrow);
     }
 
     private OrderRecord hugeOrder() {

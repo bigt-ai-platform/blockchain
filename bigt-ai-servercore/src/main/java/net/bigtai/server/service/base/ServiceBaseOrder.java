@@ -37,6 +37,7 @@ import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.core.MemoInfo;
 import net.bigtai.core.OrderCancelInfo;
+import net.bigtai.core.OrderFill;
 import net.bigtai.core.OrderMath;
 import net.bigtai.core.OrderRecord;
 import net.bigtai.core.RewardInfo;
@@ -319,8 +320,12 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			return true;
 		}
 		Block orderBlock = getBlock(order.getBlockHash(), blockStore);
-		if (orderBlock == null || orderBlock.getTransactions().isEmpty()
-				|| orderBlock.getTransactions().get(0).getData() == null) {
+		if (orderBlock == null) {
+			// Missing history: fetch/retry instead of silently shrinking the
+			// book relative to a peer that still has the block.
+			throw new MissingDependencyException();
+		}
+		if (orderBlock.getTransactions().isEmpty() || orderBlock.getTransactions().get(0).getData() == null) {
 			return false;
 		}
 		try {
@@ -370,63 +375,36 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	}
 
 	/**
-	 * True when the order's beneficiary is eligible for both sides' tokens
-	 * under the policy in force at the beacon's chainlength (non-BIG tokens
-	 * only). Ineligible or paused orders are kept out of the order book, so
-	 * their funds stay locked in the order instead of being paid or burned.
+	 * Matching-side eligibility. Must be the SAME decision as the confirmation
+	 * pre-check ({@link net.bigtai.server.stablecoin.StablecoinPolicySupport#orderOpenEligible}):
+	 * the whole order-open transaction (funding input owners + outputs) and the
+	 * beneficiary. Loading the order block is only needed when a policy is in
+	 * force for one of its tokens.
 	 */
-	private boolean stablecoinOrderEligible(OrderRecord order, long policyLimit,
-			BlockStoreInterface blockStore, boolean hardenedPayout) throws BlockStoreException {
-		if (order.getBeneficiaryPubKey() == null) {
+	private boolean stablecoinOrderEligible(OrderRecord order, long policyLimit, BlockStoreInterface blockStore,
+			boolean hardenedPayout) throws BlockStoreException {
+		if (!hasPolicy(order.getOfferTokenid(), policyLimit, blockStore)
+				&& !hasPolicy(order.getTargetTokenid(), policyLimit, blockStore)) {
 			return true;
 		}
-		for (String tokenid : new String[] { order.getOfferTokenid(), order.getTargetTokenid() }) {
-			if (tokenid == null || NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
-				continue;
-			}
-			StablecoinPolicySupport.ActivePolicy active =
-					StablecoinPolicySupport.activePolicy(blockStore, tokenid, policyLimit);
-			if (active == null) {
-				continue;
-			}
-			if (active.policy.isPaused() || !payoutEligible(active.policy, order.getBeneficiaryPubKey(), hardenedPayout)) {
-				return false;
-			}
+		Block orderBlock = getBlock(order.getBlockHash(), blockStore);
+		if (orderBlock == null) {
+			// Missing history is a dependency to fetch/retry, never an
+			// ineligible order: dropping it would give this node a different
+			// remaining book from a peer.
+			throw new MissingDependencyException();
 		}
-		return true;
+		return StablecoinPolicySupport.orderOpenEligible(orderBlock, order.getOfferTokenid(),
+				order.getTargetTokenid(), order.getBeneficiaryPubKey(), networkParameters, blockStore, policyLimit,
+				hardenedPayout);
 	}
 
-	/**
-	 * Policy verdict for the exact output {@link #createOrderPayoutTransaction}
-	 * builds from this key.
-	 *
-	 * <p>A PQ key has two literal string encodings: the address derived from the
-	 * payout script and the hex serialization of {@code PQAddress}
-	 * ({@code toBase58()} returns hex for that type). Policies hash literal
-	 * strings, so a denylist can contain either form. Before the hardening gate
-	 * a rejection on the first form was retried with the second and the second
-	 * verdict won — a listed address could be paid anyway. Hardened mode makes a
-	 * rejection final: under a denylist the key is ineligible when <em>either</em>
-	 * encoding is listed; under an allowlist it is eligible when either is
-	 * listed (the historical permissive behaviour).</p>
-	 */
-	private boolean payoutEligible(StablecoinPolicy policy, byte[] pubkey, boolean hardenedPayout) {
-		List<String> forms = new ArrayList<>(2);
-		try {
-			Script script = ScriptBuilder.createOutputScript(PQKey.fromPublicOnly(pubkey));
-			Address address = script.getToAddress(networkParameters);
-			if (address != null) {
-				forms.add(address.toBase58());
-			}
-		} catch (Exception e) {
-			// Not a pay-to-address script; the PQ encoding is still checked.
+	private boolean hasPolicy(String tokenid, long policyLimit, BlockStoreInterface blockStore)
+			throws BlockStoreException {
+		if (tokenid == null || NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
+			return false;
 		}
-		try {
-			forms.add(PQKey.fromPublicOnly(pubkey).toAddress(networkParameters).toBase58());
-		} catch (Exception e) {
-			// No PQ encoding either; StablecoinPolicySupport fails closed.
-		}
-		return StablecoinPolicySupport.payoutEligible(policy, forms, hardenedPayout);
+		return StablecoinPolicySupport.activePolicy(blockStore, tokenid, policyLimit) != null;
 	}
 
 	protected Transaction createOrderPayoutTransaction(Block block,
@@ -494,8 +472,6 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			HashMap<Sha256Hash, OrderRecord> remainingOrders, String baseToken, OrderRecord restingOrder,
 			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, BigInteger executedPrice,
 			BigInteger executedAmount) {
-		BigInteger sellableAmount = incomingOrder.getOfferValue();
-		BigInteger buyableAmount = restingOrder.getTargetValue();
 		BigInteger incomingPrice = incomingOrder.getPrice();
 		Integer priceshift = networkParameters.getOrderPriceShift(baseToken);
 		// The resting order receives the tokens
@@ -506,22 +482,27 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		payout(payouts, incomingPubKey, baseToken,
 				totalAmount(executedAmount, executedPrice, incomingOrder.getTokenDecimals() + priceshift));
 
-		// Finally, the orders could be fulfilled now, so we can
-		// remove them from the order list
-		// Otherwise, we will make the orders smaller by the
-		// executed amounts
-		incomingOrder.setOfferValue(subtractEscrow(incomingOrder.getOfferValue(), executedAmount, "incoming offer"));
-		incomingOrder.setTargetValue(subtractEscrow(incomingOrder.getTargetValue(),
-				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift),
-				"incoming target"));
-		restingOrder.setOfferValue(subtractEscrow(restingOrder.getOfferValue(),
-				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift),
-				"resting offer"));
-		restingOrder.setTargetValue(subtractEscrow(restingOrder.getTargetValue(), executedAmount, "resting target"));
-		if (sellableAmount.compareTo(executedAmount) == 0) {
+		OrderFill incoming = OrderFill.apply(Side.SELL, incomingOrder.getOfferValue(),
+				incomingOrder.getTargetValue(), executedAmount,
+				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift));
+		incomingOrder.setOfferValue(incoming.offerValue);
+		incomingOrder.setTargetValue(incoming.targetValue);
+
+		OrderFill resting = OrderFill.apply(Side.BUY, restingOrder.getOfferValue(), restingOrder.getTargetValue(),
+				executedAmount,
+				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift));
+		// A completed bid returns its remaining base escrow (price improvement
+		// or dust) instead of dropping it with the order.
+		if (resting.refund.signum() > 0) {
+			payout(payouts, restingPubKey, baseToken, resting.refund);
+		}
+		restingOrder.setOfferValue(resting.offerValue);
+		restingOrder.setTargetValue(resting.targetValue);
+
+		if (incoming.offerValue.signum() == 0) {
 			remainingOrders.remove(incomingOrder.getBlockHash());
 		}
-		if (buyableAmount.compareTo(executedAmount) == 0) {
+		if (resting.targetValue.signum() == 0) {
 			remainingOrders.remove(restingOrder.getBlockHash());
 		}
 	}
@@ -530,8 +511,6 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			HashMap<Sha256Hash, OrderRecord> remainingOrders, String baseToken, OrderRecord restingOrder,
 			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, BigInteger executedPrice,
 			BigInteger executedAmount) {
-		BigInteger sellableAmount = restingOrder.getOfferValue();
-		BigInteger buyableAmount = incomingOrder.getTargetValue();
 		BigInteger incomingPrice = incomingOrder.getPrice();
 
 		// The resting order receives the basetoken according to its price
@@ -549,20 +528,26 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		payout(payouts, incomingPubKey, baseToken,
 				totalAmount(executedAmount, priceDifference, incomingOrder.getTokenDecimals() + priceshift));
 
-		// Finally, the orders could be fulfilled now, so we can
-		// remove them from the order list
-		restingOrder.setOfferValue(subtractEscrow(restingOrder.getOfferValue(), executedAmount, "resting offer"));
-		restingOrder.setTargetValue(subtractEscrow(restingOrder.getTargetValue(),
-				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift),
-				"resting target"));
-		incomingOrder.setOfferValue(subtractEscrow(incomingOrder.getOfferValue(),
-				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift),
-				"incoming offer"));
-		incomingOrder.setTargetValue(subtractEscrow(incomingOrder.getTargetValue(), executedAmount, "incoming target"));
-		if (sellableAmount.compareTo(executedAmount) == 0) {
+		OrderFill resting = OrderFill.apply(Side.SELL, restingOrder.getOfferValue(),
+				restingOrder.getTargetValue(), executedAmount,
+				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift));
+		restingOrder.setOfferValue(resting.offerValue);
+		restingOrder.setTargetValue(resting.targetValue);
+
+		OrderFill incoming = OrderFill.apply(Side.BUY, incomingOrder.getOfferValue(),
+				incomingOrder.getTargetValue(), executedAmount,
+				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift));
+		// A completed bid returns its remaining base escrow.
+		if (incoming.refund.signum() > 0) {
+			payout(payouts, incomingPubKey, baseToken, incoming.refund);
+		}
+		incomingOrder.setOfferValue(incoming.offerValue);
+		incomingOrder.setTargetValue(incoming.targetValue);
+
+		if (resting.offerValue.signum() == 0) {
 			remainingOrders.remove(restingOrder.getBlockHash());
 		}
-		if (buyableAmount.compareTo(executedAmount) == 0) {
+		if (incoming.targetValue.signum() == 0) {
 			remainingOrders.remove(incomingOrder.getBlockHash());
 		}
 	}
