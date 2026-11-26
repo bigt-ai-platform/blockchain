@@ -24,29 +24,26 @@ import net.bigtai.store.BlockStoreInterface;
  * The blocks a beacon settles.
  *
  * <p>Two paths exist on purpose. The ORDER (L1) path selects a bounded set in a
- * stable order derived from the immutable reference hashes only, and takes a
- * selected order-open block's unconfirmed funding blocks with it. Confirmation,
- * the matcher and virtual payout generation all use the same set, so two nodes
- * that received the same blocks in a different order produce the same result.
- * The L0 path keeps its historical "oldest by local insertion time" order
- * unchanged; a chain without an order book must not change which ordinary
- * blocks confirm because of an L1 rule.</p>
+ * stable order derived from the immutable reference hashes only. An order-open
+ * block in that set is deferred unless every block that funds it was confirmed
+ * by an earlier beacon, so a funding veto later in this confirmation pass can
+ * never invalidate a virtual payout that was already written. Confirmation, the
+ * matcher and virtual payout generation all use the same rule and the same
+ * beacon height, so two nodes that received the same blocks in a different
+ * order produce the same result. The L0 path keeps its historical "oldest by
+ * local insertion time" order unchanged; a chain without an order book must not
+ * change which ordinary blocks confirm because of an L1 rule.</p>
  *
- * <p>ORDER selection never ranks by a mutable evaluation value. It reads only
- * block bytes (immutable) and the block type. A missing row aborts the
- * calculation with a dependency to retry; it never re-ranks the set.</p>
+ * <p>ORDER selection never ranks by a mutable evaluation value: ranking is by
+ * block hash only. The only mutable fact it reads is whether a funding block
+ * was confirmed by a strictly earlier beacon, which none of this beacon's own
+ * confirmations can change. A missing row aborts the calculation with a
+ * dependency to retry; it never re-ranks the set.</p>
  */
 public final class SettlementReferences {
 
     /** Ranked subset per cycle: at most this many independently selected blocks. */
     public static final int MAX_PER_CYCLE = 40;
-
-    /**
-     * Hard cap on the settled set including funding companions. A selected
-     * order may pull in the unconfirmed blocks that fund it, so the set can be
-     * larger than {@link #MAX_PER_CYCLE}; it is still bounded and small.
-     */
-    public static final int MAX_SETTLEMENT_SIZE = MAX_PER_CYCLE * 2;
 
     private static final Comparator<Sha256Hash> BY_HASH = Comparator.comparing(Sha256Hash::toString);
 
@@ -57,25 +54,26 @@ public final class SettlementReferences {
      * Select the blocks a reward chain settles on an ORDER chain.
      *
      * <p>The first {@value #MAX_PER_CYCLE} references by block hash are
-     * selected. Any order-open block among them that consumes an output of a
-     * referenced but not-yet-selected block pulls that funding block into the
-     * set, so the order cannot settle before the value that funds it. If the
-     * companion cap would be exceeded, the order-open block is deferred: it
-     * stays unconfirmed and the next beacon retries it (unconfirmed blocks are
-     * re-referenced), by which time the funding block has confirmed.</p>
+     * selected. An order-open block may only settle once the value that funds
+     * it is already final: every input's source block must have been confirmed
+     * by an EARLIER beacon (a lower reward chainlength). A funding block that
+     * is merely referenced by this same beacon, or that is unconfirmed
+     * anywhere, defers the order — it stays unconfirmed and a later beacon
+     * retries it.</p>
      *
-     * <p>After expansion the set is dependency-closed: an order-open block is
-     * removed (deferred) if any funding block it spends is neither in the set
-     * nor already confirmed. Removal is transitive — a child is never returned
-     * after its funding block was removed — and a deferral leaves the block
-     * unconfirmed for a later beacon rather than settling it unfunded.</p>
+     * <p>This is deliberately stricter than "settle them together". Generating
+     * the virtual payout happens during solidification, before the referenced
+     * blocks are confirmed and before their pre-confirm vetoes run; if the
+     * order depended on one of those blocks, a later veto could invalidate a
+     * payout that was already written. Requiring earlier confirmation removes
+     * that window, so virtual generation, confirmation and reversal all see
+     * the same funding state. A veto anywhere in the chain leaves a block
+     * unconfirmed, so the dependent order is deferred as well.</p>
      *
-     * <p>Only membership of this beacon's reference set and the immutable
-     * block bytes decide expansion; an out-of-set dependency contributes only
-     * its already-confirmed status, which this beacon does not change. Virtual
-     * payout generation and confirmation therefore select the same set.</p>
+     * <p>Deferral is transitive: a deferred order is unconfirmed, so any order
+     * that spends its output fails the same check and is deferred too.</p>
      */
-    public static List<Sha256Hash> select(Set<Sha256Hash> refs, BlockStoreInterface store)
+    public static List<Sha256Hash> select(Set<Sha256Hash> refs, BlockStoreInterface store, long beaconChainlength)
             throws BlockStoreException {
         if (refs == null || refs.isEmpty()) {
             return List.of();
@@ -85,86 +83,74 @@ public final class SettlementReferences {
 
         LinkedHashSet<Sha256Hash> accepted = new LinkedHashSet<>(
                 ordered.subList(0, Math.min(MAX_PER_CYCLE, ordered.size())));
-        Map<Sha256Hash, BlockType> typeCache = new HashMap<>();
-        Map<Sha256Hash, List<Sha256Hash>> dependencyCache = new HashMap<>();
-        Map<Sha256Hash, Boolean> confirmedCache = new HashMap<>();
+        Caches caches = new Caches();
 
-        // Expansion: pull a selected order's in-reference funding blocks in.
-        for (int round = 0; round < MAX_SETTLEMENT_SIZE; round++) {
-            boolean changed = false;
-            for (Sha256Hash hash : new ArrayList<>(accepted)) {
-                if (!accepted.contains(hash)) {
+        boolean changed;
+        do {
+            changed = false;
+            for (Sha256Hash order : orderOpenBlocks(accepted, store, caches)) {
+                if (!accepted.contains(order)) {
                     continue;
                 }
-                if (type(hash, store, typeCache) != BlockType.BLOCKTYPE_ORDER_OPEN) {
-                    continue;
-                }
-                for (Sha256Hash dependency : fundingDependencies(hash, store, dependencyCache)) {
-                    if (accepted.contains(dependency) || !refs.contains(dependency)) {
-                        continue;
-                    }
-                    if (accepted.size() >= MAX_SETTLEMENT_SIZE) {
-                        accepted.remove(hash);
-                        changed = true;
-                        break;
-                    }
-                    accepted.add(dependency);
+                if (!fundingConfirmedBefore(order, store, beaconChainlength, caches)) {
+                    accepted.remove(order);
                     changed = true;
                 }
             }
-            if (!changed) {
-                break;
-            }
-        }
-
-        // Closure: no order may remain in the set if a funding block it spends
-        // is neither settled with it nor already confirmed. Removing a funding
-        // block also removes the orders that depend on it (transitively).
-        boolean removed;
-        do {
-            removed = false;
-            for (Sha256Hash hash : new ArrayList<>(accepted)) {
-                if (!accepted.contains(hash)) {
-                    continue;
-                }
-                if (type(hash, store, typeCache) != BlockType.BLOCKTYPE_ORDER_OPEN) {
-                    continue;
-                }
-                for (Sha256Hash dependency : fundingDependencies(hash, store, dependencyCache)) {
-                    if (accepted.contains(dependency)) {
-                        continue;
-                    }
-                    if (!refs.contains(dependency) && confirmed(dependency, store, confirmedCache)) {
-                        continue;
-                    }
-                    accepted.remove(hash);
-                    removed = true;
-                    break;
-                }
-            }
-        } while (removed);
+        } while (changed);
 
         List<Sha256Hash> result = new ArrayList<>(accepted);
         result.sort(BY_HASH);
         return result;
     }
 
-    /** Whether a block outside this beacon's reference set is already confirmed. */
-    private static boolean confirmed(Sha256Hash hash, BlockStoreInterface store, Map<Sha256Hash, Boolean> cache)
-            throws BlockStoreException {
-        Boolean cached = cache.get(hash);
+    /**
+     * True when the order (already settled history) or every input's source
+     * block was confirmed by a beacon strictly earlier than this one.
+     */
+    private static boolean fundingConfirmedBefore(Sha256Hash order, BlockStoreInterface store, long beaconChainlength,
+            Caches caches) throws BlockStoreException {
+        if (orderFundedBefore(order, store, beaconChainlength, caches)) {
+            return true;
+        }
+        for (Sha256Hash dependency : fundingDependencies(order, store, caches.dependencies)) {
+            if (!orderFundedBefore(dependency, store, beaconChainlength, caches)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Confirmed by a beacon with a strictly lower reward chainlength. */
+    private static boolean orderFundedBefore(Sha256Hash hash, BlockStoreInterface store, long beaconChainlength,
+            Caches caches) throws BlockStoreException {
+        Boolean cached = caches.confirmed.get(hash);
         if (cached != null) {
             return cached;
         }
         BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(hash);
-        boolean confirmed = evaluation != null && evaluation.isConfirmed();
-        cache.put(hash, confirmed);
-        return confirmed;
+        boolean before = evaluation != null && evaluation.isConfirmed() && evaluation.getChainlength() >= 0
+                && evaluation.getChainlength() < beaconChainlength;
+        caches.confirmed.put(hash, before);
+        return before;
+    }
+
+    /** The accepted order-open blocks, in hash order for a deterministic walk. */
+    private static List<Sha256Hash> orderOpenBlocks(Set<Sha256Hash> accepted, BlockStoreInterface store,
+            Caches caches) throws BlockStoreException {
+        List<Sha256Hash> orders = new ArrayList<>();
+        for (Sha256Hash hash : accepted) {
+            if (type(hash, store, caches.types) == BlockType.BLOCKTYPE_ORDER_OPEN) {
+                orders.add(hash);
+            }
+        }
+        orders.sort(BY_HASH);
+        return orders;
     }
 
     /**
-     * The blocks whose outputs this order-open block spends. These are the
-     * funding (and fee) dependencies that must be settled with it.
+     * The blocks whose outputs this block spends. These are the funding (and
+     * fee) dependencies that must already be final for an order to settle.
      */
     private static List<Sha256Hash> fundingDependencies(Sha256Hash hash, BlockStoreInterface store,
             Map<Sha256Hash, List<Sha256Hash>> cache) throws BlockStoreException {
@@ -208,6 +194,13 @@ public final class SettlementReferences {
         }
         cache.put(hash, type);
         return type;
+    }
+
+    /** Per-selection read caches: one DB read per hash, never a re-rank. */
+    private static final class Caches {
+        final Map<Sha256Hash, BlockType> types = new HashMap<>();
+        final Map<Sha256Hash, List<Sha256Hash>> dependencies = new HashMap<>();
+        final Map<Sha256Hash, Boolean> confirmed = new HashMap<>();
     }
 
     /**

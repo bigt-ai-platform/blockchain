@@ -5,13 +5,16 @@
 package net.bigtai.server.utils;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
 import it.unimi.dsi.fastutil.objects.Object2ObjectRBTreeMap;
 import net.bigtai.core.Side;
+import net.bigtai.ordermatch.FillPolicy;
 import net.bigtai.ordermatch.Order;
 import net.bigtai.ordermatch.OrderBookListener;
 import net.bigtai.ordermatch.PriceLevel;
@@ -64,6 +67,10 @@ public class OrderBook {
         this.enter(String.valueOf(orderId_), side, price, size);
     }
 
+    public void enter(long orderId_, Side side, BigInteger price, BigInteger size, FillPolicy fillPolicy) {
+        this.enter(String.valueOf(orderId_), side, price, size, fillPolicy);
+    }
+
     /**
      * Enter an order to this order book.
      *
@@ -82,33 +89,42 @@ public class OrderBook {
      * @param size the size
      */
     public void enter(String orderId, Side side, BigInteger price, BigInteger size) {
+        enter(orderId, side, price, size, null);
+    }
+
+    /**
+     * Enter an order, matching only fills the policy declares payable. The
+     * policy is consulted before a resting order is reduced or removed, so a
+     * rejected fill leaves the book unchanged for a later, larger order.
+     */
+    public void enter(String orderId, Side side, BigInteger price, BigInteger size, FillPolicy fillPolicy) {
         try {
             this.lock();
             if (orders.containsKey(orderId)) {
                 return;
             }
             if (side == Side.BUY)
-                buy(orderId, price, size);
+                buy(orderId, price, size, fillPolicy);
             else
-                sell(orderId, price, size);
+                sell(orderId, price, size, fillPolicy);
         }
         finally {
             this.unlock();
         }
     }
 
-    private void buy(String orderId, BigInteger price, BigInteger size) {
+    private void buy(String orderId, BigInteger price, BigInteger size, FillPolicy fillPolicy) {
         BigInteger remainingQuantity = size;
 
-        PriceLevel bestLevel = getBestLevel(asks);
-
-        while (remainingQuantity.signum() > 0 && bestLevel != null && bestLevel.getPrice().compareTo(price) <= 0) {
-            remainingQuantity = bestLevel.match(orderId, Side.BUY, remainingQuantity, listener);
-
-            if (bestLevel.isEmpty())
-                asks.remove(bestLevel.getPrice());
-
-            bestLevel = getBestLevel(asks);
+        // Snapshot the levels so a skipped (non-payable) level is left in the
+        // map but does not block later prices on this incoming order.
+        for (PriceLevel level : new ArrayList<>(asks.values())) {
+            if (remainingQuantity.signum() <= 0 || level.getPrice().compareTo(price) > 0) {
+                break;
+            }
+            remainingQuantity = level.match(orderId, Side.BUY, remainingQuantity, listener, fillPolicy);
+            if (level.isEmpty())
+                asks.remove(level.getPrice());
         }
 
         if (remainingQuantity.signum() > 0) {
@@ -118,18 +134,16 @@ public class OrderBook {
         }
     }
 
-    private void sell(String orderId, BigInteger price, BigInteger size) {
+    private void sell(String orderId, BigInteger price, BigInteger size, FillPolicy fillPolicy) {
         BigInteger remainingQuantity = size;
 
-        PriceLevel bestLevel = getBestLevel(bids);
-
-        while (remainingQuantity.signum() > 0 && bestLevel != null && bestLevel.getPrice().compareTo(price) >= 0) {
-            remainingQuantity = bestLevel.match(orderId, Side.SELL, remainingQuantity, listener);
-
-            if (bestLevel.isEmpty())
-                bids.remove(bestLevel.getPrice());
-
-            bestLevel = getBestLevel(bids);
+        for (PriceLevel level : new ArrayList<>(bids.values())) {
+            if (remainingQuantity.signum() <= 0 || level.getPrice().compareTo(price) < 0) {
+                break;
+            }
+            remainingQuantity = level.match(orderId, Side.SELL, remainingQuantity, listener, fillPolicy);
+            if (level.isEmpty())
+                bids.remove(level.getPrice());
         }
 
         if (remainingQuantity.signum() > 0) {
@@ -180,13 +194,6 @@ public class OrderBook {
         finally {
             this.unlock();
         }
-    }
-
-    private PriceLevel getBestLevel(Object2ObjectRBTreeMap<BigInteger, PriceLevel> levels) {
-        if (levels.isEmpty())
-            return null;
-
-        return levels.get(levels.firstKey());
     }
 
     private Order add(Object2ObjectRBTreeMap<BigInteger, PriceLevel> levels, String orderId, Side side,

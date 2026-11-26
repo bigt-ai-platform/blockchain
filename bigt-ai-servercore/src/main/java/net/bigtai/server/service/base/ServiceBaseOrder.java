@@ -135,7 +135,15 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			orderBooks.put(tokenPaar, orderBook);
 		}
 		orderId2Order.add(o);
-		orderBook.enter(orderId, side, price, size);
+		// The seller's base leg is scaled by the incoming order's token
+		// decimals (the same value settlement uses). Let the book reject a
+		// candidate fill BEFORE it mutates either side: a fill that rounds the
+		// base leg to zero must leave the resting quantity available for a
+		// later, larger order that can pay for it.
+		Integer priceShift = networkParameters.getOrderPriceShift(o.getOrderBaseToken());
+		int sellerScale = o.getTokenDecimals() + (priceShift == null ? 0 : priceShift);
+		orderBook.enter(orderId, side, price, size,
+				(executionPrice, quantity) -> OrderMath.movesBase(executionPrice, quantity, sellerScale));
 	}
 
 	/**
@@ -159,14 +167,22 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 		// Get previous order matching block
 		Sha256Hash prevHash = rewardInfo.getPrevRewardHash();
+		// The same effective beacon height confirmation uses
+		// (max(embedded, stored) on reconnect), so both evaluate policy and
+		// funding at the same height and cannot disagree when a pause/list
+		// update falls between them.
+		long storedChainlength = blockStore.getRewardChainLength(block.getHash());
+		final long beaconChainlength = Math.max(rewardInfo.getChainlength(), storedChainlength);
 		// Settle the same bounded, deterministic set the confirmation settles,
-		// and the same one virtual payout generation used. It is a property of
-		// the chain parameters; a chain with no order book keeps the full
-		// reference set, exactly as before the L1 rule existed.
+		// and the same one virtual payout generation used. An order only enters
+		// it when its funding was confirmed by an EARLIER beacon, so a funding
+		// veto later in this confirmation pass cannot invalidate a virtual
+		// payout that was already written. A chain with no order book keeps the
+		// full reference set, exactly as before the L1 rule existed.
 		Set<Sha256Hash> collectedBlocks;
 		if (networkParameters.orderSettlementChain()) {
 			collectedBlocks = new java.util.LinkedHashSet<>(
-					SettlementReferences.select(rewardInfo.getBlocks(), blockStore));
+					SettlementReferences.select(rewardInfo.getBlocks(), blockStore, beaconChainlength));
 		} else {
 			collectedBlocks = rewardInfo.getBlocks();
 		}
@@ -179,11 +195,6 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		List<OrderCancelInfo> cancels = new ArrayList<>();
 		Map<Sha256Hash, OrderRecord> sortedNewOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
-		// The same effective beacon height confirmation uses
-		// (max(embedded, stored) on reconnect), so both evaluate policy at the same
-		// height and cannot disagree when a pause/list update falls between them.
-		long storedChainlength = blockStore.getRewardChainLength(block.getHash());
-		final long beaconChainlength = Math.max(rewardInfo.getChainlength(), storedChainlength);
 		final boolean moneyFormat = networkParameters.isMoneyFormatActive(beaconChainlength);
 		final long policyLimit = beaconChainlength - StablecoinPolicySupport.policyDelay();
 		final boolean hardenedPayout = networkParameters.isHardeningActive(beaconChainlength);
@@ -467,6 +478,13 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			return false;
 		}
 		if (!moneyFormat && info.getVersion() >= 3) {
+			return false;
+		}
+		// The same funding verdict the confirmation pre-check applies: an order
+		// whose funding block was vetoed in this pass must not enter matching.
+		// Without this, confirmation rejects the order while the matcher still
+		// pays it out — the two paths must agree on the value that funds it.
+		if (OrderFundingSupport.spendsVetoedFunding(orderBlock, blockStore)) {
 			return false;
 		}
 		return StablecoinPolicySupport.orderOpenEligible(orderBlock, info.getOfferTokenid(),

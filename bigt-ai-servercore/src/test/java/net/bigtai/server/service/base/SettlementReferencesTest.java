@@ -12,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -29,15 +28,16 @@ import net.bigtai.server.core.BlockWrap;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
- * The beacon's settlement set is bounded and ordered by immutable data only,
- * so confirmation, matching and virtual payout generation agree and local
- * arrival order cannot choose a different set of funding spends. An ORDER
- * block's unconfirmed funding block is settled with it. The L0 path stays on
- * the historical insertion-time selection.
+ * The beacon's settlement set is bounded and hash-ordered. An order-open block
+ * settles only when the value that funds it was confirmed by an EARLIER beacon:
+ * a funding block in the same beacon's reference set (or an unconfirmed one) is
+ * deferred, so a veto after virtual payout generation cannot invalidate a payout
+ * that was already written. The L0 path stays on insertion-time selection.
  */
 class SettlementReferencesTest {
 
     private static final Comparator<Sha256Hash> BY_HASH = Comparator.comparing(Sha256Hash::toString);
+    private static final long BEACON = 10;
 
     private List<Sha256Hash> refs(int count) {
         List<Sha256Hash> refs = new ArrayList<>();
@@ -57,7 +57,7 @@ class SettlementReferencesTest {
     @Test
     void boundedToTheSameLimitAsConfirmation() throws Exception {
         BlockStoreInterface store = transferStore();
-        List<Sha256Hash> selected = SettlementReferences.select(new LinkedHashSet<>(refs(100)), store);
+        List<Sha256Hash> selected = SettlementReferences.select(new LinkedHashSet<>(refs(100)), store, BEACON);
         assertEquals(SettlementReferences.MAX_PER_CYCLE, selected.size());
     }
 
@@ -70,7 +70,8 @@ class SettlementReferencesTest {
         Collections.reverse(shuffled);
         Set<Sha256Hash> backward = new LinkedHashSet<>(shuffled);
 
-        assertEquals(SettlementReferences.select(forward, store), SettlementReferences.select(backward, store));
+        assertEquals(SettlementReferences.select(forward, store, BEACON),
+                SettlementReferences.select(backward, store, BEACON));
     }
 
     @Test
@@ -82,60 +83,12 @@ class SettlementReferencesTest {
         List<Sha256Hash> expectedSelected = new ArrayList<>(sorted.subList(0, 40));
         Sha256Hash expectedExcluded = sorted.get(40);
 
-        List<Sha256Hash> selected = SettlementReferences.select(new LinkedHashSet<>(refs), store);
+        List<Sha256Hash> selected = SettlementReferences.select(new LinkedHashSet<>(refs), store, BEACON);
 
         assertEquals(expectedSelected, selected, "the same 40 hashes in the same order");
         assertFalse(selected.contains(expectedExcluded), "the 41st hash is not settled this cycle");
-        // Re-running the selection over the remaining reference set (the next
-        // beacon still carries the unconfirmed block) picks it up.
-        List<Sha256Hash> nextCycle = SettlementReferences
-                .select(new LinkedHashSet<>(List.of(expectedExcluded)), store);
-        assertEquals(List.of(expectedExcluded), nextCycle);
-    }
-
-    @Test
-    void anOrdersUnconfirmedFundingBlockIsSettledWithIt() throws Exception {
-        // dep sorts last: it would fall outside the hash-ranked 40.
-        byte[] depBytes = new byte[32];
-        java.util.Arrays.fill(depBytes, (byte) 0xff);
-        Sha256Hash dep = Sha256Hash.wrap(depBytes);
-
-        TestParams params = new TestParams();
-        Block orderBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
-                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
-        Transaction tx = new Transaction(params);
-        tx.addInput(dep, Sha256Hash.of("funding-tx".getBytes(StandardCharsets.UTF_8)), 0,
-                new net.bigtai.script.Script(new byte[] {}));
-        orderBlock.addTransaction(tx);
-        Sha256Hash order = orderBlock.getHash();
-
-        Set<Sha256Hash> refs = new LinkedHashSet<>();
-        for (int i = 0; i < 39; i++) {
-            byte[] filler = new byte[32];
-            filler[0] = 0x01;
-            filler[1] = (byte) i;
-            refs.add(Sha256Hash.wrap(filler));
-        }
-        refs.add(order);
-        refs.add(dep);
-
-        // Sanity: the order is inside the ranked 40 and its funding block is
-        // the one that falls outside it.
-        List<Sha256Hash> ranked = new ArrayList<>(refs);
-        ranked.sort(BY_HASH);
-        assertTrue(ranked.subList(0, 40).contains(order));
-        assertEquals(dep, ranked.get(40));
-
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.getBlockType(any())).thenReturn(BlockType.BLOCKTYPE_TRANSFER);
-        when(store.getBlockType(order)).thenReturn(BlockType.BLOCKTYPE_ORDER_OPEN);
-        when(store.getBlockWrap(order)).thenReturn(
-                new BlockWrap(orderBlock, BlockEvaluation.build(order, 0, -1, 0, 0, 0, false), params));
-
-        List<Sha256Hash> selected = SettlementReferences.select(refs, store);
-        assertTrue(selected.contains(order));
-        assertTrue(selected.contains(dep), "the unconfirmed funding block settles with the order");
-        assertEquals(41, selected.size(), "40 ranked references plus one funding companion");
+        assertEquals(List.of(expectedExcluded),
+                SettlementReferences.select(new LinkedHashSet<>(List.of(expectedExcluded)), store, BEACON));
     }
 
     private Block orderFundedBy(Sha256Hash dep, TestParams params) {
@@ -159,38 +112,78 @@ class SettlementReferencesTest {
     }
 
     @Test
-    void anOrdersAlreadyConfirmedFundingIsNotPulledIn() throws Exception {
+    void anOrderFundedByHistoryConfirmedBeforeThisBeaconIsSettled() throws Exception {
         TestParams params = new TestParams();
-        Sha256Hash dep = Sha256Hash.of("confirmed-funding".getBytes(StandardCharsets.UTF_8));
+        Sha256Hash dep = Sha256Hash.of("earlier-funding".getBytes(StandardCharsets.UTF_8));
         Block orderBlock = orderFundedBy(dep, params);
         Sha256Hash order = orderBlock.getHash();
         BlockStoreInterface store = storeForOrder(orderBlock, order, params);
         when(store.getBlockEvaluationsByhashs(dep))
-                .thenReturn(BlockEvaluation.build(dep, 1, 1, 0, 0, 2, true));
+                .thenReturn(BlockEvaluation.build(dep, 1, BEACON - 1, 0, 0, 2, true));
 
-        List<Sha256Hash> selected = SettlementReferences.select(Set.of(order), store);
-        assertEquals(List.of(order), selected);
+        assertEquals(List.of(order), SettlementReferences.select(Set.of(order), store, BEACON));
     }
 
     @Test
-    void anOrdersUnconfirmedOutOfSetFundingDefersTheOrder() throws Exception {
+    void anOrderFundedByTheSameBeaconIsDeferredEvenAfterItConfirms() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("same-beacon-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+        // The funding block was confirmed by THIS beacon. Virtual payout
+        // generation ran before that confirmation, so the order must stay
+        // deferred; otherwise the two stages disagree.
+        when(store.getBlockEvaluationsByhashs(dep))
+                .thenReturn(BlockEvaluation.build(dep, 1, BEACON, 0, 0, 2, true));
+
+        assertTrue(SettlementReferences.select(Set.of(order), store, BEACON).isEmpty());
+    }
+
+    @Test
+    void anUnconfirmedFundingBlockInTheReferenceSetDefersTheOrder() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("unconfirmed-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+        when(store.getBlockEvaluationsByhashs(dep))
+                .thenReturn(BlockEvaluation.build(dep, 1, -1, 0, 0, 0, false));
+
+        List<Sha256Hash> selected = SettlementReferences.select(Set.of(order, dep), store, BEACON);
+        assertFalse(selected.contains(order), "the order is deferred until its funding is final");
+        // The funding transfer itself is ordinary work and may still confirm;
+        // it is not pulled in *for* the deferred order.
+        assertTrue(selected.contains(dep));
+    }
+
+    @Test
+    void anUnknownFundingBlockDefersTheOrder() throws Exception {
         TestParams params = new TestParams();
         Sha256Hash dep = Sha256Hash.of("missing-funding".getBytes(StandardCharsets.UTF_8));
         Block orderBlock = orderFundedBy(dep, params);
         Sha256Hash order = orderBlock.getHash();
         BlockStoreInterface store = storeForOrder(orderBlock, order, params);
-        // Not in this beacon's references and not confirmed: the order's value
-        // is not final, so it may not settle. It stays unconfirmed for retry.
-        when(store.getBlockEvaluationsByhashs(dep))
-                .thenReturn(BlockEvaluation.build(dep, 1, -1, 0, 0, 0, false));
+        // No evaluation row: not confirmed, so not final.
+        assertTrue(SettlementReferences.select(Set.of(order), store, BEACON).isEmpty());
+    }
 
-        assertTrue(SettlementReferences.select(Set.of(order), store).isEmpty());
+    @Test
+    void aVetoedFundingBlockIsNeverConfirmedSoTheOrderIsDeferred() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("vetoed-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+        when(store.getBlockEvaluationsByhashs(dep))
+                .thenReturn(BlockEvaluation.build(dep, 1, -1, 0, 0, -1, false));
+
+        assertTrue(SettlementReferences.select(Set.of(order), store, BEACON).isEmpty());
     }
 
     @Test
     void l0KeepsInsertionTimeOrderEvenWhenItDiffersFromHashOrder() throws Exception {
         List<Sha256Hash> refs = refs(41);
-        // Oldest = insertion time 1 .. 41; hash order is unrelated.
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getBlockEvaluationsByhashs(any())).thenAnswer(invocation -> {
             Sha256Hash hash = invocation.getArgument(0);
@@ -202,7 +195,7 @@ class SettlementReferencesTest {
         assertEquals(new ArrayList<>(refs.subList(0, 40)), l0, "L0 still settles the oldest 40");
 
         BlockStoreInterface l1Store = transferStore();
-        List<Sha256Hash> l1 = SettlementReferences.select(new LinkedHashSet<>(refs), l1Store);
+        List<Sha256Hash> l1 = SettlementReferences.select(new LinkedHashSet<>(refs), l1Store, BEACON);
         assertNotEquals(l0, l1, "the ORDER chain uses a different, chain-data ordering");
     }
 
@@ -210,8 +203,8 @@ class SettlementReferencesTest {
     void smallReferenceSetIsSettledWhollyOnBothPaths() throws Exception {
         List<Sha256Hash> refs = refs(3);
         BlockStoreInterface store = transferStore();
-        assertEquals(3, SettlementReferences.select(new LinkedHashSet<>(refs), store).size());
+        assertEquals(3, SettlementReferences.select(new LinkedHashSet<>(refs), store, BEACON).size());
         assertEquals(3, SettlementReferences.selectOldest(new LinkedHashSet<>(refs), store).size());
-        assertTrue(SettlementReferences.select(Set.of(), store).isEmpty());
+        assertTrue(SettlementReferences.select(Set.of(), store, BEACON).isEmpty());
     }
 }

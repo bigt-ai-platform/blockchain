@@ -45,10 +45,31 @@ public class PriceLevel {
     }
 
     public BigInteger match(String orderId, Side side, BigInteger quantity, OrderBookListener listener) {
-        while (quantity.signum() > 0 && !orders.isEmpty()) {
-            Order order = orders.get(0);
+        return match(orderId, side, quantity, listener, null);
+    }
+
+    /**
+     * Match the incoming quantity against this price level.
+     *
+     * <p>When a {@link FillPolicy} rejects a candidate fill, the resting order
+     * is left untouched and the walk moves to the next order at this level: a
+     * fill that rounds the base leg to zero must not consume the resting
+     * quantity, or a later order that could pay for a larger lot would find it
+     * already gone. A rejected order stays in the book for the next incoming
+     * order.</p>
+     */
+    public BigInteger match(String orderId, Side side, BigInteger quantity, OrderBookListener listener,
+            FillPolicy fillPolicy) {
+        int index = 0;
+        while (quantity.signum() > 0 && index < orders.size()) {
+            Order order = orders.get(index);
 
             BigInteger orderQuantity = order.getRemainingQuantity();
+            BigInteger fill = orderQuantity.min(quantity);
+            if (fillPolicy != null && !fillPolicy.payable(price, fill)) {
+                index++;
+                continue;
+            }
 
             if (orderQuantity.compareTo(quantity) > 0) {
                 order.reduce(quantity);
@@ -57,7 +78,7 @@ public class PriceLevel {
 
                 quantity = BigInteger.ZERO;
             } else {
-                orders.remove(0);
+                orders.remove(index);
 
                 listener.match(order.getId(), orderId, side, price, orderQuantity, BigInteger.ZERO);
 

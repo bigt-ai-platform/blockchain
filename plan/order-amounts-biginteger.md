@@ -56,6 +56,20 @@ As defence in depth, fill application (`OrderFill.apply`, used by
 offer/target and throws rather than storing a negative remainder; the whole
 matching aborts before the payout transaction is built.
 
+**A fill that moves no base value is not settled.** Price and quantity can both
+be positive while the rounded base leg is zero — the scale is larger than
+`price * quantity`. Settling such a fill would hand the seller's tokens to the
+buyer for nothing. The check is made by the order book **before it mutates
+either side**: `OrderBook.enter(..., FillPolicy)` passes a policy built from
+`OrderMath.movesBase` down to `PriceLevel.match`, which leaves a rejected
+resting order untouched and continues with the next order/price level. A later,
+larger incoming order can therefore trade the same resting quantity (a 2-unit
+ask at tick 5 survives a 1-unit bid and is fully bought by a 2-unit bid).
+Skipping after the book had already reduced the order is not acceptable: it
+silently removes the seller's ability to fill. The rule uses only the execution
+price/quantity and the settlement scale, so confirmation and virtual payout
+generation agree, and only payable matches reach `processOrderBook`
+
 **A price-improved fill splits by rounded difference.** The buyer's escrow is
 debited the rounded limit cost; the seller receives the rounded execution cost;
 the improvement is `limitDebit - executionCost`, not a separately rounded price
@@ -74,19 +88,33 @@ was removed with the order and lost — independently of rounding.
 
 A beacon ranks at most 40 referenced blocks on an ORDER chain, by **block hash
 only** — a stable order over the immutable reward payload, never a mutable
-evaluation value and never a per-comparison database query. It then takes the
-selected order-open block's unconfirmed funding blocks with it: an order may
-consume an output created by a referenced block that would otherwise fall
-outside the ranked 40, so `SettlementReferences.select` pulls that block into
-the settled set. The set is capped at 40 ranked blocks plus at most 40 funding
-companions; if no room remains, the order-open block is deferred (left
-unconfirmed) and retried by a later beacon, by which time the funding block has
-confirmed. `SettlementReferences.select` is called by **both**
-`ServiceVerifyReward` (what confirmation confirms) and `ServiceBaseOrder` (what
-the matcher and virtual payout generation see), so an order can no longer be
-matched and paid while its funding block sits outside the confirmed set, and
-two nodes with different arrival order settle the same set. A missing block row
-throws `MissingDependencyException` (retry the beacon) instead of re-ranking.
+evaluation value and never a per-comparison database query.
+
+An order-open block settles only when the value that funds it was confirmed by
+an **earlier** beacon. `SettlementReferences.select` walks the order's input
+dependencies: every source block must have `confirmed = true` with a reward
+chainlength strictly lower than this beacon's. A funding block that is merely
+referenced by the same beacon, or that is still unconfirmed, defers the order —
+it stays unconfirmed and a later beacon retries it once the funding block has
+confirmed. There are no funding "companions" and no companion cap: a deferred
+order requires no extra slots, so shared funding cannot exhaust a budget.
+
+This is deliberately stricter than settling an order and its funding together.
+Virtual payout generation runs during solidification (`calculateBlockOrderMatchingResult`),
+while the referenced blocks are confirmed and their pre-confirm vetoes run
+later in `ServiceVerifyReward`. If the order depended on one of those blocks, a
+veto in between would invalidate a payout that was already written. Requiring
+earlier confirmation removes that window: virtual generation, confirmation and
+reversal all read the same funding state because none of the funding blocks is
+settled by this beacon.
+
+A veto anywhere in the chain therefore also defers the order: a vetoed block is
+never confirmed, so it can never be an "earlier confirmed" source, and a child
+cannot be confirmed while its parent is missing. `OrderFundingSupport.
+spendsVetoedFunding` walks the funding chain transitively (stopping at confirmed
+blocks, which are accepted anchors) and is the single predicate used by
+`OrderOpenHandler.checkPreConfirm` and the matcher, so both reach the same
+verdict for legacy rows too.
 
 The rule is bound to the **chain parameters** (`NetworkParameters.
 orderSettlementChain()`, true for `OrderMatchL1Params`/`OrderMatchL1TestParams`,
@@ -94,17 +122,11 @@ false for L0), not to a process-wide handler registry: two Spring contexts in
 one JVM cannot select the wrong rule. With it false,
 `SettlementReferences.selectOldest` keeps the historical insertion-time order
 and the matcher keeps the full reference set, so an L1 change cannot decide
-which ordinary L0 blocks confirm.
-
-The settled set is dependency-closed for ORDER blocks. A selected order's
-funding block that is in the reference set is pulled in (at most 40 companions);
-a funding block outside the set must be **already confirmed**, otherwise the
-order is deferred. After any removal the closure is re-applied transitively, so
-a child is never returned after its funding block was removed, and an
-unconfirmed dependent is left unconfirmed for a later beacon rather than
-settled unfunded. A funding companion that is itself vetoed during confirmation
-(`solid < 0`) is rejected by `OrderOpenHandler.checkPreConfirm`, so the
-dependent order does not settle against a value the chain rejected.
+which ordinary L0 blocks confirm. `SettlementReferences.select` is called by
+**both** `ServiceVerifyReward` (what confirmation confirms) and
+`ServiceBaseOrder` (what the matcher and virtual payout generation see), with
+the same effective beacon chainlength. A missing block row throws
+`MissingDependencyException` (retry the beacon) instead of re-ranking.
 
 Confirmation can still drop a block already confirmed by an earlier reward after
 its spent-input check. The matcher applies the equivalent final decision at the
@@ -224,11 +246,15 @@ could throw even though the trade itself was representable.
   eligibility needs no block;
 - `SettlementReferencesTest` proves the subset is bounded to 40, independent of
   input iteration order, that exactly the 40 smallest hashes settle while the
-  41st waits, that repeated selection yields the same payout inputs, that an
-  order's in-set funding block settles with it, that an already-confirmed
-  out-of-set funding block is accepted, that an unconfirmed out-of-set funding
-  block defers the order, and that the L0 insertion-time path is still
-  different and intact;
+  41st waits, that an order funded by confirmed history is settled, that a
+  funding block confirmed by the **same** beacon defers the order (the
+  virtual-payout/confirmation race), that an unconfirmed or vetoed funding block
+  defers it, and that the L0 insertion-time path is still different and intact;
+- `OrderFillValueTest` proves a fill that rounds its base leg to zero is not
+  settled and, in the reviewer's 2/1/2 scenario, does not consume the ask: the
+  later 2-unit bid buys both units;
+- `OrderFundingSupportTest` proves a veto on `U` reaches an order funded through
+  unconfirmed transfer `T`, while a confirmed block is an accepted anchor;
 - `OrderValidationSupportTest` proves a sell target above the limit's yield is
   rejected while one at or below it is accepted;
 - `OrderSettlementAdmissionTest` proves a beacon referencing both an already

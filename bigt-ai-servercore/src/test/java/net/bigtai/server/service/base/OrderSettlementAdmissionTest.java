@@ -113,6 +113,61 @@ class OrderSettlementAdmissionTest {
     }
 
     @Test
+    void anOrderWhoseFundingWasVetoedIsNotAdmitted() throws Exception {
+        // The matcher must reach the same funding verdict as the confirmation
+        // pre-check: an order funded by a block the chain rejected (solid < 0)
+        // must not enter matching even though its policy check would pass.
+        Sha256Hash funding = Sha256Hash.of("vetoed-funding".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Block block = orderOpenBlock();
+        // Same order payload, but funded by an input from the vetoed block.
+        Transaction funded = new Transaction(params);
+        funded.addInput(funding, Sha256Hash.of("funding-tx".getBytes(java.nio.charset.StandardCharsets.UTF_8)), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        Block fundedBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        fundedBlock.addTransaction(block.getTransactions().get(0));
+        fundedBlock.addTransaction(funded);
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockEvaluationsByhashs(funding))
+                .thenReturn(BlockEvaluation.build(funding, 1, -1, 0, 0, -1, false));
+
+        Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
+        Set<OrderRecord> toBeSpent = new HashSet<>();
+        collect(service(fundedBlock), fundedBlock, store, Set.of(), newOrders, toBeSpent);
+
+        assertTrue(newOrders.isEmpty(), "an order funded by a vetoed block is not matched");
+        assertTrue(toBeSpent.isEmpty());
+        verify(store, never()).getOrder(any(), any());
+    }
+
+    @Test
+    void anOrderWhoseFundingIsLiveIsAdmitted() throws Exception {
+        Sha256Hash funding = Sha256Hash.of("live-funding".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Block block = orderOpenBlock();
+        Transaction funded = new Transaction(params);
+        funded.addInput(funding, Sha256Hash.of("funding-tx".getBytes(java.nio.charset.StandardCharsets.UTF_8)), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        Block fundedBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        fundedBlock.addTransaction(block.getTransactions().get(0));
+        fundedBlock.addTransaction(funded);
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockEvaluationsByhashs(funding))
+                .thenReturn(BlockEvaluation.build(funding, 1, -1, 0, 0, 0, false));
+        OrderRecord fresh = record(fundedBlock, false, null);
+        when(store.getOrder(fundedBlock.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(fresh);
+
+        Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
+        Set<OrderRecord> toBeSpent = new HashSet<>();
+        collect(service(fundedBlock), fundedBlock, store, Set.of(), newOrders, toBeSpent);
+
+        assertEquals(Set.of(fundedBlock.getHash()), newOrders.keySet(),
+                "a live funding block does not veto the order");
+    }
+
+    @Test
     void aCarriedOrderIsNotReAdmittedAsNew() throws Exception {
         Block block = orderOpenBlock();
         BlockStoreInterface store = mock(BlockStoreInterface.class);

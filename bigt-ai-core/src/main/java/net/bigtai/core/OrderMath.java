@@ -56,4 +56,15 @@ public final class OrderMath {
         }
         return price.multiply(amount).divide(BigInteger.TEN.pow(scale));
     }
+
+    /**
+     * True when trading {@code amount} at {@code price} moves at least one base
+     * unit. A positive price and quantity can still round the base leg to zero
+     * once the scale is larger than {@code price * amount}; settling such a
+     * fill would hand the seller's tokens over for nothing, so it is not
+     * executed.
+     */
+    public static boolean movesBase(BigInteger price, BigInteger amount, int scale) {
+        return matchedValue(price, amount, scale).signum() > 0;
+    }
 }

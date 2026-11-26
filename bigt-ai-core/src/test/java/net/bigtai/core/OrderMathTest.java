@@ -1,6 +1,7 @@
 package net.bigtai.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -49,5 +50,17 @@ class OrderMathTest {
     void executionAboveTheLimitIsRejected() {
         assertThrows(IllegalArgumentException.class,
                 () -> OrderMath.buyFill(ONE, BigInteger.valueOf(21), BigInteger.valueOf(20), 0));
+    }
+
+    @Test
+    void aFillThatRoundsTheBaseLegToZeroDoesNotMoveValue() {
+        // price 1 x quantity 1 at scale 8 is floor(1 / 10^8) = 0.
+        assertFalse(OrderMath.movesBase(BigInteger.ONE, ONE, 8),
+                "a positive-price fill that rounds to zero base moves nothing");
+        assertTrue(OrderMath.movesBase(BigInteger.ONE, ONE, 0), "scale 0 moves one base unit");
+        // The smallest payable quantity is the one that reaches one base unit.
+        assertTrue(OrderMath.movesBase(BigInteger.valueOf(15), BigInteger.TWO, 1));
+        assertEquals(BigInteger.valueOf(3), OrderMath.matchedValue(BigInteger.valueOf(15), BigInteger.TWO, 1));
+        assertFalse(OrderMath.movesBase(BigInteger.valueOf(5), ONE, 1));
     }
 }
