@@ -186,7 +186,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		cancelOrderstoCancelled(cancels, remainingOrders, cancelledOrders);
 
 		long policyLimit = rewardInfo.getChainlength() - StablecoinPolicySupport.policyDelay();
-		final boolean hardenedPayout = hardenedPayoutActive(rewardInfo.getChainlength());
+		final boolean hardenedPayout = networkParameters.isHardeningActive(rewardInfo.getChainlength());
 		// A blocked/paused beneficiary must not be refunded either. Dropping the
 		// cancel keeps the order (and its funds) locked until the address is
 		// unblocked; paying it would move value through the policy.
@@ -203,7 +203,9 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 				try {
 					eligible = stablecoinOrderEligible(o, policyLimit, blockStore, false);
 				} catch (BlockStoreException e) {
-					eligible = true; // pre-hardening behaviour
+					// Pre-hardening result: keep the order locked (drop the
+					// cancel) instead of paying a refund on a failed lookup.
+					eligible = false;
 				}
 			}
 			if (!eligible)
@@ -328,24 +330,6 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 				throw new InvalidTransactionDataException("Order payout conservation violated for token " + e.getKey()
 						+ ": paid " + e.getValue() + " > escrowed " + available);
 		}
-	}
-
-	/**
-	 * Chainlength from which the hardened stablecoin payout rules bind:
-	 * <ul>
-	 *   <li>a denylist rejection is final — no alternative encoding of the same
-	 *       key may turn it back into an approval;</li>
-	 *   <li>a store error aborts the matching calculation instead of choosing a
-	 *       payout, so a transient read failure cannot split validators.</li>
-	 * </ul>
-	 * Consensus rule: every validator must ship the same value. Set it to the
-	 * agreed upgrade chainlength before releasing against a live chain; nodes
-	 * that skipped the release keep the pre-activation behaviour below it.
-	 */
-	public static final long HARDENED_PAYOUT_ACTIVATION_CHAINLENGTH = 0L;
-
-	private static boolean hardenedPayoutActive(long chainlength) {
-		return chainlength >= HARDENED_PAYOUT_ACTIVATION_CHAINLENGTH;
 	}
 
 	/**

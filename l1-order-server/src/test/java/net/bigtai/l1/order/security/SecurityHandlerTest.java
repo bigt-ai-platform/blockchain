@@ -51,6 +51,19 @@ import net.bigtai.utils.Json;
 class SecurityHandlerTest {
 
     private static final class SecurityTestParams extends TestParams {
+        private final boolean hardening;
+
+        SecurityTestParams() {
+            this(true);
+        }
+
+        SecurityTestParams(boolean hardening) {
+            this.hardening = hardening;
+            if (hardening) {
+                setHardeningChainlength(0L);
+            }
+        }
+
         @Override
         public java.util.EnumSet<BlockType> getAllowedBlockTypes() {
             return java.util.EnumSet.allOf(BlockType.class);
@@ -119,8 +132,12 @@ class SecurityHandlerTest {
     }
 
     private ServiceBase base() {
+        return base(params);
+    }
+
+    private ServiceBase base(NetworkParameters networkParameters) {
         ServiceBase base = mock(ServiceBase.class);
-        when(base.getNetworkParameters()).thenReturn(params);
+        when(base.getNetworkParameters()).thenReturn(networkParameters);
         return base;
     }
 
@@ -136,30 +153,50 @@ class SecurityHandlerTest {
     @Test
     void payoutToDenylistedAddressIsRejected() throws Exception {
         ClaimScenario s = claimScenario(BigInteger.valueOf(100), BigInteger.valueOf(100), BigInteger.valueOf(100));
-        // A confirmed policy denies the payout destination.
+        stubDenylist(s.store, s.tokenid, s.address);
+        assertEquals(SolidityState.State.Invalid,
+                new SecurityClaimHandler().checkFull(context(s.claimBlock, s.store, base())).getState());
+    }
+
+    @Test
+    void belowTheHardeningHeightTheOriginalClaimRulesStillApply() throws Exception {
+        // Hardening is scheduled for a later chainlength: both defects must
+        // still reproduce the pre-hardening verdict, so a replay or a
+        // mixed-version window cannot diverge.
+        NetworkParameters legacy = new SecurityTestParams(false);
+
+        ClaimScenario shortPayout = claimScenario(BigInteger.valueOf(100), BigInteger.ONE, BigInteger.ONE);
+        assertEquals(SolidityState.State.Success, new SecurityClaimHandler()
+                .checkFull(context(shortPayout.claimBlock, shortPayout.store, base(legacy))).getState());
+
+        ClaimScenario denied = claimScenario(BigInteger.valueOf(100), BigInteger.valueOf(100),
+                BigInteger.valueOf(100));
+        stubDenylist(denied.store, denied.tokenid, denied.address);
+        assertEquals(SolidityState.State.Success, new SecurityClaimHandler()
+                .checkFull(context(denied.claimBlock, denied.store, base(legacy))).getState());
+    }
+
+    private void stubDenylist(BlockStoreInterface store, String tokenid, String address) throws Exception {
         StablecoinPolicy policy = new StablecoinPolicy();
-        policy.setTokenid(s.tokenid);
+        policy.setTokenid(tokenid);
         policy.setPolicyversion(1);
         policy.setModeEnum(StablecoinPolicyMode.DENYLIST);
-        policy.setEntries(List.of(StablecoinPolicy.addressHash(s.address)));
+        policy.setEntries(List.of(StablecoinPolicy.addressHash(address)));
         policy.setListRoot(StablecoinPolicy.computeListRoot(policy.getEntries()));
 
         Sha256Hash policyHash = Sha256Hash.of("policy-block".getBytes(StandardCharsets.UTF_8));
         UserData policyRow = new UserData();
         policyRow.setBlockhash(policyHash);
         policyRow.setData(policy.toByteArray());
-        policyRow.setPubKey(s.tokenid);
+        policyRow.setPubKey(tokenid);
         policyRow.setBlocktype(BlockType.BLOCKTYPE_STABLECOIN_POLICY.ordinal());
         net.bigtai.core.BlockEvaluation eval = new net.bigtai.core.BlockEvaluation();
         eval.setConfirmed(true);
         eval.setChainlength(1);
 
-        when(s.store.getUserDataListWithBlocktypePubKeyList(
+        when(store.getUserDataListWithBlocktypePubKeyList(
                 eq(BlockType.BLOCKTYPE_STABLECOIN_POLICY.ordinal()), anyList())).thenReturn(List.of(policyRow));
-        when(s.store.getBlockEvaluationsByhashs(policyHash)).thenReturn(eval);
-
-        assertEquals(SolidityState.State.Invalid,
-                new SecurityClaimHandler().checkFull(context(s.claimBlock, s.store, base())).getState());
+        when(store.getBlockEvaluationsByhashs(policyHash)).thenReturn(eval);
     }
 
     private static final class ClaimScenario {

@@ -133,6 +133,35 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * Consensus activation height of this chain's defect-hardening rules
+	 * (stablecoin payout verdicts, security-claim settlement, prediction
+	 * beneficiary binding/policy/settlement durability).
+	 *
+	 * <p>Default {@link Long#MAX_VALUE}: the hardened rules are inert, so a
+	 * chain that has not opted in keeps computing the original result at every
+	 * height — this is what makes the upgrade safe to replay and to roll out
+	 * across a mixed-version window. A chain opts in by pinning the agreed
+	 * beacon chainlength in its parameters subclass (see
+	 * {@code OrderMatchL1Params}); below that height every validator computes
+	 * the pre-hardening result.</p>
+	 */
+	protected long hardeningChainlength = Long.MAX_VALUE;
+
+	/** First chainlength at which this chain's hardening rules bind. */
+	public long getHardeningChainlength() {
+		return hardeningChainlength;
+	}
+
+	public void setHardeningChainlength(long chainlength) {
+		this.hardeningChainlength = chainlength;
+	}
+
+	/** True when the hardening rules bind at {@code chainlength}. */
+	public boolean isHardeningActive(long chainlength) {
+		return chainlength >= hardeningChainlength;
+	}
+
+	/**
 	 * The set of {@link BlockType}s that a node running these parameters will
 	 * accept. Layer 0 accepts the full settlement set; a Layer 1 sub-chain
 	 * accepts only the types that belong to it. Enforced in
