@@ -137,7 +137,16 @@ and the matcher keeps the full reference set, so an L1 change cannot decide
 which ordinary L0 blocks confirm. `SettlementReferences.select` is called by
 **both** `ServiceVerifyReward` (what confirmation confirms) and
 `ServiceBaseOrder` (what the matcher and virtual payout generation see), with
-the same effective beacon chainlength. A missing block row throws
+the same effective beacon chainlength.
+
+Confirmation records the **final accepted set** for the beacon
+(`recordSettlementReferences`) before any block is confirmed and clears it
+afterwards. The matcher uses that recorded set when present; so does prediction
+execution (`L1ContractExecutionConfirmation`), instead of reading the beacon's
+full reference list. A contract/prediction event that the selector deferred is
+therefore not executed, and a historical event is not re-confirmed: the
+prediction path skips already-confirmed events so their funding height stays
+intact. A missing block row throws
 `MissingDependencyException` (retry the beacon) instead of re-ranking.
 
 Confirmation can still drop a block already confirmed by an earlier reward after
@@ -265,13 +274,14 @@ could throw even though the trade itself was representable.
   slot) and that after it confirms the next beacon selects all 40 orders it
   backs, that a transfer with a pending source is deferred until the source
   confirms, that an input-bearing CROSSTANGLE block is covered (the rule is
-  generic, not a type whitelist), that an inputless issuance stays eligible,
-  that a re-referenced confirmed funding block is not selected again (its
-  original height is preserved across replay), that an order funded by confirmed
-  history is settled, that a funding block confirmed by the **same** beacon
-  defers the order (the virtual-payout/confirmation race), that an unconfirmed
-  or vetoed funding block defers it, and that the L0 insertion-time path is
-  still different and intact;
+  generic, not a type whitelist), that a stablecoin-policy block with a pending
+  BIG fee input is deferred, that an inputless issuance stays eligible, that a
+  re-referenced confirmed funding block is not selected again (its original
+  height is preserved across replay), that an order funded by confirmed history
+  is settled, that a funding block confirmed by the **same** beacon defers the
+  order (the virtual-payout/confirmation race), that an unconfirmed or vetoed
+  funding block defers it, and that the L0 insertion-time path is still
+  different and intact;
 - `StablecoinTransferFundingTest` proves the ORDER-chain handler vetoes a
   transfer on a vetoed source (the backstop); a pending source is not vetoed
   there because selection defers it until it confirms;

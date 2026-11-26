@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 
 import net.bigtai.l1.contract.store.ContractBlockStore;
 import net.bigtai.core.Block;
+import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.ContractEventCancelInfo;
 import net.bigtai.core.ContractEventInfo;
@@ -31,6 +32,7 @@ import net.bigtai.server.core.ConflictCandidate;
 import net.bigtai.l1.contract.data.Contractresult;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.ServiceBaseConnect;
+import net.bigtai.server.service.base.SettlementReferences;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.server.service.base.handler.ContractExecutionExtension;
 import net.bigtai.l1.contract.executor.ContractExecutorRegistry;
@@ -191,16 +193,32 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
             RewardInfo rewardInfo = new RewardInfo()
                     .parseChecked(blockWrap.getBlock().getTransactions().get(0).getData());
             ServiceBaseConnect serviceBase = base.newServiceBaseConnect();
+            long chainlength = PredictionContractExecutor.beaconChainlength(blockWrap.getBlock(), store);
+            // Prediction must use the beacon's ACCEPTED set. Reading the full
+            // reference list could execute an event the selector deferred for
+            // pending funding, or re-confirm an already-confirmed event and
+            // overwrite the height that proves its funding.
+            Set<Sha256Hash> accepted = base.settlementReferences(blockWrap.getBlockHash());
+            if (accepted == null) {
+                accepted = new TreeSet<>(SettlementReferences.select(rewardInfo.getBlocks(), store, chainlength));
+            }
             Set<Sha256Hash> referencedBlocks = new TreeSet<>();
             for (Sha256Hash h : rewardInfo.getBlocks()) {
+                if (!accepted.contains(h)) continue;
                 Block b = base.getBlock(h, store);
                 if (b == null) continue;
                 if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT
                         || b.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
+                    BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(h);
+                    if (evaluation != null && evaluation.isConfirmed()) {
+                        // Historical reward reference: its height must stay.
+                        continue;
+                    }
                     referencedBlocks.add(h);
                 }
             }
             if (referencedBlocks.isEmpty()) return;
+            final Set<Sha256Hash> acceptedSet = accepted;
             Map<String, Set<Sha256Hash>> byContract = new TreeMap<>();
             for (Sha256Hash h : referencedBlocks) {
                 Block b = base.getBlock(h, store);
@@ -220,10 +238,6 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 if (contractid == null) continue;
                 byContract.computeIfAbsent(contractid, k -> new TreeSet<>()).add(h);
             }
-            // The hardening rules (and market validation) key on the beacon's
-            // reward chainlength, never on a contract's execution count.
-            long chainlength = PredictionContractExecutor.beaconChainlength(blockWrap.getBlock(), store);
-
             // Phase 1: reject unsupported markets before any settlement is
             // computed, then execute every supported contract without touching
             // the store. Only a DETERMINISTIC unsupported (IllegalStateException)
@@ -278,6 +292,17 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 for (PendingPrediction p : pending) {
                     for (Sha256Hash ref : p.result.getReferencedBlocks()) {
                         Block refBlock = base.getBlock(ref, store);
+                        if (refBlock == null) continue;
+                        BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(ref);
+                        if (evaluation != null && evaluation.isConfirmed()) {
+                            // Never rewrite a historical confirmation height.
+                            continue;
+                        }
+                        if (!acceptedSet.contains(ref)) {
+                            // The selector did not accept this event; do not
+                            // settle it through the prediction path.
+                            continue;
+                        }
                         confirmContractEventTransaction(base, refBlock, true, chainlength, store);
                     }
                     Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), p.contractid);
@@ -326,6 +351,11 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
 
     private void confirmContractEventTransaction(ServiceBaseConfirmation base, Block block, boolean confirm,
             long chainlength, BlockStoreInterface store) throws BlockStoreException {
+        BlockEvaluation existing = store.getBlockEvaluationsByhashs(block.getHash());
+        if (existing != null && existing.isConfirmed()) {
+            // Already confirmed: preserve the original height.
+            return;
+        }
         store.updateBlockEvaluationConfirmed(block.getHash(), confirm);
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         base.confirmTransaction(block, confirm, store);

@@ -10,7 +10,6 @@ import java.util.Set;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluation;
-import net.bigtai.core.BlockType;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
@@ -107,14 +106,12 @@ public final class SettlementReferences {
                 // strict "funding confirmed earlier" proof for its dependents.
                 continue;
             }
-            BlockType blockType = type(hash, store, caches.types);
-            // Any input-bearing value movement must spend value that was
-            // confirmed by an earlier beacon. This covers CROSSTANGLE, token
-            // creation, contract events, stake/exit and every other type that
-            // can create an output an order spends — not just transfers.
-            // Inputless issuance blocks keep their own issuance rules.
-            if (mayCarryInputs(blockType)
-                    && !fundingConfirmedBefore(hash, store, beaconChainlength, caches)) {
+            // Inspect the actual transaction inputs instead of exempting block
+            // types. A policy block, CROSSTANGLE, token creation, contract
+            // event, stake/exit, transfer or order all may carry inputs whose
+            // value must be final. A genuinely inputless block naturally has
+            // no funding dependency and keeps its issuance rules.
+            if (!fundingConfirmedBefore(hash, store, beaconChainlength, caches)) {
                 continue;
             }
             accepted.add(hash);
@@ -165,16 +162,6 @@ public final class SettlementReferences {
     }
 
     /**
-     * Block types that cannot carry transaction inputs (or are not referenced
-     * work). Everything else may create an output an order spends, so its own
-     * sources must already be final.
-     */
-    private static boolean mayCarryInputs(BlockType type) {
-        return type != BlockType.BLOCKTYPE_INITIAL && type != BlockType.BLOCKTYPE_BEACON
-                && type != BlockType.BLOCKTYPE_STABLECOIN_POLICY;
-    }
-
-    /**
      * The blocks whose outputs this block spends. These are the funding (and
      * fee) dependencies that must already be final for an order to settle.
      */
@@ -212,22 +199,8 @@ public final class SettlementReferences {
         return result;
     }
 
-    private static BlockType type(Sha256Hash hash, BlockStoreInterface store, Map<Sha256Hash, BlockType> cache)
-            throws BlockStoreException {
-        if (cache.containsKey(hash)) {
-            return cache.get(hash);
-        }
-        BlockType type = store.getBlockType(hash);
-        if (type == null) {
-            throw new VerificationException.MissingDependencyException();
-        }
-        cache.put(hash, type);
-        return type;
-    }
-
     /** Per-selection read caches: one DB read per hash, never a re-rank. */
     private static final class Caches {
-        final Map<Sha256Hash, BlockType> types = new HashMap<>();
         final Map<Sha256Hash, List<Sha256Hash>> dependencies = new HashMap<>();
         final Map<Sha256Hash, BlockEvaluation> evaluations = new HashMap<>();
     }

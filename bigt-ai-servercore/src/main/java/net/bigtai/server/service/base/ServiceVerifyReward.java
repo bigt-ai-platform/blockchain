@@ -494,7 +494,18 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		solidifyBlock(newChainlengthBlock, solidityState, true, store);
 		perfSolidifyBlockMs = System.currentTimeMillis() - t;
 
-		confirmBlocksSorted(store, chainlength, allApprovedNewBlocks, new HashSet<>());
+		// The accepted set is what this beacon actually confirms. Record it so
+		// order matching, virtual payout generation and prediction execution
+		// consume exactly this set instead of re-reading the full reference
+		// list after confirmation has mutated funding heights.
+		Set<Sha256Hash> acceptedReferences = allApprovedNewBlocks.stream().map(BlockWrap::getBlockHash)
+				.filter(h -> !h.equals(newChainlengthBlock.getHash())).collect(Collectors.toSet());
+		recordSettlementReferences(newChainlengthBlock.getHash(), acceptedReferences);
+		try {
+			confirmBlocksSorted(store, chainlength, allApprovedNewBlocks, new HashSet<>());
+		} finally {
+			clearSettlementReferences(newChainlengthBlock.getHash());
+		}
 
 		// Record the per-slot marker only after this beacon actually confirmed:
 		// a failed confirm must leave the slot reopenable (see sameSlotGateEntry).

@@ -1,6 +1,7 @@
 package net.bigtai.server.service.base;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -165,6 +166,18 @@ class OrderSettlementAdmissionTest {
 
         assertEquals(Set.of(fundedBlock.getHash()), newOrders.keySet(),
                 "a live funding block does not veto the order");
+    }
+
+    @Test
+    void settlementReferencesAreRecordedPerBeaconAndClearable() {
+        TestService service = new TestService();
+        Sha256Hash beacon = Sha256Hash.of("settlement-beacon".getBytes());
+        Sha256Hash ref = Sha256Hash.of("settlement-ref".getBytes());
+        assertNull(service.settlementReferences(beacon), "no set is recorded until confirmation");
+        service.recordSettlementReferences(beacon, Set.of(ref));
+        assertEquals(Set.of(ref), service.settlementReferences(beacon));
+        service.clearSettlementReferences(beacon);
+        assertNull(service.settlementReferences(beacon));
     }
 
     @Test

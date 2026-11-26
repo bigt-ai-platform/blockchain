@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -66,6 +67,29 @@ import net.bigtai.store.BlockStoreInterface;
 public abstract class ServiceBaseOrder extends ServiceBase {
 
 	private static final Logger logger = LoggerFactory.getLogger(ServiceBaseOrder.class);
+
+	/**
+	 * The accepted settlement set recorded for the beacon currently being
+	 * confirmed. Order matching, virtual payout generation and prediction
+	 * execution must all consume this one set; otherwise a deferred or
+	 * already-confirmed event can still execute through a path that reads the
+	 * beacon's full reference list.
+	 */
+	private final Map<Sha256Hash, Set<Sha256Hash>> acceptedSettlementReferences = new ConcurrentHashMap<>();
+
+	/** Record the blocks this beacon actually accepts (excluding the beacon). */
+	public void recordSettlementReferences(Sha256Hash beacon, Collection<Sha256Hash> references) {
+		acceptedSettlementReferences.put(beacon, Set.copyOf(references));
+	}
+
+	/** The accepted set, or {@code null} when no set was recorded for the beacon. */
+	public Set<Sha256Hash> settlementReferences(Sha256Hash beacon) {
+		return acceptedSettlementReferences.get(beacon);
+	}
+
+	public void clearSettlementReferences(Sha256Hash beacon) {
+		acceptedSettlementReferences.remove(beacon);
+	}
 
 	public ServiceBaseOrder(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
 			CacheBlockService cacheBlockService, ObjectMapper jsonmapper) {
@@ -180,7 +204,12 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		// payout that was already written. A chain with no order book keeps the
 		// full reference set, exactly as before the L1 rule existed.
 		Set<Sha256Hash> collectedBlocks;
-		if (networkParameters.orderSettlementChain()) {
+		Set<Sha256Hash> recorded = settlementReferences(block.getHash());
+		if (recorded != null) {
+			// Confirmation recorded the exact accepted set before any block was
+			// confirmed. Use it instead of recomputing against the mutated state.
+			collectedBlocks = new java.util.LinkedHashSet<>(recorded);
+		} else if (networkParameters.orderSettlementChain()) {
 			collectedBlocks = new java.util.LinkedHashSet<>(
 					SettlementReferences.select(rewardInfo.getBlocks(), blockStore, beaconChainlength));
 		} else {
