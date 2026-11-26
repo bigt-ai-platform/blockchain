@@ -66,7 +66,7 @@ class StablecoinTransferFundingTest {
     }
 
     @Test
-    void aPendingSourceIsNotAVeto() throws Exception {
+    void pendingSourceIsDeferredBySelectionNotVetoedByTheHandler() throws Exception {
         OrderParams params = new OrderParams();
         Sha256Hash source = Sha256Hash.of("pending-source".getBytes(StandardCharsets.UTF_8));
         Block transfer = transfer(params, source);
@@ -74,8 +74,10 @@ class StablecoinTransferFundingTest {
         when(store.getBlockEvaluationsByhashs(source))
                 .thenReturn(BlockEvaluation.build(source, 1, -1, 0, 0, 0, false));
 
-        // A pending source has not been rejected; the rule is deterministic on
-        // the stable veto flag, not on same-beacon confirmation order.
+        // A pending source has not been rejected, so the handler does not
+        // permanently invalidate the transfer. SettlementReferences defers it
+        // instead (see aTransferWithAPendingSourceIsDeferredUntilItConfirms);
+        // this predicate is the deterministic veto backstop.
         assertTrue(preConfirm(transfer, store, params));
     }
 

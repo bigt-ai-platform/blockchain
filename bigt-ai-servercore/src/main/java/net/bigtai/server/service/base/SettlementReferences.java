@@ -63,6 +63,11 @@ public final class SettlementReferences {
      * next one. Slicing the first 40 and removing deferred orders afterwards
      * could return an empty set and re-reference the same blocks forever.</p>
      *
+     * <p>The same rule applies to TRANSFER blocks: a transfer is deferred until
+     * its own sources were confirmed by an earlier beacon. A transfer must not
+     * confirm while a source is pending and can still be vetoed; otherwise the
+     * confirmed child would later be accepted as final funding.</p>
+     *
      * <p>This is deliberately stricter than "settle them together". Generating
      * the virtual payout happens during solidification, before the referenced
      * blocks are confirmed and before their pre-confirm vetoes run; if the
@@ -96,8 +101,15 @@ public final class SettlementReferences {
             if (accepted.size() >= MAX_PER_CYCLE) {
                 break;
             }
-            if (type(hash, store, caches.types) == BlockType.BLOCKTYPE_ORDER_OPEN
-                    && !fundingConfirmedBefore(hash, store, beaconChainlength, caches)) {
+            BlockType blockType = type(hash, store, caches.types);
+            // Transfers can fund an order, so the same "value must already be
+            // final" rule applies to them: a transfer is deferred until its
+            // own sources were confirmed by an earlier beacon. Otherwise T
+            // could confirm while its pending source U is later vetoed, and a
+            // subsequent order would treat the confirmed T as valid funding.
+            boolean needsFinalFunding = blockType == BlockType.BLOCKTYPE_ORDER_OPEN
+                    || blockType == BlockType.BLOCKTYPE_TRANSFER;
+            if (needsFinalFunding && !fundingConfirmedBefore(hash, store, beaconChainlength, caches)) {
                 continue;
             }
             accepted.add(hash);
@@ -164,7 +176,10 @@ public final class SettlementReferences {
                     continue;
                 }
                 Sha256Hash dependency = input.getOutpoint().getBlockHash();
-                if (dependency != null && !Sha256Hash.ZERO_HASH.equals(dependency)) {
+                if (dependency != null && !Sha256Hash.ZERO_HASH.equals(dependency) && !dependency.equals(hash)) {
+                    // A transaction may spend another transaction of the SAME
+                    // block; that output is settled by this block itself and
+                    // must not make the block depend on itself.
                     dependencies.add(dependency);
                 }
             }

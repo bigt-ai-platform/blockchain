@@ -99,6 +99,13 @@ it stays unconfirmed and a later beacon retries it once the funding block has
 confirmed. There are no funding "companions" and no companion cap: a deferred
 order requires no extra slots, so shared funding cannot exhaust a budget.
 
+The same rule applies to **TRANSFER** blocks, because a transfer is exactly what
+an order spends as funding. A transfer is deferred until its own sources were
+confirmed by an earlier beacon. This closes the case where T confirms while its
+pending source U is later vetoed: T never becomes a confirmed anchor for a value
+the chain rejected. A transaction spending another transaction of the same block
+does not make the block depend on itself.
+
 This is deliberately stricter than settling an order and its funding together.
 Virtual payout generation runs during solidification (`calculateBlockOrderMatchingResult`),
 while the referenced blocks are confirmed and their pre-confirm vetoes run
@@ -110,13 +117,12 @@ settled by this beacon.
 
 A veto anywhere in the chain therefore also defers the order: a vetoed block is
 never confirmed, so it can never be an "earlier confirmed" source, and a child
-cannot be confirmed while its parent is missing. To make a confirmed transfer a
-real anchor, `StablecoinTransferHandler.checkPreConfirm` on an ORDER chain
-rejects a transfer that spends a block already marked vetoed (`solid < 0`). A
-transfer spending a rejected source is vetoed itself, so a later order cannot
-treat the child as funding for a value the chain rejected. The predicate uses
-the stable veto flag rather than "source confirmed", so it does not depend on
-the confirmation order of same-height siblings. `OrderFundingSupport.spendsVetoedFunding` additionally walks
+cannot be confirmed while its parent is missing. As a backstop to the selector's
+deferral, `StablecoinTransferHandler.checkPreConfirm` on an ORDER chain also
+vetoes a transfer that spends a block already marked vetoed (`solid < 0`). The
+handler uses the stable veto flag rather than "source confirmed", so it does not
+depend on the confirmation order of same-height siblings; a pending source is
+deferred by selection, not permanently vetoed. `OrderFundingSupport.spendsVetoedFunding` additionally walks
 the funding chain transitively (stopping at confirmed blocks, which are now
 accepted anchors by that rule) and is the single predicate used by
 `OrderOpenHandler.checkPreConfirm` and the matcher, so both reach the same
@@ -255,13 +261,16 @@ could throw even though the trade itself was representable.
 - `SettlementReferencesTest` proves the subset is bounded to 40, independent of
   input iteration order, that exactly the 40 smallest eligible hashes settle
   while the 41st waits, that 40 deferred orders do NOT starve the transfer that
-  funds them (it still gets a slot), that an order funded by confirmed history
-  is settled, that a funding block confirmed by the **same** beacon defers the
-  order (the virtual-payout/confirmation race), that an unconfirmed or vetoed
-  funding block defers it, and that the L0 insertion-time path is still
-  different and intact;
-- `StablecoinTransferFundingTest` proves an ORDER-chain transfer cannot confirm
-  on a vetoed source, while a pending or confirmed source is allowed;
+  funds them (it gets a slot) and that after that transfer confirms the next
+  beacon selects all 40 orders it backs, that a transfer with a pending source
+  is deferred until the source confirms, that an order funded by confirmed
+  history is settled, that a funding block confirmed by the **same** beacon
+  defers the order (the virtual-payout/confirmation race), that an unconfirmed
+  or vetoed funding block defers it, and that the L0 insertion-time path is
+  still different and intact;
+- `StablecoinTransferFundingTest` proves the ORDER-chain handler vetoes a
+  transfer on a vetoed source (the backstop); a pending source is not vetoed
+  there because selection defers it until it confirms;
 - `OrderFillValueTest` proves a fill that rounds its base leg to zero is not
   settled and, in the reviewer's 2/1/2 scenario, does not consume the ask: the
   later 2-unit bid buys both units;
