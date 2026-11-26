@@ -294,6 +294,17 @@ public class OrderPostgreSQLFullBlockStore extends ContractStoreBase implements 
 	}
 
 	@Override
+	public int clearOrderSettlementBySpender(Sha256Hash spenderBlockHash) throws BlockStoreException {
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(
+				"UPDATE orders SET spent = false, spenderblockhash = NULL WHERE spenderblockhash = ?")) {
+			preparedStatement.setBytes(1, spenderBlockHash.getBytes());
+			return preparedStatement.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public void insertOrderResult(OrderExecutionResult record, Sha256Hash blockhash) throws BlockStoreException {
 		if (record == null)
 			return;

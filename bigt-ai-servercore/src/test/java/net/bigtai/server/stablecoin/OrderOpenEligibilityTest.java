@@ -233,6 +233,25 @@ class OrderOpenEligibilityTest {
     }
 
     @Test
+    void aVetoedCancellationIsRejectedByTheSameDecisionConfirmationUses() throws Exception {
+        PQKey issuer = PQKey.createNew();
+        PQKey funder = PQKey.createNew();
+        String tokenid = Utils.HEX.encode(issuer.getPubKey());
+        Address funderAddress = Address.fromHash160(params, Utils.sha256hash160(funder.getPubKey()));
+
+        BlockStoreInterface denied = store(tokenid, policy(tokenid, StablecoinPolicyMode.DENYLIST, false,
+                funderAddress), funderAddress, tokenid);
+        assertFalse(StablecoinPolicySupport.orderCancelEligible(orderBlock(fundingTx("cancel")), params, denied, 10),
+                "a cancel whose movement is policy-controlled must not refund the order");
+
+        Address clean = Address.fromHash160(params, Utils.sha256hash160(PQKey.createNew().getPubKey()));
+        Address elseDenied = Address.fromHash160(params, Utils.sha256hash160(PQKey.createNew().getPubKey()));
+        BlockStoreInterface allowed = store(tokenid,
+                policy(tokenid, StablecoinPolicyMode.DENYLIST, false, elseDenied), clean, tokenid);
+        assertTrue(StablecoinPolicySupport.orderCancelEligible(orderBlock(fundingTx("cancel")), params, allowed, 10));
+    }
+
+    @Test
     void aMissingBlockIsNotEligible() throws Exception {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         assertFalse(StablecoinPolicySupport.orderOpenEligible(null, BIG, BIG, new byte[] { 1 }, params, store, 10,

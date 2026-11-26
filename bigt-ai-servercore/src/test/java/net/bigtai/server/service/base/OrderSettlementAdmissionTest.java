@@ -94,8 +94,8 @@ class OrderSettlementAdmissionTest {
         return block;
     }
 
-    private OrderRecord record(Block block, boolean spent) {
-        return new OrderRecord(block.getHash(), Sha256Hash.ZERO_HASH, BigInteger.TEN, BIG, false, spent, null,
+    private OrderRecord record(Block block, boolean spent, Sha256Hash spender) {
+        return new OrderRecord(block.getHash(), Sha256Hash.ZERO_HASH, BigInteger.TEN, BIG, false, spent, spender,
                 BigInteger.TEN, BIG, new byte[] { 1 }, 2_000_000L, 1_000_000L, Side.BUY.name(), "beneficiary", BIG,
                 BigInteger.ONE, 2);
     }
@@ -130,7 +130,8 @@ class OrderSettlementAdmissionTest {
     void aSpentOrderIsNotMatchedAgain() throws Exception {
         Block block = orderOpenBlock();
         BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.getOrder(block.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(record(block, true));
+        when(store.getOrder(block.getHash(), Sha256Hash.ZERO_HASH))
+                .thenReturn(record(block, true, Sha256Hash.of("earlier-beacon".getBytes())));
 
         Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
         Set<OrderRecord> toBeSpent = new HashSet<>();
@@ -141,12 +142,31 @@ class OrderSettlementAdmissionTest {
     }
 
     @Test
+    void anOrderSpentByTheBeaconBeingUndoneIsRestored() throws Exception {
+        Block block = orderOpenBlock();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        // Unconfirmation recomputes this beacon's match: the row was marked
+        // spent by THIS beacon during confirmation and must be picked up again
+        // so rollback can restore it.
+        OrderRecord spentByThisBeacon = record(block, true, block.getHash());
+        when(store.getOrder(block.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(spentByThisBeacon);
+
+        Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
+        Set<OrderRecord> toBeSpent = new HashSet<>();
+        collect(service(block), block, store, Set.of(), newOrders, toBeSpent);
+
+        assertEquals(Set.of(block.getHash()), newOrders.keySet());
+        assertEquals(Set.of(spentByThisBeacon), toBeSpent);
+    }
+
+    @Test
     void aBeaconWithAnOldAndAFreshOrderAdmitsOnlyTheFreshOne() throws Exception {
         Block oldBlock = orderOpenBlock("old");
         Block freshBlock = orderOpenBlock("fresh");
         BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.getOrder(oldBlock.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(record(oldBlock, true));
-        OrderRecord fresh = record(freshBlock, false);
+        when(store.getOrder(oldBlock.getHash(), Sha256Hash.ZERO_HASH))
+                .thenReturn(record(oldBlock, true, Sha256Hash.of("earlier-beacon".getBytes())));
+        OrderRecord fresh = record(freshBlock, false, null);
         when(store.getOrder(freshBlock.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(fresh);
 
         // getBlockWrap is called per hash; return the matching block.
@@ -158,9 +178,11 @@ class OrderSettlementAdmissionTest {
             }
         };
 
+        Block beacon = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
         Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
         Set<OrderRecord> toBeSpent = new HashSet<>();
-        multi.collectOrdersWithCancel(null, Set.of(oldBlock.getHash(), freshBlock.getHash()),
+        multi.collectOrdersWithCancel(beacon, Set.of(oldBlock.getHash(), freshBlock.getHash()),
                 new ArrayList<OrderCancelInfo>(), newOrders, toBeSpent, store, true, 10, true, Set.of());
 
         assertEquals(Set.of(freshBlock.getHash()), newOrders.keySet(), "the old order is not credited again");
@@ -171,7 +193,7 @@ class OrderSettlementAdmissionTest {
     void aFreshOrderIsAdmitted() throws Exception {
         Block block = orderOpenBlock();
         BlockStoreInterface store = mock(BlockStoreInterface.class);
-        OrderRecord fresh = record(block, false);
+        OrderRecord fresh = record(block, false, null);
         when(store.getOrder(block.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(fresh);
 
         Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();

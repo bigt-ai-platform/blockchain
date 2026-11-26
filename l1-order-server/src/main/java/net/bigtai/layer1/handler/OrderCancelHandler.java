@@ -1,6 +1,5 @@
 package net.bigtai.layer1.handler;
 
-import net.bigtai.core.Transaction;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.l1.order.order.OrderValidationSupport;
 import net.bigtai.server.data.SolidityState;
@@ -8,7 +7,6 @@ import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
 import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
-import net.bigtai.server.stablecoin.StablecoinTransferHandler;
 
 public class OrderCancelHandler implements BlockTypeHandler {
 
@@ -30,13 +28,8 @@ public class OrderCancelHandler implements BlockTypeHandler {
 			return true;
 		}
 		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
-		for (Transaction tx : ctx.block().getTransactions()) {
-			if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, ctx.store(),
-					ctx.base().getNetworkParameters(), limit)) {
-				return false;
-			}
-		}
-		return true;
+		return StablecoinPolicySupport.orderCancelEligible(ctx.block(), ctx.base().getNetworkParameters(),
+				ctx.store(), limit);
 	}
 
 	@Override

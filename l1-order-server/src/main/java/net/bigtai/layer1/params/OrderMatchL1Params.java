@@ -45,6 +45,9 @@ public class OrderMatchL1Params extends MainNetParams {
     public boolean genesisMintsBIG() { return false; }
 
     @Override
+    public boolean orderSettlementChain() { return true; }
+
+    @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
         return EnumSet.of(
                 BlockType.BLOCKTYPE_INITIAL,

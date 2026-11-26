@@ -56,30 +56,47 @@ was removed with the order and lost — independently of rounding.
 
 ## Deterministic settlement set
 
-A beacon settles at most 40 referenced blocks. On an ORDER chain they are
-selected by **block hash only** — a pure function of the immutable reward
-payload, with no store argument, no mutable evaluation row and no per-comparison
-database query. `SettlementReferences.select` is called by **both**
+A beacon ranks at most 40 referenced blocks on an ORDER chain, by **block hash
+only** — a stable order over the immutable reward payload, never a mutable
+evaluation value and never a per-comparison database query. It then takes the
+selected order-open block's unconfirmed funding blocks with it: an order may
+consume an output created by a referenced block that would otherwise fall
+outside the ranked 40, so `SettlementReferences.select` pulls that block into
+the settled set. The set is capped at 40 ranked blocks plus at most 40 funding
+companions; if no room remains, the order-open block is deferred (left
+unconfirmed) and retried by a later beacon, by which time the funding block has
+confirmed. `SettlementReferences.select` is called by **both**
 `ServiceVerifyReward` (what confirmation confirms) and `ServiceBaseOrder` (what
 the matcher and virtual payout generation see), so an order can no longer be
-matched and paid while its funding block sits outside the confirmed subset, and
-two nodes with different arrival order settle the same set. If a required read
-were needed, the beacon is retried rather than ranked differently; this selector
-removes that read entirely.
+matched and paid while its funding block sits outside the confirmed set, and
+two nodes with different arrival order settle the same set. A missing block row
+throws `MissingDependencyException` (retry the beacon) instead of re-ranking.
 
-L0 is unchanged: with no `OrderConfirmationExtension` registered,
-`SettlementReferences.selectOldest` keeps the historical insertion-time order,
-and the matcher keeps the full reference set. An L1-behaviour change therefore
-cannot decide which ordinary L0 blocks confirm.
+The rule is bound to the **chain parameters** (`NetworkParameters.
+orderSettlementChain()`, true for `OrderMatchL1Params`/`OrderMatchL1TestParams`,
+false for L0), not to a process-wide handler registry: two Spring contexts in
+one JVM cannot select the wrong rule. With it false,
+`SettlementReferences.selectOldest` keeps the historical insertion-time order
+and the matcher keeps the full reference set, so an L1 change cannot decide
+which ordinary L0 blocks confirm.
 
 Confirmation can still drop a block already confirmed by an earlier reward after
 its spent-input check. The matcher applies the equivalent final decision at the
 order level: a referenced order-open block is never re-admitted if its order is
-already resting (carried by the previous beacon) or its original row is already
-spent. That is the only removal confirmation performs here — fresh blocks
+already resting (carried by the previous beacon) or its original row was spent
+by an **earlier** beacon. A row spent by the beacon currently being undone is
+still processed — unconfirmation regenerates that beacon's match to restore it.
+That is the only removal confirmation performs here — fresh blocks
 (chainlength <= 0) stay — and both facts are written only by a beacon's own
 matching, so they are identical during virtual payout generation and during
 confirmation.
+
+Rollback also clears the persisted settlement directly: before regenerating the
+beacon's match, `OrderMatchingConfirmation` calls
+`clearOrderSettlementBySpender(beacon)` so every order row that beacon marked
+spent becomes unspent (by beacon hash). A rollback therefore does not depend on
+the recomputed match reproducing the same spent set, and the recomputed payout
+hash matches the original so the beacon's trade events are removed.
 
 ## Admission and surviving orders
 
@@ -89,6 +106,12 @@ and the shared policy decision to the block, so a vetoed open is never carried
 into the next beacon (where a later policy change could match or refund it). An
 already-funded resting order that later becomes frozen is different: it stays in
 `remainingOrders` (escrow retained, not refunded) but is kept out of the book.
+
+A referenced **cancellation** is admitted the same way: the matcher calls
+`StablecoinPolicySupport.orderCancelEligible`, the same predicate as
+`OrderCancelHandler.checkPreConfirm`, over every transaction in the cancel
+block. A cancellation vetoed by policy is not applied, so the order and its
+escrow stay intact instead of being refunded by the matcher.
 
 Funding eligibility is checked **once**, at admission/confirmation, while the
 funding UTXOs exist. A resting order's per-beacon verdict is payout-only

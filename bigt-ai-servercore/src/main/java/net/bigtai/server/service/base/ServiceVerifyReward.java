@@ -430,14 +430,14 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// sweeps all still-unconfirmed blocks into its own reference set
 		// (SlotService.addAllUnconfirmedBlocks), so nothing is orphaned.
 		HashSet<BlockWrap> allApprovedNewBlocks = new HashSet<>();
-		// ORDER chains settle a deterministic bounded subset (shared with the
-		// matcher and virtual payout generation). A chain with no ORDER
-		// settlement seam keeps the historical L0 selection unchanged: an L1
-		// rule must not decide which ordinary L0 blocks confirm.
-		final boolean orderSettlement = net.bigtai.server.service.base.handler.OrderConfirmationExtensionRegistry
-				.get().isPresent();
+		// ORDER chains settle a deterministic bounded set (shared with the
+		// matcher and virtual payout generation). The rule is bound to the
+		// chain parameters, not to a process-wide handler registry, so two
+		// contexts sharing a JVM cannot select it for a non-ORDER chain. A
+		// chain without an order book keeps the historical L0 selection.
+		final boolean orderSettlement = networkParameters.orderSettlementChain();
 		final List<Sha256Hash> settlementReferences = orderSettlement
-				? SettlementReferences.select(referrencedBlocks)
+				? SettlementReferences.select(referrencedBlocks, store)
 				: SettlementReferences.selectOldest(referrencedBlocks, store);
 		for (Sha256Hash hash : settlementReferences) {
 			BlockWrap blockWrap = getBlockWrap(hash, store);

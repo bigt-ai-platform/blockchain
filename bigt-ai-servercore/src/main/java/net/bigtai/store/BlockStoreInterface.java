@@ -22,6 +22,7 @@ import jakarta.annotation.Nullable;
 import net.bigtai.core.Address;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluation;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.BlockEvaluationDisplay;
 import net.bigtai.core.Coin;
 import net.bigtai.core.MultiSign;
@@ -189,6 +190,13 @@ public interface BlockStoreInterface {
 	List<Sha256Hash> getApproverBlockHashes(Sha256Hash hash) throws BlockStoreException;
 
 	BlockWrap getBlockWrap(Sha256Hash hash) throws BlockStoreException;
+
+	/**
+	 * The block's type without parsing its body. Used by deterministic
+	 * settlement selection to find order-open blocks cheaply; a missing row
+	 * returns {@code null} (callers treat that as a dependency to retry).
+	 */
+	BlockType getBlockType(Sha256Hash hash) throws BlockStoreException;
 
 	List<BlockWrap> getBlockWraps(java.util.Collection<Sha256Hash> hashes) throws BlockStoreException;
 

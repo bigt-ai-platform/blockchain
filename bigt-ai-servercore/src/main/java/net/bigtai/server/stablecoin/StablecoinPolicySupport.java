@@ -451,6 +451,25 @@ public final class StablecoinPolicySupport {
         return true;
     }
 
+    /**
+     * The confirmation and matching decision for an order-cancel block: every
+     * transaction in it is checked for a policy-controlled input or output.
+     * Both paths must use this predicate so a vetoed cancellation can never
+     * refund an order from the matcher while confirmation rejects the block.
+     */
+    public static boolean orderCancelEligible(Block cancelBlock, NetworkParameters params, BlockStoreInterface store,
+            long maxChainlength) throws BlockStoreException {
+        if (cancelBlock == null || cancelBlock.getTransactions() == null) {
+            return false;
+        }
+        for (Transaction tx : cancelBlock.getTransactions()) {
+            if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, store, params, maxChainlength)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** The token this order-open block burns (the v1 escrow token). */
     private static String burnedTokenid(Block block, BlockStoreInterface store) throws BlockStoreException {
         for (Transaction tx : block.getTransactions()) {

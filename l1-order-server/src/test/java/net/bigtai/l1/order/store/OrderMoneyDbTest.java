@@ -3,6 +3,7 @@ package net.bigtai.l1.order.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
@@ -30,6 +31,8 @@ import net.bigtai.ordermatch.OrderBookEvents;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.utils.OrderBook;
+import net.bigtai.l1.order.store.OrderBlockStore;
+import net.bigtai.store.OrderPostgreSQLFullBlockStore;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 
 /**
@@ -141,6 +144,32 @@ class OrderMoneyDbTest {
         assertEquals(BigInteger.ZERO, fill.offerValue);
         assertEquals(BigInteger.ONE, fill.refund);
         assertEquals(escrow, cost.add(fill.refund), "filled cost + refund accounts for every escrowed unit");
+    }
+
+    @Test
+    void unconfirmationRestoresTheOrdersTheBeaconSpent() throws Exception {
+        // Rollback must undo the persisted settlement by beacon hash, not only
+        // the orders a recomputed match happens to reproduce.
+        store = new OrderPostgreSQLFullBlockStore(new OrderMatchL1Params(), conn);
+        store.create();
+        OrderRecord order = hugeOrder();
+        store.insertOrder(List.of(order));
+        Sha256Hash beacon = Sha256Hash.of("beacon".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        OrderRecord spent = store.getOrder(order.getBlockHash(), Sha256Hash.ZERO_HASH);
+        spent.setSpent(true);
+        spent.setSpenderBlockHash(beacon);
+        store.updateOrderSpent(List.of(spent));
+        assertTrue(store.getOrder(order.getBlockHash(), Sha256Hash.ZERO_HASH).isSpent());
+
+        assertEquals(1, OrderBlockStore.of(store).clearOrderSettlementBySpender(beacon));
+
+        OrderRecord restored = store.getOrder(order.getBlockHash(), Sha256Hash.ZERO_HASH);
+        assertFalse(restored.isSpent(), "the beacon's spend is undone");
+        assertNull(restored.getSpenderBlockHash());
+        // Reconfirmation still sees the original wide values.
+        assertEquals(ESCROW, restored.getOfferValue());
+        assertEquals(PRICE, restored.getPrice());
     }
 
     @Test

@@ -208,6 +208,16 @@ public abstract class NetworkParameters {
 		return true;
 	}
 
+	/**
+	 * Whether this chain settles an ORDER book and therefore uses the ORDER
+	 * settlement rules (hash-ordered bounded reference set, funding companions).
+	 * It is a property of the chain parameters, not of a process-wide handler
+	 * registry, so two contexts sharing a JVM cannot select the wrong rule.
+	 */
+	public boolean orderSettlementChain() {
+		return false;
+	}
+
 	/** Genesis coinbase tag; changing it gives a reset chain a genesis hash distinct from its predecessor. */
 	public String genesisTag() {
 		return "pq-2026-10";

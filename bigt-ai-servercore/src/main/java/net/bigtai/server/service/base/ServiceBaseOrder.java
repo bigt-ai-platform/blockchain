@@ -159,13 +159,14 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 		// Get previous order matching block
 		Sha256Hash prevHash = rewardInfo.getPrevRewardHash();
-		// Settle the same bounded, deterministic subset the confirmation
-		// confirms, and the same one virtual payout generation used. A chain
-		// with no ORDER settlement seam keeps the full reference set, exactly
-		// as before the L1 rule existed.
+		// Settle the same bounded, deterministic set the confirmation settles,
+		// and the same one virtual payout generation used. It is a property of
+		// the chain parameters; a chain with no order book keeps the full
+		// reference set, exactly as before the L1 rule existed.
 		Set<Sha256Hash> collectedBlocks;
-		if (net.bigtai.server.service.base.handler.OrderConfirmationExtensionRegistry.get().isPresent()) {
-			collectedBlocks = new java.util.LinkedHashSet<>(SettlementReferences.select(rewardInfo.getBlocks()));
+		if (networkParameters.orderSettlementChain()) {
+			collectedBlocks = new java.util.LinkedHashSet<>(
+					SettlementReferences.select(rewardInfo.getBlocks(), blockStore));
 		} else {
 			collectedBlocks = rewardInfo.getBlocks();
 		}
@@ -313,8 +314,11 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 				// references (only the beacon's own matching writes them):
 				//   - the order is still resting, so it is already carried by
 				//     the previous beacon (liveOrderBlocks);
-				//   - the order was matched/refunded, so its original row is
-				//     spent.
+				//   - the order was matched/refunded by an EARLIER beacon, so
+				//     its original row is spent by a different beacon. A row
+				//     spent by the beacon currently being undone must still be
+				//     processed: unconfirmation regenerates this very match to
+				//     restore it.
 				if (liveOrderBlocks.contains(b.getBlock().getHash())) {
 					continue;
 				}
@@ -332,16 +336,34 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 					connectTypeSpecificUTXOs(b.getBlock(), blockStore);
 					order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
 				}
-				if (order != null && !order.isSpent() && orderFormatEligible(order, moneyFormat, blockStore)) {
+				if (order != null && !settledByAnotherBeacon(order, block.getHash())
+						&& orderFormatEligible(order, moneyFormat, blockStore)) {
 					newOrders.put(b.getBlock().getHash(), OrderRecord.cloneOrderRecord(order));
 					toBeSpentOrders.add(order);
 				}
 			} else if (b.getBlock().getBlockType() == BlockType.BLOCKTYPE_ORDER_CANCEL) {
+				// The confirmation pre-check vetoes a cancellation block whose
+				// movement is policy-controlled (OrderCancelHandler). Applying
+				// the same decision here is essential: a vetoed cancel must not
+				// refund the resting order even though its block is in this
+				// beacon's reference set. Shared predicate, one verdict.
+				if (!StablecoinPolicySupport.orderCancelEligible(b.getBlock(), networkParameters, blockStore,
+						policyLimit)) {
+					continue;
+				}
 				OrderCancelInfo info = new OrderCancelInfo()
 						.parseChecked(b.getBlock().getTransactions().get(0).getData());
 				cancels.add(info);
 			}
 		}
+	}
+
+	/**
+	 * A row spent by an earlier beacon is already settled; a row spent by the
+	 * beacon being matched may be the one unconfirmation is about to restore.
+	 */
+	private static boolean settledByAnotherBeacon(OrderRecord order, Sha256Hash beacon) {
+		return order.isSpent() && !beacon.equals(order.getSpenderBlockHash());
 	}
 
 	/**

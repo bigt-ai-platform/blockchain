@@ -26,6 +26,14 @@ public class OrderMatchingConfirmation implements OrderConfirmationExtension {
     public void confirmOrderMatching(ServiceBaseOrder base, BlockWrap blockWrap, boolean confirmation,
             BlockStoreInterface store) throws BlockStoreException {
         Block block = blockWrap.getBlock();
+        if (!confirmation) {
+            // Unconfirmation must recompute the beacon's original match. Rows
+            // this same beacon marked spent would otherwise look like orders
+            // settled by an earlier beacon and be skipped by the matcher,
+            // leaving them spent after the rollback. Restore the pre-settlement
+            // spend state by beacon hash before regenerating.
+            OrderBlockStore.of(store).clearOrderSettlementBySpender(block.getHash());
+        }
         OrderMatchingResult result = base.generateOrderMatching(block, store);
         if (confirmation) {
             for (OrderRecord order : result.getSpentOrders()) {

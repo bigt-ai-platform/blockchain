@@ -2898,6 +2898,22 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	}
 
 	@Override
+	public net.bigtai.core.BlockType getBlockType(Sha256Hash hash) throws BlockStoreException {
+		try (PreparedStatement preparedStatement = getConnection()
+				.prepareStatement("SELECT blocktype FROM blocks WHERE hash = ?")) {
+			preparedStatement.setBytes(1, hash.getBytes());
+			ResultSet resultSet = preparedStatement.executeQuery();
+			if (!resultSet.next()) {
+				return null;
+			}
+			String type = resultSet.getString(1);
+			return type == null ? null : net.bigtai.core.BlockType.valueOf(type);
+		} catch (SQLException ex) {
+			throw new BlockStoreException(ex);
+		}
+	}
+
+	@Override
 	public BlockEvaluation getBlockEvaluationsByhashs(Sha256Hash hash) throws BlockStoreException {
 
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(
