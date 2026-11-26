@@ -337,7 +337,7 @@ public abstract class RemoteTestBase {
 
 		if (!NetworkParameters.BIGT_AI_TOKENID_STRING.equals(orderRecord.getOfferTokenid())) {
 			// sell order and make buy
-			long price = orderRecord.getTargetValue().divide(orderRecord.getOfferValue()).longValueExact();
+			java.math.BigInteger price = orderRecord.getTargetValue().divide(orderRecord.getOfferValue());
 
 			Transaction buyOrderTx = wallet.buyOrder(null, orderRecord.getOfferTokenid(), price,
 					orderRecord.getOfferValue(),

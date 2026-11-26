@@ -43,7 +43,7 @@ public class OrderRecord extends SpentBlock {
 	// Bounded tick, but still a 64-bit value: a JS client must read it as a
 	// decimal string to stay exact above 2^53.
 	@JsonSerialize(using = ToStringSerializer.class)
-	private Long price;
+	private BigInteger price;
 
 	/*
 	 * for wallet set the order status from cancel
@@ -57,7 +57,7 @@ public class OrderRecord extends SpentBlock {
 	public OrderRecord(Sha256Hash initialBlockHash, Sha256Hash issuingMatcherBlockHash, BigInteger offerValue,
 			String offerTokenid, boolean confirmed, boolean spent, Sha256Hash spenderBlockHash, BigInteger targetValue,
 			String targetTokenid, byte[] beneficiaryPubKey, Long validToTime, Long validFromTime, String side,
-			String beneficiaryAddress, String orderBaseToken, Long price, int tokenDecimals) {
+			String beneficiaryAddress, String orderBaseToken, BigInteger price, int tokenDecimals) {
 		super();
 		this.setBlockHash(initialBlockHash);
 		this.issuingMatcherBlockHash = issuingMatcherBlockHash;
@@ -86,11 +86,11 @@ public class OrderRecord extends SpentBlock {
 				old.getOrderBaseToken(), old.getPrice(), old.getTokenDecimals());
 	}
 
-	public Long getPrice() {
+	public BigInteger getPrice() {
 		return price;
 	}
 
-	public void setPrice(Long price) {
+	public void setPrice(BigInteger price) {
 		this.price = price;
 	}
 

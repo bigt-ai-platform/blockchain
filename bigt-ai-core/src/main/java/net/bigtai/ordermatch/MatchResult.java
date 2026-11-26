@@ -13,7 +13,7 @@ public class MatchResult implements Serializable {
      */
     private static final long serialVersionUID = 1L;
     @JsonSerialize(using = ToStringSerializer.class)
-    private long price;
+    private BigInteger price;
     @JsonSerialize(using = ToStringSerializer.class)
     private BigInteger executedQuantity;
     private String txhash;
@@ -29,7 +29,7 @@ public class MatchResult implements Serializable {
 
 
 
-    public MatchResult(String txhash, String tokenid, String basetokenid, long price, BigInteger executedQuantity,
+    public MatchResult(String txhash, String tokenid, String basetokenid, BigInteger price, BigInteger executedQuantity,
             long inserttime) {
 
         this.price = price;
@@ -40,11 +40,11 @@ public class MatchResult implements Serializable {
         this.txhash = txhash;
     }
 
-    public long getPrice() {
+    public BigInteger getPrice() {
         return price;
     }
 
-    public void setPrice(long price) {
+    public void setPrice(BigInteger price) {
         this.price = price;
     }
 

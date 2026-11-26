@@ -1,68 +1,77 @@
-# Order amounts as BigInteger (ORDER numeric model)
+# Order money as BigInteger: amounts and price (ORDER)
 
-**Status:** implemented for the l1-order prod-test reset.
-**Scope:** `bigt-ai-core` (wire + records), `bigt-ai-servercore` (matching + store), `l1-order-server` (validation).
+**Status:** implemented; enabled at an agreed ORDER chainlength.
+**Scope:** `bigt-ai-core` (wire + records + math), `bigt-ai-servercore` (matching + store), `l1-order-server` (validation, activation gate).
 
-## Decision
+## Model
 
-One rule per kind of number:
-
-| Field | Type | Wire | DB |
+| Field | Type | Wire (v3) | DB (ORDER) |
 |---|---|---|---|
-| Order amount (`offerValue`, `targetValue`, quantities, match quantity) | `BigInteger`, `0 < v < 2^256` | `OrderOpenInfo` v3, length-prefixed minimal two's complement | `numeric(78,0)` |
-| Price (scaled tick) | `long`, `> 0` | `writeLong` (v2/v3) | `bigint` |
+| `offerValue`, `targetValue`, quantities, match quantity, aggregate volume | `BigInteger`, `1 .. 2^256-1` | exactly 32 unsigned big-endian bytes | `numeric(78,0)` |
+| `price` (scaled rate) | `BigInteger`, `1 .. 2^256-1` | exactly 32 unsigned big-endian bytes | `numeric(78,0)` |
 | Decimals, timestamps, indices | `long`/`int` | unchanged | unchanged |
 
-Amounts are money: the same value a `Coin` carries, and the block format already
-encodes coin values as length-prefixed `BigInteger`. The order domain was the
-only place that narrowed them to 64 bits. Prices are ordering ticks, not money;
-the book key stays a `long` (fastutil `Long2ObjectRBTreeMap`, no boxing).
+One bound, `OrderLimits.isValid`, is used by **both** the mempool validator
+(`OrderTransactionValidator`) and block validation (`OrderValidationSupport`).
 
-## Wire
+## Wire: `OrderOpenInfo` v3
 
-`OrderOpenInfo` version 3 writes `targetValue`/`offerValue` as
-`Utils.writeNBytes(v.toByteArray())` (minimal two's complement, canonical).
-Versions 1 and 2 still parse (long amounts), so a replay of an older chain or a
-tool that builds v2 remains readable. New orders are always v3.
+- Version 3 writes `targetValue`, `price` and `offerValue` as fixed 32-byte
+  unsigned big-endian fields (`writeUint256`/`readUint256`). Serializing a value
+  above `2^256-1` fails loudly; decoding 32 bytes is always in range.
+- **v1/v2 decoding and settlement are preserved** (long fields). Only v3 is new.
+- **Activation:** v3 is valid only at/above
+  `NetworkParameters.moneyFormatChainlength`
+  (`OrderMatchL1Params.MONEY_FORMAT_ACTIVATION_CHAINLENGTH`). The gate is in
+  `OrderOpenHandler.checkPreConfirm`, i.e. before confirmation records spends,
+  so a v3 order confirmed below the agreed height is invalid on every node.
+  Below the height, v1/v2 orders keep working.
 
-Bounds: `OrderValidationSupport.isValidAmount` requires positive and at most 256
-bits, which keeps the envelope bounded and matches the money model.
+## Matching
 
-## Store
+- `OrderBook` keys prices in `Object2ObjectRBTreeMap<BigInteger, PriceLevel>`
+  (reverse for bids, natural for asks). Orders at the same price stay in one
+  `PriceLevel` list, so time priority is unchanged.
+- `Order`, `PriceLevel`, events and `MatchResult` carry BigInteger quantities
+  and prices.
+- `OrderMath.matchedValue(price, amount, scale)` computes
+  `price * amount / 10^scale` entirely in BigInteger (scale is
+  `BigInteger.TEN.pow(decimals)`), truncating the remainder — the historical
+  rounding rule — so a token scale larger than long arithmetic allows works.
 
-`orders.offercoinvalue/targetcoinvalue`, `matching.executedquantity`,
-`matchinglast.executedquantity`, `matchinglastday.executedquantity` and
-`matchingdaily.totalquantity` are `numeric(78,0)`.
+## Storage (ORDER only)
 
-Existing databases are widened idempotently on store open by
-`PostgreSQLFullBlockStore.ensureMoneyColumns()` (probe
-`information_schema.columns`, `ALTER COLUMN ... TYPE numeric(78,0) USING ...`).
-The widening is lossless and retries on the next start if interrupted.
+- ORDER creates `orders`/`matching`/`matchinglast`/`matchinglastday`/
+  `matchingdaily` money columns as `numeric(78,0)`; L0 and other chains keep
+  `bigint` (`money()` in `PostgreSQLFullBlockStore` selects by chain id).
+- `ensureMoneyColumns()` widens existing ORDER columns idempotently on store
+  open and is a no-op on L0 — L0 tables are never migrated.
+- The monthly ticker query no longer casts `sum(executedquantity)::bigint` (an
+  aggregate volume can exceed any single order's maximum) or
+  `round(avg(price))::bigint`; both are read as numeric → BigInteger.
 
 ## API
 
-`OrderRecord`, `MatchResult`, `MatchLastdayResult` and `AVGMatchResult`
-serialize amounts **and prices** as decimal strings
-(`@JsonSerialize(ToStringSerializer)`). A JS client parses them with `BigInt`;
-a JSON number would already be a lossy double above 2^53.
+Order amounts **and** prices serialize as decimal strings
+(`OrderRecord`, `MatchResult`, `MatchLastdayResult`, `AVGMatchResult`), so a JS
+`BigInt` client is exact.
 
-## Validation
+## Verification
 
-- amounts: positive, ≤ 2^256; escrow equality is `Coin` (BigInteger) equality, never a `long` cast;
-- legacy v1 price derivation uses `longValueExact()` and rejects an out-of-range/zero price instead of wrapping;
-- the previous dead check `value.longValue() > Long.MAX_VALUE` is gone.
+`OrderMoneyDbTest` (PostgreSQL, skipped without a server):
+- persists an order whose price (2^200) and quantity (2^190) exceed
+  `Long.MAX_VALUE`, re-reads it exactly, partially fills it, cancels the rest,
+  and replays the same fill from the re-read row — identical fill, cancel and
+  payout (the payout itself is above `Long.MAX_VALUE`);
+- accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
+  bound;
+- proves an old-bigint ORDER database is widened on open while an L0 database
+  stays `bigint` through the startup migration;
+- checks the money-format height gate.
 
-## Rollout
+## Cap note
 
-The l1-order prod-test chain is reset for this change, so there is no dual-format
-window on the chain. Deploy all nodes of the release together anyway: the schema
-and payload version are consensus-visible. The Java `Wallet` keeps `long`
-convenience overloads (bounded) next to the `BigInteger` methods.
-
-## Not in scope
-
-- Widen the price tick to 128/256 bits: only if a pair's scaled tick cannot fit a
-  long; today it is bounded and validated.
-- `Token.amount` and `Coin` JSON were already BigInteger but are serialized as
-  numbers by the shared mapper; converting all of them to strings is a separate
-  client-contract change.
+The cap is `2^256-1` per field, matching the fixed 32-byte wire field. If the
+requirement is instead "any valid UTXO amount may be traded", the cap (and the
+32-byte field) must be revisited — a UTXO `Coin` is an unbounded BigInteger.
+The Java type is not the constraint; the agreed wire width is.

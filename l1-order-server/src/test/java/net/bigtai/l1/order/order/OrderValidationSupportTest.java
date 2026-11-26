@@ -45,7 +45,7 @@ class OrderValidationSupportTest {
         OrderOpenInfo info = new OrderOpenInfo();
         info.setVersion(1);
         new OrderValidationSupport(params, null).versionPrice(r, info);
-        assertEquals(50L, r.getPrice());
+        assertEquals(java.math.BigInteger.valueOf(50), r.getPrice());
     }
 
     @Test
@@ -54,17 +54,17 @@ class OrderValidationSupportTest {
         OrderOpenInfo info = new OrderOpenInfo();
         info.setVersion(1);
         new OrderValidationSupport(params, null).versionPrice(r, info);
-        assertEquals(50L, r.getPrice());
+        assertEquals(java.math.BigInteger.valueOf(50), r.getPrice());
     }
 
     @Test
     void versionTwoPriceIsLeftAlone() {
         OrderRecord r = record(NetworkParameters.BIGT_AI_TOKENID_STRING, 20, "target", 10, 2);
-        r.setPrice(7L);
+        r.setPrice(java.math.BigInteger.valueOf(7));
         OrderOpenInfo info = new OrderOpenInfo();
         info.setVersion(2);
         new OrderValidationSupport(params, null).versionPrice(r, info);
-        assertEquals(7L, r.getPrice());
+        assertEquals(java.math.BigInteger.valueOf(7), r.getPrice());
     }
 
     @Test
@@ -86,7 +86,7 @@ class OrderValidationSupportTest {
         info.setOrderBaseToken(NetworkParameters.BIGT_AI_TOKENID_STRING);
         info.setValidFromTime(1L);
         info.setValidToTime(2L);
-        info.setPrice(0L);
+        info.setPrice(java.math.BigInteger.ZERO);
 
         UTXO offered = new UTXO();
         offered.setValue(Coin.valueOf(1_000_000L));
@@ -107,6 +107,6 @@ class OrderValidationSupportTest {
         ArgumentCaptor<Collection<OrderRecord>> inserted = ArgumentCaptor.forClass(Collection.class);
         verify(store).insertOrder(inserted.capture());
         assertEquals(1, inserted.getValue().size());
-        assertEquals(50L, inserted.getValue().iterator().next().getPrice());
+        assertEquals(java.math.BigInteger.valueOf(50), inserted.getValue().iterator().next().getPrice());
     }
 }

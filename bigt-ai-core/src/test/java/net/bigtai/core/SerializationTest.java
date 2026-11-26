@@ -72,15 +72,18 @@ public class SerializationTest {
 		// Amounts are money (BigInteger): version 3 must carry a value that
 		// does not fit in a long, and version 2 payloads must still parse.
 		java.math.BigInteger huge = java.math.BigInteger.ONE.shiftLeft(200).add(java.math.BigInteger.TEN);
+		java.math.BigInteger hugePrice = java.math.BigInteger.ONE.shiftLeft(201).add(java.math.BigInteger.valueOf(7));
 		OrderOpenInfo info = new OrderOpenInfo(huge, "target", new byte[] { 1 }, 3l, 4l, Side.BUY, "addr",
-				NetworkParameters.BIGT_AI_TOKENID_STRING, 1l, huge, NetworkParameters.BIGT_AI_TOKENID_STRING);
+				NetworkParameters.BIGT_AI_TOKENID_STRING, hugePrice, huge,
+				NetworkParameters.BIGT_AI_TOKENID_STRING);
 		assertEquals(3L, info.getVersion());
 		OrderOpenInfo parsed = new OrderOpenInfo().parse(info.toByteArray());
 		assertEquals(huge, parsed.getOfferValue());
 		assertEquals(huge, parsed.getTargetValue());
+		assertEquals(hugePrice, parsed.getPrice());
 
 		OrderOpenInfo legacy = new OrderOpenInfo(java.math.BigInteger.valueOf(5), "target", new byte[] { 1 }, 3l, 4l,
-				Side.BUY, "addr", NetworkParameters.BIGT_AI_TOKENID_STRING, 1l,
+				Side.BUY, "addr", NetworkParameters.BIGT_AI_TOKENID_STRING, java.math.BigInteger.ONE,
 				java.math.BigInteger.valueOf(7), NetworkParameters.BIGT_AI_TOKENID_STRING);
 		legacy.setVersion(2);
 		OrderOpenInfo legacyParsed = new OrderOpenInfo().parse(legacy.toByteArray());
@@ -92,8 +95,9 @@ public class SerializationTest {
 	@Test
 	public void testOrderOpenInfoSerialization() throws IOException {
 		OrderOpenInfo info1 = new OrderOpenInfo(java.math.BigInteger.valueOf(2), "test1", new byte[] { 2 }, 3l, 4l,
-				Side.SELL, "test2", NetworkParameters.BIGT_AI_TOKENID_STRING, 1l,
-				java.math.BigInteger.valueOf(3), NetworkParameters.BIGT_AI_TOKENID_STRING);
+				Side.SELL, "test2", NetworkParameters.BIGT_AI_TOKENID_STRING,
+				java.math.BigInteger.ONE, java.math.BigInteger.valueOf(3),
+				NetworkParameters.BIGT_AI_TOKENID_STRING);
 		OrderOpenInfo info2 = new OrderOpenInfo().parse(info1.toByteArray());
 
 		assertArrayEquals(info1.toByteArray(), info2.toByteArray());

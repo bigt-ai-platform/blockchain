@@ -16,7 +16,7 @@ class OrderRecordJsonTest {
         BigInteger huge = BigInteger.ONE.shiftLeft(100);
         OrderRecord record = new OrderRecord(Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, huge, "offer", true, false,
                 null, huge.add(BigInteger.ONE), "target", new byte[] { 1 }, 0L, 0L, Side.BUY.name(), "addr", "base",
-                9_007_199_254_740_993L, 6);
+                BigInteger.valueOf(9_007_199_254_740_993L), 6);
 
         String json = Json.jsonmapper().writeValueAsString(record);
         assertTrue(json.contains("\"offerValue\" : \"" + huge + "\""), json);

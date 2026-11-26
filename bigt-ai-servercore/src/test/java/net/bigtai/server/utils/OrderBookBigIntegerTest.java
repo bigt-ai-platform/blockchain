@@ -25,8 +25,8 @@ class OrderBookBigIntegerTest {
         OrderBookEvents events = new OrderBookEvents();
         OrderBook book = new OrderBook(events);
 
-        book.enter("sell", Side.SELL, 100L, HUGE);
-        book.enter("buy", Side.BUY, 100L, HUGE);
+        book.enter("sell", Side.SELL, BigInteger.valueOf(100), HUGE);
+        book.enter("buy", Side.BUY, BigInteger.valueOf(100), HUGE);
 
         List<OrderBookEvents.Event> matched = events.collect().stream()
                 .filter(e -> e instanceof OrderBookEvents.Match).toList();
@@ -34,7 +34,7 @@ class OrderBookBigIntegerTest {
         OrderBookEvents.Match match = (OrderBookEvents.Match) matched.get(0);
         assertEquals(HUGE, match.executedQuantity);
         assertEquals(BigInteger.ZERO, match.remainingQuantity);
-        assertEquals(100L, match.price);
+        assertEquals(BigInteger.valueOf(100), match.price);
     }
 
     @Test
@@ -44,8 +44,8 @@ class OrderBookBigIntegerTest {
 
         BigInteger sellSize = HUGE;
         BigInteger buySize = HUGE.subtract(BigInteger.valueOf(7));
-        book.enter("sell", Side.SELL, 100L, sellSize);
-        book.enter("buy", Side.BUY, 100L, buySize);
+        book.enter("sell", Side.SELL, BigInteger.valueOf(100), sellSize);
+        book.enter("buy", Side.BUY, BigInteger.valueOf(100), buySize);
 
         OrderBookEvents.Match match = events.collect().stream()
                 .filter(e -> e instanceof OrderBookEvents.Match)
@@ -67,7 +67,7 @@ class OrderBookBigIntegerTest {
     void eventsKeepTheirEventType() {
         OrderBookEvents events = new OrderBookEvents();
         OrderBook book = new OrderBook(events);
-        book.enter("sell", Side.SELL, 5L, BigInteger.TEN);
+        book.enter("sell", Side.SELL, BigInteger.valueOf(5), BigInteger.TEN);
         assertInstanceOf(OrderBookEvents.Add.class, events.collect().get(0));
     }
 }

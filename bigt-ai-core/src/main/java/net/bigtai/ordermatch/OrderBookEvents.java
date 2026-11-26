@@ -23,14 +23,14 @@ public class OrderBookEvents implements OrderBookListener {
     }
 
     @Override
-    public void match(String restingOrderId, String incomingOrderId, Side incomingSide, long price,
+    public void match(String restingOrderId, String incomingOrderId, Side incomingSide, BigInteger price,
             BigInteger executedQuantity, BigInteger remainingQuantity) {
         events.add(
                 new Match(restingOrderId, incomingOrderId, incomingSide, price, executedQuantity, remainingQuantity));
     }
 
     @Override
-    public void add(String orderId, Side side, long price, BigInteger size) {
+    public void add(String orderId, Side side, BigInteger price, BigInteger size) {
         events.add(new Add(orderId, side, price, size));
     }
 
@@ -46,11 +46,11 @@ public class OrderBookEvents implements OrderBookListener {
         public final String restingOrderId;
         public final String incomingOrderId;
         public final Side incomingSide;
-        public final long price;
+        public final BigInteger price;
         public final BigInteger executedQuantity;
         public final BigInteger remainingQuantity;
 
-        public Match(String restingOrderId, String incomingOrderId, Side incomingSide, long price,
+        public Match(String restingOrderId, String incomingOrderId, Side incomingSide, BigInteger price,
                 BigInteger executedQuantity, BigInteger remainingQuantity) {
             this.restingOrderId = restingOrderId;
             this.incomingOrderId = incomingOrderId;
@@ -60,7 +60,7 @@ public class OrderBookEvents implements OrderBookListener {
             this.remainingQuantity = remainingQuantity;
         }
 
-        public Match(long restingOrderId, long incomingOrderId, Side incomingSide, long price,
+        public Match(long restingOrderId, long incomingOrderId, Side incomingSide, BigInteger price,
                 BigInteger executedQuantity, BigInteger remainingQuantity) {
             this(String.valueOf(restingOrderId), String.valueOf(incomingOrderId), incomingSide, price, executedQuantity,
                     remainingQuantity);
@@ -86,17 +86,17 @@ public class OrderBookEvents implements OrderBookListener {
     public static class Add implements Event {
         public final String orderId;
         public final Side side;
-        public final long price;
+        public final BigInteger price;
         public final BigInteger size;
 
-        public Add(String orderId, Side side, long price, BigInteger size) {
+        public Add(String orderId, Side side, BigInteger price, BigInteger size) {
             this.orderId = orderId;
             this.side = side;
             this.price = price;
             this.size = size;
         }
 
-        public Add(long orderId, Side side, long price, BigInteger size) {
+        public Add(long orderId, Side side, BigInteger price, BigInteger size) {
             this(String.valueOf(orderId), side, price, size);
         }
 

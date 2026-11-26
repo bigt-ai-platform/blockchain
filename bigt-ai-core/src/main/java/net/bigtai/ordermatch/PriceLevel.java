@@ -13,15 +13,12 @@ public class PriceLevel {
 
     private Side side;
 
-    /**
-     * Price in scaled base units. It is an ordering tick, not money: the
-     * amount (quantity) is {@link BigInteger}, the price stays a bounded long.
-     */
-    private long price;
+    /** Price in scaled base units: a rate, BigInteger like the amounts, ordered by value. */
+    private BigInteger price;
 
     private ArrayList<Order> orders;
 
-    public PriceLevel(Side side, long price) {
+    public PriceLevel(Side side, BigInteger price) {
         this.side   = side;
         this.price  = price;
         this.orders = new ArrayList<>();
@@ -31,7 +28,7 @@ public class PriceLevel {
         return side;
     }
 
-    public long getPrice() {
+    public BigInteger getPrice() {
         return price;
     }
 

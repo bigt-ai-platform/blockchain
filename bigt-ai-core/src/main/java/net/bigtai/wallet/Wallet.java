@@ -725,10 +725,9 @@ public class Wallet extends WalletBase {
 	 * It must use BigInteger to calculation to avoid overflow. Order can handle
 	 * only Long
 	 */
-	public BigInteger totalAmount(long price, BigInteger amount, int tokenDecimal, boolean allowRemainder) {
+	public BigInteger totalAmount(BigInteger price, BigInteger amount, int tokenDecimal, boolean allowRemainder) {
 
-		BigInteger[] rearray = BigInteger.valueOf(price).multiply(amount)
-				.divideAndRemainder(BigInteger.valueOf(LongMath.checkedPow(10, tokenDecimal)));
+		BigInteger[] rearray = price.multiply(amount).divideAndRemainder(BigInteger.TEN.pow(tokenDecimal));
 		BigInteger re = rearray[0];
 		BigInteger remainder = rearray[1];
 		if (remainder.compareTo(BigInteger.ZERO) > 0 && !allowRemainder) {
@@ -746,7 +745,7 @@ public class Wallet extends WalletBase {
 	 * offerToken=orderBaseToken
 	 * 
 	 */
-	public Transaction buyOrder(KeyParameter aesKey, String targetTokenId, long buyPrice, BigInteger targetValue, Long validToTime,
+	public Transaction buyOrder(KeyParameter aesKey, String targetTokenId, BigInteger buyPrice, BigInteger targetValue, Long validToTime,
 			Long validFromTime, String orderBaseToken, boolean allowRemainder)
 			throws IOException, InsufficientMoneyException, NoTokenException {
 		Token targetToken = checkTokenId(targetTokenId);
@@ -754,7 +753,7 @@ public class Wallet extends WalletBase {
 				allowRemainder);
 	}
 
-	public Transaction buyOrder(KeyParameter aesKey, Token targetToken, long buyPrice, BigInteger targetValue, Long validToTime,
+	public Transaction buyOrder(KeyParameter aesKey, Token targetToken, BigInteger buyPrice, BigInteger targetValue, Long validToTime,
 			Long validFromTime, String orderBaseToken, boolean allowRemainder)
 			throws IOException, InsufficientMoneyException, NoTokenException {
 
@@ -767,7 +766,7 @@ public class Wallet extends WalletBase {
 				allowRemainder, candidates);
 	}
 
-	public Transaction buyOrder(KeyParameter aesKey, Token targetToken, long buyPrice, BigInteger targetValue, Long validToTime,
+	public Transaction buyOrder(KeyParameter aesKey, Token targetToken, BigInteger buyPrice, BigInteger targetValue, Long validToTime,
 			Long validFromTime, String orderBaseToken, boolean allowRemainder,
 			List<FreeStandingTransactionOutput> candidates)
 			throws IOException, InsufficientMoneyException, NoTokenException {
@@ -783,34 +782,34 @@ public class Wallet extends WalletBase {
 	public Transaction buyOrder(KeyParameter aesKey, String targetTokenId, long buyPrice, long targetValue,
 			Long validToTime, Long validFromTime, String orderBaseToken, boolean allowRemainder)
 			throws IOException, InsufficientMoneyException, NoTokenException {
-		return buyOrder(aesKey, targetTokenId, buyPrice, BigInteger.valueOf(targetValue), validToTime, validFromTime,
-				orderBaseToken, allowRemainder);
+		return buyOrder(aesKey, targetTokenId, BigInteger.valueOf(buyPrice), BigInteger.valueOf(targetValue),
+				validToTime, validFromTime, orderBaseToken, allowRemainder);
 	}
 
 	public Transaction buyOrder(KeyParameter aesKey, Token targetToken, long buyPrice, long targetValue,
 			Long validToTime, Long validFromTime, String orderBaseToken, boolean allowRemainder)
 			throws IOException, InsufficientMoneyException, NoTokenException {
-		return buyOrder(aesKey, targetToken, buyPrice, BigInteger.valueOf(targetValue), validToTime, validFromTime,
-				orderBaseToken, allowRemainder);
+		return buyOrder(aesKey, targetToken, BigInteger.valueOf(buyPrice), BigInteger.valueOf(targetValue),
+				validToTime, validFromTime, orderBaseToken, allowRemainder);
 	}
 
 	public Transaction buyOrder(KeyParameter aesKey, Token targetToken, long buyPrice, long targetValue,
 			Long validToTime, Long validFromTime, String orderBaseToken, boolean allowRemainder,
 			List<FreeStandingTransactionOutput> candidates)
 			throws IOException, InsufficientMoneyException, NoTokenException {
-		return buyOrder(aesKey, targetToken, buyPrice, BigInteger.valueOf(targetValue), validToTime, validFromTime,
-				orderBaseToken, allowRemainder, candidates);
+		return buyOrder(aesKey, targetToken, BigInteger.valueOf(buyPrice), BigInteger.valueOf(targetValue),
+				validToTime, validFromTime, orderBaseToken, allowRemainder, candidates);
 	}
 
 	public Transaction buyOrderDo(KeyParameter aesKey, Token targetToken, long buyPrice, long targetValue,
 			Long validToTime, Long validFromTime, String orderBaseToken, boolean allowRemainder,
 			List<FreeStandingTransactionOutput> candidates)
 			throws IOException, InsufficientMoneyException, NoTokenException {
-		return buyOrderDo(aesKey, targetToken, buyPrice, BigInteger.valueOf(targetValue), validToTime, validFromTime,
-				orderBaseToken, allowRemainder, candidates);
+		return buyOrderDo(aesKey, targetToken, BigInteger.valueOf(buyPrice), BigInteger.valueOf(targetValue),
+				validToTime, validFromTime, orderBaseToken, allowRemainder, candidates);
 	}
 
-	public Transaction buyOrderDo(KeyParameter aesKey, Token targetToken, long buyPrice, BigInteger targetValue, Long validToTime,
+	public Transaction buyOrderDo(KeyParameter aesKey, Token targetToken, BigInteger buyPrice, BigInteger targetValue, Long validToTime,
 			Long validFromTime, String orderBaseToken, boolean allowRemainder,
 			List<FreeStandingTransactionOutput> candidates)
 			throws IOException, InsufficientMoneyException, NoTokenException {
@@ -877,14 +876,14 @@ public class Wallet extends WalletBase {
 	 * Sell Order is defined as targetvalue = offervalue * price / 10**offerDecimal
 	 * targetToken=orderBaseToken
 	 */
-	public Transaction sellOrder(KeyParameter aesKey, String offerTokenId, long sellPrice, BigInteger offervalue, Long validToTime,
+	public Transaction sellOrder(KeyParameter aesKey, String offerTokenId, BigInteger sellPrice, BigInteger offervalue, Long validToTime,
 			Long validFromTime, String orderBaseToken, boolean allowRemainder)
 			throws IOException, NoTokenException, InsufficientMoneyException {
 		Token t = checkTokenId(offerTokenId);
 		return sellOrder(aesKey, t, sellPrice, offervalue, validToTime, validFromTime, orderBaseToken, allowRemainder);
 	}
 
-	public Transaction sellOrder(KeyParameter aesKey, Token t, long sellPrice, BigInteger offervalue, Long validToTime,
+	public Transaction sellOrder(KeyParameter aesKey, Token t, BigInteger sellPrice, BigInteger offervalue, Long validToTime,
 			Long validFromTime, String orderBaseToken, boolean allowRemainder)
 			throws IOException, InsufficientMoneyException {
 		if (t.getTokenid().equals(orderBaseToken))
@@ -896,7 +895,7 @@ public class Wallet extends WalletBase {
 				candidates);
 	}
 
-	public Transaction sellOrder(KeyParameter aesKey, Token t, long sellPrice, BigInteger offervalue, Long validToTime,
+	public Transaction sellOrder(KeyParameter aesKey, Token t, BigInteger sellPrice, BigInteger offervalue, Long validToTime,
 			Long validFromTime, String orderBaseToken, boolean allowRemainder,
 			List<FreeStandingTransactionOutput> candidates)
 			throws IOException, InsufficientMoneyException {
@@ -908,33 +907,33 @@ public class Wallet extends WalletBase {
 	public Transaction sellOrder(KeyParameter aesKey, String offerTokenId, long sellPrice, long offervalue,
 			Long validToTime, Long validFromTime, String orderBaseToken, boolean allowRemainder)
 			throws IOException, NoTokenException, InsufficientMoneyException {
-		return sellOrder(aesKey, offerTokenId, sellPrice, BigInteger.valueOf(offervalue), validToTime, validFromTime,
-				orderBaseToken, allowRemainder);
+		return sellOrder(aesKey, offerTokenId, BigInteger.valueOf(sellPrice), BigInteger.valueOf(offervalue),
+				validToTime, validFromTime, orderBaseToken, allowRemainder);
 	}
 
 	public Transaction sellOrder(KeyParameter aesKey, Token t, long sellPrice, long offervalue, Long validToTime,
 			Long validFromTime, String orderBaseToken, boolean allowRemainder)
 			throws IOException, InsufficientMoneyException {
-		return sellOrder(aesKey, t, sellPrice, BigInteger.valueOf(offervalue), validToTime, validFromTime,
-				orderBaseToken, allowRemainder);
+		return sellOrder(aesKey, t, BigInteger.valueOf(sellPrice), BigInteger.valueOf(offervalue), validToTime,
+				validFromTime, orderBaseToken, allowRemainder);
 	}
 
 	public Transaction sellOrder(KeyParameter aesKey, Token t, long sellPrice, long offervalue, Long validToTime,
 			Long validFromTime, String orderBaseToken, boolean allowRemainder,
 			List<FreeStandingTransactionOutput> candidates)
 			throws IOException, InsufficientMoneyException {
-		return sellOrder(aesKey, t, sellPrice, BigInteger.valueOf(offervalue), validToTime, validFromTime,
-				orderBaseToken, allowRemainder, candidates);
+		return sellOrder(aesKey, t, BigInteger.valueOf(sellPrice), BigInteger.valueOf(offervalue), validToTime,
+				validFromTime, orderBaseToken, allowRemainder, candidates);
 	}
 
 	public Transaction sellOrderDo(KeyParameter aesKey, Token t, long sellPrice, long offervalue, Long validToTime,
 			Long validFromTime, String orderBaseToken, boolean allowRemainder,
 			List<FreeStandingTransactionOutput> candidates) throws IOException, InsufficientMoneyException {
-		return sellOrderDo(aesKey, t, sellPrice, BigInteger.valueOf(offervalue), validToTime, validFromTime,
-				orderBaseToken, allowRemainder, candidates);
+		return sellOrderDo(aesKey, t, BigInteger.valueOf(sellPrice), BigInteger.valueOf(offervalue), validToTime,
+				validFromTime, orderBaseToken, allowRemainder, candidates);
 	}
 
-	public Transaction sellOrderDo(KeyParameter aesKey, Token t, long sellPrice, BigInteger offervalue, Long validToTime,
+	public Transaction sellOrderDo(KeyParameter aesKey, Token t, BigInteger sellPrice, BigInteger offervalue, Long validToTime,
 			Long validFromTime, String orderBaseToken, boolean allowRemainder,
 			List<FreeStandingTransactionOutput> candidates) throws IOException, InsufficientMoneyException {
 		if (t.getTokenid().equals(orderBaseToken))

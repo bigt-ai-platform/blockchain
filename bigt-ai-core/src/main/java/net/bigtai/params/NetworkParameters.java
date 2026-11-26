@@ -162,6 +162,26 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * First chainlength at which the fixed-width (32-byte) order money format
+	 * (version-3 {@code OrderOpenInfo}) is valid. Below it only v1/v2 payloads
+	 * are accepted, so a v3 block confirmed earlier is invalid. Default
+	 * {@link Long#MAX_VALUE}: the format is not enabled until the chain opts in.
+	 */
+	protected long moneyFormatChainlength = Long.MAX_VALUE;
+
+	public long getMoneyFormatChainlength() {
+		return moneyFormatChainlength;
+	}
+
+	public void setMoneyFormatChainlength(long chainlength) {
+		this.moneyFormatChainlength = chainlength;
+	}
+
+	public boolean isMoneyFormatActive(long chainlength) {
+		return chainlength >= moneyFormatChainlength;
+	}
+
+	/**
 	 * The set of {@link BlockType}s that a node running these parameters will
 	 * accept. Layer 0 accepts the full settlement set; a Layer 1 sub-chain
 	 * accepts only the types that belong to it. Enforced in

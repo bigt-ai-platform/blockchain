@@ -9,6 +9,7 @@ import com.google.common.math.LongMath;
 import net.bigtai.core.Block;
 import net.bigtai.core.Coin;
 import net.bigtai.core.OrderCancelInfo;
+import net.bigtai.core.OrderLimits;
 import net.bigtai.core.OrderOpenInfo;
 import net.bigtai.core.OrderRecord;
 import net.bigtai.core.PQKey;
@@ -102,7 +103,7 @@ public final class OrderValidationSupport {
                         "Invalid exchange combination. Ensure order base token is sold or bought.");
             return SolidityState.getFailState();
         }
-        if (orderInfo.getPrice() != null && orderInfo.getPrice() <= 0 && orderInfo.getVersion() > 1) {
+        if (orderInfo.getVersion() > 1 && !OrderLimits.isValid(orderInfo.getPrice())) {
             if (throwExceptions) throw new InvalidOrderException("The given order's price is not integer.");
             return SolidityState.getFailState();
         }
@@ -315,12 +316,9 @@ public final class OrderValidationSupport {
         }
     }
 
-    /** uint256 bound: keeps the wire/envelope size bounded and matches the money model. */
-    public static final BigInteger MAX_AMOUNT = BigInteger.ONE.shiftLeft(256).subtract(BigInteger.ONE);
-
-    /** A valid order amount: positive, at most uint256. */
+    /** A valid order amount or price: the shared 1 .. 2^256-1 ORDER bound. */
     public static boolean isValidAmount(BigInteger value) {
-        return value != null && value.signum() > 0 && value.bitLength() <= 256;
+        return OrderLimits.isValid(value);
     }
 
     /** Legacy version-1 orders carry no price in the payload; derive it. */
@@ -330,28 +328,21 @@ public final class OrderValidationSupport {
         }
         boolean buy = record.getOfferTokenid().equals(NetworkParameters.BIGT_AI_TOKENID_STRING);
         if (buy) {
-            record.setPrice(calc(record.getOfferValue(), LongMath.checkedPow(10, record.getTokenDecimals()),
-                    record.getTargetValue()));
+            record.setPrice(calc(record.getOfferValue(), record.getTokenDecimals(), record.getTargetValue()));
         } else {
-            record.setPrice(calc(record.getTargetValue(), LongMath.checkedPow(10, record.getTokenDecimals()),
-                    record.getOfferValue()));
+            record.setPrice(calc(record.getTargetValue(), record.getTokenDecimals(), record.getOfferValue()));
         }
     }
 
     /**
-     * Derive the bounded price tick for a legacy payload. The amounts are
-     * BigInteger; the price is a bounded long, so the conversion is exact and
-     * an out-of-range price rejects the order instead of wrapping.
+     * Derive the price for a legacy payload, entirely in BigInteger (the scale
+     * is a power of ten that a token may make larger than long arithmetic can
+     * hold). The existing truncating division is preserved.
      */
-    private long calc(BigInteger m, long factor, BigInteger d) {
-        long price;
-        try {
-            price = m.multiply(BigInteger.valueOf(factor)).divide(d).longValueExact();
-        } catch (ArithmeticException e) {
-            throw new InvalidOrderException("Derived price is out of range for a 64-bit price tick");
-        }
-        if (price <= 0) {
-            throw new InvalidOrderException("Derived price must be positive");
+    private BigInteger calc(BigInteger m, int decimals, BigInteger d) {
+        BigInteger price = m.multiply(BigInteger.TEN.pow(decimals)).divide(d);
+        if (!OrderLimits.isValid(price)) {
+            throw new InvalidOrderException("Derived price is outside 1 .. 2^256-1: " + price);
         }
         return price;
     }

@@ -21,7 +21,8 @@ public class OrderPayoutConservationTest {
 
 	private static OrderRecord order(long offerValue, String offerToken) {
 		return new OrderRecord(Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, BigInteger.valueOf(offerValue), offerToken,
-				true, true, null, BigInteger.ZERO, BASE, new byte[] { 1 }, 0L, 0L, "BUY", "addr", BASE, 0L, 0);
+				true, true, null, BigInteger.ZERO, BASE, new byte[] { 1 }, 0L, 0L, "BUY", "addr", BASE,
+				BigInteger.ONE, 0);
 	}
 
 	private static TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts(String token, long amount) {

@@ -37,6 +37,7 @@ import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.core.MemoInfo;
 import net.bigtai.core.OrderCancelInfo;
+import net.bigtai.core.OrderMath;
 import net.bigtai.core.OrderRecord;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
@@ -116,8 +117,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		Side side = o.getSide();
 		// must be in in base unit ;
 
-		long price = o.getPrice();
-		if (price <= 0)
+		BigInteger price = o.getPrice();
+		if (price == null || price.signum() <= 0)
 			logger.warn(" price is wrong " + price);
 		// throw new RuntimeException(" price is wrong " +price);
 		String tradetokenId = o.getOfferTokenid().equals(o.getOrderBaseToken()) ? o.getTargetTokenid()
@@ -436,7 +437,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			byte[] incomingPubKey = incomingOrder.getBeneficiaryPubKey();
 
 			// Now disburse proceeds accordingly
-			long executedPrice = matchEvent.price;
+			BigInteger executedPrice = matchEvent.price;
 			BigInteger executedAmount = matchEvent.executedQuantity;
 			// if
 			// (!orderBook.getKey().getOrderToken().equals(incomingOrder.getTargetTokenid()))
@@ -455,11 +456,11 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 	private void processIncomingSell(TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts,
 			HashMap<Sha256Hash, OrderRecord> remainingOrders, String baseToken, OrderRecord restingOrder,
-			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, long executedPrice,
+			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, BigInteger executedPrice,
 			BigInteger executedAmount) {
 		BigInteger sellableAmount = incomingOrder.getOfferValue();
 		BigInteger buyableAmount = restingOrder.getTargetValue();
-		long incomingPrice = incomingOrder.getPrice();
+		BigInteger incomingPrice = incomingOrder.getPrice();
 		Integer priceshift = networkParameters.getOrderPriceShift(baseToken);
 		// The resting order receives the tokens
 		payout(payouts, restingPubKey, restingOrder.getTargetTokenid(), executedAmount);
@@ -489,11 +490,11 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 	private void processIncomingBuy(TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts,
 			HashMap<Sha256Hash, OrderRecord> remainingOrders, String baseToken, OrderRecord restingOrder,
-			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, long executedPrice,
+			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, BigInteger executedPrice,
 			BigInteger executedAmount) {
 		BigInteger sellableAmount = restingOrder.getOfferValue();
 		BigInteger buyableAmount = incomingOrder.getTargetValue();
-		long incomingPrice = incomingOrder.getPrice();
+		BigInteger incomingPrice = incomingOrder.getPrice();
 
 		// The resting order receives the basetoken according to its price
 		// resting is sell order
@@ -506,8 +507,9 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 		// The difference in price is returned to the incoming
 		// beneficiary
-		payout(payouts, incomingPubKey, baseToken, totalAmount(executedAmount, (incomingPrice - executedPrice),
-				incomingOrder.getTokenDecimals() + priceshift));
+		payout(payouts, incomingPubKey, baseToken,
+				totalAmount(executedAmount, incomingPrice.subtract(executedPrice),
+						incomingOrder.getTokenDecimals() + priceshift));
 
 		// Finally, the orders could be fulfilled now, so we can
 		// remove them from the order list
@@ -529,20 +531,9 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	 * Price is a bounded long tick; the amount is money (BigInteger), so the
 	 * product is computed exactly and stays BigInteger.
 	 */
-	public BigInteger totalAmount(BigInteger amount, long price, int tokenDecimal) {
-
-		BigInteger[] rearray = BigInteger.valueOf(price).multiply(amount)
-				.divideAndRemainder(BigInteger.valueOf(LongMath.checkedPow(10, tokenDecimal)));
-		BigInteger re = rearray[0];
-		BigInteger remainder = rearray[1];
-		if (remainder.compareTo(BigInteger.ZERO) > 0) {
-			// This remainder will cut
-			// logger.debug("Price and quantity value with remainder " + remainder
-			// + "/"
-			// + BigInteger.valueOf(LongMath.checkedPow(10, tokenDecimal)));
-		}
-
-		if (re.compareTo(BigInteger.ZERO) < 0) {
+	public BigInteger totalAmount(BigInteger amount, BigInteger price, int tokenDecimal) {
+		BigInteger re = OrderMath.matchedValue(price, amount, tokenDecimal);
+		if (re.signum() < 0) {
 			throw new InvalidTransactionDataException("Invalid target total value: " + re);
 		}
 		return re;

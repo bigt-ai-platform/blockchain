@@ -32,8 +32,8 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
     private String beneficiaryAddress;
     // Base token for the order
     private String orderBaseToken;
-    // price from the order
-    private Long price;
+    // price from the order (a scaled rate; BigInteger like the amounts)
+    private BigInteger price;
 
     private BigInteger offerValue;
     private String offerTokenid;
@@ -43,7 +43,7 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
     }
 
     public OrderOpenInfo(BigInteger targetValue, String targetTokenid, byte[] beneficiaryPubKey, Long validToTimeMilli,
-            Long validFromTimeMilli, Side side, String beneficiaryAddress, String orderBaseToken, Long price,
+            Long validFromTimeMilli, Side side, String beneficiaryAddress, String orderBaseToken, BigInteger price,
             BigInteger offerValue, String offerTokenid) {
         super();
         // Version 3 encodes the two order amounts as length-prefixed
@@ -83,7 +83,7 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
             dos.write(super.toByteArray());
 
             if (getVersion() >= 3) {
-                Utils.writeNBytes(dos, amount(targetValue).toByteArray());
+                writeUint256(dos, targetValue);
             } else {
                 dos.writeLong(amount(targetValue).longValueExact());
             }
@@ -108,9 +108,13 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
                 dos.writeInt(orderBaseToken.getBytes(StandardCharsets.UTF_8).length);
                 dos.write(orderBaseToken.getBytes(StandardCharsets.UTF_8));
             }
-            dos.writeLong(price);
             if (getVersion() >= 3) {
-                Utils.writeNBytes(dos, amount(offerValue).toByteArray());
+                writeUint256(dos, price);
+            } else {
+                dos.writeLong(amount(price).longValueExact());
+            }
+            if (getVersion() >= 3) {
+                writeUint256(dos, offerValue);
             } else {
                 dos.writeLong(amount(offerValue).longValueExact());
             }
@@ -128,7 +132,7 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
 
     public OrderOpenInfo parseDIS(DataInputStream dis) throws IOException {
         super.parseDIS(dis); 
-        targetValue = getVersion() >= 3 ? new BigInteger(Utils.readNBytes(dis)) : BigInteger.valueOf(dis.readLong());
+        targetValue = getVersion() >= 3 ? readUint256(dis) : BigInteger.valueOf(dis.readLong());
         validToTime = dis.readLong();
         validFromTime = dis.readLong();
         int size = dis.readInt();
@@ -138,15 +142,22 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
         beneficiaryAddress = Utils.readNBytesString(dis);
         if (getVersion() > 1) {
             orderBaseToken = Utils.readNBytesString(dis);
-            price = dis.readLong();
-            offerValue = getVersion() >= 3 ? new BigInteger(Utils.readNBytes(dis))
-                    : BigInteger.valueOf(dis.readLong());
+            price = getVersion() >= 3 ? readUint256(dis) : BigInteger.valueOf(dis.readLong());
+            offerValue = getVersion() >= 3 ? readUint256(dis) : BigInteger.valueOf(dis.readLong());
             offerTokenid = Utils.readNBytesString(dis);      
         } else {
             orderBaseToken = NetworkParameters.BIGT_AI_TOKENID_STRING; 
              
         }
         return this;
+    }
+
+    public OrderOpenInfo parseChecked(byte[] buf) {
+        try {
+            return parse(buf);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     public OrderOpenInfo parse(byte[] buf) throws IOException {
@@ -205,11 +216,30 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
         this.orderBaseToken = orderBaseToken;
     }
 
-    public Long getPrice() {
+    /** Exactly 32 unsigned big-endian bytes: the fixed-width v3 money field. */
+    private static void writeUint256(DataOutputStream dos, BigInteger value) throws IOException {
+        BigInteger v = amount(value);
+        if (v.signum() < 0 || v.bitLength() > 256) {
+            throw new IllegalArgumentException("value does not fit an unsigned 256-bit field: " + v);
+        }
+        byte[] minimal = v.toByteArray();
+        byte[] out = new byte[32];
+        int copy = Math.min(minimal.length, 32);
+        System.arraycopy(minimal, minimal.length - copy, out, 32 - copy, copy);
+        dos.write(out);
+    }
+
+    private static BigInteger readUint256(DataInputStream dis) throws IOException {
+        byte[] raw = new byte[32];
+        dis.readFully(raw);
+        return new BigInteger(1, raw);
+    }
+
+    public BigInteger getPrice() {
         return price;
     }
 
-    public void setPrice(Long price) {
+    public void setPrice(BigInteger price) {
         this.price = price;
     }
 

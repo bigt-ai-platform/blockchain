@@ -21,6 +21,15 @@ public class OrderMatchL1Params extends MainNetParams {
      */
     public static final long HARDENING_ACTIVATION_CHAINLENGTH = Long.MAX_VALUE;
 
+    /**
+     * Chainlength from which the fixed-width order money format (v3
+     * {@code OrderOpenInfo}: 32-byte unsigned amounts and price) is valid on
+     * ORDER. Below it only v1/v2 payloads are accepted. Set it to the agreed
+     * rollout height before enabling v3 clients; every validator must ship the
+     * same value.
+     */
+    public static final long MONEY_FORMAT_ACTIVATION_CHAINLENGTH = Long.MAX_VALUE;
+
     public OrderMatchL1Params() {
         this("ordermatch");
     }
@@ -29,6 +38,7 @@ public class OrderMatchL1Params extends MainNetParams {
         super();
         this.chainId = chainId;
         setHardeningChainlength(HARDENING_ACTIVATION_CHAINLENGTH);
+        setMoneyFormatChainlength(MONEY_FORMAT_ACTIVATION_CHAINLENGTH);
     }
 
     @Override

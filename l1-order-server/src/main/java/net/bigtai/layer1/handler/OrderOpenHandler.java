@@ -31,10 +31,24 @@ public class OrderOpenHandler implements BlockTypeHandler {
 			return true;
 		}
 		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
+		boolean moneyFormat = ctx.base().getNetworkParameters().isMoneyFormatActive(ctx.chainlength());
 		for (Transaction tx : ctx.block().getTransactions()) {
 			if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, ctx.store(),
 					ctx.base().getNetworkParameters(), limit)) {
 				return false;
+			}
+			// The fixed-width money format is a height-gated consensus rule: a
+			// v3 order confirmed before the agreed ORDER height is invalid.
+			if ("OrderOpen".equals(tx.getDataClassName()) && tx.getData() != null) {
+				try {
+					net.bigtai.core.OrderOpenInfo info = new net.bigtai.core.OrderOpenInfo()
+							.parseChecked(tx.getData());
+					if (info.getVersion() >= 3 && !moneyFormat) {
+						return false;
+					}
+				} catch (RuntimeException e) {
+					return false;
+				}
 			}
 		}
 		return true;

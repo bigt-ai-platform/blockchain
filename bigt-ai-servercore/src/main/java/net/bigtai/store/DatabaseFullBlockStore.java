@@ -1453,7 +1453,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				preparedStatement.setString(13, record.getSide() == null ? null : record.getSide().name());
 				preparedStatement.setString(14, record.getBeneficiaryAddress());
 				preparedStatement.setString(15, record.getOrderBaseToken());
-				preparedStatement.setLong(16, record.getPrice());
+				preparedStatement.setBigDecimal(16,
+						record.getPrice() == null ? null : new java.math.BigDecimal(record.getPrice()));
 				preparedStatement.setInt(17, record.getTokenDecimals());
 				preparedStatement.addBatch();
 			}
@@ -1729,7 +1730,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				resultSet.getBytes("beneficiarypubkey"), resultSet.getLong("validToTime"),
 				resultSet.getLong("validFromTime"), resultSet.getString("side"),
 				resultSet.getString("beneficiaryaddress"), resultSet.getString("orderbasetoken"),
-				resultSet.getLong("price"), resultSet.getInt("tokendecimals"));
+				bigInteger(resultSet, "price"), resultSet.getInt("tokendecimals"));
 
 	}
 
@@ -1869,7 +1870,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				preparedStatement.setString(1, match.getTxhash());
 				preparedStatement.setString(2, match.getTokenid());
 				preparedStatement.setString(3, match.getBasetokenid());
-				preparedStatement.setLong(4, match.getPrice());
+				preparedStatement.setBigDecimal(4, new java.math.BigDecimal(match.getPrice()));
 				preparedStatement.setBigDecimal(5, new java.math.BigDecimal(match.getExecutedQuantity()));
 				preparedStatement.setLong(6, match.getInserttime());
 				preparedStatement.addBatch();
@@ -1902,7 +1903,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				preparedStatement.setString(1, match.getTxhash());
 				preparedStatement.setString(2, match.getTokenid());
 				preparedStatement.setString(3, match.getBasetokenid());
-				preparedStatement.setLong(4, match.getPrice());
+				preparedStatement.setBigDecimal(4, new java.math.BigDecimal(match.getPrice()));
 				preparedStatement.setBigDecimal(5, new java.math.BigDecimal(match.getExecutedQuantity()));
 				preparedStatement.setLong(6, match.getInserttime());
 				String combined = match.getTokenid() + "\0" + match.getBasetokenid();
@@ -1963,8 +1964,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			List<MatchLastdayResult> list = new ArrayList<>();
 			while (resultSet.next()) {
 				list.add(new MatchLastdayResult(resultSet.getString(1), resultSet.getString(2), resultSet.getString(3),
-						resultSet.getLong(4), bigInteger(resultSet, 5), resultSet.getLong(6), resultSet.getLong(7),
-						bigInteger(resultSet, 8)));
+						bigInteger(resultSet, 4), bigInteger(resultSet, 5), resultSet.getLong(6),
+						bigInteger(resultSet, 7), bigInteger(resultSet, 8)));
 			}
 			return list;
 		} catch (SQLException ex) {
@@ -2126,7 +2127,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			List<MatchLastdayResult> list = new ArrayList<>();
 			while (resultSet.next()) {
 				list.add(new MatchLastdayResult(resultSet.getString(1), resultSet.getString(2), resultSet.getString(3),
-						resultSet.getLong(4), bigInteger(resultSet, 5), resultSet.getLong(6)));
+						bigInteger(resultSet, 4), bigInteger(resultSet, 5), resultSet.getLong(6)));
 			}
 			return list;
 		} catch (SQLException ex) {
@@ -2161,8 +2162,9 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			DateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd");
 			while (resultSet.next()) {
 				list.add(
-						new MatchLastdayResult("", resultSet.getString(1), resultSet.getString(2), resultSet.getLong(3),
-								bigInteger(resultSet, 4), dateFormat.parse(resultSet.getString(5)).getTime() / 1000));
+						new MatchLastdayResult("", resultSet.getString(1), resultSet.getString(2),
+								bigInteger(resultSet, 3), bigInteger(resultSet, 4),
+								dateFormat.parse(resultSet.getString(5)).getTime() / 1000));
 			}
 			return list;
 		} catch (Exception ex) {
@@ -2439,10 +2441,10 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			preparedStatement.setString(1, matchResult.getMatchday());
 			preparedStatement.setString(2, matchResult.getTokenid());
 			preparedStatement.setString(3, matchResult.getBasetokenid());
-			preparedStatement.setLong(4, matchResult.getPrice());
+			preparedStatement.setBigDecimal(4, new java.math.BigDecimal(matchResult.getPrice()));
 			preparedStatement.setBigDecimal(5, new java.math.BigDecimal(matchResult.getExecutedQuantity()));
-			preparedStatement.setLong(6, matchResult.getHignprice());
-			preparedStatement.setLong(7, matchResult.getLowprice());
+			preparedStatement.setBigDecimal(6, new java.math.BigDecimal(matchResult.getHignprice()));
+			preparedStatement.setBigDecimal(7, new java.math.BigDecimal(matchResult.getLowprice()));
 			preparedStatement.setLong(8, new Date().getTime());
 			preparedStatement.execute();
 		} catch (SQLException e) {
@@ -2504,7 +2506,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 			preparedStatement.setString(1, matchResult.getTokenid());
 			preparedStatement.setString(2, matchResult.getBasetokenid());
-			preparedStatement.setLong(3, matchResult.getPrice());
+			preparedStatement.setBigDecimal(3, new java.math.BigDecimal(matchResult.getPrice()));
 			preparedStatement.setBigDecimal(4, new java.math.BigDecimal(matchResult.getExecutedQuantity()));
 
 			preparedStatement.setLong(5, new Date().getTime());
@@ -2596,14 +2598,15 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				AVGMatchResult matchResult = new AVGMatchResult();
 				matchResult.setTokenid(resultSet.getString(1));
 				matchResult.setBasetokenid(resultSet.getString(2));
-				matchResult.setPrice(resultSet.getLong(3) / resultSet.getLong(4));
-				BigDecimal avgprice;
-				avgprice = new BigDecimal(resultSet.getLong(3)).divide(new BigDecimal(resultSet.getLong(4)),
+				java.math.BigInteger priceSum = bigInteger(resultSet, 3);
+				java.math.BigInteger tradeCount = bigInteger(resultSet, 4);
+				matchResult.setPrice(priceSum.divide(tradeCount));
+				BigDecimal avgprice = new BigDecimal(priceSum).divide(new BigDecimal(tradeCount),
 						RoundingMode.HALF_DOWN);
 				matchResult.setAvgprice(avgprice);
 				matchResult.setMatchday(matchday);
-				matchResult.setHignprice(resultSet.getLong(5));
-				matchResult.setLowprice(resultSet.getLong(6));
+				matchResult.setHignprice(bigInteger(resultSet, 5));
+				matchResult.setLowprice(bigInteger(resultSet, 6));
 				matchResult.setExecutedQuantity(bigInteger(resultSet, 7));
 				orderTickers.add(matchResult);
 
@@ -2638,7 +2641,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				matchResult = new MatchResult();
 				matchResult.setTokenid(resultSet.getString(1));
 				matchResult.setBasetokenid(resultSet.getString(2));
-				matchResult.setPrice(resultSet.getLong(3));
+				matchResult.setPrice(bigInteger(resultSet, 3));
 				matchResult.setExecutedQuantity(bigInteger(resultSet, 4));
 			}
 			return matchResult;
