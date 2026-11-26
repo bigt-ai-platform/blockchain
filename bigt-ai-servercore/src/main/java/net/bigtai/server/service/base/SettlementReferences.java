@@ -101,15 +101,20 @@ public final class SettlementReferences {
             if (accepted.size() >= MAX_PER_CYCLE) {
                 break;
             }
+            if (isConfirmed(hash, store, caches)) {
+                // Historical reward reference. Re-confirming it would write
+                // this beacon's height over the original one and invalidate the
+                // strict "funding confirmed earlier" proof for its dependents.
+                continue;
+            }
             BlockType blockType = type(hash, store, caches.types);
-            // Transfers can fund an order, so the same "value must already be
-            // final" rule applies to them: a transfer is deferred until its
-            // own sources were confirmed by an earlier beacon. Otherwise T
-            // could confirm while its pending source U is later vetoed, and a
-            // subsequent order would treat the confirmed T as valid funding.
-            boolean needsFinalFunding = blockType == BlockType.BLOCKTYPE_ORDER_OPEN
-                    || blockType == BlockType.BLOCKTYPE_TRANSFER;
-            if (needsFinalFunding && !fundingConfirmedBefore(hash, store, beaconChainlength, caches)) {
+            // Any input-bearing value movement must spend value that was
+            // confirmed by an earlier beacon. This covers CROSSTANGLE, token
+            // creation, contract events, stake/exit and every other type that
+            // can create an output an order spends — not just transfers.
+            // Inputless issuance blocks keep their own issuance rules.
+            if (mayCarryInputs(blockType)
+                    && !fundingConfirmedBefore(hash, store, beaconChainlength, caches)) {
                 continue;
             }
             accepted.add(hash);
@@ -121,34 +126,52 @@ public final class SettlementReferences {
     }
 
     /**
-     * True when the order (already settled history) or every input's source
-     * block was confirmed by a beacon strictly earlier than this one.
+     * True when every input's source block was confirmed by a beacon strictly
+     * earlier than this one. An inputless block has no funding dependency.
      */
-    private static boolean fundingConfirmedBefore(Sha256Hash order, BlockStoreInterface store, long beaconChainlength,
+    private static boolean fundingConfirmedBefore(Sha256Hash block, BlockStoreInterface store, long beaconChainlength,
             Caches caches) throws BlockStoreException {
-        if (orderFundedBefore(order, store, beaconChainlength, caches)) {
-            return true;
-        }
-        for (Sha256Hash dependency : fundingDependencies(order, store, caches.dependencies)) {
-            if (!orderFundedBefore(dependency, store, beaconChainlength, caches)) {
+        for (Sha256Hash dependency : fundingDependencies(block, store, caches.dependencies)) {
+            if (!confirmedEarlier(dependency, store, beaconChainlength, caches)) {
                 return false;
             }
         }
         return true;
     }
 
+    /** True when the block row says confirmed, at any height. */
+    private static boolean isConfirmed(Sha256Hash hash, BlockStoreInterface store, Caches caches)
+            throws BlockStoreException {
+        BlockEvaluation evaluation = evaluation(hash, store, caches);
+        return evaluation != null && evaluation.isConfirmed();
+    }
+
     /** Confirmed by a beacon with a strictly lower reward chainlength. */
-    private static boolean orderFundedBefore(Sha256Hash hash, BlockStoreInterface store, long beaconChainlength,
+    private static boolean confirmedEarlier(Sha256Hash hash, BlockStoreInterface store, long beaconChainlength,
             Caches caches) throws BlockStoreException {
-        Boolean cached = caches.confirmed.get(hash);
-        if (cached != null) {
-            return cached;
+        BlockEvaluation evaluation = evaluation(hash, store, caches);
+        return evaluation != null && evaluation.isConfirmed() && evaluation.getChainlength() >= 0
+                && evaluation.getChainlength() < beaconChainlength;
+    }
+
+    private static BlockEvaluation evaluation(Sha256Hash hash, BlockStoreInterface store, Caches caches)
+            throws BlockStoreException {
+        if (caches.evaluations.containsKey(hash)) {
+            return caches.evaluations.get(hash);
         }
         BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(hash);
-        boolean before = evaluation != null && evaluation.isConfirmed() && evaluation.getChainlength() >= 0
-                && evaluation.getChainlength() < beaconChainlength;
-        caches.confirmed.put(hash, before);
-        return before;
+        caches.evaluations.put(hash, evaluation);
+        return evaluation;
+    }
+
+    /**
+     * Block types that cannot carry transaction inputs (or are not referenced
+     * work). Everything else may create an output an order spends, so its own
+     * sources must already be final.
+     */
+    private static boolean mayCarryInputs(BlockType type) {
+        return type != BlockType.BLOCKTYPE_INITIAL && type != BlockType.BLOCKTYPE_BEACON
+                && type != BlockType.BLOCKTYPE_STABLECOIN_POLICY;
     }
 
     /**
@@ -206,7 +229,7 @@ public final class SettlementReferences {
     private static final class Caches {
         final Map<Sha256Hash, BlockType> types = new HashMap<>();
         final Map<Sha256Hash, List<Sha256Hash>> dependencies = new HashMap<>();
-        final Map<Sha256Hash, Boolean> confirmed = new HashMap<>();
+        final Map<Sha256Hash, BlockEvaluation> evaluations = new HashMap<>();
     }
 
     /**

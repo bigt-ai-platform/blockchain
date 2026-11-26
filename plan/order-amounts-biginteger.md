@@ -260,10 +260,14 @@ could throw even though the trade itself was representable.
   eligibility needs no block;
 - `SettlementReferencesTest` proves the subset is bounded to 40, independent of
   input iteration order, that exactly the 40 smallest eligible hashes settle
-  while the 41st waits, that 40 deferred orders do NOT starve the transfer that
-  funds them (it gets a slot) and that after that transfer confirms the next
-  beacon selects all 40 orders it backs, that a transfer with a pending source
-  is deferred until the source confirms, that an order funded by confirmed
+  while the 41st waits, that 40 deferred orders (each spending a distinct real
+  output of the transfer) do NOT starve the transfer that funds them (it gets a
+  slot) and that after it confirms the next beacon selects all 40 orders it
+  backs, that a transfer with a pending source is deferred until the source
+  confirms, that an input-bearing CROSSTANGLE block is covered (the rule is
+  generic, not a type whitelist), that an inputless issuance stays eligible,
+  that a re-referenced confirmed funding block is not selected again (its
+  original height is preserved across replay), that an order funded by confirmed
   history is settled, that a funding block confirmed by the **same** beacon
   defers the order (the virtual-payout/confirmation race), that an unconfirmed
   or vetoed funding block defers it, and that the L0 insertion-time path is
