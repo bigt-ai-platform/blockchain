@@ -236,6 +236,37 @@ public class OrderMatchDispatcherController extends BaseDispatcherController {
 							Json.jsonmapper().writeValueAsString(result)), watch, reqCmdName);
 			return true;
 		}
+		case getFinalityEvidence: {
+			// Rollout gate: the node's own validator identity and the slots in
+			// which it cast an attestation. The active-stake table is
+			// replicated, so it alone cannot prove this container votes; its
+			// local attestation rows can.
+			Map<String, Object> result = new HashMap<>();
+			PQKey key = validatorDutyService.getValidatorKey();
+			result.put("validatorConfigured", key != null);
+			long slot = validatorDutyService.getCurrentSlotPublic();
+			result.put("slot", slot);
+			List<Long> attestedSlots = new ArrayList<>();
+			if (key != null) {
+				result.put("validatorPubkey", Utils.HEX.encode(key.getPubKey()));
+				for (long s = Math.max(0, slot - 3); s <= slot; s++) {
+					List<net.bigtai.core.AttestationData> attestations = store.getAttestationsForSlot(s);
+					if (attestations == null) continue;
+					for (net.bigtai.core.AttestationData a : attestations) {
+						if (a != null && a.getValidatorPubkey() != null
+								&& java.util.Arrays.equals(a.getValidatorPubkey(), key.getPubKey())) {
+							attestedSlots.add(s);
+							break;
+						}
+					}
+				}
+			}
+			result.put("attestedSlots", attestedSlots);
+			this.outPrintJSONString(httpServletResponse,
+					net.bigtai.response.GetStringResponse.create(
+							Json.jsonmapper().writeValueAsString(result)), watch, reqCmdName);
+			return true;
+		}
 		case getSecurityActions: {
 			Map<String, Object> request = Json.jsonmapper().readValue(new String(bodyByte, StandardCharsets.UTF_8),
 					Map.class);

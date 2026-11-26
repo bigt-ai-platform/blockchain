@@ -62,6 +62,14 @@ public class PredictionState {
     public Map<String, BigInteger> voteAmountByVoter = new TreeMap<>();
     public long voteDeadlineSec;
 
+    /**
+     * Authenticated beneficiary -> payout output script (hex). Persisted so an
+     * obligation created in an earlier beacon (a staked proposer's bond refund)
+     * can still be paid after that beneficiary's event block is no longer
+     * referenced: a PQ identity alone cannot be turned into a script.
+     */
+    public Map<String, String> payoutScripts = new TreeMap<>();
+
     public static PredictionState fresh() {
         return new PredictionState();
     }
@@ -128,6 +136,11 @@ public class PredictionState {
         }
         o.put("voteAmountByVoter", va);
         o.put("voteDeadlineSec", voteDeadlineSec);
+        JSONObject ps = new JSONObject();
+        for (Map.Entry<String, String> e : payoutScripts.entrySet()) {
+            ps.put(e.getKey(), e.getValue());
+        }
+        o.put("payoutScripts", ps);
         return o.toString().getBytes(StandardCharsets.UTF_8);
     }
 
@@ -179,6 +192,12 @@ public class PredictionState {
         }
         s.voteAmountByVoter = readBigIntMap(o, "voteAmountByVoter");
         s.voteDeadlineSec = o.optLong("voteDeadlineSec", 0);
+        if (o.has("payoutScripts") && !o.isNull("payoutScripts")) {
+            JSONObject ps = o.getJSONObject("payoutScripts");
+            for (String key : ps.keySet()) {
+                s.payoutScripts.put(key, ps.getString(key));
+            }
+        }
         return s;
     }
 

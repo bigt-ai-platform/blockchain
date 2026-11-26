@@ -499,4 +499,14 @@ public class PredictionEngineTest {
         assertEquals(state.voteAmountByVoter, back.voteAmountByVoter);
         assertEquals(state.voteDeadlineSec, back.voteDeadlineSec);
     }
+
+    @Test
+    void payoutDestinationsSurviveTheCheckpoint() {
+        // A bond refund may be owed several beacons after the beneficiary's
+        // event is no longer referenced, so the script must be durable state.
+        PredictionState withScripts = PredictionState.fresh();
+        withScripts.payoutScripts.put(ALICE, "76a91400ff88ac");
+        PredictionState back = PredictionState.fromBytes(withScripts.toBytes());
+        assertEquals("76a91400ff88ac", back.payoutScripts.get(ALICE));
+    }
 }

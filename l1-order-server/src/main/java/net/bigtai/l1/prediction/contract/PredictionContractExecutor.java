@@ -31,6 +31,7 @@ import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
+import net.bigtai.script.ScriptBuilder;
 import net.bigtai.l1.contract.data.Contractresult;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
@@ -80,27 +81,51 @@ public class PredictionContractExecutor implements ContractExecutor {
         Token contract = store.getTokenID(contractid).get(0);
         PredictionConfig cfg = PredictionConfig.fromToken(contractid, contract);
         long execChainlength = prevResult.getChainlength() + 1;
-        validateVaultTokens(store, cfg, execChainlength);
+        // Hardened settlement binds only at/above the chain's hardening
+        // chainlength: below it every validator keeps the original result, so a
+        // mixed-version rollout or a replay cannot diverge.
+        final boolean hardening = networkParameters.isHardeningActive(execChainlength);
+        validateVaultTokens(store, cfg, execChainlength, hardening);
         PredictionState state = loadPrevState(prevResult);
         long now = beaconBlock.getTimeSeconds();
 
-        List<Event> events = collect(support, store, referencedBlocks, cfg, networkParameters);
+        List<Event> events = collect(support, store, referencedBlocks, cfg, networkParameters, hardening);
         TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
         applyLiveness(state, cfg, now, payouts);
 
         Map<String, byte[]> payoutScripts = new TreeMap<>();
-        for (Event e : events) {
-            if (e.authenticated && e.beneficiary != null && e.payoutScript != null) {
-                payoutScripts.putIfAbsent(e.beneficiary, e.payoutScript);
+        // Durable destinations: an obligation created in an earlier beacon (a
+        // staked proposer's bond refund, say) must still be payable now, when
+        // that beneficiary's event is no longer referenced.
+        for (Map.Entry<String, String> e : state.payoutScripts.entrySet()) {
+            byte[] script = decodeScript(e.getValue());
+            if (script != null) {
+                payoutScripts.put(e.getKey(), script);
             }
         }
-
         for (Event e : events) {
-            if (!e.authenticated && !ACTION_CREATE.equals(e.action)) {
-                // The beneficiary did not sign anything in the block: an event
-                // must never move value or count a vote under a key it cannot
-                // prove it holds. A `create` moves nothing to the beneficiary,
-                // so it stays admissible for clients that leave it empty.
+            if (e.beneficiary == null || e.payoutScript == null) {
+                continue;
+            }
+            if (hardening) {
+                if (!e.authenticated) {
+                    continue;
+                }
+                state.payoutScripts.putIfAbsent(e.beneficiary, Utils.HEX.encode(e.payoutScript));
+            }
+            payoutScripts.putIfAbsent(e.beneficiary, e.payoutScript);
+        }
+
+        Set<Sha256Hash> ignoredEvents = new HashSet<>();
+        for (Event e : events) {
+            if (hardening && !e.authenticated && !ACTION_CREATE.equals(e.action)) {
+                // The beneficiary did not sign the event transaction: it must
+                // not move value or count a vote under a key it cannot prove it
+                // holds. Its block is also withheld from the result's confirmed
+                // references so its spends are never confirmed either.
+                // A `create` moves nothing to the beneficiary, so it stays
+                // admissible for clients that leave it empty.
+                ignoredEvents.add(e.blockHash);
                 log.warn("prediction contract {}: ignoring unauthenticated event {} for beneficiary {}",
                         shortId(contractid), e.blockHash, e.beneficiary == null ? "<none>" : "present");
                 continue;
@@ -137,7 +162,7 @@ public class PredictionContractExecutor implements ContractExecutor {
                     shortId(contractid), applied, state.initialized, state.status, beneficiaries, payoutTotals, burned);
         }
 
-        Transaction tx = createPayoutTransaction(networkParameters, beaconBlock, payouts, payoutScripts);
+        Transaction tx = createPayoutTransaction(networkParameters, beaconBlock, payouts, payoutScripts, hardening);
         log.info("prediction contract {}: payoutTx outputs={} hash={}", shortId(contractid), tx.getOutputs().size(),
                 tx.getHash().toString().substring(0, 12));
         Set<Sha256Hash> cancelRefs = new HashSet<>();
@@ -149,8 +174,14 @@ public class PredictionContractExecutor implements ContractExecutor {
         cancelRefs.addAll(allRefs);
         cancelRefs.removeAll(eventRefs);
 
+        // An ignored event must not be confirmed: confirmation spends its
+        // inputs, which would destroy collateral without granting shares or a
+        // refund. Withholding it keeps the funds with the sender.
+        Set<Sha256Hash> confirmedRefs = new HashSet<>(referencedBlocks);
+        confirmedRefs.removeAll(ignoredEvents);
+
         ContractExecutionResult result = new ContractExecutionResult(contractid, tx.getHash(), tx,
-                prevResult.getBlockHash(), cancelRefs, eventRefs, now, null, referencedBlocks,
+                prevResult.getBlockHash(), cancelRefs, eventRefs, now, null, confirmedRefs,
                 execChainlength);
         result.setExtraData(state.toBytes());
         return result;
@@ -177,8 +208,8 @@ public class PredictionContractExecutor implements ContractExecutor {
      * re-issuable "collateral" cannot be inflated. Violations abort execution
      * (the beacon rejects the contract result).
      */
-    private void validateVaultTokens(BlockStoreInterface store, PredictionConfig cfg, long chainlength)
-            throws BlockStoreException {
+    static void validateVaultTokens(BlockStoreInterface store, PredictionConfig cfg, long chainlength,
+            boolean hardening) throws BlockStoreException {
         for (String outcome : cfg.outcomeTokenids) {
             Token t = firstToken(store, outcome);
             if (t == null) {
@@ -198,36 +229,56 @@ public class PredictionContractExecutor implements ContractExecutor {
             throw new IllegalStateException("prediction contract " + cfg.contractid + ": collateral token "
                     + cfg.collateralTokenid + " is not whitelisted (native BIG or tokenstop)");
         }
-        enforceCollateralPolicy(store, cfg, chainlength);
+        if (!hardening) {
+            return;
+        }
+        // Settlement pays collateral AND outcome tokens as virtual outputs that
+        // never pass the stablecoin transfer handler. A policy-controlled token
+        // on either side would settle around a pause or a denylist, so such a
+        // market is unsupported (rejected before any settlement is applied).
+        enforceNotPolicyControlled(store, cfg.contractid, "collateral", cfg.collateralTokenid, chainlength);
+        for (String outcome : cfg.outcomeTokenids) {
+            enforceNotPolicyControlled(store, cfg.contractid, "outcome", outcome, chainlength);
+        }
     }
 
     /**
-     * Prediction settlement pays collateral to beneficiaries as virtual outputs
-     * computed inside this executor. Those outputs never pass the stablecoin
-     * transfer handler, so a policy-controlled collateral token would let a
-     * paused token or a denylisted payout destination settle around the policy.
-     * Such collateral is rejected outright until settlement itself is
-     * policy-aware; BIG and non-stablecoin fixed-supply tokens are unaffected.
+     * Pre-execution market validation, so a beacon settlement can reject an
+     * unsupported market before the executor computes anything (and before any
+     * sibling contract is applied).
      */
-    void enforceCollateralPolicy(BlockStoreInterface store, PredictionConfig cfg, long chainlength)
-            throws BlockStoreException {
-        if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(cfg.collateralTokenid)) {
+    public static void validateMarket(BlockStoreInterface store, NetworkParameters networkParameters, String contractid,
+            long chainlength) throws BlockStoreException {
+        Token contract = store.getTokenID(contractid).get(0);
+        PredictionConfig cfg = PredictionConfig.fromToken(contractid, contract);
+        validateVaultTokens(store, cfg, chainlength,
+                networkParameters != null && networkParameters.isHardeningActive(chainlength));
+    }
+
+    private static void enforceNotPolicyControlled(BlockStoreInterface store, String contractid, String role,
+            String tokenid, long chainlength) throws BlockStoreException {
+        if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
             return;
         }
-        Token collateral = firstToken(store, cfg.collateralTokenid);
-        boolean policyControlled = collateral != null && StablecoinPolicySupport.isStablecoinToken(collateral);
+        Token token = firstToken(store, tokenid);
+        boolean policyControlled = token != null && StablecoinPolicySupport.isStablecoinToken(token);
         if (!policyControlled) {
-            policyControlled = StablecoinPolicySupport.activePolicy(store, cfg.collateralTokenid,
+            policyControlled = StablecoinPolicySupport.activePolicy(store, tokenid,
                     chainlength - StablecoinPolicySupport.policyDelay()) != null;
         }
         if (policyControlled) {
-            throw new IllegalStateException("prediction contract " + cfg.contractid + ": stablecoin collateral "
-                    + cfg.collateralTokenid + " is not supported (virtual settlement payouts cannot enforce the "
-                    + "stablecoin policy)");
+            throw new IllegalStateException("prediction contract " + contractid + ": stablecoin " + role + " token "
+                    + tokenid + " is not supported (virtual settlement payouts cannot enforce the stablecoin policy)");
         }
     }
 
-    private boolean isCollateralAllowed(BlockStoreInterface store, String collateralTokenid) throws BlockStoreException {
+    void enforceCollateralPolicy(BlockStoreInterface store, PredictionConfig cfg, long chainlength)
+            throws BlockStoreException {
+        enforceNotPolicyControlled(store, cfg.contractid, "collateral", cfg.collateralTokenid, chainlength);
+    }
+
+    private static boolean isCollateralAllowed(BlockStoreInterface store, String collateralTokenid)
+            throws BlockStoreException {
         if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(collateralTokenid)) {
             return true;
         }
@@ -241,8 +292,8 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     private List<Event> collect(ContractConnectSupport support, BlockStoreInterface store,
-            Set<Sha256Hash> referencedBlocks, PredictionConfig cfg, NetworkParameters networkParameters)
-            throws BlockStoreException {
+            Set<Sha256Hash> referencedBlocks, PredictionConfig cfg, NetworkParameters networkParameters,
+            boolean hardening) throws BlockStoreException {
         List<Event> events = new ArrayList<>();
         Set<Sha256Hash> cancelled = new HashSet<>();
         for (Sha256Hash h : referencedBlocks) {
@@ -273,7 +324,10 @@ public class PredictionContractExecutor implements ContractExecutor {
             e.action = action.optString("action", "");
             e.outcome = action.optString("outcome", "");
             e.blockTimeSec = b.getTimeSeconds();
-            fillBurns(e, b, store, cfg, networkParameters);
+            fillBurns(e, b, store, cfg, hardening);
+            if (hardening) {
+                authenticate(e, b, store, networkParameters);
+            }
             events.add(e);
         }
         events.sort(Comparator
@@ -292,11 +346,12 @@ public class PredictionContractExecutor implements ContractExecutor {
     /**
      * Net amount of each token destroyed by the block (inputs minus outputs),
      * mirroring the burn counting used by the EVM deposit path. Fills the
-     * event's collateral burn, per-outcome burn map, and — while walking the
-     * inputs — binds the event's beneficiary to a key that actually signed it.
+     * event's collateral burn and per-outcome burn map. In legacy mode it also
+     * attributes the first spent output as the payout target, preserving the
+     * pre-hardening result.
      */
-    void fillBurns(Event e, Block b, BlockStoreInterface store, PredictionConfig cfg,
-            NetworkParameters networkParameters) throws BlockStoreException {
+    void fillBurns(Event e, Block b, BlockStoreInterface store, PredictionConfig cfg, boolean hardening)
+            throws BlockStoreException {
         BigInteger collateral = BigInteger.ZERO;
         Map<String, BigInteger> burns = new TreeMap<>();
         for (Transaction tx : b.getTransactions()) {
@@ -307,16 +362,8 @@ public class PredictionContractExecutor implements ContractExecutor {
                 if (prevOut == null) {
                     throw new IllegalStateException("event spends non-existent output " + in.getOutpoint());
                 }
-                // The beneficiary in the event payload is just metadata. Bind it
-                // to an input key so a voter/winner identity cannot be borrowed,
-                // and remember the script THAT key spent: a payout must go to
-                // the signer's own output, never to whichever input (possibly a
-                // fee payer's) happens to come first.
-                if (!e.authenticated && signedBy(in.getScriptSig(), e.beneficiary, networkParameters)) {
-                    e.authenticated = true;
-                    if (e.payoutScript == null && prevOut.getScript() != null) {
-                        e.payoutScript = prevOut.getScript().getProgram();
-                    }
+                if (!hardening && e.payoutScript == null && prevOut.getScript() != null) {
+                    e.payoutScript = prevOut.getScript().getProgram();
                 }
                 BigInteger v = prevOut.getValue().getValue();
                 String tok = Utils.HEX.encode(prevOut.getValue().getTokenid());
@@ -336,20 +383,54 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     /**
-     * True when {@code scriptSig} proves possession of {@code beneficiary}: the
-     * input carries the spender's PQ public key, and its derived PQ address
-     * (the same hex form the wallet writes into {@code ContractEventInfo})
-     * equals the claimed beneficiary.
+     * Binds an event to the key that authorized the transaction carrying its
+     * payload (transaction zero).
+     *
+     * <p>The public key a scriptSig names is not proof by itself: the signature
+     * must verify against the output being spent, and it must be in the event
+     * transaction — not merely somewhere in the block. The payout destination
+     * is then derived from that verified key, so a fee payer's input can never
+     * become the beneficiary's payout target.</p>
      */
-    private static boolean signedBy(Script scriptSig, String beneficiary, NetworkParameters networkParameters) {
-        if (scriptSig == null || beneficiary == null || beneficiary.isEmpty()) {
-            return false;
+    void authenticate(Event e, Block b, BlockStoreInterface store, NetworkParameters networkParameters)
+            throws BlockStoreException {        e.authenticated = false;
+        e.payoutScript = null;
+        if (b.getTransactions().isEmpty() || e.beneficiary == null || e.beneficiary.isEmpty()) {
+            return;
         }
-        try {
-            PQKey key = PQKey.fromPublicOnly(scriptSig.getPubKey());
-            return beneficiary.equalsIgnoreCase(key.toAddress(networkParameters).toHex());
-        } catch (Exception ex) {
-            return false;
+        Transaction eventTx = b.getTransactions().get(0);
+        if (eventTx.isCoinBase()) {
+            return;
+        }
+        List<TransactionInput> inputs = eventTx.getInputs();
+        for (int index = 0; index < inputs.size(); index++) {
+            TransactionInput in = inputs.get(index);
+            if (in.getOutpoint() == null) {
+                continue;
+            }
+            var prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
+                    in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+            if (prevOut == null || prevOut.getScript() == null || in.getScriptSig() == null) {
+                continue;
+            }
+            try {
+                // Consensus signature check against the exact output spent.
+                in.getScriptSig().correctlySpends(eventTx, index, prevOut.getScript(), Script.ALL_VERIFY_FLAGS);
+            } catch (Exception ex) {
+                continue;
+            }
+            PQKey key;
+            try {
+                key = PQKey.fromPublicOnly(in.getScriptSig().getPubKey());
+            } catch (Exception ex) {
+                continue;
+            }
+            if (!e.beneficiary.equalsIgnoreCase(key.toAddress(networkParameters).toHex())) {
+                continue;
+            }
+            e.authenticated = true;
+            e.payoutScript = ScriptBuilder.createOutputScript(key).getProgram();
+            return;
         }
     }
 
@@ -659,8 +740,9 @@ public class PredictionContractExecutor implements ContractExecutor {
         payouts.computeIfAbsent(beneficiary, k -> new TreeMap<>()).merge(tokenid, amount, BigInteger::add);
     }
 
-    private Transaction createPayoutTransaction(NetworkParameters networkParameters, Block block,
-            TreeMap<String, TreeMap<String, BigInteger>> payouts, Map<String, byte[]> payoutScripts) {
+    Transaction createPayoutTransaction(NetworkParameters networkParameters, Block block,
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, Map<String, byte[]> payoutScripts,
+            boolean requireDestinations) {
         Transaction tx = new Transaction(networkParameters);
         for (Map.Entry<String, TreeMap<String, BigInteger>> payout : payouts.entrySet()) {
             String beneficiary = payout.getKey();
@@ -668,8 +750,8 @@ public class PredictionContractExecutor implements ContractExecutor {
             for (Map.Entry<String, BigInteger> tokenProceeds : payout.getValue().entrySet()) {
                 Coin value = new Coin(tokenProceeds.getValue(), tokenProceeds.getKey());
                 // A PQ beneficiary's address is a 35-byte PQAddress hex, not base58, and the
-                // output script cannot be derived from it (it commits to hash160(prefixedPubkey)).
-                // Pay to the script the beneficiary actually spent in its own event instead.
+                // output script cannot be derived from it (it commits to sha256(KeyBundle)).
+                // Pay to the destination recorded for that authenticated key instead.
                 if (script != null) {
                     tx.addOutput(value, new Script(script));
                     continue;
@@ -677,6 +759,14 @@ public class PredictionContractExecutor implements ContractExecutor {
                 try {
                     tx.addOutput(value, Address.fromBase58(networkParameters, beneficiary));
                 } catch (Exception ex) {
+                    if (requireDestinations) {
+                        // A settlement that silently omits an output destroys the
+                        // beneficiary's value. Fail so the beacon settlement is
+                        // retried/rejected instead of finalizing a short payout.
+                        throw new IllegalStateException("prediction contract settlement: no payout destination for "
+                                + "beneficiary of token " + tokenProceeds.getKey() + " (amount "
+                                + tokenProceeds.getValue() + ")");
+                    }
                     log.warn("prediction contract: no payout target for beneficiary {} token {} amount {} - skipped",
                             beneficiary, tokenProceeds.getKey(), tokenProceeds.getValue());
                 }
@@ -687,6 +777,17 @@ public class PredictionContractExecutor implements ContractExecutor {
         tx.addInput(input);
         tx.setMemo(new MemoInfo("contractExecution"));
         return tx;
+    }
+
+    private static byte[] decodeScript(String hex) {
+        if (hex == null || hex.isEmpty()) {
+            return null;
+        }
+        try {
+            return Utils.HEX.decode(hex);
+        } catch (RuntimeException ex) {
+            return null;
+        }
     }
 
     static final class Event {

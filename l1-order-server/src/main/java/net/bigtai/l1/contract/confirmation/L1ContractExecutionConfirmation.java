@@ -1,6 +1,7 @@
 package net.bigtai.l1.contract.confirmation;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,7 @@ import net.bigtai.server.service.base.ServiceBaseConnect;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.server.service.base.handler.ContractExecutionExtension;
 import net.bigtai.l1.contract.executor.ContractExecutorRegistry;
+import net.bigtai.l1.prediction.contract.PredictionContractExecutor;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -219,11 +221,30 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 byContract.computeIfAbsent(contractid, k -> new TreeSet<>()).add(h);
             }
             long chainlength = blockWrap.getBlockEvaluation().getChainlength();
+
+            // Phase 1: reject unsupported markets before any settlement is
+            // computed, then execute every supported contract without touching
+            // the store. A failure here aborts the whole beacon settlement
+            // before any write, so sibling contracts are never left half
+            // applied because of an earlier contract's exception.
+            List<PendingPrediction> pending = new ArrayList<>();
             for (Map.Entry<String, Set<Sha256Hash>> e : byContract.entrySet()) {
                 String contractid = e.getKey();
                 Token contract = store.getTokenID(contractid).get(0);
                 String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
                 if (classname == null || ContractExecutorRegistry.getExact(classname).isEmpty()) continue;
+                if (PredictionContractExecutor.CLASSNAME.equals(classname)) {
+                    try {
+                        PredictionContractExecutor.validateMarket(store, base.getNetworkParameters(), contractid,
+                                chainlength);
+                    } catch (Exception unsupported) {
+                        // Unsupported market: leave it (and its events) unsettled
+                        // rather than aborting unrelated contracts in this beacon.
+                        logger.warn("prediction contract {} rejected before execution: {}", contractid,
+                                unsupported.getMessage());
+                        continue;
+                    }
+                }
                 Contractresult lastConfirmed = ContractBlockStore.of(store).getMaxConfirmedContractresult(contractid);
                 Contractresult prev = lastConfirmed == null ? Contractresult.firstContractresult() : lastConfirmed;
                 ContractExecutionResult result = ContractExecutorRegistry.getExact(classname)
@@ -238,22 +259,40 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                         })
                         .orElse(null);
                 if (result == null) continue;
-                for (Sha256Hash ref : result.getReferencedBlocks()) {
+                pending.add(new PendingPrediction(contractid, result));
+            }
+
+            // Phase 2: persist. Execution already succeeded for every contract
+            // in this beacon, so no partial settlement results from a rejected
+            // market; a storage failure aborts before later contracts are
+            // applied and the beacon is retried from the same checkpoint.
+            for (PendingPrediction p : pending) {
+                for (Sha256Hash ref : p.result.getReferencedBlocks()) {
                     Block refBlock = base.getBlock(ref, store);
                     confirmContractEventTransaction(base, refBlock, true, chainlength, store);
                 }
-                Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), contractid);
-                ContractBlockStore.of(store).insertContractResult(result, resultKey);
+                Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), p.contractid);
+                ContractBlockStore.of(store).insertContractResult(p.result, resultKey);
                 ContractBlockStore.of(store).updateContractresultChainlength(resultKey, chainlength);
                 ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, true);
-                if (!result.getOutputTx().getOutputs().isEmpty()) {
-                    base.confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), store);
-                    base.connectVirtualUTXOs(blockWrap.getBlock(), List.of(result.getOutputTx()), store);
+                if (!p.result.getOutputTx().getOutputs().isEmpty()) {
+                    base.confirmTransaction(blockWrap.getBlock(), true, p.result.getOutputTx(), store);
+                    base.connectVirtualUTXOs(blockWrap.getBlock(), List.of(p.result.getOutputTx()), store);
                 }
-                ContractBlockStore.of(store).updateContractResultSpent(result.getPrevblockhash(), resultKey, true);
+                ContractBlockStore.of(store).updateContractResultSpent(p.result.getPrevblockhash(), resultKey, true);
             }
         } catch (Exception e) {
             logger.error("Failed to verify prediction contract execution", e);
+        }
+    }
+
+    private static final class PendingPrediction {
+        final String contractid;
+        final ContractExecutionResult result;
+
+        PendingPrediction(String contractid, ContractExecutionResult result) {
+            this.contractid = contractid;
+            this.result = result;
         }
     }
 
