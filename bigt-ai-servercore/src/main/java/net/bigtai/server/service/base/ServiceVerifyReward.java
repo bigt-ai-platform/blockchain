@@ -421,8 +421,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				net.bigtai.server.service.base.ServiceBaseConfirmation.loadLatestSweep());
 
 		// Find conflicts in the dependency set.
-		// Bounded per cycle: parse/confirm at most MAX_CONFIRM_PER_CYCLE
-		// referenced blocks (oldest first). Under sustained overload the
+		// Bounded per cycle: parse/confirm at most MAX_PER_CYCLE
+		// referenced blocks. Under sustained overload the
 		// unconfirmed backlog — and therefore each beacon's reference list —
 		// grows without limit; materializing ALL referenced blocks as parsed
 		// objects here made peak memory O(lag) and OOM'd the node. Skipped
@@ -430,9 +430,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// sweeps all still-unconfirmed blocks into its own reference set
 		// (SlotService.addAllUnconfirmedBlocks), so nothing is orphaned.
 		HashSet<BlockWrap> allApprovedNewBlocks = new HashSet<>();
-		// Deterministic settlement set, shared with the order matcher: a bounded
-		// subset ordered by chainlength then hash, never by local arrival time.
-		for (Sha256Hash hash : SettlementReferences.select(referrencedBlocks, store)) {
+		// ORDER chains settle a deterministic bounded subset (shared with the
+		// matcher and virtual payout generation). A chain with no ORDER
+		// settlement seam keeps the historical L0 selection unchanged: an L1
+		// rule must not decide which ordinary L0 blocks confirm.
+		final boolean orderSettlement = net.bigtai.server.service.base.handler.OrderConfirmationExtensionRegistry
+				.get().isPresent();
+		final List<Sha256Hash> settlementReferences = orderSettlement
+				? SettlementReferences.select(referrencedBlocks)
+				: SettlementReferences.selectOldest(referrencedBlocks, store);
+		for (Sha256Hash hash : settlementReferences) {
 			BlockWrap blockWrap = getBlockWrap(hash, store);
 			if (blockWrap != null) {
 				allApprovedNewBlocks.add(blockWrap);

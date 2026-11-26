@@ -1,0 +1,184 @@
+package net.bigtai.server.service.base;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockEvaluation;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.OrderCancelInfo;
+import net.bigtai.core.OrderOpenInfo;
+import net.bigtai.core.OrderRecord;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Side;
+import net.bigtai.core.Transaction;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
+import net.bigtai.server.core.BlockWrap;
+import net.bigtai.store.BlockStoreInterface;
+
+/**
+ * A referenced order-open block is only new work the first time it is
+ * referenced. Confirmation may drop an already-confirmed block after its
+ * spent-input check while the matcher still sees it in the reference set, so
+ * the matcher must not re-add the original record (which would credit an order
+ * twice or resurrect a stale book).
+ */
+class OrderSettlementAdmissionTest {
+
+    private final NetworkParameters params = new TestParams();
+    private static final String BIG = NetworkParameters.BIGT_AI_TOKENID_STRING;
+
+    private class TestService extends ServiceBaseOrder {
+        BlockWrap wrap;
+
+        TestService() {
+            super(null, params, null, null);
+        }
+
+        @Override
+        public BlockWrap getBlockWrap(Sha256Hash hash, BlockStoreInterface store) {
+            return wrap;
+        }
+
+        @Override
+        protected void connectTypeSpecificUTXOs(Block block, BlockStoreInterface store) {
+        }
+
+        @Override
+        protected void connectUTXOs(Block block, BlockStoreInterface store) {
+        }
+
+        @Override
+        protected void connectUTXOs(Block block, List<Transaction> transactions, BlockStoreInterface store) {
+        }
+
+        @Override
+        public void calculateBlockOrderMatchingResult(Block block, BlockStoreInterface store) {
+        }
+    }
+
+    private Block orderOpenBlock() {
+        return orderOpenBlock("");
+    }
+
+    private Block orderOpenBlock(String marker) {
+        OrderOpenInfo info = new OrderOpenInfo(BigInteger.TEN, BIG, new byte[] { 1 }, 2_000_000L, 1_000_000L,
+                Side.BUY, "beneficiary", BIG, BigInteger.ONE, BigInteger.TEN, BIG);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("OrderOpen");
+        tx.setData(info.toByteArray());
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        block.addTransaction(tx);
+        if (!marker.isEmpty()) {
+            Transaction unique = new Transaction(params);
+            unique.setData(marker.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            block.addTransaction(unique);
+        }
+        return block;
+    }
+
+    private OrderRecord record(Block block, boolean spent) {
+        return new OrderRecord(block.getHash(), Sha256Hash.ZERO_HASH, BigInteger.TEN, BIG, false, spent, null,
+                BigInteger.TEN, BIG, new byte[] { 1 }, 2_000_000L, 1_000_000L, Side.BUY.name(), "beneficiary", BIG,
+                BigInteger.ONE, 2);
+    }
+
+    private TestService service(Block block) {
+        TestService service = new TestService();
+        service.wrap = new BlockWrap(block, BlockEvaluation.build(block.getHash(), 0, -1, 0, 0, 0, false), params);
+        return service;
+    }
+
+    private void collect(TestService service, Block block, BlockStoreInterface store, Set<Sha256Hash> live,
+            Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpent) throws Exception {
+        service.collectOrdersWithCancel(block, Set.of(block.getHash()), new ArrayList<OrderCancelInfo>(), newOrders,
+                toBeSpent, store, true, 10, true, live);
+    }
+
+    @Test
+    void aCarriedOrderIsNotReAdmittedAsNew() throws Exception {
+        Block block = orderOpenBlock();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+
+        Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
+        Set<OrderRecord> toBeSpent = new HashSet<>();
+        collect(service(block), block, store, Set.of(block.getHash()), newOrders, toBeSpent);
+
+        assertTrue(newOrders.isEmpty(), "an order already resting must not be re-added");
+        assertTrue(toBeSpent.isEmpty());
+        verify(store, never()).getOrder(any(), any());
+    }
+
+    @Test
+    void aSpentOrderIsNotMatchedAgain() throws Exception {
+        Block block = orderOpenBlock();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getOrder(block.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(record(block, true));
+
+        Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
+        Set<OrderRecord> toBeSpent = new HashSet<>();
+        collect(service(block), block, store, Set.of(), newOrders, toBeSpent);
+
+        assertTrue(newOrders.isEmpty(), "a matched/refunded order must not be credited twice");
+        assertTrue(toBeSpent.isEmpty());
+    }
+
+    @Test
+    void aBeaconWithAnOldAndAFreshOrderAdmitsOnlyTheFreshOne() throws Exception {
+        Block oldBlock = orderOpenBlock("old");
+        Block freshBlock = orderOpenBlock("fresh");
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getOrder(oldBlock.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(record(oldBlock, true));
+        OrderRecord fresh = record(freshBlock, false);
+        when(store.getOrder(freshBlock.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(fresh);
+
+        // getBlockWrap is called per hash; return the matching block.
+        TestService multi = new TestService() {
+            @Override
+            public BlockWrap getBlockWrap(Sha256Hash hash, BlockStoreInterface s) {
+                Block block = oldBlock.getHash().equals(hash) ? oldBlock : freshBlock;
+                return new BlockWrap(block, BlockEvaluation.build(hash, 0, -1, 0, 0, 0, false), params);
+            }
+        };
+
+        Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
+        Set<OrderRecord> toBeSpent = new HashSet<>();
+        multi.collectOrdersWithCancel(null, Set.of(oldBlock.getHash(), freshBlock.getHash()),
+                new ArrayList<OrderCancelInfo>(), newOrders, toBeSpent, store, true, 10, true, Set.of());
+
+        assertEquals(Set.of(freshBlock.getHash()), newOrders.keySet(), "the old order is not credited again");
+        assertEquals(Set.of(fresh), toBeSpent);
+    }
+
+    @Test
+    void aFreshOrderIsAdmitted() throws Exception {
+        Block block = orderOpenBlock();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        OrderRecord fresh = record(block, false);
+        when(store.getOrder(block.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(fresh);
+
+        Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
+        Set<OrderRecord> toBeSpent = new HashSet<>();
+        collect(service(block), block, store, Set.of(), newOrders, toBeSpent);
+
+        assertEquals(Set.of(block.getHash()), newOrders.keySet());
+        assertEquals(Set.of(fresh), toBeSpent);
+    }
+}

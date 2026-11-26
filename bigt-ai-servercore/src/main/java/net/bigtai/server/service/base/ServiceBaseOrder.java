@@ -159,9 +159,16 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 		// Get previous order matching block
 		Sha256Hash prevHash = rewardInfo.getPrevRewardHash();
-		// Settle the same bounded, deterministic subset the confirmation confirms.
-		Set<Sha256Hash> collectedBlocks = new java.util.LinkedHashSet<>(
-				SettlementReferences.select(rewardInfo.getBlocks(), blockStore));
+		// Settle the same bounded, deterministic subset the confirmation
+		// confirms, and the same one virtual payout generation used. A chain
+		// with no ORDER settlement seam keeps the full reference set, exactly
+		// as before the L1 rule existed.
+		Set<Sha256Hash> collectedBlocks;
+		if (net.bigtai.server.service.base.handler.OrderConfirmationExtensionRegistry.get().isPresent()) {
+			collectedBlocks = new java.util.LinkedHashSet<>(SettlementReferences.select(rewardInfo.getBlocks()));
+		} else {
+			collectedBlocks = rewardInfo.getBlocks();
+		}
 		final Block prevMatchingBlock = getBlock(prevHash, blockStore);
 
 		// Deterministic randomization
@@ -195,7 +202,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			toBeSpentOrders.add(OrderRecord.cloneOrderRecord(r));
 		}
 		collectOrdersWithCancel(block, collectedBlocks, cancels, sortedNewOrders, toBeSpentOrders, blockStore,
-				moneyFormat, policyLimit, hardenedPayout);
+				moneyFormat, policyLimit, hardenedPayout, remainingOrders.keySet());
 		// sort order for execute in deterministic randomness
 		Map<Sha256Hash, OrderRecord> sortedOldOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
@@ -289,12 +296,28 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 	protected void collectOrdersWithCancel(Block block, Set<Sha256Hash> collectedBlocks, List<OrderCancelInfo> cancels,
 			Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpentOrders, BlockStoreInterface blockStore,
-			boolean moneyFormat, long policyLimit, boolean hardenedPayout) throws BlockStoreException {
+			boolean moneyFormat, long policyLimit, boolean hardenedPayout, Set<Sha256Hash> liveOrderBlocks)
+			throws BlockStoreException {
 		for (Sha256Hash bHash : collectedBlocks) {
 			BlockWrap b = getBlockWrap(bHash, blockStore);
 			if (b == null)
 				throw new MissingDependencyException();
 			if (b.getBlock().getBlockType() == BlockType.BLOCKTYPE_ORDER_OPEN) {
+				// A previously settled order must never be processed as new.
+				// Confirmation may remove an already-confirmed block after its
+				// spent-input check while the matcher still sees it in the
+				// reference set; re-reading the ORIGINAL record here would add
+				// a stale (or already paid) order back to newOrders and
+				// toBeSpentOrders. Two independent facts identify that case,
+				// and both are stable across confirmation of this beacon's
+				// references (only the beacon's own matching writes them):
+				//   - the order is still resting, so it is already carried by
+				//     the previous beacon (liveOrderBlocks);
+				//   - the order was matched/refunded, so its original row is
+				//     spent.
+				if (liveOrderBlocks.contains(b.getBlock().getHash())) {
+					continue;
+				}
 				// Admission eligibility BEFORE the order enters either
 				// collection: a vetoed open must not be carried into the next
 				// beacon (where a later policy change could match or refund it).
@@ -309,7 +332,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 					connectTypeSpecificUTXOs(b.getBlock(), blockStore);
 					order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
 				}
-				if (order != null && orderFormatEligible(order, moneyFormat, blockStore)) {
+				if (order != null && !order.isSpent() && orderFormatEligible(order, moneyFormat, blockStore)) {
 					newOrders.put(b.getBlock().getHash(), OrderRecord.cloneOrderRecord(order));
 					toBeSpentOrders.add(order);
 				}

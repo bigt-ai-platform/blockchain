@@ -56,13 +56,30 @@ was removed with the order and lost — independently of rounding.
 
 ## Deterministic settlement set
 
-A beacon settles at most 40 referenced blocks, selected by chain data only
-(evaluation chainlength, then block hash — never local insertion time).
-`SettlementReferences.select` is called by **both** `ServiceVerifyReward`
-(what confirmation confirms) and `ServiceBaseOrder` (what the matcher sees), so
-an order can no longer be matched and paid while its funding block sits outside
-the confirmed subset, and two nodes with different arrival order settle the
-same set.
+A beacon settles at most 40 referenced blocks. On an ORDER chain they are
+selected by **block hash only** — a pure function of the immutable reward
+payload, with no store argument, no mutable evaluation row and no per-comparison
+database query. `SettlementReferences.select` is called by **both**
+`ServiceVerifyReward` (what confirmation confirms) and `ServiceBaseOrder` (what
+the matcher and virtual payout generation see), so an order can no longer be
+matched and paid while its funding block sits outside the confirmed subset, and
+two nodes with different arrival order settle the same set. If a required read
+were needed, the beacon is retried rather than ranked differently; this selector
+removes that read entirely.
+
+L0 is unchanged: with no `OrderConfirmationExtension` registered,
+`SettlementReferences.selectOldest` keeps the historical insertion-time order,
+and the matcher keeps the full reference set. An L1-behaviour change therefore
+cannot decide which ordinary L0 blocks confirm.
+
+Confirmation can still drop a block already confirmed by an earlier reward after
+its spent-input check. The matcher applies the equivalent final decision at the
+order level: a referenced order-open block is never re-admitted if its order is
+already resting (carried by the previous beacon) or its original row is already
+spent. That is the only removal confirmation performs here — fresh blocks
+(chainlength <= 0) stay — and both facts are written only by a beacon's own
+matching, so they are identical during virtual payout generation and during
+confirmation.
 
 ## Admission and surviving orders
 
@@ -152,9 +169,14 @@ could throw even though the trade itself was representable.
   in a **sibling transaction with a clean transaction zero**, and a paused target
   token that never moves, accepts a clean governed pair, and shows payout
   eligibility needs no block;
-- `SettlementReferencesTest` proves the subset is bounded to the confirmation
-  limit, independent of input iteration order, and ordered by chainlength then
-  hash;
+- `SettlementReferencesTest` proves the subset is bounded to 40, independent of
+  input iteration order, that exactly the 40 smallest hashes settle while the
+  41st waits, that repeated selection yields the same payout inputs, and that
+  the L0 insertion-time path is still different and intact;
+- `OrderSettlementAdmissionTest` proves a beacon referencing both an already
+  settled order and a fresh one admits only the fresh order, an already resting
+  order is never re-read or re-added, a spent order is not credited twice, and a
+  genuinely new order is admitted;
 - full validation rejects a zero offer independently of the fee/rounding path;
 - accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
   bound;
