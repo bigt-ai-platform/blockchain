@@ -12,6 +12,7 @@ import net.bigtai.core.KeyValue;
 import net.bigtai.core.MultiSignAddress;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StablecoinPolicy;
+import net.bigtai.core.StablecoinPolicyMode;
 import net.bigtai.core.Token;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UserData;
@@ -165,13 +166,20 @@ public final class StablecoinPolicySupport {
 
     /**
      * Number of blocks a confirmed policy waits before it binds transfers.
-     * Default 1 so a policy and a transfer confirmed in the same beacon do not
-     * race on insertion order. Production should set this at least to the
-     * finality depth; the system property keeps testnets configurable.
+     * Fixed at 1 so a policy and a transfer confirmed in the same beacon do
+     * not race on insertion order.
+     *
+     * <p>This is a consensus constant, not a tuning knob: when it was a JVM
+     * system property two validators with different {@code -D} values computed
+     * different policy-in-force heights for the same beacon. Changing it is a
+     * coordinated chain upgrade (a new release), never an operator setting.</p>
      */
     public static int policyDelay() {
-        return Math.max(0, Integer.getInteger("bigtangle.stablecoin.policyDelay", 1));
+        return POLICY_DELAY_BLOCKS;
     }
+
+    /** Consensus constant for {@link #policyDelay()} — see its contract. */
+    public static final int POLICY_DELAY_BLOCKS = 1;
 
     /** A policy together with the confirmation position that makes it binding. */
     public static final class ActivePolicy {
@@ -304,6 +312,45 @@ public final class StablecoinPolicySupport {
             }
         }
         return valid >= token.getSignnumber();
+    }
+
+    /**
+     * Policy verdict for one payout destination that may have more than one
+     * literal string encoding. A PQ key exposes both the address derived from
+     * its output script and the hex serialization of {@code PQAddress}
+     * ({@code toBase58()} returns hex for that type), while a policy hashes
+     * literal strings, so a list can contain either form.
+     *
+     * <p>Before the hardening gate the first eligible encoding won, which let a
+     * denylist rejection on one form be overridden by the other even though the
+     * payout still went to the rejected script. Hardened, a denial on any
+     * encoding of the same key is final under a denylist; an allowlist is
+     * satisfied by any listed encoding. No derivable encoding is ineligible.</p>
+     */
+    public static boolean payoutEligible(StablecoinPolicy policy, java.util.List<String> addressForms,
+            boolean hardened) {
+        if (policy == null || addressForms == null || addressForms.isEmpty()) {
+            return false;
+        }
+        java.util.List<byte[]> hashes = new java.util.ArrayList<>(addressForms.size());
+        for (String address : addressForms) {
+            byte[] hash = addressHash(address);
+            if (hash != null) {
+                hashes.add(hash);
+            }
+        }
+        if (hashes.isEmpty()) {
+            return false;
+        }
+        boolean anyEligible = false;
+        for (byte[] hash : hashes) {
+            if (policy.isEligible(hash)) {
+                anyEligible = true;
+            } else if (hardened && policy.getModeEnum() == StablecoinPolicyMode.DENYLIST) {
+                return false;
+            }
+        }
+        return anyEligible;
     }
 
     public static byte[] addressHash(String address) {

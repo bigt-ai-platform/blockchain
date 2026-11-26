@@ -186,16 +186,29 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		cancelOrderstoCancelled(cancels, remainingOrders, cancelledOrders);
 
 		long policyLimit = rewardInfo.getChainlength() - StablecoinPolicySupport.policyDelay();
+		final boolean hardenedPayout = hardenedPayoutActive(rewardInfo.getChainlength());
 		// A blocked/paused beneficiary must not be refunded either. Dropping the
 		// cancel keeps the order (and its funds) locked until the address is
 		// unblocked; paying it would move value through the policy.
-		cancelledOrders.removeIf(o -> {
-			try {
-				return !stablecoinOrderEligible(o, policyLimit, blockStore);
-			} catch (BlockStoreException e) {
-				return true; // fail closed: keep the order locked
+		for (Iterator<OrderRecord> it = cancelledOrders.iterator(); it.hasNext();) {
+			OrderRecord o = it.next();
+			boolean eligible;
+			if (hardenedPayout) {
+				// A store error must abort the whole calculation: treating it as
+				// "eligible" pays a refund that a validator whose read succeeded
+				// omits, which splits consensus on the virtual transaction, not
+				// just on a log line.
+				eligible = stablecoinOrderEligible(o, policyLimit, blockStore, true);
+			} else {
+				try {
+					eligible = stablecoinOrderEligible(o, policyLimit, blockStore, false);
+				} catch (BlockStoreException e) {
+					eligible = true; // pre-hardening behaviour
+				}
 			}
-		});
+			if (!eligible)
+				it.remove();
+		}
 
 		// Remove the now cancelled orders from rest of orders
 		for (OrderRecord c : cancelledOrders) {
@@ -216,21 +229,21 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		// Add old orders first without not valid yet
 		for (OrderRecord o : sortedOldOrders.values()) {
 			if (o.isValidYet(block.getTimeSeconds()) && o.isValidYet(prevMatchingBlock.getTimeSeconds())
-					&& stablecoinOrderEligible(o, policyLimit, blockStore))
+					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
 		// Now orders not valid before but valid now
 		for (OrderRecord o : sortedOldOrders.values()) {
 			if (o.isValidYet(block.getTimeSeconds()) && !o.isValidYet(prevMatchingBlock.getTimeSeconds())
-					&& stablecoinOrderEligible(o, policyLimit, blockStore))
+					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
 		// Now new orders that are valid yet
 		for (OrderRecord o : sortedNewOrders.values()) {
 			if (o.isValidYet(block.getTimeSeconds())
-					&& stablecoinOrderEligible(o, policyLimit, blockStore))
+					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
@@ -318,13 +331,31 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	}
 
 	/**
+	 * Chainlength from which the hardened stablecoin payout rules bind:
+	 * <ul>
+	 *   <li>a denylist rejection is final — no alternative encoding of the same
+	 *       key may turn it back into an approval;</li>
+	 *   <li>a store error aborts the matching calculation instead of choosing a
+	 *       payout, so a transient read failure cannot split validators.</li>
+	 * </ul>
+	 * Consensus rule: every validator must ship the same value. Set it to the
+	 * agreed upgrade chainlength before releasing against a live chain; nodes
+	 * that skipped the release keep the pre-activation behaviour below it.
+	 */
+	public static final long HARDENED_PAYOUT_ACTIVATION_CHAINLENGTH = 0L;
+
+	private static boolean hardenedPayoutActive(long chainlength) {
+		return chainlength >= HARDENED_PAYOUT_ACTIVATION_CHAINLENGTH;
+	}
+
+	/**
 	 * True when the order's beneficiary is eligible for both sides' tokens
 	 * under the policy in force at the beacon's chainlength (non-BIG tokens
 	 * only). Ineligible or paused orders are kept out of the order book, so
 	 * their funds stay locked in the order instead of being paid or burned.
 	 */
 	private boolean stablecoinOrderEligible(OrderRecord order, long policyLimit,
-			BlockStoreInterface blockStore) throws BlockStoreException {
+			BlockStoreInterface blockStore, boolean hardenedPayout) throws BlockStoreException {
 		if (order.getBeneficiaryPubKey() == null) {
 			return true;
 		}
@@ -337,29 +368,44 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			if (active == null) {
 				continue;
 			}
-			if (active.policy.isPaused() || !payoutEligible(active.policy, order.getBeneficiaryPubKey())) {
+			if (active.policy.isPaused() || !payoutEligible(active.policy, order.getBeneficiaryPubKey(), hardenedPayout)) {
 				return false;
 			}
 		}
 		return true;
 	}
 
-	private boolean payoutEligible(StablecoinPolicy policy, byte[] pubkey) {
+	/**
+	 * Policy verdict for the exact output {@link #createOrderPayoutTransaction}
+	 * builds from this key.
+	 *
+	 * <p>A PQ key has two literal string encodings: the address derived from the
+	 * payout script and the hex serialization of {@code PQAddress}
+	 * ({@code toBase58()} returns hex for that type). Policies hash literal
+	 * strings, so a denylist can contain either form. Before the hardening gate
+	 * a rejection on the first form was retried with the second and the second
+	 * verdict won — a listed address could be paid anyway. Hardened mode makes a
+	 * rejection final: under a denylist the key is ineligible when <em>either</em>
+	 * encoding is listed; under an allowlist it is eligible when either is
+	 * listed (the historical permissive behaviour).</p>
+	 */
+	private boolean payoutEligible(StablecoinPolicy policy, byte[] pubkey, boolean hardenedPayout) {
+		List<String> forms = new ArrayList<>(2);
 		try {
 			Script script = ScriptBuilder.createOutputScript(PQKey.fromPublicOnly(pubkey));
 			Address address = script.getToAddress(networkParameters);
-			if (address != null && policy.isEligible(StablecoinPolicySupport.addressHash(address.toBase58()))) {
-				return true;
+			if (address != null) {
+				forms.add(address.toBase58());
 			}
 		} catch (Exception e) {
-			// fall through to the PQ address form
+			// Not a pay-to-address script; the PQ encoding is still checked.
 		}
 		try {
-			String pqAddress = PQKey.fromPublicOnly(pubkey).toAddress(networkParameters).toBase58();
-			return policy.isEligible(StablecoinPolicySupport.addressHash(pqAddress));
+			forms.add(PQKey.fromPublicOnly(pubkey).toAddress(networkParameters).toBase58());
 		} catch (Exception e) {
-			return false;
+			// No PQ encoding either; StablecoinPolicySupport fails closed.
 		}
+		return StablecoinPolicySupport.payoutEligible(policy, forms, hardenedPayout);
 	}
 
 	protected Transaction createOrderPayoutTransaction(Block block,
