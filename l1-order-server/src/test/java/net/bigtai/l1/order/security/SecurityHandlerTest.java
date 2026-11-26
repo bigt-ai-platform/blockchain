@@ -29,6 +29,8 @@ import net.bigtai.core.SecurityClaimInfo;
 import net.bigtai.core.SecurityClaimType;
 import net.bigtai.core.SecurityMerkle;
 import net.bigtai.core.SecurityProfile;
+import net.bigtai.core.StablecoinPolicy;
+import net.bigtai.core.StablecoinPolicyMode;
 import net.bigtai.core.Token;
 import net.bigtai.core.TokenKeyValues;
 import net.bigtai.core.TokenType;
@@ -120,6 +122,124 @@ class SecurityHandlerTest {
         ServiceBase base = mock(ServiceBase.class);
         when(base.getNetworkParameters()).thenReturn(params);
         return base;
+    }
+
+    @Test
+    void shortPayoutCannotConsumeTheEntitlement() throws Exception {
+        // The Merkle leaf proves amount=100. payoutAmount is self-declared, so
+        // paying only 1 used to satisfy the old check and burn the nullifier.
+        ClaimScenario s = claimScenario(BigInteger.valueOf(100), BigInteger.ONE, BigInteger.ONE);
+        assertEquals(SolidityState.State.Invalid,
+                new SecurityClaimHandler().checkFull(context(s.claimBlock, s.store, base())).getState());
+    }
+
+    @Test
+    void payoutToDenylistedAddressIsRejected() throws Exception {
+        ClaimScenario s = claimScenario(BigInteger.valueOf(100), BigInteger.valueOf(100), BigInteger.valueOf(100));
+        // A confirmed policy denies the payout destination.
+        StablecoinPolicy policy = new StablecoinPolicy();
+        policy.setTokenid(s.tokenid);
+        policy.setPolicyversion(1);
+        policy.setModeEnum(StablecoinPolicyMode.DENYLIST);
+        policy.setEntries(List.of(StablecoinPolicy.addressHash(s.address)));
+        policy.setListRoot(StablecoinPolicy.computeListRoot(policy.getEntries()));
+
+        Sha256Hash policyHash = Sha256Hash.of("policy-block".getBytes(StandardCharsets.UTF_8));
+        UserData policyRow = new UserData();
+        policyRow.setBlockhash(policyHash);
+        policyRow.setData(policy.toByteArray());
+        policyRow.setPubKey(s.tokenid);
+        policyRow.setBlocktype(BlockType.BLOCKTYPE_STABLECOIN_POLICY.ordinal());
+        net.bigtai.core.BlockEvaluation eval = new net.bigtai.core.BlockEvaluation();
+        eval.setConfirmed(true);
+        eval.setChainlength(1);
+
+        when(s.store.getUserDataListWithBlocktypePubKeyList(
+                eq(BlockType.BLOCKTYPE_STABLECOIN_POLICY.ordinal()), anyList())).thenReturn(List.of(policyRow));
+        when(s.store.getBlockEvaluationsByhashs(policyHash)).thenReturn(eval);
+
+        assertEquals(SolidityState.State.Invalid,
+                new SecurityClaimHandler().checkFull(context(s.claimBlock, s.store, base())).getState());
+    }
+
+    private static final class ClaimScenario {
+        Block claimBlock;
+        BlockStoreInterface store;
+        String tokenid;
+        String address;
+    }
+
+    /** A valid dividend claim for {@code amount}, paying {@code paidToHolder} units. */
+    private ClaimScenario claimScenario(BigInteger amount, BigInteger payoutAmount, BigInteger paidToHolder)
+            throws Exception {
+        PQKey issuer = PQKey.createNew();
+        PQKey holder = PQKey.createNew();
+        String tokenid = Utils.HEX.encode(issuer.getPubKey());
+        Sha256Hash tokenBlockHash = Sha256Hash.of(("equity-" + amount + "-" + paidToHolder)
+                .getBytes(StandardCharsets.UTF_8));
+        Token token = equityToken(tokenid, tokenBlockHash);
+
+        String address = net.bigtai.core.Address.fromHash160(params,
+                Utils.sha256hash160(holder.getPubKey())).toBase58();
+        String addressHash = SecurityActionSupport.addressHash(address);
+        SecurityActionInfo action = action(tokenid, 1);
+        action.setPayoutTokenId(tokenid);
+        action.setAmountPerUnit(BigInteger.ONE);
+        action.setPayoutPool(amount);
+        Sha256Hash leaf = SecurityMerkle.leafHash(action.computeActionId(), addressHash, amount);
+        action.setEntitlementRoot(Utils.HEX.encode(leaf.getBytes()));
+        action.setEntitlementTotal(amount);
+
+        Sha256Hash actionBlockHash = Sha256Hash.of(("action-" + amount + "-" + paidToHolder)
+                .getBytes(StandardCharsets.UTF_8));
+        UserData actionRow = new UserData();
+        actionRow.setBlockhash(actionBlockHash);
+        actionRow.setDataclassname(SecurityActionSupport.ACTION_DATA_CLASS);
+        actionRow.setData(action.toByteArray());
+        actionRow.setPubKey(action.computeActionId());
+        actionRow.setBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal());
+
+        SecurityClaimInfo claim = new SecurityClaimInfo();
+        claim.setActionId(action.computeActionId());
+        claim.setClaimType(SecurityClaimType.DIVIDEND.name());
+        claim.setAddressHash(addressHash);
+        claim.setAmount(amount);
+        claim.setPayoutTokenId(tokenid);
+        claim.setPayoutAmount(payoutAmount);
+        claim.setProof(List.of());
+        claim.computeNullifier();
+
+        Block claimBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_SECURITY_CLAIM.name(), 0, 0);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(SecurityClaimInfo.DATA_CLASS_NAME);
+        tx.setData(claim.toByteArray());
+        Sha256Hash inputTx = Sha256Hash.of(("holder-input-" + paidToHolder).getBytes(StandardCharsets.UTF_8));
+        tx.addInput(Sha256Hash.ZERO_HASH, inputTx, 0, new net.bigtai.script.Script(new byte[] {}));
+        tx.addOutput(new Coin(paidToHolder, Utils.HEX.decode(tokenid)),
+                net.bigtai.core.Address.fromBase58(params, address));
+        claimBlock.addTransaction(tx);
+
+        UTXO utxo = new UTXO();
+        utxo.setAddress(address);
+        utxo.setValue(new Coin(1, Utils.HEX.decode(tokenid)));
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTokenID(tokenid)).thenReturn(List.of(token));
+        when(store.isBlockConfirmed(actionBlockHash)).thenReturn(true);
+        when(store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal()))
+                .thenReturn(List.of(actionRow));
+        when(store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_CLAIM.ordinal()))
+                .thenReturn(List.of());
+        when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList())).thenReturn(List.of());
+        when(store.getTransactionOutput(any(), eq(inputTx), anyLong())).thenReturn(utxo);
+
+        ClaimScenario s = new ClaimScenario();
+        s.claimBlock = claimBlock;
+        s.store = store;
+        s.tokenid = tokenid;
+        s.address = address;
+        return s;
     }
 
     @Test

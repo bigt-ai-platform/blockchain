@@ -25,6 +25,7 @@ import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
 import net.bigtai.server.service.base.handler.SolidityContext;
+import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 
 /**
  * Consensus handler for {@code BLOCKTYPE_SECURITY_CLAIM}.
@@ -78,7 +79,6 @@ public class SecurityClaimHandler implements BlockTypeHandler {
         if (claimType == null || claim.getActionId() == null || claim.getActionId().isEmpty()
                 || !SecurityActionSupport.isHex32(claim.getAddressHash())
                 || claim.getAmount() == null || claim.getAmount().signum() <= 0
-                || (!vote && (claim.getPayoutAmount() == null || claim.getPayoutAmount().signum() <= 0))
                 || claim.getProof() == null) {
             return SolidityState.getFailState();
         }
@@ -137,33 +137,64 @@ public class SecurityClaimHandler implements BlockTypeHandler {
     }
 
     /**
-     * A claim must actually pay the entitlement to the entitled address. The
-     * payout is a normal UTXO output from a claim/issuer vault; the standard
-     * value-conservation checks still apply to the transaction.
+     * A claim must actually pay the proven entitlement to the entitled address.
+     *
+     * <p>The Merkle leaf authenticates {@code claim.amount}, so that — not the
+     * self-declared {@code payoutAmount} — is the minimum the output must
+     * carry. Paying less used to consume the nullifier for a short payment
+     * even though ordinary UTXO value conservation still held. The payout is a
+     * normal UTXO output from a claim/issuer vault, so the stablecoin policy is
+     * enforced against that exact output as well: a claim is a value movement
+     * like any transfer and cannot bypass a pause or the address list.</p>
      */
-    private boolean paysEntitledAddress(Transaction tx, SecurityClaimInfo claim, SolidityContext ctx) {
-        if (claim.getPayoutTokenId() == null || claim.getPayoutTokenId().isEmpty()
-                || claim.getPayoutAmount() == null || claim.getPayoutAmount().signum() <= 0) {
+    private boolean paysEntitledAddress(Transaction tx, SecurityClaimInfo claim, SolidityContext ctx)
+            throws BlockStoreException {
+        if (claim.getPayoutTokenId() == null || claim.getPayoutTokenId().isEmpty()) {
             return false;
         }
+        long policyLimit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
         for (TransactionOutput out : tx.getOutputs()) {
             if (out.getValue() == null
                     || !claim.getPayoutTokenId().equals(out.getValue().getTokenHex())
-                    || out.getValue().getValue().compareTo(claim.getPayoutAmount()) < 0) {
+                    || out.getValue().getValue().compareTo(claim.getAmount()) < 0) {
                 continue;
             }
+            String address;
             try {
-                net.bigtai.core.Address address = out.getScriptPubKey()
+                net.bigtai.core.Address to = out.getScriptPubKey()
                         .getToAddress(ctx.base().getNetworkParameters());
-                if (address != null && claim.getAddressHash()
-                        .equals(SecurityActionSupport.addressHash(address.toBase58()))) {
-                    return true;
-                }
+                address = to == null ? null : to.toBase58();
             } catch (Exception e) {
-                // try the next output
+                continue;
             }
+            if (address == null
+                    || !claim.getAddressHash().equals(SecurityActionSupport.addressHash(address))) {
+                continue;
+            }
+            // The matching output exists; its policy verdict is final.
+            return stablecoinPayoutEligible(ctx, claim.getPayoutTokenId(), address, policyLimit);
         }
         return false;
+    }
+
+    /**
+     * Stablecoin pause/address policy for one claim payout. Only tokens that
+     * have a confirmed policy are constrained; the policy in force is the one
+     * at {@code chainlength - policyDelay}, exactly as the transfer handler
+     * computes it, so every node reaches the same verdict.
+     */
+    private boolean stablecoinPayoutEligible(SolidityContext ctx, String tokenid, String address, long policyLimit)
+            throws BlockStoreException {
+        StablecoinPolicySupport.ActivePolicy active =
+                StablecoinPolicySupport.activePolicy(ctx.store(), tokenid, policyLimit);
+        if (active == null) {
+            return true;
+        }
+        if (active.policy.isPaused()) {
+            return false;
+        }
+        byte[] hash = StablecoinPolicySupport.addressHash(address);
+        return hash != null && active.policy.isEligible(hash);
     }
 
     /**

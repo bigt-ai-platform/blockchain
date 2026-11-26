@@ -36,8 +36,9 @@ Implemented in the current tree:
 - API: `getSecurityActions`, `getSecurityAction`, `getSecurityClaims`,
   `getSecuritySnapshot`, `getSecurityEntitlements`, `getSecuritySupply`,
   `createSecuritySnapshot` on `l1-order`.
-- Activation gate: `bigtangle.securities.active` and
-  `bigtangle.securities.activationChainlength`.
+- Activation gate: `SecurityActivation.ACTIVATION_CHAINLENGTH`, a consensus
+  constant compiled into the release (no JVM property — two validators with
+  different `-D` values used to disagree on block validity).
 - `Wallet.createSecurityActionTransaction(...)` builder.
 - Tests: payload serialization, action id/signing hash, Merkle proofs
   (including generated proofs), security-profile validation, action rules,
@@ -526,12 +527,15 @@ No second webhook system.
 
 ### 3.12 Activation and feature flag
 
-Add:
+Add a consensus constant (not an operator setting):
 
 ```text
-securities.active=false
-securities.activationChainlength=<testnet/prod>
+SecurityActivation.ACTIVATION_CHAINLENGTH = <testnet/prod height>
 ```
+
+Two validators running the same jar must derive the same verdict; a JVM
+property made that depend on each node's launch flags. Enabling the block
+types on a chain stays in `NetworkParameters.getAllowedBlockTypes()`.
 
 At confirmation:
 
@@ -992,7 +996,8 @@ that fails if a new block type is missing from any required list.
   blocks; no separate execution chain to roll back.
 - Claims/payouts wait for finality before external settlement.
 - Append the block types at the end of `BlockType`; height-gate activation with
-  `securities.activationChainlength`.
+  the `SecurityActivation.ACTIVATION_CHAINLENGTH` constant shipped in the
+  release (never a per-node JVM property).
 - Old nodes reject the new block types before activation; do not enable until
   the validator set is upgraded.
 

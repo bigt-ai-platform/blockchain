@@ -4,15 +4,25 @@ import net.bigtai.core.BlockType;
 import net.bigtai.params.NetworkParameters;
 
 /**
- * Activation gate for the typed security blocks. The chain must allow the
- * block type and the node must be past the configured activation chainlength.
- * Production deployments should set {@code bigtangle.securities.active=false}
- * until the coordinated validator upgrade is complete.
+ * Activation gate for the typed security blocks.
+ *
+ * <p>The gate is a consensus rule, so it is pinned to the chain and a height
+ * compiled into the release — never to a JVM system property. Two validators
+ * running identical jars with different {@code -D} values used to disagree on
+ * whether a security block was valid, which is a fork, not a configuration
+ * difference. Enabling the block types on a chain is done by
+ * {@link NetworkParameters#getAllowedBlockTypes()}; moving the activation
+ * height is a coordinated upgrade that ships a new release.</p>
  */
 public final class SecurityActivation {
 
-    public static final String ACTIVE_PROPERTY = "bigtangle.securities.active";
-    public static final String ACTIVATION_CHAINLENGTH_PROPERTY = "bigtangle.securities.activationChainlength";
+    /**
+     * Chainlength from which typed security blocks are valid on a chain that
+     * allows {@link BlockType#BLOCKTYPE_SECURITY_ACTION}. Consensus constant:
+     * change only in a coordinated release, and keep every validator's build
+     * identical.
+     */
+    public static final long ACTIVATION_CHAINLENGTH = 0L;
 
     private SecurityActivation() {
     }
@@ -21,8 +31,6 @@ public final class SecurityActivation {
         if (params == null || !params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_SECURITY_ACTION)) {
             return false;
         }
-        boolean enabled = Boolean.parseBoolean(System.getProperty(ACTIVE_PROPERTY, "true"));
-        long activation = Long.getLong(ACTIVATION_CHAINLENGTH_PROPERTY, 0L);
-        return enabled && chainlength >= activation;
+        return chainlength >= ACTIVATION_CHAINLENGTH;
     }
 }
