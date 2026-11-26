@@ -123,7 +123,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		String tradetokenId = o.getOfferTokenid().equals(o.getOrderBaseToken()) ? o.getTargetTokenid()
 				: o.getOfferTokenid();
 
-		long size = o.getOfferTokenid().equals(o.getOrderBaseToken()) ? o.getTargetValue() : o.getOfferValue();
+		BigInteger size = o.getOfferTokenid().equals(o.getOrderBaseToken()) ? o.getTargetValue() : o.getOfferValue();
 
 		TradePair tokenPaar = new TradePair(tradetokenId, o.getOrderBaseToken());
 
@@ -315,9 +315,9 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			Collection<OrderRecord> remainingOrders, TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts) {
 		Map<String, BigInteger> escrowDelta = new HashMap<>();
 		for (OrderRecord o : escrowedOrders)
-			escrowDelta.merge(o.getOfferTokenid(), BigInteger.valueOf(o.getOfferValue()), BigInteger::add);
+			escrowDelta.merge(o.getOfferTokenid(), o.getOfferValue(), BigInteger::add);
 		for (OrderRecord o : remainingOrders)
-			escrowDelta.merge(o.getOfferTokenid(), BigInteger.valueOf(o.getOfferValue()), BigInteger::subtract);
+			escrowDelta.merge(o.getOfferTokenid(), o.getOfferValue(), BigInteger::subtract);
 
 		Map<String, BigInteger> paid = new HashMap<>();
 		for (TreeMap<String, BigInteger> byToken : payouts.values())
@@ -437,7 +437,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 			// Now disburse proceeds accordingly
 			long executedPrice = matchEvent.price;
-			long executedAmount = matchEvent.executedQuantity;
+			BigInteger executedAmount = matchEvent.executedQuantity;
 			// if
 			// (!orderBook.getKey().getOrderToken().equals(incomingOrder.getTargetTokenid()))
 
@@ -456,9 +456,9 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	private void processIncomingSell(TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts,
 			HashMap<Sha256Hash, OrderRecord> remainingOrders, String baseToken, OrderRecord restingOrder,
 			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, long executedPrice,
-			long executedAmount) {
-		long sellableAmount = incomingOrder.getOfferValue();
-		long buyableAmount = restingOrder.getTargetValue();
+			BigInteger executedAmount) {
+		BigInteger sellableAmount = incomingOrder.getOfferValue();
+		BigInteger buyableAmount = restingOrder.getTargetValue();
 		long incomingPrice = incomingOrder.getPrice();
 		Integer priceshift = networkParameters.getOrderPriceShift(baseToken);
 		// The resting order receives the tokens
@@ -473,16 +473,16 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		// remove them from the order list
 		// Otherwise, we will make the orders smaller by the
 		// executed amounts
-		incomingOrder.setOfferValue(incomingOrder.getOfferValue() - executedAmount);
-		incomingOrder.setTargetValue(incomingOrder.getTargetValue()
-				- totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift));
-		restingOrder.setOfferValue(restingOrder.getOfferValue()
-				- totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift));
-		restingOrder.setTargetValue(restingOrder.getTargetValue() - executedAmount);
-		if (sellableAmount == executedAmount) {
+		incomingOrder.setOfferValue(incomingOrder.getOfferValue().subtract(executedAmount));
+		incomingOrder.setTargetValue(incomingOrder.getTargetValue().subtract(
+				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift)));
+		restingOrder.setOfferValue(restingOrder.getOfferValue().subtract(
+				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift)));
+		restingOrder.setTargetValue(restingOrder.getTargetValue().subtract(executedAmount));
+		if (sellableAmount.compareTo(executedAmount) == 0) {
 			remainingOrders.remove(incomingOrder.getBlockHash());
 		}
-		if (buyableAmount == executedAmount) {
+		if (buyableAmount.compareTo(executedAmount) == 0) {
 			remainingOrders.remove(restingOrder.getBlockHash());
 		}
 	}
@@ -490,9 +490,9 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	private void processIncomingBuy(TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts,
 			HashMap<Sha256Hash, OrderRecord> remainingOrders, String baseToken, OrderRecord restingOrder,
 			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, long executedPrice,
-			long executedAmount) {
-		long sellableAmount = restingOrder.getOfferValue();
-		long buyableAmount = incomingOrder.getTargetValue();
+			BigInteger executedAmount) {
+		BigInteger sellableAmount = restingOrder.getOfferValue();
+		BigInteger buyableAmount = incomingOrder.getTargetValue();
 		long incomingPrice = incomingOrder.getPrice();
 
 		// The resting order receives the basetoken according to its price
@@ -511,27 +511,27 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 		// Finally, the orders could be fulfilled now, so we can
 		// remove them from the order list
-		restingOrder.setOfferValue(restingOrder.getOfferValue() - executedAmount);
-		restingOrder.setTargetValue(restingOrder.getTargetValue()
-				- totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift));
-		incomingOrder.setOfferValue(incomingOrder.getOfferValue()
-				- totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift));
-		incomingOrder.setTargetValue(incomingOrder.getTargetValue() - executedAmount);
-		if (sellableAmount == executedAmount) {
+		restingOrder.setOfferValue(restingOrder.getOfferValue().subtract(executedAmount));
+		restingOrder.setTargetValue(restingOrder.getTargetValue().subtract(
+				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift)));
+		incomingOrder.setOfferValue(incomingOrder.getOfferValue().subtract(
+				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift)));
+		incomingOrder.setTargetValue(incomingOrder.getTargetValue().subtract(executedAmount));
+		if (sellableAmount.compareTo(executedAmount) == 0) {
 			remainingOrders.remove(restingOrder.getBlockHash());
 		}
-		if (buyableAmount == executedAmount) {
+		if (buyableAmount.compareTo(executedAmount) == 0) {
 			remainingOrders.remove(incomingOrder.getBlockHash());
 		}
 	}
 
 	/*
-	 * It must use BigInteger to calculation to avoid overflow. Order can handle
-	 * only Long
+	 * Price is a bounded long tick; the amount is money (BigInteger), so the
+	 * product is computed exactly and stays BigInteger.
 	 */
-	public Long totalAmount(long price, long amount, int tokenDecimal) {
+	public BigInteger totalAmount(BigInteger amount, long price, int tokenDecimal) {
 
-		BigInteger[] rearray = BigInteger.valueOf(price).multiply(BigInteger.valueOf(amount))
+		BigInteger[] rearray = BigInteger.valueOf(price).multiply(amount)
 				.divideAndRemainder(BigInteger.valueOf(LongMath.checkedPow(10, tokenDecimal)));
 		BigInteger re = rearray[0];
 		BigInteger remainder = rearray[1];
@@ -542,10 +542,10 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			// + BigInteger.valueOf(LongMath.checkedPow(10, tokenDecimal)));
 		}
 
-		if (re.compareTo(BigInteger.ZERO) < 0 || re.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
+		if (re.compareTo(BigInteger.ZERO) < 0) {
 			throw new InvalidTransactionDataException("Invalid target total value: " + re);
 		}
-		return re.longValue();
+		return re;
 	}
 
 	protected void payoutCancelledOrders(TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts,
@@ -553,14 +553,14 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		for (OrderRecord o : cancelledOrders) {
 			byte[] beneficiaryPubKey = o.getBeneficiaryPubKey();
 			String offerTokenid = o.getOfferTokenid();
-			long offerValue = o.getOfferValue();
+			BigInteger offerValue = o.getOfferValue();
 
 			payout(payouts, beneficiaryPubKey, offerTokenid, offerValue);
 		}
 	}
 
 	protected void payout(TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts, byte[] beneficiaryPubKey,
-			String tokenid, long tokenValue) {
+			String tokenid, BigInteger tokenValue) {
 		TreeMap<String, BigInteger> proceeds = payouts.get(ByteBuffer.wrap(beneficiaryPubKey));
 		if (proceeds == null) {
 			proceeds = new TreeMap<>();
@@ -571,7 +571,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			offerTokenProceeds = BigInteger.ZERO;
 			proceeds.put(tokenid, offerTokenProceeds);
 		}
-		proceeds.put(tokenid, offerTokenProceeds.add(BigInteger.valueOf(tokenValue)));
+		proceeds.put(tokenid, offerTokenProceeds.add(tokenValue));
 	}
 
 	protected void cancelOrderstoCancelled(List<OrderCancelInfo> cancels,

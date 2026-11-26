@@ -1,6 +1,10 @@
 package net.bigtai.ordermatch;
 
 import java.io.Serializable;
+import java.math.BigInteger;
+
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 
 public class MatchLastdayResult implements Serializable {
 
@@ -8,23 +12,26 @@ public class MatchLastdayResult implements Serializable {
      * 
      */
     private static final long serialVersionUID = 1L;
+    @JsonSerialize(using = ToStringSerializer.class)
     private long price;
-    private long executedQuantity;
+    @JsonSerialize(using = ToStringSerializer.class)
+    private BigInteger executedQuantity;
     private String txhash;
     private String tokenid;
     private String basetokenid;
     private long inserttime;
 
     private long lastdayprice;
-    private long lastdayQuantity;
+    @JsonSerialize(using = ToStringSerializer.class)
+    private BigInteger lastdayQuantity;
 
     public MatchLastdayResult() {
         super();
 
     }
 
-    public MatchLastdayResult(String txhash, String tokenid, String basetokenid, long price, long executedQuantity,
-            long inserttime, long lastdayprice, long lastdayQuantity) {
+    public MatchLastdayResult(String txhash, String tokenid, String basetokenid, long price,
+            BigInteger executedQuantity, long inserttime, long lastdayprice, BigInteger lastdayQuantity) {
         super();
         this.price = price;
         this.executedQuantity = executedQuantity;
@@ -36,8 +43,8 @@ public class MatchLastdayResult implements Serializable {
         this.lastdayQuantity = lastdayQuantity;
     }
 
-    public MatchLastdayResult(String txhash, String tokenid, String basetokenid, long price, long executedQuantity,
-            long inserttime) {
+    public MatchLastdayResult(String txhash, String tokenid, String basetokenid, long price,
+            BigInteger executedQuantity, long inserttime) {
 
         this.price = price;
         this.executedQuantity = executedQuantity;
@@ -55,11 +62,11 @@ public class MatchLastdayResult implements Serializable {
         this.price = price;
     }
 
-    public long getExecutedQuantity() {
+    public BigInteger getExecutedQuantity() {
         return executedQuantity;
     }
 
-    public void setExecutedQuantity(long executedQuantity) {
+    public void setExecutedQuantity(BigInteger executedQuantity) {
         this.executedQuantity = executedQuantity;
     }
 
@@ -109,11 +116,11 @@ public class MatchLastdayResult implements Serializable {
         this.lastdayprice = lastdayprice;
     }
 
-    public long getLastdayQuantity() {
+    public BigInteger getLastdayQuantity() {
         return lastdayQuantity;
     }
 
-    public void setLastdayQuantity(long lastdayQuantity) {
+    public void setLastdayQuantity(BigInteger lastdayQuantity) {
         this.lastdayQuantity = lastdayQuantity;
     }
 

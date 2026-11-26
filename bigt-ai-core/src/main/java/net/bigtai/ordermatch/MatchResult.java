@@ -1,6 +1,10 @@
 package net.bigtai.ordermatch;
 
 import java.io.Serializable;
+import java.math.BigInteger;
+
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 
 public class MatchResult implements Serializable {
 
@@ -8,8 +12,10 @@ public class MatchResult implements Serializable {
      * 
      */
     private static final long serialVersionUID = 1L;
+    @JsonSerialize(using = ToStringSerializer.class)
     private long price;
-    private long executedQuantity;
+    @JsonSerialize(using = ToStringSerializer.class)
+    private BigInteger executedQuantity;
     private String txhash;
     private String tokenid;
     private String basetokenid;
@@ -23,7 +29,7 @@ public class MatchResult implements Serializable {
 
 
 
-    public MatchResult(String txhash, String tokenid, String basetokenid, long price, long executedQuantity,
+    public MatchResult(String txhash, String tokenid, String basetokenid, long price, BigInteger executedQuantity,
             long inserttime) {
 
         this.price = price;
@@ -42,11 +48,11 @@ public class MatchResult implements Serializable {
         this.price = price;
     }
 
-    public long getExecutedQuantity() {
+    public BigInteger getExecutedQuantity() {
         return executedQuantity;
     }
 
-    public void setExecutedQuantity(long executedQuantity) {
+    public void setExecutedQuantity(BigInteger executedQuantity) {
         this.executedQuantity = executedQuantity;
     }
 

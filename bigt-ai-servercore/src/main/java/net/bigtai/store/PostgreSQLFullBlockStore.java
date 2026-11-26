@@ -106,9 +106,9 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
                 // ZEROHASH if confirmed by order blocks,
                 // issuing ordermatch blockhash if issued by ordermatch block
             + "    collectinghash BYTEA NOT NULL,\n" 
-            + "    offercoinvalue bigint NOT NULL,\n" 
+            + "    offercoinvalue numeric(78,0) NOT NULL,\n" 
             + "    offertokenid TEXT,\n" 
-             + "   targetcoinvalue bigint,\n" 
+             + "   targetcoinvalue numeric(78,0),\n" 
             + "    targettokenid TEXT,\n" 
                 // buy or sell
             + "    side varchar(255),\n" 
@@ -151,7 +151,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    tokenid TEXT NOT NULL,\n" 
             + "    basetokenid TEXT NOT NULL,\n" 
             + "    price bigint NOT NULL,\n"
-            + "    executedQuantity bigint NOT NULL,\n" 
+            + "    executedQuantity numeric(78,0) NOT NULL,\n" 
             + "    inserttime bigint NOT NULL,\n"
             + "    PRIMARY KEY (id) \n" 
             + ")\n";
@@ -162,7 +162,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
     		   + "    tokenid TEXT NOT NULL,\n"
     		   + "    basetokenid TEXT NOT NULL,\n"
     		   + "    avgprice bigint NOT NULL,\n"
-    		   + "    totalQuantity bigint NOT NULL,\n"
+    		   + "    totalQuantity numeric(78,0) NOT NULL,\n"
     		   + "    highprice bigint NOT NULL,\n"
     		   + "    lowprice bigint NOT NULL,\n"
     		   + "    open bigint NOT NULL,\n"
@@ -178,7 +178,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    tokenid TEXT NOT NULL,\n" 
             + "    basetokenid TEXT NOT NULL,\n" 
             + "    price bigint NOT NULL,\n"
-            + "    executedQuantity bigint NOT NULL,\n" 
+            + "    executedQuantity numeric(78,0) NOT NULL,\n" 
             + "    inserttime bigint NOT NULL,\n"
             + "    token_basetoken_md5 UUID NOT NULL,\n"
             + "    CONSTRAINT matchinglast_unique UNIQUE (token_basetoken_md5)\n"
@@ -188,7 +188,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    tokenid TEXT NOT NULL,\n" 
             + "    basetokenid TEXT NOT NULL,\n" 
             + "    price bigint NOT NULL,\n"
-            + "    executedQuantity bigint NOT NULL,\n" 
+            + "    executedQuantity numeric(78,0) NOT NULL,\n" 
             + "    inserttime bigint NOT NULL,\n"
             + "    PRIMARY KEY ( tokenid,basetokenid) \n" 
             + ")\n";
@@ -553,6 +553,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         ensureContractTables();
         ensureOutputsUniqueIndex();
         ensureAdditiveColumns();
+        ensureMoneyColumns();
 
      }
 
@@ -572,6 +573,47 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         ensureColumn("vault", "pegInBlockHash", "varchar(255)");
         ensureColumn("anchor", "signatureHexList", "TEXT");
         ensureColumn("stake_deposits", "refund_lock", "BOOLEAN DEFAULT FALSE");
+    }
+
+    /**
+     * Widening of money columns from bigint to numeric(78,0). Amounts are
+     * BigInteger in the wire format and the Java model (Coin/UTXO, order
+     * values, match quantities); a 64-bit column would silently truncate them.
+     * The widening is lossless and idempotent, and runs on every store open so
+     * a half-applied migration retries.
+     */
+    protected void ensureMoneyColumns() throws BlockStoreException, SQLException {
+        ensureNumericColumn("orders", "offercoinvalue");
+        ensureNumericColumn("orders", "targetcoinvalue");
+        ensureNumericColumn("matching", "executedquantity");
+        ensureNumericColumn("matchinglast", "executedquantity");
+        ensureNumericColumn("matchinglastday", "executedquantity");
+        ensureNumericColumn("matchingdaily", "totalquantity");
+    }
+
+    private void ensureNumericColumn(String table, String column) throws BlockStoreException, SQLException {
+        String type = columnDataType(table, column);
+        if (type == null || "numeric".equalsIgnoreCase(type)) {
+            return;
+        }
+        List<String> sqlStatements = new ArrayList<String>();
+        // Table/column names are compile-time constants, never user input.
+        sqlStatements.add("ALTER TABLE " + table + " ALTER COLUMN " + column
+                + " TYPE numeric(78,0) USING " + column + "::numeric");
+        updateTables(sqlStatements);
+        log.info("schema: widened {}.{} from {} to numeric(78,0)", table, column, type);
+    }
+
+    private String columnDataType(String table, String column) throws SQLException {
+        try (PreparedStatement s = getConnection().prepareStatement(
+                "SELECT data_type FROM information_schema.columns"
+                        + " WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?")) {
+            s.setString(1, table);
+            s.setString(2, column);
+            try (ResultSet rs = s.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
     }
 
     private void ensureColumn(String table, String column, String ddl)
@@ -679,8 +721,10 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             try (ResultSet resultSet = preparedStatement.executeQuery()) {
                 List<MatchLastdayResult> list = new ArrayList<>();
                 while (resultSet.next()) {
+                    java.math.BigDecimal quantity = resultSet.getBigDecimal(5);
                     list.add(new MatchLastdayResult("", resultSet.getString(1), resultSet.getString(2),
-                            resultSet.getLong(4), resultSet.getLong(5), resultSet.getLong(3)));
+                            resultSet.getLong(4), quantity == null ? null : quantity.toBigIntegerExact(),
+                            resultSet.getLong(3)));
                 }
                 return list;
             }

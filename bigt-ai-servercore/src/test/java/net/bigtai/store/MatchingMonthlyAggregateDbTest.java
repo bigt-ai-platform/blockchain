@@ -92,11 +92,11 @@ public class MatchingMonthlyAggregateDbTest {
         MatchLastdayResult latest = list.get(0);
         assertEquals(day1, latest.getInserttime(), "newest day first");
         assertEquals(150, latest.getPrice(), "average of 100 and 200");
-        assertEquals(30, latest.getExecutedQuantity(), "sum of both trades");
+        assertEquals(30, latest.getExecutedQuantity().intValueExact(), "sum of both trades");
         MatchLastdayResult previous = list.get(1);
         assertEquals(day2, previous.getInserttime());
         assertEquals(300, previous.getPrice());
-        assertEquals(5, previous.getExecutedQuantity());
+        assertEquals(5, previous.getExecutedQuantity().intValueExact());
     }
 
     private Connection openOrSkip(String base) {

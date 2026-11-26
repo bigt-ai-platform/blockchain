@@ -4,6 +4,7 @@
  *******************************************************************************/
 package net.bigtai.ordermatch;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 
 import net.bigtai.core.Side;
@@ -12,6 +13,10 @@ public class PriceLevel {
 
     private Side side;
 
+    /**
+     * Price in scaled base units. It is an ordering tick, not money: the
+     * amount (quantity) is {@link BigInteger}, the price stays a bounded long.
+     */
     private long price;
 
     private ArrayList<Order> orders;
@@ -34,7 +39,7 @@ public class PriceLevel {
         return orders.isEmpty();
     }
 
-    public Order add(String orderId, long size) {
+    public Order add(String orderId, BigInteger size) {
         Order order = new Order(this, orderId, size);
 
         orders.add(order);
@@ -42,24 +47,24 @@ public class PriceLevel {
         return order;
     }
 
-    public long match(String orderId, Side side, long quantity, OrderBookListener listener) {
-        while (quantity > 0 && !orders.isEmpty()) {
+    public BigInteger match(String orderId, Side side, BigInteger quantity, OrderBookListener listener) {
+        while (quantity.signum() > 0 && !orders.isEmpty()) {
             Order order = orders.get(0);
 
-            long orderQuantity = order.getRemainingQuantity();
+            BigInteger orderQuantity = order.getRemainingQuantity();
 
-            if (orderQuantity > quantity) {
+            if (orderQuantity.compareTo(quantity) > 0) {
                 order.reduce(quantity);
 
                 listener.match(order.getId(), orderId, side, price, quantity, order.getRemainingQuantity());
 
-                quantity = 0;
+                quantity = BigInteger.ZERO;
             } else {
                 orders.remove(0);
 
-                listener.match(order.getId(), orderId, side, price, orderQuantity, 0);
+                listener.match(order.getId(), orderId, side, price, orderQuantity, BigInteger.ZERO);
 
-                quantity -= orderQuantity;
+                quantity = quantity.subtract(orderQuantity);
             }
         }
 

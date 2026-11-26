@@ -2,6 +2,9 @@ package net.bigtai.ordermatch;
 
 import java.math.BigDecimal;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 public class AVGMatchResult extends MatchResult {
 
     /**
@@ -11,7 +14,9 @@ public class AVGMatchResult extends MatchResult {
 
     private BigDecimal avgprice;
     private String matchday;
+    @JsonSerialize(using = ToStringSerializer.class)
     private long hignprice;
+    @JsonSerialize(using = ToStringSerializer.class)
     private long lowprice;
 
     public BigDecimal getAvgprice() {

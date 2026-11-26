@@ -20,8 +20,8 @@ public class OrderPayoutConservationTest {
 	private static final String BASE = "baseToken";
 
 	private static OrderRecord order(long offerValue, String offerToken) {
-		return new OrderRecord(Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, offerValue, offerToken, true, true, null, 0,
-				BASE, new byte[] { 1 }, 0L, 0L, "BUY", "addr", BASE, 0L, 0);
+		return new OrderRecord(Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, BigInteger.valueOf(offerValue), offerToken,
+				true, true, null, BigInteger.ZERO, BASE, new byte[] { 1 }, 0L, 0L, "BUY", "addr", BASE, 0L, 0);
 	}
 
 	private static TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts(String token, long amount) {

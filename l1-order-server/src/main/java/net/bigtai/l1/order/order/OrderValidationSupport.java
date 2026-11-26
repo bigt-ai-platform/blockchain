@@ -1,6 +1,7 @@
 package net.bigtai.l1.order.order;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.util.List;
 
 import com.google.common.math.LongMath;
@@ -66,22 +67,20 @@ public final class OrderValidationSupport {
             if (throwExceptions) throw new InvalidTransactionDataException("Invalid target tokenid");
             return SolidityState.getFailState();
         }
-        if (orderInfo.getTargetValue() < 1 || orderInfo.getTargetValue() > Long.MAX_VALUE) {
+        if (!isValidAmount(orderInfo.getTargetValue())) {
             if (throwExceptions) throw new InvalidTransactionDataException("Invalid target value");
             return SolidityState.getFailState();
         }
         Coin burnedCoins = orderInfo.getVersion() > 1
                 ? countBurnedToken(block, orderInfo.getOfferTokenid())
                 : countBurnedToken(block);
-        if (burnedCoins == null || burnedCoins.getValue().longValue() == 0) {
+        if (burnedCoins == null || burnedCoins.getValue().signum() <= 0) {
             return SolidityState.getFailState();
         }
-        if (burnedCoins.getValue().longValue() > Long.MAX_VALUE) {
-            if (throwExceptions) throw new InvalidOrderException("The order is too large.");
-            return SolidityState.getFailState();
-        }
+        // The escrow is a Coin (BigInteger). An oversized one is rejected by
+        // the exact equality below, never by a silent long truncation.
         if (orderInfo.getVersion() == 1) {
-            orderInfo.setOfferValue(burnedCoins.getValue().longValue());
+            orderInfo.setOfferValue(burnedCoins.getValue());
             orderInfo.setOfferTokenid(burnedCoins.getTokenHex());
         }
         if (burnedCoins.isBIG()) {
@@ -141,9 +140,9 @@ public final class OrderValidationSupport {
             if (throwExceptions) throw new InvalidTransactionDataException("Invalid target tokenid");
             return SolidityState.getFailState();
         }
-        if (orderInfo.getTargetValue() < 1 || orderInfo.getTargetValue() > Long.MAX_VALUE) {
+        if (!isValidAmount(orderInfo.getTargetValue())) {
             if (throwExceptions)
-                throw new InvalidTransactionDataException("Invalid target long value: " + orderInfo.getTargetValue());
+                throw new InvalidTransactionDataException("Invalid target value: " + orderInfo.getTargetValue());
             return SolidityState.getFailState();
         }
         if (orderInfo.getValidToTime() > Math.addExact(orderInfo.getValidFromTime(),
@@ -295,7 +294,7 @@ public final class OrderValidationSupport {
             OrderOpenInfo reqInfo = new OrderOpenInfo().parse(block.getTransactions().get(0).getData());
             if (reqInfo.getVersion() == 1) {
                 Coin burned = countBurnedToken(block);
-                reqInfo.setOfferValue(burned.getValue().longValue());
+                reqInfo.setOfferValue(burned.getValue());
                 reqInfo.setOfferTokenid(burned.getTokenHex());
             }
             boolean buy = reqInfo.buy();
@@ -316,6 +315,14 @@ public final class OrderValidationSupport {
         }
     }
 
+    /** uint256 bound: keeps the wire/envelope size bounded and matches the money model. */
+    public static final BigInteger MAX_AMOUNT = BigInteger.ONE.shiftLeft(256).subtract(BigInteger.ONE);
+
+    /** A valid order amount: positive, at most uint256. */
+    public static boolean isValidAmount(BigInteger value) {
+        return value != null && value.signum() > 0 && value.bitLength() <= 256;
+    }
+
     /** Legacy version-1 orders carry no price in the payload; derive it. */
     void versionPrice(OrderRecord record, OrderOpenInfo reqInfo) {
         if (reqInfo.getVersion() != 1) {
@@ -331,9 +338,22 @@ public final class OrderValidationSupport {
         }
     }
 
-    private long calc(long m, long factor, long d) {
-        return java.math.BigInteger.valueOf(m).multiply(java.math.BigInteger.valueOf(factor))
-                .divide(java.math.BigInteger.valueOf(d)).longValue();
+    /**
+     * Derive the bounded price tick for a legacy payload. The amounts are
+     * BigInteger; the price is a bounded long, so the conversion is exact and
+     * an out-of-range price rejects the order instead of wrapping.
+     */
+    private long calc(BigInteger m, long factor, BigInteger d) {
+        long price;
+        try {
+            price = m.multiply(BigInteger.valueOf(factor)).divide(d).longValueExact();
+        } catch (ArithmeticException e) {
+            throw new InvalidOrderException("Derived price is out of range for a 64-bit price tick");
+        }
+        if (price <= 0) {
+            throw new InvalidOrderException("Derived price must be positive");
+        }
+        return price;
     }
 
     public void connectCancelOrder(Block block) throws BlockStoreException {

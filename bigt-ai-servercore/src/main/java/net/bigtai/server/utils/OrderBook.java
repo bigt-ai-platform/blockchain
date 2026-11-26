@@ -4,6 +4,7 @@
  *******************************************************************************/
 package net.bigtai.server.utils;
 
+import java.math.BigInteger;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -17,6 +18,11 @@ import net.bigtai.ordermatch.PriceLevel;
 
 /**
  * An order book.
+ *
+ * <p>The price is a bounded, scaled ordering tick and stays a {@code long}
+ * (fastutil's long-specialized tree, no boxing). Quantities are money and are
+ * {@link BigInteger}, matching the {@code Coin}/UTXO layer: an order may escrow
+ * any amount the chain can carry, without a silent 64-bit narrowing.</p>
  */
 public class OrderBook {
 
@@ -52,7 +58,7 @@ public class OrderBook {
         this.listener = listener;
     }
     
-    public void enter(long orderId_, Side side, long price, long size) {
+    public void enter(long orderId_, Side side, long price, BigInteger size) {
         this.enter(String.valueOf(orderId_), side, price, size);
     }
 
@@ -73,7 +79,7 @@ public class OrderBook {
      * @param price the limit price
      * @param size the size
      */
-    public void enter(String orderId, Side side, long price, long size) {
+    public void enter(String orderId, Side side, long price, BigInteger size) {
         try {
             this.lock();
             if (orders.containsKey(orderId)) {
@@ -89,12 +95,12 @@ public class OrderBook {
         }
     }
 
-    private void buy(String orderId, long price, long size) {
-        long remainingQuantity = size;
+    private void buy(String orderId, long price, BigInteger size) {
+        BigInteger remainingQuantity = size;
 
         PriceLevel bestLevel = getBestLevel(asks);
 
-        while (remainingQuantity > 0 && bestLevel != null && bestLevel.getPrice() <= price) {
+        while (remainingQuantity.signum() > 0 && bestLevel != null && bestLevel.getPrice() <= price) {
             remainingQuantity = bestLevel.match(orderId, Side.BUY, remainingQuantity, listener);
 
             if (bestLevel.isEmpty())
@@ -103,19 +109,19 @@ public class OrderBook {
             bestLevel = getBestLevel(asks);
         }
 
-        if (remainingQuantity > 0) {
+        if (remainingQuantity.signum() > 0) {
             orders.put(orderId, add(bids, orderId, Side.BUY, price, remainingQuantity));
 
             listener.add(orderId, Side.BUY, price, remainingQuantity);
         }
     }
 
-    private void sell(String orderId, long price, long size) {
-        long remainingQuantity = size;
+    private void sell(String orderId, long price, BigInteger size) {
+        BigInteger remainingQuantity = size;
 
         PriceLevel bestLevel = getBestLevel(bids);
 
-        while (remainingQuantity > 0 && bestLevel != null && bestLevel.getPrice() >= price) {
+        while (remainingQuantity.signum() > 0 && bestLevel != null && bestLevel.getPrice() >= price) {
             remainingQuantity = bestLevel.match(orderId, Side.SELL, remainingQuantity, listener);
 
             if (bestLevel.isEmpty())
@@ -124,14 +130,14 @@ public class OrderBook {
             bestLevel = getBestLevel(bids);
         }
 
-        if (remainingQuantity > 0) {
+        if (remainingQuantity.signum() > 0) {
             orders.put(orderId, add(asks, orderId, Side.SELL, price, remainingQuantity));
 
             listener.add(orderId, Side.SELL, price, remainingQuantity);
         }
     }
     
-    public void cancel(long orderId, long size) {
+    public void cancel(long orderId, BigInteger size) {
         this.cancel(String.valueOf(orderId), size);
     }
 
@@ -147,19 +153,19 @@ public class OrderBook {
      * @param orderId the order identifier
      * @param size the new size
      */
-    public void cancel(String orderId, long size) {
+    public void cancel(String orderId, BigInteger size) {
         try {
             this.lock();
             Order order = orders.get(orderId);
             if (order == null) {
                 return;
             }
-            long remainingQuantity = order.getRemainingQuantity();
+            BigInteger remainingQuantity = order.getRemainingQuantity();
 
-            if (size >= remainingQuantity) {
+            if (size.compareTo(remainingQuantity) >= 0) {
                 return;
             }
-            if (size > 0) {
+            if (size.signum() > 0) {
                 order.resize(size);
             } else {
                 delete(order);
@@ -167,7 +173,7 @@ public class OrderBook {
                 orders.remove(orderId);
             }
 
-            listener.cancel(orderId, remainingQuantity - size, size);
+            listener.cancel(orderId, remainingQuantity.subtract(size), size);
         }
         finally {
             this.unlock();
@@ -181,7 +187,7 @@ public class OrderBook {
         return levels.get(levels.firstLongKey());
     }
 
-    private Order add(Long2ObjectRBTreeMap<PriceLevel> levels, String orderId, Side side, long price, long size) {
+    private Order add(Long2ObjectRBTreeMap<PriceLevel> levels, String orderId, Side side, long price, BigInteger size) {
         PriceLevel level = levels.get(price);
         if (level == null) {
             level = new PriceLevel(side, price);

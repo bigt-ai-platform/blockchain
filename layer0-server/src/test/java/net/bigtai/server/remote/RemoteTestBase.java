@@ -337,9 +337,10 @@ public abstract class RemoteTestBase {
 
 		if (!NetworkParameters.BIGT_AI_TOKENID_STRING.equals(orderRecord.getOfferTokenid())) {
 			// sell order and make buy
-			long price = orderRecord.getTargetValue() / orderRecord.getOfferValue();
+			long price = orderRecord.getTargetValue().divide(orderRecord.getOfferValue()).longValueExact();
 
-			Transaction buyOrderTx = wallet.buyOrder(null, orderRecord.getOfferTokenid(), price, orderRecord.getOfferValue(),
+			Transaction buyOrderTx = wallet.buyOrder(null, orderRecord.getOfferTokenid(), price,
+					orderRecord.getOfferValue(),
 					null, null, NetworkParameters.BIGT_AI_TOKENID_STRING, false);
 			Block buyOrder = Block.setBlock2(networkParameters, NetworkParameters.BLOCK_VERSION_GENESIS);
 			buyOrder.addTransaction(buyOrderTx);

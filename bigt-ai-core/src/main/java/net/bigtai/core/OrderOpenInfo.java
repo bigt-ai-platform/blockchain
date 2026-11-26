@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 
 import net.bigtai.params.NetworkParameters;
@@ -19,7 +20,7 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
     private static final long FROMTIME = System.currentTimeMillis() / 1000 - 5;
     private static final long serialVersionUID = 433387247051352702L;
 
-    private long targetValue;
+    private BigInteger targetValue;
     private String targetTokenid;
     // public key is needed for verify
     private byte[] beneficiaryPubKey;
@@ -34,18 +35,21 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
     // price from the order
     private Long price;
 
-    private long offerValue;
+    private BigInteger offerValue;
     private String offerTokenid;
      
     public OrderOpenInfo() {
         super();
     }
 
-    public OrderOpenInfo(long targetValue, String targetTokenid, byte[] beneficiaryPubKey, Long validToTimeMilli,
+    public OrderOpenInfo(BigInteger targetValue, String targetTokenid, byte[] beneficiaryPubKey, Long validToTimeMilli,
             Long validFromTimeMilli, Side side, String beneficiaryAddress, String orderBaseToken, Long price,
-            long offerValue, String offerTokenid) {
+            BigInteger offerValue, String offerTokenid) {
         super();
-        setVersion(2);
+        // Version 3 encodes the two order amounts as length-prefixed
+        // BigInteger. They are money (the same value a Coin carries), so they
+        // must not be narrowed to 64 bits. Version 1/2 payloads still parse.
+        setVersion(3);
         this.targetValue = targetValue;
         this.targetTokenid = targetTokenid;
         this.beneficiaryPubKey = beneficiaryPubKey;
@@ -66,6 +70,11 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
         this.offerTokenid = offerTokenid;
     }
 
+    /** A payload that predates the field writes zero, not a null reference. */
+    private static BigInteger amount(BigInteger value) {
+        return value == null ? BigInteger.ZERO : value;
+    }
+
     public byte[] toByteArray() {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try {
@@ -73,7 +82,11 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
 
             dos.write(super.toByteArray());
 
-            dos.writeLong(targetValue);
+            if (getVersion() >= 3) {
+                Utils.writeNBytes(dos, amount(targetValue).toByteArray());
+            } else {
+                dos.writeLong(amount(targetValue).longValueExact());
+            }
             dos.writeLong(validToTime);
             dos.writeLong(validFromTime);
             dos.writeInt(beneficiaryPubKey.length);
@@ -96,7 +109,11 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
                 dos.write(orderBaseToken.getBytes(StandardCharsets.UTF_8));
             }
             dos.writeLong(price);
-            dos.writeLong(offerValue);
+            if (getVersion() >= 3) {
+                Utils.writeNBytes(dos, amount(offerValue).toByteArray());
+            } else {
+                dos.writeLong(amount(offerValue).longValueExact());
+            }
             dos.writeBoolean(offerTokenid != null);
             if (offerTokenid != null) {
                 dos.writeInt(offerTokenid.getBytes(StandardCharsets.UTF_8).length);
@@ -111,7 +128,7 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
 
     public OrderOpenInfo parseDIS(DataInputStream dis) throws IOException {
         super.parseDIS(dis); 
-        targetValue = dis.readLong();
+        targetValue = getVersion() >= 3 ? new BigInteger(Utils.readNBytes(dis)) : BigInteger.valueOf(dis.readLong());
         validToTime = dis.readLong();
         validFromTime = dis.readLong();
         int size = dis.readInt();
@@ -122,7 +139,8 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
         if (getVersion() > 1) {
             orderBaseToken = Utils.readNBytesString(dis);
             price = dis.readLong();
-            offerValue = dis.readLong();
+            offerValue = getVersion() >= 3 ? new BigInteger(Utils.readNBytes(dis))
+                    : BigInteger.valueOf(dis.readLong());
             offerTokenid = Utils.readNBytesString(dis);      
         } else {
             orderBaseToken = NetworkParameters.BIGT_AI_TOKENID_STRING; 
@@ -203,11 +221,11 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
         this.beneficiaryPubKey = beneficiaryPubKey;
     }
 
-    public long getTargetValue() {
+    public BigInteger getTargetValue() {
         return targetValue;
     }
 
-    public void setTargetValue(long targetValue) {
+    public void setTargetValue(BigInteger targetValue) {
         this.targetValue = targetValue;
     }
 
@@ -219,11 +237,11 @@ public class OrderOpenInfo extends DataClass implements java.io.Serializable {
         this.targetTokenid = targetTokenid;
     }
 
-    public long getOfferValue() {
+    public BigInteger getOfferValue() {
         return offerValue;
     }
 
-    public void setOfferValue(long offerValue) {
+    public void setOfferValue(BigInteger offerValue) {
         this.offerValue = offerValue;
     }
 

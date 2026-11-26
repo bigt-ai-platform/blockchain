@@ -4,6 +4,7 @@
  *******************************************************************************/
 package net.bigtai.ordermatch;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -22,19 +23,19 @@ public class OrderBookEvents implements OrderBookListener {
     }
 
     @Override
-    public void match(String restingOrderId, String incomingOrderId, Side incomingSide, long price, long executedQuantity,
-            long remainingQuantity) {
+    public void match(String restingOrderId, String incomingOrderId, Side incomingSide, long price,
+            BigInteger executedQuantity, BigInteger remainingQuantity) {
         events.add(
                 new Match(restingOrderId, incomingOrderId, incomingSide, price, executedQuantity, remainingQuantity));
     }
 
     @Override
-    public void add(String orderId, Side side, long price, long size) {
+    public void add(String orderId, Side side, long price, BigInteger size) {
         events.add(new Add(orderId, side, price, size));
     }
 
     @Override
-    public void cancel(String orderId, long canceledQuantity, long remainingQuantity) {
+    public void cancel(String orderId, BigInteger canceledQuantity, BigInteger remainingQuantity) {
         events.add(new Cancel(orderId, canceledQuantity, remainingQuantity));
     }
 
@@ -46,11 +47,11 @@ public class OrderBookEvents implements OrderBookListener {
         public final String incomingOrderId;
         public final Side incomingSide;
         public final long price;
-        public final long executedQuantity;
-        public final long remainingQuantity;
+        public final BigInteger executedQuantity;
+        public final BigInteger remainingQuantity;
 
-        public Match(String restingOrderId, String incomingOrderId, Side incomingSide, long price, long executedQuantity,
-                long remainingQuantity) {
+        public Match(String restingOrderId, String incomingOrderId, Side incomingSide, long price,
+                BigInteger executedQuantity, BigInteger remainingQuantity) {
             this.restingOrderId = restingOrderId;
             this.incomingOrderId = incomingOrderId;
             this.incomingSide = incomingSide;
@@ -58,12 +59,13 @@ public class OrderBookEvents implements OrderBookListener {
             this.executedQuantity = executedQuantity;
             this.remainingQuantity = remainingQuantity;
         }
-        
-        public Match(long restingOrderId, long incomingOrderId, Side incomingSide, long price, long executedQuantity,
-                long remainingQuantity) {
-            this(String.valueOf(restingOrderId), String.valueOf(incomingOrderId), incomingSide, price, executedQuantity, remainingQuantity);
+
+        public Match(long restingOrderId, long incomingOrderId, Side incomingSide, long price,
+                BigInteger executedQuantity, BigInteger remainingQuantity) {
+            this(String.valueOf(restingOrderId), String.valueOf(incomingOrderId), incomingSide, price, executedQuantity,
+                    remainingQuantity);
         }
-        
+
         @Override
         public boolean equals(Object o) {
             if (this == o)
@@ -85,19 +87,19 @@ public class OrderBookEvents implements OrderBookListener {
         public final String orderId;
         public final Side side;
         public final long price;
-        public final long size;
+        public final BigInteger size;
 
-        public Add(String orderId, Side side, long price, long size) {
+        public Add(String orderId, Side side, long price, BigInteger size) {
             this.orderId = orderId;
             this.side = side;
             this.price = price;
             this.size = size;
         }
-        
-        public Add(long orderId, Side side, long price, long size) {
+
+        public Add(long orderId, Side side, long price, BigInteger size) {
             this(String.valueOf(orderId), side, price, size);
         }
-        
+
         @Override
         public boolean equals(Object o) {
             if (this == o)
@@ -115,19 +117,19 @@ public class OrderBookEvents implements OrderBookListener {
 
     public static class Cancel implements Event {
         public final String orderId;
-        public final long canceledQuantity;
-        public final long remainingQuantity;
+        public final BigInteger canceledQuantity;
+        public final BigInteger remainingQuantity;
 
-        public Cancel(String orderId, long canceledQuantity, long remainingQuantity) {
+        public Cancel(String orderId, BigInteger canceledQuantity, BigInteger remainingQuantity) {
             this.orderId = orderId;
             this.canceledQuantity = canceledQuantity;
             this.remainingQuantity = remainingQuantity;
         }
-        
-        public Cancel(long orderId, long canceledQuantity, long remainingQuantity) {
+
+        public Cancel(long orderId, BigInteger canceledQuantity, BigInteger remainingQuantity) {
             this(String.valueOf(orderId), canceledQuantity, remainingQuantity);
         }
-        
+
         @Override
         public boolean equals(Object o) {
             if (this == o)
@@ -139,8 +141,8 @@ public class OrderBookEvents implements OrderBookListener {
 
         @Override
         public String toString() {
-            return "Cancel [orderId=" + orderId + ", canceledQuantity=" + canceledQuantity + ", remainingQuantity=" + remainingQuantity + "]";
+            return "Cancel [orderId=" + orderId + ", canceledQuantity=" + canceledQuantity
+                    + ", remainingQuantity=" + remainingQuantity + "]";
         }
     }
-
 }

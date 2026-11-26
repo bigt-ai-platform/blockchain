@@ -34,9 +34,9 @@ class OrderValidationSupportTest {
 
     private OrderRecord record(String offerToken, long offerValue, String targetToken, long targetValue,
             int decimals) {
-        return new OrderRecord(Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, offerValue, offerToken, false, false,
-                null, targetValue, targetToken, new byte[0], 0L, 0L, Side.BUY.name(), "", targetToken, null,
-                decimals);
+        return new OrderRecord(Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, java.math.BigInteger.valueOf(offerValue),
+                offerToken, false, false, null, java.math.BigInteger.valueOf(targetValue), targetToken, new byte[0],
+                0L, 0L, Side.BUY.name(), "", targetToken, null, decimals);
     }
 
     @Test
@@ -80,7 +80,7 @@ class OrderValidationSupportTest {
         OrderOpenInfo info = new OrderOpenInfo();
         info.setVersion(1);
         info.setTargetTokenid("target");
-        info.setTargetValue(2_000_000);
+        info.setTargetValue(java.math.BigInteger.valueOf(2_000_000));
         info.setBeneficiaryPubKey(new byte[0]);
         info.setBeneficiaryAddress("");
         info.setOrderBaseToken(NetworkParameters.BIGT_AI_TOKENID_STRING);
