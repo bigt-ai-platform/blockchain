@@ -86,9 +86,12 @@ instead of guessing.
 
 This:
 
-1. verifies the image tag, the Mainnet API key and the validator key **before**
-   removing anything (a live `POS_VALIDATOR_KEY` is captured into the shell
-   first, because it can no longer be inherited once the container is gone);
+1. pulls the pinned image and retains every live-only setting before removing
+   anything: `SERVER_APIKEY`, `DB_PASSWORD`, bridge/issuance keys, the genesis
+   bootstrap, the validator key (into the per-node `PKEYS` entry — never one
+   exported key that another node could borrow) and the keystore bind-mount
+   source (staged under `/data/<container>-keystore.*`). A pull, key or keystore
+   that cannot be preserved aborts while the old container still exists;
 2. `docker rm -f l1-order-server-2` on s1001;
 3. `DROP DATABASE IF EXISTS ordermatch_ordereu3 WITH (FORCE)` in `social-pg`
    (only that database — `ordermatch`, `social` untouched);
@@ -96,8 +99,15 @@ This:
    container with the correct ports (8087/30517-100/30518-100/9297), peers
    (`eu1`,`eu2`) for `--server.requester`, `--gossip.peers` and
    `--pos.gossipPeers`;
-5. wait for the API, verify the node caught up and agrees with a peer on the
-   finalized checkpoint (`verify_finality`), then print `status`.
+5. wait for the API, then require the node to prove it is **voting**
+   (`getFinalityEvidence`: a recent attestation from its own validator key) and
+   to agree with a peer at one explicit finalized checkpoint (same epoch and
+   hash) while the chain keeps advancing (`verify_finality`), then print
+   `status`.
+
+`ALLOW_FRESH_CHAIN=true` is only for a chain that has no finality yet (first
+deploy; `reset` sets it for its own redeploy). It is never a way to skip the
+gate on a live chain.
 
 The node keeps its Kafka `CONSUMERIDSUFFIX` (`ordereu3`), so it resumes from its
 committed offsets and backfills the fresh database from the requester peers via

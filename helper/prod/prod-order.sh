@@ -957,78 +957,124 @@ check_chain() { # $1=host $2=port
 }
 
 # A rolling upgrade may only touch the next validator once the restarted node
-# has proven it is on the mesh's finalized chain. /readiness plus a chainLength
-# field proves only that the API answers: a stale, forked or non-voting
-# container answers the same way. This gate compares the node's finalized
-# checkpoint with every reachable peer, rejects a lag beyond
-# FINALITY_LAG_BLOCKS, and requires the head (or finality) to keep advancing.
-FINALITY_LAG_BLOCKS="${FINALITY_LAG_BLOCKS:-5}"
-FINALITY_PROGRESS_WAIT="${FINALITY_PROGRESS_WAIT:-30}"
+# has proven it is on the mesh's finalized chain, is still advancing, and is
+# actually voting with its configured validator key. /readiness plus a
+# chainLength field proves only that the API answers: a stale, forked or
+# non-voting container answers the same way.
+#
+# The gate requires an explicit common finalized checkpoint (same epoch AND
+# hash as a peer) rather than comparing hashes only when two sampled epochs
+# happen to be equal. A chain that has no finality yet has its own path:
+# ALLOW_FRESH_CHAIN=true (set internally by `reset`, or by the operator on a
+# first deploy). It never silently weakens a live-chain rollout.
+FINALITY_PROGRESS_WAIT="${FINALITY_PROGRESS_WAIT:-120}"
+FINALITY_POLL_SECONDS="${FINALITY_POLL_SECONDS:-3}"
+
+# True when the node is configured with a validator key and cast an attestation
+# in one of the last few slots. The active-stake table is replicated, so only
+# the node's own attestation rows prove this container signs.
+node_attested() { # $1=host $2=port
+    local body text
+    body="$(remote "$1" "curl -sf -m 10 -X POST http://127.0.0.1:$2/getFinalityEvidence -H 'Content-Type: application/json' -d '{}' 2>/dev/null" 2>/dev/null)" || return 1
+    [ -n "$body" ] || return 1
+    text="$(printf '%s' "$body" | sed 's/\\"/"/g')"
+    printf '%s' "$text" | grep -q '"validatorConfigured"[[:space:]]*:[[:space:]]*true' || return 1
+    # A non-empty slot list starts with a digit right after the bracket.
+    printf '%s' "$text" | grep -qE '"attestedSlots"[[:space:]]*:[[:space:]]*\[[[:space:]]*[0-9]'
+}
+
+# True when a hex hash is present and not all zeros.
+nonzero_hash() {
+    [ -n "$1" ] || return 1
+    case "$1" in *[!0]*) return 0 ;; esac
+    return 1
+}
 
 verify_finality() { # $1=node-index (after its container restarted)
-    local idx="$1" host="${HOSTS[$idx]}" port="${APORTS[$idx]}"
-    local own_json own_cl own_epoch own_hash own_final_cl
-    own_json="$(chain_json "$host" "$port")" || own_json=""
-    own_cl="$(json_num "$own_json" chainLength)"
-    [ -n "$own_cl" ] || die "${host}: getChainNumber has no numeric chainLength — cannot prove the node serves a chain"
-    own_epoch="$(json_num "$own_json" finalizedEpoch)"
-    own_hash="$(json_str "$own_json" finalizedBlockHash)"
-    own_final_cl="$(json_num "$own_json" finalizedChainLength)"
+    local idx="$1"
+    local host="${HOSTS[$idx]}" port="${APORTS[$idx]}"
+    local fresh=false
+    [ "${ALLOW_FRESH_CHAIN:-false}" = "true" ] && fresh=true
 
-    local peer_final_seen=false j ph pp pj pcl pepoch phash pnonzero pfinal_cl
-    for j in "${!HOSTS[@]}"; do
-        [ "$j" = "$idx" ] && continue
-        ph="${HOSTS[$j]}"; pp="${APORTS[$j]}"
-        pj="$(chain_json "$ph" "$pp")" || true
-        pcl="$(json_num "$pj" chainLength)"
-        [ -n "$pcl" ] || continue
-        pepoch="$(json_num "$pj" finalizedEpoch)"
-        phash="$(json_str "$pj" finalizedBlockHash)"
-        pfinal_cl="$(json_num "$pj" finalizedChainLength)"
-        pnonzero=false
-        case "$phash" in *[!0]*) pnonzero=true ;; esac
-        if [ -n "$pepoch" ] && [ "$pnonzero" = true ]; then peer_final_seen=true; fi
-        if [ -n "$own_epoch" ] && [ -n "$pepoch" ] && [ -n "$own_hash" ] && [ -n "$phash" ] \
-            && [ "$own_epoch" = "$pepoch" ] && [ "$own_hash" != "$phash" ]; then
-            die "${host}: finalized checkpoint ${own_epoch} is ${own_hash:0:12}… but ${ph} reports ${phash:0:12}… — the node is on a different finalized chain; refusing to upgrade the next validator"
-        fi
-        # A newly restarted (or resynced) node may legitimately lag the HEAD
-        # while it backfills; what must agree is the FINALIZED checkpoint.
-        if [ -n "$pfinal_cl" ] && [ -n "$own_final_cl" ] && [ "$pfinal_cl" -gt "$((own_final_cl + FINALITY_LAG_BLOCKS))" ]; then
-            die "${host}: finalized chainlength ${own_final_cl} is more than ${FINALITY_LAG_BLOCKS} behind ${ph} (${pfinal_cl}) — the restarted node has not executed through the mesh's finality; refusing to upgrade the next validator"
-        fi
-    done
-
-    if [ "$peer_final_seen" = true ]; then
-        local own_nonzero=false
-        case "$own_hash" in *[!0]*) own_nonzero=true ;; esac
-        if [ -z "$own_epoch" ] || [ "$own_nonzero" != true ]; then
-            die "${host}: peers report a finalized checkpoint but this node reports none — finality is not established; refusing to upgrade the next validator"
-        fi
+    # Vote evidence first: an up-but-not-signing container must never advance
+    # the rollout, and this does not depend on peers.
+    if [ "$fresh" = true ]; then
+        log "WARN ${host}: ALLOW_FRESH_CHAIN=true — skipping the vote-evidence and finalized-checkpoint gates (fresh chain)"
+    elif [ "${ALLOW_NO_VALIDATOR:-false}" = "true" ]; then
+        log "WARN ${host}: ALLOW_NO_VALIDATOR=true — this node is intentionally not a validator; skipping the vote-evidence check"
     else
-        log "WARN ${host}: no peer reports a finalized checkpoint yet (fresh chain?) — skipping the finalized-checkpoint agreement check"
+        local voted=false _
+        for _ in 1 2 3 4 5; do
+            if node_attested "$host" "$port"; then voted=true; break; fi
+            sleep "$FINALITY_POLL_SECONDS"
+        done
+        [ "$voted" = true ] || die "${host}: no recent attestation from this node's own validator key (getFinalityEvidence) — the container answers but is not voting; refusing to upgrade the next validator"
     fi
 
-    # Continued progress: a node that answers but no longer advances (or moves
-    # finality backwards) must not green-light the next restart.
-    sleep "$FINALITY_PROGRESS_WAIT"
-    local later_json later_cl later_epoch later_final_cl
-    later_json="$(chain_json "$host" "$port")" || later_json=""
-    later_cl="$(json_num "$later_json" chainLength)"
-    later_epoch="$(json_num "$later_json" finalizedEpoch)"
-    later_final_cl="$(json_num "$later_json" finalizedChainLength)"
-    [ -n "$later_cl" ] || die "${host}: getChainNumber stopped answering after the restart"
-    [ "$later_cl" -ge "$own_cl" ] || die "${host}: chainLength went backwards (${own_cl} -> ${later_cl}) after the restart"
-    if [ -n "$own_epoch" ] && [ -n "$later_epoch" ] && [ "$later_epoch" -lt "$own_epoch" ]; then
-        die "${host}: finalized epoch went backwards (${own_epoch} -> ${later_epoch}) after the restart"
-    fi
-    if [ -n "$own_final_cl" ] && [ -n "$later_final_cl" ] && [ "$later_final_cl" -lt "$own_final_cl" ]; then
-        die "${host}: finalized chainlength went backwards (${own_final_cl} -> ${later_final_cl}) after the restart"
-    fi
-    if [ "$later_cl" -le "$own_cl" ] && [ "${later_epoch:-0}" -le "${own_epoch:-0}" ]; then
-        die "${host}: no chain or finality progress in ${FINALITY_PROGRESS_WAIT}s — the container answers but is not advancing; refusing to upgrade the next validator (raise FINALITY_PROGRESS_WAIT if the chain is idle)"
-    fi
-    log "${host}: finality verified (chainLength ${own_cl}->${later_cl}, finalizedEpoch ${own_epoch:-none}->${later_epoch:-none})"
+    local start_json start_cl own_json own_cl own_epoch own_hash last_epoch="" last_final_cl=""
+    start_json="$(chain_json "$host" "$port")" || start_json=""
+    start_cl="$(json_num "$start_json" chainLength)"
+    [ -n "$start_cl" ] || die "${host}: getChainNumber has no numeric chainLength — cannot prove the node serves a chain"
+
+    local deadline=$((SECONDS + FINALITY_PROGRESS_WAIT))
+    local progressed=false
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        own_json="$(chain_json "$host" "$port")" || own_json=""
+        own_cl="$(json_num "$own_json" chainLength)"
+        own_epoch="$(json_num "$own_json" finalizedEpoch)"
+        own_hash="$(json_str "$own_json" finalizedBlockHash)"
+        if [ -n "$own_cl" ]; then
+            [ "$own_cl" -gt "$start_cl" ] && progressed=true
+            if [ -n "$last_epoch" ] && [ -n "$own_epoch" ] && [ "$own_epoch" -lt "$last_epoch" ]; then
+                die "${host}: finalized epoch went backwards (${last_epoch} -> ${own_epoch}) after the restart"
+            fi
+            local own_final_cl
+            own_final_cl="$(json_num "$own_json" finalizedChainLength)"
+            if [ -n "$last_final_cl" ] && [ -n "$own_final_cl" ] && [ "$own_final_cl" -lt "$last_final_cl" ]; then
+                die "${host}: finalized chainlength went backwards (${last_final_cl} -> ${own_final_cl}) after the restart"
+            fi
+            [ -n "$own_epoch" ] && last_epoch="$own_epoch"
+            [ -n "$own_final_cl" ] && last_final_cl="$own_final_cl"
+        fi
+
+        local peer_final_seen=false agreed=false j ph pp pj pcl pepoch phash
+        for j in "${!HOSTS[@]}"; do
+            [ "$j" = "$idx" ] && continue
+            ph="${HOSTS[$j]}"; pp="${APORTS[$j]}"
+            pj="$(chain_json "$ph" "$pp")" || continue
+            pcl="$(json_num "$pj" chainLength)"
+            [ -n "$pcl" ] || continue
+            pepoch="$(json_num "$pj" finalizedEpoch)"
+            phash="$(json_str "$pj" finalizedBlockHash)"
+            if [ -n "$pepoch" ] && nonzero_hash "$phash"; then peer_final_seen=true; fi
+            if [ -n "$own_epoch" ] && [ -n "$pepoch" ] && [ "$own_epoch" = "$pepoch" ] \
+                && nonzero_hash "$own_hash" && [ "$own_hash" = "$phash" ]; then
+                agreed=true
+            fi
+            if [ -n "$own_epoch" ] && [ -n "$pepoch" ] && [ "$own_epoch" = "$pepoch" ] \
+                && nonzero_hash "$own_hash" && nonzero_hash "$phash" && [ "$own_hash" != "$phash" ]; then
+                die "${host}: finalized checkpoint ${own_epoch} is ${own_hash:0:12}… but ${ph} reports ${phash:0:12}… — the node is on a different finalized chain; refusing to upgrade the next validator"
+            fi
+        done
+
+        if [ "$fresh" = true ]; then
+            if [ "$progressed" = true ]; then
+                log "${host}: fresh-chain bootstrap verified (chainLength ${start_cl} -> ${own_cl})"
+                return 0
+            fi
+        elif [ "$peer_final_seen" = false ]; then
+            # No peer has finality: only a bootstrap may pass, and only
+            # explicitly. A live rollout must never fall into this branch.
+            if [ "$progressed" = true ]; then
+                die "${host}: no peer reports a finalized checkpoint and ALLOW_FRESH_CHAIN is not true — refusing to treat a live-chain restart as a bootstrap (set ALLOW_FRESH_CHAIN=true only for a fresh chain)"
+            fi
+        elif [ "$agreed" = true ] && [ "$progressed" = true ]; then
+            log "${host}: finality verified (chainLength ${start_cl}->${own_cl}, common finalized epoch ${own_epoch} ${own_hash:0:12}…)"
+            return 0
+        fi
+        sleep "$FINALITY_POLL_SECONDS"
+    done
+    die "${host}: no common finalized checkpoint with a peer and/or no chain progress within ${FINALITY_PROGRESS_WAIT}s — refusing to upgrade the next validator (raise FINALITY_PROGRESS_WAIT on a very quiet chain)"
 }
 
 wait_api() { # $1=host $2=adv $3=port $4=cname — up to READINESS_WAIT_ITER*3s (default 10 min) for first boot (schema creation + readiness)
@@ -1269,6 +1315,85 @@ reset_db() { # $1=host-index — drop the node's ordermatch database
 # the fresh DB from the requester peers. NODE is matched against the advertised
 # label (ordereu3), the database (ordermatch_ordereu3) or the container name
 # (l1-order-server-2).
+
+# Pull the pinned image on one host before anything destructive, so a bad or
+# missing tag fails while the old container is still there to fall back to.
+pull_image() { # $1=host
+    remote "$1" "docker pull ${ORDER_IMAGE}:${IMAGE_TAG} >/dev/null" \
+        || die "${1}: image pull failed for ${ORDER_IMAGE}:${IMAGE_TAG}"
+}
+
+# Keep an inherited keystore bind mount discoverable after the container is
+# removed: start_one only knows the host-local /data/<cname>-keystore.* path.
+stage_inherited_mount() { # $1=host $2="-v src:dst:mode" $3=host target path; 1 = NOT preserved
+    [ -n "$2" ] || return 0
+    local src
+    src="$(printf '%s' "$2" | sed 's/^-v //; s/:.*//')"
+    [ -n "$src" ] || return 0
+    [ "$src" = "$3" ] && return 0
+    remote "$1" "test -s '$3' || cp -p '$src' '$3'" >/dev/null 2>&1 || return 1
+    log "$1: preserved inherited keystore source $src as $3"
+}
+
+# Retain everything start_one would otherwise inherit from a LIVE container.
+# reset/resync remove that container first, so anything not captured here is
+# lost: the node would restart with an empty API key/DB password or a different
+# validator identity. Fills the per-node PKEYS entry rather than a single
+# exported key, which could be borrowed by another node.
+capture_live_node_config() { # $1=node-index
+    local idx="$1" host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}" v m h
+    if [ -z "${SERVER_APIKEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" SERVER_APIKEY)" || true
+        if [ -n "$v" ]; then SERVER_APIKEY="$v"; export SERVER_APIKEY; log "${host} (${ADVS[$idx]}): captured SERVER_APIKEY"; fi
+    fi
+    if [ "$DB_PASSWORD" = "test1234" ]; then
+        v="$(live_env_value "$host" "$cname" DB_PASSWORD)" || true
+        if [ -n "$v" ]; then DB_PASSWORD="$v"; log "${host} (${ADVS[$idx]}): captured DB_PASSWORD"; fi
+    fi
+    if [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEX)" || true
+        [ -n "$v" ] && BRIDGE_VAULT_PUBKEY="$v"
+    fi
+    if [ -z "${BRIDGE_L0_URL:-}" ]; then
+        v="$(live_env_value "$host" "$cname" ANCHOR_L0URL)" || true
+        [ -n "$v" ] && BRIDGE_L0_URL="$v"
+    fi
+    if [ -z "${BRIDGE_ISSUANCE_PUBKEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_ISSUANCEPUBKEYHEX)" || true
+        [ -n "$v" ] && BRIDGE_ISSUANCE_PUBKEY="$v"
+    fi
+    if [ -z "${BRIDGE_ISSUANCE_PRIKEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_ISSUANCEPRIKEYHEX)" || true
+        [ -n "$v" ] && BRIDGE_ISSUANCE_PRIKEY="$v"
+    fi
+    if [ "${#PKEYS[@]}" -eq 0 ]; then
+        for h in "${HOSTS[@]}"; do PKEYS+=(""); done
+    fi
+    if [ -z "${PKEYS[$idx]:-}" ] \
+        && { [ "${#KEYFILES[@]}" -eq 0 ] || [ -z "${KEYFILES[$idx]:-}" ]; } \
+        && [ -z "${POS_VALIDATOR_KEYFILE:-}" ]; then
+        v="$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY)" || true
+        if [ -n "$v" ]; then PKEYS[$idx]="$v"; log "${host} (${ADVS[$idx]}): captured POS_VALIDATOR_KEY"; fi
+    fi
+    m="$(inherit_mount /validator-keystore.json "$host" "$cname" 2>/dev/null || true)"
+    stage_inherited_mount "$host" "$m" "/data/${cname}-keystore.json" \
+        || die "${host}: cannot preserve the live keystore mount (${m}) — stage it to /data/${cname}-keystore.json before reset/resync"
+    m="$(inherit_mount /validator-keystore.pass "$host" "$cname" 2>/dev/null || true)"
+    stage_inherited_mount "$host" "$m" "/data/${cname}-keystore.pass" \
+        || die "${host}: cannot preserve the live keystore password mount (${m}) — stage it to /data/${cname}-keystore.pass before reset/resync"
+}
+
+# True when this node has a validator key from any source start_one can replay.
+node_has_validator_key() { # $1=node-index
+    local idx="$1"
+    [ -n "${PKEYS[$idx]:-}" ] && return 0
+    [ "${#KEYFILES[@]}" -gt 0 ] && [ -n "${KEYFILES[$idx]:-}" ] && return 0
+    [ -n "${POS_VALIDATOR_KEYFILE:-}" ] && return 0
+    [ -n "${POS_VALIDATOR_KEY:-}" ] && return 0
+    remote "${HOSTS[$idx]}" "test -s /data/${CNAMES[$idx]}-keystore.json && test -s /data/${CNAMES[$idx]}-keystore.pass" >/dev/null 2>&1 && return 0
+    return 1
+}
+
 cmd_resync() { # $1 = node selector
     local sel="${1:-}" idx=-1 i
     [ -n "$sel" ] || die "resync requires a node selector (advertised label, preferred because db/container names repeat across hosts)"
@@ -1301,28 +1426,21 @@ cmd_resync() { # $1 = node selector
     if [ "$has_key" = false ]; then
         if [ -n "$(inherit_mount /validator-keystore.json "$host" "$cname" 2>/dev/null || true)" ]; then has_key=true; fi
     fi
-    if [ "$has_key" = false ] || [ -z "$pk" ]; then
-        # Capture a live env key into the shell BEFORE the container is removed;
-        # start_one can no longer inherit it once this container is gone.
-        local live_pk
-        live_pk="$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY 2>/dev/null || true)"
-        if [ -n "$live_pk" ]; then
-            pk="$live_pk"
-            has_key=true
-            log "resync ${adv}: captured the live POS_VALIDATOR_KEY before removing the container"
-        fi
-    fi
-    if [ -n "$pk" ]; then
-        export POS_VALIDATOR_KEY="$pk"
-    fi
-    if [ "$has_key" = false ] && [ "${ALLOW_NO_VALIDATOR:-false}" != "true" ]; then
+    # Every destructive prerequisite is resolved BEFORE anything is removed:
+    # image pulled, and all live-only settings (API key, DB password, bridge
+    # keys, genesis bootstrap, validator key/keystore) retained in the shell.
+    require_image_tag
+    require_apikey_gate
+    capture_live_genesis_bootstrap
+    capture_live_node_config "$idx"
+    pull_image "$host"
+    if [ -n "${PKEYS[$idx]:-}" ]; then pk="${PKEYS[$idx]}"; has_key=true; fi
+    if [ "$has_key" = false ] && [ "${ALLOW_NO_VALIDATOR:-false}" != "true" ] \
+        && ! node_has_validator_key "$idx"; then
         die "resync ${adv}: no validator key from any source (keystore file, POS_VALIDATOR_KEYS/POS_VALIDATOR_KEY, or live inheritance) — ${adv} would return as a non-validator. Export the deploy env (see resync-order-node.md), or set ALLOW_NO_VALIDATOR=true if this node is intentionally not a validator."
     fi
     pgc="$(pg_container_of "$idx")"
     [ -n "$pgc" ] || die "${host}: no running postgres container found"
-    # Every destructive prerequisite is checked before anything is removed.
-    require_image_tag
-    require_apikey_gate
     log "resync ${adv} (${host}): removing container ${cname} and dropping database ${dbn} in ${pgc} (peers untouched)"
     remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
     remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -c 'DROP DATABASE IF EXISTS ${dbn} WITH (FORCE);'" \
@@ -1372,15 +1490,29 @@ cmd_reset() {
     # containers (and any group/password the operator relied on) are gone.
     require_image_tag
     require_apikey_gate strict
-    # Stop every node first so no connection holds the databases open.
+    # Resolve and retain the complete per-node configuration and pull the image
+    # BEFORE removing anything: after cmd_down the live containers are gone and
+    # their API key, DB password, bridge keys, genesis bootstrap and validator
+    # keys can no longer be inherited.
     capture_live_genesis_bootstrap
+    local ri
+    for ri in "${!HOSTS[@]}"; do
+        capture_live_node_config "$ri"
+        pull_image "${HOSTS[$ri]}"
+        if [ "${ALLOW_NO_VALIDATOR:-false}" != "true" ] && ! node_has_validator_key "$ri"; then
+            die "refusing reset: ${ADVS[$ri]} has no resolvable validator key — it would come back as a non-validator. Staging a keystore or exporting POS_VALIDATOR_KEYS/POS_VALIDATOR_KEY first (or ALLOW_NO_VALIDATOR=true if intended)."
+        fi
+    done
+    # Stop every node first so no connection holds the databases open.
     cmd_down
     for i in "${!HOSTS[@]}"; do
         reset_db "$i"
     done
     purge_kafka
     log "databases reset; redeploying with ${ORDER_IMAGE}:${IMAGE_TAG}"
-    cmd_up
+    # A reset is the explicit fresh-chain bootstrap: finality and votes do not
+    # exist yet, and validators are staked afterwards.
+    ALLOW_FRESH_CHAIN=true cmd_up
 }
 
 # Reuse one setting from the live container's environment when the operator
