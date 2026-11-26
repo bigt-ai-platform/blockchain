@@ -27,6 +27,19 @@ One bound, `OrderLimits.isValid`, is used by **both** the mempool validator
   so a v3 order confirmed below the agreed height is invalid on every node.
   Below the height, v1/v2 orders keep working.
 
+## Escrow coverage
+
+An order must be backed by its stated limit price, not just by "declared offer
+equals the burned funds". At open, `OrderValidationSupport.coversLimitPrice`
+requires the base side to cover `floor(price * quantity / 10^scale)` with the
+settlement rounding (BUY: escrowed `offerValue`; SELL: declared `targetValue`).
+Without this a partial fill can drive the remaining base below zero.
+
+As defence in depth, fill application (`ServiceBaseOrder.processIncomingBuy/
+Sell`) computes every remaining offer/target through `subtractEscrow`, which
+throws rather than storing a negative remainder; the whole matching aborts
+before the payout transaction is built.
+
 ## Matching
 
 - `OrderBook` keys prices in `Object2ObjectRBTreeMap<BigInteger, PriceLevel>`
@@ -50,19 +63,26 @@ One bound, `OrderLimits.isValid`, is used by **both** the mempool validator
   aggregate volume can exceed any single order's maximum) or
   `round(avg(price))::bigint`; both are read as numeric → BigInteger.
 
-## API
+## API and display
 
 Order amounts **and** prices serialize as decimal strings
 (`OrderRecord`, `MatchResult`, `MatchLastdayResult`, `AVGMatchResult`), so a JS
 `BigInt` client is exact.
 
+`MonetaryFormat.format(BigInteger, ...)` computes `10^(decimals-shift)` in
+BigInteger. An 18-decimal quote with the six-place price shift needs 10^24,
+which the old signed-long power of ten could not hold, so `Wallet.getLastPrice`
+could throw even though the trade itself was representable.
+
 ## Verification
 
 `OrderMoneyDbTest` (PostgreSQL, skipped without a server):
-- persists an order whose price (2^200) and quantity (2^190) exceed
-  `Long.MAX_VALUE`, re-reads it exactly, partially fills it, cancels the rest,
-  and replays the same fill from the re-read row — identical fill, cancel and
-  payout (the payout itself is above `Long.MAX_VALUE`);
+- persists the acceptance case: price 10^20, quantity 10^20, scale 6, quote
+  escrow 10^34 (both price and quantity exceed `Long.MAX_VALUE`, the escrow fits
+  uint256, and `price*quantity/scale` is exact); re-reads it exactly, partially
+  fills it, cancels the rest, and replays the same fill from the re-read row —
+  identical fill, cancel, payout and payout digest;
+- the same escrow minus one unit is rejected by `coversLimitPrice`;
 - accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
   bound;
 - proves an old-bigint ORDER database is widened on open while an L0 database

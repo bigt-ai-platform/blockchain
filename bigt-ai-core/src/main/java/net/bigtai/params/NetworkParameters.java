@@ -164,10 +164,15 @@ public abstract class NetworkParameters {
 	/**
 	 * First chainlength at which the fixed-width (32-byte) order money format
 	 * (version-3 {@code OrderOpenInfo}) is valid. Below it only v1/v2 payloads
-	 * are accepted, so a v3 block confirmed earlier is invalid. Default
-	 * {@link Long#MAX_VALUE}: the format is not enabled until the chain opts in.
+	 * are accepted, so a v3 block confirmed earlier is invalid.
+	 *
+	 * <p>Default 0: the wallet always builds v3, and the disposable ORDER
+	 * prod-test chain is reset for this change, so genesis is the post-rollout
+	 * chain. A chain that is NOT reset must pin the agreed rollout height in
+	 * its {@link NetworkParameters} subclass (all validators the same build) —
+	 * otherwise v3 orders would be admitted and then vetoed at confirmation.</p>
 	 */
-	protected long moneyFormatChainlength = Long.MAX_VALUE;
+	protected long moneyFormatChainlength = 0L;
 
 	public long getMoneyFormatChainlength() {
 		return moneyFormatChainlength;

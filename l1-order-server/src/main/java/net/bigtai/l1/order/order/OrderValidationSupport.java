@@ -10,11 +10,13 @@ import net.bigtai.core.Block;
 import net.bigtai.core.Coin;
 import net.bigtai.core.OrderCancelInfo;
 import net.bigtai.core.OrderLimits;
+import net.bigtai.core.OrderMath;
 import net.bigtai.core.OrderOpenInfo;
 import net.bigtai.core.OrderRecord;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Side;
+import net.bigtai.core.Token;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutput;
@@ -107,6 +109,12 @@ public final class OrderValidationSupport {
             if (throwExceptions) throw new InvalidOrderException("The given order's price is not integer.");
             return SolidityState.getFailState();
         }
+        if (orderInfo.getVersion() > 1 && !coversLimitPrice(orderInfo)) {
+            if (throwExceptions)
+                throw new InvalidOrderException(
+                        "The order's base amount does not cover its quantity at the stated limit price");
+            return SolidityState.getFailState();
+        }
         if (orderInfo.getValidToTime() > Math.addExact(orderInfo.getValidFromTime(),
                 NetworkParameters.ORDER_TIMEOUT_MAX)) {
             if (throwExceptions) throw new InvalidOrderException("The given order's timeout is too long.");
@@ -118,6 +126,35 @@ public final class OrderValidationSupport {
             return SolidityState.getFailState();
         }
         return SolidityState.getSuccessState();
+    }
+
+    /**
+     * The base side of the order must cover quantity x price at the stated
+     * limit, using the settlement rounding (truncation). Without this a partial
+     * fill can drive the remaining base escrow below zero. For a BUY the
+     * escrowed base is offerValue; for a SELL the declared base expectation is
+     * targetValue.
+     */
+    boolean coversLimitPrice(OrderOpenInfo info) throws BlockStoreException {
+        String tradedTokenid = info.buy() ? info.getTargetTokenid() : info.getOfferTokenid();
+        List<Token> tokens = store.getTokenID(tradedTokenid);
+        if (tokens == null || tokens.isEmpty()) {
+            return false;
+        }
+        int decimals = tokens.get(0).getDecimals();
+        Integer shift = networkParameters.getOrderPriceShift(info.getOrderBaseToken());
+        int scale = decimals + (shift == null ? 0 : shift);
+        BigInteger base = info.buy() ? info.getOfferValue() : info.getTargetValue();
+        BigInteger quantity = info.buy() ? info.getTargetValue() : info.getOfferValue();
+        return coversLimitPrice(base, quantity, info.getPrice(), scale);
+    }
+
+    /** Pure rule shared with tests: base >= floor(price * quantity / 10^scale). */
+    public static boolean coversLimitPrice(BigInteger base, BigInteger quantity, BigInteger price, int scale) {
+        if (base == null || quantity == null || price == null) {
+            return false;
+        }
+        return base.compareTo(OrderMath.matchedValue(price, quantity, scale)) >= 0;
     }
 
     public SolidityState checkFormalOrderOpen(Block block, boolean throwExceptions) {

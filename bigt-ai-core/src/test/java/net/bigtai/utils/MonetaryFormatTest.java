@@ -8,6 +8,7 @@ package net.bigtai.utils;
 import static net.bigtai.core.Coin.COIN;
 import static net.bigtai.core.Coin.ZERO;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.Locale;
@@ -22,6 +23,16 @@ import net.bigtai.params.NetworkParameters;
 public class MonetaryFormatTest {
 
 	private static final MonetaryFormat NO_CODE = MonetaryFormat.FIAT.noCode();
+
+	@Test
+	public void formatsScaleBeyondLong() {
+		// An 18-decimal quote plus a six-place price shift needs 10^24, which a
+		// signed long power of ten cannot hold. Displaying the price must still
+		// work when the trade is representable.
+		java.math.BigInteger value = new java.math.BigInteger("123456789012345678901234567890");
+		String formatted = NO_CODE.format(value, 24);
+		assertTrue(formatted.startsWith("123456."), formatted);
+	}
 
 	@Test
 	public void testSigns() throws Exception {

@@ -1,6 +1,8 @@
 package net.bigtai.l1.order.order;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
@@ -55,6 +57,22 @@ class OrderValidationSupportTest {
         info.setVersion(1);
         new OrderValidationSupport(params, null).versionPrice(r, info);
         assertEquals(java.math.BigInteger.valueOf(50), r.getPrice());
+    }
+
+    @Test
+    void escrowMustCoverQuantityAtTheLimitPrice() {
+        java.math.BigInteger price = java.math.BigInteger.TEN.pow(20);
+        java.math.BigInteger quantity = java.math.BigInteger.TEN.pow(20);
+        java.math.BigInteger escrow = java.math.BigInteger.TEN.pow(34);
+        assertEquals(escrow, net.bigtai.core.OrderMath.matchedValue(price, quantity, 6));
+        assertTrue(OrderValidationSupport.coversLimitPrice(escrow, quantity, price, 6));
+        assertFalse(OrderValidationSupport.coversLimitPrice(escrow.subtract(java.math.BigInteger.ONE),
+                quantity, price, 6));
+        // Same truncating rounding as settlement: 7 * 3 / 10 = 2.
+        assertTrue(OrderValidationSupport.coversLimitPrice(java.math.BigInteger.valueOf(2),
+                java.math.BigInteger.valueOf(7), java.math.BigInteger.valueOf(3), 1));
+        assertFalse(OrderValidationSupport.coversLimitPrice(java.math.BigInteger.ONE,
+                java.math.BigInteger.valueOf(7), java.math.BigInteger.valueOf(3), 1));
     }
 
     @Test

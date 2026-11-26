@@ -14,6 +14,10 @@ public class OrderMatchL1TestParams extends TestParams {
     public OrderMatchL1TestParams(String chainId) {
         super();
         this.chainId = chainId;
+        // Test-chain ORDER is disposable: the fixed-width v3 order money format
+        // is enabled from genesis, matching OrderMatchL1Params on the reset
+        // prod-test chain.
+        setMoneyFormatChainlength(0L);
     }
 
     @Override

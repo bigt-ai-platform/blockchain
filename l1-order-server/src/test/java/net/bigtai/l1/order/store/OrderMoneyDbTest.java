@@ -49,8 +49,11 @@ class OrderMoneyDbTest {
     private static final String USER = System.getenv().getOrDefault("DB_USERNAME", "root");
     private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "test1234");
 
-    private static final BigInteger PRICE = BigInteger.ONE.shiftLeft(200);
-    private static final BigInteger QUANTITY = BigInteger.ONE.shiftLeft(190);
+    // The reviewer's acceptance case: price and quantity both exceed long, the
+    // quote escrow fits uint256, and price*quantity/scale is exact.
+    private static final BigInteger PRICE = BigInteger.TEN.pow(20);
+    private static final BigInteger QUANTITY = BigInteger.TEN.pow(20);
+    private static final BigInteger ESCROW = BigInteger.TEN.pow(34);
     private static final int SCALE = 6;
 
     private Connection conn;
@@ -90,8 +93,14 @@ class OrderMoneyDbTest {
         OrderRecord loaded = store.getOrder(order.getBlockHash(), Sha256Hash.ZERO_HASH);
         assertNotNull(loaded, "ORDER store must return the persisted order");
         assertEquals(PRICE, loaded.getPrice());
-        assertEquals(QUANTITY, loaded.getOfferValue());
-        assertEquals(QUANTITY.subtract(BigInteger.ONE), loaded.getTargetValue());
+        assertEquals(ESCROW, loaded.getOfferValue(), "base escrow");
+        assertEquals(QUANTITY, loaded.getTargetValue(), "quantity");
+        // The order's base escrow covers the quantity at the limit price with
+        // settlement rounding; one unit less would not.
+        assertEquals(ESCROW, OrderMath.matchedValue(PRICE, QUANTITY, SCALE));
+        assertTrue(net.bigtai.l1.order.order.OrderValidationSupport.coversLimitPrice(ESCROW, QUANTITY, PRICE, SCALE));
+        assertFalse(net.bigtai.l1.order.order.OrderValidationSupport.coversLimitPrice(
+                ESCROW.subtract(BigInteger.ONE), QUANTITY, PRICE, SCALE));
 
         Outcome first = fillCancelAndPayout(loaded, QUANTITY.subtract(BigInteger.valueOf(7)));
         assertEquals(QUANTITY.subtract(BigInteger.valueOf(7)), first.executed);
@@ -110,6 +119,8 @@ class OrderMoneyDbTest {
         assertEquals(first.remaining, second.remaining);
         assertEquals(first.canceled, second.canceled);
         assertEquals(first.payout, second.payout);
+        // A payout digest over the settled amounts: identical after replay.
+        assertEquals(payoutDigest(first), payoutDigest(second));
     }
 
     @Test
@@ -150,12 +161,18 @@ class OrderMoneyDbTest {
     }
 
     @Test
-    void moneyFormatIsHeightGated() {
-        OrderMatchL1Params params = new OrderMatchL1Params();
-        params.setMoneyFormatChainlength(100);
-        assertFalse(params.isMoneyFormatActive(99));
-        assertTrue(params.isMoneyFormatActive(100));
-        assertTrue(params.isMoneyFormatActive(101));
+    void moneyFormatIsActiveFromGenesisOnTheDisposableOrderChain() {
+        // The deployed ORDER params enable v3 from genesis (the chain is reset
+        // for this change), so the wallet's v3 orders confirm.
+        assertTrue(new OrderMatchL1Params().isMoneyFormatActive(0));
+        assertTrue(new net.bigtai.layer1.params.OrderMatchL1TestParams().isMoneyFormatActive(0));
+
+        // A non-reset chain can still pin a transition height; below it v3 is
+        // invalid.
+        OrderMatchL1Params transition = new OrderMatchL1Params();
+        transition.setMoneyFormatChainlength(100);
+        assertFalse(transition.isMoneyFormatActive(99));
+        assertTrue(transition.isMoneyFormatActive(100));
     }
 
     // ---- helpers -----------------------------------------------------------
@@ -166,9 +183,10 @@ class OrderMoneyDbTest {
     private Outcome fillCancelAndPayout(OrderRecord maker, BigInteger takerSize) {
         OrderBookEvents events = new OrderBookEvents();
         OrderBook book = new OrderBook(events);
-        // maker sells QUANTITY at PRICE; the taker buys slightly less.
-        book.enter("maker", Side.SELL, maker.getPrice(), maker.getOfferValue());
-        book.enter("taker", Side.BUY, maker.getPrice(), takerSize);
+        // maker buys QUANTITY at PRICE (escrow is the base side); the taker
+        // sells slightly less, so the maker's remaining quantity is 7.
+        book.enter("maker", Side.BUY, maker.getPrice(), maker.getTargetValue());
+        book.enter("taker", Side.SELL, maker.getPrice(), takerSize);
 
         OrderBookEvents.Match match = events.collect().stream()
                 .filter(e -> e instanceof OrderBookEvents.Match)
@@ -185,10 +203,15 @@ class OrderMoneyDbTest {
     }
 
     private OrderRecord hugeOrder() {
+        // BUY: offerValue is the base escrow, targetValue the quantity bought.
         return new OrderRecord(Sha256Hash.of("big-order".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                Sha256Hash.ZERO_HASH, QUANTITY, "offerToken", true, false, null,
-                QUANTITY.subtract(BigInteger.ONE), "targetToken", new byte[] { 1 }, 1L, 0L, Side.SELL.name(),
-                "addr", "targetToken", PRICE, SCALE);
+                Sha256Hash.ZERO_HASH, ESCROW, "baseToken", true, false, null, QUANTITY, "targetToken",
+                new byte[] { 1 }, 1L, 0L, Side.BUY.name(), "addr", "baseToken", PRICE, SCALE);
+    }
+
+    private static String payoutDigest(Outcome o) {
+        String material = o.executed + "|" + o.remaining + "|" + o.canceled + "|" + o.payout;
+        return Sha256Hash.of(material.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
     }
 
     private PostgreSQLFullBlockStore newOrderStore() throws Exception {

@@ -28,7 +28,7 @@ public class OrderMatchL1Params extends MainNetParams {
      * rollout height before enabling v3 clients; every validator must ship the
      * same value.
      */
-    public static final long MONEY_FORMAT_ACTIVATION_CHAINLENGTH = Long.MAX_VALUE;
+    public static final long MONEY_FORMAT_ACTIVATION_CHAINLENGTH = 0L;
 
     public OrderMatchL1Params() {
         this("ordermatch");

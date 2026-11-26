@@ -168,13 +168,24 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		List<OrderCancelInfo> cancels = new ArrayList<>();
 		Map<Sha256Hash, OrderRecord> sortedNewOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
+		final boolean moneyFormat = networkParameters.isMoneyFormatActive(rewardInfo.getChainlength());
 		HashMap<Sha256Hash, OrderRecord> remainingOrders = blockStore.getOrderMatchingIssuedOrders(prevHash);
+		// A version-3 order is invalid below the money-format height. The
+		// confirmation veto rejects such blocks, but an unconfirmed row can
+		// still reach this matcher or be carried forward, so apply the same
+		// eligibility decision to the matching set.
+		for (Iterator<Entry<Sha256Hash, OrderRecord>> it = remainingOrders.entrySet().iterator(); it.hasNext();) {
+			if (!orderFormatEligible(it.next().getValue(), moneyFormat, blockStore)) {
+				it.remove();
+			}
+		}
 		Set<OrderRecord> toBeSpentOrders = new HashSet<>();
 		Set<OrderRecord> cancelledOrders = new HashSet<>();
 		for (OrderRecord r : remainingOrders.values()) {
 			toBeSpentOrders.add(OrderRecord.cloneOrderRecord(r));
 		}
-		collectOrdersWithCancel(block, collectedBlocks, cancels, sortedNewOrders, toBeSpentOrders, blockStore);
+		collectOrdersWithCancel(block, collectedBlocks, cancels, sortedNewOrders, toBeSpentOrders, blockStore,
+				moneyFormat);
 		// sort order for execute in deterministic randomness
 		Map<Sha256Hash, OrderRecord> sortedOldOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
@@ -269,8 +280,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	}
 
 	protected void collectOrdersWithCancel(Block block, Set<Sha256Hash> collectedBlocks, List<OrderCancelInfo> cancels,
-			Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpentOrders, BlockStoreInterface blockStore)
-			throws BlockStoreException {
+			Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpentOrders, BlockStoreInterface blockStore,
+			boolean moneyFormat) throws BlockStoreException {
 		for (Sha256Hash bHash : collectedBlocks) {
 			BlockWrap b = getBlockWrap(bHash, blockStore);
 			if (b == null)
@@ -284,7 +295,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 					connectTypeSpecificUTXOs(b.getBlock(), blockStore);
 					order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
 				}
-				if (order != null) {
+				if (order != null && orderFormatEligible(order, moneyFormat, blockStore)) {
 					newOrders.put(b.getBlock().getHash(), OrderRecord.cloneOrderRecord(order));
 					toBeSpentOrders.add(order);
 				}
@@ -293,6 +304,31 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 						.parseChecked(b.getBlock().getTransactions().get(0).getData());
 				cancels.add(info);
 			}
+		}
+	}
+
+	/**
+	 * A version-3 (fixed-width money) order is only eligible from the money
+	 * format activation height. Below it, drop it from the matching set instead
+	 * of matching or carrying it forward. No read happens once the format is
+	 * active.
+	 */
+	private boolean orderFormatEligible(OrderRecord order, boolean moneyFormat, BlockStoreInterface blockStore)
+			throws BlockStoreException {
+		if (moneyFormat) {
+			return true;
+		}
+		Block orderBlock = getBlock(order.getBlockHash(), blockStore);
+		if (orderBlock == null || orderBlock.getTransactions().isEmpty()
+				|| orderBlock.getTransactions().get(0).getData() == null) {
+			return false;
+		}
+		try {
+			net.bigtai.core.OrderOpenInfo info = new net.bigtai.core.OrderOpenInfo()
+					.parseChecked(orderBlock.getTransactions().get(0).getData());
+			return info.getVersion() < 3;
+		} catch (RuntimeException e) {
+			return false;
 		}
 	}
 
@@ -474,12 +510,14 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		// remove them from the order list
 		// Otherwise, we will make the orders smaller by the
 		// executed amounts
-		incomingOrder.setOfferValue(incomingOrder.getOfferValue().subtract(executedAmount));
-		incomingOrder.setTargetValue(incomingOrder.getTargetValue().subtract(
-				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift)));
-		restingOrder.setOfferValue(restingOrder.getOfferValue().subtract(
-				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift)));
-		restingOrder.setTargetValue(restingOrder.getTargetValue().subtract(executedAmount));
+		incomingOrder.setOfferValue(subtractEscrow(incomingOrder.getOfferValue(), executedAmount, "incoming offer"));
+		incomingOrder.setTargetValue(subtractEscrow(incomingOrder.getTargetValue(),
+				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift),
+				"incoming target"));
+		restingOrder.setOfferValue(subtractEscrow(restingOrder.getOfferValue(),
+				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift),
+				"resting offer"));
+		restingOrder.setTargetValue(subtractEscrow(restingOrder.getTargetValue(), executedAmount, "resting target"));
 		if (sellableAmount.compareTo(executedAmount) == 0) {
 			remainingOrders.remove(incomingOrder.getBlockHash());
 		}
@@ -507,18 +545,20 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 		// The difference in price is returned to the incoming
 		// beneficiary
+		BigInteger priceDifference = subtractEscrow(incomingPrice, executedPrice, "price difference");
 		payout(payouts, incomingPubKey, baseToken,
-				totalAmount(executedAmount, incomingPrice.subtract(executedPrice),
-						incomingOrder.getTokenDecimals() + priceshift));
+				totalAmount(executedAmount, priceDifference, incomingOrder.getTokenDecimals() + priceshift));
 
 		// Finally, the orders could be fulfilled now, so we can
 		// remove them from the order list
-		restingOrder.setOfferValue(restingOrder.getOfferValue().subtract(executedAmount));
-		restingOrder.setTargetValue(restingOrder.getTargetValue().subtract(
-				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift)));
-		incomingOrder.setOfferValue(incomingOrder.getOfferValue().subtract(
-				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift)));
-		incomingOrder.setTargetValue(incomingOrder.getTargetValue().subtract(executedAmount));
+		restingOrder.setOfferValue(subtractEscrow(restingOrder.getOfferValue(), executedAmount, "resting offer"));
+		restingOrder.setTargetValue(subtractEscrow(restingOrder.getTargetValue(),
+				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift),
+				"resting target"));
+		incomingOrder.setOfferValue(subtractEscrow(incomingOrder.getOfferValue(),
+				totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift),
+				"incoming offer"));
+		incomingOrder.setTargetValue(subtractEscrow(incomingOrder.getTargetValue(), executedAmount, "incoming target"));
 		if (sellableAmount.compareTo(executedAmount) == 0) {
 			remainingOrders.remove(restingOrder.getBlockHash());
 		}
@@ -531,6 +571,16 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	 * Price is a bounded long tick; the amount is money (BigInteger), so the
 	 * product is computed exactly and stays BigInteger.
 	 */
+	/** Reject a fill that would leave a negative remaining escrow/expectation. */
+	private static BigInteger subtractEscrow(BigInteger current, BigInteger amount, String what) {
+		BigInteger next = current.subtract(amount);
+		if (next.signum() < 0) {
+			throw new InvalidTransactionDataException(
+					"fill leaves a negative " + what + ": " + next + " (escrow does not cover the limit price)");
+		}
+		return next;
+	}
+
 	public BigInteger totalAmount(BigInteger amount, BigInteger price, int tokenDecimal) {
 		BigInteger re = OrderMath.matchedValue(price, amount, tokenDecimal);
 		if (re.signum() < 0) {
