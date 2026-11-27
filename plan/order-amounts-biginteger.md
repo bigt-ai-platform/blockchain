@@ -264,6 +264,12 @@ bounded reader that rejects a declared length above the protocol cap or above
 the remaining payload before allocating. This runs during ordinary block
 connection, including below activation.
 
+A persisted confirmed cancellation whose block body is unavailable is not
+treated as unauthorized. `collect` throws a retryable
+`MissingDependencyException`; only a readable cancellation receives an
+authorization verdict. A node that has the body and one that does not therefore
+cannot execute versus refund the same target.
+
 All of these prediction rules are behind the existing hardening activation
 height (`NetworkParameters.isHardeningActive(beacon chainlength)`), which is the
 agreed boundary for prediction consensus changes: below it the historical
@@ -300,6 +306,21 @@ A referenced **cancellation** is admitted the same way: the matcher calls
 `OrderCancelHandler.checkPreConfirm`, over every transaction in the cancel
 block. A cancellation vetoed by policy is not applied, so the order and its
 escrow stay intact instead of being refunded by the matcher.
+
+An inputless cancellation can confirm while its funded order is deferred. When
+that order is finally admitted, the matcher now also consults persisted
+`ordercancel` rows for the newly admitted order hashes and applies every cancel
+whose block is confirmed and not vetoed. The order is therefore cancelled and
+refunded in the beacon where it settles instead of resting and trading. The
+lookup is ORDER-settlement-chain only, so L0 matching is unchanged.
+
+ORDER cancellation authorization has the same committed/historical split as
+prediction. The wallet writes the legacy `dataSignature` over the transaction
+hash **and** a committed owner authorization in `OrderCancelInfo` data
+(`authorizationHash(orderBlockHash)`). `checkFullOrderCancel` accepts either, so
+old blocks replay; the hardened `OrderCancelHandler.checkPreConfirm` requires
+the committed form. The consensus verdict above activation therefore no longer
+depends on `dataSignature`, which is excluded from the transaction hash.
 
 Funding eligibility is checked **once**, at admission/confirmation, while the
 funding UTXOs exist. A resting order's per-beacon verdict is payout-only
@@ -412,7 +433,9 @@ could throw even though the trade itself was representable.
 - `OrderFundingSupportTest` proves a veto on `U` reaches an order funded through
   unconfirmed transfer `T`, while a confirmed block is an accepted anchor;
 - `OrderValidationSupportTest` proves a sell target above the limit's yield is
-  rejected while one at or below it is accepted;
+  rejected while one at or below it is accepted, and that ORDER cancellation
+  accepts the committed authorization while keeping the legacy tx-hash
+  signature replayable (the hardened check requires the committed form);
 - `OrderSettlementAdmissionTest` proves a beacon referencing both an already
   settled order and a fresh one admits only the fresh order, an already resting
   order is never re-read or re-added, a spent order is not credited twice, a
@@ -428,7 +451,12 @@ could throw even though the trade itself was representable.
   transaction hash, the `matching` trade-event rows and the restored
   `matchinglast` ticker, the restored/refilled order rows, and the prediction
   result plus predecessor spend. It also pins that rollback deletes trade events
-  by the exact hex tx hash (the store used to double-encode it);
+  by the exact hex tx hash (the store used to double-encode it); a second case
+  proves a cancellation confirmed while its order was deferred cancels and
+  refunds the order when it finally settles;
+- `OrderCancelInfoTest` proves the committed cancellation payload round-trips,
+  the legacy target-only payload parses, and an oversized declared key length is
+  rejected before allocation;
 - `SettlementVetoConfirmationTest` drives the real `confirmBlocksSorted` veto
   branch and proves the persisted set loses the vetoed block;
 - `PredictionRollbackTest` also proves a missing event and a missing
@@ -447,9 +475,10 @@ could throw even though the trade itself was representable.
   is rejected), that a cancelled funded split returns its collateral, that a
   cancellation settled in an earlier beacon still suppresses a deferred
   target, that a pre-activation cancellation and an uncommitted persisted
-  cancellation do not acquire authority, that an unauthenticated create is
-  rejected, and that payout hashes commit to the contract id under activation
-  while the legacy hash is unchanged;
+  cancellation do not acquire authority, that a missing confirmed cancellation
+  body defers settlement retryably, that an unauthenticated create is rejected,
+  and that payout hashes commit to the contract id under activation while the
+  legacy hash is unchanged;
 - `PredictionCancelDbTest` (PostgreSQL) drives the full beacon confirmation
   path: a correctly authorized cancellation and its funded split refund the
   owner, the virtual refund and the original funding outpoint are asserted

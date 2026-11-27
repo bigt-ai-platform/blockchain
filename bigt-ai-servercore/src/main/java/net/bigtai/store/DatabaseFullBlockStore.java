@@ -2130,7 +2130,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				sql.append(",'").append(s).append("'");
 			}
 			preparedStatement = getConnection()
-					.prepareStatement(SELECT_ORDERCANCEL_SQL + " AND orderblockhash IN (" + sql.substring(1) + ")");
+					.prepareStatement(SELECT_ORDERCANCEL_SQL + " AND encode(orderblockhash, 'hex') IN ("
+							+ sql.substring(1) + ")");
 			ResultSet resultSet = preparedStatement.executeQuery();
 			while (resultSet.next()) {
 				OrderCancel orderCancel = new OrderCancel();
@@ -2138,7 +2139,10 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				orderCancel.setOrderBlockHash(Sha256Hash.wrap(resultSet.getBytes("orderblockhash")));
 				orderCancel.setConfirmed(resultSet.getBoolean("confirmed"));
 				orderCancel.setSpent(resultSet.getBoolean("spent"));
-				orderCancel.setSpenderBlockHash(Sha256Hash.wrap(resultSet.getBytes("spenderblockhash")));
+				byte[] spender = resultSet.getBytes("spenderblockhash");
+				if (spender != null) {
+					orderCancel.setSpenderBlockHash(Sha256Hash.wrap(spender));
+				}
 				orderCancel.setTime(resultSet.getLong("time"));
 				orderCancels.add(orderCancel);
 			}

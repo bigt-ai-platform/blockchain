@@ -1010,13 +1010,17 @@ public class Wallet extends WalletBase {
 		if (legitimatingKey == null) {
 			throw new NoDataException(" no keys ");
 		}
-		// Make an order op
+		// The committed authorization is part of the data/hash under the
+		// hardened ORDER rule. The legacy dataSignature over the tx hash is
+		// still written so pre-activation validators accept the same block.
+		SignatureBundle authorization = legitimatingKey.sign(
+				OrderCancelInfo.authorizationHash(orderblockhash), null);
 		Transaction tx = new Transaction(params);
-		OrderCancelInfo info = new OrderCancelInfo(orderblockhash);
+		OrderCancelInfo info = new OrderCancelInfo(orderblockhash, legitimatingKey.getPubKey(),
+				authorization.serialize());
 		tx.setData(info.toByteArray());
 		tx.setDataClassName("OrderCancelInfo");
 
-		// Legitimate it by signing
 		Sha256Hash sighash1 = tx.getHash();
 		SignatureBundle party1Signature = legitimatingKey.sign(sighash1, null);
 		byte[] buf1 = party1Signature.serialize();

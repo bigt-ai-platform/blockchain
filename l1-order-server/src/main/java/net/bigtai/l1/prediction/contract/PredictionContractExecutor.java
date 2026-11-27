@@ -404,6 +404,14 @@ public class PredictionContractExecutor implements ContractExecutor {
                         continue;
                     }
                     Block cancelBlock = support.getBlock(cancelBlockHash, store);
+                    if (cancelBlock == null) {
+                        // The cancellation is confirmed and active, but its body
+                        // is unavailable. It might be authorized (suppress and
+                        // refund) or not (execute); we cannot decide yet, so
+                        // retry the beacon instead of executing the target.
+                        throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                                "prediction settlement missing confirmed cancellation block " + cancelBlockHash);
+                    }
                     if (isCancellationAuthorized(cancelBlock, b, owner, networkParameters)) {
                         isCancelled = true;
                         break;

@@ -254,14 +254,62 @@ public final class OrderValidationSupport {
         if (order == null) {
             return SolidityState.from(info.getBlockHash(), true);
         }
+        if (committedCancelAuthorized(info, order)) {
+            return SolidityState.getSuccessState();
+        }
+        // Historical format: the signature over the transaction hash. It is
+        // still accepted so old blocks replay; the hardened pre-confirm
+        // requires the committed form.
         byte[] pubKey = order.getBeneficiaryPubKey();
         byte[] data = tx.getHash().getBytes();
         byte[] signature = block.getTransactions().get(0).getDataSignature();
-        if (!PQScriptUtils.verifyPQ(pubKey, signature, Sha256Hash.wrap(data))) {
-            if (throwExceptions) throw new InsufficientSignaturesException();
-            return SolidityState.getFailState();
+        if (signature != null && PQScriptUtils.verifyPQ(pubKey, signature, Sha256Hash.wrap(data))) {
+            return SolidityState.getSuccessState();
         }
-        return SolidityState.getSuccessState();
+        if (throwExceptions) throw new InsufficientSignaturesException();
+        return SolidityState.getFailState();
+    }
+
+    /**
+     * Hardened pre-confirm: the cancellation must carry the owner's
+     * authorization in the committed payload. A missing target order is left
+     * to the normal missing-predecessor path.
+     */
+    public boolean checkCommittedOrderCancel(Block block) throws BlockStoreException {
+        if (block == null || block.getTransactions().isEmpty()) {
+            return false;
+        }
+        Transaction tx = block.getTransactions().get(0);
+        if (tx.getData() == null) {
+            return false;
+        }
+        OrderCancelInfo info;
+        try {
+            info = new OrderCancelInfo().parse(tx.getData());
+        } catch (IOException e) {
+            return false;
+        }
+        if (info.getBlockHash() == null) {
+            return false;
+        }
+        OrderRecord order = store.getOrder(info.getBlockHash(), Sha256Hash.ZERO_HASH);
+        if (order == null) {
+            return true;
+        }
+        return committedCancelAuthorized(info, order);
+    }
+
+    private boolean committedCancelAuthorized(OrderCancelInfo info, OrderRecord order) {
+        byte[] signerPubKey = info.getSignerPubKey();
+        byte[] authorization = info.getAuthorization();
+        if (signerPubKey == null || authorization == null || order.getBeneficiaryPubKey() == null) {
+            return false;
+        }
+        if (!java.util.Arrays.equals(signerPubKey, order.getBeneficiaryPubKey())) {
+            return false;
+        }
+        return PQScriptUtils.verifyPQ(signerPubKey, authorization,
+                OrderCancelInfo.authorizationHash(info.getBlockHash()));
     }
 
     public SolidityState checkFormalOrderCancel(Block block, boolean throwExceptions) {

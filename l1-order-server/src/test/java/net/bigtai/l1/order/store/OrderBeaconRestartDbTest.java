@@ -33,6 +33,8 @@ import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
 import net.bigtai.core.ContractEventInfo;
 import net.bigtai.core.ContractExecutionResult;
+import net.bigtai.core.OrderCancel;
+import net.bigtai.core.OrderCancelInfo;
 import net.bigtai.core.OrderOpenInfo;
 import net.bigtai.core.OrderRecord;
 import net.bigtai.core.RewardInfo;
@@ -326,6 +328,92 @@ class OrderBeaconRestartDbTest {
         applyPredictionSettlement(resultKey, predecessorKey);
         assertTrue(ContractBlockStore.of(store).getContractresult(resultKey).isConfirmed());
         assertTrue(ContractBlockStore.of(store).getContractresult(predecessorKey).isSpent());
+    }
+
+    @Test
+    void aConfirmedCancellationOfADeferredOrderIsAppliedWhenItSettles() throws Exception {
+        TestService service = new TestService();
+        long nowMs = System.currentTimeMillis();
+        String beneficiary = "cancel-beneficiary";
+        net.bigtai.core.PQKey buyerKey = net.bigtai.core.PQKey.createNew();
+
+        Block prevBeacon = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction prevTx = new Transaction(PARAMS);
+        prevTx.setData("previous-reward".getBytes(StandardCharsets.UTF_8));
+        prevBeacon.addTransaction(prevTx);
+        store.put(prevBeacon);
+
+        // Funding was confirmed by an earlier beacon; the order itself is new.
+        Sha256Hash anchor = Sha256Hash.of("cancel-anchor".getBytes(StandardCharsets.UTF_8));
+        Block transfer = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Transaction transferTx = new Transaction(PARAMS);
+        transferTx.addInput(anchor, Sha256Hash.of("cancel-anchor-tx".getBytes(StandardCharsets.UTF_8)), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        transferTx.addOutput(new Coin(ESCROW, Utils.HEX.decode(BIG)),
+                new net.bigtai.script.Script(new byte[] {}));
+        transfer.addTransaction(transferTx);
+        store.put(transfer);
+        store.updateBlockEvaluationConfirmed(transfer.getHash(), true);
+        store.updateBlockEvaluationChainlength(transfer.getHash(), 9);
+        store.updateBlockEvaluationSolid(transfer.getHash(), 2);
+
+        OrderOpenInfo info = new OrderOpenInfo(QTY, TRADED, buyerKey.getPubKey(), nowMs + 3_600_000L,
+                nowMs - 60_000L, Side.BUY, beneficiary, BIG, PRICE, ESCROW, BIG);
+        Block orderOpen = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        Transaction orderTx = new Transaction(PARAMS);
+        orderTx.setDataClassName("OrderOpen");
+        orderTx.setData(info.toByteArray());
+        orderTx.addInput(transfer.getHash(), transferTx.getHash(), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        orderOpen.addTransaction(orderTx);
+        store.put(orderOpen);
+        Sha256Hash orderBlockHash = orderOpen.getHash();
+        store.insertOrder(List.of(new OrderRecord(orderBlockHash, Sha256Hash.ZERO_HASH, ESCROW, BIG,
+                false, false, null, QTY, TRADED, buyerKey.getPubKey(), info.getValidToTime(),
+                info.getValidFromTime(), Side.BUY.name(), beneficiary, BIG, PRICE, 0)));
+
+        // The cancellation confirmed in an earlier beacon while the order was
+        // still deferred for its funding.
+        Block cancelBlock = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        Transaction cancelTx = new Transaction(PARAMS);
+        cancelTx.setDataClassName("OrderCancelInfo");
+        var authorization = buyerKey.sign(OrderCancelInfo.authorizationHash(orderBlockHash));
+        cancelTx.setData(new OrderCancelInfo(orderBlockHash, buyerKey.getPubKey(), authorization.serialize())
+                .toByteArray());
+        cancelBlock.addTransaction(cancelTx);
+        store.put(cancelBlock);
+        store.updateBlockEvaluationConfirmed(cancelBlock.getHash(), true);
+        store.updateBlockEvaluationChainlength(cancelBlock.getHash(), 9);
+        store.updateBlockEvaluationSolid(cancelBlock.getHash(), 2);
+        OrderCancel cancel = new OrderCancel(orderBlockHash);
+        cancel.setBlockHash(cancelBlock.getHash());
+        store.insertCancelOrder(cancel);
+
+        RewardInfo rewardInfo = new RewardInfo(prevBeacon.getHash(), Set.of(orderBlockHash), 10);
+        Block beacon = Block.setBlock7(PARAMS, prevBeacon.getHash(), prevBeacon.getHash(),
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction beaconTx = new Transaction(PARAMS);
+        beaconTx.setData(rewardInfo.toByteArray());
+        beacon.addTransaction(beaconTx);
+        store.put(beacon);
+        service.recordSettlementReferences(beacon.getHash(), Set.of(orderBlockHash), store);
+        service.beginSettlement(beacon.getHash());
+        try {
+            OrderMatchingResult result = service.generateOrderMatching(beacon, rewardInfo, store);
+            assertFalse(result.getRemainingOrders().stream()
+                    .anyMatch(o -> o.getBlockHash().equals(orderBlockHash)),
+                    "the already-confirmed cancellation must not let the deferred order rest");
+            assertTrue(result.getOutputTx().getOutputs().stream()
+                    .anyMatch(out -> ESCROW.equals(out.getValue().getValue())
+                            && BIG.equals(Utils.HEX.encode(out.getValue().getTokenid()))),
+                    "the cancelled order's escrow is refunded");
+        } finally {
+            service.endSettlement();
+        }
     }
 
     // ---- helpers -----------------------------------------------------------

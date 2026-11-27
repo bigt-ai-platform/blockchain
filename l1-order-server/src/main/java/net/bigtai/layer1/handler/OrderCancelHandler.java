@@ -27,9 +27,13 @@ public class OrderCancelHandler implements BlockTypeHandler {
 		if (ctx.store() == null || ctx.base() == null) {
 			return true;
 		}
+		net.bigtai.params.NetworkParameters params = ctx.base().getNetworkParameters();
+		if (params != null && params.isHardeningActive(ctx.chainlength())
+				&& !new OrderValidationSupport(params, ctx.store()).checkCommittedOrderCancel(ctx.block())) {
+			return false;
+		}
 		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
-		return StablecoinPolicySupport.orderCancelEligible(ctx.block(), ctx.base().getNetworkParameters(),
-				ctx.store(), limit);
+		return StablecoinPolicySupport.orderCancelEligible(ctx.block(), params, ctx.store(), limit);
 	}
 
 	@Override

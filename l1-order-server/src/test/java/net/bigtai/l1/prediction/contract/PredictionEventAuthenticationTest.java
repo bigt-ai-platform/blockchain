@@ -271,6 +271,37 @@ class PredictionEventAuthenticationTest {
     }
 
     @Test
+    void aMissingConfirmedCancellationBodyDefersSettlement() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("missing-cancel-body".getBytes(StandardCharsets.UTF_8));
+        ContractEventInfo info = new ContractEventInfo();
+        info.setContractTokenid("contract");
+        info.setBeneficiaryAddress(owner.toAddressString(params));
+        info.setOfferTokenid("aa");
+        info.setOfferValue(BigInteger.TEN);
+        info.setOfferSystem("{\"action\":\"split\"}");
+        Block target = block(eventTransaction(owner, prevTx, ownerScript, true, info));
+        Sha256Hash missingCancel = Sha256Hash.of("missing-cancel-block".getBytes(StandardCharsets.UTF_8));
+
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx));
+        when(store.getContractEventCancelBlockHashes(target.getHash()))
+                .thenReturn(List.of(missingCancel));
+        when(store.getBlockEvaluationsByhashs(missingCancel))
+                .thenReturn(BlockEvaluation.build(missingCancel, 0, 10, 0, 0, 2, true));
+        ContractConnectSupport support = mock(ContractConnectSupport.class);
+        when(support.getBlock(target.getHash(), store)).thenReturn(target);
+        when(support.getBlock(missingCancel, store)).thenReturn(null);
+
+        PredictionConfig splitCfg = new PredictionConfig("contract", new BigInteger("1000"), "aa", "bb", "cc",
+                "q?", 0, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> executor.collect(support, store, java.util.Set.of(target.getHash()), splitCfg, params, true));
+    }
+
+    @Test
     void aPersistedCancellationConfirmedBelowActivationIsIgnored() throws Exception {
         PQKey owner = PQKey.createNew();
         Script ownerScript = ScriptBuilder.createOutputScript(owner);

@@ -37,6 +37,7 @@ import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.core.MemoInfo;
+import net.bigtai.core.OrderCancel;
 import net.bigtai.core.OrderCancelInfo;
 import net.bigtai.core.OrderFill;
 import net.bigtai.core.OrderMath;
@@ -503,6 +504,24 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 				OrderCancelInfo info = new OrderCancelInfo()
 						.parseChecked(b.getBlock().getTransactions().get(0).getData());
 				cancels.add(info);
+			}
+		}
+		// A cancellation may have confirmed in an earlier beacon while its
+		// funded order was deferred (inputless cancellation vs. pending
+		// funding). When that order is finally admitted, its target is not in
+		// this beacon's cancel list, so consult the persisted confirmed
+		// cancellations. L0 keeps its historical matching behaviour.
+		if (networkParameters.orderSettlementChain() && !newOrders.isEmpty()) {
+			HashSet<String> orderHashes = new HashSet<>();
+			for (Sha256Hash h : newOrders.keySet()) {
+				orderHashes.add(h.toString());
+			}
+			for (OrderCancel cancel : blockStore.getOrderCancelByOrderBlockHash(orderHashes)) {
+				net.bigtai.core.BlockEvaluation evaluation = blockStore
+						.getBlockEvaluationsByhashs(cancel.getBlockHash());
+				if (evaluation != null && evaluation.isConfirmed() && evaluation.getSolid() >= 0) {
+					cancels.add(new OrderCancelInfo(cancel.getOrderBlockHash()));
+				}
 			}
 		}
 	}

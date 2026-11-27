@@ -17,8 +17,11 @@ import org.mockito.ArgumentCaptor;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.Coin;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.OrderCancelInfo;
 import net.bigtai.core.OrderOpenInfo;
 import net.bigtai.core.OrderRecord;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Side;
 import net.bigtai.core.Token;
@@ -28,6 +31,7 @@ import net.bigtai.core.TransactionOutPoint;
 import net.bigtai.core.UTXO;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.data.SolidityState;
 import net.bigtai.store.BlockStoreInterface;
 
 class OrderValidationSupportTest {
@@ -96,6 +100,42 @@ class OrderValidationSupportTest {
         info.setVersion(2);
         new OrderValidationSupport(params, null).versionPrice(r, info);
         assertEquals(java.math.BigInteger.valueOf(7), r.getPrice());
+    }
+
+    @Test
+    void orderCancelAcceptsCommittedAuthorizationAndKeepsLegacyReplay() throws Exception {
+        PQKey key = PQKey.createNew();
+        Sha256Hash target = Sha256Hash.of("cancel-target".getBytes());
+        OrderRecord order = mock(OrderRecord.class);
+        when(order.getBeneficiaryPubKey()).thenReturn(key.getPubKey());
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getOrder(target, Sha256Hash.ZERO_HASH)).thenReturn(order);
+
+        var authorization = key.sign(OrderCancelInfo.authorizationHash(target));
+        Transaction committed = new Transaction(params);
+        committed.setDataClassName("OrderCancelInfo");
+        committed.setData(new OrderCancelInfo(target, key.getPubKey(), authorization.serialize()).toByteArray());
+        Block committedBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        committedBlock.addTransaction(committed);
+
+        OrderValidationSupport support = new OrderValidationSupport(params, store);
+        assertEquals(SolidityState.State.Success,
+                support.checkFullOrderCancel(committedBlock, 10, true).getState());
+        assertTrue(support.checkCommittedOrderCancel(committedBlock));
+
+        Transaction legacy = new Transaction(params);
+        legacy.setDataClassName("OrderCancelInfo");
+        legacy.setData(new OrderCancelInfo(target).toByteArray());
+        legacy.setDataSignature(key.sign(legacy.getHash()).serialize());
+        Block legacyBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        legacyBlock.addTransaction(legacy);
+
+        assertEquals(SolidityState.State.Success,
+                support.checkFullOrderCancel(legacyBlock, 10, true).getState());
+        assertFalse(support.checkCommittedOrderCancel(legacyBlock),
+                "the hardened rule requires the committed authorization");
     }
 
     @Test
