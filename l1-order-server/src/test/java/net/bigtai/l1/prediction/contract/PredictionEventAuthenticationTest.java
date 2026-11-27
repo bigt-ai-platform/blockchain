@@ -546,6 +546,59 @@ class PredictionEventAuthenticationTest {
     }
 
     @Test
+    void committeePayoutRecoveryUsesTheConfiguredDestination() throws Exception {
+        PredictionConfig c = new PredictionConfig("contract-recover", new BigInteger("1000"), "aa", "bb", "cc",
+                "q?", 1000, 100, 500, BigInteger.TEN, List.of("pq-r1", "pq-r2", "pq-r3"), 2, false,
+                BigInteger.TEN, 60, java.util.Map.of("pq-r1", "pay-1", "pq-r2", "pay-2", "pq-r3", "pay-3"));
+        PredictionContractExecutor recovering = new PredictionContractExecutor() {
+            @Override
+            byte[] recoverPayoutScript(BlockStoreInterface store, Contractresult prev, String beneficiary,
+                    NetworkParameters params) {
+                return "pay-3".equals(beneficiary) ? new byte[] { (byte) 0x51 } : null;
+            }
+        };
+        TreeMap<String, byte[]> scripts = new TreeMap<>();
+        PredictionState state = PredictionState.fresh();
+        recovering.recoverCommitteePayoutScripts(state, c, scripts, mock(BlockStoreInterface.class),
+                Contractresult.firstContractresult(), params);
+
+        assertArrayEquals(new byte[] { (byte) 0x51 }, scripts.get("pay-3"),
+                "the resolver identity's configured payout destination is recovered");
+        assertTrue(state.payoutScripts.containsKey("pay-3"));
+    }
+
+    @Test
+    void aCreateWithResolverIdentityAndPayoutDestinationIsAdmitted() throws Exception {
+        PQKey owner = PQKey.createNew();
+        PQKey r1 = PQKey.createNew();
+        PQKey r2 = PQKey.createNew();
+        PQKey r3 = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("resolver-identity".getBytes(StandardCharsets.UTF_8));
+        String committee = r1.toAddressString(params) + "," + r2.toAddressString(params) + ","
+                + r3.toAddressString(params);
+        String payouts = base58Address() + "," + base58Address() + "," + base58Address();
+
+        ContractEventInfo info = new ContractEventInfo("contract", BigInteger.TEN, "aa",
+                owner.toAddressString(params), null, null, "{\"action\":\"create\"}");
+        Block create = block(eventTransaction(owner, prevTx, ownerScript, true, info));
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTokenID("contract")).thenReturn(List.of(predictionMarketToken(committee, payouts)));
+        when(store.getTokenID("yes-token")).thenReturn(List.of(outcomeToken("yes-token")));
+        when(store.getTokenID("no-token")).thenReturn(List.of(outcomeToken("no-token")));
+        when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList())).thenReturn(List.of());
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx));
+        ServiceBase base = mock(ServiceBase.class);
+        when(base.getNetworkParameters()).thenReturn(params);
+
+        assertTrue(new PredictionContractEventHandler().checkPreConfirm(SolidityContext.builder()
+                .block(create).store(store).base(base).chainlength(10).build()),
+                "PQ resolver identities with configured payout destinations are admitted");
+    }
+
+    @Test
     void aCreateWithANonPayableCommitteeMemberIsRejected() throws Exception {
         PQKey owner = PQKey.createNew();
         Script ownerScript = ScriptBuilder.createOutputScript(owner);
@@ -646,6 +699,10 @@ class PredictionEventAuthenticationTest {
     }
 
     private Token predictionMarketToken(String committee) {
+        return predictionMarketToken(committee, null);
+    }
+
+    private Token predictionMarketToken(String committee, String committeePayout) {
         Token token = predictionToken();
         TokenKeyValues values = token.getTokenKeyValues();
         put(values, "S", "1000");
@@ -656,7 +713,14 @@ class PredictionEventAuthenticationTest {
         put(values, "disputeWindowSec", "100");
         put(values, "autoInvalidSec", "500");
         put(values, "committee", committee);
+        if (committeePayout != null) {
+            put(values, "committeePayout", committeePayout);
+        }
         return token;
+    }
+
+    private String base58Address() {
+        return new net.bigtai.core.ECKey().toAddress(params).toBase58();
     }
 
     private String base58Committee() {

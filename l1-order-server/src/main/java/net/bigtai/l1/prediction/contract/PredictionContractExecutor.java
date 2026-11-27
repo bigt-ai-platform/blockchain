@@ -144,6 +144,7 @@ public class PredictionContractExecutor implements ContractExecutor {
             payoutScripts.putIfAbsent(e.beneficiary, e.payoutScript);
         }
 
+        recoverCommitteePayoutScripts(state, cfg, payoutScripts, store, prevResult, networkParameters);
         Predicate<String> payable = beneficiary -> payoutScripts.containsKey(beneficiary)
                 || isBase58Address(networkParameters, beneficiary);
         Set<Sha256Hash> eventRefs = new HashSet<>();
@@ -806,8 +807,9 @@ public class PredictionContractExecutor implements ContractExecutor {
                 // has no script; a PQ address cannot be base58-decoded. Its
                 // share stays burned instead of making the whole settlement
                 // throw during payout construction.
-                if (payable.test(resolver)) {
-                    payout(payouts, resolver, cfg.collateralTokenid, share);
+                String destination = cfg.payoutDestination(resolver);
+                if (payable.test(destination)) {
+                    payout(payouts, destination, cfg.collateralTokenid, share);
                 }
             }
         }
@@ -1102,6 +1104,28 @@ public class PredictionContractExecutor implements ContractExecutor {
                     .getBytes());
         }
         return tx;
+    }
+
+    /**
+     * A migrated PQ resolver may have a verifiable script in earlier signed
+     * events but no entry in the current checkpoint. Resolve the same
+     * destination the dispute payout branch uses, so a recoverable share is
+     * not burned merely because the script was not preloaded.
+     */
+    void recoverCommitteePayoutScripts(PredictionState state, PredictionConfig cfg,
+            Map<String, byte[]> payoutScripts, BlockStoreInterface store, Contractresult prevResult,
+            NetworkParameters networkParameters) throws BlockStoreException {
+        for (String member : cfg.committee) {
+            String destination = cfg.payoutDestination(member);
+            if (payoutScripts.containsKey(destination) || isBase58Address(networkParameters, destination)) {
+                continue;
+            }
+            byte[] recovered = recoverPayoutScript(store, prevResult, destination, networkParameters);
+            if (recovered != null) {
+                payoutScripts.put(destination, recovered);
+                state.payoutScripts.putIfAbsent(destination, Utils.HEX.encode(recovered));
+            }
+        }
     }
 
     /** How many historical checkpoints a destination recovery may walk. */

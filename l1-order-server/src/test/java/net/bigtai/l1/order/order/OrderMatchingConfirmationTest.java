@@ -1,5 +1,6 @@
 package net.bigtai.l1.order.order;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -53,6 +54,26 @@ class OrderMatchingConfirmationTest {
         @Override
         public void calculateBlockOrderMatchingResult(Block block, BlockStoreInterface store) {
         }
+    }
+
+    @Test
+    void rollbackDependencyAfterClearingSpendsIsRetryableL1() throws Exception {
+        Block beacon = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        BlockWrap wrap = new BlockWrap(beacon, BlockEvaluation.build(beacon.getHash(), 1, 1, 0, 0, 2, true), params);
+        OrderBlockStore store = mock(OrderBlockStore.class);
+
+        TestService service = new TestService(params) {
+            @Override
+            public OrderMatchingResult generateOrderMatching(Block block, BlockStoreInterface s) {
+                throw new net.bigtai.exception.VerificationException.MissingDependencyException("missing cancel target");
+            }
+        };
+
+        assertThrows(net.bigtai.exception.VerificationException.L1RollbackDependencyException.class,
+                () -> new OrderMatchingConfirmation().confirmOrderMatching(service, wrap, false, store),
+                "the unwind must abort retryably after clearing spend records");
+        verify(store).clearOrderSettlementBySpender(beacon.getHash());
     }
 
     @Test

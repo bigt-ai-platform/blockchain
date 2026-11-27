@@ -198,6 +198,38 @@ public class PredictionEngineTest {
     }
 
     @Test
+    public void resolverIdentityAndPayoutDestinationAreSeparate() {
+        List<String> identities = List.of("pq-r1", "pq-r2", "pq-r3");
+        PredictionConfig c = new PredictionConfig("contract-payout", S, COLL, YES, NO, "q?", 1000, 100, 500,
+                BigInteger.TEN, identities, 2, false, BigInteger.TEN, 60,
+                java.util.Map.of("pq-r1", "pay-1", "pq-r2", "pay-2", "pq-r3", "pay-3"));
+        PredictionState market = PredictionState.fresh();
+        TreeMap<String, TreeMap<String, BigInteger>> proceeds = new TreeMap<>();
+
+        Event create = event("create", ALICE, "create", "", 1);
+        burn(create, YES, "1000");
+        burn(create, NO, "1000");
+        executor.applyEvent(market, c, create, proceeds, 1, true, destination -> true);
+        assertTrue(market.initialized);
+
+        // The resolver authenticates as its PQ identity; the committee list
+        // stores that identity, not the payout address.
+        executor.applyEvent(market, c, event("res-1", "pq-r1", "resolve", "yes", 1001), proceeds, 1001, true,
+                destination -> true);
+        assertFalse(PredictionState.PENDING.equals(market.status));
+        executor.applyEvent(market, c, event("res-2", "pq-r2", "resolve", "yes", 1002), proceeds, 1002, true,
+                destination -> true);
+        assertTrue(PredictionState.PENDING.equals(market.status));
+
+        executor.applyEvent(market, c, burning("dispute", ALICE, "dispute", "no", 1050, COLL, "10"), proceeds,
+                1050, true, destination -> true);
+        assertEquals(new BigInteger("3"), proceeds.get("pay-1").get(COLL));
+        assertEquals(new BigInteger("3"), proceeds.get("pay-2").get(COLL));
+        assertEquals(new BigInteger("3"), proceeds.get("pay-3").get(COLL));
+        assertFalse(proceeds.containsKey("pq-r1"), "shares go to the configured payout destination");
+    }
+
+    @Test
     public void autoInvalidRedeemsCompleteSets() {
         apply(createEvent("create"), 1);
         apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);

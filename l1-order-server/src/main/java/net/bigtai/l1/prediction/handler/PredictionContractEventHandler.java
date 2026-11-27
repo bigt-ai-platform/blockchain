@@ -122,7 +122,7 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
             try {
                 PredictionConfig cfg = PredictionConfig.fromToken(contractid, tokens.get(0));
                 for (String member : cfg.committee) {
-                    if (!PredictionContractExecutor.isBase58Address(params, member)) {
+                    if (!PredictionContractExecutor.isBase58Address(params, cfg.payoutDestination(member))) {
                         log.warn("prediction create rejected: committee member has no usable payout destination "
                                 + "for {}", block.getHash());
                         return false;

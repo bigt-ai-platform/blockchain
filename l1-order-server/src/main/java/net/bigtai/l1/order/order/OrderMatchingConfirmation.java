@@ -34,7 +34,20 @@ public class OrderMatchingConfirmation implements OrderConfirmationExtension {
             // spend state by beacon hash before regenerating.
             OrderBlockStore.of(store).clearOrderSettlementBySpender(block.getHash());
         }
-        OrderMatchingResult result = base.generateOrderMatching(block, store);
+        OrderMatchingResult result;
+        try {
+            result = base.generateOrderMatching(block, store);
+        } catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
+            if (!confirmation) {
+                // Spend records were already cleared. Reporting success here
+                // would leave the beacon's order confirmations/trade history
+                // partially unwound; force the enclosing unwind to abort and
+                // retry.
+                throw new net.bigtai.exception.VerificationException.L1RollbackDependencyException(
+                        "order rollback missing dependency: " + e.getMessage());
+            }
+            throw e;
+        }
         if (confirmation) {
             for (OrderRecord order : result.getSpentOrders()) {
                 order.setSpent(true);
