@@ -42,6 +42,7 @@ import net.bigtai.layer1.params.OrderMatchL1Params;
 import net.bigtai.l1.contract.confirmation.L1ContractExecutionConfirmation;
 import net.bigtai.l1.contract.data.Contractresult;
 import net.bigtai.l1.contract.store.ContractBlockStore;
+import net.bigtai.l1.prediction.handler.PredictionContractEventHandler;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
@@ -422,6 +423,65 @@ class PredictionCancelDbTest {
         assertNotNull(no);
         assertFalse(yes.isSpent(), "the refused create's funding stays with the sender");
         assertFalse(no.isSpent(), "the refused create's funding stays with the sender");
+    }
+
+    @Test
+    void malformedActionJsonIsVetoedBeforeItsFundingIsSpent() throws Exception {
+        insertPredictionTokens();
+        TestService service = new TestService();
+        service.handlerRegistry().register(BlockType.BLOCKTYPE_CONTRACT_EVENT, new PredictionContractEventHandler());
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        String ownerAddress = owner.toAddressString(PARAMS);
+
+        Block funding = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Transaction fundingTx = new Transaction(PARAMS);
+        fundingTx.addInput(Sha256Hash.of("malformed-funding".getBytes(StandardCharsets.UTF_8)),
+                Sha256Hash.of("malformed-funding-tx".getBytes(StandardCharsets.UTF_8)), 0, new Script(new byte[] {}));
+        fundingTx.addOutput(new Coin(SUPPLY, Utils.HEX.decode(YES)), ownerScript);
+        fundingTx.addOutput(new Coin(SUPPLY, Utils.HEX.decode(NO)), ownerScript);
+        funding.addTransaction(fundingTx);
+        store.put(funding);
+        service.connectUTXOs(funding, store);
+
+        ContractEventInfo info = new ContractEventInfo(CONTRACTID, SUPPLY, YES, ownerAddress, null, null,
+                "{not valid json");
+        Transaction eventTx = new Transaction(PARAMS);
+        eventTx.addInput(funding.getHash(), fundingTx.getHash(), 0, new Script(new byte[] {}));
+        eventTx.addInput(funding.getHash(), fundingTx.getHash(), 1, new Script(new byte[] {}));
+        eventTx.setDataClassName("ContractEventInfo");
+        eventTx.setData(info.toByteArray());
+        Sha256Hash sighash = eventTx.hashForSignature(0, ownerScript.getProgram(), Transaction.SigHash.ALL, false);
+        eventTx.getInputs().get(0).setScriptSig(ScriptBuilder.createInputScriptForPQ(owner.sign(sighash), owner));
+        Block event = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CONTRACT_EVENT.name(), 0, 0);
+        event.addTransaction(eventTx);
+        store.put(event);
+        BlockWrap eventWrap = new BlockWrap(event,
+                BlockEvaluation.build(event.getHash(), 0, 0, 0, 0, 0, false), PARAMS);
+
+        Block prevBeacon = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction prevTx = new Transaction(PARAMS);
+        prevTx.setData("previous-reward".getBytes(StandardCharsets.UTF_8));
+        prevBeacon.addTransaction(prevTx);
+        store.put(prevBeacon);
+
+        Block beacon = beacon(prevBeacon.getHash(), Set.of(event.getHash()), 10);
+        BlockWrap wrap = new BlockWrap(beacon,
+                BlockEvaluation.build(beacon.getHash(), 0, 10, 0, 0, 2, true), PARAMS);
+        service.recordSettlementReferences(beacon.getHash(), Set.of(event.getHash()), store);
+        service.confirmBlocksSorted(store, 10, Set.of(eventWrap, wrap), new HashSet<>());
+
+        assertTrue(store.getBlockEvaluationsByhashs(event.getHash()).getSolid() < 0,
+                "malformed action data is vetoed before any spend");
+        UTXO yes = store.getTransactionOutput(funding.getHash(), fundingTx.getHash(), 0);
+        UTXO no = store.getTransactionOutput(funding.getHash(), fundingTx.getHash(), 1);
+        assertNotNull(yes);
+        assertNotNull(no);
+        assertFalse(yes.isSpent(), "the malformed event's funding stays with the sender");
+        assertFalse(no.isSpent(), "the malformed event's funding stays with the sender");
     }
 
     private Block beacon(Sha256Hash prev, Set<Sha256Hash> refs, long chainlength) throws Exception {

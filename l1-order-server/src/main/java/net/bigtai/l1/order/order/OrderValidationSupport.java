@@ -254,12 +254,9 @@ public final class OrderValidationSupport {
         if (order == null) {
             return SolidityState.from(info.getBlockHash(), true);
         }
-        if (committedCancelAuthorized(info, order)) {
-            return SolidityState.getSuccessState();
-        }
-        // Historical format: the signature over the transaction hash. It is
-        // still accepted so old blocks replay; the hardened pre-confirm
-        // requires the committed form.
+        // checkFull keeps the historical signature rule at every height so an
+        // older validator and this one have the same acceptance boundary. The
+        // committed form is an ADDITIONAL hardened pre-confirm rule.
         byte[] pubKey = order.getBeneficiaryPubKey();
         byte[] data = tx.getHash().getBytes();
         byte[] signature = block.getTransactions().get(0).getDataSignature();

@@ -47,6 +47,8 @@ import net.bigtai.l1.contract.confirmation.L1ContractExecutionConfirmation;
 import net.bigtai.l1.contract.data.Contractresult;
 import net.bigtai.l1.contract.store.ContractBlockStore;
 import net.bigtai.l1.order.order.OrderMatchingConfirmation;
+import net.bigtai.layer1.handler.OrderCancelHandler;
+import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.layer1.params.OrderMatchL1Params;
 import net.bigtai.ordermatch.MatchResult;
 import net.bigtai.ordermatch.OrderBookEvents;
@@ -75,6 +77,13 @@ class OrderBeaconRestartDbTest {
     private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "test1234");
 
     private static final NetworkParameters PARAMS = new OrderMatchL1Params();
+    private static final NetworkParameters HARDENED = hardenedParams();
+
+    private static NetworkParameters hardenedParams() {
+        OrderMatchL1Params p = new OrderMatchL1Params();
+        p.setHardeningChainlength(0L);
+        return p;
+    }
     private static final String BIG = NetworkParameters.BIGT_AI_TOKENID_STRING;
     private static final String TRADED = "0a0b";
     private static final String CONTRACTID = "prediction-1";
@@ -92,7 +101,11 @@ class OrderBeaconRestartDbTest {
 
     private static class TestService extends ServiceBaseConnect {
         TestService() {
-            super(null, PARAMS, CACHE, null);
+            this(PARAMS);
+        }
+
+        TestService(NetworkParameters params) {
+            super(null, params, CACHE, null);
         }
 
         @Override
@@ -332,7 +345,7 @@ class OrderBeaconRestartDbTest {
 
     @Test
     void aConfirmedCancellationOfADeferredOrderIsAppliedWhenItSettles() throws Exception {
-        TestService service = new TestService();
+        TestService service = new TestService(HARDENED);
         long nowMs = System.currentTimeMillis();
         String beneficiary = "cancel-beneficiary";
         net.bigtai.core.PQKey buyerKey = net.bigtai.core.PQKey.createNew();
@@ -411,6 +424,87 @@ class OrderBeaconRestartDbTest {
                     .anyMatch(out -> ESCROW.equals(out.getValue().getValue())
                             && BIG.equals(Utils.HEX.encode(out.getValue().getTokenid()))),
                     "the cancelled order's escrow is refunded");
+        } finally {
+            service.endSettlement();
+        }
+    }
+
+    @Test
+    void aVetoedLocalCancellationWritesNoRefundAndLeavesTheOrderAvailable() throws Exception {
+        TestService service = new TestService(HARDENED);
+        long nowMs = System.currentTimeMillis();
+        String beneficiary = "veto-beneficiary";
+        net.bigtai.core.PQKey buyerKey = net.bigtai.core.PQKey.createNew();
+
+        Block prevBeacon = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction prevTx = new Transaction(PARAMS);
+        prevTx.setData("previous-reward".getBytes(StandardCharsets.UTF_8));
+        prevBeacon.addTransaction(prevTx);
+        store.put(prevBeacon);
+
+        Sha256Hash anchor = Sha256Hash.of("veto-anchor".getBytes(StandardCharsets.UTF_8));
+        Block transfer = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Transaction transferTx = new Transaction(PARAMS);
+        transferTx.addInput(anchor, Sha256Hash.of("veto-anchor-tx".getBytes(StandardCharsets.UTF_8)), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        transferTx.addOutput(new Coin(ESCROW, Utils.HEX.decode(BIG)),
+                new net.bigtai.script.Script(new byte[] {}));
+        transfer.addTransaction(transferTx);
+        store.put(transfer);
+        store.updateBlockEvaluationConfirmed(transfer.getHash(), true);
+        store.updateBlockEvaluationChainlength(transfer.getHash(), 9);
+        store.updateBlockEvaluationSolid(transfer.getHash(), 2);
+
+        OrderOpenInfo info = new OrderOpenInfo(QTY, TRADED, buyerKey.getPubKey(), nowMs + 3_600_000L,
+                nowMs - 60_000L, Side.BUY, beneficiary, BIG, PRICE, ESCROW, BIG);
+        Block orderOpen = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        Transaction orderTx = new Transaction(PARAMS);
+        orderTx.setDataClassName("OrderOpen");
+        orderTx.setData(info.toByteArray());
+        orderTx.addInput(transfer.getHash(), transferTx.getHash(), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        orderOpen.addTransaction(orderTx);
+        store.put(orderOpen);
+        Sha256Hash orderBlockHash = orderOpen.getHash();
+        store.insertOrder(List.of(new OrderRecord(orderBlockHash, Sha256Hash.ZERO_HASH, ESCROW, BIG,
+                false, false, null, QTY, TRADED, buyerKey.getPubKey(), info.getValidToTime(),
+                info.getValidFromTime(), Side.BUY.name(), beneficiary, BIG, PRICE, 0)));
+
+        // Legacy-only signature: above activation the pre-confirm vetoes it.
+        Block cancelBlock = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        Transaction cancelTx = new Transaction(PARAMS);
+        cancelTx.setDataClassName("OrderCancelInfo");
+        cancelTx.setData(new OrderCancelInfo(orderBlockHash).toByteArray());
+        cancelTx.setDataSignature(buyerKey.sign(cancelTx.getHash()).serialize());
+        cancelBlock.addTransaction(cancelTx);
+        store.put(cancelBlock);
+
+        RewardInfo rewardInfo = new RewardInfo(prevBeacon.getHash(),
+                Set.of(orderBlockHash, cancelBlock.getHash()), 10);
+        Block beacon = Block.setBlock7(PARAMS, prevBeacon.getHash(), prevBeacon.getHash(),
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction beaconTx = new Transaction(PARAMS);
+        beaconTx.setData(rewardInfo.toByteArray());
+        beacon.addTransaction(beaconTx);
+        store.put(beacon);
+        assertFalse(new OrderCancelHandler().checkPreConfirm(SolidityContext.builder()
+                .block(cancelBlock).store(store).base(service).chainlength(10).build()),
+                "the hardened pre-confirm vetoes the legacy-only cancellation");
+        service.recordSettlementReferences(beacon.getHash(), Set.of(orderBlockHash, cancelBlock.getHash()), store);
+        service.beginSettlement(beacon.getHash());
+        try {
+            OrderMatchingResult result = service.generateOrderMatching(beacon, rewardInfo, store);
+            assertTrue(result.getRemainingOrders().stream()
+                    .anyMatch(o -> o.getBlockHash().equals(orderBlockHash)),
+                    "the order stays available after the vetoed cancellation");
+            assertFalse(result.getOutputTx().getOutputs().stream()
+                    .anyMatch(out -> ESCROW.equals(out.getValue().getValue())
+                            && BIG.equals(Utils.HEX.encode(out.getValue().getTokenid()))),
+                    "no refund outpoint is written for a cancellation confirmation will veto");
         } finally {
             service.endSettlement();
         }

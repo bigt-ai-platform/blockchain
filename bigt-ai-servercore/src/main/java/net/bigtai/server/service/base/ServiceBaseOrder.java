@@ -39,6 +39,7 @@ import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.core.MemoInfo;
 import net.bigtai.core.OrderCancel;
 import net.bigtai.core.OrderCancelInfo;
+import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.core.OrderFill;
 import net.bigtai.core.OrderMath;
 import net.bigtai.core.OrderRecord;
@@ -501,6 +502,12 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 						policyLimit)) {
 					continue;
 				}
+				if (!orderCancelAuthorized(b.getBlock(), blockStore, hardenedPayout)) {
+					// The hardened confirmation pre-check rejects this cancel;
+					// applying it here would write a refund the confirmation
+					// then recomputes without. One verdict in both places.
+					continue;
+				}
 				OrderCancelInfo info = new OrderCancelInfo()
 						.parseChecked(b.getBlock().getTransactions().get(0).getData());
 				cancels.add(info);
@@ -510,8 +517,9 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		// funded order was deferred (inputless cancellation vs. pending
 		// funding). When that order is finally admitted, its target is not in
 		// this beacon's cancel list, so consult the persisted confirmed
-		// cancellations. L0 keeps its historical matching behaviour.
-		if (networkParameters.orderSettlementChain() && !newOrders.isEmpty()) {
+		// cancellations. This is a hardened rule: below the activation height
+		// the historical matcher result is preserved, and L0 is unchanged.
+		if (hardenedPayout && networkParameters.orderSettlementChain() && !newOrders.isEmpty()) {
 			HashSet<String> orderHashes = new HashSet<>();
 			for (Sha256Hash h : newOrders.keySet()) {
 				orderHashes.add(h.toString());
@@ -519,11 +527,64 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			for (OrderCancel cancel : blockStore.getOrderCancelByOrderBlockHash(orderHashes)) {
 				net.bigtai.core.BlockEvaluation evaluation = blockStore
 						.getBlockEvaluationsByhashs(cancel.getBlockHash());
-				if (evaluation != null && evaluation.isConfirmed() && evaluation.getSolid() >= 0) {
+				if (evaluation == null || !evaluation.isConfirmed() || evaluation.getSolid() < 0
+						|| !networkParameters.isHardeningActive(evaluation.getChainlength())) {
+					// A cancellation confirmed below activation does not carry
+					// forward and acquire the hardened authorization rule.
+					continue;
+				}
+				BlockWrap cancelBlock = getBlockWrap(cancel.getBlockHash(), blockStore);
+				if (cancelBlock == null) {
+					throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+							"order cancellation block unavailable " + cancel.getBlockHash());
+				}
+				if (orderCancelAuthorized(cancelBlock.getBlock(), blockStore, true)) {
 					cancels.add(new OrderCancelInfo(cancel.getOrderBlockHash()));
 				}
 			}
 		}
+	}
+
+	/**
+	 * The same committed owner-authorization verdict the hardened
+	 * {@code OrderCancelHandler.checkPreConfirm} applies. Below activation the
+	 * legacy rule is preserved. A readable cancel must prove the beneficiary
+	 * signed {@code OrderCancelInfo.authorizationHash(target)} in the committed
+	 * payload; an unreadable target order is not cancelled.
+	 */
+	protected boolean orderCancelAuthorized(Block cancelBlock, BlockStoreInterface blockStore, boolean hardened)
+			throws BlockStoreException {
+		if (!hardened) {
+			return true;
+		}
+		if (cancelBlock == null || cancelBlock.getTransactions().isEmpty()) {
+			return false;
+		}
+		Transaction tx = cancelBlock.getTransactions().get(0);
+		if (tx.getData() == null) {
+			return false;
+		}
+		OrderCancelInfo info;
+		try {
+			info = new OrderCancelInfo().parse(tx.getData());
+		} catch (Exception e) {
+			return false;
+		}
+		if (info.getBlockHash() == null) {
+			return false;
+		}
+		byte[] signerPubKey = info.getSignerPubKey();
+		byte[] authorization = info.getAuthorization();
+		if (signerPubKey == null || authorization == null) {
+			return false;
+		}
+		OrderRecord order = blockStore.getOrder(info.getBlockHash(), Sha256Hash.ZERO_HASH);
+		if (order == null || order.getBeneficiaryPubKey() == null
+				|| !java.util.Arrays.equals(signerPubKey, order.getBeneficiaryPubKey())) {
+			return false;
+		}
+		return PQScriptUtils.verifyPQ(signerPubKey, authorization,
+				OrderCancelInfo.authorizationHash(info.getBlockHash()));
 	}
 
 	/**

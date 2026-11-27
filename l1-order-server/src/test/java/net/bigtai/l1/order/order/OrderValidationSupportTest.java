@@ -115,6 +115,7 @@ class OrderValidationSupportTest {
         Transaction committed = new Transaction(params);
         committed.setDataClassName("OrderCancelInfo");
         committed.setData(new OrderCancelInfo(target, key.getPubKey(), authorization.serialize()).toByteArray());
+        committed.setDataSignature(key.sign(committed.getHash()).serialize());
         Block committedBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
         committedBlock.addTransaction(committed);
@@ -123,6 +124,18 @@ class OrderValidationSupportTest {
         assertEquals(SolidityState.State.Success,
                 support.checkFullOrderCancel(committedBlock, 10, true).getState());
         assertTrue(support.checkCommittedOrderCancel(committedBlock));
+
+        // checkFull keeps the legacy acceptance boundary: committed-only
+        // authorization is a pre-confirm rule, not a replacement at all heights.
+        Transaction committedOnly = new Transaction(params);
+        committedOnly.setDataClassName("OrderCancelInfo");
+        committedOnly.setData(new OrderCancelInfo(target, key.getPubKey(), authorization.serialize()).toByteArray());
+        Block committedOnlyBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        committedOnlyBlock.addTransaction(committedOnly);
+        assertEquals(SolidityState.State.Invalid,
+                support.checkFullOrderCancel(committedOnlyBlock, 10, false).getState());
+        assertTrue(support.checkCommittedOrderCancel(committedOnlyBlock));
 
         Transaction legacy = new Transaction(params);
         legacy.setDataClassName("OrderCancelInfo");

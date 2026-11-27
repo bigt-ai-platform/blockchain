@@ -1,5 +1,6 @@
 package net.bigtai.l1.prediction.handler;
 
+import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -91,7 +92,27 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
             return false;
         }
 
-        // 2. Every value-moving event, including `create` (which escrows the
+        // 2. The action JSON must be readable before confirmation queues the
+        //    event's input spend. The executor cannot apply (or refund) an
+        //    event whose JSON it cannot parse, so accepting it here would
+        //    consume the funding without a corresponding state transition.
+        String actionJson = info.getOfferSystem();
+        if (actionJson == null || actionJson.trim().isEmpty()) {
+            log.warn("prediction event rejected: missing action JSON for {}", block.getHash());
+            return false;
+        }
+        try {
+            if (new JSONObject(actionJson).optString("action", "").isEmpty()) {
+                log.warn("prediction event rejected: missing action for {}", block.getHash());
+                return false;
+            }
+        } catch (RuntimeException malformed) {
+            log.warn("prediction event rejected: malformed action JSON for {}: {}", block.getHash(),
+                    malformed.getMessage());
+            return false;
+        }
+
+        // 3. Every value-moving event, including `create` (which escrows the
         //    outcome tokens into the vault), must be authorized by the
         //    beneficiary in the event transaction itself. Without a verified
         //    key there is no recoverable refund destination if the event is
