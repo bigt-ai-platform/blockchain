@@ -32,6 +32,7 @@ import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
+import net.bigtai.utils.Base58;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
@@ -80,16 +81,29 @@ public class PredictionContractExecutor implements ContractExecutor {
     private static final String OUTCOME_YES = "yes";
     private static final String OUTCOME_NO = "no";
 
-    /** True when a legacy base58 address can supply its own payout script. */
+    /**
+     * True when a legacy Base58 address can supply its own P2PKH payout
+     * script. P2SH is rejected: {@link Address#fromBase58} discards the encoded
+     * version and would otherwise emit a P2PKH script for a script hash.
+     */
     public static boolean isBase58Address(NetworkParameters networkParameters, String address) {
-        if (networkParameters == null || address == null || address.isEmpty()) {
-            return false;
+        return base58P2PKHAddress(networkParameters, address) != null;
+    }
+
+    /** The P2PKH address encoded by {@code encoded}, or null for P2SH/invalid. */
+    public static Address base58P2PKHAddress(NetworkParameters networkParameters, String encoded) {
+        if (networkParameters == null || encoded == null || encoded.isEmpty()) {
+            return null;
         }
         try {
-            Address.fromBase58(networkParameters, address);
-            return true;
+            byte[] versionAndData = Base58.decodeChecked(encoded);
+            if (versionAndData.length < 1
+                    || (versionAndData[0] & 0xff) != networkParameters.getAddressHeader()) {
+                return null;
+            }
+            return Address.fromBase58(networkParameters, encoded);
         } catch (RuntimeException notBase58) {
-            return false;
+            return null;
         }
     }
 
@@ -144,9 +158,13 @@ public class PredictionContractExecutor implements ContractExecutor {
             payoutScripts.putIfAbsent(e.beneficiary, e.payoutScript);
         }
 
-        recoverCommitteePayoutScripts(state, cfg, payoutScripts, store, prevResult, networkParameters);
-        Predicate<String> payable = beneficiary -> payoutScripts.containsKey(beneficiary)
-                || isBase58Address(networkParameters, beneficiary);
+        if (hardening) {
+            recoverCommitteePayoutScripts(state, cfg, payoutScripts, store, prevResult, networkParameters);
+        }
+        Predicate<String> payable = hardening
+                ? beneficiary -> payoutScripts.containsKey(beneficiary)
+                        || isBase58Address(networkParameters, beneficiary)
+                : beneficiary -> true;
         Set<Sha256Hash> eventRefs = new HashSet<>();
         for (Event e : events) {
             if (hardening && !e.authenticated) {
@@ -672,7 +690,7 @@ public class PredictionContractExecutor implements ContractExecutor {
         case ACTION_SPLIT -> applySplit(state, cfg, e, payouts);
         case ACTION_MERGE -> applyMerge(state, cfg, e, payouts);
         case ACTION_RESOLVE -> applyResolve(state, cfg, e, payouts, now);
-        case ACTION_DISPUTE -> applyDispute(state, cfg, e, payouts, now, payable);
+        case ACTION_DISPUTE -> applyDispute(state, cfg, e, payouts, now, payable, hardening);
         case ACTION_VOTE -> applyVote(state, cfg, e, now);
         case ACTION_REDEEM -> applyRedeem(state, cfg, e, payouts);
         case ACTION_CANCEL_REFUND -> false;
@@ -789,7 +807,8 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     private boolean applyDispute(PredictionState state, PredictionConfig cfg, Event e,
-            TreeMap<String, TreeMap<String, BigInteger>> payouts, long now, Predicate<String> payable) {
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, long now, Predicate<String> payable,
+            boolean hardening) {
         if (cfg.staked) {
             return applyChallengeStaked(state, cfg, e, now);
         }
@@ -807,7 +826,7 @@ public class PredictionContractExecutor implements ContractExecutor {
                 // has no script; a PQ address cannot be base58-decoded. Its
                 // share stays burned instead of making the whole settlement
                 // throw during payout construction.
-                String destination = cfg.payoutDestination(resolver);
+                String destination = hardening ? cfg.payoutDestination(resolver) : resolver;
                 if (payable.test(destination)) {
                     payout(payouts, destination, cfg.collateralTokenid, share);
                 }
@@ -1071,7 +1090,18 @@ public class PredictionContractExecutor implements ContractExecutor {
                     continue;
                 }
                 try {
-                    tx.addOutput(value, Address.fromBase58(networkParameters, beneficiary));
+                    if (requireDestinations) {
+                        Address address = base58P2PKHAddress(networkParameters, beneficiary);
+                        if (address == null) {
+                            throw new IllegalArgumentException("unsupported payout address type");
+                        }
+                        tx.addOutput(value, address);
+                    } else {
+                        // Historical fallback: below activation a P2SH string
+                        // was decoded to the ordinary P2PKH script. Preserve
+                        // that replay exactly.
+                        tx.addOutput(value, Address.fromBase58(networkParameters, beneficiary));
+                    }
                 } catch (Exception ex) {
                     if (requireDestinations) {
                         // A settlement that silently omits an output destroys the
@@ -1140,31 +1170,45 @@ public class PredictionContractExecutor implements ContractExecutor {
             NetworkParameters networkParameters) throws BlockStoreException {
         Sha256Hash cursor = prev == null ? null : prev.getBlockHash();
         int scanned = 0;
-        while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor) && scanned++ < HISTORY_SCAN_LIMIT) {
+        while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor)) {
+            if (scanned++ >= HISTORY_SCAN_LIMIT) {
+                throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                        "prediction payout history scan limit reached before " + cursor);
+            }
             Contractresult result = ContractBlockStore.of(store).getContractresult(cursor);
-            if (result == null || result.getContractExecutionResult() == null) {
-                break;
+            if (result == null || !cursor.equals(result.getBlockHash())
+                    || result.getContractExecutionResult() == null) {
+                // A missing predecessor/checkpoint is NOT the end of history:
+                // a node with it could still find the destination. Retry.
+                throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                        "prediction payout history unavailable at " + cursor);
             }
             ContractExecutionResult exec;
             try {
                 exec = new ContractExecutionResult().parseChecked(result.getContractExecutionResult());
             } catch (RuntimeException e) {
-                break;
+                throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                        "prediction payout history unreadable at " + cursor);
             }
             for (Sha256Hash h : exec.getReferencedBlocks()) {
                 Block eventBlock = store.get(h);
-                if (eventBlock == null || eventBlock.getBlockType() != BlockType.BLOCKTYPE_CONTRACT_EVENT
+                if (eventBlock == null) {
+                    throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                            "prediction payout history event body unavailable " + h);
+                }
+                if (eventBlock.getBlockType() != BlockType.BLOCKTYPE_CONTRACT_EVENT
                         || eventBlock.getTransactions().isEmpty()) {
                     continue;
                 }
+                ContractEventInfo info;
                 try {
-                    ContractEventInfo info = new ContractEventInfo()
-                            .parseChecked(eventBlock.getTransactions().get(0).getData());
-                    if (info.getBeneficiaryAddress() == null
-                            || !beneficiary.equalsIgnoreCase(info.getBeneficiaryAddress())) {
-                        continue;
-                    }
+                    info = new ContractEventInfo().parseChecked(eventBlock.getTransactions().get(0).getData());
                 } catch (Exception e) {
+                    throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                            "prediction payout history event unreadable " + h);
+                }
+                if (info.getBeneficiaryAddress() == null
+                        || !beneficiary.equalsIgnoreCase(info.getBeneficiaryAddress())) {
                     continue;
                 }
                 byte[] script = verifiedPayoutScript(eventBlock, beneficiary, store, networkParameters);

@@ -230,6 +230,32 @@ public class PredictionEngineTest {
     }
 
     @Test
+    public void preActivationIgnoresTheCommitteePayoutMapping() {
+        List<String> identities = List.of("pq-r1", "pq-r2", "pq-r3");
+        PredictionConfig c = new PredictionConfig("contract-legacy-payout", S, COLL, YES, NO, "q?", 1000, 100,
+                500, BigInteger.TEN, identities, 2, false, BigInteger.TEN, 60,
+                java.util.Map.of("pq-r1", "pay-1", "pq-r2", "pay-2", "pq-r3", "pay-3"));
+        PredictionState market = PredictionState.fresh();
+        TreeMap<String, TreeMap<String, BigInteger>> proceeds = new TreeMap<>();
+
+        Event create = event("create", ALICE, "create", "", 1);
+        burn(create, YES, "1000");
+        burn(create, NO, "1000");
+        executor.applyEvent(market, c, create, proceeds, 1, false, destination -> true);
+        executor.applyEvent(market, c, event("res-1", "pq-r1", "resolve", "yes", 1001), proceeds, 1001, false,
+                destination -> true);
+        executor.applyEvent(market, c, event("res-2", "pq-r2", "resolve", "yes", 1002), proceeds, 1002, false,
+                destination -> true);
+        executor.applyEvent(market, c, burning("dispute", ALICE, "dispute", "no", 1050, COLL, "10"), proceeds,
+                1050, false, destination -> true);
+
+        assertEquals(new BigInteger("3"), proceeds.get("pq-r1").get(COLL),
+                "below activation the resolver identity is still the payout key");
+        assertFalse(proceeds.containsKey("pay-1"),
+                "the committeePayout mapping must not change a pre-activation payout");
+    }
+
+    @Test
     public void autoInvalidRedeemsCompleteSets() {
         apply(createEvent("create"), 1);
         apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);

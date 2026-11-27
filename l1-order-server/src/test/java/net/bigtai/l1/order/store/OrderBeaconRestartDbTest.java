@@ -3,6 +3,7 @@ package net.bigtai.l1.order.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
@@ -59,6 +60,7 @@ import net.bigtai.server.service.CacheBlockService;
 import net.bigtai.server.service.base.ServiceBaseConnect;
 import net.bigtai.server.service.base.SettlementReferences;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.BlockStoreService;
 import net.bigtai.store.OrderPostgreSQLFullBlockStore;
 
 /**
@@ -508,6 +510,30 @@ class OrderBeaconRestartDbTest {
         } finally {
             service.endSettlement();
         }
+    }
+
+    @Test
+    void failedOwnedBatchRestoresClearedOrderSpend() throws Exception {
+        Sha256Hash orderHash = Sha256Hash.of("tx-rollback-order".getBytes(StandardCharsets.UTF_8));
+        Sha256Hash spender = Sha256Hash.of("tx-rollback-beacon".getBytes(StandardCharsets.UTF_8));
+        store.insertOrder(List.of(new OrderRecord(orderHash, Sha256Hash.ZERO_HASH, ESCROW, BIG,
+                true, true, spender, QTY, TRADED, new byte[0], 0L, 0L, Side.BUY.name(), "beneficiary",
+                BIG, PRICE, 0)));
+        assertTrue(store.getOrder(orderHash, Sha256Hash.ZERO_HASH).isSpent());
+
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> BlockStoreService.runInOwnedBatch(store, () -> {
+                    OrderRecord cleared = store.getOrder(orderHash, Sha256Hash.ZERO_HASH);
+                    cleared.setSpent(false);
+                    cleared.setSpenderBlockHash(null);
+                    store.updateOrderSpent(Set.of(cleared));
+                    throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                            "simulated unwind dependency");
+                }));
+
+        OrderRecord after = store.getOrder(orderHash, Sha256Hash.ZERO_HASH);
+        assertTrue(after.isSpent(), "a failed owned batch restores the cleared spend flag");
+        assertEquals(spender, after.getSpenderBlockHash());
     }
 
     // ---- helpers -----------------------------------------------------------

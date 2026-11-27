@@ -284,12 +284,26 @@ while its slash share is paid to the configured Base58 destination. A PQ
 identity without a payout entry is still rejected at create because a
 never-active resolver has no reversible script.
 
-For markets created before the mapping rule, `executeContract` resolves each
-committee member's destination through `recoverPayoutScript` before deciding
-whether a share is payable. A resolver who voted before activation is paid from
-its historical script; only a destination with no script and no Base58 form is
-burned. The dispute split pays the configured destination, and the two-of-three
-attendance case still settles.
+For markets created before the mapping rule, hardened `executeContract` resolves
+each committee member's destination through `recoverPayoutScript` before
+deciding whether a share is payable. A resolver who voted before activation is
+paid from its historical script; only a destination with no script and no
+Base58 form is burned. The dispute split pays the configured destination, and
+the two-of-three attendance case still settles. Destination mapping and recovery
+are gated by the confirming beacon's hardening height: a pre-activation replay
+uses the resolver identity and the historical payout/checkpoint bytes.
+
+`recoverPayoutScript` distinguishes a completed search from missing history. A
+missing predecessor checkpoint, unreadable result, missing referenced event
+body, or scan-limit exhaustion throws `MissingDependencyException` instead of
+returning "no destination". Only reaching the history root with no match means
+the resolver has no recoverable script.
+
+Base58 payout destinations must be P2PKH. `isBase58Address` checks the encoded
+version rather than letting `Address.fromBase58` substitute the ordinary
+header; P2SH is rejected at hardened market creation and payout construction,
+so a script-hash address can never silently become a P2PKH output. The
+historical fallback below activation is unchanged.
 
 All of these prediction rules are behind the existing hardening activation
 height (`NetworkParameters.isHardeningActive(beacon chainlength)`), which is the
@@ -317,7 +331,11 @@ An ORDER rollback that hits a missing cancellation target/owner after clearing
 the beacon's spend records wraps it in `L1RollbackDependencyException`. The
 shared unwind therefore aborts and retries instead of reporting success with
 spend flags cleared and trade history still applied. L0 does not use this
-extension and keeps its historical swallow behaviour.
+extension and keeps its historical swallow behaviour. The scheduled
+parallel-branch reconciler now runs its adoption in an owned database batch
+when the caller has none, so the same failure aborts atomically instead of
+leaving the cleared spends committed; an enclosing sync transaction is left to
+its owner.
 
 ## Admission and surviving orders
 
@@ -497,7 +515,8 @@ could throw even though the trade itself was representable.
   proves a cancellation confirmed while its order was deferred cancels and
   refunds the order when it finally settles, and that a legacy-only local
   cancellation is vetoed by the hardened pre-confirm, writes no refund and
-  leaves the order available;
+  leaves the order available; the PostgreSQL case also proves a failed owned
+  batch restores a cleared order spend flag and spender;
 - `OrderCancelInfoTest` proves the committed cancellation payload round-trips,
   the legacy target-only payload parses, and an oversized declared key length is
   rejected before allocation;
@@ -513,8 +532,9 @@ could throw even though the trade itself was representable.
   tied vote with equal voter stakes refunds every stake, a market with a quorum
   finalizes its voted outcome even when first touched after the auto-invalid
   deadline, a two-of-three PQ resolver committee reaches PENDING while paying
-  its configured payout addresses, and a dispute split skips a committee member
-  with no payout destination;
+  its configured payout addresses, a pre-activation replay ignores the
+  configured payout mapping and keeps the resolver identity as the payout key,
+  and a dispute split skips a committee member with no payout destination;
 - `PredictionEventAuthenticationTest` proves a cancellation is accepted only
   when the target event's owner signed the committed payload (a tampered
   `dataSignature` does not change the decision, and the old uncommitted format
@@ -526,8 +546,11 @@ could throw even though the trade itself was representable.
   that malformed action JSON is vetoed before its funding is spent, that a
   create naming a PQ committee member without a payout script is rejected, a
   PQ resolver identity with a configured payout destination is admitted, the
-  committee payout recovery uses that destination, and payout hashes commit to
-  the contract id under activation while the legacy hash is unchanged;
+  committee payout recovery uses that destination, a missing historical body
+  or predecessor is retryable rather than "no destination", a P2SH payout
+  address is rejected while P2PKH produces the configured script, and payout
+  hashes commit to the contract id under activation while the legacy hash is
+  unchanged;
 - `PredictionCancelDbTest` (PostgreSQL) drives the full beacon confirmation
   path: a correctly authorized cancellation and its funded split refund the
   owner, the virtual refund and the original funding outpoint are asserted

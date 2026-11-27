@@ -153,6 +153,47 @@ public class BlockStoreService {
 		this.reconcileMinIntervalMs = ms;
 	}
 
+	@FunctionalInterface
+	public interface BlockStoreAction {
+		void run() throws Exception;
+	}
+
+	/**
+	 * Run {@code action} in a database batch owned by this call unless an
+	 * enclosing batch already exists. A failure aborts the owned batch so a
+	 * partially applied unwind is not committed; an enclosing transaction is
+	 * left to its owner.
+	 */
+	public static void runInOwnedBatch(BlockStoreInterface store, BlockStoreAction action) throws Exception {
+		boolean ownBatch = !store.isDatabaseBatchWrite();
+		try {
+			if (ownBatch) {
+				store.beginDatabaseBatchWrite();
+			}
+			action.run();
+			if (ownBatch) {
+				store.commitDatabaseBatchWrite();
+				ownBatch = false;
+			}
+		} catch (Exception e) {
+			if (ownBatch) {
+				try {
+					store.abortDatabaseBatchWrite();
+				} catch (Exception abortFailure) {
+					log.warn("owned batch abort failed: {}", abortFailure.getMessage());
+				}
+			}
+			throw e;
+		} finally {
+			if (ownBatch) {
+				try {
+					store.defaultDatabaseBatchWrite();
+				} catch (Exception ignore) {
+				}
+			}
+		}
+	}
+
 	/** Gated entry used by {@link #updateChainConnected}; honors the interval. */
 	private void maybeReconcileParallelBranches(BlockStoreInterface store) {
 		if (reconcileMinIntervalMs <= 0) {
@@ -1439,9 +1480,17 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					log.debug("prewarm store open failed: {}", e.getMessage());
 					prewarmStores.clear();
 				}
+				// The scheduled caller does not hold a transaction. Without one,
+				// an ORDER unwind that clears spend records and then hits a
+				// missing cancellation dependency would abort the retry with
+				// those rows already committed. Own a batch around the adoption
+				// so a failed unwind is rolled back atomically; an enclosing
+				// transaction (sync path) is left to its owner.
 				try {
-					Sha256Hash rejectedBlock = serviceVerifyReward.handleNewBestChain(candBlock, store,
-							prewarmStores);
+					final Sha256Hash[] rejectedHolder = new Sha256Hash[1];
+					runInOwnedBatch(store, () -> rejectedHolder[0] = serviceVerifyReward.handleNewBestChain(
+							candBlock, store, prewarmStores));
+					Sha256Hash rejectedBlock = rejectedHolder[0];
 					if (rejectedBlock != null) {
 						ghost.rejectBlock(rejectedBlock);
 						log.warn("reconcile: quarantined invalid block {} (reward reconnect failed); "

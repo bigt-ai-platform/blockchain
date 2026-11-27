@@ -22,6 +22,7 @@ import java.util.TreeMap;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.Address;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.BlockType;
@@ -543,6 +544,59 @@ class PredictionEventAuthenticationTest {
                 "create escrows tokens and needs a recoverable refund destination");
         assertTrue(handler.checkPreConfirm(SolidityContext.builder().block(honest).store(store).base(base)
                 .chainlength(10).build()));
+    }
+
+    @Test
+    void missingPayoutHistoryIsRetryableNotAnAbsentDestination() throws Exception {
+        Sha256Hash resultKey = Sha256Hash.of("payout-history-result".getBytes(StandardCharsets.UTF_8));
+        Sha256Hash eventHash = Sha256Hash.of("payout-history-event".getBytes(StandardCharsets.UTF_8));
+        ContractExecutionResult exec = new ContractExecutionResult("contract", Sha256Hash.ZERO_HASH,
+                new Transaction(params), Sha256Hash.ZERO_HASH, java.util.Set.of(), java.util.Set.of(), 0L, null,
+                java.util.Set.of(eventHash), 5);
+        Contractresult prev = new Contractresult(resultKey, true, false, Sha256Hash.ZERO_HASH, null,
+                exec.toByteArray(), "contract", 5, 5, 0);
+
+        ContractBlockStore missingBody = mock(ContractBlockStore.class);
+        when(missingBody.getContractresult(resultKey)).thenReturn(prev);
+        when(missingBody.get(eventHash)).thenReturn(null);
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> executor.recoverPayoutScript(missingBody, prev, "beneficiary", params),
+                "a missing referenced body must defer, not imply no destination");
+
+        ContractBlockStore missingPredecessor = mock(ContractBlockStore.class);
+        when(missingPredecessor.getContractresult(resultKey)).thenReturn(Contractresult.firstContractresult());
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> executor.recoverPayoutScript(missingPredecessor, prev, "beneficiary", params),
+                "a missing checkpoint must defer, not imply no destination");
+    }
+
+    @Test
+    void p2pkhPayoutScriptMatchesTheConfiguredAddressAndP2shIsRejected() throws Exception {
+        Block beacon = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        Contractresult first = Contractresult.firstContractresult();
+
+        String p2pkh = new net.bigtai.core.ECKey().toAddress(params).toBase58();
+        TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
+        TreeMap<String, BigInteger> byToken = new TreeMap<>();
+        byToken.put("aa", BigInteger.TEN);
+        payouts.put(p2pkh, byToken);
+        assertTrue(PredictionContractExecutor.isBase58Address(params, p2pkh));
+        Transaction tx = executor.createPayoutTransaction(params, beacon, payouts, new TreeMap<>(), true, store,
+                first, "contract", PredictionState.fresh());
+        assertEquals(1, tx.getOutputs().size());
+        assertArrayEquals(
+                ScriptBuilder.createOutputScript(Address.fromBase58(params, p2pkh)).getProgram(),
+                tx.getOutputs().get(0).getScriptPubKey().getProgram(),
+                "the output script is the configured P2PKH address, not a substituted one");
+
+        String p2sh = Address.fromP2SHHash(params, new byte[20]).toBase58();
+        assertFalse(PredictionContractExecutor.isBase58Address(params, p2sh));
+        TreeMap<String, TreeMap<String, BigInteger>> p2shPayouts = new TreeMap<>();
+        p2shPayouts.put(p2sh, byToken);
+        assertThrows(IllegalStateException.class, () -> executor.createPayoutTransaction(params, beacon,
+                p2shPayouts, new TreeMap<>(), true, store, first, "contract", PredictionState.fresh()));
     }
 
     @Test

@@ -146,14 +146,15 @@ public class PredictionConfig {
         java.util.Map<String, String> committeePayouts = new LinkedHashMap<>();
         if (committeePayoutSpec != null && !committeePayoutSpec.trim().isEmpty()) {
             String[] parts = committeePayoutSpec.split(",", -1);
-            if (parts.length != committee.size()) {
-                throw new IllegalStateException("prediction contract " + contractid
-                        + ": committeePayout needs " + committee.size() + " entries");
-            }
-            for (int i = 0; i < parts.length; i++) {
-                String payout = parts[i].trim();
-                if (!payout.isEmpty()) {
-                    committeePayouts.put(committee.get(i), payout);
+            // Lenient below activation: a malformed mapping must not change
+            // historical acceptance. The hardened create check rejects an
+            // identity that consequently has no usable destination.
+            if (parts.length == committee.size()) {
+                for (int i = 0; i < parts.length; i++) {
+                    String payout = parts[i].trim();
+                    if (!payout.isEmpty()) {
+                        committeePayouts.put(committee.get(i), payout);
+                    }
                 }
             }
         }
