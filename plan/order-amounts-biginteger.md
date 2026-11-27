@@ -201,6 +201,40 @@ spent becomes unspent (by beacon hash). A rollback therefore does not depend on
 the recomputed match reproducing the same spent set, and the recomputed payout
 hash matches the original so the beacon's trade events are removed.
 
+## Prediction settlement
+
+Confirmation records the spend of every accepted event independently of the
+engine, so an event is only safe to accept if its state transition actually
+happened. `applyEvent` now reports success; when a value-moving action cannot
+take effect (a split competing for vault stock that is already gone, a merge of
+an incomplete set, a late vote, a repeated create, a redeem before a final
+outcome), every net burn of that event is paid back to its authenticated
+beneficiary in the same payout transaction. The losing split therefore keeps its
+collateral instead of silently losing it. `PredictionEngineTest` covers two
+valid splits competing for the last shares.
+
+A tied staked vote now refunds every participant: both bonds and every voter
+stake. Previously the tie branch returned only the proposer/challenger bonds, so
+voters whose stakes created the tie lost their collateral with no outcome to
+redeem. A tied vote is a void market, so all stakes are returned rather than
+burned.
+
+A cancellation must be signed by the target event's owner. The prediction
+cancel handler's pre-confirm verifies the target event's beneficiary signed the
+cancellation transaction with the same P2PKH/`correctlySpends` rule used for
+events; otherwise any third party could suppress a funded event by hash.
+
+Liveness resolves a `PENDING` quorum first, at its dispute deadline, and only
+auto-invalidates a market that never reached quorum. Previously a quiet market
+that reached quorum could finalize its voted outcome before the auto-invalid
+deadline but become invalid when first touched after it, depending only on when
+the next event arrived.
+
+Rollback of a prediction beacon retries when a cancellation's target block
+cannot be read, and `unconfirm` no longer swallows `MissingDependencyException`.
+The store keeps the block queued instead of reporting a rollback that was
+abandoned halfway.
+
 ## Admission and surviving orders
 
 A newly referenced order is admitted **before** it enters `sortedNewOrders` or
@@ -346,8 +380,17 @@ could throw even though the trade itself was representable.
   by the exact hex tx hash (the store used to double-encode it);
 - `SettlementVetoConfirmationTest` drives the real `confirmBlocksSorted` veto
   branch and proves the persisted set loses the vetoed block;
-- `PredictionRollbackTest` also proves a missing event fails rollback with a
-  retryable dependency instead of silently succeeding;
+- `PredictionRollbackTest` also proves a missing event and a missing
+  cancellation target fail rollback with a retryable dependency instead of
+  silently succeeding;
+- `SettlementVetoConfirmationTest` additionally proves `unconfirm` propagates a
+  `MissingDependencyException` instead of swallowing it;
+- `PredictionEngineTest` proves an unfillable split refunds its collateral, a
+  tied vote with equal voter stakes refunds every stake, and a market with a
+  quorum finalizes its voted outcome even when first touched after the
+  auto-invalid deadline;
+- `PredictionEventAuthenticationTest` proves a cancellation is accepted only
+  when the target event's owner signed it;
 - full validation rejects a zero offer independently of the fee/rounding path;
 - accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
   bound;

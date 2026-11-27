@@ -58,6 +58,16 @@ class PredictionRollbackTest {
         return block;
     }
 
+    private Block cancelBlock(Sha256Hash target) {
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("ContractEventCancel");
+        tx.setData(new net.bigtai.core.ContractEventCancelInfo(target).toByteArray());
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL.name(), 0, 0);
+        block.addTransaction(tx);
+        return block;
+    }
+
     private BlockWrap beacon(Set<Sha256Hash> refs) {
         RewardInfo info = new RewardInfo(Sha256Hash.of("prev-reward".getBytes(StandardCharsets.UTF_8)), refs, 10);
         Transaction tx = new Transaction(params);
@@ -109,6 +119,25 @@ class PredictionRollbackTest {
         // leave an orphaned result confirmed.
         when(base.getBlock(eventHash, store)).thenReturn(null);
         when(base.settlementReferences(beacon.getBlockHash(), store)).thenReturn(Set.of(eventHash));
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> new L1ContractExecutionConfirmation().confirmContractExecution(base, beacon, false, store));
+    }
+
+    @Test
+    void aMissingCancellationTargetFailsRollbackWithARetryableDependency() throws Exception {
+        Sha256Hash target = Sha256Hash.of("missing-cancel-target".getBytes(StandardCharsets.UTF_8));
+        Block cancel = cancelBlock(target);
+        Sha256Hash cancelHash = cancel.getHash();
+        BlockWrap beacon = beacon(Set.of(cancelHash));
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        ServiceBaseConfirmation base = mock(ServiceBaseConfirmation.class);
+        when(base.getBlock(cancelHash, store)).thenReturn(cancel);
+        // The target carries the contract id. Without it the rollback cannot
+        // know which result this beacon wrote, so it must retry.
+        when(base.getBlock(target, store)).thenReturn(null);
+        when(base.settlementReferences(beacon.getBlockHash(), store)).thenReturn(Set.of(cancelHash));
 
         org.junit.jupiter.api.Assertions.assertThrows(
                 net.bigtai.exception.VerificationException.MissingDependencyException.class,

@@ -41,7 +41,6 @@ import net.bigtai.core.BlockType;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.VerificationException;
 import net.bigtai.exception.VerificationException.InfeasiblePrototypeException;
-import net.bigtai.exception.VerificationException.MissingDependencyException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.DataClassName;
@@ -2514,11 +2513,12 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	public void unconfirm(BlockWrap blockWrap, HashSet<Sha256Hash> traversedBlockHashes, long chainlength,
 			BlockStoreInterface blockStore) throws BlockStoreException {
-		try {
-			confirm(blockWrap, traversedBlockHashes, chainlength, false, blockStore);
-		} catch (MissingDependencyException e) {
-			// block may be out of order
-		}
+		// A MissingDependencyException here means some state needed to undo the
+		// block (an order/prediction dependency, say) is not readable yet.
+		// Swallowing it reported a successful rollback that had actually been
+		// abandoned halfway. Propagate it so the caller keeps the block queued
+		// and retries the whole unconfirmation.
+		confirm(blockWrap, traversedBlockHashes, chainlength, false, blockStore);
 	}
 
 	public void unconfirmBlocksSorted(BlockStoreInterface store, Set<BlockWrap> blocks,

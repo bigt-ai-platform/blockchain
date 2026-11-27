@@ -403,7 +403,15 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     ContractEventCancelInfo cancel = new ContractEventCancelInfo()
                             .parseChecked(b.getTransactions().get(0).getData());
                     Block event = base.getBlock(cancel.getBlockHash(), store);
-                    if (event != null && event.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
+                    if (event == null) {
+                        // The cancel's target carries the contract id. Without
+                        // it we cannot know which prediction result this beacon
+                        // wrote, so retry instead of silently skipping the
+                        // rollback and leaving an orphan confirmed.
+                        throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                                "prediction rollback missing cancellation target " + cancel.getBlockHash());
+                    }
+                    if (event.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
                         contractid = new ContractEventInfo()
                                 .parseChecked(event.getTransactions().get(0).getData()).getContractTokenid();
                     }

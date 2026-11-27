@@ -48,6 +48,41 @@ class SettlementVetoConfirmationTest {
     }
 
     @Test
+    void unconfirmDoesNotSwallowAMissingDependency() throws Exception {
+        NetworkParameters params = new Params();
+        // A rollback that cannot read one of its dependencies must keep the
+        // block queued; swallowing the exception reported success after the
+        // unconfirmation had already been abandoned.
+        ServiceBaseConfirmation service = new ServiceBaseConfirmation(null, params, null, null) {
+            @Override
+            protected void confirm(BlockWrap blockWrap, HashSet<Sha256Hash> traversedBlockHashes, long chainlength,
+                    boolean confirmation, BlockStoreInterface store) {
+                throw new net.bigtai.exception.VerificationException.MissingDependencyException("not readable yet");
+            }
+
+            @Override
+            protected void connectTypeSpecificUTXOs(Block block, BlockStoreInterface blockStore) {
+            }
+
+            @Override
+            protected void connectUTXOs(Block block, BlockStoreInterface blockStore) {
+            }
+
+            @Override
+            protected void connectUTXOs(Block block, java.util.List<Transaction> transactions,
+                    BlockStoreInterface blockStore) {
+            }
+
+            @Override
+            public void calculateBlockOrderMatchingResult(Block block, BlockStoreInterface blockStore) {
+            }
+        };
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> service.unconfirm(mock(BlockWrap.class), new HashSet<>(), -1, mock(BlockStoreInterface.class)));
+    }
+
+    @Test
     void aPreConfirmVetoRemovesTheBlockFromThePersistedSet() throws Exception {
         NetworkParameters params = new Params();
         ServiceVerifyReward service = new ServiceVerifyReward(null, params, null, null) {

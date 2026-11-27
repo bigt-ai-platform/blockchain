@@ -135,7 +135,7 @@ public class PredictionContractExecutor implements ContractExecutor {
                 continue;
             }
             try {
-                applyEvent(state, cfg, e, payouts, now);
+                applyEvent(state, cfg, e, payouts, now, hardening);
             } catch (Exception ex) {
                 log.warn("prediction contract {}: skipping event {}: {}", shortId(contractid), e.blockHash, ex.toString());
             }
@@ -487,9 +487,30 @@ public class PredictionContractExecutor implements ContractExecutor {
         return null;
     }
 
-    void applyEvent(PredictionState state, PredictionConfig cfg, Event e,
+    /**
+     * Applies one event and reports whether it actually took effect. A
+     * value-moving event that cannot take effect (a split competing for stock
+     * the vault no longer has, a merge of an incomplete set, a late vote, ...)
+     * must not consume its sender's collateral: the net burns are refunded to
+     * the same authenticated beneficiary. Confirmation records the spend
+     * independently of this engine, so returning the funds here is what keeps
+     * "event accepted" and "state transition succeeded" equivalent.
+     */
+    boolean applyEvent(PredictionState state, PredictionConfig cfg, Event e,
             TreeMap<String, TreeMap<String, BigInteger>> payouts, long now) {
-        switch (e.action) {
+        return applyEvent(state, cfg, e, payouts, now, false);
+    }
+
+    /**
+     * @param requirePayoutDestination in hardened mode only an authenticated
+     *            event has a proven destination. A failed unauthenticated
+     *            `create` therefore cannot be refunded safely (it would make
+     *            the whole settlement throw); leave its burn as before instead
+     *            of turning a bad event into a beacon-liveness failure.
+     */
+    boolean applyEvent(PredictionState state, PredictionConfig cfg, Event e,
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, long now, boolean requirePayoutDestination) {
+        boolean applied = switch (e.action) {
         case ACTION_CREATE -> applyCreate(state, cfg, e);
         case ACTION_SPLIT -> applySplit(state, cfg, e, payouts);
         case ACTION_MERGE -> applyMerge(state, cfg, e, payouts);
@@ -497,17 +518,36 @@ public class PredictionContractExecutor implements ContractExecutor {
         case ACTION_DISPUTE -> applyDispute(state, cfg, e, payouts, now);
         case ACTION_VOTE -> applyVote(state, cfg, e, now);
         case ACTION_REDEEM -> applyRedeem(state, cfg, e, payouts);
-        default -> {
+        default -> false;
+        };
+        if (!applied && (!requirePayoutDestination || e.payoutScript != null)) {
+            refundUnappliedEvent(cfg, e, payouts);
         }
+        return applied;
+    }
+
+    /** Return every net burn of an event that did not change state. */
+    private void refundUnappliedEvent(PredictionConfig cfg, Event e,
+            TreeMap<String, TreeMap<String, BigInteger>> payouts) {
+        if (e == null || e.beneficiary == null || e.beneficiary.isEmpty()) {
+            return;
+        }
+        if (e.burnCollateral != null && e.burnCollateral.signum() > 0) {
+            payout(payouts, e.beneficiary, cfg.collateralTokenid, e.burnCollateral);
+        }
+        for (Map.Entry<String, BigInteger> burn : e.burns.entrySet()) {
+            if (burn.getValue() != null && burn.getValue().signum() > 0) {
+                payout(payouts, e.beneficiary, burn.getKey(), burn.getValue());
+            }
         }
     }
 
-    private void applyCreate(PredictionState state, PredictionConfig cfg, Event e) {
-        if (state.initialized) return;
+    private boolean applyCreate(PredictionState state, PredictionConfig cfg, Event e) {
+        if (state.initialized) return false;
         // create escrows S of every outcome into the vault in one block
         for (String outcome : cfg.outcomeTokenids) {
             BigInteger burned = e.burn(outcome);
-            if (!burned.equals(cfg.supply)) return;
+            if (!burned.equals(cfg.supply)) return false;
         }
         state.initialized = true;
         state.status = PredictionState.OPEN;
@@ -517,87 +557,90 @@ public class PredictionContractExecutor implements ContractExecutor {
         for (String outcome : cfg.outcomeTokenids) {
             state.stockUp(outcome, cfg.supply);
         }
+        return true;
     }
 
-    private void applySplit(PredictionState state, PredictionConfig cfg, Event e,
+    private boolean applySplit(PredictionState state, PredictionConfig cfg, Event e,
             TreeMap<String, TreeMap<String, BigInteger>> payouts) {
-        if (!state.initialized || !PredictionState.OPEN.equals(state.status)) return;
+        if (!state.initialized || !PredictionState.OPEN.equals(state.status)) return false;
         BigInteger c = e.burnCollateral;
-        if (c == null || c.signum() <= 0) return;
+        if (c == null || c.signum() <= 0) return false;
         for (String outcome : cfg.outcomeTokenids) {
-            if (state.vault(outcome).compareTo(c) < 0) return;
+            if (state.vault(outcome).compareTo(c) < 0) return false;
         }
         for (String outcome : cfg.outcomeTokenids) {
             state.stockDown(outcome, c);
             payout(payouts, e.beneficiary, outcome, c);
         }
         state.vaultCollateral = state.vaultCollateral.add(c);
+        return true;
     }
 
-    private void applyMerge(PredictionState state, PredictionConfig cfg, Event e,
+    private boolean applyMerge(PredictionState state, PredictionConfig cfg, Event e,
             TreeMap<String, TreeMap<String, BigInteger>> payouts) {
-        if (!state.initialized || !PredictionState.OPEN.equals(state.status)) return;
+        if (!state.initialized || !PredictionState.OPEN.equals(state.status)) return false;
         // a merge burns C of every outcome (a complete set) -> C collateral;
         // accept the conservative minimum so an over-burn never mints more
         BigInteger c = null;
         for (String outcome : cfg.outcomeTokenids) {
             BigInteger burned = e.burn(outcome);
-            if (burned.signum() <= 0) return;
+            if (burned.signum() <= 0) return false;
             if (c == null || burned.compareTo(c) < 0) c = burned;
         }
-        if (c == null || c.signum() <= 0) return;
-        if (state.vaultCollateral.compareTo(c) < 0) return;
+        if (c == null || c.signum() <= 0) return false;
+        if (state.vaultCollateral.compareTo(c) < 0) return false;
         for (String outcome : cfg.outcomeTokenids) {
             state.stockUp(outcome, c);
         }
         state.vaultCollateral = state.vaultCollateral.subtract(c);
         payout(payouts, e.beneficiary, cfg.collateralTokenid, c);
+        return true;
     }
 
-    private void applyResolve(PredictionState state, PredictionConfig cfg, Event e,
+    private boolean applyResolve(PredictionState state, PredictionConfig cfg, Event e,
             TreeMap<String, TreeMap<String, BigInteger>> payouts, long now) {
-        if (!state.initialized) return;
-        if (PredictionState.FINAL.equals(state.status)) return;
-        if (e.blockTimeSec < cfg.resolutionTimeSec) return;
+        if (!state.initialized) return false;
+        if (PredictionState.FINAL.equals(state.status)) return false;
+        if (e.blockTimeSec < cfg.resolutionTimeSec) return false;
         String outcome = normalizeOutcome(cfg, e.outcome);
-        if (outcome == null) return;
+        if (outcome == null) return false;
         if (cfg.staked) {
-            applyProposeStaked(state, cfg, e, outcome, now);
-            return;
+            return applyProposeStaked(state, cfg, e, outcome, now);
         }
-        if (!cfg.isCommittee(e.beneficiary)) return;
-        if (PredictionState.PENDING.equals(state.status)) return;
+        if (!cfg.isCommittee(e.beneficiary)) return false;
+        if (PredictionState.PENDING.equals(state.status)) return false;
         state.votes.put(e.beneficiary, outcome);
         if (state.quorumReached(cfg)) {
             state.status = PredictionState.PENDING;
             state.disputeDeadlineSec = now + cfg.disputeWindowSec;
         }
+        return true;
     }
 
     /** staked mode: anyone proposes an outcome after resolutionTime by bonding collateral. */
-    private void applyProposeStaked(PredictionState state, PredictionConfig cfg, Event e, String outcome, long now) {
-        if (PredictionState.PENDING.equals(state.status) || PredictionState.VOTING.equals(state.status)) return;
+    private boolean applyProposeStaked(PredictionState state, PredictionConfig cfg, Event e, String outcome, long now) {
+        if (PredictionState.PENDING.equals(state.status) || PredictionState.VOTING.equals(state.status)) return false;
         BigInteger bond = e.burnCollateral;
-        if (bond == null || bond.compareTo(cfg.proposalBond) < 0) return;
+        if (bond == null || bond.compareTo(cfg.proposalBond) < 0) return false;
         state.status = PredictionState.PENDING;
         state.proposer = e.beneficiary;
         state.proposalOutcome = outcome;
         state.proposerBond = bond;
         state.disputeDeadlineSec = now + cfg.disputeWindowSec;
+        return true;
     }
 
-    private void applyDispute(PredictionState state, PredictionConfig cfg, Event e,
+    private boolean applyDispute(PredictionState state, PredictionConfig cfg, Event e,
             TreeMap<String, TreeMap<String, BigInteger>> payouts, long now) {
         if (cfg.staked) {
-            applyChallengeStaked(state, cfg, e, now);
-            return;
+            return applyChallengeStaked(state, cfg, e, now);
         }
-        if (!PredictionState.PENDING.equals(state.status)) return;
-        if (now >= state.disputeDeadlineSec) return;
+        if (!PredictionState.PENDING.equals(state.status)) return false;
+        if (now >= state.disputeDeadlineSec) return false;
         String contested = normalizeOutcome(cfg, e.outcome);
-        if (contested == null || contested.equals(state.leadingOutcome())) return;
+        if (contested == null || contested.equals(state.leadingOutcome())) return false;
         BigInteger bond = e.burnCollateral;
-        if (bond == null || bond.compareTo(cfg.disputeBond) < 0) return;
+        if (bond == null || bond.compareTo(cfg.disputeBond) < 0) return false;
         // slash the bond to the resolver committee, remainder stays burned
         BigInteger share = bond.divide(BigInteger.valueOf(cfg.committee.size()));
         if (share.signum() > 0) {
@@ -609,71 +652,75 @@ public class PredictionContractExecutor implements ContractExecutor {
         state.votes.clear();
         state.status = PredictionState.OPEN;
         state.disputeDeadlineSec = 0;
+        return true;
     }
 
     /** staked mode: a conflicting bonded outcome freezes the proposal and opens the vote. */
-    private void applyChallengeStaked(PredictionState state, PredictionConfig cfg, Event e, long now) {
-        if (!PredictionState.PENDING.equals(state.status)) return;
-        if (now >= state.disputeDeadlineSec) return;
-        if (state.challenger != null) return;
+    private boolean applyChallengeStaked(PredictionState state, PredictionConfig cfg, Event e, long now) {
+        if (!PredictionState.PENDING.equals(state.status)) return false;
+        if (now >= state.disputeDeadlineSec) return false;
+        if (state.challenger != null) return false;
         String contested = normalizeOutcome(cfg, e.outcome);
-        if (contested == null || contested.equals(state.proposalOutcome)) return;
-        if (e.beneficiary == null || e.beneficiary.equals(state.proposer)) return;
+        if (contested == null || contested.equals(state.proposalOutcome)) return false;
+        if (e.beneficiary == null || e.beneficiary.equals(state.proposer)) return false;
         BigInteger bond = e.burnCollateral;
-        if (bond == null || bond.compareTo(cfg.proposalBond) < 0) return;
+        if (bond == null || bond.compareTo(cfg.proposalBond) < 0) return false;
         state.challenger = e.beneficiary;
         state.challengeOutcome = contested;
         state.challengerBond = bond;
         state.disputes++;
         state.status = PredictionState.VOTING;
         state.voteDeadlineSec = now + cfg.voteWindowSec;
+        return true;
     }
 
     /** staked mode: a token holder bonds collateral to back one of the two live outcomes. */
-    private void applyVote(PredictionState state, PredictionConfig cfg, Event e, long now) {
-        if (!cfg.staked) return;
-        if (!PredictionState.VOTING.equals(state.status)) return;
-        if (now >= state.voteDeadlineSec) return;
+    private boolean applyVote(PredictionState state, PredictionConfig cfg, Event e, long now) {
+        if (!cfg.staked) return false;
+        if (!PredictionState.VOTING.equals(state.status)) return false;
+        if (now >= state.voteDeadlineSec) return false;
         String outcome = normalizeOutcome(cfg, e.outcome);
-        if (outcome == null) return;
-        if (!outcome.equals(state.proposalOutcome) && !outcome.equals(state.challengeOutcome)) return;
-        if (e.beneficiary == null) return;
+        if (outcome == null) return false;
+        if (!outcome.equals(state.proposalOutcome) && !outcome.equals(state.challengeOutcome)) return false;
+        if (e.beneficiary == null) return false;
         BigInteger stake = e.burnCollateral;
-        if (stake == null || stake.signum() <= 0) return;
+        if (stake == null || stake.signum() <= 0) return false;
         String prev = state.voteOutcomeByVoter.get(e.beneficiary);
-        if (prev != null && !prev.equals(outcome)) return;
+        if (prev != null && !prev.equals(outcome)) return false;
         state.voteWeights.merge(outcome, stake, BigInteger::add);
         state.voteOutcomeByVoter.put(e.beneficiary, outcome);
         state.voteAmountByVoter.merge(e.beneficiary, stake, BigInteger::add);
+        return true;
     }
 
-    private void applyRedeem(PredictionState state, PredictionConfig cfg, Event e,
+    private boolean applyRedeem(PredictionState state, PredictionConfig cfg, Event e,
             TreeMap<String, TreeMap<String, BigInteger>> payouts) {
-        if (!state.initialized || !PredictionState.FINAL.equals(state.status)) return;
+        if (!state.initialized || !PredictionState.FINAL.equals(state.status)) return false;
         if (OUTCOME_INVALID.equals(state.outcome)) {
             // complete set: burn the same amount of every outcome -> that many collateral
             BigInteger w = null;
             for (String outcome : cfg.outcomeTokenids) {
                 BigInteger burned = e.burn(outcome);
-                if (burned.signum() <= 0) return;
+                if (burned.signum() <= 0) return false;
                 if (w == null || burned.compareTo(w) < 0) w = burned;
             }
-            if (w == null || w.signum() <= 0 || state.vaultCollateral.compareTo(w) < 0) return;
+            if (w == null || w.signum() <= 0 || state.vaultCollateral.compareTo(w) < 0) return false;
             for (String outcome : cfg.outcomeTokenids) {
                 state.redeemUp(outcome, w);
             }
             state.vaultCollateral = state.vaultCollateral.subtract(w);
             payout(payouts, e.beneficiary, cfg.collateralTokenid, w);
-            return;
+            return true;
         }
         String winner = state.outcome;
-        if (winner == null || !cfg.isOutcome(winner)) return;
+        if (winner == null || !cfg.isOutcome(winner)) return false;
         BigInteger w = e.burn(winner);
-        if (w.signum() <= 0) return;
-        if (state.vaultCollateral.compareTo(w) < 0) return;
+        if (w.signum() <= 0) return false;
+        if (state.vaultCollateral.compareTo(w) < 0) return false;
         state.redeemUp(winner, w);
         state.vaultCollateral = state.vaultCollateral.subtract(w);
         payout(payouts, e.beneficiary, cfg.collateralTokenid, w);
+        return true;
     }
 
     /** Auto-invalidation, proposal finalization and vote tallying; deterministic in beacon time. */
@@ -688,13 +735,20 @@ public class PredictionContractExecutor implements ContractExecutor {
             applyLivenessStaked(state, cfg, now, payouts);
             return;
         }
-        boolean disputeWindowOpen = PredictionState.PENDING.equals(state.status) && now < state.disputeDeadlineSec;
-        if (!disputeWindowOpen && now >= cfg.resolutionTimeSec + cfg.autoInvalidSec) {
-            state.status = PredictionState.FINAL;
-            state.outcome = OUTCOME_INVALID;
-        } else if (PredictionState.PENDING.equals(state.status) && now >= state.disputeDeadlineSec) {
+        if (PredictionState.PENDING.equals(state.status)) {
+            // A quorum already resolved the market; only its dispute deadline
+            // still matters. Auto-invalidation is reserved for a market that
+            // never reached a quorum, otherwise touching the same PENDING
+            // market before vs. after the auto-invalid deadline would produce
+            // two different outcomes for an undisputed resolution.
+            if (now < state.disputeDeadlineSec) return;
             state.status = PredictionState.FINAL;
             state.outcome = state.leadingOutcome();
+            return;
+        }
+        if (now >= cfg.resolutionTimeSec + cfg.autoInvalidSec) {
+            state.status = PredictionState.FINAL;
+            state.outcome = OUTCOME_INVALID;
         }
     }
 
@@ -733,11 +787,17 @@ public class PredictionContractExecutor implements ContractExecutor {
         BigInteger cWeight = state.challengerBond
                 .add(state.voteWeights.getOrDefault(state.challengeOutcome, BigInteger.ZERO));
         if (pWeight.equals(cWeight)) {
-            // undecided -> void; both bonds returned (no lie proven)
+            // undecided -> void; no lie was proven, so every participant keeps
+            // what they bonded: both parties AND every staked voter. Refunding
+            // only the proposer/challenger would burn the voters' collateral
+            // even though their votes carried real weight in the tie.
             state.status = PredictionState.FINAL;
             state.outcome = OUTCOME_INVALID;
             payout(payouts, state.proposer, cfg.collateralTokenid, state.proposerBond);
             payout(payouts, state.challenger, cfg.collateralTokenid, state.challengerBond);
+            for (Map.Entry<String, BigInteger> voter : state.voteAmountByVoter.entrySet()) {
+                payout(payouts, voter.getKey(), cfg.collateralTokenid, voter.getValue());
+            }
             return;
         }
         boolean proposalWins = pWeight.compareTo(cWeight) > 0;

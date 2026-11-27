@@ -231,10 +231,18 @@ class OrderBeaconRestartDbTest {
         Sha256Hash payoutHash = first.getOutputTx().getHash();
         service.calculateBlockOrderMatchingResult(beacon, store);
 
-        // A prior surviving fill for the same pair, so rollback must restore
-        // the ticker, not merely delete the latest row.
-        store.insertMatchingEvent(List.of(new MatchResult("prior-fill", TRADED, BIG, PRICE.subtract(BigInteger.ONE),
-                BigInteger.ONE, 1L)));
+        // Two prior surviving fills for the same pair from ONE payout batch
+        // (same txhash, different prices). The forward ticker keeps the first
+        // fill; rollback must restore that exact fill, not whichever row the
+        // timestamp/hash tie-break happens to return.
+        store.insertMatchingEvent(List.of(
+                new MatchResult("prior-batch", TRADED, BIG, PRICE.subtract(BigInteger.ONE), BigInteger.ONE, 1L),
+                new MatchResult("prior-batch", TRADED, BIG, PRICE.subtract(BigInteger.TWO), BigInteger.TWO, 2L)));
+        assertEquals("prior-batch", store.getLastMatchingEvents(Set.of(TRADED), BIG).get(0).getTxhash(),
+                "the forward ticker keeps the batch");
+        assertEquals(PRICE.subtract(BigInteger.ONE),
+                store.getLastMatchingEvents(Set.of(TRADED), BIG).get(0).getPrice(),
+                "the forward ticker keeps the FIRST fill of the batch");
 
         OrderMatchingConfirmation confirmation = new OrderMatchingConfirmation();
         confirmation.confirmOrderMatching(service, beaconWrap, true, store);
@@ -283,8 +291,9 @@ class OrderBeaconRestartDbTest {
         assertEquals(SELL_TARGET, restoredSell.getTargetValue(), "the full base expectation is back");
         assertFalse(store.getOrder(orderBlockHash, Sha256Hash.ZERO_HASH).isSpent(),
                 "the new order's spend is undone");
-        assertEquals("prior-fill", store.getLastMatchingEvents(Set.of(TRADED), BIG).get(0).getTxhash(),
-                "the latest-price ticker is restored to the previous surviving fill");
+        assertEquals(PRICE.subtract(BigInteger.ONE),
+                store.getLastMatchingEvents(Set.of(TRADED), BIG).get(0).getPrice(),
+                "the latest-price ticker is restored to the first fill of the previous surviving batch");
 
         new L1ContractExecutionConfirmation().confirmContractExecution(restarted, beaconWrap, false, store);
         Contractresult rolledBack = ContractBlockStore.of(store).getContractresult(resultKey);

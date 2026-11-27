@@ -2004,19 +2004,42 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			// surviving fill, or remove the row when the rolled-back fill was
 			// the only one; otherwise the latest-price API keeps reporting a
 			// trade that history no longer contains.
+			//
+			// Forward insertion keeps the FIRST fill per pair of the last
+			// inserted batch (filterMatch), and every fill of one beacon shares
+			// its payout txhash and timestamp. Timestamp+txhash therefore
+			// cannot distinguish two fills at different prices: pick the last
+			// inserted batch by its highest serial id (the insertion-order fill
+			// ordinal) and then the first fill of that same batch by its lowest
+			// id. That is exactly the row the forward pass chose.
 			for (String[] pair : pairs) {
 				MatchResult previous = null;
+				String lastBatch = null;
 				try (PreparedStatement query = getConnection().prepareStatement(
-						"SELECT txhash, tokenid, basetokenid, price, executedQuantity, inserttime FROM matching"
-								+ " WHERE tokenid = ? AND basetokenid = ?"
-								+ " ORDER BY inserttime DESC, txhash DESC LIMIT 1")) {
+						"SELECT txhash FROM matching WHERE tokenid = ? AND basetokenid = ?"
+								+ " ORDER BY id DESC LIMIT 1")) {
 					query.setString(1, pair[0]);
 					query.setString(2, pair[1]);
 					try (ResultSet resultSet = query.executeQuery()) {
 						if (resultSet.next()) {
-							previous = new MatchResult(resultSet.getString(1), resultSet.getString(2),
-									resultSet.getString(3), bigInteger(resultSet, "price"),
-									bigInteger(resultSet, "executedQuantity"), resultSet.getLong(6));
+							lastBatch = resultSet.getString(1);
+						}
+					}
+				}
+				if (lastBatch != null) {
+					try (PreparedStatement query = getConnection().prepareStatement(
+							"SELECT txhash, tokenid, basetokenid, price, executedQuantity, inserttime FROM matching"
+									+ " WHERE tokenid = ? AND basetokenid = ? AND txhash = ?"
+									+ " ORDER BY id ASC LIMIT 1")) {
+						query.setString(1, pair[0]);
+						query.setString(2, pair[1]);
+						query.setString(3, lastBatch);
+						try (ResultSet resultSet = query.executeQuery()) {
+							if (resultSet.next()) {
+								previous = new MatchResult(resultSet.getString(1), resultSet.getString(2),
+										resultSet.getString(3), bigInteger(resultSet, "price"),
+										bigInteger(resultSet, "executedQuantity"), resultSet.getLong(6));
+							}
 						}
 					}
 				}

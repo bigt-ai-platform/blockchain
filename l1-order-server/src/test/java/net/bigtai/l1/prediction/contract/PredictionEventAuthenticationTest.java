@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
+import net.bigtai.core.ContractEventCancelInfo;
 import net.bigtai.core.ContractEventInfo;
 import net.bigtai.core.ContractExecutionResult;
 import net.bigtai.core.KeyValue;
@@ -36,9 +37,12 @@ import net.bigtai.layer1.params.OrderMatchL1Params;
 import net.bigtai.l1.contract.data.Contractresult;
 import net.bigtai.l1.contract.store.ContractBlockStore;
 import net.bigtai.l1.prediction.contract.PredictionContractExecutor.Event;
+import net.bigtai.l1.prediction.handler.PredictionContractEventCancelHandler;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
+import net.bigtai.server.service.base.ServiceBase;
+import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -86,12 +90,25 @@ class PredictionEventAuthenticationTest {
     }
 
     private Block block(Transaction... txs) {
-        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
-                BlockType.BLOCKTYPE_CONTRACT_EVENT.name(), 0, 0);
+        return block(BlockType.BLOCKTYPE_CONTRACT_EVENT, txs);
+    }
+
+    private Block block(BlockType type, Transaction... txs) {
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, type.name(), 0, 0);
         for (Transaction tx : txs) {
             block.addTransaction(tx);
         }
         return block;
+    }
+
+    private Transaction cancelTransaction(PQKey signer, Sha256Hash prevTx, Script prevScript, Sha256Hash target) {
+        Transaction tx = new Transaction(params);
+        tx.addInput(Sha256Hash.ZERO_HASH, prevTx, 0, new Script(new byte[] {}));
+        tx.setData(new ContractEventCancelInfo(target).toByteArray());
+        tx.setDataClassName("ContractEventCancelInfo");
+        Sha256Hash sighash = tx.hashForSignature(0, prevScript.getProgram(), Transaction.SigHash.ALL, false);
+        tx.getInputs().get(0).setScriptSig(ScriptBuilder.createInputScriptForPQ(signer.sign(sighash), signer));
+        return tx;
     }
 
     private UTXO prevOut(String address, Script script, Sha256Hash txHash) {
@@ -264,6 +281,50 @@ class PredictionEventAuthenticationTest {
     }
 
     @Test
+    void cancellationMustBeAuthorizedByTheTargetEventsOwner() throws Exception {
+        PQKey owner = PQKey.createNew();
+        PQKey attacker = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Script attackerScript = ScriptBuilder.createOutputScript(attacker);
+
+        // The funded event a cancellation would suppress.
+        Sha256Hash targetPrev = Sha256Hash.of("cancel-target".getBytes(StandardCharsets.UTF_8));
+        ContractEventInfo info = new ContractEventInfo();
+        info.setContractTokenid("contract");
+        info.setBeneficiaryAddress(owner.toAddressString(params));
+        info.setOfferTokenid("aa");
+        info.setOfferValue(BigInteger.ONE);
+        info.setOfferSystem("{\"action\":\"redeem\"}");
+        Block target = block(eventTransaction(owner, targetPrev, ownerScript, true, info));
+
+        Sha256Hash ownerPrev = Sha256Hash.of("cancel-owner".getBytes(StandardCharsets.UTF_8));
+        Sha256Hash attackerPrev = Sha256Hash.of("cancel-attacker".getBytes(StandardCharsets.UTF_8));
+        Block authorized = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+                cancelTransaction(owner, ownerPrev, ownerScript, target.getHash()));
+        Block spoofed = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+                cancelTransaction(attacker, attackerPrev, attackerScript, target.getHash()));
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.get(target.getHash())).thenReturn(target);
+        when(store.getTokenID("contract")).thenReturn(List.of(predictionToken()));
+        when(store.getTransactionOutput(any(), eq(targetPrev), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, targetPrev));
+        when(store.getTransactionOutput(any(), eq(ownerPrev), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, ownerPrev));
+        when(store.getTransactionOutput(any(), eq(attackerPrev), anyLong()))
+                .thenReturn(prevOut("addr", attackerScript, attackerPrev));
+
+        ServiceBase base = mock(ServiceBase.class);
+        when(base.getNetworkParameters()).thenReturn(params);
+        PredictionContractEventCancelHandler handler = new PredictionContractEventCancelHandler();
+
+        assertTrue(handler.checkPreConfirm(SolidityContext.builder().block(authorized).store(store).base(base)
+                .chainlength(10).build()), "the target owner may cancel its own event");
+        assertFalse(handler.checkPreConfirm(SolidityContext.builder().block(spoofed).store(store).base(base)
+                .chainlength(10).build()), "a third party must not suppress the owner's funded event");
+    }
+
+    @Test
     void nonPayToPublicKeyHashSpendIsNotAuthenticated() throws Exception {
         PQKey signer = PQKey.createNew();
         Sha256Hash prevTx = Sha256Hash.of("bare-prev".getBytes(StandardCharsets.UTF_8));
@@ -284,6 +345,17 @@ class PredictionEventAuthenticationTest {
         executor.authenticate(e, eventBlock, store, params);
         assertFalse(e.authenticated);
         assertNull(e.payoutScript);
+    }
+
+    private static Token predictionToken() {
+        Token token = new Token("contract", "Prediction");
+        TokenKeyValues values = new TokenKeyValues();
+        KeyValue kv = new KeyValue();
+        kv.setKey("classname");
+        kv.setValue(PredictionContractExecutor.CLASSNAME);
+        values.addKeyvalue(kv);
+        token.setTokenKeyValues(values);
+        return token;
     }
 
     private static Token stablecoinToken(String tokenid) {

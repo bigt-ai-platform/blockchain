@@ -201,27 +201,33 @@ public class PredictionEngineTest {
     }
 
     @Test
-    public void guardsRejectInvalidTransitions() {
-        // split before create is a no-op
+    public void guardsRejectInvalidTransitionsAndRefundTheirBurns() {
+        // split before create does not change state, but the collateral it
+        // burned must come back instead of being silently consumed.
         apply(burning("split0", BOB, "split", "", 1, COLL, "50"), 1);
         assertFalse(state.initialized);
-        assertTrue(payouts.isEmpty());
+        assertEquals(new BigInteger("50"), payoutOf(BOB, COLL));
 
         apply(createEvent("create"), 1);
 
-        // double create ignored
+        // double create ignored; the escrowed outcome tokens are returned
         apply(createEvent("create2"), 2);
         assertEquals(S, state.vault(YES));
+        assertEquals(S, payoutOf(ALICE, YES));
+        assertEquals(S, payoutOf(ALICE, NO));
 
-        // split above vault stock ignored
+        // split above vault stock ignored; collateral returned
         apply(burning("split-big", BOB, "split", "", 3, COLL, "1001"), 3);
         assertEquals(S, state.vault(YES));
+        assertEquals(new BigInteger("1051"), payoutOf(BOB, COLL));
 
-        // merge with mismatched sides ignored
+        // merge with mismatched sides ignored; both legs returned
         Event mm = burning("merge-bad", BOB, "merge", "", 4, YES, "10");
         burn(mm, NO, "9");
         apply(mm, 4);
         assertEquals(S, state.vault(YES));
+        assertEquals(new BigInteger("10"), payoutOf(BOB, YES));
+        assertEquals(new BigInteger("9"), payoutOf(BOB, NO));
 
         // resolve before resolutionTime ignored
         apply(event("early", R1, "resolve", "yes", 999), 999);
@@ -231,9 +237,29 @@ public class PredictionEngineTest {
         apply(event("stranger", BOB, "resolve", "yes", 1001), 1001);
         assertTrue(state.votes.isEmpty());
 
-        // redeem before FINAL ignored
+        // redeem before FINAL ignored; the burned winner token is returned
         apply(burning("early-redeem", BOB, "redeem", "", 1002, YES, "10"), 1002);
-        assertEquals(BigInteger.ZERO, payoutOf(BOB, COLL));
+        assertEquals(S, state.vault(YES));
+        assertEquals(new BigInteger("20"), payoutOf(BOB, YES));
+    }
+
+    @Test
+    public void splitThatCannotBeFilledRefundsItsCollateral() {
+        apply(createEvent("create"), 1);
+        apply(burning("split-first", BOB, "split", "", 2, COLL, "600"), 2);
+        assertEquals(new BigInteger("600"), payoutOf(BOB, YES));
+        assertEquals(new BigInteger("600"), payoutOf(BOB, NO));
+
+        // The vault keeps only 400 of each outcome, so this valid-looking
+        // split cannot be filled. It must not consume ALICE's 600 collateral.
+        apply(burning("split-losing", ALICE, "split", "", 3, COLL, "600"), 3);
+        assertEquals(new BigInteger("600"), payoutOf(ALICE, COLL),
+                "the unfillable split receives an explicit collateral refund");
+        assertEquals(BigInteger.ZERO, payoutOf(ALICE, YES));
+        assertEquals(BigInteger.ZERO, payoutOf(ALICE, NO));
+        assertEquals(new BigInteger("600"), state.vaultCollateral);
+        assertEquals(new BigInteger("400"), state.vault(YES));
+        state.checkConservation(cfg);
     }
 
     @Test
@@ -466,6 +492,42 @@ public class PredictionEngineTest {
         assertEquals(new BigInteger("10"), payoutOf(BOB, COLL));
         assertEquals(new BigInteger("10"), payoutOf(ALICE, COLL));
         state.checkConservation(stakedCfg);
+    }
+
+    @Test
+    public void stakedTieRefundsEveryVoterStake() {
+        stakedCreate();
+        applyStaked(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+        applyStaked(burning("propose", BOB, "resolve", "yes", 1001, COLL, "10"), 1001);
+        applyStaked(burning("challenge", ALICE, "dispute", "no", 1050, COLL, "10"), 1050);
+        applyStaked(burning("vote-yes", "carol", "vote", "yes", 1060, COLL, "5"), 1060);
+        applyStaked(burning("vote-no", "dave", "vote", "no", 1061, COLL, "5"), 1061);
+
+        // 10 + 5 == 10 + 5: a real tie, not merely equal bonds.
+        livenessStaked(1110);
+        assertTrue(PredictionState.FINAL.equals(state.status));
+        assertEquals("invalid", state.outcome);
+        assertEquals(new BigInteger("10"), payoutOf(BOB, COLL), "proposer bond returned");
+        assertEquals(new BigInteger("10"), payoutOf(ALICE, COLL), "challenger bond returned");
+        assertEquals(new BigInteger("5"), payoutOf("carol", COLL), "winning-side voter stake returned");
+        assertEquals(new BigInteger("5"), payoutOf("dave", COLL), "losing-side voter stake returned on a tie");
+        state.checkConservation(stakedCfg);
+    }
+
+    @Test
+    public void pendingQuorumIsNotReplacedByAutoInvalidation() {
+        apply(createEvent("create"), 1);
+        apply(event("r1", R1, "resolve", "yes", 1001), 1001);
+        apply(event("r2", R2, "resolve", "yes", 1002), 1002);
+        assertTrue(PredictionState.PENDING.equals(state.status));
+
+        // resolutionTime + autoInvalidSec == 1500. A market that already
+        // reached quorum must still finalize its voted outcome when it is
+        // first touched after that deadline (it was simply quiet).
+        executor.applyLiveness(state, cfg, 1700);
+        assertTrue(PredictionState.FINAL.equals(state.status));
+        assertEquals(YES, state.outcome);
+        state.checkConservation(cfg);
     }
 
     @Test
