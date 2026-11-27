@@ -9,9 +9,12 @@ import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.ContractEventCancelInfo;
 import net.bigtai.core.ContractEventInfo;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Token;
+import net.bigtai.core.Transaction;
 import net.bigtai.core.Utils;
+import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.l1.contract.handler.ContractConnectHelper;
@@ -26,9 +29,11 @@ import net.bigtai.server.service.base.handler.SolidityContext;
  *
  * <p>A cancellation suppresses the target event by hash in
  * {@link PredictionContractExecutor#collect}, so it must be authorized by the
- * same key that owns that event. Confirmation spends the cancel block's
- * inputs independently of the engine; without this pre-confirm check any
- * passer-by could silence a funded event and strand its collateral.</p>
+ * same key that owns that event. The wallet produces the inputless
+ * data-signature form ({@code Wallet.contractEventCancel} signs the
+ * transaction hash and stores the bundle in {@code dataSignature}; the fee is
+ * a separate transaction), so this check verifies exactly that format against
+ * the key that provably authorized the target event.</p>
  */
 public class PredictionContractEventCancelHandler implements BlockTypeHandler {
 
@@ -87,11 +92,21 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
             log.warn("prediction cancel rejected: target event {} has no owner to authorize it", targetHash);
             return false;
         }
-        // The owner must have signed the cancellation transaction itself. The
-        // helper binds the key to the spent output's script and verifies the
-        // signature, so naming the owner in the payload is not enough.
-        if (PredictionContractExecutor.verifiedPayoutScript(block, owner, ctx.store(), params) == null) {
-            log.warn("prediction cancel rejected: target owner did not authorize cancellation {}", block.getHash());
+        // A cancellation is the wallet's inputless data-signature form:
+        // `Wallet.contractEventCancel` signs the transaction hash and stores
+        // the SignatureBundle in dataSignature (its fee is a separate
+        // transaction). Verify that exact format against the key that provably
+        // authorized the target event's own spend; naming the owner in the
+        // cancellation payload is not proof.
+        PQKey ownerKey = PredictionContractExecutor.verifiedBeneficiaryKey(target, owner, ctx.store(), params);
+        if (ownerKey == null) {
+            log.warn("prediction cancel rejected: target event {} has no verified owner key", targetHash);
+            return false;
+        }
+        Transaction cancelTx = block.getTransactions().get(0);
+        byte[] signature = cancelTx.getDataSignature();
+        if (signature == null || !PQScriptUtils.verifyPQ(ownerKey.getPubKey(), signature, cancelTx.getHash())) {
+            log.warn("prediction cancel rejected: target owner did not sign cancellation {}", block.getHash());
             return false;
         }
         return true;

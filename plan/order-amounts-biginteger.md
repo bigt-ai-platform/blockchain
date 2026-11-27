@@ -219,10 +219,23 @@ voters whose stakes created the tie lost their collateral with no outcome to
 redeem. A tied vote is a void market, so all stakes are returned rather than
 burned.
 
-A cancellation must be signed by the target event's owner. The prediction
-cancel handler's pre-confirm verifies the target event's beneficiary signed the
-cancellation transaction with the same P2PKH/`correctlySpends` rule used for
-events; otherwise any third party could suppress a funded event by hash.
+A cancellation must be signed by the target event's owner, using the wallet's
+format: an inputless transaction whose `dataSignature` is the owner's
+SignatureBundle over the cancellation transaction hash. The pre-confirm derives
+the owner's public key from the key that provably signed the target event, then
+verifies that signature; naming the owner in the payload is not proof. A
+cancelled funded event is kept in the execution set as an internal
+`cancel-refund` event, so the input that confirmation still spends returns its
+net burns to the owner instead of disappearing with the suppressed action.
+
+All of these prediction rules are behind the existing hardening activation
+height (`NetworkParameters.isHardeningActive(beacon chainlength)`), which is the
+agreed boundary for prediction consensus changes: below it the historical
+result (drop a cancelled event, refund no failed action, refund only bonds on a
+tie, auto-invalidate regardless of a pending quorum) is preserved exactly. The
+checked-in L1 height stays at `Long.MAX_VALUE` so an unset value cannot alter a
+mixed-version or historical replay; a prod-test genesis reset can set it to `0`,
+or an existing chain sets the agreed rollout height.
 
 Liveness resolves a `PENDING` quorum first, at its dispute deadline, and only
 auto-invalidates a market that never reached quorum. Previously a quiet market
@@ -231,9 +244,11 @@ deadline but become invalid when first touched after it, depending only on when
 the next event arrived.
 
 Rollback of a prediction beacon retries when a cancellation's target block
-cannot be read, and `unconfirm` no longer swallows `MissingDependencyException`.
-The store keeps the block queued instead of reporting a rollback that was
-abandoned halfway.
+cannot be read. It also releases the event/cancel blocks this beacon itself
+confirmed (matched by beacon chainlength) and their input spends, so the same
+references can be replayed. The shared `unconfirm` propagates the L1-specific
+`L1RollbackDependencyException` while preserving L0's historical tolerance of a
+plain `MissingDependencyException`.
 
 ## Admission and surviving orders
 
@@ -381,16 +396,23 @@ could throw even though the trade itself was representable.
 - `SettlementVetoConfirmationTest` drives the real `confirmBlocksSorted` veto
   branch and proves the persisted set loses the vetoed block;
 - `PredictionRollbackTest` also proves a missing event and a missing
-  cancellation target fail rollback with a retryable dependency instead of
-  silently succeeding;
-- `SettlementVetoConfirmationTest` additionally proves `unconfirm` propagates a
-  `MissingDependencyException` instead of swallowing it;
+  cancellation target fail rollback with the L1-specific retryable dependency
+  instead of silently succeeding;
+- `SettlementVetoConfirmationTest` proves `unconfirm` propagates that
+  L1-specific dependency while still tolerating a plain missing dependency for
+  L0/historical unwinds;
 - `PredictionEngineTest` proves an unfillable split refunds its collateral, a
   tied vote with equal voter stakes refunds every stake, and a market with a
   quorum finalizes its voted outcome even when first touched after the
   auto-invalid deadline;
 - `PredictionEventAuthenticationTest` proves a cancellation is accepted only
-  when the target event's owner signed it;
+  when the target event's owner signed the wallet-format inputless
+  `dataSignature` transaction, and that a cancelled funded split returns its
+  collateral instead of losing it;
+- `PredictionCancelDbTest` (PostgreSQL) is the end-to-end acceptance sequence:
+  a correctly authorized cancellation and its funded split go through beacon
+  confirmation, the owner receives a spendable virtual collateral refund, then
+  the beacon is unconfirmed and replayed with the same payout hash and refund;
 - full validation rejects a zero offer independently of the fee/rounding path;
 - accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
   bound;

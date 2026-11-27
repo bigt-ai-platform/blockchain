@@ -121,7 +121,7 @@ class PredictionRollbackTest {
         when(base.settlementReferences(beacon.getBlockHash(), store)).thenReturn(Set.of(eventHash));
 
         org.junit.jupiter.api.Assertions.assertThrows(
-                net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                net.bigtai.exception.VerificationException.L1RollbackDependencyException.class,
                 () -> new L1ContractExecutionConfirmation().confirmContractExecution(base, beacon, false, store));
     }
 
@@ -140,7 +140,7 @@ class PredictionRollbackTest {
         when(base.settlementReferences(beacon.getBlockHash(), store)).thenReturn(Set.of(cancelHash));
 
         org.junit.jupiter.api.Assertions.assertThrows(
-                net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                net.bigtai.exception.VerificationException.L1RollbackDependencyException.class,
                 () -> new L1ContractExecutionConfirmation().confirmContractExecution(base, beacon, false, store));
     }
 

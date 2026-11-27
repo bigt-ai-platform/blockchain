@@ -42,6 +42,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.service.base.ServiceBase;
+import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.store.BlockStoreInterface;
@@ -101,13 +102,12 @@ class PredictionEventAuthenticationTest {
         return block;
     }
 
-    private Transaction cancelTransaction(PQKey signer, Sha256Hash prevTx, Script prevScript, Sha256Hash target) {
+    /** The wallet's format: inputless transaction, SignatureBundle in dataSignature. */
+    private Transaction cancelTransaction(PQKey signer, Sha256Hash target) {
         Transaction tx = new Transaction(params);
-        tx.addInput(Sha256Hash.ZERO_HASH, prevTx, 0, new Script(new byte[] {}));
         tx.setData(new ContractEventCancelInfo(target).toByteArray());
         tx.setDataClassName("ContractEventCancelInfo");
-        Sha256Hash sighash = tx.hashForSignature(0, prevScript.getProgram(), Transaction.SigHash.ALL, false);
-        tx.getInputs().get(0).setScriptSig(ScriptBuilder.createInputScriptForPQ(signer.sign(sighash), signer));
+        tx.setDataSignature(signer.sign(tx.getHash()).serialize());
         return tx;
     }
 
@@ -285,7 +285,6 @@ class PredictionEventAuthenticationTest {
         PQKey owner = PQKey.createNew();
         PQKey attacker = PQKey.createNew();
         Script ownerScript = ScriptBuilder.createOutputScript(owner);
-        Script attackerScript = ScriptBuilder.createOutputScript(attacker);
 
         // The funded event a cancellation would suppress.
         Sha256Hash targetPrev = Sha256Hash.of("cancel-target".getBytes(StandardCharsets.UTF_8));
@@ -297,22 +296,16 @@ class PredictionEventAuthenticationTest {
         info.setOfferSystem("{\"action\":\"redeem\"}");
         Block target = block(eventTransaction(owner, targetPrev, ownerScript, true, info));
 
-        Sha256Hash ownerPrev = Sha256Hash.of("cancel-owner".getBytes(StandardCharsets.UTF_8));
-        Sha256Hash attackerPrev = Sha256Hash.of("cancel-attacker".getBytes(StandardCharsets.UTF_8));
         Block authorized = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
-                cancelTransaction(owner, ownerPrev, ownerScript, target.getHash()));
+                cancelTransaction(owner, target.getHash()));
         Block spoofed = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
-                cancelTransaction(attacker, attackerPrev, attackerScript, target.getHash()));
+                cancelTransaction(attacker, target.getHash()));
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.get(target.getHash())).thenReturn(target);
         when(store.getTokenID("contract")).thenReturn(List.of(predictionToken()));
         when(store.getTransactionOutput(any(), eq(targetPrev), anyLong()))
                 .thenReturn(prevOut("addr", ownerScript, targetPrev));
-        when(store.getTransactionOutput(any(), eq(ownerPrev), anyLong()))
-                .thenReturn(prevOut("addr", ownerScript, ownerPrev));
-        when(store.getTransactionOutput(any(), eq(attackerPrev), anyLong()))
-                .thenReturn(prevOut("addr", attackerScript, attackerPrev));
 
         ServiceBase base = mock(ServiceBase.class);
         when(base.getNetworkParameters()).thenReturn(params);
@@ -322,6 +315,53 @@ class PredictionEventAuthenticationTest {
                 .chainlength(10).build()), "the target owner may cancel its own event");
         assertFalse(handler.checkPreConfirm(SolidityContext.builder().block(spoofed).store(store).base(base)
                 .chainlength(10).build()), "a third party must not suppress the owner's funded event");
+    }
+
+    @Test
+    void aCancelledFundedEventIsRefundedInsteadOfLosingItsCollateral() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("cancelled-split".getBytes(StandardCharsets.UTF_8));
+        BigInteger collateral = new BigInteger("10");
+
+        ContractEventInfo info = new ContractEventInfo();
+        info.setContractTokenid("contract");
+        info.setBeneficiaryAddress(owner.toAddressString(params));
+        info.setOfferTokenid("aa");
+        info.setOfferValue(collateral);
+        info.setOfferSystem("{\"action\":\"split\"}");
+        Block target = block(eventTransaction(owner, prevTx, ownerScript, true, info));
+        Block cancel = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+                cancelTransaction(owner, target.getHash()));
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx));
+        ContractConnectSupport support = mock(ContractConnectSupport.class);
+        when(support.getBlock(target.getHash(), store)).thenReturn(target);
+        when(support.getBlock(cancel.getHash(), store)).thenReturn(cancel);
+
+        PredictionConfig splitCfg = new PredictionConfig("contract", new BigInteger("1000"), "aa", "bb", "cc",
+                "q?", 0, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
+
+        // Activated: the cancellation keeps the event in the set as an internal
+        // refund so confirmation spending its input does not destroy value.
+        java.util.List<Event> events = executor.collect(support, store,
+                java.util.Set.of(target.getHash(), cancel.getHash()), splitCfg, params, true);
+        assertEquals(1, events.size());
+        Event cancelled = events.get(0);
+        assertTrue(cancelled.authenticated);
+        assertArrayEquals(ownerScript.getProgram(), cancelled.payoutScript);
+        assertEquals(collateral, cancelled.burnCollateral);
+
+        TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
+        assertFalse(executor.applyEvent(PredictionState.fresh(), splitCfg, cancelled, payouts, 1, true));
+        assertEquals(collateral, payouts.get(owner.toAddressString(params)).get("aa"),
+                "the cancelled split returns the collateral confirmation would spend");
+
+        // Below the activation boundary the historical drop is preserved.
+        assertTrue(executor.collect(support, store, java.util.Set.of(target.getHash(), cancel.getHash()),
+                splitCfg, params, false).isEmpty());
     }
 
     @Test

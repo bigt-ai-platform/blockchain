@@ -51,6 +51,9 @@ public class PredictionEngineTest {
         e.action = action;
         e.outcome = outcome;
         e.blockTimeSec = time;
+        // Engine-level tests exercise the activated rules; a failed action is
+        // refunded only when a destination is proven in production.
+        e.payoutScript = new byte[] { 1 };
         return e;
     }
 
@@ -68,18 +71,18 @@ public class PredictionEngineTest {
     }
 
     private void apply(Event e, long now) {
-        executor.applyEvent(state, cfg, e, payouts, now);
+        executor.applyEvent(state, cfg, e, payouts, now, true);
     }
 
     private final PredictionConfig stakedCfg = new PredictionConfig("contract-2", S, COLL, YES, NO, "staked?", 1000,
             100, 500, BigInteger.TEN, List.of(), 1, true, BigInteger.TEN, 60);
 
     private void applyStaked(Event e, long now) {
-        executor.applyEvent(state, stakedCfg, e, payouts, now);
+        executor.applyEvent(state, stakedCfg, e, payouts, now, true);
     }
 
     private void livenessStaked(long now) {
-        executor.applyLiveness(state, stakedCfg, now, payouts);
+        executor.applyLiveness(state, stakedCfg, now, payouts, true);
     }
 
     private Event createEvent(String id) {
@@ -135,9 +138,9 @@ public class PredictionEngineTest {
         assertTrue(PredictionState.PENDING.equals(state.status));
         assertEquals(1102, state.disputeDeadlineSec);
 
-        executor.applyLiveness(state, cfg, 1101);
+        executor.applyLiveness(state, cfg, 1101, payouts, true);
         assertTrue(PredictionState.PENDING.equals(state.status));
-        executor.applyLiveness(state, cfg, 1102);
+        executor.applyLiveness(state, cfg, 1102, payouts, true);
         assertTrue(PredictionState.FINAL.equals(state.status));
         assertEquals(YES, state.outcome);
 
@@ -167,7 +170,7 @@ public class PredictionEngineTest {
         apply(event("r1b", R1, "resolve", "no", 1060), 1060);
         apply(event("r2b", R2, "resolve", "no", 1061), 1061);
         assertTrue(PredictionState.PENDING.equals(state.status));
-        executor.applyLiveness(state, cfg, 1161);
+        executor.applyLiveness(state, cfg, 1161, payouts, true);
         assertTrue(PredictionState.FINAL.equals(state.status));
         assertEquals(NO, state.outcome);
 
@@ -181,7 +184,7 @@ public class PredictionEngineTest {
         apply(createEvent("create"), 1);
         apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
 
-        executor.applyLiveness(state, cfg, 1500);
+        executor.applyLiveness(state, cfg, 1500, payouts, true);
         assertTrue(PredictionState.FINAL.equals(state.status));
         assertEquals("invalid", state.outcome);
 
@@ -241,6 +244,27 @@ public class PredictionEngineTest {
         apply(burning("early-redeem", BOB, "redeem", "", 1002, YES, "10"), 1002);
         assertEquals(S, state.vault(YES));
         assertEquals(new BigInteger("20"), payoutOf(BOB, YES));
+    }
+
+    @Test
+    public void preActivationKeepsTheHistoricalPredictionResult() {
+        apply(createEvent("create"), 1);
+        apply(burning("split-first", BOB, "split", "", 2, COLL, "600"), 2);
+
+        // Below the activation boundary a failed split keeps the old
+        // consume-the-collateral result; replay of a historical beacon is
+        // unchanged.
+        Event losing = burning("split-losing", ALICE, "split", "", 3, COLL, "600");
+        assertFalse(executor.applyEvent(state, cfg, losing, payouts, 3, false));
+        assertEquals(BigInteger.ZERO, payoutOf(ALICE, COLL));
+
+        apply(event("r1", R1, "resolve", "yes", 1001), 1001);
+        apply(event("r2", R2, "resolve", "yes", 1002), 1002);
+        assertTrue(PredictionState.PENDING.equals(state.status));
+        // ... and the old liveness order still lets auto-invalidation win over
+        // the pending quorum when both deadlines have passed.
+        executor.applyLiveness(state, cfg, 1700, payouts, false);
+        assertEquals("invalid", state.outcome);
     }
 
     @Test
@@ -311,7 +335,7 @@ public class PredictionEngineTest {
         burn(c, YES, "1000");
         burn(c, A, "1000");
         burn(c, B, "1000");
-        executor.applyEvent(state, multiCfg, c, payouts, 1);
+        executor.applyEvent(state, multiCfg, c, payouts, 1, true);
         assertTrue(state.initialized);
         assertEquals(S, state.vault(YES));
         assertEquals(S, state.vault(A));
@@ -346,14 +370,14 @@ public class PredictionEngineTest {
         burn(c, YES, "1000");
         burn(c, A, "1000");
         burn(c, B, "1000");
-        executor.applyEvent(state, multiCfg, c, payouts, 1);
+        executor.applyEvent(state, multiCfg, c, payouts, 1, true);
         applyMulti(burning("msplit", BOB, "split", "", 2, COLL, "100"), 2);
 
         // a committee member names the A token as the winner
         applyMulti(event("r1", R1, "resolve", A, 1001), 1001);
         applyMulti(event("r2", R2, "resolve", A, 1002), 1002);
         assertTrue(PredictionState.PENDING.equals(state.status));
-        executor.applyLiveness(state, multiCfg, 1102, payouts);
+        executor.applyLiveness(state, multiCfg, 1102, payouts, true);
         assertTrue(PredictionState.FINAL.equals(state.status));
         assertEquals(A, state.outcome);
 
@@ -371,10 +395,10 @@ public class PredictionEngineTest {
         burn(c, YES, "1000");
         burn(c, A, "1000");
         burn(c, B, "1000");
-        executor.applyEvent(state, multiCfg, c, payouts, 1);
+        executor.applyEvent(state, multiCfg, c, payouts, 1, true);
         applyMulti(burning("msplit", BOB, "split", "", 2, COLL, "100"), 2);
 
-        executor.applyLiveness(state, multiCfg, 1500, payouts);
+        executor.applyLiveness(state, multiCfg, 1500, payouts, true);
         assertEquals("invalid", state.outcome);
 
         // complete set across all three legs: 25 each -> 25 collateral
@@ -395,7 +419,7 @@ public class PredictionEngineTest {
     }
 
     private void applyMulti(Event e, long now) {
-        executor.applyEvent(state, multiCfg, e, payouts, now);
+        executor.applyEvent(state, multiCfg, e, payouts, now, true);
     }
 
     // --- staked optimistic oracle (phase 4) --------------------------------
@@ -524,7 +548,7 @@ public class PredictionEngineTest {
         // resolutionTime + autoInvalidSec == 1500. A market that already
         // reached quorum must still finalize its voted outcome when it is
         // first touched after that deadline (it was simply quiet).
-        executor.applyLiveness(state, cfg, 1700);
+        executor.applyLiveness(state, cfg, 1700, payouts, true);
         assertTrue(PredictionState.FINAL.equals(state.status));
         assertEquals(YES, state.outcome);
         state.checkConservation(cfg);

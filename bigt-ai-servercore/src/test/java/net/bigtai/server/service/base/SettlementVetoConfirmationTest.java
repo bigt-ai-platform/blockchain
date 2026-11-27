@@ -47,17 +47,12 @@ class SettlementVetoConfirmationTest {
         }
     }
 
-    @Test
-    void unconfirmDoesNotSwallowAMissingDependency() throws Exception {
-        NetworkParameters params = new Params();
-        // A rollback that cannot read one of its dependencies must keep the
-        // block queued; swallowing the exception reported success after the
-        // unconfirmation had already been abandoned.
-        ServiceBaseConfirmation service = new ServiceBaseConfirmation(null, params, null, null) {
+    private ServiceBaseConfirmation unconfirmService(NetworkParameters params, RuntimeException failure) {
+        return new ServiceBaseConfirmation(null, params, null, null) {
             @Override
             protected void confirm(BlockWrap blockWrap, HashSet<Sha256Hash> traversedBlockHashes, long chainlength,
                     boolean confirmation, BlockStoreInterface store) {
-                throw new net.bigtai.exception.VerificationException.MissingDependencyException("not readable yet");
+                throw failure;
             }
 
             @Override
@@ -77,9 +72,27 @@ class SettlementVetoConfirmationTest {
             public void calculateBlockOrderMatchingResult(Block block, BlockStoreInterface blockStore) {
             }
         };
+    }
+
+    @Test
+    void unconfirmPropagatesAnL1RollbackDependency() throws Exception {
+        // An L1 prediction rollback that cannot read one of its dependencies
+        // must keep the block queued: it was abandoned halfway.
+        ServiceBaseConfirmation service = unconfirmService(new Params(),
+                new net.bigtai.exception.VerificationException.L1RollbackDependencyException("not readable yet"));
         org.junit.jupiter.api.Assertions.assertThrows(
-                net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                net.bigtai.exception.VerificationException.L1RollbackDependencyException.class,
                 () -> service.unconfirm(mock(BlockWrap.class), new HashSet<>(), -1, mock(BlockStoreInterface.class)));
+    }
+
+    @Test
+    void unconfirmKeepsTheHistoricalL0ToleranceForPlainMissingDependencies() throws Exception {
+        // L0 unwinds have always tolerated a plain missing dependency (the
+        // block may simply be out of order in this pass); the L1-specific
+        // failure must not change that.
+        ServiceBaseConfirmation service = unconfirmService(new Params(),
+                new net.bigtai.exception.VerificationException.MissingDependencyException("out of order"));
+        service.unconfirm(mock(BlockWrap.class), new HashSet<>(), -1, mock(BlockStoreInterface.class));
     }
 
     @Test

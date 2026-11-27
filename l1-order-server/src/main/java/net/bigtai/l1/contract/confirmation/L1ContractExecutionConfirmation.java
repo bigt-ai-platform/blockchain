@@ -239,7 +239,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     Block event = base.getBlock(cancel.getBlockHash(), store);
                     if (event == null) {
                         throw new net.bigtai.exception.VerificationException.MissingDependencyException(
-                                "prediction rollback missing cancellation target " + cancel.getBlockHash());
+                                "prediction confirmation missing cancellation target " + cancel.getBlockHash());
                     }
                     if (event.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
                         contractid = new ContractEventInfo()
@@ -385,6 +385,9 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     .parseChecked(blockWrap.getBlock().getTransactions().get(0).getData());
             Set<Sha256Hash> accepted = base.settlementReferences(blockWrap.getBlockHash(), store);
             Set<Sha256Hash> refs = accepted != null ? accepted : rewardInfo.getBlocks();
+            long beaconChainlength = PredictionContractExecutor.beaconChainlength(blockWrap.getBlock(), store);
+            boolean hardening = base.getNetworkParameters() != null
+                    && base.getNetworkParameters().isHardeningActive(beaconChainlength);
             Set<String> contractids = new TreeSet<>();
             for (Sha256Hash h : refs) {
                 Block b = base.getBlock(h, store);
@@ -392,8 +395,12 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     // A missing event/cancel means we cannot know whether this
                     // beacon wrote a result for its contract. Retry rather than
                     // report a rollback that leaves an orphan confirmed.
-                    throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                    throw new net.bigtai.exception.VerificationException.L1RollbackDependencyException(
                             "prediction rollback missing event block " + h);
+                }
+                if (hardening && (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT
+                        || b.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL)) {
+                    unconfirmIfConfirmedByThisBeacon(base, b, beaconChainlength, store);
                 }
                 String contractid = null;
                 if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
@@ -408,7 +415,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                         // it we cannot know which prediction result this beacon
                         // wrote, so retry instead of silently skipping the
                         // rollback and leaving an orphan confirmed.
-                        throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                        throw new net.bigtai.exception.VerificationException.L1RollbackDependencyException(
                                 "prediction rollback missing cancellation target " + cancel.getBlockHash());
                     }
                     if (event.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
@@ -468,6 +475,26 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
         store.updateBlockEvaluationConfirmed(block.getHash(), confirm);
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         base.confirmTransaction(block, confirm, store);
+        base.evictTransactionsAndBlockEva(block, store);
+    }
+
+    /**
+     * Undo the event/cancel confirmation this beacon performed. Only a block
+     * confirmed at this exact beacon chainlength is touched: a historical
+     * event keeps the height that proved its funding. The forward pass spends
+     * the event's inputs directly, so rollback must release them too; without
+     * this, reconfirmation would skip the still-confirmed reference and never
+     * restore the position or its refund.
+     */
+    private void unconfirmIfConfirmedByThisBeacon(ServiceBaseConfirmation base, Block block, long chainlength,
+            BlockStoreInterface store) throws BlockStoreException {
+        BlockEvaluation existing = store.getBlockEvaluationsByhashs(block.getHash());
+        if (existing == null || !existing.isConfirmed() || existing.getChainlength() != chainlength) {
+            return;
+        }
+        store.updateBlockEvaluationConfirmed(block.getHash(), false);
+        store.updateBlockEvaluationChainlength(block.getHash(), -1);
+        base.confirmTransaction(block, false, store);
         base.evictTransactionsAndBlockEva(block, store);
     }
 

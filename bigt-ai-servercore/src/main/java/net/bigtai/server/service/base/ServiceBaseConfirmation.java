@@ -2513,12 +2513,18 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	public void unconfirm(BlockWrap blockWrap, HashSet<Sha256Hash> traversedBlockHashes, long chainlength,
 			BlockStoreInterface blockStore) throws BlockStoreException {
-		// A MissingDependencyException here means some state needed to undo the
-		// block (an order/prediction dependency, say) is not readable yet.
-		// Swallowing it reported a successful rollback that had actually been
-		// abandoned halfway. Propagate it so the caller keeps the block queued
-		// and retries the whole unconfirmation.
-		confirm(blockWrap, traversedBlockHashes, chainlength, false, blockStore);
+		try {
+			confirm(blockWrap, traversedBlockHashes, chainlength, false, blockStore);
+		} catch (VerificationException.L1RollbackDependencyException e) {
+			// An L1 prediction rollback was abandoned halfway (its event or
+			// cancellation target is not readable yet). Keep the block queued
+			// and retry the whole unconfirmation; reporting success here would
+			// leave an orphaned result confirmed.
+			throw e;
+		} catch (VerificationException.MissingDependencyException e) {
+			// Historical shared behaviour, preserved for L0 and other chains:
+			// the block may simply be out of order in this unwind pass.
+		}
 	}
 
 	public void unconfirmBlocksSorted(BlockStoreInterface store, Set<BlockWrap> blocks,

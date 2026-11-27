@@ -66,6 +66,12 @@ public class PredictionContractExecutor implements ContractExecutor {
     private static final String ACTION_DISPUTE = "dispute";
     private static final String ACTION_VOTE = "vote";
     private static final String ACTION_REDEEM = "redeem";
+    /**
+     * Internal action for a funded event that a cancellation removed from the
+     * execution set. It never changes market state; it only returns the net
+     * burns that confirmation still spends.
+     */
+    private static final String ACTION_CANCEL_REFUND = "cancel-refund";
 
     private static final String OUTCOME_INVALID = PredictionState.OUTCOME_INVALID;
     private static final String OUTCOME_YES = "yes";
@@ -97,7 +103,7 @@ public class PredictionContractExecutor implements ContractExecutor {
 
         List<Event> events = collect(support, store, referencedBlocks, cfg, networkParameters, hardening);
         TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
-        applyLiveness(state, cfg, now, payouts);
+        applyLiveness(state, cfg, now, payouts, hardening);
 
         Map<String, byte[]> payoutScripts = new TreeMap<>();
         // Durable destinations: an obligation created in an earlier beacon (a
@@ -316,7 +322,7 @@ public class PredictionContractExecutor implements ContractExecutor {
         return tokens == null || tokens.isEmpty() ? null : tokens.get(0);
     }
 
-    private List<Event> collect(ContractConnectSupport support, BlockStoreInterface store,
+    List<Event> collect(ContractConnectSupport support, BlockStoreInterface store,
             Set<Sha256Hash> referencedBlocks, PredictionConfig cfg, NetworkParameters networkParameters,
             boolean hardening) throws BlockStoreException {
         List<Event> events = new ArrayList<>();
@@ -331,7 +337,12 @@ public class PredictionContractExecutor implements ContractExecutor {
         }
         for (Sha256Hash h : referencedBlocks) {
             Block b = support.getBlock(h, store);
-            if (b.getBlockType() != BlockType.BLOCKTYPE_CONTRACT_EVENT || cancelled.contains(h)) {
+            if (b.getBlockType() != BlockType.BLOCKTYPE_CONTRACT_EVENT) {
+                continue;
+            }
+            boolean isCancelled = cancelled.contains(h);
+            if (isCancelled && !hardening) {
+                // Legacy result: a cancelled event is simply dropped.
                 continue;
             }
             ContractEventInfo info;
@@ -346,7 +357,7 @@ public class PredictionContractExecutor implements ContractExecutor {
             Event e = new Event();
             e.blockHash = h;
             e.beneficiary = info.getBeneficiaryAddress();
-            e.action = action.optString("action", "");
+            e.action = isCancelled ? ACTION_CANCEL_REFUND : action.optString("action", "");
             e.outcome = action.optString("outcome", "");
             e.blockTimeSec = b.getTimeSeconds();
             fillBurns(e, b, store, cfg, hardening);
@@ -443,6 +454,19 @@ public class PredictionContractExecutor implements ContractExecutor {
      */
     public static byte[] verifiedPayoutScript(Block eventBlock, String beneficiary, BlockStoreInterface store,
             NetworkParameters networkParameters) throws BlockStoreException {
+        PQKey key = verifiedBeneficiaryKey(eventBlock, beneficiary, store, networkParameters);
+        return key == null ? null : ScriptBuilder.createOutputScript(key).getProgram();
+    }
+
+    /**
+     * The public key that provably authorized {@code eventBlock} for
+     * {@code beneficiary}, or {@code null}. This is the key behind the payout
+     * script; callers that need to verify a later signature by the same owner
+     * (a cancellation) use the key itself, because the address is not
+     * reversible.
+     */
+    public static PQKey verifiedBeneficiaryKey(Block eventBlock, String beneficiary, BlockStoreInterface store,
+            NetworkParameters networkParameters) throws BlockStoreException {
         if (eventBlock == null || eventBlock.getTransactions().isEmpty()
                 || beneficiary == null || beneficiary.isEmpty()) {
             return null;
@@ -482,7 +506,7 @@ public class PredictionContractExecutor implements ContractExecutor {
             } catch (Exception ex) {
                 continue;
             }
-            return derived;
+            return key;
         }
         return null;
     }
@@ -502,14 +526,16 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     /**
-     * @param requirePayoutDestination in hardened mode only an authenticated
-     *            event has a proven destination. A failed unauthenticated
-     *            `create` therefore cannot be refunded safely (it would make
-     *            the whole settlement throw); leave its burn as before instead
-     *            of turning a bad event into a beacon-liveness failure.
+     * @param hardening the agreed activation boundary. Below it the historical
+     *            result is preserved exactly; refunds, the cancellation
+     *            refund, the tie refund and the liveness precedence only
+     *            activate above it. In hardened mode a failed event without a
+     *            proven destination (an unauthenticated `create`) cannot be
+     *            refunded safely: leave its burn as before instead of turning
+     *            a bad event into a beacon-liveness failure.
      */
     boolean applyEvent(PredictionState state, PredictionConfig cfg, Event e,
-            TreeMap<String, TreeMap<String, BigInteger>> payouts, long now, boolean requirePayoutDestination) {
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, long now, boolean hardening) {
         boolean applied = switch (e.action) {
         case ACTION_CREATE -> applyCreate(state, cfg, e);
         case ACTION_SPLIT -> applySplit(state, cfg, e, payouts);
@@ -518,9 +544,10 @@ public class PredictionContractExecutor implements ContractExecutor {
         case ACTION_DISPUTE -> applyDispute(state, cfg, e, payouts, now);
         case ACTION_VOTE -> applyVote(state, cfg, e, now);
         case ACTION_REDEEM -> applyRedeem(state, cfg, e, payouts);
+        case ACTION_CANCEL_REFUND -> false;
         default -> false;
         };
-        if (!applied && (!requirePayoutDestination || e.payoutScript != null)) {
+        if (hardening && !applied && e.payoutScript != null) {
             refundUnappliedEvent(cfg, e, payouts);
         }
         return applied;
@@ -725,35 +752,54 @@ public class PredictionContractExecutor implements ContractExecutor {
 
     /** Auto-invalidation, proposal finalization and vote tallying; deterministic in beacon time. */
     void applyLiveness(PredictionState state, PredictionConfig cfg, long now) {
-        applyLiveness(state, cfg, now, new TreeMap<>());
+        applyLiveness(state, cfg, now, new TreeMap<>(), false);
     }
 
     void applyLiveness(PredictionState state, PredictionConfig cfg, long now,
             TreeMap<String, TreeMap<String, BigInteger>> payouts) {
+        applyLiveness(state, cfg, now, payouts, false);
+    }
+
+    void applyLiveness(PredictionState state, PredictionConfig cfg, long now,
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, boolean hardening) {
         if (!state.initialized || PredictionState.FINAL.equals(state.status)) return;
         if (cfg.staked) {
-            applyLivenessStaked(state, cfg, now, payouts);
+            applyLivenessStaked(state, cfg, now, payouts, hardening);
             return;
         }
-        if (PredictionState.PENDING.equals(state.status)) {
-            // A quorum already resolved the market; only its dispute deadline
-            // still matters. Auto-invalidation is reserved for a market that
-            // never reached a quorum, otherwise touching the same PENDING
-            // market before vs. after the auto-invalid deadline would produce
-            // two different outcomes for an undisputed resolution.
-            if (now < state.disputeDeadlineSec) return;
-            state.status = PredictionState.FINAL;
-            state.outcome = state.leadingOutcome();
+        if (hardening) {
+            if (PredictionState.PENDING.equals(state.status)) {
+                // A quorum already resolved the market; only its dispute
+                // deadline still matters. Auto-invalidation is reserved for a
+                // market that never reached a quorum, otherwise touching the
+                // same PENDING market before vs. after the auto-invalid
+                // deadline would produce two different outcomes for an
+                // undisputed resolution.
+                if (now < state.disputeDeadlineSec) return;
+                state.status = PredictionState.FINAL;
+                state.outcome = state.leadingOutcome();
+                return;
+            }
+            if (now >= cfg.resolutionTimeSec + cfg.autoInvalidSec) {
+                state.status = PredictionState.FINAL;
+                state.outcome = OUTCOME_INVALID;
+            }
             return;
         }
-        if (now >= cfg.resolutionTimeSec + cfg.autoInvalidSec) {
+        // Historical (pre-activation) order: the auto-invalid branch wins over
+        // a pending quorum when both deadlines have passed.
+        boolean disputeWindowOpen = PredictionState.PENDING.equals(state.status) && now < state.disputeDeadlineSec;
+        if (!disputeWindowOpen && now >= cfg.resolutionTimeSec + cfg.autoInvalidSec) {
             state.status = PredictionState.FINAL;
             state.outcome = OUTCOME_INVALID;
+        } else if (PredictionState.PENDING.equals(state.status) && now >= state.disputeDeadlineSec) {
+            state.status = PredictionState.FINAL;
+            state.outcome = state.leadingOutcome();
         }
     }
 
     private void applyLivenessStaked(PredictionState state, PredictionConfig cfg, long now,
-            TreeMap<String, TreeMap<String, BigInteger>> payouts) {
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, boolean hardening) {
         if (PredictionState.PENDING.equals(state.status)) {
             if (now < state.disputeDeadlineSec) return;
             // nobody challenged in time: the proposal stands and its bond is returned
@@ -764,7 +810,7 @@ public class PredictionContractExecutor implements ContractExecutor {
         }
         if (PredictionState.VOTING.equals(state.status)) {
             if (now < state.voteDeadlineSec) return;
-            resolveVote(state, cfg, payouts);
+            resolveVote(state, cfg, payouts, hardening);
             return;
         }
         // OPEN and unresolved past the liveness deadline -> void
@@ -781,7 +827,7 @@ public class PredictionContractExecutor implements ContractExecutor {
      * bond, and the remaining dust is burned, never credited.
      */
     private void resolveVote(PredictionState state, PredictionConfig cfg,
-            TreeMap<String, TreeMap<String, BigInteger>> payouts) {
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, boolean hardening) {
         BigInteger pWeight = state.proposerBond
                 .add(state.voteWeights.getOrDefault(state.proposalOutcome, BigInteger.ZERO));
         BigInteger cWeight = state.challengerBond
@@ -795,8 +841,10 @@ public class PredictionContractExecutor implements ContractExecutor {
             state.outcome = OUTCOME_INVALID;
             payout(payouts, state.proposer, cfg.collateralTokenid, state.proposerBond);
             payout(payouts, state.challenger, cfg.collateralTokenid, state.challengerBond);
-            for (Map.Entry<String, BigInteger> voter : state.voteAmountByVoter.entrySet()) {
-                payout(payouts, voter.getKey(), cfg.collateralTokenid, voter.getValue());
+            if (hardening) {
+                for (Map.Entry<String, BigInteger> voter : state.voteAmountByVoter.entrySet()) {
+                    payout(payouts, voter.getKey(), cfg.collateralTokenid, voter.getValue());
+                }
             }
             return;
         }
