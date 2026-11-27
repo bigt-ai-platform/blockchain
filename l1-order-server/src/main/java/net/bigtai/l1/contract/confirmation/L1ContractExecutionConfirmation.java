@@ -237,7 +237,11 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     ContractEventCancelInfo cancel = new ContractEventCancelInfo()
                             .parseChecked(b.getTransactions().get(0).getData());
                     Block event = base.getBlock(cancel.getBlockHash(), store);
-                    if (event != null && event.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
+                    if (event == null) {
+                        throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                                "prediction rollback missing cancellation target " + cancel.getBlockHash());
+                    }
+                    if (event.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
                         contractid = new ContractEventInfo()
                                 .parseChecked(event.getTransactions().get(0).getData()).getContractTokenid();
                     }
@@ -384,7 +388,13 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
             Set<String> contractids = new TreeSet<>();
             for (Sha256Hash h : refs) {
                 Block b = base.getBlock(h, store);
-                if (b == null) continue;
+                if (b == null) {
+                    // A missing event/cancel means we cannot know whether this
+                    // beacon wrote a result for its contract. Retry rather than
+                    // report a rollback that leaves an orphan confirmed.
+                    throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                            "prediction rollback missing event block " + h);
+                }
                 String contractid = null;
                 if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
                     contractid = new ContractEventInfo()
@@ -421,6 +431,8 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, false);
                 ContractBlockStore.of(store).updateContractresultChainlength(resultKey, -1);
             }
+        } catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
+            throw e;
         } catch (Exception e) {
             logger.error("Failed to roll back prediction contract execution", e);
             throw new RuntimeException(e);

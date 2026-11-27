@@ -2143,6 +2143,9 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
  					.blockHash(block.getBlockHash()).base(this).build();
  			if (!handlerFor(block.getBlock().getBlockType()).get().checkPreConfirm(preCtx)) {
  				blockStore.updateBlockEvaluationSolid(block.getBlockHash(), -1);
+ 				// Remove the vetoed block from the persisted settlement set, so
+ 				// a restart/rollback never sees a member confirmation rejected.
+ 				settlementReferenceVetoed(block.getBlockHash(), blockStore);
  				return;
  			}
  		}

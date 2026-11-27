@@ -150,10 +150,11 @@ funding heights. On an ORDER chain the reorg unwind also processes the newest
 beacon first, undoing a later settlement before the funding it depends on.
 
 The set is derived from the post-conflict candidates, but per-block pre-confirm
-handlers still run inside `confirmBlocksSorted`. When one vetoes a block
-(`solid < 0`), `settlementReferenceVetoed` removes it from the in-memory set and
-rewrites the persisted record, so the saved membership is the **post-veto**
-settlement outcome, not the candidate list. Matching and prediction also check
+handlers still run inside `confirmBlocksSorted`. The production veto branch
+calls `settlementReferenceVetoed`, which removes the block from the in-memory
+set and rewrites the persisted record, so the saved membership is the
+**post-veto** settlement outcome, not the candidate list. (The callback is wired
+in `confirmBlockTransactionWithType`, not only in tests.) Matching and prediction also check
 `solid < 0` as defence in depth; prediction refuses to apply a result that
 references a vetoed or unaccepted event (its inputs are not spent and no
 position/payout is written) and skips already-confirmed events so their
@@ -163,10 +164,17 @@ A truncated persisted record (`length % 32 != 0`) is rejected instead of being
 decoded into a smaller valid-looking set; rollback retries rather than using a
 silently reduced settlement.
 
+Undoing a fill also restores the `matchinglast` ticker: its previous surviving
+fill for the affected pair is put back, or the ticker row is removed when the
+rolled-back fill was the only one. Otherwise history and the latest-price API
+disagree.
+
 Unconfirmation of a prediction beacon undoes the result keyed by
 `beaconHash:contractid`: it marks the result unconfirmed and its reward height
 `-1`, and restores the predecessor's spent flag only when that result is the
-recorded spender. Prediction participates in the enclosing beacon transaction
+recorded spender. If an event or a cancellation's original event cannot be
+read, rollback fails with a retryable `MissingDependencyException` instead of
+silently skipping that contract. Prediction participates in the enclosing beacon transaction
 when one is already open (`isDatabaseBatchWrite`), so it never commits the
 order/prediction/settlement writes early; only a standalone caller opens and
 owns its batch.
@@ -328,12 +336,18 @@ could throw even though the trade itself was representable.
 - `PredictionRollbackTest` proves unconfirmation unconfirms the result keyed by
   beacon/contract and restores the predecessor only when this result spent it;
 - `OrderBeaconRestartDbTest` (PostgreSQL) is the acceptance sequence: confirm a
-  wide-value fill, close/reopen the store (all in-memory settlement context
-  lost), unconfirm, and reconfirm. It asserts the payout transaction hash, the
-  actual virtual payout UTXOs, the `matching` trade-event rows, the
-  restored/refilled order rows, and the prediction result plus predecessor
-  spend. It also pins that rollback deletes trade events by the exact hex tx
-  hash (the store used to double-encode it);
+  fill whose price, quantity and payout all exceed `Long.MAX_VALUE`, derive the
+  accepted set with the production selector, close/reopen the store (all
+  in-memory settlement context lost), unconfirm, and reconfirm. It compares each
+  payout outpoint by exact value, recipient script and spendability, the payout
+  transaction hash, the `matching` trade-event rows and the restored
+  `matchinglast` ticker, the restored/refilled order rows, and the prediction
+  result plus predecessor spend. It also pins that rollback deletes trade events
+  by the exact hex tx hash (the store used to double-encode it);
+- `SettlementVetoConfirmationTest` drives the real `confirmBlocksSorted` veto
+  branch and proves the persisted set loses the vetoed block;
+- `PredictionRollbackTest` also proves a missing event fails rollback with a
+  retryable dependency instead of silently succeeding;
 - full validation rejects a zero offer independently of the fee/rounding path;
 - accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
   bound;

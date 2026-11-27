@@ -1983,15 +1983,57 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	@Override
 	public void deleteMatchingEvents(String hash) throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(DELETE_MATCHING_EVENT_BY_HASH)) {
-			// matching.txhash stores Transaction#getHashAsString() (already hex).
-			preparedStatement.setString(1, hash);
-			preparedStatement.executeUpdate();
+		try {
+			// Remember which pairs this transaction touched before deleting it.
+			List<String[]> pairs = new ArrayList<>();
+			try (PreparedStatement query = getConnection()
+					.prepareStatement("SELECT DISTINCT tokenid, basetokenid FROM matching WHERE txhash = ?")) {
+				query.setString(1, hash);
+				try (ResultSet resultSet = query.executeQuery()) {
+					while (resultSet.next()) {
+						pairs.add(new String[] { resultSet.getString(1), resultSet.getString(2) });
+					}
+				}
+			}
+			try (PreparedStatement delete = getConnection().prepareStatement(DELETE_MATCHING_EVENT_BY_HASH)) {
+				// matching.txhash stores Transaction#getHashAsString() (already hex).
+				delete.setString(1, hash);
+				delete.executeUpdate();
+			}
+			// matchinglast is a one-row-per-pair ticker. Restore the previous
+			// surviving fill, or remove the row when the rolled-back fill was
+			// the only one; otherwise the latest-price API keeps reporting a
+			// trade that history no longer contains.
+			for (String[] pair : pairs) {
+				MatchResult previous = null;
+				try (PreparedStatement query = getConnection().prepareStatement(
+						"SELECT txhash, tokenid, basetokenid, price, executedQuantity, inserttime FROM matching"
+								+ " WHERE tokenid = ? AND basetokenid = ?"
+								+ " ORDER BY inserttime DESC, txhash DESC LIMIT 1")) {
+					query.setString(1, pair[0]);
+					query.setString(2, pair[1]);
+					try (ResultSet resultSet = query.executeQuery()) {
+						if (resultSet.next()) {
+							previous = new MatchResult(resultSet.getString(1), resultSet.getString(2),
+									resultSet.getString(3), bigInteger(resultSet, "price"),
+									bigInteger(resultSet, "executedQuantity"), resultSet.getLong(6));
+						}
+					}
+				}
+				if (previous != null) {
+					insertMatchingEventLast(List.of(previous));
+				} else {
+					try (PreparedStatement delete = getConnection()
+							.prepareStatement(DELETE_MATCHING_EVENT_LAST_BY_KEY)) {
+						delete.setString(1, pair[0]);
+						delete.setString(2, pair[1]);
+						delete.executeUpdate();
+					}
+				}
+			}
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
-
 	}
 
 	@Override

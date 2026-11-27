@@ -18,6 +18,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 import static org.mockito.Mockito.mock;
 
@@ -31,6 +32,7 @@ import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
 import net.bigtai.core.ContractEventInfo;
+import net.bigtai.core.ContractExecutionResult;
 import net.bigtai.core.OrderOpenInfo;
 import net.bigtai.core.OrderRecord;
 import net.bigtai.core.RewardInfo;
@@ -44,12 +46,14 @@ import net.bigtai.l1.contract.data.Contractresult;
 import net.bigtai.l1.contract.store.ContractBlockStore;
 import net.bigtai.l1.order.order.OrderMatchingConfirmation;
 import net.bigtai.layer1.params.OrderMatchL1Params;
+import net.bigtai.ordermatch.MatchResult;
 import net.bigtai.ordermatch.OrderBookEvents;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.data.OrderMatchingResult;
 import net.bigtai.server.service.CacheBlockService;
 import net.bigtai.server.service.base.ServiceBaseConnect;
+import net.bigtai.server.service.base.SettlementReferences;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.OrderPostgreSQLFullBlockStore;
 
@@ -72,6 +76,12 @@ class OrderBeaconRestartDbTest {
     private static final String BIG = NetworkParameters.BIGT_AI_TOKENID_STRING;
     private static final String TRADED = "0a0b";
     private static final String CONTRACTID = "prediction-1";
+    // Both sides exceed Long.MAX_VALUE: the whole payout is wide.
+    private static final BigInteger PRICE = BigInteger.TEN.pow(20);
+    private static final BigInteger QTY = BigInteger.TEN.pow(20);
+    private static final BigInteger ESCROW = PRICE.multiply(QTY); // 10^40
+    private static final BigInteger SELL_QTY = QTY.shiftLeft(1); // 2 * 10^20
+    private static final BigInteger SELL_TARGET = ESCROW.shiftLeft(1); // 2 * 10^40
 
     private Connection conn;
     private OrderPostgreSQLFullBlockStore store;
@@ -152,7 +162,7 @@ class OrderBeaconRestartDbTest {
         Transaction transferTx = new Transaction(PARAMS);
         transferTx.addInput(anchor, Sha256Hash.of("anchor-tx".getBytes(StandardCharsets.UTF_8)), 0,
                 new net.bigtai.script.Script(new byte[] {}));
-        transferTx.addOutput(new Coin(BigInteger.valueOf(1000), Utils.HEX.decode(BIG)),
+        transferTx.addOutput(new Coin(ESCROW, Utils.HEX.decode(BIG)),
                 new net.bigtai.script.Script(new byte[] {}));
         transfer.addTransaction(transferTx);
         store.put(transfer);
@@ -161,8 +171,8 @@ class OrderBeaconRestartDbTest {
         store.updateBlockEvaluationSolid(transfer.getHash(), 2);
 
         // New BUY order: 100 BIG for 1 traded at price 100.
-        OrderOpenInfo info = new OrderOpenInfo(BigInteger.ONE, TRADED, buyerKey.getPubKey(), nowMs + 3_600_000L,
-                nowMs - 60_000L, Side.BUY, beneficiary, BIG, BigInteger.valueOf(100), BigInteger.valueOf(100), BIG);
+        OrderOpenInfo info = new OrderOpenInfo(QTY, TRADED, buyerKey.getPubKey(), nowMs + 3_600_000L,
+                nowMs - 60_000L, Side.BUY, beneficiary, BIG, PRICE, ESCROW, BIG);
         Block orderOpen = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
         Transaction orderTx = new Transaction(PARAMS);
@@ -174,16 +184,16 @@ class OrderBeaconRestartDbTest {
         store.put(orderOpen);
 
         Sha256Hash orderBlockHash = orderOpen.getHash();
-        store.insertOrder(List.of(new OrderRecord(orderBlockHash, Sha256Hash.ZERO_HASH, BigInteger.valueOf(100), BIG,
-                false, false, null, BigInteger.ONE, TRADED, buyerKey.getPubKey(), info.getValidToTime(),
-                info.getValidFromTime(), Side.BUY.name(), beneficiary, BIG, BigInteger.valueOf(100), 0)));
+        store.insertOrder(List.of(new OrderRecord(orderBlockHash, Sha256Hash.ZERO_HASH, ESCROW, BIG,
+                false, false, null, QTY, TRADED, buyerKey.getPubKey(), info.getValidToTime(),
+                info.getValidFromTime(), Side.BUY.name(), beneficiary, BIG, PRICE, 0)));
 
         // Resting SELL: 2 traded for 200 BIG. The new buy takes half.
         Sha256Hash restingHash = Sha256Hash.of("resting-order".getBytes(StandardCharsets.UTF_8));
         long nowSeconds = nowMs / 1000;
-        store.insertOrder(List.of(new OrderRecord(restingHash, prevBeacon.getHash(), BigInteger.TWO, TRADED, false,
-                false, null, BigInteger.valueOf(200), BIG, sellerKey.getPubKey(), nowSeconds + 3600, 1L,
-                Side.SELL.name(), "seller", BIG, BigInteger.valueOf(100), 0)));
+        store.insertOrder(List.of(new OrderRecord(restingHash, prevBeacon.getHash(), SELL_QTY, TRADED, false,
+                false, null, SELL_TARGET, BIG, sellerKey.getPubKey(), nowSeconds + 3600, 1L,
+                Side.SELL.name(), "seller", BIG, PRICE, 0)));
 
         // Prediction event carried by the beacon.
         ContractEventInfo eventInfo = new ContractEventInfo(CONTRACTID, BigInteger.ONE, "offer", "addr", null, null,
@@ -208,8 +218,12 @@ class OrderBeaconRestartDbTest {
         BlockWrap beaconWrap = new BlockWrap(beacon,
                 BlockEvaluation.build(beacon.getHash(), 0, 10, 0, 0, 2, true), PARAMS);
 
-        // Derive and record the accepted set before materialising virtual outputs.
-        Set<Sha256Hash> accepted = Set.of(orderBlockHash, eventHash);
+        // Derive the accepted set with the production selector (the funding
+        // transfer is confirmed earlier; the order and event are new work).
+        List<Sha256Hash> selected = SettlementReferences.select(rewardInfo.getBlocks(), store, 10);
+        assertEquals(Set.of(orderBlockHash, eventHash), new HashSet<>(selected),
+                "production selection accepts the order and event, not the historical transfer");
+        Set<Sha256Hash> accepted = new HashSet<>(selected);
         service.recordSettlementReferences(beacon.getHash(), accepted, store);
         service.beginSettlement(beacon.getHash());
 
@@ -217,19 +231,34 @@ class OrderBeaconRestartDbTest {
         Sha256Hash payoutHash = first.getOutputTx().getHash();
         service.calculateBlockOrderMatchingResult(beacon, store);
 
+        // A prior surviving fill for the same pair, so rollback must restore
+        // the ticker, not merely delete the latest row.
+        store.insertMatchingEvent(List.of(new MatchResult("prior-fill", TRADED, BIG, PRICE.subtract(BigInteger.ONE),
+                BigInteger.ONE, 1L)));
+
         OrderMatchingConfirmation confirmation = new OrderMatchingConfirmation();
         confirmation.confirmOrderMatching(service, beaconWrap, true, store);
         service.endSettlement();
+        assertTrue(store.getOrder(orderBlockHash, Sha256Hash.ZERO_HASH).isSpent(),
+                "the new order is spent by the forward confirmation");
 
-        Map<String, BigInteger> utxosBefore = payoutUtxos(beacon.getHash(), payoutHash);
+        assertTrue(PRICE.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0);
+        assertTrue(QTY.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0);
+        assertTrue(ESCROW.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0);
+        Map<Long, Outpoint> utxosBefore = payoutUtxos(beacon.getHash(), payoutHash);
         assertEquals(2, utxosBefore.size(), "two payout outputs: base and traded");
+        assertEquals(Set.of(ESCROW, QTY),
+                new HashSet<>(utxosBefore.values().stream().map(Outpoint::value).toList()),
+                "each payout outpoint carries the exact wide value");
         assertEquals(1, matchingRows(payoutHash), "one trade event");
+        assertEquals(payoutHash.toString(),
+                store.getLastMatchingEvents(Set.of(TRADED), BIG).get(0).getTxhash(),
+                "the ticker points at the new fill");
 
         // Forward prediction state: result confirmed, predecessor spent by it.
         Sha256Hash resultKey = contractResultKey(beacon.getHash(), CONTRACTID);
         Sha256Hash predecessorKey = Sha256Hash.of("prediction-previous".getBytes(StandardCharsets.UTF_8));
-        insertContractResult(resultKey, CONTRACTID, true, false, null, predecessorKey, 10, 10);
-        insertContractResult(predecessorKey, CONTRACTID, true, true, resultKey, Sha256Hash.ZERO_HASH, 9, 9);
+        applyPredictionSettlement(resultKey, predecessorKey);
         assertTrue(ContractBlockStore.of(store).getContractresult(predecessorKey).isSpent());
 
         // Restart: close the store/connection and reopen from the database. The
@@ -250,9 +279,12 @@ class OrderBeaconRestartDbTest {
         OrderRecord restoredSell = store.getOrder(restingHash, prevBeacon.getHash());
         assertNotNull(restoredSell);
         assertFalse(restoredSell.isSpent(), "the resting order's spend is undone");
-        assertEquals(BigInteger.TWO, restoredSell.getOfferValue(), "the full resting quantity is back");
+        assertEquals(SELL_QTY, restoredSell.getOfferValue(), "the full resting quantity is back");
+        assertEquals(SELL_TARGET, restoredSell.getTargetValue(), "the full base expectation is back");
         assertFalse(store.getOrder(orderBlockHash, Sha256Hash.ZERO_HASH).isSpent(),
                 "the new order's spend is undone");
+        assertEquals("prior-fill", store.getLastMatchingEvents(Set.of(TRADED), BIG).get(0).getTxhash(),
+                "the latest-price ticker is restored to the previous surviving fill");
 
         new L1ContractExecutionConfirmation().confirmContractExecution(restarted, beaconWrap, false, store);
         Contractresult rolledBack = ContractBlockStore.of(store).getContractresult(resultKey);
@@ -264,12 +296,17 @@ class OrderBeaconRestartDbTest {
         // Reconfirm: same payout hash, same virtual UTXOs, rows and events.
         OrderMatchingResult again = restarted.generateOrderMatching(beacon, rewardInfo, store);
         assertEquals(payoutHash, again.getOutputTx().getHash(), "reconfirmation reproduces the payout hash");
+        assertTrue(again.getSpentOrders().stream().anyMatch(o -> o.getBlockHash().equals(orderBlockHash)),
+                "the new order is part of the reconfirmed match");
         restarted.calculateBlockOrderMatchingResult(beacon, store);
         confirmation.confirmOrderMatching(restarted, beaconWrap, true, store);
 
         assertEquals(utxosBefore, payoutUtxos(beacon.getHash(), payoutHash),
                 "the payout UTXOs are unchanged after reconfirmation");
         assertEquals(1, matchingRows(payoutHash), "the trade event is restored once");
+        assertEquals(payoutHash.toString(),
+                store.getLastMatchingEvents(Set.of(TRADED), BIG).get(0).getTxhash(),
+                "the ticker points at the reconfirmed fill again");
         assertTrue(store.getOrder(restingHash, prevBeacon.getHash()).isSpent(),
                 "the resting order is spent again");
         assertTrue(store.getOrder(orderBlockHash, Sha256Hash.ZERO_HASH).isSpent(),
@@ -277,8 +314,7 @@ class OrderBeaconRestartDbTest {
 
         // Reconstitute the prediction position and confirm the predecessor
         // spend is restored (the forward write is deterministic).
-        insertContractResult(resultKey, CONTRACTID, true, false, null, predecessorKey, 10, 10);
-        insertContractResult(predecessorKey, CONTRACTID, true, true, resultKey, Sha256Hash.ZERO_HASH, 9, 9);
+        applyPredictionSettlement(resultKey, predecessorKey);
         assertTrue(ContractBlockStore.of(store).getContractresult(resultKey).isConfirmed());
         assertTrue(ContractBlockStore.of(store).getContractresult(predecessorKey).isSpent());
     }
@@ -289,15 +325,20 @@ class OrderBeaconRestartDbTest {
         return Sha256Hash.of((beacon.toString() + ":" + contractid).getBytes(StandardCharsets.UTF_8));
     }
 
-    private Map<String, BigInteger> payoutUtxos(Sha256Hash beacon, Sha256Hash payoutTx) throws Exception {
-        Map<String, BigInteger> values = new HashMap<>();
+    private record Outpoint(BigInteger value, String token, String script, boolean spendable) {
+    }
+
+    private Map<Long, Outpoint> payoutUtxos(Sha256Hash beacon, Sha256Hash payoutTx) throws Exception {
+        Map<Long, Outpoint> values = new TreeMap<>();
         for (long index = 0; index < 8; index++) {
             UTXO utxo = store.getTransactionOutput(beacon, payoutTx, index);
             if (utxo == null) {
                 continue;
             }
-            String token = Utils.HEX.encode(utxo.getValue().getTokenid());
-            values.merge(token, utxo.getValue().getValue(), BigInteger::add);
+            values.put(index, new Outpoint(utxo.getValue().getValue(),
+                    Utils.HEX.encode(utxo.getValue().getTokenid()),
+                    Utils.HEX.encode(utxo.getScript().getProgram()),
+                    !utxo.isSpent() && !utxo.isSpendPending()));
         }
         return values;
     }
@@ -313,26 +354,25 @@ class OrderBeaconRestartDbTest {
         }
     }
 
-    private void insertContractResult(Sha256Hash key, String contractid, boolean confirmed, boolean spent,
-            Sha256Hash spender, Sha256Hash prev, long rewardChainlength, long chainlength) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO contractresult (blockhash,"
-                + " contracttokenid, confirmed, spent, spenderblockhash, contractresult, prevblockhash,"
-                + " inserttime, rewardchainlength, chainlength) VALUES (?,?,?,?,?,?,?,?,?,?)"
-                + " ON CONFLICT (blockhash) DO UPDATE SET confirmed = EXCLUDED.confirmed,"
-                + " spent = EXCLUDED.spent, spenderblockhash = EXCLUDED.spenderblockhash,"
-                + " rewardchainlength = EXCLUDED.rewardchainlength, chainlength = EXCLUDED.chainlength")) {
-            ps.setBytes(1, key.getBytes());
-            ps.setString(2, contractid);
-            ps.setBoolean(3, confirmed);
-            ps.setBoolean(4, spent);
-            ps.setBytes(5, spender == null ? null : spender.getBytes());
-            ps.setBytes(6, new byte[] { 1 });
-            ps.setBytes(7, prev.getBytes());
-            ps.setLong(8, 0L);
-            ps.setLong(9, rewardChainlength);
-            ps.setLong(10, chainlength);
-            ps.executeUpdate();
-        }
+    /** Simulate the forward prediction write through the real contract store. */
+    private void applyPredictionSettlement(Sha256Hash resultKey, Sha256Hash predecessorKey) throws Exception {
+        ContractExecutionResult result = new ContractExecutionResult(CONTRACTID, Sha256Hash.ZERO_HASH,
+                new Transaction(PARAMS), predecessorKey, Set.of(), Set.of(), 0L, Set.of(), Set.of(), 10);
+        result.setConfirmed(true);
+        result.setSpent(false);
+        ContractBlockStore.of(store).insertContractResult(result, resultKey);
+
+        ContractExecutionResult predecessor = new ContractExecutionResult(CONTRACTID, Sha256Hash.ZERO_HASH,
+                new Transaction(PARAMS), Sha256Hash.ZERO_HASH, Set.of(), Set.of(), 0L, Set.of(), Set.of(), 9);
+        predecessor.setConfirmed(true);
+        predecessor.setSpent(false);
+        ContractBlockStore.of(store).insertContractResult(predecessor, predecessorKey);
+        // The forward path sets the result height/confirmation and spends the
+        // predecessor with explicit updates; the insert is ON CONFLICT DO
+        // NOTHING and cannot restore those fields after a rollback.
+        ContractBlockStore.of(store).updateContractresultChainlength(resultKey, 10);
+        ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, true);
+        ContractBlockStore.of(store).updateContractResultSpent(predecessorKey, resultKey, true);
     }
 
     private static String jdbcUrl() {

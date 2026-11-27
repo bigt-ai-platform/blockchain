@@ -98,6 +98,24 @@ class PredictionRollbackTest {
     }
 
     @Test
+    void aMissingEventFailsRollbackWithARetryableDependency() throws Exception {
+        String contractid = "contract-missing";
+        Block event = eventBlock(contractid, "missing");
+        Sha256Hash eventHash = event.getHash();
+        BlockWrap beacon = beacon(Set.of(eventHash));
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        ServiceBaseConfirmation base = mock(ServiceBaseConfirmation.class);
+        // The event block cannot be read: rollback must retry, not silently
+        // leave an orphaned result confirmed.
+        when(base.getBlock(eventHash, store)).thenReturn(null);
+        when(base.settlementReferences(beacon.getBlockHash(), store)).thenReturn(Set.of(eventHash));
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> new L1ContractExecutionConfirmation().confirmContractExecution(base, beacon, false, store));
+    }
+
+    @Test
     void aPredecessorSpentByAnotherResultIsNotRestored() throws Exception {
         String contractid = "contract-2";
         Block event = eventBlock(contractid, "e2");
