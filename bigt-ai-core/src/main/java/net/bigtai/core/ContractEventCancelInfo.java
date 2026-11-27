@@ -12,6 +12,8 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
+import net.bigtai.crypto.pq.PQConstants;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -114,8 +116,8 @@ public class ContractEventCancelInfo implements java.io.Serializable {
         if (dis.available() > 0) {
             boolean hasAuthorization = dis.readBoolean();
             if (hasAuthorization) {
-                signerPubKey = Utils.readNBytes(dis);
-                authorization = Utils.readNBytes(dis);
+                signerPubKey = Utils.readNBytes(dis, PQConstants.MAX_KEY_BUNDLE_BYTES);
+                authorization = Utils.readNBytes(dis, PQConstants.MAX_SIGNATURE_BUNDLE_BYTES);
             }
         }
 

@@ -232,9 +232,14 @@ disappearing with the suppressed action.
 
 A cancellation that settles before its target is not forgotten: `collect`
 consults the persisted `contracteventcancel` rows for each referenced event and
-honours only cancels whose block evaluation is confirmed and not vetoed. A
-deferred target therefore cannot execute normally in a later beacon; a
-rolled-back cancellation is unconfirmed and no longer suppresses it.
+honours only cancels whose block evaluation is confirmed, not vetoed, and was
+confirmed at/after the hardening activation height. The height rule is the
+upgrade/replay decision: a pre-activation cancellation does not carry forward
+(an upgraded store has no row for it, and a replayed store ignores it), so the
+two databases cannot refund one node and execute on the other. The committed
+authorization is re-checked from the cancel block, so an old unauthenticated
+cancel cannot acquire new authority. A rolled-back cancellation is unconfirmed
+and no longer suppresses the target.
 `insertContractEventCancel` now writes the `contracteventcancel` table (it had
 written `ordercancel`, so the lookup table was always empty), and confirming a
 cancel through the prediction path ensures the mapping exists even without a
@@ -246,6 +251,18 @@ markets that refund the same amount of the same token to the same owner in one
 beacon therefore still produce distinct payout hashes and distinct UTXO
 outpoints. Memo is not used because it is excluded from the hash; below
 activation the payout hash is unchanged for replay.
+
+Every value-moving event, including `create` (which escrows outcome tokens),
+must be authorized by its beneficiary. A create without a verified refund
+destination is rejected before confirmation. As a second line of defence the
+engine leaves any event it refuses out of the result's referenced set, so
+confirmation does not spend that event's input; a cancelled unauthenticated
+create therefore keeps its tokens with the sender.
+
+`ContractEventCancelInfo` parses its committed signer key and signature with a
+bounded reader that rejects a declared length above the protocol cap or above
+the remaining payload before allocating. This runs during ordinary block
+connection, including below activation.
 
 All of these prediction rules are behind the existing hardening activation
 height (`NetworkParameters.isHardeningActive(beacon chainlength)`), which is the
@@ -429,7 +446,9 @@ could throw even though the trade itself was representable.
   `dataSignature` does not change the decision, and the old uncommitted format
   is rejected), that a cancelled funded split returns its collateral, that a
   cancellation settled in an earlier beacon still suppresses a deferred
-  target, and that payout hashes commit to the contract id under activation
+  target, that a pre-activation cancellation and an uncommitted persisted
+  cancellation do not acquire authority, that an unauthenticated create is
+  rejected, and that payout hashes commit to the contract id under activation
   while the legacy hash is unchanged;
 - `PredictionCancelDbTest` (PostgreSQL) drives the full beacon confirmation
   path: a correctly authorized cancellation and its funded split refund the
@@ -438,7 +457,11 @@ could throw even though the trade itself was representable.
   after replay (same payout hash, both spend states restored); a second case
   settles the cancellation in beacon N and the target in beacon N+1, proving
   the persisted cancellation still suppresses a create that would otherwise
-  initialize the market;
+  initialize the market; a third cancels a create whose beneficiary did not
+  sign the event transaction and proves both funding legs stay unspent;
+- `ContractEventCancelInfoTest` proves the committed payload round-trips, the
+  legacy target-only payload still parses, and an oversized or overlong
+  declared field is rejected before allocation;
 - full validation rejects a zero offer independently of the fee/rounding path;
 - accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
   bound;

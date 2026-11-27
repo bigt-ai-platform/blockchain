@@ -9,11 +9,9 @@ import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.ContractEventCancelInfo;
 import net.bigtai.core.ContractEventInfo;
-import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Token;
 import net.bigtai.core.Utils;
-import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.l1.contract.handler.ContractConnectHelper;
@@ -94,26 +92,8 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
         // The owner authorization is committed in the cancellation payload
         // (and therefore in the transaction/block hash). dataSignature is
         // excluded from the tx hash, so it can never decide consensus.
-        byte[] signerPubKey = cancel.getSignerPubKey();
-        byte[] authorization = cancel.getAuthorization();
-        if (signerPubKey == null || authorization == null) {
-            log.warn("prediction cancel rejected: no committed owner authorization for {}", block.getHash());
-            return false;
-        }
-        PQKey ownerKey;
-        try {
-            ownerKey = PQKey.fromPublicOnly(signerPubKey);
-        } catch (Exception malformedKey) {
-            log.warn("prediction cancel rejected: unreadable signer key for {}", block.getHash());
-            return false;
-        }
-        if (!owner.equalsIgnoreCase(ownerKey.toAddress(params).toHex())) {
-            log.warn("prediction cancel rejected: committed signer is not the target owner for {}", block.getHash());
-            return false;
-        }
-        if (!PQScriptUtils.verifyPQ(signerPubKey, authorization,
-                ContractEventCancelInfo.authorizationHash(targetHash))) {
-            log.warn("prediction cancel rejected: target owner did not sign cancellation {}", block.getHash());
+        if (!PredictionContractExecutor.isCancellationAuthorized(block, target, owner, params)) {
+            log.warn("prediction cancel rejected: target owner did not authorize cancellation {}", block.getHash());
             return false;
         }
         return true;

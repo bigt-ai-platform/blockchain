@@ -81,6 +81,15 @@ public final class PQConstants {
     /** Current KeyBundle / SignatureBundle version. */
     public static final int BUNDLE_VERSION = 1;
 
+    /**
+     * Upper bounds for a serialized KeyBundle / SignatureBundle. A bundle has
+     * at most two entries (ML-DSA-87 and SLH-DSA-SHA2-256s); these caps leave
+     * room for the framing bytes and reject a declared length before any
+     * allocation.
+     */
+    public static final int MAX_KEY_BUNDLE_BYTES = 8 * 1024;
+    public static final int MAX_SIGNATURE_BUNDLE_BYTES = 64 * 1024;
+
     /** Transaction version required for PQ fields (uint32 on wire). */
     public static final int TX_PQ_VERSION = 2;
 

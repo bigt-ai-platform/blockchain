@@ -267,6 +267,28 @@ public class Utils {
 		}
 	}
 
+	/**
+	 * Bounded variant of {@link #readNBytes(DataInputStream)}. Rejects a
+	 * declared length that is negative, above the protocol cap, or larger than
+	 * the bytes actually remaining, BEFORE allocating the array. Use this for
+	 * fields parsed from untrusted block data.
+	 */
+	public static byte[] readNBytes(DataInputStream dis, int maxLength)
+			throws IOException, UnsupportedEncodingException {
+		if (!dis.readBoolean()) {
+			return null;
+		}
+		int length = dis.readInt();
+		int remaining = dis.available();
+		if (length < 0 || length > maxLength || length > remaining) {
+			throw new IOException("declared length " + length + " exceeds limit " + maxLength
+					+ " or remaining " + remaining);
+		}
+		byte[] message = new byte[length];
+		dis.readFully(message);
+		return message;
+	}
+
 	public static void writeNBytesString(DataOutputStream dos, String message)
 			throws IOException, UnsupportedEncodingException {
 		dos.writeBoolean(message != null);

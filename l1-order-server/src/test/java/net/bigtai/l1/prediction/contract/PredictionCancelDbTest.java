@@ -351,6 +351,79 @@ class PredictionCancelDbTest {
         }
     }
 
+    @Test
+    void cancellingAnUnauthenticatedCreateLeavesItsFundingUnspent() throws Exception {
+        insertPredictionTokens();
+        TestService service = new TestService();
+        PQKey owner = PQKey.createNew();
+        PQKey attacker = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        String ownerAddress = owner.toAddressString(PARAMS);
+
+        Block funding = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Transaction fundingTx = new Transaction(PARAMS);
+        fundingTx.addInput(Sha256Hash.of("unauth-funding".getBytes(StandardCharsets.UTF_8)),
+                Sha256Hash.of("unauth-funding-tx".getBytes(StandardCharsets.UTF_8)), 0, new Script(new byte[] {}));
+        fundingTx.addOutput(new Coin(SUPPLY, Utils.HEX.decode(YES)), ownerScript);
+        fundingTx.addOutput(new Coin(SUPPLY, Utils.HEX.decode(NO)), ownerScript);
+        funding.addTransaction(fundingTx);
+        store.put(funding);
+        service.connectUTXOs(funding, store);
+
+        // The beneficiary is the owner, but the event transaction is signed by
+        // someone else: the engine has no verified refund destination.
+        ContractEventInfo info = new ContractEventInfo(CONTRACTID, SUPPLY, YES, ownerAddress, null, null,
+                "{\"action\":\"create\"}");
+        Transaction eventTx = new Transaction(PARAMS);
+        eventTx.addInput(funding.getHash(), fundingTx.getHash(), 0, new Script(new byte[] {}));
+        eventTx.addInput(funding.getHash(), fundingTx.getHash(), 1, new Script(new byte[] {}));
+        eventTx.setDataClassName("ContractEventInfo");
+        eventTx.setData(info.toByteArray());
+        Sha256Hash sighash = eventTx.hashForSignature(0, ownerScript.getProgram(), Transaction.SigHash.ALL, false);
+        eventTx.getInputs().get(0).setScriptSig(ScriptBuilder.createInputScriptForPQ(attacker.sign(sighash), attacker));
+        Block event = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CONTRACT_EVENT.name(), 0, 0);
+        event.addTransaction(eventTx);
+        store.put(event);
+
+        Transaction cancelTx = new Transaction(PARAMS);
+        cancelTx.setDataClassName("ContractEventCancelInfo");
+        var authorization = owner.sign(ContractEventCancelInfo.authorizationHash(event.getHash()));
+        cancelTx.setData(new ContractEventCancelInfo(event.getHash(), owner.getPubKey(), authorization.serialize())
+                .toByteArray());
+        Block cancel = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL.name(), 0, 0);
+        cancel.addTransaction(cancelTx);
+        store.put(cancel);
+
+        Block prevBeacon = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction prevTx = new Transaction(PARAMS);
+        prevTx.setData("previous-reward".getBytes(StandardCharsets.UTF_8));
+        prevBeacon.addTransaction(prevTx);
+        store.put(prevBeacon);
+
+        Block beacon = beacon(prevBeacon.getHash(), Set.of(event.getHash(), cancel.getHash()), 10);
+        BlockWrap wrap = new BlockWrap(beacon,
+                BlockEvaluation.build(beacon.getHash(), 0, 10, 0, 0, 2, true), PARAMS);
+        service.recordSettlementReferences(beacon.getHash(), Set.of(event.getHash(), cancel.getHash()), store);
+        service.confirmBlocksSorted(store, 10, Set.of(wrap), new HashSet<>());
+
+        Contractresult result = ContractBlockStore.of(store).getContractresult(resultKey(beacon.getHash()));
+        assertTrue(result.isConfirmed());
+        assertTrue(refundUtxos(beacon.getHash(), result).isEmpty(),
+                "an unauthenticated create must not receive a refund it cannot own");
+        assertFalse(store.getBlockEvaluationsByhashs(event.getHash()).isConfirmed(),
+                "the refused event is left out of the confirmed settlement");
+        UTXO yes = store.getTransactionOutput(funding.getHash(), fundingTx.getHash(), 0);
+        UTXO no = store.getTransactionOutput(funding.getHash(), fundingTx.getHash(), 1);
+        assertNotNull(yes);
+        assertNotNull(no);
+        assertFalse(yes.isSpent(), "the refused create's funding stays with the sender");
+        assertFalse(no.isSpent(), "the refused create's funding stays with the sender");
+    }
+
     private Block beacon(Sha256Hash prev, Set<Sha256Hash> refs, long chainlength) throws Exception {
         RewardInfo reward = new RewardInfo(prev, refs, chainlength);
         Block beacon = Block.setBlock7(PARAMS, prev, prev, BlockType.BLOCKTYPE_BEACON.name(), 0, 0);

@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -40,6 +42,7 @@ import net.bigtai.l1.contract.data.Contractresult;
 import net.bigtai.l1.contract.store.ContractBlockStore;
 import net.bigtai.l1.prediction.contract.PredictionContractExecutor.Event;
 import net.bigtai.l1.prediction.handler.PredictionContractEventCancelHandler;
+import net.bigtai.l1.prediction.handler.PredictionContractEventHandler;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
@@ -240,27 +243,102 @@ class PredictionEventAuthenticationTest {
         info.setOfferValue(collateral);
         info.setOfferSystem("{\"action\":\"split\"}");
         Block target = block(eventTransaction(owner, prevTx, ownerScript, true, info));
-        Sha256Hash cancelBlock = Sha256Hash.of("settled-cancel".getBytes(StandardCharsets.UTF_8));
+        Block cancel = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+                cancelTransaction(owner, target.getHash()));
 
         ContractBlockStore store = mock(ContractBlockStore.class);
         when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
                 .thenReturn(prevOut("addr", ownerScript, prevTx));
         // The cancellation settled in an earlier beacon; only the target is
         // referenced now.
-        when(store.getContractEventCancelBlockHashes(target.getHash())).thenReturn(List.of(cancelBlock));
-        when(store.getBlockEvaluationsByhashs(cancelBlock))
-                .thenReturn(BlockEvaluation.build(cancelBlock, 0, 10, 0, 0, 2, true));
+        when(store.getContractEventCancelBlockHashes(target.getHash()))
+                .thenReturn(List.of(cancel.getHash()));
+        when(store.getBlockEvaluationsByhashs(cancel.getHash()))
+                .thenReturn(BlockEvaluation.build(cancel.getHash(), 0, 10, 0, 0, 2, true));
         ContractConnectSupport support = mock(ContractConnectSupport.class);
         when(support.getBlock(target.getHash(), store)).thenReturn(target);
+        when(support.getBlock(cancel.getHash(), store)).thenReturn(cancel);
 
         PredictionConfig splitCfg = new PredictionConfig("contract", new BigInteger("1000"), "aa", "bb", "cc",
                 "q?", 0, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
         java.util.List<Event> events = executor.collect(support, store, java.util.Set.of(target.getHash()),
                 splitCfg, params, true);
         assertEquals(1, events.size());
+        assertEquals("cancel-refund", events.get(0).action);
         TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
         executor.applyEvent(PredictionState.fresh(), splitCfg, events.get(0), payouts, 1, true);
         assertEquals(collateral, payouts.get(owner.toAddressString(params)).get("aa"));
+    }
+
+    @Test
+    void aPersistedCancellationConfirmedBelowActivationIsIgnored() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("pre-activation-cancel".getBytes(StandardCharsets.UTF_8));
+        ContractEventInfo info = new ContractEventInfo();
+        info.setContractTokenid("contract");
+        info.setBeneficiaryAddress(owner.toAddressString(params));
+        info.setOfferTokenid("aa");
+        info.setOfferValue(BigInteger.TEN);
+        info.setOfferSystem("{\"action\":\"split\"}");
+        Block target = block(eventTransaction(owner, prevTx, ownerScript, true, info));
+        Block cancel = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+                cancelTransaction(owner, target.getHash()));
+
+        OrderMatchL1Params activatedAt100 = new OrderMatchL1Params();
+        activatedAt100.setHardeningChainlength(100);
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx));
+        when(store.getContractEventCancelBlockHashes(target.getHash()))
+                .thenReturn(List.of(cancel.getHash()));
+        // Confirmed at height 50, before the active height of 100.
+        when(store.getBlockEvaluationsByhashs(cancel.getHash()))
+                .thenReturn(BlockEvaluation.build(cancel.getHash(), 0, 50, 0, 0, 2, true));
+        ContractConnectSupport support = mock(ContractConnectSupport.class);
+        when(support.getBlock(target.getHash(), store)).thenReturn(target);
+        when(support.getBlock(cancel.getHash(), store)).thenReturn(cancel);
+
+        PredictionConfig splitCfg = new PredictionConfig("contract", new BigInteger("1000"), "aa", "bb", "cc",
+                "q?", 0, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
+        java.util.List<Event> events = executor.collect(support, store, java.util.Set.of(target.getHash()),
+                splitCfg, activatedAt100, true);
+        assertEquals("split", events.get(0).action,
+                "a pre-activation cancellation must not acquire authority under hardening");
+    }
+
+    @Test
+    void aPersistedCancellationWithoutCommittedAuthorizationIsIgnored() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("uncommitted-cancel".getBytes(StandardCharsets.UTF_8));
+        ContractEventInfo info = new ContractEventInfo();
+        info.setContractTokenid("contract");
+        info.setBeneficiaryAddress(owner.toAddressString(params));
+        info.setOfferTokenid("aa");
+        info.setOfferValue(BigInteger.TEN);
+        info.setOfferSystem("{\"action\":\"split\"}");
+        Block target = block(eventTransaction(owner, prevTx, ownerScript, true, info));
+        Block cancel = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+                legacyCancelTransaction(owner, target.getHash()));
+
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx));
+        when(store.getContractEventCancelBlockHashes(target.getHash()))
+                .thenReturn(List.of(cancel.getHash()));
+        when(store.getBlockEvaluationsByhashs(cancel.getHash()))
+                .thenReturn(BlockEvaluation.build(cancel.getHash(), 0, 10, 0, 0, 2, true));
+        ContractConnectSupport support = mock(ContractConnectSupport.class);
+        when(support.getBlock(target.getHash(), store)).thenReturn(target);
+        when(support.getBlock(cancel.getHash(), store)).thenReturn(cancel);
+
+        PredictionConfig splitCfg = new PredictionConfig("contract", new BigInteger("1000"), "aa", "bb", "cc",
+                "q?", 0, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
+        java.util.List<Event> events = executor.collect(support, store, java.util.Set.of(target.getHash()),
+                splitCfg, params, true);
+        assertEquals("split", events.get(0).action,
+                "authorization outside the committed payload must not suppress the event");
     }
 
     @Test
@@ -406,6 +484,37 @@ class PredictionEventAuthenticationTest {
     }
 
     @Test
+    void anUnauthenticatedCreateIsRejectedBeforeItCanLockTokens() throws Exception {
+        PQKey owner = PQKey.createNew();
+        PQKey attacker = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("unauth-create".getBytes(StandardCharsets.UTF_8));
+
+        ContractEventInfo info = new ContractEventInfo("contract", BigInteger.TEN, "aa",
+                owner.toAddressString(params), null, null, "{\"action\":\"create\"}");
+        Block spoofed = block(eventTransaction(attacker, prevTx, ownerScript, true, info));
+        Block honest = block(eventTransaction(owner, prevTx, ownerScript, true, info));
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTokenID("contract")).thenReturn(List.of(predictionMarketToken()));
+        when(store.getTokenID("yes-token")).thenReturn(List.of(outcomeToken("yes-token")));
+        when(store.getTokenID("no-token")).thenReturn(List.of(outcomeToken("no-token")));
+        when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList())).thenReturn(List.of());
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx));
+
+        ServiceBase base = mock(ServiceBase.class);
+        when(base.getNetworkParameters()).thenReturn(params);
+        PredictionContractEventHandler handler = new PredictionContractEventHandler();
+
+        assertFalse(handler.checkPreConfirm(SolidityContext.builder().block(spoofed).store(store).base(base)
+                .chainlength(10).build()),
+                "create escrows tokens and needs a recoverable refund destination");
+        assertTrue(handler.checkPreConfirm(SolidityContext.builder().block(honest).store(store).base(base)
+                .chainlength(10).build()));
+    }
+
+    @Test
     void aCancelledFundedEventIsRefundedInsteadOfLosingItsCollateral() throws Exception {
         PQKey owner = PQKey.createNew();
         Script ownerScript = ScriptBuilder.createOutputScript(owner);
@@ -473,6 +582,35 @@ class PredictionEventAuthenticationTest {
         executor.authenticate(e, eventBlock, store, params);
         assertFalse(e.authenticated);
         assertNull(e.payoutScript);
+    }
+
+    private static Token predictionMarketToken() {
+        Token token = predictionToken();
+        TokenKeyValues values = token.getTokenKeyValues();
+        put(values, "S", "1000");
+        put(values, "collateralTokenid", NetworkParameters.BIGT_AI_TOKENID_STRING);
+        put(values, "yesTokenid", "yes-token");
+        put(values, "noTokenid", "no-token");
+        put(values, "resolutionTimeSec", "1000");
+        put(values, "disputeWindowSec", "100");
+        put(values, "autoInvalidSec", "500");
+        put(values, "committee", "r1,r2,r3");
+        return token;
+    }
+
+    private static Token outcomeToken(String tokenid) {
+        Token token = new Token(tokenid, tokenid);
+        token.setAmount(new BigInteger("1000"));
+        token.setTokenstop(true);
+        token.setDomainNameBlockHash(Sha256Hash.ZERO_HASH.toString());
+        return token;
+    }
+
+    private static void put(TokenKeyValues values, String key, String value) {
+        KeyValue kv = new KeyValue();
+        kv.setKey(key);
+        kv.setValue(value);
+        values.addKeyvalue(kv);
     }
 
     private static Token predictionToken() {

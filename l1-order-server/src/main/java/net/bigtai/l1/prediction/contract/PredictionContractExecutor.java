@@ -30,6 +30,7 @@ import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.Utils;
+import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
@@ -129,22 +130,34 @@ public class PredictionContractExecutor implements ContractExecutor {
             payoutScripts.putIfAbsent(e.beneficiary, e.payoutScript);
         }
 
+        Set<Sha256Hash> eventRefs = new HashSet<>();
         for (Event e : events) {
-            if (hardening && !e.authenticated && !ACTION_CREATE.equals(e.action)) {
+            if (hardening && !e.authenticated) {
                 // The beneficiary did not sign the event transaction: it must
                 // not move value or count a vote under a key it cannot prove it
                 // holds. Rejecting the EVENT ITSELF happens in its pre-confirm
                 // check (PredictionContractEventHandler) before any spend is
                 // recorded; this guard keeps the engine consistent if a block
-                // from below the activation height is replayed.
+                // from below the activation height is replayed. It applies to
+                // `create` too: a cancelled create needs a verified refund
+                // destination.
                 log.warn("prediction contract {}: ignoring unauthenticated event {} for beneficiary {}",
                         shortId(contractid), e.blockHash, e.beneficiary == null ? "<none>" : "present");
                 continue;
             }
+            boolean settled = false;
             try {
                 applyEvent(state, cfg, e, payouts, now, hardening);
+                settled = true;
             } catch (Exception ex) {
+                // A throwing event is not settled and its input must stay with
+                // the sender; do not add it to the result's referenced set
+                // under the hardened rules. Legacy replay keeps the original
+                // referenced membership.
                 log.warn("prediction contract {}: skipping event {}: {}", shortId(contractid), e.blockHash, ex.toString());
+            }
+            if (settled || !hardening) {
+                eventRefs.add(e.blockHash);
             }
         }
         state.checkConservation(cfg);
@@ -178,16 +191,28 @@ public class PredictionContractExecutor implements ContractExecutor {
         log.info("prediction contract {}: payoutTx outputs={} hash={}", shortId(contractid), tx.getOutputs().size(),
                 tx.getHash().toString().substring(0, 12));
         Set<Sha256Hash> cancelRefs = new HashSet<>();
-        Set<Sha256Hash> eventRefs = new HashSet<>();
-        for (Event e : events) {
-            eventRefs.add(e.blockHash);
-        }
         Set<Sha256Hash> allRefs = new HashSet<>(referencedBlocks);
         cancelRefs.addAll(allRefs);
         cancelRefs.removeAll(eventRefs);
+        // Confirmation spends every block in the result's referenced set. An
+        // event the engine refused (unauthenticated, unparseable, or a create
+        // without a refund destination) must therefore be left out: its input
+        // stays with the sender instead of being spent with no payout.
+        Set<Sha256Hash> settlementRefs = new HashSet<>(eventRefs);
+        if (hardening) {
+            for (Sha256Hash h : referencedBlocks) {
+                Block b = support.getBlock(h, store);
+                if (b != null && b.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
+                    settlementRefs.add(h);
+                }
+            }
+        } else {
+            // Historical result: every referenced block was confirmed.
+            settlementRefs.addAll(cancelRefs);
+        }
 
         ContractExecutionResult result = new ContractExecutionResult(contractid, tx.getHash(), tx,
-                prevResult.getBlockHash(), cancelRefs, eventRefs, now, null, referencedBlocks,
+                prevResult.getBlockHash(), cancelRefs, eventRefs, now, null, settlementRefs,
                 execChainlength);
         result.setExtraData(state.toBytes());
         return result;
@@ -327,37 +352,25 @@ public class PredictionContractExecutor implements ContractExecutor {
             Set<Sha256Hash> referencedBlocks, PredictionConfig cfg, NetworkParameters networkParameters,
             boolean hardening) throws BlockStoreException {
         List<Event> events = new ArrayList<>();
-        Set<Sha256Hash> cancelled = new HashSet<>();
+        java.util.Map<Sha256Hash, List<Block>> localCancels = new java.util.HashMap<>();
         for (Sha256Hash h : referencedBlocks) {
             Block b = support.getBlock(h, store);
-            if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
+            if (b == null || b.getBlockType() != BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
+                continue;
+            }
+            try {
                 ContractEventCancelInfo info = new ContractEventCancelInfo()
                         .parseChecked(b.getTransactions().get(0).getData());
-                cancelled.add(info.getBlockHash());
+                if (info.getBlockHash() != null) {
+                    localCancels.computeIfAbsent(info.getBlockHash(), k -> new ArrayList<>()).add(b);
+                }
+            } catch (RuntimeException malformed) {
+                // checkFull owns malformed cancellation payloads.
             }
         }
         for (Sha256Hash h : referencedBlocks) {
             Block b = support.getBlock(h, store);
-            if (b.getBlockType() != BlockType.BLOCKTYPE_CONTRACT_EVENT) {
-                continue;
-            }
-            boolean isCancelled = cancelled.contains(h);
-            if (!isCancelled && hardening && store instanceof ContractBlockStore contractStore) {
-                // A cancellation may have settled in an earlier beacon while
-                // this event was deferred for pending funding. The cancel
-                // block's confirmation (not the mere connected row) is what
-                // makes it effective; a rolled-back cancel is unconfirmed and
-                // is ignored here.
-                for (Sha256Hash cancelBlock : contractStore.getContractEventCancelBlockHashes(h)) {
-                    var evaluation = store.getBlockEvaluationsByhashs(cancelBlock);
-                    if (evaluation != null && evaluation.isConfirmed() && evaluation.getSolid() >= 0) {
-                        isCancelled = true;
-                        break;
-                    }
-                }
-            }
-            if (isCancelled && !hardening) {
-                // Legacy result: a cancelled event is simply dropped.
+            if (b == null || b.getBlockType() != BlockType.BLOCKTYPE_CONTRACT_EVENT) {
                 continue;
             }
             ContractEventInfo info;
@@ -367,6 +380,38 @@ public class PredictionContractExecutor implements ContractExecutor {
                 String json = info.getOfferSystem();
                 action = json == null || json.isEmpty() ? new JSONObject() : new JSONObject(json);
             } catch (Exception ex) {
+                continue;
+            }
+            String owner = info.getBeneficiaryAddress();
+            boolean isCancelled = false;
+            for (Block cancelBlock : localCancels.getOrDefault(h, List.of())) {
+                if (!hardening || isCancellationAuthorized(cancelBlock, b, owner, networkParameters)) {
+                    isCancelled = true;
+                    break;
+                }
+            }
+            if (!isCancelled && hardening && store instanceof ContractBlockStore contractStore) {
+                // A cancellation may have settled in an earlier beacon while
+                // this event was deferred for pending funding. Only a cancel
+                // confirmed at/after activation and carrying the committed
+                // owner authorization may acquire effect: an upgraded store
+                // (which has no rows for pre-fix cancellations) and a replayed
+                // store must reach the same decision.
+                for (Sha256Hash cancelBlockHash : contractStore.getContractEventCancelBlockHashes(h)) {
+                    var evaluation = store.getBlockEvaluationsByhashs(cancelBlockHash);
+                    if (evaluation == null || !evaluation.isConfirmed() || evaluation.getSolid() < 0
+                            || !networkParameters.isHardeningActive(evaluation.getChainlength())) {
+                        continue;
+                    }
+                    Block cancelBlock = support.getBlock(cancelBlockHash, store);
+                    if (isCancellationAuthorized(cancelBlock, b, owner, networkParameters)) {
+                        isCancelled = true;
+                        break;
+                    }
+                }
+            }
+            if (isCancelled && !hardening) {
+                // Legacy result: a cancelled event is simply dropped.
                 continue;
             }
             Event e = new Event();
@@ -452,6 +497,46 @@ public class PredictionContractExecutor implements ContractExecutor {
             e.authenticated = true;
             e.payoutScript = script;
         }
+    }
+
+    /**
+     * True iff {@code cancelBlock} carries a committed authorization by the
+     * target event's owner. The target hash, signer key and SignatureBundle
+     * are in the cancellation transaction data, so this decision is identical
+     * on every node that sees the same block. {@code dataSignature} is not
+     * consulted (it is excluded from the transaction hash).
+     */
+    public static boolean isCancellationAuthorized(Block cancelBlock, Block targetEvent, String owner,
+            NetworkParameters networkParameters) {
+        if (cancelBlock == null || cancelBlock.getTransactions().isEmpty() || targetEvent == null
+                || owner == null || owner.isEmpty() || networkParameters == null) {
+            return false;
+        }
+        ContractEventCancelInfo info;
+        try {
+            info = new ContractEventCancelInfo().parseChecked(cancelBlock.getTransactions().get(0).getData());
+        } catch (RuntimeException malformed) {
+            return false;
+        }
+        if (info.getBlockHash() == null || !info.getBlockHash().equals(targetEvent.getHash())) {
+            return false;
+        }
+        byte[] signerPubKey = info.getSignerPubKey();
+        byte[] authorization = info.getAuthorization();
+        if (signerPubKey == null || authorization == null) {
+            return false;
+        }
+        PQKey ownerKey;
+        try {
+            ownerKey = PQKey.fromPublicOnly(signerPubKey);
+        } catch (Exception malformedKey) {
+            return false;
+        }
+        if (!owner.equalsIgnoreCase(ownerKey.toAddress(networkParameters).toHex())) {
+            return false;
+        }
+        return PQScriptUtils.verifyPQ(signerPubKey, authorization,
+                ContractEventCancelInfo.authorizationHash(targetEvent.getHash()));
     }
 
     /**

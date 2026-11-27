@@ -1,6 +1,5 @@
 package net.bigtai.l1.prediction.handler;
 
-import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -33,7 +32,6 @@ import net.bigtai.server.service.base.handler.SolidityContext;
 public class PredictionContractEventHandler implements BlockTypeHandler {
 
     private static final Logger log = LoggerFactory.getLogger(PredictionContractEventHandler.class);
-    private static final String ACTION_CREATE = "create";
 
     @Override
     public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
@@ -93,12 +91,11 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
             return false;
         }
 
-        // 2. A value-moving event must be authorized by the beneficiary in the
-        //    event transaction itself. `create` moves nothing to the
-        //    beneficiary and stays admissible.
-        if (ACTION_CREATE.equals(action(info))) {
-            return true;
-        }
+        // 2. Every value-moving event, including `create` (which escrows the
+        //    outcome tokens into the vault), must be authorized by the
+        //    beneficiary in the event transaction itself. Without a verified
+        //    key there is no recoverable refund destination if the event is
+        //    cancelled or cannot execute.
         byte[] payoutScript = PredictionContractExecutor.verifiedPayoutScript(block,
                 info.getBeneficiaryAddress(), ctx.store(), params);
         if (payoutScript == null) {
@@ -107,15 +104,6 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
             return false;
         }
         return true;
-    }
-
-    private static String action(ContractEventInfo info) {
-        try {
-            String json = info.getOfferSystem();
-            return json == null || json.isEmpty() ? "" : new JSONObject(json).optString("action", "");
-        } catch (RuntimeException e) {
-            return "";
-        }
     }
 
     @Override
