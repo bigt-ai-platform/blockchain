@@ -495,6 +495,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		Set<Sha256Hash> acceptedReferences = allApprovedNewBlocks.stream().map(BlockWrap::getBlockHash)
 				.filter(h -> !h.equals(newChainlengthBlock.getHash())).collect(Collectors.toSet());
 		recordSettlementReferences(newChainlengthBlock.getHash(), acceptedReferences, store);
+		beginSettlement(newChainlengthBlock.getHash());
 		try {
 			// Otherwise, all predecessors exist and were at least
 			// solid > 0, so we should be able to confirm everything
@@ -504,6 +505,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 
 			confirmBlocksSorted(store, chainlength, allApprovedNewBlocks, new HashSet<>());
 		} finally {
+			endSettlement();
 			clearSettlementReferences(newChainlengthBlock.getHash());
 		}
 

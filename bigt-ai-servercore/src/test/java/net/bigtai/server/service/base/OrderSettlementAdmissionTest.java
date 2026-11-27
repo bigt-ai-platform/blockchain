@@ -2,6 +2,7 @@ package net.bigtai.server.service.base;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -29,6 +30,7 @@ import net.bigtai.core.OrderRecord;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Side;
 import net.bigtai.core.Transaction;
+import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.core.BlockWrap;
@@ -199,6 +201,54 @@ class OrderSettlementAdmissionTest {
         assertNull(service.settlementReferences(beacon), "in-memory context is gone");
         assertEquals(Set.of(first, second), service.settlementReferences(beacon, store),
                 "rollback recovers the persisted settlement decision");
+    }
+
+    @Test
+    void aVetoAmendsThePersistedSettlementSet() throws Exception {
+        NetworkParameters orderParams = new TestParams() {
+            @Override
+            public boolean orderSettlementChain() {
+                return true;
+            }
+        };
+        TestService service = new TestService(orderParams);
+        Sha256Hash beacon = Sha256Hash.of("veto-beacon".getBytes());
+        Sha256Hash keep = Sha256Hash.of("veto-keep".getBytes());
+        Sha256Hash remove = Sha256Hash.of("veto-remove".getBytes());
+        java.util.Map<String, byte[]> pos = new java.util.HashMap<>();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        doAnswer(invocation -> {
+            pos.put(invocation.getArgument(0) + "/" + invocation.getArgument(1), invocation.getArgument(2));
+            return null;
+        }).when(store).savePosState(any(), any(), any());
+        when(store.getPosState(any(), any()))
+                .thenAnswer(invocation -> pos.get(invocation.getArgument(0) + "/" + invocation.getArgument(1)));
+
+        service.beginSettlement(beacon);
+        service.recordSettlementReferences(beacon, Set.of(keep, remove), store);
+        service.settlementReferenceVetoed(remove, store);
+        service.endSettlement();
+        service.clearSettlementReferences(beacon);
+
+        assertEquals(Set.of(keep), service.settlementReferences(beacon, store),
+                "the persisted record is the post-veto membership");
+    }
+
+    @Test
+    void aTruncatedSettlementRecordIsRejected() throws Exception {
+        NetworkParameters orderParams = new TestParams() {
+            @Override
+            public boolean orderSettlementChain() {
+                return true;
+            }
+        };
+        TestService service = new TestService(orderParams);
+        Sha256Hash beacon = Sha256Hash.of("truncated-beacon".getBytes());
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getPosState(any(), any())).thenReturn(new byte[31]);
+
+        assertThrows(BlockStoreException.class, () -> service.settlementReferences(beacon, store),
+                "a 31-byte record must not look like a smaller valid set");
     }
 
     @Test

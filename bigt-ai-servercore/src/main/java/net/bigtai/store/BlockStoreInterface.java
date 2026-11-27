@@ -172,6 +172,9 @@ public interface BlockStoreInterface {
 	 */
 	void beginDatabaseBatchWrite() throws BlockStoreException;
 
+	/** True when the connection is already inside an enclosing batch/transaction. */
+	boolean isDatabaseBatchWrite() throws BlockStoreException;
+
 	void commitDatabaseBatchWrite() throws BlockStoreException;
 
 	void abortDatabaseBatchWrite() throws BlockStoreException;

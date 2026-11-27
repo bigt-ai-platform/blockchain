@@ -79,6 +79,39 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 	private static final String SETTLEMENT_POS_SERVICE = "ordersettle";
 
+	/** Beacon whose accepted set is being confirmed on this thread. */
+	private final ThreadLocal<Sha256Hash> settlementBeacon = new ThreadLocal<>();
+
+	public void beginSettlement(Sha256Hash beacon) {
+		settlementBeacon.set(beacon);
+	}
+
+	public void endSettlement() {
+		settlementBeacon.remove();
+	}
+
+	/**
+	 * Amend the accepted set when a pre-confirm handler vetoes a referenced
+	 * block. The persisted record must reflect the post-veto membership, not
+	 * the candidate list saved before the handlers ran.
+	 */
+	public void settlementReferenceVetoed(Sha256Hash blockHash, BlockStoreInterface store)
+			throws BlockStoreException {
+		Sha256Hash beacon = settlementBeacon.get();
+		if (beacon == null) {
+			return;
+		}
+		Set<Sha256Hash> current = settlementReferences(beacon, store);
+		if (current == null || !current.contains(blockHash)) {
+			return;
+		}
+		java.util.TreeSet<Sha256Hash> updated = new java.util.TreeSet<>(
+				java.util.Comparator.comparing(Sha256Hash::toString));
+		updated.addAll(current);
+		updated.remove(blockHash);
+		recordSettlementReferences(beacon, updated, store);
+	}
+
 	/** Record the blocks this beacon accepts (excluding the beacon) in memory only. */
 	public void recordSettlementReferences(Sha256Hash beacon, Collection<Sha256Hash> references) {
 		acceptedSettlementReferences.put(beacon, sortedReferences(references));
@@ -119,6 +152,12 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		byte[] raw = store.getPosState(SETTLEMENT_POS_SERVICE, beacon.toString());
 		if (raw == null) {
 			return null;
+		}
+		if (raw.length % 32 != 0) {
+			// A truncated record must never be used as a smaller settlement:
+			// 31 bytes would otherwise look like an intentionally empty set.
+			throw new BlockStoreException("truncated settlement record for " + beacon + ": " + raw.length
+					+ " bytes (not a multiple of 32)");
 		}
 		Set<Sha256Hash> parsed = decodeReferences(raw);
 		acceptedSettlementReferences.put(beacon, parsed);

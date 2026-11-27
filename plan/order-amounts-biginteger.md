@@ -149,12 +149,27 @@ gone recovers the original decision instead of recomputing against mutated
 funding heights. On an ORDER chain the reorg unwind also processes the newest
 beacon first, undoing a later settlement before the funding it depends on.
 
-The recorded set is the candidate accepted before per-block pre-confirm
-handlers run. Both consumers therefore re-check the post-veto state: the matcher
-skips any block with `solid < 0`, and prediction execution skips vetoed events
-and refuses to apply a result that references a vetoed or unaccepted event (so
-its inputs are not spent and no position/payout is written). Prediction also
-skips already-confirmed events, preserving their original funding height.
+The set is derived from the post-conflict candidates, but per-block pre-confirm
+handlers still run inside `confirmBlocksSorted`. When one vetoes a block
+(`solid < 0`), `settlementReferenceVetoed` removes it from the in-memory set and
+rewrites the persisted record, so the saved membership is the **post-veto**
+settlement outcome, not the candidate list. Matching and prediction also check
+`solid < 0` as defence in depth; prediction refuses to apply a result that
+references a vetoed or unaccepted event (its inputs are not spent and no
+position/payout is written) and skips already-confirmed events so their
+original height stays.
+
+A truncated persisted record (`length % 32 != 0`) is rejected instead of being
+decoded into a smaller valid-looking set; rollback retries rather than using a
+silently reduced settlement.
+
+Unconfirmation of a prediction beacon undoes the result keyed by
+`beaconHash:contractid`: it marks the result unconfirmed and its reward height
+`-1`, and restores the predecessor's spent flag only when that result is the
+recorded spender. Prediction participates in the enclosing beacon transaction
+when one is already open (`isDatabaseBatchWrite`), so it never commits the
+order/prediction/settlement writes early; only a standalone caller opens and
+owns its batch.
 
 A contract/prediction event that the selector deferred is therefore not
 executed, and a historical event is not re-confirmed. A missing block row throws

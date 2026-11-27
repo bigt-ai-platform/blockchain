@@ -1672,6 +1672,15 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	}
 
 	@Override
+	public boolean isDatabaseBatchWrite() throws BlockStoreException {
+		try {
+			return !getConnection().getAutoCommit();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public void commitDatabaseBatchWrite() throws BlockStoreException {
 		try {
 			if (!getConnection().getAutoCommit())
