@@ -30,6 +30,7 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.core.ConflictCandidate;
 import net.bigtai.l1.contract.data.Contractresult;
+import net.bigtai.l1.contract.handler.ContractConnectHelper;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.ServiceBaseConnect;
 import net.bigtai.server.service.base.SettlementReferences;
@@ -471,6 +472,12 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
             // Already confirmed: preserve the original height. Vetoed: never
             // spend/confirm its inputs through the prediction path.
             return;
+        }
+        if (confirm && block.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
+            // Persist the target -> cancel mapping even if this block reached
+            // confirmation without the normal connect pass. It is consulted
+            // when the cancelled target settles in a later beacon.
+            ContractConnectHelper.connectContractEventCancel(block, store);
         }
         store.updateBlockEvaluationConfirmed(block.getHash(), confirm);
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);

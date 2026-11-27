@@ -219,14 +219,33 @@ voters whose stakes created the tie lost their collateral with no outcome to
 redeem. A tied vote is a void market, so all stakes are returned rather than
 burned.
 
-A cancellation must be signed by the target event's owner, using the wallet's
-format: an inputless transaction whose `dataSignature` is the owner's
-SignatureBundle over the cancellation transaction hash. The pre-confirm derives
-the owner's public key from the key that provably signed the target event, then
-verifies that signature; naming the owner in the payload is not proof. A
-cancelled funded event is kept in the execution set as an internal
-`cancel-refund` event, so the input that confirmation still spends returns its
-net burns to the owner instead of disappearing with the suppressed action.
+A cancellation must be signed by the target event's owner. The authorization
+bytes are committed in the cancellation payload
+(`ContractEventCancelInfo`: target hash, signer public key, SignatureBundle over
+`authorizationHash(target)`), so the transaction hash and block Merkle root
+commit to the exact bytes the consensus pre-confirm verifies.
+`dataSignature` is excluded from the transaction hash and is not used for the
+decision; the wallet writes the same committed fields. A cancelled funded event
+is kept in the execution set as an internal `cancel-refund` event, so the input
+that confirmation still spends returns its net burns to the owner instead of
+disappearing with the suppressed action.
+
+A cancellation that settles before its target is not forgotten: `collect`
+consults the persisted `contracteventcancel` rows for each referenced event and
+honours only cancels whose block evaluation is confirmed and not vetoed. A
+deferred target therefore cannot execute normally in a later beacon; a
+rolled-back cancellation is unconfirmed and no longer suppresses it.
+`insertContractEventCancel` now writes the `contracteventcancel` table (it had
+written `ordercancel`, so the lookup table was always empty), and confirming a
+cancel through the prediction path ensures the mapping exists even without a
+separate connect pass.
+
+Each hardened prediction payout transaction commits to its contract id in
+`data` (`PredictionPayout`), which is part of `Transaction.getHash()`. Two
+markets that refund the same amount of the same token to the same owner in one
+beacon therefore still produce distinct payout hashes and distinct UTXO
+outpoints. Memo is not used because it is excluded from the hash; below
+activation the payout hash is unchanged for replay.
 
 All of these prediction rules are behind the existing hardening activation
 height (`NetworkParameters.isHardeningActive(beacon chainlength)`), which is the
@@ -406,13 +425,20 @@ could throw even though the trade itself was representable.
   quorum finalizes its voted outcome even when first touched after the
   auto-invalid deadline;
 - `PredictionEventAuthenticationTest` proves a cancellation is accepted only
-  when the target event's owner signed the wallet-format inputless
-  `dataSignature` transaction, and that a cancelled funded split returns its
-  collateral instead of losing it;
-- `PredictionCancelDbTest` (PostgreSQL) is the end-to-end acceptance sequence:
-  a correctly authorized cancellation and its funded split go through beacon
-  confirmation, the owner receives a spendable virtual collateral refund, then
-  the beacon is unconfirmed and replayed with the same payout hash and refund;
+  when the target event's owner signed the committed payload (a tampered
+  `dataSignature` does not change the decision, and the old uncommitted format
+  is rejected), that a cancelled funded split returns its collateral, that a
+  cancellation settled in an earlier beacon still suppresses a deferred
+  target, and that payout hashes commit to the contract id under activation
+  while the legacy hash is unchanged;
+- `PredictionCancelDbTest` (PostgreSQL) drives the full beacon confirmation
+  path: a correctly authorized cancellation and its funded split refund the
+  owner, the virtual refund and the original funding outpoint are asserted
+  before rollback, after rollback (refund unconfirmed, funding restored) and
+  after replay (same payout hash, both spend states restored); a second case
+  settles the cancellation in beacon N and the target in beacon N+1, proving
+  the persisted cancellation still suppresses a create that would otherwise
+  initialize the market;
 - full validation rejects a zero offer independently of the fee/rounding path;
 - accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
   bound;

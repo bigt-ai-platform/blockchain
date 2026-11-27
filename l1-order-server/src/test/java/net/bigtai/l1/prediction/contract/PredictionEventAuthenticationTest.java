@@ -3,6 +3,7 @@ package net.bigtai.l1.prediction.contract;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -20,6 +21,7 @@ import java.util.TreeMap;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
+import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
 import net.bigtai.core.ContractEventCancelInfo;
@@ -102,8 +104,21 @@ class PredictionEventAuthenticationTest {
         return block;
     }
 
-    /** The wallet's format: inputless transaction, SignatureBundle in dataSignature. */
+    /** The wallet's committed format: target + signer key + authorization in data. */
     private Transaction cancelTransaction(PQKey signer, Sha256Hash target) {
+        var authorization = signer.sign(ContractEventCancelInfo.authorizationHash(target));
+        Transaction tx = new Transaction(params);
+        tx.setData(new ContractEventCancelInfo(target, signer.getPubKey(), authorization.serialize())
+                .toByteArray());
+        tx.setDataClassName("ContractEventCancelInfo");
+        // dataSignature is excluded from the tx hash; the committed payload is
+        // what the consensus handler verifies.
+        tx.setDataSignature(authorization.serialize());
+        return tx;
+    }
+
+    /** The pre-fix format: no committed authorization, only dataSignature. */
+    private Transaction legacyCancelTransaction(PQKey signer, Sha256Hash target) {
         Transaction tx = new Transaction(params);
         tx.setData(new ContractEventCancelInfo(target).toByteArray());
         tx.setDataClassName("ContractEventCancelInfo");
@@ -212,6 +227,71 @@ class PredictionEventAuthenticationTest {
     }
 
     @Test
+    void aConfirmedCancellationIsHonouredWhenTheTargetSettlesInALaterBeacon() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("deferred-cancel".getBytes(StandardCharsets.UTF_8));
+        BigInteger collateral = new BigInteger("10");
+
+        ContractEventInfo info = new ContractEventInfo();
+        info.setContractTokenid("contract");
+        info.setBeneficiaryAddress(owner.toAddressString(params));
+        info.setOfferTokenid("aa");
+        info.setOfferValue(collateral);
+        info.setOfferSystem("{\"action\":\"split\"}");
+        Block target = block(eventTransaction(owner, prevTx, ownerScript, true, info));
+        Sha256Hash cancelBlock = Sha256Hash.of("settled-cancel".getBytes(StandardCharsets.UTF_8));
+
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx));
+        // The cancellation settled in an earlier beacon; only the target is
+        // referenced now.
+        when(store.getContractEventCancelBlockHashes(target.getHash())).thenReturn(List.of(cancelBlock));
+        when(store.getBlockEvaluationsByhashs(cancelBlock))
+                .thenReturn(BlockEvaluation.build(cancelBlock, 0, 10, 0, 0, 2, true));
+        ContractConnectSupport support = mock(ContractConnectSupport.class);
+        when(support.getBlock(target.getHash(), store)).thenReturn(target);
+
+        PredictionConfig splitCfg = new PredictionConfig("contract", new BigInteger("1000"), "aa", "bb", "cc",
+                "q?", 0, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
+        java.util.List<Event> events = executor.collect(support, store, java.util.Set.of(target.getHash()),
+                splitCfg, params, true);
+        assertEquals(1, events.size());
+        TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
+        executor.applyEvent(PredictionState.fresh(), splitCfg, events.get(0), payouts, 1, true);
+        assertEquals(collateral, payouts.get(owner.toAddressString(params)).get("aa"));
+    }
+
+    @Test
+    void payoutHashCommitsToTheContractIdUnderActivation() throws Exception {
+        TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
+        TreeMap<String, BigInteger> byToken = new TreeMap<>();
+        byToken.put("aa", BigInteger.TEN);
+        payouts.put("owner", byToken);
+        TreeMap<String, byte[]> scripts = new TreeMap<>();
+        scripts.put("owner", new byte[] { (byte) 0x51 }); // OP_TRUE
+        Block beacon = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        Contractresult first = Contractresult.firstContractresult();
+
+        Transaction a = executor.createPayoutTransaction(params, beacon, payouts, scripts, true, store, first,
+                "contract-a", PredictionState.fresh());
+        Transaction b = executor.createPayoutTransaction(params, beacon, payouts, scripts, true, store, first,
+                "contract-b", PredictionState.fresh());
+        assertNotEquals(a.getHash(), b.getHash(),
+                "two markets refunding the same owner must not share one UTXO outpoint");
+
+        // Below activation the historical payout hash is preserved.
+        Transaction legacyA = executor.createPayoutTransaction(params, beacon, payouts, scripts, false, store,
+                first, "contract-a", PredictionState.fresh());
+        Transaction legacyB = executor.createPayoutTransaction(params, beacon, payouts, scripts, false, store,
+                first, "contract-b", PredictionState.fresh());
+        assertEquals(legacyA.getHash(), legacyB.getHash());
+    }
+
+    @Test
     void deferredObligationRecoversItsDestinationFromVerifiedHistory() throws Exception {
         PQKey proposer = PQKey.createNew();
         Sha256Hash prevTx = Sha256Hash.of("hist-prev".getBytes(StandardCharsets.UTF_8));
@@ -298,8 +378,13 @@ class PredictionEventAuthenticationTest {
 
         Block authorized = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
                 cancelTransaction(owner, target.getHash()));
+        // dataSignature is outside the block hash: changing it must not change
+        // the consensus decision, which reads the committed payload.
+        authorized.getTransactions().get(0).setDataSignature(new byte[] { 1, 2, 3 });
         Block spoofed = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
                 cancelTransaction(attacker, target.getHash()));
+        Block uncommitted = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+                legacyCancelTransaction(owner, target.getHash()));
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.get(target.getHash())).thenReturn(target);
@@ -315,6 +400,9 @@ class PredictionEventAuthenticationTest {
                 .chainlength(10).build()), "the target owner may cancel its own event");
         assertFalse(handler.checkPreConfirm(SolidityContext.builder().block(spoofed).store(store).base(base)
                 .chainlength(10).build()), "a third party must not suppress the owner's funded event");
+        assertFalse(handler.checkPreConfirm(SolidityContext.builder().block(uncommitted).store(store).base(base)
+                .chainlength(10).build()),
+                "an authorization outside the hashed payload must not decide consensus");
     }
 
     @Test

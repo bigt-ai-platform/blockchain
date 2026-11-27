@@ -1043,17 +1043,17 @@ public class Wallet extends WalletBase {
 		if (legitimatingKey == null) {
 			throw new NoDataException(" no keys ");
 		}
-		// Make an order op
+		// Make an order op. The owner authorization is part of the transaction
+		// data so the block hash commits to the exact bytes the consensus
+		// handler verifies; dataSignature alone is excluded from the tx hash.
 		Transaction tx = new Transaction(params);
-		ContractEventCancelInfo info = new ContractEventCancelInfo(eventblockhash);
+		Sha256Hash authorizationHash = ContractEventCancelInfo.authorizationHash(eventblockhash);
+		SignatureBundle authorization = legitimatingKey.sign(authorizationHash, null);
+		ContractEventCancelInfo info = new ContractEventCancelInfo(eventblockhash,
+				legitimatingKey.getPubKey(), authorization.serialize());
 		tx.setData(info.toByteArray());
 		tx.setDataClassName("ContractEventCancelInfo");
-
-		// Legitimate it by signing
-		Sha256Hash sighash1 = tx.getHash();
-		SignatureBundle party1Signature = legitimatingKey.sign(sighash1, null);
-		byte[] buf1 = party1Signature.serialize();
-		tx.setDataSignature(buf1);
+		tx.setDataSignature(authorization.serialize());
 
 		submitTransaction(tx);
 		if (getFee())

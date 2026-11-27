@@ -1,6 +1,7 @@
 package net.bigtai.l1.prediction.contract;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -341,6 +342,20 @@ public class PredictionContractExecutor implements ContractExecutor {
                 continue;
             }
             boolean isCancelled = cancelled.contains(h);
+            if (!isCancelled && hardening && store instanceof ContractBlockStore contractStore) {
+                // A cancellation may have settled in an earlier beacon while
+                // this event was deferred for pending funding. The cancel
+                // block's confirmation (not the mere connected row) is what
+                // makes it effective; a rolled-back cancel is unconfirmed and
+                // is ignored here.
+                for (Sha256Hash cancelBlock : contractStore.getContractEventCancelBlockHashes(h)) {
+                    var evaluation = store.getBlockEvaluationsByhashs(cancelBlock);
+                    if (evaluation != null && evaluation.isConfirmed() && evaluation.getSolid() >= 0) {
+                        isCancelled = true;
+                        break;
+                    }
+                }
+            }
             if (isCancelled && !hardening) {
                 // Legacy result: a cancelled event is simply dropped.
                 continue;
@@ -952,6 +967,19 @@ public class PredictionContractExecutor implements ContractExecutor {
                 .createInputScript(block.getPrevBlockHash().getBytes(), block.getPrevBranchBlockHash().getBytes()));
         tx.addInput(input);
         tx.setMemo(new MemoInfo("contractExecution"));
+        if (requireDestinations) {
+            // The payout transaction is identified by its hash, and the UTXO
+            // table keys an output by (hash, outputindex, blockhash). Two
+            // markets in one beacon can pay the same amount of the same token
+            // to the same owner; without a per-contract field their payout
+            // transactions would be byte-identical and the refunds would
+            // collapse onto one outpoint. data (unlike memo) is part of the
+            // transaction hash, and this activates only with the hardened
+            // rules so historical payout hashes keep replaying.
+            tx.setDataClassName("PredictionPayout");
+            tx.setData(Sha256Hash.of(("prediction-payout:" + contractid).getBytes(StandardCharsets.UTF_8))
+                    .getBytes());
+        }
         return tx;
     }
 

@@ -13,6 +13,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -47,6 +48,7 @@ import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.service.CacheBlockService;
 import net.bigtai.server.service.base.ServiceBaseConnect;
+import net.bigtai.server.service.base.handler.ContractExecutionExtensionRegistry;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.OrderPostgreSQLFullBlockStore;
 
@@ -66,8 +68,8 @@ class PredictionCancelDbTest {
 
     private static final String BIG = NetworkParameters.BIGT_AI_TOKENID_STRING;
     private static final String CONTRACTID = "prediction-cancel-contract";
-    private static final String YES = "prediction-cancel-yes";
-    private static final String NO = "prediction-cancel-no";
+    private static final String YES = "aa0c";
+    private static final String NO = "bb0d";
     private static final BigInteger SUPPLY = new BigInteger("1000");
     private static final BigInteger COLLATERAL = new BigInteger("100");
 
@@ -128,6 +130,7 @@ class PredictionCancelDbTest {
         store.create();
         net.bigtai.l1.contract.executor.ContractExecutorRegistry.register(
                 PredictionContractExecutor.CLASSNAME, new PredictionContractExecutor());
+        ContractExecutionExtensionRegistry.register(new L1ContractExecutionConfirmation());
     }
 
     @AfterEach
@@ -140,6 +143,7 @@ class PredictionCancelDbTest {
             conn.close();
             conn = null;
         }
+        ContractExecutionExtensionRegistry.clear();
     }
 
     @Test
@@ -179,8 +183,10 @@ class PredictionCancelDbTest {
         // The wallet's cancellation format: inputless, dataSignature over the hash.
         Transaction cancelTx = new Transaction(PARAMS);
         cancelTx.setDataClassName("ContractEventCancelInfo");
-        cancelTx.setData(new ContractEventCancelInfo(event.getHash()).toByteArray());
-        cancelTx.setDataSignature(owner.sign(cancelTx.getHash()).serialize());
+        var authorization = owner.sign(ContractEventCancelInfo.authorizationHash(event.getHash()));
+        cancelTx.setData(new ContractEventCancelInfo(event.getHash(), owner.getPubKey(), authorization.serialize())
+                .toByteArray());
+        cancelTx.setDataSignature(authorization.serialize());
         Block cancel = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL.name(), 0, 0);
         cancel.addTransaction(cancelTx);
@@ -207,8 +213,11 @@ class PredictionCancelDbTest {
         assertFalse(store.getBlockEvaluationsByhashs(event.getHash()).isConfirmed());
         assertEquals(Set.of(event.getHash(), cancel.getHash()), service.settlementReferences(beacon.getHash(), store));
 
-        L1ContractExecutionConfirmation confirmation = new L1ContractExecutionConfirmation();
-        confirmation.confirmContractExecution(service, wrap, true, store);
+        // Drive the full beacon confirmation path (the registered contract
+        // extension runs from confirmBlockTransactionWithType), not the
+        // extension in isolation: the beacon's own evaluation must be
+        // confirmed for the virtual refund to read as confirmed.
+        service.confirmBlocksSorted(store, 10, Set.of(wrap), new HashSet<>());
 
         Sha256Hash resultKey = resultKey(beacon.getHash());
         Contractresult result = ContractBlockStore.of(store).getContractresult(resultKey);
@@ -221,17 +230,26 @@ class PredictionCancelDbTest {
         assertArrayEquals(ownerScript.getProgram(), refund.getScript().getProgram());
         assertFalse(refund.isSpent(), "the refund is spendable");
         assertFalse(refund.isSpendPending());
+        assertTrue(refund.isConfirmed(), "the owning beacon is confirmed");
+        UTXO fundingBefore = store.getTransactionOutput(funding.getHash(), fundingTx.getHash(), 0);
+        assertNotNull(fundingBefore);
+        assertTrue(fundingBefore.isSpent(), "confirmation spends the event's funding outpoint");
         Sha256Hash payoutHash = payoutHash(result);
 
         // Rollback: the result and the event/cancel confirmations it performed
         // are undone so the replay can process the same references again.
-        confirmation.confirmContractExecution(service, wrap, false, store);
+        service.unconfirmBlocksSorted(store, Set.of(wrap), new HashSet<>());
         assertFalse(ContractBlockStore.of(store).getContractresult(resultKey).isConfirmed());
         assertFalse(store.getBlockEvaluationsByhashs(event.getHash()).isConfirmed());
         assertFalse(store.getBlockEvaluationsByhashs(cancel.getHash()).isConfirmed());
+        assertFalse(refundUtxo(beacon.getHash(), result).isConfirmed(),
+                "the virtual refund is unconfirmed with its beacon");
+        UTXO fundingAfterRollback = store.getTransactionOutput(funding.getHash(), fundingTx.getHash(), 0);
+        assertNotNull(fundingAfterRollback);
+        assertFalse(fundingAfterRollback.isSpent(), "rollback restores the original funding outpoint");
 
         // Replay: identical refund, same payout hash, spendable again.
-        confirmation.confirmContractExecution(service, wrap, true, store);
+        service.confirmBlocksSorted(store, 10, Set.of(wrap), new HashSet<>());
         Contractresult replayed = ContractBlockStore.of(store).getContractresult(resultKey);
         assertTrue(replayed.isConfirmed());
         assertEquals(payoutHash, payoutHash(replayed));
@@ -241,6 +259,106 @@ class PredictionCancelDbTest {
         assertArrayEquals(ownerScript.getProgram(), replayRefund.getScript().getProgram());
         assertFalse(replayRefund.isSpent());
         assertFalse(replayRefund.isSpendPending());
+        assertTrue(replayRefund.isConfirmed());
+        UTXO fundingAfterReplay = store.getTransactionOutput(funding.getHash(), fundingTx.getHash(), 0);
+        assertNotNull(fundingAfterReplay);
+        assertTrue(fundingAfterReplay.isSpent(), "replay spends the funding outpoint again");
+    }
+
+    @Test
+    void cancellationSettledBeforeItsTargetStillSuppressesTheLaterEvent() throws Exception {
+        insertPredictionTokens();
+        TestService service = new TestService();
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        String ownerAddress = owner.toAddressString(PARAMS);
+
+        // A create would initialize the market if it executed; cancellation must
+        // instead return both escrowed outcome-token legs.
+        Block funding = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Transaction fundingTx = new Transaction(PARAMS);
+        fundingTx.addInput(Sha256Hash.of("deferred-funding".getBytes(StandardCharsets.UTF_8)),
+                Sha256Hash.of("deferred-funding-tx".getBytes(StandardCharsets.UTF_8)), 0, new Script(new byte[] {}));
+        fundingTx.addOutput(new Coin(SUPPLY, Utils.HEX.decode(YES)), ownerScript);
+        fundingTx.addOutput(new Coin(SUPPLY, Utils.HEX.decode(NO)), ownerScript);
+        funding.addTransaction(fundingTx);
+        store.put(funding);
+        service.connectUTXOs(funding, store);
+
+        ContractEventInfo info = new ContractEventInfo(CONTRACTID, SUPPLY, YES, ownerAddress, null, null,
+                "{\"action\":\"create\"}");
+        Transaction eventTx = new Transaction(PARAMS);
+        eventTx.addInput(funding.getHash(), fundingTx.getHash(), 0, new Script(new byte[] {}));
+        eventTx.addInput(funding.getHash(), fundingTx.getHash(), 1, new Script(new byte[] {}));
+        eventTx.setDataClassName("ContractEventInfo");
+        eventTx.setData(info.toByteArray());
+        Sha256Hash sighash = eventTx.hashForSignature(0, ownerScript.getProgram(), Transaction.SigHash.ALL, false);
+        eventTx.getInputs().get(0).setScriptSig(ScriptBuilder.createInputScriptForPQ(owner.sign(sighash), owner));
+        Block event = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CONTRACT_EVENT.name(), 0, 0);
+        event.addTransaction(eventTx);
+        store.put(event);
+
+        Transaction cancelTx = new Transaction(PARAMS);
+        cancelTx.setDataClassName("ContractEventCancelInfo");
+        var authorization = owner.sign(ContractEventCancelInfo.authorizationHash(event.getHash()));
+        cancelTx.setData(new ContractEventCancelInfo(event.getHash(), owner.getPubKey(), authorization.serialize())
+                .toByteArray());
+        Block cancel = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL.name(), 0, 0);
+        cancel.addTransaction(cancelTx);
+        store.put(cancel);
+
+        Block prevBeacon = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction prevTx = new Transaction(PARAMS);
+        prevTx.setData("previous-reward".getBytes(StandardCharsets.UTF_8));
+        prevBeacon.addTransaction(prevTx);
+        store.put(prevBeacon);
+
+        // Beacon N carries only the cancellation; the event is deferred.
+        Block cancelBeacon = beacon(prevBeacon.getHash(), Set.of(cancel.getHash()), 10);
+        BlockWrap cancelWrap = new BlockWrap(cancelBeacon,
+                BlockEvaluation.build(cancelBeacon.getHash(), 0, 10, 0, 0, 2, true), PARAMS);
+        service.recordSettlementReferences(cancelBeacon.getHash(), Set.of(cancel.getHash()), store);
+        service.confirmBlocksSorted(store, 10, Set.of(cancelWrap), new HashSet<>());
+        assertTrue(store.getBlockEvaluationsByhashs(cancel.getHash()).isConfirmed());
+        Contractresult cancelResult = ContractBlockStore.of(store).getContractresult(resultKey(cancelBeacon.getHash()));
+        assertTrue(cancelResult.isConfirmed(), "the cancel-only beacon writes its result");
+        assertTrue(ContractBlockStore.of(store).getContractEventCancelBlockHashes(event.getHash())
+                .contains(cancel.getHash()), "the cancellation is persisted for the deferred target");
+
+        // Beacon N+1 carries the target. The persisted, confirmed cancellation
+        // must still suppress it and refund both outcome-token legs.
+        Block eventBeacon = beacon(cancelBeacon.getHash(), Set.of(event.getHash()), 11);
+        BlockWrap eventWrap = new BlockWrap(eventBeacon,
+                BlockEvaluation.build(eventBeacon.getHash(), 0, 11, 0, 0, 2, true), PARAMS);
+        service.recordSettlementReferences(eventBeacon.getHash(), Set.of(event.getHash()), store);
+        service.confirmBlocksSorted(store, 11, Set.of(eventWrap), new HashSet<>());
+
+        Contractresult result = ContractBlockStore.of(store).getContractresult(resultKey(eventBeacon.getHash()));
+        assertTrue(result.isConfirmed());
+        List<UTXO> refunds = refundUtxos(eventBeacon.getHash(), result);
+        assertEquals(2, refunds.size(), "the cancelled create returns both outcome legs");
+        assertEquals(Set.of(YES, NO), Set.of(Utils.HEX.encode(refunds.get(0).getValue().getTokenid()),
+                Utils.HEX.encode(refunds.get(1).getValue().getTokenid())));
+        for (UTXO refund : refunds) {
+            assertEquals(SUPPLY, refund.getValue().getValue());
+            assertArrayEquals(ownerScript.getProgram(), refund.getScript().getProgram());
+            assertTrue(refund.isConfirmed());
+            assertFalse(refund.isSpent());
+        }
+    }
+
+    private Block beacon(Sha256Hash prev, Set<Sha256Hash> refs, long chainlength) throws Exception {
+        RewardInfo reward = new RewardInfo(prev, refs, chainlength);
+        Block beacon = Block.setBlock7(PARAMS, prev, prev, BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction tx = new Transaction(PARAMS);
+        tx.setData(reward.toByteArray());
+        beacon.addTransaction(tx);
+        store.put(beacon);
+        return beacon;
     }
 
     private void insertPredictionTokens() throws Exception {
@@ -285,14 +403,20 @@ class PredictionCancelDbTest {
     }
 
     private UTXO refundUtxo(Sha256Hash beacon, Contractresult result) throws Exception {
+        List<UTXO> utxos = refundUtxos(beacon, result);
+        return utxos.isEmpty() ? null : utxos.get(0);
+    }
+
+    private List<UTXO> refundUtxos(Sha256Hash beacon, Contractresult result) throws Exception {
         Sha256Hash payoutHash = payoutHash(result);
-        for (long index = 0; index < 8; index++) {
+        List<UTXO> utxos = new java.util.ArrayList<>();
+        for (long index = 0; index < 16; index++) {
             UTXO utxo = store.getTransactionOutput(beacon, payoutHash, index);
             if (utxo != null) {
-                return utxo;
+                utxos.add(utxo);
             }
         }
-        return null;
+        return utxos;
     }
 
     private static String jdbcUrl() {

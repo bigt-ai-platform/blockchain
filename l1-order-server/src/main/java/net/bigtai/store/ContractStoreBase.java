@@ -73,6 +73,11 @@ public abstract class ContractStoreBase extends PostgreSQLFullBlockStore impleme
 
 
 	protected final String CONTRACTEVENTCANCEL_UPDATE_SPENT_SQL = "UPDATE contracteventcancel SET spent = ?, spenderblockhash=?  WHERE blockhash = ? ";
+	protected final String SELECT_CONTRACTEVENTCANCEL_BY_EVENT_SQL =
+			"SELECT blockhash FROM contracteventcancel WHERE eventblockhash = ?";
+	protected final String INSERT_CONTRACTEVENTCANCEL_SQL = getInsert()
+			+ " INTO contracteventcancel (blockhash, eventblockhash, confirmed, spent, spenderblockhash, time) "
+			+ " VALUES (?, ?, ?, ?, ?, ?)" + duplicateInsert();
 
     protected ContractStoreBase(net.bigtai.params.NetworkParameters params, java.sql.Connection conn) {
         super(params, conn);
@@ -395,10 +400,27 @@ public abstract class ContractStoreBase extends PostgreSQLFullBlockStore impleme
 	}
 
 	@Override
+	public List<Sha256Hash> getContractEventCancelBlockHashes(Sha256Hash eventBlockHash) throws BlockStoreException {
+		List<Sha256Hash> hashes = new ArrayList<>();
+		try (PreparedStatement preparedStatement = getConnection()
+				.prepareStatement(SELECT_CONTRACTEVENTCANCEL_BY_EVENT_SQL)) {
+			preparedStatement.setBytes(1, eventBlockHash.getBytes());
+			try (ResultSet resultSet = preparedStatement.executeQuery()) {
+				while (resultSet.next()) {
+					hashes.add(Sha256Hash.wrap(resultSet.getBytes(1)));
+				}
+			}
+			return hashes;
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public void insertContractEventCancel(ContractEventCancel orderCancel) throws BlockStoreException {
 
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_OrderCancel_SQL)) {
-			// "blockhash, orderblockhash, confirmed, spent, spenderblockhash,time";
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_CONTRACTEVENTCANCEL_SQL)) {
+			// "blockhash, eventblockhash, confirmed, spent, spenderblockhash,time";
 			preparedStatement.setBytes(1, orderCancel.getBlockHash().getBytes());
 			preparedStatement.setBytes(2, orderCancel.getEventBlockHash().getBytes());
 			preparedStatement.setBoolean(3, true);

@@ -12,7 +12,6 @@ import net.bigtai.core.ContractEventInfo;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Token;
-import net.bigtai.core.Transaction;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.exception.BlockStoreException;
@@ -92,20 +91,28 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
             log.warn("prediction cancel rejected: target event {} has no owner to authorize it", targetHash);
             return false;
         }
-        // A cancellation is the wallet's inputless data-signature form:
-        // `Wallet.contractEventCancel` signs the transaction hash and stores
-        // the SignatureBundle in dataSignature (its fee is a separate
-        // transaction). Verify that exact format against the key that provably
-        // authorized the target event's own spend; naming the owner in the
-        // cancellation payload is not proof.
-        PQKey ownerKey = PredictionContractExecutor.verifiedBeneficiaryKey(target, owner, ctx.store(), params);
-        if (ownerKey == null) {
-            log.warn("prediction cancel rejected: target event {} has no verified owner key", targetHash);
+        // The owner authorization is committed in the cancellation payload
+        // (and therefore in the transaction/block hash). dataSignature is
+        // excluded from the tx hash, so it can never decide consensus.
+        byte[] signerPubKey = cancel.getSignerPubKey();
+        byte[] authorization = cancel.getAuthorization();
+        if (signerPubKey == null || authorization == null) {
+            log.warn("prediction cancel rejected: no committed owner authorization for {}", block.getHash());
             return false;
         }
-        Transaction cancelTx = block.getTransactions().get(0);
-        byte[] signature = cancelTx.getDataSignature();
-        if (signature == null || !PQScriptUtils.verifyPQ(ownerKey.getPubKey(), signature, cancelTx.getHash())) {
+        PQKey ownerKey;
+        try {
+            ownerKey = PQKey.fromPublicOnly(signerPubKey);
+        } catch (Exception malformedKey) {
+            log.warn("prediction cancel rejected: unreadable signer key for {}", block.getHash());
+            return false;
+        }
+        if (!owner.equalsIgnoreCase(ownerKey.toAddress(params).toHex())) {
+            log.warn("prediction cancel rejected: committed signer is not the target owner for {}", block.getHash());
+            return false;
+        }
+        if (!PQScriptUtils.verifyPQ(signerPubKey, authorization,
+                ContractEventCancelInfo.authorizationHash(targetHash))) {
             log.warn("prediction cancel rejected: target owner did not sign cancellation {}", block.getHash());
             return false;
         }

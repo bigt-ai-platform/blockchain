@@ -58,6 +58,9 @@ public interface ContractBlockStore extends BlockStoreInterface {
 
     void insertContractEventCancel(ContractEventCancel contractEventCancel) throws BlockStoreException;
 
+    /** Cancel blocks that target {@code eventBlockHash}, newest/any order. */
+    List<Sha256Hash> getContractEventCancelBlockHashes(Sha256Hash eventBlockHash) throws BlockStoreException;
+
     void updateContractEventCancelSpent(Set<Sha256Hash> cancels, Sha256Hash blockhash, Boolean spent)
             throws BlockStoreException;
 
