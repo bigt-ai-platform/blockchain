@@ -507,7 +507,7 @@ class PredictionCancelDbTest {
         put(values, "resolutionTimeSec", "1000");
         put(values, "disputeWindowSec", "100");
         put(values, "autoInvalidSec", "500");
-        put(values, "committee", "r1,r2,r3");
+        put(values, "committee", base58Address() + "," + base58Address() + "," + base58Address());
         contract.setTokenKeyValues(values);
         store.insertToken(Sha256Hash.of("cancel-contract-token".getBytes(StandardCharsets.UTF_8)), contract);
 
@@ -518,6 +518,10 @@ class PredictionCancelDbTest {
             token.setDomainNameBlockHash(Sha256Hash.ZERO_HASH.toString());
             store.insertToken(Sha256Hash.of((outcome + "-token").getBytes(StandardCharsets.UTF_8)), token);
         }
+    }
+
+    private static String base58Address() {
+        return new net.bigtai.core.ECKey().toAddress(PARAMS).toBase58();
     }
 
     private static void put(TokenKeyValues values, String key, String value) {

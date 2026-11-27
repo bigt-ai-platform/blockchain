@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 
 import org.json.JSONObject;
 import org.slf4j.Logger;
@@ -79,6 +80,19 @@ public class PredictionContractExecutor implements ContractExecutor {
     private static final String OUTCOME_YES = "yes";
     private static final String OUTCOME_NO = "no";
 
+    /** True when a legacy base58 address can supply its own payout script. */
+    public static boolean isBase58Address(NetworkParameters networkParameters, String address) {
+        if (networkParameters == null || address == null || address.isEmpty()) {
+            return false;
+        }
+        try {
+            Address.fromBase58(networkParameters, address);
+            return true;
+        } catch (RuntimeException notBase58) {
+            return false;
+        }
+    }
+
     /** Contract ids are KBs of PQ-key hex — never log one whole. */
     private static String shortId(String id) {
         return id.length() > 24 ? id.substring(0, 24) + ".." : id;
@@ -130,6 +144,8 @@ public class PredictionContractExecutor implements ContractExecutor {
             payoutScripts.putIfAbsent(e.beneficiary, e.payoutScript);
         }
 
+        Predicate<String> payable = beneficiary -> payoutScripts.containsKey(beneficiary)
+                || isBase58Address(networkParameters, beneficiary);
         Set<Sha256Hash> eventRefs = new HashSet<>();
         for (Event e : events) {
             if (hardening && !e.authenticated) {
@@ -147,7 +163,7 @@ public class PredictionContractExecutor implements ContractExecutor {
             }
             boolean settled = false;
             try {
-                applyEvent(state, cfg, e, payouts, now, hardening);
+                applyEvent(state, cfg, e, payouts, now, hardening, payable);
                 settled = true;
             } catch (Exception ex) {
                 // A throwing event is not settled and its input must stay with
@@ -644,12 +660,18 @@ public class PredictionContractExecutor implements ContractExecutor {
      */
     boolean applyEvent(PredictionState state, PredictionConfig cfg, Event e,
             TreeMap<String, TreeMap<String, BigInteger>> payouts, long now, boolean hardening) {
+        return applyEvent(state, cfg, e, payouts, now, hardening, beneficiary -> true);
+    }
+
+    boolean applyEvent(PredictionState state, PredictionConfig cfg, Event e,
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, long now, boolean hardening,
+            Predicate<String> payable) {
         boolean applied = switch (e.action) {
         case ACTION_CREATE -> applyCreate(state, cfg, e);
         case ACTION_SPLIT -> applySplit(state, cfg, e, payouts);
         case ACTION_MERGE -> applyMerge(state, cfg, e, payouts);
         case ACTION_RESOLVE -> applyResolve(state, cfg, e, payouts, now);
-        case ACTION_DISPUTE -> applyDispute(state, cfg, e, payouts, now);
+        case ACTION_DISPUTE -> applyDispute(state, cfg, e, payouts, now, payable);
         case ACTION_VOTE -> applyVote(state, cfg, e, now);
         case ACTION_REDEEM -> applyRedeem(state, cfg, e, payouts);
         case ACTION_CANCEL_REFUND -> false;
@@ -766,7 +788,7 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     private boolean applyDispute(PredictionState state, PredictionConfig cfg, Event e,
-            TreeMap<String, TreeMap<String, BigInteger>> payouts, long now) {
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, long now, Predicate<String> payable) {
         if (cfg.staked) {
             return applyChallengeStaked(state, cfg, e, now);
         }
@@ -780,7 +802,13 @@ public class PredictionContractExecutor implements ContractExecutor {
         BigInteger share = bond.divide(BigInteger.valueOf(cfg.committee.size()));
         if (share.signum() > 0) {
             for (String resolver : cfg.committee) {
-                payout(payouts, resolver, cfg.collateralTokenid, share);
+                // A resolver that has never produced an authenticated event
+                // has no script; a PQ address cannot be base58-decoded. Its
+                // share stays burned instead of making the whole settlement
+                // throw during payout construction.
+                if (payable.test(resolver)) {
+                    payout(payouts, resolver, cfg.collateralTokenid, share);
+                }
             }
         }
         state.disputes++;

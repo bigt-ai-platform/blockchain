@@ -546,6 +546,32 @@ class PredictionEventAuthenticationTest {
     }
 
     @Test
+    void aCreateWithANonPayableCommitteeMemberIsRejected() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("pq-committee".getBytes(StandardCharsets.UTF_8));
+        String pq = owner.toAddressString(params);
+
+        ContractEventInfo info = new ContractEventInfo("contract", BigInteger.TEN, "aa", pq, null, null,
+                "{\"action\":\"create\"}");
+        Block create = block(eventTransaction(owner, prevTx, ownerScript, true, info));
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTokenID("contract")).thenReturn(List.of(predictionMarketToken(pq + "," + pq + "," + pq)));
+        when(store.getTokenID("yes-token")).thenReturn(List.of(outcomeToken("yes-token")));
+        when(store.getTokenID("no-token")).thenReturn(List.of(outcomeToken("no-token")));
+        when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList())).thenReturn(List.of());
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx));
+        ServiceBase base = mock(ServiceBase.class);
+        when(base.getNetworkParameters()).thenReturn(params);
+
+        assertFalse(new PredictionContractEventHandler().checkPreConfirm(SolidityContext.builder()
+                .block(create).store(store).base(base).chainlength(10).build()),
+                "a PQ committee member without a recorded payout script must not be accepted");
+    }
+
+    @Test
     void aCancelledFundedEventIsRefundedInsteadOfLosingItsCollateral() throws Exception {
         PQKey owner = PQKey.createNew();
         Script ownerScript = ScriptBuilder.createOutputScript(owner);
@@ -615,7 +641,11 @@ class PredictionEventAuthenticationTest {
         assertNull(e.payoutScript);
     }
 
-    private static Token predictionMarketToken() {
+    private Token predictionMarketToken() {
+        return predictionMarketToken(base58Committee());
+    }
+
+    private Token predictionMarketToken(String committee) {
         Token token = predictionToken();
         TokenKeyValues values = token.getTokenKeyValues();
         put(values, "S", "1000");
@@ -625,8 +655,14 @@ class PredictionEventAuthenticationTest {
         put(values, "resolutionTimeSec", "1000");
         put(values, "disputeWindowSec", "100");
         put(values, "autoInvalidSec", "500");
-        put(values, "committee", "r1,r2,r3");
+        put(values, "committee", committee);
         return token;
+    }
+
+    private String base58Committee() {
+        return new net.bigtai.core.ECKey().toAddress(params).toBase58() + ","
+                + new net.bigtai.core.ECKey().toAddress(params).toBase58() + ","
+                + new net.bigtai.core.ECKey().toAddress(params).toBase58();
     }
 
     private static Token outcomeToken(String tokenid) {

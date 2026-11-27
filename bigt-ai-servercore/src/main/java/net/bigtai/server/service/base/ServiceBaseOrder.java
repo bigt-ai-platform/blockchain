@@ -39,7 +39,6 @@ import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.core.MemoInfo;
 import net.bigtai.core.OrderCancel;
 import net.bigtai.core.OrderCancelInfo;
-import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.core.OrderFill;
 import net.bigtai.core.OrderMath;
 import net.bigtai.core.OrderRecord;
@@ -546,45 +545,13 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	}
 
 	/**
-	 * The same committed owner-authorization verdict the hardened
-	 * {@code OrderCancelHandler.checkPreConfirm} applies. Below activation the
-	 * legacy rule is preserved. A readable cancel must prove the beneficiary
-	 * signed {@code OrderCancelInfo.authorizationHash(target)} in the committed
-	 * payload; an unreadable target order is not cancelled.
+	 * The same authorization verdict the hardened/legacy pre-confirm applies.
+	 * Delegates to the shared helper so the matcher and confirmation cannot
+	 * disagree, including on a missing target order (retryable).
 	 */
 	protected boolean orderCancelAuthorized(Block cancelBlock, BlockStoreInterface blockStore, boolean hardened)
 			throws BlockStoreException {
-		if (!hardened) {
-			return true;
-		}
-		if (cancelBlock == null || cancelBlock.getTransactions().isEmpty()) {
-			return false;
-		}
-		Transaction tx = cancelBlock.getTransactions().get(0);
-		if (tx.getData() == null) {
-			return false;
-		}
-		OrderCancelInfo info;
-		try {
-			info = new OrderCancelInfo().parse(tx.getData());
-		} catch (Exception e) {
-			return false;
-		}
-		if (info.getBlockHash() == null) {
-			return false;
-		}
-		byte[] signerPubKey = info.getSignerPubKey();
-		byte[] authorization = info.getAuthorization();
-		if (signerPubKey == null || authorization == null) {
-			return false;
-		}
-		OrderRecord order = blockStore.getOrder(info.getBlockHash(), Sha256Hash.ZERO_HASH);
-		if (order == null || order.getBeneficiaryPubKey() == null
-				|| !java.util.Arrays.equals(signerPubKey, order.getBeneficiaryPubKey())) {
-			return false;
-		}
-		return PQScriptUtils.verifyPQ(signerPubKey, authorization,
-				OrderCancelInfo.authorizationHash(info.getBlockHash()));
+		return OrderCancelAuthorization.isAuthorized(cancelBlock, blockStore, hardened);
 	}
 
 	/**

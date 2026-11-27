@@ -11,6 +11,7 @@ import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.l1.contract.handler.ContractConnectHelper;
 import net.bigtai.l1.contract.validation.ContractValidationSupport;
+import net.bigtai.l1.prediction.contract.PredictionConfig;
 import net.bigtai.l1.prediction.contract.PredictionContractExecutor;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.SolidityState;
@@ -101,8 +102,10 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
             log.warn("prediction event rejected: missing action JSON for {}", block.getHash());
             return false;
         }
+        String action;
         try {
-            if (new JSONObject(actionJson).optString("action", "").isEmpty()) {
+            action = new JSONObject(actionJson).optString("action", "");
+            if (action.isEmpty()) {
                 log.warn("prediction event rejected: missing action for {}", block.getHash());
                 return false;
             }
@@ -110,6 +113,25 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
             log.warn("prediction event rejected: malformed action JSON for {}: {}", block.getHash(),
                     malformed.getMessage());
             return false;
+        }
+        if ("create".equals(action)) {
+            // A resolver must be payable before the market is accepted. A PQ
+            // address is not reversible to a script and a never-active member
+            // has no recorded destination; paying it later would throw during
+            // dispute settlement.
+            try {
+                PredictionConfig cfg = PredictionConfig.fromToken(contractid, tokens.get(0));
+                for (String member : cfg.committee) {
+                    if (!PredictionContractExecutor.isBase58Address(params, member)) {
+                        log.warn("prediction create rejected: committee member has no usable payout destination "
+                                + "for {}", block.getHash());
+                        return false;
+                    }
+                }
+            } catch (RuntimeException malformedConfig) {
+                log.warn("prediction create rejected: unreadable committee config for {}", block.getHash());
+                return false;
+            }
         }
 
         // 3. Every value-moving event, including `create` (which escrows the

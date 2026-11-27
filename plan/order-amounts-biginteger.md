@@ -275,6 +275,13 @@ pre-confirm before the generic confirmation queues its input spend. The executor
 cannot apply (or refund) an event whose JSON it cannot parse; a DB test drives
 `confirmBlocksSorted` and asserts the original funding outpoints stay unspent.
 
+A hardened `create` must name a committee whose members have usable payout
+destinations (base58 addresses). A PQ resolver that has never submitted an
+event has no reversible script and would otherwise make dispute settlement
+throw. For markets created before this rule, a committee member without a
+destination is skipped when a dispute bond is split; its share stays burned, so
+the two-of-three attendance case still settles.
+
 All of these prediction rules are behind the existing hardening activation
 height (`NetworkParameters.isHardeningActive(beacon chainlength)`), which is the
 agreed boundary for prediction consensus changes: below it the historical
@@ -321,21 +328,22 @@ instead of resting and trading. This remembered-cancel rule is gated by the
 ORDER hardening height and the order-settlement chain: below activation the
 historical matcher result is preserved, and L0 is unchanged.
 
-The matcher applies the same committed owner-authorization verdict as the
-hardened pre-confirm **before** building the virtual payout. A legacy-only
-cancellation is skipped, so a refund outpoint is never written for a
-cancellation confirmation will veto; the order stays available. The regression
-test asserts both the absent refund and the surviving order.
+The matcher applies the same authorization verdict as the pre-confirm
+**before** building the virtual payout, through the shared
+`OrderCancelAuthorization` helper. A cancellation the confirmation will veto is
+skipped, so no refund outpoint is written; the order stays available. A missing
+target order/owner is a retryable dependency in both paths, so the matcher and
+confirmation cannot disagree. The regression test asserts both the absent
+refund and the surviving order.
 
 ORDER cancellation authorization has the same committed/historical split as
 prediction. The wallet writes the legacy `dataSignature` over the transaction
 hash **and** a committed owner authorization in `OrderCancelInfo` data
-(`authorizationHash(orderBlockHash)`). `checkFullOrderCancel` keeps the
-historical signature rule at every height, so an older validator and this one
-have the same acceptance boundary; the hardened
-`OrderCancelHandler.checkPreConfirm` additionally requires the committed form.
-The consensus verdict above activation therefore no longer depends on
-`dataSignature`, which is excluded from the transaction hash.
+(`authorizationHash(orderBlockHash)`). Full validation no longer inspects the
+uncommitted signature at all; the shared verdict chooses the legacy rule below
+activation and the committed rule at/above it. Above activation a committed-only
+block is valid; below activation the legacy signature is required, preserving
+old-validator acceptance.
 
 Funding eligibility is checked **once**, at admission/confirmation, while the
 funding UTXOs exist. A resting order's per-beacon verdict is payout-only
@@ -448,10 +456,10 @@ could throw even though the trade itself was representable.
 - `OrderFundingSupportTest` proves a veto on `U` reaches an order funded through
   unconfirmed transfer `T`, while a confirmed block is an accepted anchor;
 - `OrderValidationSupportTest` proves a sell target above the limit's yield is
-  rejected while one at or below it is accepted, and that ORDER cancellation
-  keeps the legacy tx-hash acceptance boundary at every height while the
-  hardened check requires the committed form (committed-only is not accepted by
-  the historical full check);
+  rejected while one at or below it is accepted, and that the shared ORDER
+  cancellation verdict uses the legacy signature below activation and the
+  committed payload at/above it (committed-only is valid above, not below),
+  with a missing target owner retryable in both;
 - `OrderSettlementAdmissionTest` proves a beacon referencing both an already
   settled order and a fresh one admits only the fresh order, an already resting
   order is never re-read or re-added, a spent order is not credited twice, a
@@ -486,7 +494,8 @@ could throw even though the trade itself was representable.
 - `PredictionEngineTest` proves an unfillable split refunds its collateral, a
   tied vote with equal voter stakes refunds every stake, and a market with a
   quorum finalizes its voted outcome even when first touched after the
-  auto-invalid deadline;
+  auto-invalid deadline, and a dispute split skips a committee member with no
+  payout destination while still paying the payable members;
 - `PredictionEventAuthenticationTest` proves a cancellation is accepted only
   when the target event's owner signed the committed payload (a tampered
   `dataSignature` does not change the decision, and the old uncommitted format
@@ -495,9 +504,10 @@ could throw even though the trade itself was representable.
   target, that a pre-activation cancellation and an uncommitted persisted
   cancellation do not acquire authority, that a missing confirmed cancellation
   body defers settlement retryably, that an unauthenticated create is rejected,
-  that malformed action JSON is vetoed before its funding is spent, and that
-  payout hashes commit to the contract id under activation while the legacy
-  hash is unchanged;
+  that malformed action JSON is vetoed before its funding is spent, that a
+  create naming a PQ committee member without a payout script is rejected, and
+  that payout hashes commit to the contract id under activation while the
+  legacy hash is unchanged;
 - `PredictionCancelDbTest` (PostgreSQL) drives the full beacon confirmation
   path: a correctly authorized cancellation and its funded split refund the
   owner, the virtual refund and the original funding outpoint are asserted

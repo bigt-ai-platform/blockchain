@@ -2,6 +2,7 @@ package net.bigtai.l1.order.order;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -123,19 +124,23 @@ class OrderValidationSupportTest {
         OrderValidationSupport support = new OrderValidationSupport(params, store);
         assertEquals(SolidityState.State.Success,
                 support.checkFullOrderCancel(committedBlock, 10, true).getState());
-        assertTrue(support.checkCommittedOrderCancel(committedBlock));
+        assertTrue(support.checkOrderCancelAuthorized(committedBlock, true));
+        assertTrue(support.checkOrderCancelAuthorized(committedBlock, false),
+                "the wallet block also carries the legacy signature");
 
-        // checkFull keeps the legacy acceptance boundary: committed-only
-        // authorization is a pre-confirm rule, not a replacement at all heights.
+        // Committed-only is the hardened rule: full validation no longer uses
+        // dataSignature, so this copy is valid above activation and has no
+        // legacy verdict below it.
         Transaction committedOnly = new Transaction(params);
         committedOnly.setDataClassName("OrderCancelInfo");
         committedOnly.setData(new OrderCancelInfo(target, key.getPubKey(), authorization.serialize()).toByteArray());
         Block committedOnlyBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
         committedOnlyBlock.addTransaction(committedOnly);
-        assertEquals(SolidityState.State.Invalid,
-                support.checkFullOrderCancel(committedOnlyBlock, 10, false).getState());
-        assertTrue(support.checkCommittedOrderCancel(committedOnlyBlock));
+        assertEquals(SolidityState.State.Success,
+                support.checkFullOrderCancel(committedOnlyBlock, 10, true).getState());
+        assertTrue(support.checkOrderCancelAuthorized(committedOnlyBlock, true));
+        assertFalse(support.checkOrderCancelAuthorized(committedOnlyBlock, false));
 
         Transaction legacy = new Transaction(params);
         legacy.setDataClassName("OrderCancelInfo");
@@ -147,8 +152,41 @@ class OrderValidationSupportTest {
 
         assertEquals(SolidityState.State.Success,
                 support.checkFullOrderCancel(legacyBlock, 10, true).getState());
-        assertFalse(support.checkCommittedOrderCancel(legacyBlock),
+        assertTrue(support.checkOrderCancelAuthorized(legacyBlock, false));
+        assertFalse(support.checkOrderCancelAuthorized(legacyBlock, true),
                 "the hardened rule requires the committed authorization");
+    }
+
+    @Test
+    void aMissingOrderOwnerIsRetryableInBothAuthorizationRules() throws Exception {
+        PQKey key = PQKey.createNew();
+        Sha256Hash target = Sha256Hash.of("missing-order-target".getBytes());
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getOrder(target, Sha256Hash.ZERO_HASH)).thenReturn(null);
+
+        var authorization = key.sign(OrderCancelInfo.authorizationHash(target));
+        Transaction committed = new Transaction(params);
+        committed.setDataClassName("OrderCancelInfo");
+        committed.setData(new OrderCancelInfo(target, key.getPubKey(), authorization.serialize()).toByteArray());
+        Block committedBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        committedBlock.addTransaction(committed);
+        OrderValidationSupport support = new OrderValidationSupport(params, store);
+
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> support.checkOrderCancelAuthorized(committedBlock, true));
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> support.checkOrderCancelAuthorized(committedBlock, false));
+
+        Transaction legacy = new Transaction(params);
+        legacy.setDataClassName("OrderCancelInfo");
+        legacy.setData(new OrderCancelInfo(target).toByteArray());
+        legacy.setDataSignature(key.sign(legacy.getHash()).serialize());
+        Block legacyBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        legacyBlock.addTransaction(legacy);
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> support.checkOrderCancelAuthorized(legacyBlock, false));
     }
 
     @Test

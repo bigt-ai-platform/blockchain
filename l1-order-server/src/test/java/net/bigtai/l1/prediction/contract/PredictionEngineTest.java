@@ -180,6 +180,24 @@ public class PredictionEngineTest {
     }
 
     @Test
+    public void disputeSlashSkipsCommitteeMembersWithoutAPayoutDestination() {
+        apply(createEvent("create"), 1);
+        apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+        apply(event("r1", R1, "resolve", "yes", 1001), 1001);
+        apply(event("r2", R2, "resolve", "yes", 1002), 1002);
+        assertTrue(PredictionState.PENDING.equals(state.status));
+
+        // R3 never submitted an event, so a PQ R3 has no script. Its share is
+        // burned; the two payable resolvers still receive theirs.
+        executor.applyEvent(state, cfg, burning("dispute", ALICE, "dispute", "no", 1050, COLL, "10"),
+                payouts, 1050, true, member -> !R3.equals(member));
+        assertEquals(new BigInteger("3"), payoutOf(R1, COLL));
+        assertEquals(new BigInteger("3"), payoutOf(R2, COLL));
+        assertEquals(BigInteger.ZERO, payoutOf(R3, COLL));
+        state.checkConservation(cfg);
+    }
+
+    @Test
     public void autoInvalidRedeemsCompleteSets() {
         apply(createEvent("create"), 1);
         apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);

@@ -22,9 +22,7 @@ import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
-import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.exception.BlockStoreException;
-import net.bigtai.exception.VerificationException.InsufficientSignaturesException;
 import net.bigtai.exception.VerificationException.InvalidOrderException;
 import net.bigtai.exception.VerificationException.InvalidTransactionDataException;
 import net.bigtai.exception.VerificationException.MalformedTransactionDataException;
@@ -254,59 +252,19 @@ public final class OrderValidationSupport {
         if (order == null) {
             return SolidityState.from(info.getBlockHash(), true);
         }
-        // checkFull keeps the historical signature rule at every height so an
-        // older validator and this one have the same acceptance boundary. The
-        // committed form is an ADDITIONAL hardened pre-confirm rule.
-        byte[] pubKey = order.getBeneficiaryPubKey();
-        byte[] data = tx.getHash().getBytes();
-        byte[] signature = block.getTransactions().get(0).getDataSignature();
-        if (signature != null && PQScriptUtils.verifyPQ(pubKey, signature, Sha256Hash.wrap(data))) {
-            return SolidityState.getSuccessState();
-        }
-        if (throwExceptions) throw new InsufficientSignaturesException();
-        return SolidityState.getFailState();
+        // Signature/authorization is decided by the shared matcher+pre-confirm
+        // verdict, which knows the activation height. Full validation therefore
+        // never depends on the uncommitted dataSignature.
+        return SolidityState.getSuccessState();
     }
 
     /**
-     * Hardened pre-confirm: the cancellation must carry the owner's
-     * authorization in the committed payload. A missing target order is left
-     * to the normal missing-predecessor path.
+     * The single ORDER cancellation authorization verdict. Below activation it
+     * verifies the historical tx-hash signature; above activation it verifies
+     * the committed payload. A missing target order is retryable in both.
      */
-    public boolean checkCommittedOrderCancel(Block block) throws BlockStoreException {
-        if (block == null || block.getTransactions().isEmpty()) {
-            return false;
-        }
-        Transaction tx = block.getTransactions().get(0);
-        if (tx.getData() == null) {
-            return false;
-        }
-        OrderCancelInfo info;
-        try {
-            info = new OrderCancelInfo().parse(tx.getData());
-        } catch (IOException e) {
-            return false;
-        }
-        if (info.getBlockHash() == null) {
-            return false;
-        }
-        OrderRecord order = store.getOrder(info.getBlockHash(), Sha256Hash.ZERO_HASH);
-        if (order == null) {
-            return true;
-        }
-        return committedCancelAuthorized(info, order);
-    }
-
-    private boolean committedCancelAuthorized(OrderCancelInfo info, OrderRecord order) {
-        byte[] signerPubKey = info.getSignerPubKey();
-        byte[] authorization = info.getAuthorization();
-        if (signerPubKey == null || authorization == null || order.getBeneficiaryPubKey() == null) {
-            return false;
-        }
-        if (!java.util.Arrays.equals(signerPubKey, order.getBeneficiaryPubKey())) {
-            return false;
-        }
-        return PQScriptUtils.verifyPQ(signerPubKey, authorization,
-                OrderCancelInfo.authorizationHash(info.getBlockHash()));
+    public boolean checkOrderCancelAuthorized(Block block, boolean hardened) throws BlockStoreException {
+        return net.bigtai.server.service.base.OrderCancelAuthorization.isAuthorized(block, store, hardened);
     }
 
     public SolidityState checkFormalOrderCancel(Block block, boolean throwExceptions) {
