@@ -1985,7 +1985,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	public void deleteMatchingEvents(String hash) throws BlockStoreException {
 
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(DELETE_MATCHING_EVENT_BY_HASH)) {
-			preparedStatement.setString(1, Utils.HEX.encode(hash.getBytes()));
+			// matching.txhash stores Transaction#getHashAsString() (already hex).
+			preparedStatement.setString(1, hash);
 			preparedStatement.executeUpdate();
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);

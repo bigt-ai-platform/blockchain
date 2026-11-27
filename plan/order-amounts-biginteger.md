@@ -322,8 +322,18 @@ could throw even though the trade itself was representable.
   rejected while one at or below it is accepted;
 - `OrderSettlementAdmissionTest` proves a beacon referencing both an already
   settled order and a fresh one admits only the fresh order, an already resting
-  order is never re-read or re-added, a spent order is not credited twice, and a
-  genuinely new order is admitted;
+  order is never re-read or re-added, a spent order is not credited twice, a
+  genuinely new order is admitted, a pre-confirm veto is not matched, the
+  persisted set is amended by a veto and rejects a truncated record;
+- `PredictionRollbackTest` proves unconfirmation unconfirms the result keyed by
+  beacon/contract and restores the predecessor only when this result spent it;
+- `OrderBeaconRestartDbTest` (PostgreSQL) is the acceptance sequence: confirm a
+  wide-value fill, close/reopen the store (all in-memory settlement context
+  lost), unconfirm, and reconfirm. It asserts the payout transaction hash, the
+  actual virtual payout UTXOs, the `matching` trade-event rows, the
+  restored/refilled order rows, and the prediction result plus predecessor
+  spend. It also pins that rollback deletes trade events by the exact hex tx
+  hash (the store used to double-encode it);
 - full validation rejects a zero offer independently of the fee/rounding path;
 - accepts `2^256-1` and rejects `2^256`, zero and negatives through the shared
   bound;
