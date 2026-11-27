@@ -77,18 +77,80 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	 */
 	private final Map<Sha256Hash, Set<Sha256Hash>> acceptedSettlementReferences = new ConcurrentHashMap<>();
 
-	/** Record the blocks this beacon actually accepts (excluding the beacon). */
+	private static final String SETTLEMENT_POS_SERVICE = "ordersettle";
+
+	/** Record the blocks this beacon accepts (excluding the beacon) in memory only. */
 	public void recordSettlementReferences(Sha256Hash beacon, Collection<Sha256Hash> references) {
-		acceptedSettlementReferences.put(beacon, Set.copyOf(references));
+		acceptedSettlementReferences.put(beacon, sortedReferences(references));
 	}
 
-	/** The accepted set, or {@code null} when no set was recorded for the beacon. */
+	/**
+	 * Record the accepted set in memory and persist it under the beacon hash,
+	 * so a rollback can recover the exact settlement decision after the
+	 * in-memory context is gone.
+	 */
+	public void recordSettlementReferences(Sha256Hash beacon, Collection<Sha256Hash> references,
+			BlockStoreInterface store) throws BlockStoreException {
+		Set<Sha256Hash> sorted = sortedReferences(references);
+		acceptedSettlementReferences.put(beacon, sorted);
+		if (store != null && networkParameters != null && networkParameters.orderSettlementChain()) {
+			store.savePosState(SETTLEMENT_POS_SERVICE, beacon.toString(), encodeReferences(sorted));
+		}
+	}
+
+	/** The accepted set, or {@code null} when none is recorded for the beacon. */
 	public Set<Sha256Hash> settlementReferences(Sha256Hash beacon) {
 		return acceptedSettlementReferences.get(beacon);
 	}
 
+	/**
+	 * The accepted set for a beacon, recovering the persisted decision when the
+	 * in-memory context is gone (rollback after confirmation).
+	 */
+	public Set<Sha256Hash> settlementReferences(Sha256Hash beacon, BlockStoreInterface store)
+			throws BlockStoreException {
+		Set<Sha256Hash> recorded = acceptedSettlementReferences.get(beacon);
+		if (recorded != null) {
+			return recorded;
+		}
+		if (store == null || networkParameters == null || !networkParameters.orderSettlementChain()) {
+			return null;
+		}
+		byte[] raw = store.getPosState(SETTLEMENT_POS_SERVICE, beacon.toString());
+		if (raw == null) {
+			return null;
+		}
+		Set<Sha256Hash> parsed = decodeReferences(raw);
+		acceptedSettlementReferences.put(beacon, parsed);
+		return parsed;
+	}
+
+	/** Drop the in-memory context; the persisted decision is kept for rollback. */
 	public void clearSettlementReferences(Sha256Hash beacon) {
 		acceptedSettlementReferences.remove(beacon);
+	}
+
+	private static Set<Sha256Hash> sortedReferences(Collection<Sha256Hash> references) {
+		java.util.TreeSet<Sha256Hash> sorted = new java.util.TreeSet<>(
+				java.util.Comparator.comparing(Sha256Hash::toString));
+		sorted.addAll(references);
+		return java.util.Collections.unmodifiableSet(new java.util.LinkedHashSet<>(sorted));
+	}
+
+	private static byte[] encodeReferences(Collection<Sha256Hash> references) {
+		java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(references.size() * 32);
+		for (Sha256Hash hash : references) {
+			out.writeBytes(hash.getBytes());
+		}
+		return out.toByteArray();
+	}
+
+	private static Set<Sha256Hash> decodeReferences(byte[] raw) {
+		java.util.LinkedHashSet<Sha256Hash> refs = new java.util.LinkedHashSet<>();
+		for (int offset = 0; offset + 32 <= raw.length; offset += 32) {
+			refs.add(Sha256Hash.wrap(java.util.Arrays.copyOfRange(raw, offset, offset + 32)));
+		}
+		return refs;
 	}
 
 	public ServiceBaseOrder(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
@@ -204,7 +266,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		// payout that was already written. A chain with no order book keeps the
 		// full reference set, exactly as before the L1 rule existed.
 		Set<Sha256Hash> collectedBlocks;
-		Set<Sha256Hash> recorded = settlementReferences(block.getHash());
+		Set<Sha256Hash> recorded = settlementReferences(block.getHash(), blockStore);
 		if (recorded != null) {
 			// Confirmation recorded the exact accepted set before any block was
 			// confirmed. Use it instead of recomputing against the mutated state.
@@ -340,6 +402,14 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			boolean moneyFormat, long policyLimit, boolean hardenedPayout, Set<Sha256Hash> liveOrderBlocks)
 			throws BlockStoreException {
 		for (Sha256Hash bHash : collectedBlocks) {
+			// The accepted set is recorded before per-block pre-confirm
+			// handlers run. A handler may veto a block in this pass (solid < 0)
+			// while leaving it unconfirmed; never match a block the chain just
+			// rejected.
+			net.bigtai.core.BlockEvaluation evaluation = blockStore.getBlockEvaluationsByhashs(bHash);
+			if (evaluation != null && evaluation.getSolid() < 0) {
+				continue;
+			}
 			BlockWrap b = getBlockWrap(bHash, blockStore);
 			if (b == null)
 				throw new MissingDependencyException();

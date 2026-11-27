@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -49,7 +50,11 @@ class OrderSettlementAdmissionTest {
         BlockWrap wrap;
 
         TestService() {
-            super(null, params, null, null);
+            this(params);
+        }
+
+        TestService(NetworkParameters parameters) {
+            super(null, parameters, null, null);
         }
 
         @Override
@@ -169,6 +174,34 @@ class OrderSettlementAdmissionTest {
     }
 
     @Test
+    void settlementReferencesArePersistedAndRecoveredForRollback() throws Exception {
+        NetworkParameters orderParams = new TestParams() {
+            @Override
+            public boolean orderSettlementChain() {
+                return true;
+            }
+        };
+        TestService service = new TestService(orderParams);
+        Sha256Hash beacon = Sha256Hash.of("rollback-beacon".getBytes());
+        Sha256Hash first = Sha256Hash.of("rollback-ref-1".getBytes());
+        Sha256Hash second = Sha256Hash.of("rollback-ref-2".getBytes());
+        java.util.Map<String, byte[]> pos = new java.util.HashMap<>();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        doAnswer(invocation -> {
+            pos.put(invocation.getArgument(0) + "/" + invocation.getArgument(1), invocation.getArgument(2));
+            return null;
+        }).when(store).savePosState(any(), any(), any());
+        when(store.getPosState(any(), any()))
+                .thenAnswer(invocation -> pos.get(invocation.getArgument(0) + "/" + invocation.getArgument(1)));
+
+        service.recordSettlementReferences(beacon, Set.of(first, second), store);
+        service.clearSettlementReferences(beacon);
+        assertNull(service.settlementReferences(beacon), "in-memory context is gone");
+        assertEquals(Set.of(first, second), service.settlementReferences(beacon, store),
+                "rollback recovers the persisted settlement decision");
+    }
+
+    @Test
     void settlementReferencesAreRecordedPerBeaconAndClearable() {
         TestService service = new TestService();
         Sha256Hash beacon = Sha256Hash.of("settlement-beacon".getBytes());
@@ -178,6 +211,21 @@ class OrderSettlementAdmissionTest {
         assertEquals(Set.of(ref), service.settlementReferences(beacon));
         service.clearSettlementReferences(beacon);
         assertNull(service.settlementReferences(beacon));
+    }
+
+    @Test
+    void aVetoedOrderBlockIsNotAdmitted() throws Exception {
+        Block block = orderOpenBlock();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockEvaluationsByhashs(block.getHash()))
+                .thenReturn(BlockEvaluation.build(block.getHash(), 0, -1, 0, 0, -1, false));
+
+        Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
+        Set<OrderRecord> toBeSpent = new HashSet<>();
+        collect(service(block), block, store, Set.of(), newOrders, toBeSpent);
+
+        assertTrue(newOrders.isEmpty(), "a block vetoed by its pre-confirm handler is not matched");
+        assertTrue(toBeSpent.isEmpty());
     }
 
     @Test

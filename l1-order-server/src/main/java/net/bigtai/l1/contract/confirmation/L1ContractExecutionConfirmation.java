@@ -198,7 +198,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
             // reference list could execute an event the selector deferred for
             // pending funding, or re-confirm an already-confirmed event and
             // overwrite the height that proves its funding.
-            Set<Sha256Hash> accepted = base.settlementReferences(blockWrap.getBlockHash());
+            Set<Sha256Hash> accepted = base.settlementReferences(blockWrap.getBlockHash(), store);
             if (accepted == null) {
                 accepted = new TreeSet<>(SettlementReferences.select(rewardInfo.getBlocks(), store, chainlength));
             }
@@ -210,7 +210,11 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT
                         || b.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
                     BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(h);
-                    if (evaluation != null && evaluation.isConfirmed()) {
+                    if (evaluation == null || evaluation.getSolid() < 0) {
+                        // Vetoed (or unreadable) event: it may not execute.
+                        continue;
+                    }
+                    if (evaluation.isConfirmed()) {
                         // Historical reward reference: its height must stay.
                         continue;
                     }
@@ -290,17 +294,31 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 store.beginDatabaseBatchWrite();
                 batch = true;
                 for (PendingPrediction p : pending) {
+                    // A result must not be applied if any event it depends on
+                    // was vetoed or was not accepted by this beacon. Skipping
+                    // only the reference would still write a position/payout
+                    // against an unaccepted event and spend its inputs.
+                    boolean applicable = true;
+                    for (Sha256Hash ref : p.result.getReferencedBlocks()) {
+                        BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(ref);
+                        if (evaluation == null || evaluation.getSolid() < 0) {
+                            applicable = false;
+                            break;
+                        }
+                        if (!evaluation.isConfirmed() && !acceptedSet.contains(ref)) {
+                            applicable = false;
+                            break;
+                        }
+                    }
+                    if (!applicable) {
+                        continue;
+                    }
                     for (Sha256Hash ref : p.result.getReferencedBlocks()) {
                         Block refBlock = base.getBlock(ref, store);
                         if (refBlock == null) continue;
                         BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(ref);
                         if (evaluation != null && evaluation.isConfirmed()) {
                             // Never rewrite a historical confirmation height.
-                            continue;
-                        }
-                        if (!acceptedSet.contains(ref)) {
-                            // The selector did not accept this event; do not
-                            // settle it through the prediction path.
                             continue;
                         }
                         confirmContractEventTransaction(base, refBlock, true, chainlength, store);
@@ -352,8 +370,9 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
     private void confirmContractEventTransaction(ServiceBaseConfirmation base, Block block, boolean confirm,
             long chainlength, BlockStoreInterface store) throws BlockStoreException {
         BlockEvaluation existing = store.getBlockEvaluationsByhashs(block.getHash());
-        if (existing != null && existing.isConfirmed()) {
-            // Already confirmed: preserve the original height.
+        if (existing != null && (existing.isConfirmed() || existing.getSolid() < 0)) {
+            // Already confirmed: preserve the original height. Vetoed: never
+            // spend/confirm its inputs through the prediction path.
             return;
         }
         store.updateBlockEvaluationConfirmed(block.getHash(), confirm);

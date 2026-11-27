@@ -488,20 +488,20 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			throw new VerificationException("conflicts exist between the current set of ");
 		}
 
-		// Otherwise, all predecessors exist and were at least
-		// solid > 0, so we should be able to confirm everything
-		t = System.currentTimeMillis();
-		solidifyBlock(newChainlengthBlock, solidityState, true, store);
-		perfSolidifyBlockMs = System.currentTimeMillis() - t;
-
-		// The accepted set is what this beacon actually confirms. Record it so
-		// order matching, virtual payout generation and prediction execution
-		// consume exactly this set instead of re-reading the full reference
-		// list after confirmation has mutated funding heights.
+		// Derive the settlement decision ONCE, before solidification can
+		// materialise virtual payout outputs. The conflict check above may have
+		// removed a reference; virtual generation and confirmation must both
+		// see the final accepted set, not two independent selections.
 		Set<Sha256Hash> acceptedReferences = allApprovedNewBlocks.stream().map(BlockWrap::getBlockHash)
 				.filter(h -> !h.equals(newChainlengthBlock.getHash())).collect(Collectors.toSet());
-		recordSettlementReferences(newChainlengthBlock.getHash(), acceptedReferences);
+		recordSettlementReferences(newChainlengthBlock.getHash(), acceptedReferences, store);
 		try {
+			// Otherwise, all predecessors exist and were at least
+			// solid > 0, so we should be able to confirm everything
+			t = System.currentTimeMillis();
+			solidifyBlock(newChainlengthBlock, solidityState, true, store);
+			perfSolidifyBlockMs = System.currentTimeMillis() - t;
+
 			confirmBlocksSorted(store, chainlength, allApprovedNewBlocks, new HashSet<>());
 		} finally {
 			clearSettlementReferences(newChainlengthBlock.getHash());
@@ -1149,8 +1149,15 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			}
 		}
 		// Disconnect each block in the previous best chain that is no
-		// longer in the new best chain from last to begin
-		oldBlocks.sort(Comparator.comparingLong((Block w) -> w.getHeight()));
+		// longer in the new best chain. On an ORDER chain unwind from the
+		// newest beacon first: a later order settlement is undone before the
+		// funding transfer it depends on. (The persisted settlement set also
+		// makes each beacon's rollback independent of that order.)
+		if (networkParameters.orderSettlementChain()) {
+			oldBlocks.sort(Comparator.comparingLong((Block w) -> w.getHeight()).reversed());
+		} else {
+			oldBlocks.sort(Comparator.comparingLong((Block w) -> w.getHeight()));
+		}
 		fireReconnectHook("unwind-start");
 		for (Block oldBlock : oldBlocks) {
 			// Sanity check:

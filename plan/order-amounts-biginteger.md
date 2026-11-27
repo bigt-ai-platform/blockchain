@@ -139,14 +139,25 @@ which ordinary L0 blocks confirm. `SettlementReferences.select` is called by
 `ServiceBaseOrder` (what the matcher and virtual payout generation see), with
 the same effective beacon chainlength.
 
-Confirmation records the **final accepted set** for the beacon
-(`recordSettlementReferences`) before any block is confirmed and clears it
-afterwards. The matcher uses that recorded set when present; so does prediction
-execution (`L1ContractExecutionConfirmation`), instead of reading the beacon's
-full reference list. A contract/prediction event that the selector deferred is
-therefore not executed, and a historical event is not re-confirmed: the
-prediction path skips already-confirmed events so their funding height stays
-intact. A missing block row throws
+Confirmation derives and records the **final accepted set** before
+solidification can materialise virtual payout outputs, and uses the same set for
+`confirmBlocksSorted`. Virtual payout generation and order matching therefore
+cannot run a second, divergent selection after the conflict check removed a
+reference. The set is persisted per beacon in `pos_state`
+(`recordSettlementReferences`), so a rollback after the in-memory context is
+gone recovers the original decision instead of recomputing against mutated
+funding heights. On an ORDER chain the reorg unwind also processes the newest
+beacon first, undoing a later settlement before the funding it depends on.
+
+The recorded set is the candidate accepted before per-block pre-confirm
+handlers run. Both consumers therefore re-check the post-veto state: the matcher
+skips any block with `solid < 0`, and prediction execution skips vetoed events
+and refuses to apply a result that references a vetoed or unaccepted event (so
+its inputs are not spent and no position/payout is written). Prediction also
+skips already-confirmed events, preserving their original funding height.
+
+A contract/prediction event that the selector deferred is therefore not
+executed, and a historical event is not re-confirmed. A missing block row throws
 `MissingDependencyException` (retry the beacon) instead of re-ranking.
 
 Confirmation can still drop a block already confirmed by an earlier reward after
