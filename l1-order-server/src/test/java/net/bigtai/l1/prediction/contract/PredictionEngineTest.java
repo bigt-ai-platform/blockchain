@@ -128,6 +128,47 @@ public class PredictionEngineTest {
     }
 
     @Test
+    public void unequalMergeIsRefusedAndAllBurnedTokensAreRefunded() {
+        apply(createEvent("create"), 1);
+        apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
+        assertEquals(new BigInteger("900"), state.vault(YES));
+        assertEquals(new BigInteger("900"), state.vault(NO));
+        assertEquals(new BigInteger("100"), state.vaultCollateral);
+
+        // 10 YES + 7 NO is not a complete set: no 7-collateral payout and no
+        // 3 YES silently consumed.
+        Event m = burning("merge-unequal", BOB, "merge", "", 3, YES, "10");
+        burn(m, NO, "7");
+        apply(m, 3);
+        assertEquals(new BigInteger("900"), state.vault(YES));
+        assertEquals(new BigInteger("900"), state.vault(NO));
+        assertEquals(new BigInteger("100"), state.vaultCollateral);
+        assertEquals(new BigInteger("110"), payoutOf(BOB, YES));
+        assertEquals(new BigInteger("107"), payoutOf(BOB, NO));
+        assertEquals(BigInteger.ZERO, payoutOf(BOB, COLL));
+        state.checkConservation(cfg);
+    }
+
+    @Test
+    public void unequalMergeBelowActivationKeepsHistoricalMinimum() {
+        PredictionState legacy = PredictionState.fresh();
+        TreeMap<String, TreeMap<String, BigInteger>> legacyPayouts = new TreeMap<>();
+        executor.applyEvent(legacy, cfg, createEvent("legacy-create"), legacyPayouts, 1, false, d -> true);
+        executor.applyEvent(legacy, cfg, burning("legacy-split", BOB, "split", "", 2, COLL, "100"),
+                legacyPayouts, 2, false, d -> true);
+
+        Event m = burning("legacy-merge", BOB, "merge", "", 3, YES, "10");
+        burn(m, NO, "7");
+        executor.applyEvent(legacy, cfg, m, legacyPayouts, 3, false, d -> true);
+        // Pre-activation replay retains the old min(YES,NO) result.
+        assertEquals(new BigInteger("7"),
+                legacyPayouts.getOrDefault(BOB, new TreeMap<>()).getOrDefault(COLL, BigInteger.ZERO));
+        assertEquals(new BigInteger("907"), legacy.vault(YES));
+        assertEquals(new BigInteger("907"), legacy.vault(NO));
+        legacy.checkConservation(cfg);
+    }
+
+    @Test
     public void resolveQuorumFinalizesAndRedeemPaysWinner() {
         apply(createEvent("create"), 1);
         apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);
@@ -271,11 +312,15 @@ public class PredictionEngineTest {
         assertEquals(new BigInteger("40"), payoutOf(BOB, COLL));
         state.checkConservation(cfg);
 
-        // unmatched remainder: min(YES, NO) only
+        // unmatched remainder: an unequal set is refused, both token burns are
+        // returned, and no collateral is minted.
         Event r2 = burning("redeem2", ALICE, "redeem", "", 1502, YES, "25");
         burn(r2, NO, "15");
         apply(r2, 1502);
-        assertEquals(new BigInteger("15"), payoutOf(ALICE, COLL));
+        assertEquals(BigInteger.ZERO, payoutOf(ALICE, COLL));
+        assertEquals(new BigInteger("25"), payoutOf(ALICE, YES));
+        assertEquals(new BigInteger("15"), payoutOf(ALICE, NO));
+        assertEquals(new BigInteger("40"), state.redeemed(YES));
         state.checkConservation(cfg);
     }
 
@@ -485,12 +530,16 @@ public class PredictionEngineTest {
         assertEquals(new BigInteger("25"), payoutOf(BOB, COLL));
         state.checkConservation(multiCfg);
 
-        // an incomplete set yields only the minimum leg
+        // an incomplete set is refused: no minimum-leg payout, every burned
+        // leg is returned instead of being silently consumed
         Event r2 = burning("mredeem2", ALICE, "redeem", "", 1502, YES, "10");
         burn(r2, A, "6");
         burn(r2, B, "4");
         applyMulti(r2, 1502);
-        assertEquals(new BigInteger("4"), payoutOf(ALICE, COLL));
+        assertEquals(BigInteger.ZERO, payoutOf(ALICE, COLL));
+        assertEquals(new BigInteger("10"), payoutOf(ALICE, YES));
+        assertEquals(new BigInteger("6"), payoutOf(ALICE, A));
+        assertEquals(new BigInteger("4"), payoutOf(ALICE, B));
         state.checkConservation(multiCfg);
     }
 

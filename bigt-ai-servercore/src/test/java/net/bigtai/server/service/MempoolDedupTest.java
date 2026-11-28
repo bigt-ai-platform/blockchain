@@ -148,11 +148,13 @@ public class MempoolDedupTest {
         MempoolService mempool = new MempoolService();
         Transaction tx = newTx();
         // Sealed in a live block (BATCHED, not dropped): must be refused.
-        mempool.reSubmit(tx, statusStore(TransactionStatus.BATCHED));
+        assertFalse(mempool.reSubmit(tx, statusStore(TransactionStatus.BATCHED)),
+                "a refused re-admission must report failure so callers do not relabel it MEMPOOL");
         assertEquals(0, mempool.size());
         assertTrue(mempool.getPending().isEmpty());
         // Dropped by a reorg: recovery must re-admit.
-        mempool.reSubmit(tx, statusStore(TransactionStatus.DROPPED));
+        assertTrue(mempool.reSubmit(tx, statusStore(TransactionStatus.DROPPED)),
+                "an accepted re-admission reports success");
         assertEquals(1, mempool.size());
         assertEquals(tx.getHash(), mempool.getPending().get(0).getHash());
     }

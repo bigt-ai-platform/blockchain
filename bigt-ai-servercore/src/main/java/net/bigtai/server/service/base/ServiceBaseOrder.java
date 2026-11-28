@@ -345,7 +345,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			toBeSpentOrders.add(OrderRecord.cloneOrderRecord(r));
 		}
 		collectOrdersWithCancel(block, collectedBlocks, cancels, sortedNewOrders, toBeSpentOrders, blockStore,
-				moneyFormat, policyLimit, hardenedPayout, remainingOrders.keySet());
+				moneyFormat, policyLimit, hardenedPayout, remainingOrders.keySet(), beaconChainlength);
 		// sort order for execute in deterministic randomness
 		Map<Sha256Hash, OrderRecord> sortedOldOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
@@ -439,8 +439,11 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 	protected void collectOrdersWithCancel(Block block, Set<Sha256Hash> collectedBlocks, List<OrderCancelInfo> cancels,
 			Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpentOrders, BlockStoreInterface blockStore,
-			boolean moneyFormat, long policyLimit, boolean hardenedPayout, Set<Sha256Hash> liveOrderBlocks)
+			boolean moneyFormat, long policyLimit, boolean hardenedPayout, Set<Sha256Hash> liveOrderBlocks,
+			long beaconChainlength)
 			throws BlockStoreException {
+		final boolean singletonOrderActions = networkParameters.orderSettlementChain()
+				&& networkParameters.isHardeningActive(beaconChainlength);
 		for (Sha256Hash bHash : collectedBlocks) {
 			// The accepted set is recorded before per-block pre-confirm
 			// handlers run. A handler may veto a block in this pass (solid < 0)
@@ -453,6 +456,16 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			BlockWrap b = getBlockWrap(bHash, blockStore);
 			if (b == null)
 				throw new MissingDependencyException();
+			if (singletonOrderActions
+					&& (b.getBlock().getBlockType() == BlockType.BLOCKTYPE_ORDER_OPEN
+							|| b.getBlock().getBlockType() == BlockType.BLOCKTYPE_ORDER_CANCEL)
+					&& b.getBlock().getTransactions().size() != 1) {
+				// Confirmation's hardened pre-check vetoes this block. Never let
+				// the matcher read tx zero and write a fill/refund before that
+				// veto, especially when the block was admitted below activation
+				// and settles now.
+				continue;
+			}
 			if (b.getBlock().getBlockType() == BlockType.BLOCKTYPE_ORDER_OPEN) {
 				// A previously settled order must never be processed as new.
 				// Confirmation may remove an already-confirmed block after its

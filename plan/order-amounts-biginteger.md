@@ -531,7 +531,9 @@ could throw even though the trade itself was representable.
 - `PredictionEngineTest` proves an unfillable split refunds its collateral, a
   tied vote with equal voter stakes refunds every stake, a market with a quorum
   finalizes its voted outcome even when first touched after the auto-invalid
-  deadline, a two-of-three PQ resolver committee reaches PENDING while paying
+  deadline, an unequal merge or invalid-market redemption is refused and every
+  burned outcome token is returned instead of silently paying only the minimum,
+  a two-of-three PQ resolver committee reaches PENDING while paying
   its configured payout addresses, a pre-activation replay ignores the
   configured payout mapping and keeps the resolver identity as the payout key,
   and a dispute split skips a committee member with no payout destination;
@@ -547,15 +549,80 @@ could throw even though the trade itself was representable.
   create naming a PQ committee member without a payout script is rejected, a
   PQ resolver identity with a configured payout destination is admitted, the
   committee payout recovery uses that destination, a missing historical body
-  or predecessor is retryable rather than "no destination", a P2SH payout
-  address is rejected while P2PKH produces the configured script, and payout
-  hashes commit to the contract id under activation while the legacy hash is
-  unchanged;
+  or predecessor is retryable rather than "no destination", a pruned spent
+  signing output is retryable instead of an unpayable destination, a configured
+  Base58 P2PKH destination is paid without walking history, a committee payout
+  is recovered from the persistent contract-event index using the event block's
+  canonical confirmed evaluation (not the event-row flag, which prediction
+  confirmation leaves false), the never-active member's negative result is only
+  authoritative after a completed scan, a different starting checkpoint does
+  not reuse it, a rolled-back event is no longer canonical evidence, a P2SH
+  payout address is rejected while P2PKH produces the configured script, and
+  payout hashes commit to the contract id under activation while the legacy
+  hash is unchanged; multi-transaction prediction blocks are rejected;
+- `OrderValidationSupportTest` rejects multi-transaction ORDER_OPEN and
+  ORDER_CANCEL blocks, which otherwise validate tx zero but connect only one
+  order;
+- `OrderSettlementAdmissionTest` proves the matcher applies the same
+  singleton/activation shape check before selecting an order, so a block that
+  crossed activation writes no fill or refund;
+- Full and formal handler contexts now receive the block's authoritative reward
+  chainlength when it is known locally; when it is not, the height-dependent
+  singleton decision is deferred to hardened pre-confirm instead of guessing
+  from DAG height;
+- `OrderBeaconRestartDbTest` also proves the persisted payout outpoint is absent
+  for that vetoed multi-transaction order block;
+- `BlockSaveServiceBatchShapeTest` drains two ORDER_OPEN and two prediction
+  events through `batchBlocksFromMempool` and proves each action is emitted in
+  its own block, so batching can no longer combine different beneficiaries. It
+  also exercises persisted `BatchBlock` rows and proves their type and funding
+  outpoint survive, while an L0 parameter set keeps the historical consolidated
+  composition. A failed singleton save retains the original row so the next
+  consolidation pass still sees the action;
+- `BlockServiceSingleQueueTest` proves an ORDER submission enters only the
+  durable persisted batch queue, so it survives a restart and does not depend
+  on the independently configurable micro-batcher; L0 keeps its historical
+  mempool+persisted path;
+- `OrderBeaconRestartDbTest` (PostgreSQL) proves an owned branch adoption that
+  unwinds the old ORDER beacon and then fails to reconnect its winner aborts
+  the batch: the order spend/spender, the trade ticker and the confirmed head
+  are all restored, so a retry does not start from a partially unwound chain.
+  The same failure inside an already-owned batch (the connect path, whose
+  `saveChainConnected` owner aborts) restores the same state. A missing DAG
+  parent is also covered: it must report `DEFERRED` (not an adoption), leave
+  the head, order spend and ticker untouched, and skip abandoned-branch
+  checkpoint cleanup. The new outcome-aware checkpoint cleanup is ORDER-only;
+  L0 keeps its historical reconcile/connect behaviour. A connect-path
+  reconnect abort is translated to `MissingDependencyException` when the winner
+  is still valid, so `processChainConnected` retains it, and to a quarantining
+  non-retryable failure when an invalid block was identified. A readable
+  referenced block whose own prerequisite is missing is covered explicitly: it
+  must restore the old head and remain retryable, never reach
+  `ghost.rejectBlock`; this retry classification is ORDER-only and L0 keeps its
+  historical boundary. The failed-reconnect case also proves that transactions
+  from the abandoned branch are not re-submitted to the pending pool until an
+  adoption commits, and same-slot/same-height supersession uses the same
+  post-commit deferral. Re-admission now reports whether it was admitted, so a
+  transaction already sealed on the winning branch is not relabelled MEMPOOL;
+- `AnchorWatcherService` now distinguishes an observed L0 anchor from an
+  adopted one: on ORDER chains it uses the outcome-aware owned adoption path,
+  checks the confirmed reward hash at the anchor chainlength, and saves/advances
+  the anchor height only after that hash is canonical. A deferred, missing-head,
+  failed reconnect, or same-height sibling leaves the anchor unsaved so the next
+  watcher pass retries. The watcher also always polls L0 for newer anchors even
+  when the saved anchor height is at/above the local tip, and its fetch floor is
+  the latest CONFIRMED row (never a locally observed/posted row). After
+  adoption the revalidated L0 record is upserted by (chain,height), replacing a
+  local same-height row even when its hash differs;
 - `PredictionCancelDbTest` (PostgreSQL) drives the full beacon confirmation
   path: a correctly authorized cancellation and its funded split refund the
   owner, the virtual refund and the original funding outpoint are asserted
   before rollback, after rollback (refund unconfirmed, funding restored) and
-  after replay (same payout hash, both spend states restored); a second case
+  after replay (same payout hash, both spend states restored). It also connects
+  the event through the real event index, confirms it through prediction
+  confirmation (leaving the event-row confirmed flag false) and proves payout
+  recovery resolves it from the block's canonical evaluation, while rollback
+  makes it non-canonical; a second case
   settles the cancellation in beacon N and the target in beacon N+1, proving
   the persisted cancellation still suppresses a create that would otherwise
   initialize the market; a third cancels a create whose beneficiary did not

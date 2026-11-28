@@ -90,21 +90,23 @@ public class AnchorWatcherService {
             Sha256Hash latestConfirmedReward = cacheBlockService.getMaxConfirmedReward(store).getBlockHash();
             long localHeight = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
 
-            AnchorRecord latestLocalAnchor = store.getLatestAnchorByChainId(networkParameters.getChainId());
-            long anchoredHeight = (latestLocalAnchor != null) ? latestLocalAnchor.getL1Height() : -1;
+            AnchorRecord latestConfirmedAnchor = store
+                    .getLatestConfirmedAnchorByChainId(networkParameters.getChainId());
+            // Only L0-confirmed/adopted rows set the remote fetch floor. A
+            // locally observed/posted row (confirmed=false) must never hide the
+            // L0-confirmed sibling at the same height.
+            long fetchFromHeight = latestConfirmedAnchor != null ? latestConfirmedAnchor.getL1Height() : 0L;
 
-            if (anchoredHeight >= localHeight) {
-                return;
-            }
+            // Do NOT stop when the saved anchor height is at/above the local
+            // tip: a node stalled at its last adopted anchor must still see a
+            // newer L0 anchor. The canonical-hash check below decides whether
+            // each fetched anchor is already covered.
 
-            List<AnchorRecord> l0Anchors = fetchAnchorsFromL0(l0Urls, anchoredHeight + 1);
+            List<AnchorRecord> l0Anchors = fetchConfirmedAnchorsFromL0(l0Urls, fetchFromHeight);
             for (AnchorRecord l0Anchor : l0Anchors) {
-                if (!l0Anchor.isConfirmed()) {
-                    continue;
-                }
-                if (l0Anchor.getL1Height() <= anchoredHeight) {
-                    continue;
-                }
+                // Re-check even the fetch-floor height: a legacy confirmed row
+                // may not have been adopted, and a sibling at that height can
+                // still be the canonical L0 anchor.
                 // Do not trust remote records blindly: revalidate the
                 // signature, SPV proof and burn before persisting.
                 if (!anchorService.revalidateAnchorRecord(l0Anchor)) {
@@ -115,12 +117,16 @@ public class AnchorWatcherService {
                 logger.info("Found L0-confirmed anchor for chain {} at height {} (local: {})",
                         l0Anchor.getChainId(), l0Anchor.getL1Height(), localHeight);
 
-                store.saveAnchor(l0Anchor);
-                anchoredHeight = l0Anchor.getL1Height();
-
-                if (l0Anchor.getL1Height() > localHeight) {
-                    reorgToAnchoredTip(l0Anchor, store);
+                if (!anchorIsCanonical(l0Anchor, store)) {
+                    if (!reorgToAnchoredTip(l0Anchor, store)) {
+                        // Observed but not adopted. Do NOT save/advance the anchor:
+                        // the next pass must retry the same tip.
+                        logger.warn("Anchor at height {} observed but not adopted yet; will retry",
+                                l0Anchor.getL1Height());
+                        continue;
+                    }
                 }
+                store.upsertAnchor(l0Anchor);
             }
         } catch (Exception e) {
             logger.warn("Anchor watcher failed", e);
@@ -135,6 +141,38 @@ public class AnchorWatcherService {
         }
     }
 
+    /**
+     * Fetch confirmed L0 anchors across pages. The L0 query applies its limit
+     * before confirmation is known, so a page full of unconfirmed rows must not
+     * hide a later confirmed anchor forever.
+     */
+    private List<AnchorRecord> fetchConfirmedAnchorsFromL0(java.util.List<String> l0Urls, long sinceHeight)
+            throws Exception {
+        final int maxPages = 20;
+        List<AnchorRecord> confirmed = new java.util.ArrayList<>();
+        long from = sinceHeight;
+        for (int page = 0; page < maxPages; page++) {
+            List<AnchorRecord> rows = fetchAnchorsFromL0(l0Urls, from);
+            if (rows.isEmpty()) {
+                break;
+            }
+            long maxHeight = from;
+            for (AnchorRecord row : rows) {
+                if (row.getL1Height() > maxHeight) {
+                    maxHeight = row.getL1Height();
+                }
+                if (row.isConfirmed()) {
+                    confirmed.add(row);
+                }
+            }
+            if (rows.size() < 100) {
+                break;
+            }
+            from = maxHeight + 1;
+        }
+        return confirmed;
+    }
+
     private List<AnchorRecord> fetchAnchorsFromL0(java.util.List<String> l0Urls, long sinceHeight) throws Exception {
         java.util.HashMap<String, Object> params = new java.util.HashMap<>();
         params.put("chainId", networkParameters.getChainId());
@@ -146,7 +184,7 @@ public class AnchorWatcherService {
         return jsonmapper.readValue(resp, new TypeReference<List<AnchorRecord>>() {});
     }
 
-    private void reorgToAnchoredTip(AnchorRecord anchor, BlockStoreInterface store) throws Exception {
+    private boolean reorgToAnchoredTip(AnchorRecord anchor, BlockStoreInterface store) throws Exception {
         logger.info("Reorging L1 to follow L0-anchored tip at height {}", anchor.getL1Height());
 
         ServiceBaseConnect connect = new ServiceBaseConnect(serverConfiguration, networkParameters,
@@ -158,12 +196,10 @@ public class AnchorWatcherService {
         if (anchoredHead == null) {
             logger.warn("Anchored head block {} not found locally, need to sync from peers",
                     anchor.getL1RewardHeadHash());
-            return;
+            return false;
         }
-
-        Block currentHead = store.get(cacheBlockService.getMaxConfirmedReward(store).getBlockHash());
-        if (currentHead.getHeight() >= anchor.getL1Height()) {
-            return;
+        if (anchorIsCanonical(anchor, store)) {
+            return true;
         }
 
         // FINALITY: the L0-anchored branch may only replace the L1 head if it
@@ -178,11 +214,50 @@ public class AnchorWatcherService {
                     && !casperService.descendsFrom(anchoredHead.getHash(), finalized.getBlockHash(), store)) {
                 logger.warn("Reorg refused: anchored tip {} does not descend from finalized checkpoint epoch {}",
                         anchor.getL1RewardHeadHash(), finalized.getEpoch());
-                return;
+                return false;
             }
         }
 
-        verifyReward.handleNewBestChain(anchoredHead, store);
+        if (!networkParameters.orderSettlementChain()) {
+            // L0 keeps its historical anchor-reorg call.
+            verifyReward.handleNewBestChain(anchoredHead, store);
+            if (!anchorIsCanonical(anchor, store)) {
+                logger.warn("Anchor at height {} was not adopted as the canonical reward hash",
+                        anchor.getL1Height());
+                return false;
+            }
+            logger.info("Reorg complete: L1 now following anchored tip at height {}", anchor.getL1Height());
+            return true;
+        }
+        try {
+            ServiceVerifyReward.ReorgOutcome outcome = net.bigtai.store.BlockStoreService
+                    .adoptBranchInOwnedBatch(store, networkParameters, verifyReward, anchoredHead, null);
+            if (outcome == null || !outcome.adopted()) {
+                logger.warn("Anchored tip {} was observed but not adopted (deferred); will retry",
+                        anchor.getL1RewardHeadHash());
+                return false;
+            }
+        } catch (net.bigtai.store.BlockStoreService.ReorgAbortedException e) {
+            // The owned batch already aborted. Do not save/advance the anchor.
+            logger.warn("Anchored reorg failed after unwind; will retry: {}", e.getMessage());
+            return false;
+        }
+        if (!anchorIsCanonical(anchor, store)) {
+            logger.warn("Adoption did not make anchored tip {} canonical at height {}; will retry",
+                    anchor.getL1RewardHeadHash(), anchor.getL1Height());
+            return false;
+        }
         logger.info("Reorg complete: L1 now following anchored tip at height {}", anchor.getL1Height());
+        return true;
+    }
+
+    /**
+     * The anchor is only covered when the CONFIRMED reward hash at its reward
+     * chainlength equals the anchored L1 head. A DAG-height comparison or a
+     * same-height sibling is not proof of branch adoption.
+     */
+    private boolean anchorIsCanonical(AnchorRecord anchor, BlockStoreInterface store) throws Exception {
+        net.bigtai.core.TXReward canonical = store.getRewardConfirmedAtHeight(anchor.getL1Height());
+        return canonical != null && anchor.getL1RewardHeadHash().equals(canonical.getBlockHash());
     }
 }

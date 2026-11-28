@@ -27,6 +27,14 @@ public interface ContractBlockStore extends BlockStoreInterface {
 
     List<ContractEventRecord> getContractEvents(Sha256Hash blockhash) throws BlockStoreException;
 
+    /**
+     * Every event row for one contract token, in deterministic block-hash
+     * order. Uses the contractevent index directly instead of walking the
+     * contract's checkpoint chain, so resolving a payout destination is bounded
+     * by the number of events, not by the number of checkpoints.
+     */
+    List<ContractEventRecord> getContractEventsByToken(String contracttokenid) throws BlockStoreException;
+
     void updateContractEventSpent(Collection<ContractEventRecord> records) throws BlockStoreException;
 
     void updateContractEventBlockhash(Sha256Hash blockhash, Sha256Hash collectinghash, boolean confirm,

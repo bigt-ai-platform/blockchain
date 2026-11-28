@@ -13,6 +13,8 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigInteger;
@@ -29,6 +31,7 @@ import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
 import net.bigtai.core.ContractEventCancelInfo;
 import net.bigtai.core.ContractEventInfo;
+import net.bigtai.core.ContractEventRecord;
 import net.bigtai.core.ContractExecutionResult;
 import net.bigtai.core.KeyValue;
 import net.bigtai.core.PQKey;
@@ -547,6 +550,33 @@ class PredictionEventAuthenticationTest {
     }
 
     @Test
+    void predictionEventBlocksMustContainExactlyOneTransaction() {
+        Block block = block(BlockType.BLOCKTYPE_CONTRACT_EVENT, new Transaction(params), new Transaction(params));
+        PredictionContractEventHandler handler = new PredictionContractEventHandler();
+        assertThrows(net.bigtai.exception.VerificationException.InvalidTransactionDataException.class,
+                () -> handler.checkFull(SolidityContext.builder().block(block).throwExceptions(true).build()),
+                "multiple prediction actions in one block would attribute every burn to tx zero's beneficiary");
+    }
+
+    @Test
+    void predictionCancellationBlocksMustContainOneTransaction() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Block block = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+                cancelTransaction(owner, Sha256Hash.of("cancel-target-a".getBytes(StandardCharsets.UTF_8))),
+                cancelTransaction(owner, Sha256Hash.of("cancel-target-b".getBytes(StandardCharsets.UTF_8))));
+        PredictionContractEventCancelHandler handler = new PredictionContractEventCancelHandler();
+        assertThrows(net.bigtai.exception.VerificationException.InvalidTransactionDataException.class,
+                () -> handler.checkFull(SolidityContext.builder().block(block).chainlength(10)
+                        .throwExceptions(true).build()),
+                "two cancellations in one block would suppress only tx zero's target");
+        ServiceBase base = mock(ServiceBase.class);
+        when(base.getNetworkParameters()).thenReturn(params);
+        assertFalse(handler.checkPreConfirm(SolidityContext.builder().block(block)
+                .store(mock(BlockStoreInterface.class)).base(base).chainlength(10).build()),
+                "confirmation must reject a multi-cancellation block before any target is suppressed");
+    }
+
+    @Test
     void missingPayoutHistoryIsRetryableNotAnAbsentDestination() throws Exception {
         Sha256Hash resultKey = Sha256Hash.of("payout-history-result".getBytes(StandardCharsets.UTF_8));
         Sha256Hash eventHash = Sha256Hash.of("payout-history-event".getBytes(StandardCharsets.UTF_8));
@@ -600,25 +630,145 @@ class PredictionEventAuthenticationTest {
     }
 
     @Test
-    void committeePayoutRecoveryUsesTheConfiguredDestination() throws Exception {
-        PredictionConfig c = new PredictionConfig("contract-recover", new BigInteger("1000"), "aa", "bb", "cc",
-                "q?", 1000, 100, 500, BigInteger.TEN, List.of("pq-r1", "pq-r2", "pq-r3"), 2, false,
-                BigInteger.TEN, 60, java.util.Map.of("pq-r1", "pay-1", "pq-r2", "pay-2", "pq-r3", "pay-3"));
-        PredictionContractExecutor recovering = new PredictionContractExecutor() {
-            @Override
-            byte[] recoverPayoutScript(BlockStoreInterface store, Contractresult prev, String beneficiary,
-                    NetworkParameters params) {
-                return "pay-3".equals(beneficiary) ? new byte[] { (byte) 0x51 } : null;
-            }
-        };
-        TreeMap<String, byte[]> scripts = new TreeMap<>();
-        PredictionState state = PredictionState.fresh();
-        recovering.recoverCommitteePayoutScripts(state, c, scripts, mock(BlockStoreInterface.class),
-                Contractresult.firstContractresult(), params);
+    void configuredBase58DestinationIsUsedWithoutWalkingHistory() throws Exception {
+        Block beacon = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        Sha256Hash checkpoint = Sha256Hash.of("payout-checkpoint".getBytes(StandardCharsets.UTF_8));
+        ContractExecutionResult exec = new ContractExecutionResult("contract", Sha256Hash.ZERO_HASH,
+                new Transaction(params), Sha256Hash.ZERO_HASH, java.util.Set.of(), java.util.Set.of(), 0L, null,
+                java.util.Set.of(), 5);
+        Contractresult prev = new Contractresult(checkpoint, true, false, Sha256Hash.ZERO_HASH, null,
+                exec.toByteArray(), "contract", 5, 5, 0);
+        when(store.getContractresult(any(Sha256Hash.class))).thenThrow(
+                new net.bigtai.exception.VerificationException.MissingDependencyException(
+                        "a configured P2PKH destination must not require history"));
 
-        assertArrayEquals(new byte[] { (byte) 0x51 }, scripts.get("pay-3"),
-                "the resolver identity's configured payout destination is recovered");
-        assertTrue(state.payoutScripts.containsKey("pay-3"));
+        String p2pkh = new net.bigtai.core.ECKey().toAddress(params).toBase58();
+        TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
+        TreeMap<String, BigInteger> byToken = new TreeMap<>();
+        byToken.put("aa", BigInteger.TEN);
+        payouts.put(p2pkh, byToken);
+        Transaction tx = executor.createPayoutTransaction(params, beacon, payouts, new TreeMap<>(), true, store,
+                prev, "contract", PredictionState.fresh());
+        assertEquals(1, tx.getOutputs().size(),
+                "the self-describing Base58 destination is paid without a history scan");
+    }
+
+    @Test
+    void prunedSpentOutputDefersPayoutRecoveryInsteadOfBurning() throws Exception {
+        PQKey resolver = PQKey.createNew();
+        Sha256Hash fundingTx = Sha256Hash.of("resolver-funding".getBytes(StandardCharsets.UTF_8));
+        Script fundingScript = ScriptBuilder.createOutputScript(resolver);
+        String beneficiary = resolver.toAddressString(params);
+        ContractEventInfo info = new ContractEventInfo("contract", BigInteger.TEN, "aa", beneficiary, null, null,
+                "{\"action\":\"resolve\"}");
+        Block event = block(eventTransaction(resolver, fundingTx, fundingScript, true, info));
+        Sha256Hash eventHash = event.getHash();
+
+        Sha256Hash resultKey = Sha256Hash.of("payout-checkpoint-event".getBytes(StandardCharsets.UTF_8));
+        ContractExecutionResult exec = new ContractExecutionResult("contract", Sha256Hash.ZERO_HASH,
+                new Transaction(params), Sha256Hash.ZERO_HASH, java.util.Set.of(), java.util.Set.of(), 0L, null,
+                java.util.Set.of(eventHash), 5);
+        Contractresult prev = new Contractresult(resultKey, true, false, Sha256Hash.ZERO_HASH, null,
+                exec.toByteArray(), "contract", 5, 5, 0);
+
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        when(store.getContractresult(resultKey)).thenReturn(prev);
+        when(store.get(eventHash)).thenReturn(event);
+        // getTransactionOutput returns null: the event's spent funding output
+        // has been pruned. An archival node would still verify it.
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> executor.recoverPayoutScript(store, prev, beneficiary, params),
+                "a pruned signing output is unavailable evidence, not an invalid signature");
+    }
+
+    @Test
+    void aCompletedPayoutScanIsAuthorityOnlyForItsStartingCheckpoint() throws Exception {
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        Sha256Hash startA = Sha256Hash.of("scan-start-a".getBytes(StandardCharsets.UTF_8));
+        Sha256Hash startB = Sha256Hash.of("scan-start-b".getBytes(StandardCharsets.UTF_8));
+        Contractresult prevA = new Contractresult(startA, true, false, Sha256Hash.ZERO_HASH, null, null,
+                "contract", 5, 5, 0);
+        Contractresult prevB = new Contractresult(startB, true, false, Sha256Hash.ZERO_HASH, null, null,
+                "contract", 5, 5, 0);
+        when(store.getPosState(eq("payoutscan"), any())).thenAnswer(invocation -> {
+            String key = invocation.getArgument(1);
+            return key.contains(startA.toString()) ? Sha256Hash.ZERO_HASH.getBytes() : null;
+        });
+        assertNull(executor.recoverPayoutScript(store, prevA, "resolver", params),
+                "the completion marker for start A is authoritative");
+        // A different starting checkpoint must not reuse that negative result.
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> executor.recoverPayoutScript(store, prevB, "resolver", params));
+        verify(store).getContractresult(startB);
+    }
+
+    @Test
+    void committeePayoutRecoveryUsesTheEventIndexNotCheckpointHistory() throws Exception {
+        PQKey resolver = PQKey.createNew();
+        Sha256Hash fundingTx = Sha256Hash.of("committee-index-funding".getBytes(StandardCharsets.UTF_8));
+        Script fundingScript = ScriptBuilder.createOutputScript(resolver);
+        String beneficiary = resolver.toAddressString(params);
+        ContractEventInfo info = new ContractEventInfo("contract", BigInteger.TEN, "aa", beneficiary, null, null,
+                "{\"action\":\"resolve\"}");
+        Block event = block(eventTransaction(resolver, fundingTx, fundingScript, true, info));
+        Sha256Hash eventHash = event.getHash();
+
+        ContractEventRecord record = new ContractEventRecord(eventHash, Sha256Hash.ZERO_HASH, "contract", false,
+                false, null, BigInteger.TEN, "aa", beneficiary);
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        Sha256Hash checkpoint = Sha256Hash.of("committee-index-checkpoint".getBytes(StandardCharsets.UTF_8));
+        // A non-zero predecessor makes the old path walk checkpoints. The
+        // event index must answer directly instead.
+        Contractresult prev = new Contractresult(checkpoint, true, false, Sha256Hash.ZERO_HASH, null, null,
+                "contract", 5, 5, 0);
+        when(store.getContractEventsByToken("contract")).thenReturn(List.of(record));
+        when(store.getBlockEvaluationsByhashs(eventHash))
+                .thenReturn(BlockEvaluation.build(eventHash, 0, 5, 0, 0, 2, true));
+        when(store.get(eventHash)).thenReturn(event);
+        when(store.getTransactionOutput(any(), eq(fundingTx), anyLong()))
+                .thenReturn(prevOut("addr", fundingScript, fundingTx));
+
+        assertArrayEquals(fundingScript.getProgram(),
+                executor.recoverPayoutScript(store, prev, beneficiary, params),
+                "the verified event-index destination is recovered without a checkpoint walk");
+        verify(store, never()).getContractresult(any());
+    }
+
+    @Test
+    void anIndexNegativeLookupFallsBackToCanonicalCheckpoints() throws Exception {
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        Sha256Hash checkpoint = Sha256Hash.of("committee-absent-checkpoint".getBytes(StandardCharsets.UTF_8));
+        Contractresult prev = new Contractresult(checkpoint, true, false, Sha256Hash.ZERO_HASH, null, null,
+                "contract", 5, 5, 0);
+        ContractEventRecord other = new ContractEventRecord(
+                Sha256Hash.of("other-event".getBytes(StandardCharsets.UTF_8)), Sha256Hash.ZERO_HASH, "contract",
+                false, false, null, BigInteger.TEN, "aa", "someone-else");
+        when(store.getContractEventsByToken("contract")).thenReturn(List.of(other));
+        when(store.getBlockEvaluationsByhashs(other.getBlockHash()))
+                .thenReturn(BlockEvaluation.build(other.getBlockHash(), 0, 5, 0, 0, 2, true));
+
+        // An unrelated confirmed event in the index is not proof that the
+        // resolver's event is absent; the canonical checkpoint must be read and
+        // a missing one must defer rather than return "no destination".
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> executor.recoverPayoutScript(store, prev, "never-active-resolver", params));
+        verify(store).getContractresult(checkpoint);
+    }
+
+    @Test
+    void aCompletedPayoutScanIsAuthoritative() throws Exception {
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        Sha256Hash checkpoint = Sha256Hash.of("completed-scan-checkpoint".getBytes(StandardCharsets.UTF_8));
+        Contractresult prev = new Contractresult(checkpoint, true, false, Sha256Hash.ZERO_HASH, null, null,
+                "contract", 5, 5, 0);
+        when(store.getPosState(eq("payoutscan"), any()))
+                .thenReturn(Sha256Hash.ZERO_HASH.getBytes());
+
+        assertNull(executor.recoverPayoutScript(store, prev, "never-active-resolver", params),
+                "a persisted completed scan is the only authoritative negative result");
+        verify(store, never()).getContractresult(any());
     }
 
     @Test

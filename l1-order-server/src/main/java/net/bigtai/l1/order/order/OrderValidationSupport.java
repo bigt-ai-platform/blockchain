@@ -49,6 +49,11 @@ public final class OrderValidationSupport {
     public SolidityState checkFullOrderOpen(Block block, long height, boolean throwExceptions)
             throws BlockStoreException {
         List<Transaction> transactions = block.getTransactions();
+        if (enforceSingleton(height) && transactions.size() != 1) {
+            if (throwExceptions) throw new InvalidTransactionDataException(
+                    "an ORDER_OPEN block must contain exactly one transaction");
+            return SolidityState.getFailState();
+        }
         if (transactions.get(0).getData() == null) {
             if (throwExceptions) throw new MissingTransactionDataException();
             return SolidityState.getFailState();
@@ -183,7 +188,16 @@ public final class OrderValidationSupport {
     }
 
     public SolidityState checkFormalOrderOpen(Block block, boolean throwExceptions) {
+        return checkFormalOrderOpen(block, -1L, throwExceptions);
+    }
+
+    public SolidityState checkFormalOrderOpen(Block block, long chainlength, boolean throwExceptions) {
         List<Transaction> transactions = block.getTransactions();
+        if (enforceSingleton(chainlength) && transactions.size() != 1) {
+            if (throwExceptions) throw new InvalidTransactionDataException(
+                    "an ORDER_OPEN block must contain exactly one transaction");
+            return SolidityState.getFailState();
+        }
         if (transactions.get(0).getData() == null) {
             if (throwExceptions) throw new MissingTransactionDataException();
             return SolidityState.getFailState();
@@ -228,6 +242,11 @@ public final class OrderValidationSupport {
 
     public SolidityState checkFullOrderCancel(Block block, long height, boolean throwExceptions)
             throws BlockStoreException {
+        if (enforceSingleton(height) && block.getTransactions().size() != 1) {
+            if (throwExceptions) throw new InvalidTransactionDataException(
+                    "an ORDER_CANCEL block must contain exactly one transaction");
+            return SolidityState.getFailState();
+        }
         if (!block.getTransactions().get(0).getOutputs().isEmpty()) {
             if (throwExceptions) throw new TransactionOutputsDisallowedException();
             return SolidityState.getFailState();
@@ -268,6 +287,15 @@ public final class OrderValidationSupport {
     }
 
     public SolidityState checkFormalOrderCancel(Block block, boolean throwExceptions) {
+        return checkFormalOrderCancel(block, -1L, throwExceptions);
+    }
+
+    public SolidityState checkFormalOrderCancel(Block block, long chainlength, boolean throwExceptions) {
+        if (enforceSingleton(chainlength) && block.getTransactions().size() != 1) {
+            if (throwExceptions) throw new InvalidTransactionDataException(
+                    "an ORDER_CANCEL block must contain exactly one transaction");
+            return SolidityState.getFailState();
+        }
         if (!block.getTransactions().get(0).getOutputs().isEmpty()) {
             if (throwExceptions) throw new TransactionOutputsDisallowedException();
             return SolidityState.getFailState();
@@ -289,6 +317,10 @@ public final class OrderValidationSupport {
             return SolidityState.getFailState();
         }
         return SolidityState.getSuccessState();
+    }
+
+    private boolean enforceSingleton(long chainlength) {
+        return chainlength >= 0 && networkParameters != null && networkParameters.isHardeningActive(chainlength);
     }
 
     private boolean checkOrderBaseToken(OrderOpenInfo orderInfo, Coin burnedCoins) {

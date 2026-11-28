@@ -13,13 +13,13 @@ public class OrderCancelHandler implements BlockTypeHandler {
 	@Override
 	public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
 		return new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store())
-				.checkFullOrderCancel(ctx.block(), ctx.height(), ctx.throwExceptions());
+				.checkFullOrderCancel(ctx.block(), ctx.chainlength(), ctx.throwExceptions());
 	}
 
 	@Override
 	public SolidityState checkFormal(SolidityContext ctx) throws BlockStoreException {
 		return new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store())
-				.checkFormalOrderCancel(ctx.block(), ctx.throwExceptions());
+				.checkFormalOrderCancel(ctx.block(), ctx.chainlength(), ctx.throwExceptions());
 	}
 
 	@Override
@@ -29,6 +29,9 @@ public class OrderCancelHandler implements BlockTypeHandler {
 		}
 		net.bigtai.params.NetworkParameters params = ctx.base().getNetworkParameters();
 		boolean hardened = params != null && params.isHardeningActive(ctx.chainlength());
+		if (hardened && ctx.block().getTransactions().size() != 1) {
+			return false;
+		}
 		if (!new OrderValidationSupport(params, ctx.store()).checkOrderCancelAuthorized(ctx.block(), hardened)) {
 			return false;
 		}

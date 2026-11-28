@@ -16,13 +16,13 @@ public class OrderOpenHandler implements BlockTypeHandler {
 	@Override
 	public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
 		return new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store())
-				.checkFullOrderOpen(ctx.block(), ctx.height(), ctx.throwExceptions());
+				.checkFullOrderOpen(ctx.block(), ctx.chainlength(), ctx.throwExceptions());
 	}
 
 	@Override
 	public SolidityState checkFormal(SolidityContext ctx) throws BlockStoreException {
 		return new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store())
-				.checkFormalOrderOpen(ctx.block(), ctx.throwExceptions());
+				.checkFormalOrderOpen(ctx.block(), ctx.chainlength(), ctx.throwExceptions());
 	}
 
 	@Override
@@ -33,6 +33,9 @@ public class OrderOpenHandler implements BlockTypeHandler {
 		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
 		net.bigtai.params.NetworkParameters params = ctx.base().getNetworkParameters();
 		boolean moneyFormat = params.isMoneyFormatActive(ctx.chainlength());
+		if (params.isHardeningActive(ctx.chainlength()) && ctx.block().getTransactions().size() != 1) {
+			return false;
+		}
 		net.bigtai.core.OrderOpenInfo info;
 		try {
 			Transaction tx = ctx.block().getTransactions().get(0);

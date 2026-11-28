@@ -3,6 +3,7 @@ package net.bigtai.l1.order.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -21,7 +22,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -58,7 +64,9 @@ import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.data.OrderMatchingResult;
 import net.bigtai.server.service.CacheBlockService;
 import net.bigtai.server.service.base.ServiceBaseConnect;
+import net.bigtai.server.service.base.ServiceVerifyReward;
 import net.bigtai.server.service.base.SettlementReferences;
+import net.bigtai.server.service.base.handler.OrderConfirmationExtensionRegistry;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.BlockStoreService;
 import net.bigtai.store.OrderPostgreSQLFullBlockStore;
@@ -131,6 +139,8 @@ class OrderBeaconRestartDbTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        reset(CACHE);
+        OrderConfirmationExtensionRegistry.clear();
         Connection maintenance = openOrSkip();
         try (Statement s = maintenance.createStatement()) {
             s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
@@ -146,6 +156,7 @@ class OrderBeaconRestartDbTest {
 
     @AfterEach
     void tearDown() throws Exception {
+        OrderConfirmationExtensionRegistry.clear();
         if (store != null) {
             store.close();
             store = null;
@@ -534,6 +545,311 @@ class OrderBeaconRestartDbTest {
         OrderRecord after = store.getOrder(orderHash, Sha256Hash.ZERO_HASH);
         assertTrue(after.isSpent(), "a failed owned batch restores the cleared spend flag");
         assertEquals(spender, after.getSpenderBlockHash());
+    }
+
+    @Test
+    void failedReorgReconnectRestoresOrderSpendTickerAndHead() throws Exception {
+        TestService service = new TestService();
+        long nowMs = System.currentTimeMillis();
+        net.bigtai.core.PQKey buyerKey = net.bigtai.core.PQKey.createNew();
+        net.bigtai.core.PQKey sellerKey = net.bigtai.core.PQKey.createNew();
+
+        // Shared reward ancestor A (cl 1).
+        Block ancestor = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction ancestorTx = new Transaction(PARAMS);
+        ancestorTx.setData(new RewardInfo(Sha256Hash.ZERO_HASH, Set.of(), 1).toByteArray());
+        ancestor.addTransaction(ancestorTx);
+        store.put(ancestor);
+        store.insertReward(ancestor.getHash(), Sha256Hash.ZERO_HASH, 1);
+        store.updateBlockEvaluationChainlength(ancestor.getHash(), 1);
+        store.updateBlockEvaluationSolid(ancestor.getHash(), 2);
+        store.updateBlockEvaluationConfirmed(ancestor.getHash(), true);
+
+        // Funding transfer confirmed by the ancestor beacon.
+        Block transfer = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Transaction transferTx = new Transaction(PARAMS);
+        transferTx.addInput(Sha256Hash.of("reorg-anchor".getBytes(StandardCharsets.UTF_8)),
+                Sha256Hash.of("reorg-anchor-tx".getBytes(StandardCharsets.UTF_8)), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        transferTx.addOutput(new Coin(ESCROW, Utils.HEX.decode(BIG)),
+                new net.bigtai.script.Script(new byte[] {}));
+        transfer.addTransaction(transferTx);
+        store.put(transfer);
+        store.updateBlockEvaluationConfirmed(transfer.getHash(), true);
+        store.updateBlockEvaluationChainlength(transfer.getHash(), 1);
+        store.updateBlockEvaluationSolid(transfer.getHash(), 2);
+
+        // Order open funded by that transfer, plus a resting sell.
+        OrderOpenInfo info = new OrderOpenInfo(QTY, TRADED, buyerKey.getPubKey(), nowMs + 3_600_000L,
+                nowMs - 60_000L, Side.BUY, "reorg-beneficiary", BIG, PRICE, ESCROW, BIG);
+        Block orderOpen = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        Transaction orderTx = new Transaction(PARAMS);
+        orderTx.setDataClassName("OrderOpen");
+        orderTx.setData(info.toByteArray());
+        orderTx.addInput(transfer.getHash(), transferTx.getHash(), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        orderOpen.addTransaction(orderTx);
+        store.put(orderOpen);
+        Sha256Hash orderBlockHash = orderOpen.getHash();
+        store.insertOrder(List.of(new OrderRecord(orderBlockHash, Sha256Hash.ZERO_HASH, ESCROW, BIG,
+                false, false, null, QTY, TRADED, buyerKey.getPubKey(), info.getValidToTime(),
+                info.getValidFromTime(), Side.BUY.name(), "reorg-beneficiary", BIG, PRICE, 0)));
+        Sha256Hash restingHash = Sha256Hash.of("reorg-resting-order".getBytes(StandardCharsets.UTF_8));
+        long nowSeconds = nowMs / 1000;
+        store.insertOrder(List.of(new OrderRecord(restingHash, ancestor.getHash(), SELL_QTY, TRADED, false,
+                false, null, SELL_TARGET, BIG, sellerKey.getPubKey(), nowSeconds + 3600, 1L,
+                Side.SELL.name(), "reorg-seller", BIG, PRICE, 0)));
+
+        // Old confirmed head B (cl 2) settles that order.
+        RewardInfo oldInfo = new RewardInfo(ancestor.getHash(), Set.of(transfer.getHash(), orderBlockHash), 2);
+        Block oldHead = Block.setBlock7(PARAMS, ancestor.getHash(), ancestor.getHash(),
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction oldTx = new Transaction(PARAMS);
+        oldTx.setData(oldInfo.toByteArray());
+        oldHead.addTransaction(oldTx);
+        // A spendable transaction on the old branch: on a failed reconnect it must
+        // not be re-admitted to the in-memory pending pool.
+        Transaction oldSpend = new Transaction(PARAMS);
+        oldSpend.addInput(transfer.getHash(), transferTx.getHash(), 1,
+                new net.bigtai.script.Script(new byte[] {}));
+        oldHead.addTransaction(oldSpend);
+        store.put(oldHead);
+        store.insertReward(oldHead.getHash(), ancestor.getHash(), 2);
+        store.updateRewardConfirmed(oldHead.getHash(), true);
+        store.updateBlockEvaluationChainlength(oldHead.getHash(), 2);
+        store.updateBlockEvaluationSolid(oldHead.getHash(), 2);
+        store.updateBlockEvaluationConfirmed(oldHead.getHash(), true);
+        BlockWrap oldWrap = new BlockWrap(oldHead,
+                BlockEvaluation.build(oldHead.getHash(), 0, 2, 0, 0, 2, true), PARAMS);
+
+        List<Sha256Hash> selected = SettlementReferences.select(oldInfo.getBlocks(), store, 2);
+        assertEquals(List.of(orderBlockHash), selected, "the funded order settles in B");
+        service.recordSettlementReferences(oldHead.getHash(), new HashSet<>(selected), store);
+        service.beginSettlement(oldHead.getHash());
+        OrderMatchingResult oldResult;
+        try {
+            oldResult = service.generateOrderMatching(oldHead, oldInfo, store);
+            service.calculateBlockOrderMatchingResult(oldHead, store);
+            new OrderMatchingConfirmation().confirmOrderMatching(service, oldWrap, true, store);
+        } finally {
+            service.endSettlement();
+        }
+        Sha256Hash oldPayoutHash = oldResult.getOutputTx().getHash();
+        assertTrue(store.getOrder(orderBlockHash, Sha256Hash.ZERO_HASH).isSpent(),
+                "precondition: B spends the order");
+        assertEquals(oldPayoutHash.toString(),
+                store.getLastMatchingEvents(Set.of(TRADED), BIG).get(0).getTxhash(),
+                "precondition: the ticker points at B's fill");
+
+        when(CACHE.getMaxConfirmedReward(store))
+                .thenReturn(new net.bigtai.core.TXReward(oldHead.getHash(), true, false, ancestor.getHash(), null, 2));
+        when(CACHE.getBlock(any(Sha256Hash.class), any(BlockStoreInterface.class)))
+                .thenAnswer(inv -> store.getByte(inv.getArgument(0)));
+
+        OrderConfirmationExtensionRegistry.register(new OrderMatchingConfirmation());
+        java.util.List<String> reorgEvents = new java.util.ArrayList<>();
+        net.bigtai.server.service.MempoolService pool = mock(net.bigtai.server.service.MempoolService.class);
+        ServiceVerifyReward verifier = new ServiceVerifyReward(null, PARAMS, CACHE, null, pool) {
+            @Override
+            protected net.bigtai.server.data.SolidityState probeWinnerSolidity(Block winning,
+                    BlockStoreInterface blockStore) {
+                return net.bigtai.server.data.SolidityState.getSuccessState();
+            }
+
+            @Override
+            public void verifyRewardChainConfirmReferenced(Block winning, BlockStoreInterface blockStore) {
+                throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                        "simulated dependency unavailable after unwind");
+            }
+        };
+        verifier.setReconnectHook(reorgEvents::add);
+
+        // A winner whose DAG parent is absent must defer BEFORE any unwind. The
+        // reconcile caller must not clean up checkpoints or log an adoption for
+        // this outcome.
+        Sha256Hash missingParent = Sha256Hash.of("reorg-missing-parent".getBytes(StandardCharsets.UTF_8));
+        Block deferredCandidate = Block.setBlock7(PARAMS, missingParent, missingParent,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction deferredTx = new Transaction(PARAMS);
+        deferredTx.setData(new RewardInfo(ancestor.getHash(), Set.of(), 2).toByteArray());
+        deferredCandidate.addTransaction(deferredTx);
+        store.put(deferredCandidate);
+        ServiceVerifyReward.ReorgOutcome deferred = BlockStoreService.adoptBranchInOwnedBatch(store, PARAMS,
+                verifier, deferredCandidate, List.of());
+        assertTrue(deferred.deferred(), "a missing parent must be reported as deferred, not adopted");
+        assertFalse(deferred.adopted());
+        assertFalse(reorgEvents.contains("unwind-start"), "a deferred reorg unwinds nothing");
+        assertTrue(store.getOrder(orderBlockHash, Sha256Hash.ZERO_HASH).isSpent(),
+                "the deferred reorg leaves the order spend intact");
+        assertEquals(oldPayoutHash.toString(),
+                store.getLastMatchingEvents(Set.of(TRADED), BIG).get(0).getTxhash(),
+                "the deferred reorg leaves the ticker intact");
+        assertTrue(store.getRewardConfirmed(oldHead.getHash()),
+                "the deferred reorg leaves the confirmed head intact");
+
+        // New sibling C (same embedded cl 2, stored cl -1 so B's unwind
+        // interval does not include it).
+        Block candidate = Block.setBlock7(PARAMS, ancestor.getHash(), ancestor.getHash(),
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction candidateTx = new Transaction(PARAMS);
+        candidateTx.setData(new RewardInfo(ancestor.getHash(), Set.of(), 2).toByteArray());
+        candidate.addTransaction(candidateTx);
+        store.put(candidate);
+
+        assertThrows(BlockStoreService.ReorgAbortedException.class,
+                () -> BlockStoreService.adoptBranchInOwnedBatch(store, PARAMS, verifier, candidate, List.of()),
+                "a failed reconnect must abort the owned batch");
+        assertTrue(reorgEvents.contains("unwind-start"),
+                "the test must fail after the old branch was really unwound");
+        assertTrue(reorgEvents.stream().anyMatch(event -> event.startsWith("reconnect-failed:")),
+                "handleNewBestChain must report the reconnect failure instead of returning normally");
+
+        OrderRecord restored = store.getOrder(orderBlockHash, Sha256Hash.ZERO_HASH);
+        assertTrue(restored.isSpent(), "the aborted batch restores the order spend");
+        assertEquals(oldHead.getHash(), restored.getSpenderBlockHash());
+        assertEquals(oldPayoutHash.toString(),
+                store.getLastMatchingEvents(Set.of(TRADED), BIG).get(0).getTxhash(),
+                "the aborted batch restores the ticker");
+        assertTrue(store.getRewardConfirmed(oldHead.getHash()),
+                "the aborted batch restores the confirmed head");
+        assertEquals(2L, store.getRewardChainLength(oldHead.getHash()));
+
+        // The connect path (saveChainConnected) already owns the batch around
+        // connectRewardBlock. The same failure must propagate so that owner
+        // aborts, not commit an unwound branch.
+        store.beginDatabaseBatchWrite();
+        try {
+            assertThrows(BlockStoreService.ReorgAbortedException.class,
+                    () -> BlockStoreService.adoptBranchInOwnedBatch(store, PARAMS, verifier, candidate, List.of()),
+                    "connect must receive the reconnect failure for its owner to abort");
+            store.abortDatabaseBatchWrite();
+        } finally {
+            store.defaultDatabaseBatchWrite();
+        }
+        assertTrue(store.getOrder(orderBlockHash, Sha256Hash.ZERO_HASH).isSpent(),
+                "the connect-owned abort restores the order spend");
+        assertEquals(oldPayoutHash.toString(),
+                store.getLastMatchingEvents(Set.of(TRADED), BIG).get(0).getTxhash(),
+                "the connect-owned abort restores the ticker");
+        assertTrue(store.getRewardConfirmed(oldHead.getHash()),
+                "the connect-owned abort restores the confirmed head");
+        verify(pool, never()).reSubmit(any(), any());
+    }
+
+    @Test
+    void missingPrerequisiteDefersInsteadOfQuarantiningAValidWinner() throws Exception {
+        Block ancestor = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction ancestorTx = new Transaction(PARAMS);
+        ancestorTx.setData(new RewardInfo(Sha256Hash.ZERO_HASH, Set.of(), 1).toByteArray());
+        ancestor.addTransaction(ancestorTx);
+        store.put(ancestor);
+        store.insertReward(ancestor.getHash(), Sha256Hash.ZERO_HASH, 1);
+        store.updateBlockEvaluationChainlength(ancestor.getHash(), 1);
+        store.updateBlockEvaluationSolid(ancestor.getHash(), 2);
+        store.updateBlockEvaluationConfirmed(ancestor.getHash(), true);
+
+        Block oldHead = Block.setBlock7(PARAMS, ancestor.getHash(), ancestor.getHash(),
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction oldTx = new Transaction(PARAMS);
+        oldTx.setData(new RewardInfo(ancestor.getHash(), Set.of(), 2).toByteArray());
+        oldHead.addTransaction(oldTx);
+        store.put(oldHead);
+        store.insertReward(oldHead.getHash(), ancestor.getHash(), 2);
+        store.updateRewardConfirmed(oldHead.getHash(), true);
+        store.updateBlockEvaluationChainlength(oldHead.getHash(), 2);
+        store.updateBlockEvaluationSolid(oldHead.getHash(), 2);
+        store.updateBlockEvaluationConfirmed(oldHead.getHash(), true);
+
+        // A readable referenced block whose own input source is absent: the
+        // winner is valid but not yet materializable.
+        Sha256Hash missingSource = Sha256Hash.of("missing-prerequisite".getBytes(StandardCharsets.UTF_8));
+        Block referenced = Block.setBlock7(PARAMS, missingSource, missingSource,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Transaction referencedTx = new Transaction(PARAMS);
+        referencedTx.addInput(missingSource,
+                Sha256Hash.of("missing-prerequisite-tx".getBytes(StandardCharsets.UTF_8)), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        referenced.addTransaction(referencedTx);
+        store.put(referenced);
+
+        Block candidate = Block.setBlock7(PARAMS, ancestor.getHash(), ancestor.getHash(),
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction candidateTx = new Transaction(PARAMS);
+        candidateTx.setData(new RewardInfo(ancestor.getHash(), Set.of(referenced.getHash()), 2).toByteArray());
+        candidate.addTransaction(candidateTx);
+        store.put(candidate);
+
+        when(CACHE.getMaxConfirmedReward(store))
+                .thenReturn(new net.bigtai.core.TXReward(oldHead.getHash(), true, false, ancestor.getHash(), null, 2));
+        when(CACHE.getBlock(any(Sha256Hash.class), any(BlockStoreInterface.class)))
+                .thenAnswer(inv -> store.getByte(inv.getArgument(0)));
+
+        ServiceVerifyReward verifier = new ServiceVerifyReward(null, PARAMS, CACHE, null,
+                mock(net.bigtai.server.service.MempoolService.class)) {
+            @Override
+            protected net.bigtai.server.data.SolidityState probeWinnerSolidity(Block winning,
+                    BlockStoreInterface blockStore) {
+                return net.bigtai.server.data.SolidityState.getSuccessState();
+            }
+        };
+
+        BlockStoreService.ReorgAbortedException abort = assertThrows(BlockStoreService.ReorgAbortedException.class,
+                () -> BlockStoreService.adoptBranchInOwnedBatch(store, PARAMS, verifier, candidate, List.of()),
+                "the owned batch must abort after the unwind");
+        assertTrue(store.getRewardConfirmed(oldHead.getHash()),
+                "the aborted reconnect restores the old confirmed head");
+        assertNull(abort.rejected(),
+                "a readable referenced block with a missing prerequisite is retryable, not invalid");
+    }
+
+    @Test
+    void multiTransactionOrderCrossingActivationWritesNoPayout() throws Exception {
+        TestService service = new TestService(HARDENED);
+        long nowMs = System.currentTimeMillis();
+        net.bigtai.core.PQKey buyerKey = net.bigtai.core.PQKey.createNew();
+
+        Block prevBeacon = Block.setBlock7(HARDENED, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction prevTx = new Transaction(HARDENED);
+        prevTx.setData("previous-reward-activation".getBytes(StandardCharsets.UTF_8));
+        prevBeacon.addTransaction(prevTx);
+        store.put(prevBeacon);
+
+        // Admitted below activation, settled above it: tx zero is a valid order
+        // open, but the block carries a second transaction. The matcher must
+        // reach the same veto as hardened confirmation and write no payout.
+        OrderOpenInfo info = new OrderOpenInfo(QTY, TRADED, buyerKey.getPubKey(), nowMs + 3_600_000L,
+                nowMs - 60_000L, Side.BUY, "activation-beneficiary", BIG, PRICE, ESCROW, BIG);
+        Block orderBlock = Block.setBlock7(HARDENED, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        Transaction orderTx = new Transaction(HARDENED);
+        orderTx.setDataClassName("OrderOpen");
+        orderTx.setData(info.toByteArray());
+        orderBlock.addTransaction(orderTx);
+        Transaction second = new Transaction(HARDENED);
+        second.setData("second-action".getBytes(StandardCharsets.UTF_8));
+        orderBlock.addTransaction(second);
+        store.put(orderBlock);
+
+        RewardInfo reward = new RewardInfo(prevBeacon.getHash(), Set.of(orderBlock.getHash()), 10);
+        Block beacon = Block.setBlock7(HARDENED, prevBeacon.getHash(), prevBeacon.getHash(),
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction beaconTx = new Transaction(HARDENED);
+        beaconTx.setData(reward.toByteArray());
+        beacon.addTransaction(beaconTx);
+        store.put(beacon);
+
+        OrderMatchingResult result = service.generateOrderMatching(beacon, reward, store);
+        service.calculateBlockOrderMatchingResult(beacon, store);
+
+        assertNull(store.getOrder(orderBlock.getHash(), Sha256Hash.ZERO_HASH),
+                "the multi-transaction order must not be connected");
+        assertNull(store.getTransactionOutput(beacon.getHash(), result.getOutputTx().getHash(), 0),
+                "no persisted payout outpoint may be written for the vetoed block");
     }
 
     // ---- helpers -----------------------------------------------------------

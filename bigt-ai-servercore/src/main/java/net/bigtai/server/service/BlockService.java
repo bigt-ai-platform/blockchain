@@ -14,6 +14,7 @@ import net.bigtai.response.GetBlockEvaluationsResponse;
 import net.bigtai.response.GetBlockListResponse;
 import net.bigtai.response.GetTXRewardListResponse;
 import net.bigtai.response.GetTXRewardResponse;
+import net.bigtai.server.config.ScheduleConfiguration;
 import net.bigtai.server.config.ServerConfiguration;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.service.base.ServiceBaseCheck;
@@ -54,6 +55,9 @@ public class BlockService {
 
 	@Autowired
 	protected ServerConfiguration serverConfiguration;
+
+	@Autowired(required = false)
+	protected ScheduleConfiguration scheduleConfiguration;
 
 	@Autowired
 	protected CacheBlockService cacheBlockService;
@@ -108,13 +112,36 @@ public class BlockService {
 	}
 
 	public void batchBlock(Block block, BlockStoreInterface store) throws BlockStoreException {
-		// Validate + guard the block's transactions BEFORE creating the
+		// L0 validates + guards the block's transactions BEFORE creating the
 		// batchblock row. The old order (insert then submit) left a row behind
 		// when submit rejected a double-spend tx; the batch pipeline then
 		// materialised a conflicting block whose spends deadlocked beacon
 		// confirmation (a beacon referencing both the legit and the double-spend
 		// block is rejected) and stalled the chain. Rejecting here keeps the
 		// block from ever reaching the DAG.
+		if (networkParameters != null && networkParameters.orderSettlementChain()) {
+			boolean durableConsumer = scheduleConfiguration == null
+					|| scheduleConfiguration.isBlockBatchService_active();
+			boolean microConsumer = scheduleConfiguration != null && scheduleConfiguration.isMicroBatch_active();
+			if (durableConsumer) {
+				// Durable queue is the single authority. Validate first because
+				// the persisted consumer skips full transactional validation on
+				// the assumption the mempool did it.
+				if (!mempoolService.validateForAdmission(block)) {
+					return;
+				}
+				store.insertBatchBlock(block);
+				return;
+			}
+			if (microConsumer) {
+				// No database batcher: the in-memory micro-batcher is the active
+				// consumer, so this is its one authoritative queue.
+				mempoolService.submit(block);
+				return;
+			}
+			throw new net.bigtai.exception.VerificationException(
+					"ORDER batchBlock rejected: no batch consumer is enabled");
+		}
 		mempoolService.submit(block);
 		store.insertBatchBlock(block);
 	}

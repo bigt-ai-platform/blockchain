@@ -70,6 +70,39 @@ public class AnchorRoundTripTest extends AbstractIntegrationTest {
     }
 
     @Test
+    public void testUpsertAnchorPromotesOrReplacesLocallyObservedRow() throws Exception {
+        Sha256Hash localHash = Sha256Hash.wrap("22".repeat(32));
+        Sha256Hash canonicalHash = Sha256Hash.wrap("33".repeat(32));
+        Sha256Hash localRoot = Sha256Hash.wrap("44".repeat(32));
+        Sha256Hash canonicalRoot = Sha256Hash.wrap("55".repeat(32));
+
+        // A locally posted/observed row at this height, unconfirmed.
+        store.saveAnchor(new AnchorRecord("L1", localHash, 7, localRoot, "local-sig",
+                UtilGeneseBlock.createGenesis(networkParameters).getHash(), false));
+
+        AnchorRecord confirmed = new AnchorRecord("L1", canonicalHash, 7, canonicalRoot, "l0-sig",
+                UtilGeneseBlock.createGenesis(networkParameters).getHash(), true);
+        confirmed.setSpvProofHex("l0-proof");
+        store.upsertAnchor(confirmed);
+
+        AnchorRecord after = store.getAnchorByChainIdAndHeight("L1", 7);
+        assertNotNull(after);
+        assertEquals(canonicalHash, after.getL1RewardHeadHash(), "the L0-confirmed sibling replaces the local row");
+        assertEquals(canonicalRoot, after.getConfirmedRoot());
+        assertEquals("l0-proof", after.getSpvProofHex());
+        assertTrue(after.isConfirmed());
+
+        // Same-hash promotion also flips the existing row to confirmed.
+        AnchorRecord same = new AnchorRecord("L1", canonicalHash, 7, canonicalRoot, "l0-sig-2",
+                UtilGeneseBlock.createGenesis(networkParameters).getHash(), true);
+        store.upsertAnchor(same);
+        AnchorRecord promoted = store.getAnchorByChainIdAndHeight("L1", 7);
+        assertEquals(canonicalHash, promoted.getL1RewardHeadHash());
+        assertEquals("l0-sig-2", promoted.getSignatureHex());
+        assertTrue(promoted.isConfirmed());
+    }
+
+    @Test
     public void testValidateAndSaveAnchor() throws Exception {
         PQKey signKey = PQKey.createNew();
         configureAnchorWithKey(signKey);

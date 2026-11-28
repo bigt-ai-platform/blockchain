@@ -603,6 +603,23 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		return checkFee;
 	}
 
+	/**
+	 * The reward chainlength that binds a block's activation-gated rules when it
+	 * is already known locally; -1 means "not known yet" so handlers must defer
+	 * the height-dependent decision instead of guessing from DAG height.
+	 */
+	private long authoritativeChainlength(Block block, BlockStoreInterface store) {
+		try {
+			net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
+			if (evaluation != null && evaluation.getChainlength() >= 0) {
+				return evaluation.getChainlength();
+			}
+		} catch (Exception ignored) {
+			// fall through: unknown
+		}
+		return -1L;
+	}
+
 	private SolidityState checkFullTypeSpecificSolidity(Block block, BlockWrap storedPrev, BlockWrap storedPrevBranch,
 			long height, boolean throwExceptions, BlockStoreInterface store) throws BlockStoreException {
 		// Layer strategy: if a handler is registered for this block type,
@@ -610,6 +627,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// in-class switch below (existing behaviour). See LAYERING-PLAN.md.
 		if (handlerFor(block.getBlockType()).isPresent()) {
 			SolidityContext ctx = SolidityContext.builder().block(block).store(store).height(height)
+					.chainlength(authoritativeChainlength(block, store))
 					.throwExceptions(throwExceptions).base(this).build();
 			return handlerFor(block.getBlockType()).get().checkFull(ctx);
 		}
@@ -2363,6 +2381,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// Layer strategy: delegate to a registered handler if present.
 		if (handlerFor(block.getBlockType()).isPresent()) {
 			SolidityContext ctx = SolidityContext.builder().block(block).store(store)
+					.chainlength(authoritativeChainlength(block, store))
 					.throwExceptions(throwExceptions).base(this).build();
 			return handlerFor(block.getBlockType()).get().checkFormal(ctx);
 		}

@@ -1,0 +1,242 @@
+package net.bigtai.server.service;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.params.TestParams;
+import net.bigtai.server.data.BatchBlock;
+import net.bigtai.store.BlockStoreInterface;
+
+/** Per-beneficiary action blocks must never share a batch block. */
+class BlockSaveServiceBatchShapeTest {
+
+    private static final class OrderParams extends TestParams {
+        @Override
+        public boolean orderSettlementChain() {
+            return true;
+        }
+    }
+
+    @Test
+    void actionBlocksRequireTheirOwnBlock() {
+        assertTrue(BlockSaveService.requiresSingletonBatch(BlockType.BLOCKTYPE_ORDER_OPEN),
+                "two ORDER_OPEN txs in one block would validate tx zero but connect only one order");
+        assertTrue(BlockSaveService.requiresSingletonBatch(BlockType.BLOCKTYPE_ORDER_CANCEL));
+        assertTrue(BlockSaveService.requiresSingletonBatch(BlockType.BLOCKTYPE_CONTRACT_EVENT),
+                "two prediction events in one block would credit tx zero's beneficiary with both burns");
+        assertTrue(BlockSaveService.requiresSingletonBatch(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL));
+        assertFalse(BlockSaveService.requiresSingletonBatch(BlockType.BLOCKTYPE_TRANSFER),
+                "ordinary transfers keep their token-grouped batching");
+    }
+
+    @Test
+    void batchingDrainsEachOpenAndPredictionActionIntoItsOwnBlock() throws Exception {        List<Transaction> opens = List.of(new Transaction(new TestParams()), new Transaction(new TestParams()));
+        List<Transaction> events = List.of(new Transaction(new TestParams()), new Transaction(new TestParams()));
+        Map<BlockType, List<Transaction>> drained = new EnumMap<>(BlockType.class);
+        drained.put(BlockType.BLOCKTYPE_ORDER_OPEN, opens);
+        drained.put(BlockType.BLOCKTYPE_CONTRACT_EVENT, events);
+
+        MempoolService pool = new MempoolService() {
+            private boolean first = true;
+
+            @Override
+            public Map<BlockType, List<Transaction>> drainAllByType(int maxTotal) {
+                if (!first) {
+                    return new EnumMap<>(BlockType.class);
+                }
+                first = false;
+                return drained;
+            }
+        };
+        List<List<Transaction>> groups = new ArrayList<>();
+        BlockSaveService saver = new BlockSaveService() {
+            @Override
+            protected int batchTransactionGroup(List<Transaction> txns) {
+                groups.add(new ArrayList<>(txns));
+                return txns.size();
+            }
+        };
+        saver.mempoolService = pool;
+
+        saver.batchBlocksFromMempool();
+
+        org.junit.jupiter.api.Assertions.assertEquals(4, groups.size(),
+                "each ORDER open and prediction action gets its own batch block");
+        for (List<Transaction> group : groups) {
+            org.junit.jupiter.api.Assertions.assertEquals(1, group.size());
+        }
+    }
+
+    @Test
+    void persistedBatchRowsKeepTheirActionTypeAndTransaction() throws Exception {
+        TestParams params = new OrderParams();
+        Sha256Hash orderFunding = Sha256Hash.of("order-funding".getBytes());
+        Transaction orderTx = new Transaction(params);
+        orderTx.addInput(Sha256Hash.of("funding-block".getBytes()), orderFunding, 3,
+                new net.bigtai.script.Script(new byte[] {}));
+        Block orderBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        orderBlock.addTransaction(orderTx);
+
+        Sha256Hash eventFunding = Sha256Hash.of("event-funding".getBytes());
+        Transaction eventTx = new Transaction(params);
+        eventTx.addInput(Sha256Hash.of("funding-block-2".getBytes()), eventFunding, 1,
+                new net.bigtai.script.Script(new byte[] {}));
+        Block eventBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CONTRACT_EVENT.name(), 0, 0);
+        eventBlock.addTransaction(eventTx);
+
+        BatchBlock orderRow = batchRow(orderBlock);
+        BatchBlock eventRow = batchRow(eventBlock);
+        BlockStoreInterface store = org.mockito.Mockito.mock(BlockStoreInterface.class);
+        org.mockito.Mockito.when(store.getBatchBlockList()).thenReturn(List.of(orderRow, eventRow));
+        StoreService storeService = org.mockito.Mockito.mock(StoreService.class);
+        org.mockito.Mockito.when(storeService.getStore()).thenReturn(store);
+        CacheBlockPrototypeService prototypes = org.mockito.Mockito.mock(CacheBlockPrototypeService.class);
+        org.mockito.Mockito.when(prototypes.getBlockPrototype(store))
+                .thenAnswer(invocation -> Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                        BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0));
+
+        List<Block> saved = new ArrayList<>();
+        BlockSaveService saver = new BlockSaveService() {
+            @Override
+            public void saveBatchBlock(Block block, BlockStoreInterface blockStore) {
+                saved.add(block);
+            }
+        };
+        saver.networkParameters = params;
+        saver.storeService = storeService;
+        saver.cacheBlockPrototypeService = prototypes;
+        saver.batchBlocks();
+
+        org.junit.jupiter.api.Assertions.assertEquals(2, saved.size(),
+                "each persisted action becomes its own block");
+        Map<BlockType, Block> byType = new EnumMap<>(BlockType.class);
+        for (Block block : saved) {
+            byType.put(block.getBlockType(), block);
+        }
+        Block savedOrder = byType.get(BlockType.BLOCKTYPE_ORDER_OPEN);
+        Block savedEvent = byType.get(BlockType.BLOCKTYPE_CONTRACT_EVENT);
+        org.junit.jupiter.api.Assertions.assertNotNull(savedOrder,
+                "the persisted ORDER_OPEN block must keep its type");
+        org.junit.jupiter.api.Assertions.assertNotNull(savedEvent,
+                "the persisted prediction block must keep its type");
+        org.junit.jupiter.api.Assertions.assertEquals(orderTx.getHash(),
+                savedOrder.getTransactions().get(0).getHash(), "the order transaction is preserved");
+        org.junit.jupiter.api.Assertions.assertEquals(eventTx.getHash(),
+                savedEvent.getTransactions().get(0).getHash(), "the prediction transaction is preserved");
+        org.junit.jupiter.api.Assertions.assertEquals(orderFunding,
+                savedOrder.getTransactions().get(0).getInputs().get(0).getOutpoint().getTxHash(),
+                "the order's funding outpoint is preserved");
+        org.junit.jupiter.api.Assertions.assertEquals(eventFunding,
+                savedEvent.getTransactions().get(0).getInputs().get(0).getOutpoint().getTxHash(),
+                "the prediction event's funding outpoint is preserved");
+    }
+
+    @Test
+    void failedPersistedSingletonRowIsRetainedForRetry() throws Exception {
+        TestParams params = new OrderParams();
+        Block orderBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        orderBlock.addTransaction(new Transaction(params));
+        BatchBlock row = batchRow(orderBlock);
+
+        BlockStoreInterface store = org.mockito.Mockito.mock(BlockStoreInterface.class);
+        org.mockito.Mockito.when(store.getBatchBlockList()).thenReturn(List.of(row));
+        StoreService storeService = org.mockito.Mockito.mock(StoreService.class);
+        org.mockito.Mockito.when(storeService.getStore()).thenReturn(store);
+        CacheBlockPrototypeService prototypes = org.mockito.Mockito.mock(CacheBlockPrototypeService.class);
+        org.mockito.Mockito.when(prototypes.getBlockPrototype(store))
+                .thenAnswer(invocation -> Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                        BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0));
+
+        List<Block> saved = new ArrayList<>();
+        boolean[] fail = { true };
+        BlockSaveService saver = new BlockSaveService() {
+            @Override
+            public void saveBatchBlock(Block block, BlockStoreInterface blockStore) {
+                if (fail[0]) {
+                    throw new IllegalStateException("simulated save failure");
+                }
+                saved.add(block);
+            }
+        };
+        saver.networkParameters = params;
+        saver.storeService = storeService;
+        saver.cacheBlockPrototypeService = prototypes;
+
+        saver.batchBlocks();
+        org.mockito.Mockito.verify(store, org.mockito.Mockito.never())
+                .deleteBatchBlock(org.mockito.ArgumentMatchers.any(Sha256Hash.class));
+        org.junit.jupiter.api.Assertions.assertTrue(saved.isEmpty());
+
+        fail[0] = false;
+        saver.batchBlocks();
+        org.junit.jupiter.api.Assertions.assertEquals(1, saved.size(),
+                "the retained source row is visible to the next consolidation pass");
+        org.mockito.Mockito.verify(store).deleteBatchBlock(row.getHash());
+    }
+
+    private static BatchBlock batchRow(Block block) {
+        BatchBlock row = new BatchBlock();
+        row.setHash(block.getHash());
+        row.setBlock(block.bitcoinSerialize());
+        return row;
+    }
+
+    @Test
+    void l0PersistedRowsKeepTheirHistoricalComposition() throws Exception {
+        TestParams params = new TestParams();
+        Block orderBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        orderBlock.addTransaction(new Transaction(params));
+        Block eventBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CONTRACT_EVENT.name(), 0, 0);
+        eventBlock.addTransaction(new Transaction(params));
+
+        BlockStoreInterface store = org.mockito.Mockito.mock(BlockStoreInterface.class);
+        org.mockito.Mockito.when(store.getBatchBlockList())
+                .thenReturn(List.of(batchRow(orderBlock), batchRow(eventBlock)));
+        StoreService storeService = org.mockito.Mockito.mock(StoreService.class);
+        org.mockito.Mockito.when(storeService.getStore()).thenReturn(store);
+        CacheBlockPrototypeService prototypes = org.mockito.Mockito.mock(CacheBlockPrototypeService.class);
+        org.mockito.Mockito.when(prototypes.getBlockPrototype(store))
+                .thenAnswer(invocation -> Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                        BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0));
+
+        List<Block> batchSaved = new ArrayList<>();
+        List<Block> plainSaved = new ArrayList<>();
+        BlockSaveService saver = new BlockSaveService() {
+            @Override
+            public void saveBatchBlock(Block block, BlockStoreInterface blockStore) {
+                batchSaved.add(block);
+            }
+
+            @Override
+            public void saveBlock(Block block, BlockStoreInterface blockStore) {
+                plainSaved.add(block);
+            }
+        };
+        saver.networkParameters = params;
+        saver.storeService = storeService;
+        saver.cacheBlockPrototypeService = prototypes;
+        saver.batchBlocks();
+
+        org.junit.jupiter.api.Assertions.assertTrue(batchSaved.isEmpty(),
+                "L0 must not take the new persisted action-splitting path");
+        org.junit.jupiter.api.Assertions.assertEquals(1, plainSaved.size(),
+                "L0 keeps its historical one-consolidated-block composition");
+        org.junit.jupiter.api.Assertions.assertEquals(2, plainSaved.get(0).getTransactions().size());
+    }
+}

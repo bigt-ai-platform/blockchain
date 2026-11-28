@@ -176,6 +176,33 @@ public class MempoolService {
         }
     }
 
+    /**
+     * Validate a block's transactions for durable batching WITHOUT enqueueing
+     * them. The persisted queue is the sole publisher on L1 ORDER, so this is
+     * the admission check that the batch consumer would otherwise assume the
+     * in-memory pool already performed.
+     *
+     * @return true when at least one fresh transaction was validated; false
+     *         when the whole submission was already seen and must be ignored.
+     */
+    public boolean validateForAdmission(Block block) {
+        List<Transaction> txs = block.getTransactions();
+        if (txs == null || txs.isEmpty()) {
+            return false;
+        }
+        for (Transaction tx : txs) {
+            if (isDuplicateResubmission(tx)) {
+                return false;
+            }
+        }
+        for (Transaction tx : txs) {
+            checkTransactionSize(tx);
+            checkMempoolConflicts(tx);
+            verifyTransaction(tx);
+        }
+        return true;
+    }
+
     public void submitTransaction(Transaction tx) {
         checkTransactionSize(tx);
         checkCapacity();
@@ -211,9 +238,9 @@ public class MempoolService {
      * valid on-chain even though it pays no fee.</li>
      * </ul>
      */
-    public void reSubmit(Transaction tx, BlockStoreInterface store) {
+    public boolean reSubmit(Transaction tx, BlockStoreInterface store) {
         if (isPending(tx.getHash())) {
-            return;
+            return false;
         }
         // Refuse to re-admit a transaction already sealed in a live
         // (non-dropped) block. reSubmit is reorg recovery for ORPHANED blocks
@@ -225,12 +252,12 @@ public class MempoolService {
             if (record != null && isSealed(record.getStatus())) {
                 log.warn("reSubmit refused: tx {} already sealed (status={}, block={}); not orphaned",
                         tx.getHash(), record.getStatus(), record.getBlockHash());
-                return;
+                return false;
             }
         } catch (Exception e) {
             log.warn("reSubmit status check failed for tx {}, proceeding", tx.getHash(), e);
         }
-        reSubmitUnsealed(tx, store);
+        return reSubmitUnsealed(tx, store);
     }
 
     /**
@@ -249,13 +276,14 @@ public class MempoolService {
         reSubmitUnsealed(tx, store);
     }
 
-    private void reSubmitUnsealed(Transaction tx, BlockStoreInterface store) {
+    private boolean reSubmitUnsealed(Transaction tx, BlockStoreInterface store) {
         checkTransactionSize(tx);
         releaseOutpoints(tx);
         checkMempoolConflicts(tx);
         verifyTransaction(tx, store, false);
         finishCheckAndAdd(tx);
         addToPending(tx);
+        return true;
     }
 
     /** Sealed in a block that was not dropped: must not be re-admitted. */

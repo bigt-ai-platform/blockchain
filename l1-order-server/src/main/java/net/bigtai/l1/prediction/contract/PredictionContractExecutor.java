@@ -158,12 +158,39 @@ public class PredictionContractExecutor implements ContractExecutor {
             payoutScripts.putIfAbsent(e.beneficiary, e.payoutScript);
         }
 
+        Set<String> committeeDestinations = new HashSet<>();
         if (hardening) {
-            recoverCommitteePayoutScripts(state, cfg, payoutScripts, store, prevResult, networkParameters);
+            for (String member : cfg.committee) {
+                committeeDestinations.add(cfg.payoutDestination(member));
+            }
         }
+        // Resolve a committee destination only when a payout is actually being
+        // considered. Pre-recovering every member at execution start scanned
+        // history (and could defer the whole settlement) even for an ordinary
+        // split or redemption that owes the committee nothing.
         Predicate<String> payable = hardening
-                ? beneficiary -> payoutScripts.containsKey(beneficiary)
-                        || isBase58Address(networkParameters, beneficiary)
+                ? beneficiary -> {
+                    if (payoutScripts.containsKey(beneficiary)
+                            || isBase58Address(networkParameters, beneficiary)) {
+                        return true;
+                    }
+                    if (!committeeDestinations.contains(beneficiary)) {
+                        return false;
+                    }
+                    try {
+                        byte[] recovered =
+                                recoverPayoutScript(store, prevResult, beneficiary, networkParameters);
+                        if (recovered == null) {
+                            return false;
+                        }
+                        payoutScripts.put(beneficiary, recovered);
+                        state.payoutScripts.putIfAbsent(beneficiary, Utils.HEX.encode(recovered));
+                        return true;
+                    } catch (net.bigtai.exception.BlockStoreException e) {
+                        throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                                "prediction payout destination unavailable: " + e.getMessage());
+                    }
+                }
                 : beneficiary -> true;
         Set<Sha256Hash> eventRefs = new HashSet<>();
         for (Event e : events) {
@@ -180,10 +207,22 @@ public class PredictionContractExecutor implements ContractExecutor {
                         shortId(contractid), e.blockHash, e.beneficiary == null ? "<none>" : "present");
                 continue;
             }
+            if (hardening && e.beneficiary != null && prevResult != null
+                    && prevResult.getContracttokenid() != null) {
+                // A newly referenced authenticated event can invalidate an
+                // earlier "no destination" completion marker for this key.
+                clearPayoutScan(store, payoutScanKey(networkParameters, prevResult.getBlockHash(),
+                        prevResult.getContracttokenid(), e.beneficiary));
+            }
             boolean settled = false;
             try {
                 applyEvent(state, cfg, e, payouts, now, hardening, payable);
                 settled = true;
+            } catch (net.bigtai.exception.VerificationException.MissingDependencyException ex) {
+                // A payout destination or signing input is unavailable right
+                // now. Do NOT skip the event (an archival node can still apply
+                // it); defer the whole settlement for retry.
+                throw ex;
             } catch (Exception ex) {
                 // A throwing event is not settled and its input must stay with
                 // the sender; do not add it to the result's referenced set
@@ -597,8 +636,7 @@ public class PredictionContractExecutor implements ContractExecutor {
      */
     public static byte[] verifiedPayoutScript(Block eventBlock, String beneficiary, BlockStoreInterface store,
             NetworkParameters networkParameters) throws BlockStoreException {
-        PQKey key = verifiedBeneficiaryKey(eventBlock, beneficiary, store, networkParameters);
-        return key == null ? null : ScriptBuilder.createOutputScript(key).getProgram();
+        return verifiedPayoutEvidence(eventBlock, beneficiary, store, networkParameters, false).script();
     }
 
     /**
@@ -610,23 +648,36 @@ public class PredictionContractExecutor implements ContractExecutor {
      */
     public static PQKey verifiedBeneficiaryKey(Block eventBlock, String beneficiary, BlockStoreInterface store,
             NetworkParameters networkParameters) throws BlockStoreException {
+        return verifiedPayoutEvidence(eventBlock, beneficiary, store, networkParameters, false).key();
+    }
+
+    /**
+     * A verified payout destination, or an explicit "the evidence needed to
+     * decide is unavailable" result. Pruning removes spent outputs routinely,
+     * so a missing spent output is NOT an invalid signature: recovery must
+     * defer instead of concluding that a resolver is unpayable (which would
+     * burn a share an archival node pays).
+     */
+    private record PayoutEvidence(PQKey key, byte[] script, boolean unavailable) {
+        static final PayoutEvidence NONE = new PayoutEvidence(null, null, false);
+    }
+
+    private static PayoutEvidence verifiedPayoutEvidence(Block eventBlock, String beneficiary,
+            BlockStoreInterface store, NetworkParameters networkParameters, boolean deferWhenOutputUnavailable)
+            throws BlockStoreException {
         if (eventBlock == null || eventBlock.getTransactions().isEmpty()
                 || beneficiary == null || beneficiary.isEmpty()) {
-            return null;
+            return PayoutEvidence.NONE;
         }
         Transaction eventTx = eventBlock.getTransactions().get(0);
         if (eventTx.isCoinBase()) {
-            return null;
+            return PayoutEvidence.NONE;
         }
+        boolean unavailable = false;
         List<TransactionInput> inputs = eventTx.getInputs();
         for (int index = 0; index < inputs.size(); index++) {
             TransactionInput in = inputs.get(index);
             if (in.getOutpoint() == null || in.getScriptSig() == null) {
-                continue;
-            }
-            var prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
-                    in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
-            if (prevOut == null || prevOut.getScript() == null) {
                 continue;
             }
             PQKey key;
@@ -635,7 +686,21 @@ public class PredictionContractExecutor implements ContractExecutor {
             } catch (Exception ex) {
                 continue;
             }
+            // The claimed key must be the beneficiary BEFORE we decide whether
+            // its funding output is available: an unrelated pruned input must
+            // not defer the whole event.
             if (!beneficiary.equalsIgnoreCase(key.toAddress(networkParameters).toHex())) {
+                continue;
+            }
+            var prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
+                    in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+            if (prevOut == null || prevOut.getScript() == null) {
+                if (deferWhenOutputUnavailable) {
+                    // The output was spent by this very event and has since
+                    // been pruned. We cannot prove this input, but another
+                    // input by the same key may still do so.
+                    unavailable = true;
+                }
                 continue;
             }
             byte[] derived = ScriptBuilder.createOutputScript(key).getProgram();
@@ -649,9 +714,9 @@ public class PredictionContractExecutor implements ContractExecutor {
             } catch (Exception ex) {
                 continue;
             }
-            return key;
+            return new PayoutEvidence(key, derived, false);
         }
-        return null;
+        return unavailable ? new PayoutEvidence(null, null, true) : PayoutEvidence.NONE;
     }
 
     /**
@@ -688,11 +753,11 @@ public class PredictionContractExecutor implements ContractExecutor {
         boolean applied = switch (e.action) {
         case ACTION_CREATE -> applyCreate(state, cfg, e);
         case ACTION_SPLIT -> applySplit(state, cfg, e, payouts);
-        case ACTION_MERGE -> applyMerge(state, cfg, e, payouts);
+        case ACTION_MERGE -> applyMerge(state, cfg, e, payouts, hardening);
         case ACTION_RESOLVE -> applyResolve(state, cfg, e, payouts, now);
         case ACTION_DISPUTE -> applyDispute(state, cfg, e, payouts, now, payable, hardening);
         case ACTION_VOTE -> applyVote(state, cfg, e, now);
-        case ACTION_REDEEM -> applyRedeem(state, cfg, e, payouts);
+        case ACTION_REDEEM -> applyRedeem(state, cfg, e, payouts, hardening);
         case ACTION_CANCEL_REFUND -> false;
         default -> false;
         };
@@ -753,15 +818,23 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     private boolean applyMerge(PredictionState state, PredictionConfig cfg, Event e,
-            TreeMap<String, TreeMap<String, BigInteger>> payouts) {
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, boolean hardening) {
         if (!state.initialized || !PredictionState.OPEN.equals(state.status)) return false;
-        // a merge burns C of every outcome (a complete set) -> C collateral;
-        // accept the conservative minimum so an over-burn never mints more
+        // Above activation a merge must burn a COMPLETE set: exactly C of every
+        // outcome. Paying the minimum would silently consume the excess token
+        // burn without crediting it. Below activation the historical
+        // minimum-quantity result is preserved byte-for-byte for replay.
         BigInteger c = null;
         for (String outcome : cfg.outcomeTokenids) {
             BigInteger burned = e.burn(outcome);
             if (burned.signum() <= 0) return false;
-            if (c == null || burned.compareTo(c) < 0) c = burned;
+            if (c == null) {
+                c = burned;
+            } else if (hardening && !burned.equals(c)) {
+                return false;
+            } else if (burned.compareTo(c) < 0) {
+                c = burned;
+            }
         }
         if (c == null || c.signum() <= 0) return false;
         if (state.vaultCollateral.compareTo(c) < 0) return false;
@@ -878,15 +951,22 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     private boolean applyRedeem(PredictionState state, PredictionConfig cfg, Event e,
-            TreeMap<String, TreeMap<String, BigInteger>> payouts) {
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, boolean hardening) {
         if (!state.initialized || !PredictionState.FINAL.equals(state.status)) return false;
         if (OUTCOME_INVALID.equals(state.outcome)) {
-            // complete set: burn the same amount of every outcome -> that many collateral
+            // Hardened: complete set exactly. Below activation: historical
+            // minimum-quantity redemption for replay compatibility.
             BigInteger w = null;
             for (String outcome : cfg.outcomeTokenids) {
                 BigInteger burned = e.burn(outcome);
                 if (burned.signum() <= 0) return false;
-                if (w == null || burned.compareTo(w) < 0) w = burned;
+                if (w == null) {
+                    w = burned;
+                } else if (hardening && !burned.equals(w)) {
+                    return false;
+                } else if (burned.compareTo(w) < 0) {
+                    w = burned;
+                }
             }
             if (w == null || w.signum() <= 0 || state.vaultCollateral.compareTo(w) < 0) return false;
             for (String outcome : cfg.outcomeTokenids) {
@@ -1067,17 +1147,28 @@ public class PredictionContractExecutor implements ContractExecutor {
             String beneficiary = payout.getKey();
             byte[] script = payoutScripts.get(beneficiary);
             if (script == null && requireDestinations) {
-                // Migration: a checkpoint written before the hardening carries
-                // no payout-script map, so an obligation created before
-                // activation (a proposer's bond refund) has no destination even
-                // though its event is long past the current reference set.
-                // Recover it from verified historical events of this contract.
-                script = recoverPayoutScript(store, prevResult, beneficiary, networkParameters);
-                if (script != null) {
+                // A configured Base58 P2PKH destination determines its output
+                // script. Derive it directly instead of walking history first:
+                // the historical scan can hit its bounded limit (or a pruned
+                // output) and then retry from the same checkpoint forever even
+                // though the node already knows a valid destination.
+                Address direct = base58P2PKHAddress(networkParameters, beneficiary);
+                if (direct != null) {
+                    script = ScriptBuilder.createOutputScript(direct).getProgram();
                     payoutScripts.put(beneficiary, script);
-                    state.payoutScripts.putIfAbsent(beneficiary, Utils.HEX.encode(script));
-                    log.info("prediction contract {}: recovered payout destination for an outstanding obligation",
-                            shortId(contractid));
+                } else {
+                    // Migration: a checkpoint written before the hardening carries
+                    // no payout-script map, so an obligation created before
+                    // activation (a proposer's bond refund) has no destination even
+                    // though its event is long past the current reference set.
+                    // Recover it from verified historical events of this contract.
+                    script = recoverPayoutScript(store, prevResult, beneficiary, networkParameters);
+                    if (script != null) {
+                        payoutScripts.put(beneficiary, script);
+                        state.payoutScripts.putIfAbsent(beneficiary, Utils.HEX.encode(script));
+                        log.info("prediction contract {}: recovered payout destination for an outstanding obligation",
+                                shortId(contractid));
+                    }
                 }
             }
             for (Map.Entry<String, BigInteger> tokenProceeds : payout.getValue().entrySet()) {
@@ -1136,28 +1227,6 @@ public class PredictionContractExecutor implements ContractExecutor {
         return tx;
     }
 
-    /**
-     * A migrated PQ resolver may have a verifiable script in earlier signed
-     * events but no entry in the current checkpoint. Resolve the same
-     * destination the dispute payout branch uses, so a recoverable share is
-     * not burned merely because the script was not preloaded.
-     */
-    void recoverCommitteePayoutScripts(PredictionState state, PredictionConfig cfg,
-            Map<String, byte[]> payoutScripts, BlockStoreInterface store, Contractresult prevResult,
-            NetworkParameters networkParameters) throws BlockStoreException {
-        for (String member : cfg.committee) {
-            String destination = cfg.payoutDestination(member);
-            if (payoutScripts.containsKey(destination) || isBase58Address(networkParameters, destination)) {
-                continue;
-            }
-            byte[] recovered = recoverPayoutScript(store, prevResult, destination, networkParameters);
-            if (recovered != null) {
-                payoutScripts.put(destination, recovered);
-                state.payoutScripts.putIfAbsent(destination, Utils.HEX.encode(recovered));
-            }
-        }
-    }
-
     /** How many historical checkpoints a destination recovery may walk. */
     private static final int HISTORY_SCAN_LIMIT = 10_000;
 
@@ -1165,17 +1234,95 @@ public class PredictionContractExecutor implements ContractExecutor {
      * Recover a beneficiary's payout script from the contract's verified event
      * history. The obligation may predate the hardening, so the current
      * checkpoint has no record of the destination; its event block does.
+     *
+     * <p>Uses the persistent {@code contractevent} index first, so the lookup is
+     * bounded by the contract's events instead of its checkpoint count. The
+     * checkpoint walk remains only as a fallback for stores that have no event
+     * index rows at all.</p>
      */
     byte[] recoverPayoutScript(BlockStoreInterface store, Contractresult prev, String beneficiary,
             NetworkParameters networkParameters) throws BlockStoreException {
-        Sha256Hash cursor = prev == null ? null : prev.getBlockHash();
+        ContractBlockStore contractStore = null;
+        String scanKey = null;
+        Sha256Hash resumeFrom = null;
+        boolean scanCompleted = false;
+        if (prev != null && prev.getContracttokenid() != null) {
+            scanKey = payoutScanKey(networkParameters, prev.getBlockHash(), prev.getContracttokenid(), beneficiary);
+            resumeFrom = PAYOUT_SCAN_PROGRESS.get(scanKey);
+            byte[] mark = store.getPosState(PAYOUT_SCAN_SERVICE, scanKey);
+            if (mark != null && mark.length == Sha256Hash.LENGTH) {
+                Sha256Hash doneOrCursor = Sha256Hash.wrap(mark);
+                if (Sha256Hash.ZERO_HASH.equals(doneOrCursor)) {
+                    scanCompleted = true;
+                } else {
+                    resumeFrom = doneOrCursor;
+                }
+            }
+        }
+        // Prefer the persistent event index for POSITIVE matches: it is bounded
+        // by the contract's events, not by the number of checkpoints.
+        if (prev != null && prev.getContracttokenid() != null) {
+            contractStore = ContractBlockStore.of(store);
+            List<net.bigtai.core.ContractEventRecord> indexed =
+                    contractStore.getContractEventsByToken(prev.getContracttokenid());
+            if (indexed != null && !indexed.isEmpty()) {
+                for (net.bigtai.core.ContractEventRecord record : indexed) {
+                    // The event-row flag is NOT the canonical confirmation:
+                    // PredictionContractEventHandler inserts rows unconfirmed
+                    // and the contract confirmation/rollback updates the BLOCK
+                    // evaluation instead.
+                    var evaluation = store.getBlockEvaluationsByhashs(record.getBlockHash());
+                    if (evaluation == null || !evaluation.isConfirmed()) {
+                        continue;
+                    }
+                    if (record.getBeneficiaryAddress() == null
+                            || !beneficiary.equalsIgnoreCase(record.getBeneficiaryAddress())) {
+                        continue;
+                    }
+                    Block eventBlock = store.get(record.getBlockHash());
+                    if (eventBlock == null) {
+                        throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                                "prediction payout event body unavailable " + record.getBlockHash());
+                    }
+                    PayoutEvidence evidence = verifiedPayoutEvidence(eventBlock, beneficiary, store,
+                            networkParameters, true);
+                    if (evidence.unavailable()) {
+                        throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                                "prediction payout signing evidence pruned for event " + record.getBlockHash());
+                    }
+                    if (evidence.script() != null) {
+                        clearPayoutScan(store, scanKey);
+                        return evidence.script();
+                    }
+                }
+                // A non-match is NOT proof of absence: the resolver's event row
+                // (or its block evaluation) may be missing while unrelated
+                // events are present. Fall through to the canonical checkpoint
+                // history, whose completed result is persisted below.
+            }
+        }
+        if (scanCompleted) {
+            // A previous attempt walked the complete checkpoint history and
+            // found no destination. This is authoritative only because it is a
+            // completion marker, never because some unrelated event row
+            // happened to be confirmed. Index positives above still win, so a
+            // later event can replace the negative result.
+            return null;
+        }
+        Sha256Hash cursor = resumeFrom != null ? resumeFrom : (prev == null ? null : prev.getBlockHash());
         int scanned = 0;
         while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor)) {
             if (scanned++ >= HISTORY_SCAN_LIMIT) {
+                // Persist the resume point so a later retry continues instead
+                // of restarting at the same checkpoint forever.
+                rememberPayoutScanCursor(store, scanKey, cursor);
                 throw new net.bigtai.exception.VerificationException.MissingDependencyException(
                         "prediction payout history scan limit reached before " + cursor);
             }
-            Contractresult result = ContractBlockStore.of(store).getContractresult(cursor);
+            if (contractStore == null) {
+                contractStore = ContractBlockStore.of(store);
+            }
+            Contractresult result = contractStore.getContractresult(cursor);
             if (result == null || !cursor.equals(result.getBlockHash())
                     || result.getContractExecutionResult() == null) {
                 // A missing predecessor/checkpoint is NOT the end of history:
@@ -1211,14 +1358,61 @@ public class PredictionContractExecutor implements ContractExecutor {
                         || !beneficiary.equalsIgnoreCase(info.getBeneficiaryAddress())) {
                     continue;
                 }
-                byte[] script = verifiedPayoutScript(eventBlock, beneficiary, store, networkParameters);
-                if (script != null) {
-                    return script;
+                PayoutEvidence evidence = verifiedPayoutEvidence(eventBlock, beneficiary, store,
+                        networkParameters, true);
+                if (evidence.unavailable()) {
+                    // A pruned spent output is missing SIGNING EVIDENCE, not
+                    // proof that the destination is invalid. Defer: treating it
+                    // as unpayable would burn a share an archival node pays.
+                    throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                            "prediction payout signing evidence pruned for event " + h);
+                }
+                if (evidence.script() != null) {
+                    clearPayoutScan(store, scanKey);
+                    return evidence.script();
                 }
             }
             cursor = result.getPrevblockhash();
         }
+        // The checkpoint history was walked to its root: persist a completion
+        // marker so later lookups can treat this negative result as
+        // authoritative without rescanning.
+        rememberPayoutScanCursor(store, scanKey, Sha256Hash.ZERO_HASH);
         return null;
+    }
+
+    /** Local (non-consensus) cache of payout-recovery scan progress. */
+    private static final String PAYOUT_SCAN_SERVICE = "payoutscan";
+    private static final java.util.concurrent.ConcurrentHashMap<String, Sha256Hash> PAYOUT_SCAN_PROGRESS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static String payoutScanKey(NetworkParameters networkParameters, Sha256Hash startResult,
+            String contractid, String beneficiary) {
+        String chain = networkParameters == null || networkParameters.getId() == null
+                ? "" : networkParameters.getId();
+        return chain + ":" + (startResult == null ? "" : startResult.toString()) + ":" + contractid + ":"
+                + beneficiary.toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private static void rememberPayoutScanCursor(BlockStoreInterface store, String scanKey, Sha256Hash cursor)
+            throws BlockStoreException {
+        if (scanKey != null) {
+            if (Sha256Hash.ZERO_HASH.equals(cursor)) {
+                PAYOUT_SCAN_PROGRESS.remove(scanKey);
+            } else {
+                // Keep progress across retries even if the surrounding
+                // settlement transaction is aborted.
+                PAYOUT_SCAN_PROGRESS.put(scanKey, cursor);
+            }
+            store.savePosState(PAYOUT_SCAN_SERVICE, scanKey, cursor.getBytes());
+        }
+    }
+
+    private static void clearPayoutScan(BlockStoreInterface store, String scanKey) throws BlockStoreException {
+        if (scanKey != null) {
+            PAYOUT_SCAN_PROGRESS.remove(scanKey);
+            store.deletePosState(PAYOUT_SCAN_SERVICE, scanKey);
+        }
     }
 
     private static byte[] decodeScript(String hex) {

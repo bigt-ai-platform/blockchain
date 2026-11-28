@@ -117,7 +117,32 @@ class OrderSettlementAdmissionTest {
     private void collect(TestService service, Block block, BlockStoreInterface store, Set<Sha256Hash> live,
             Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpent) throws Exception {
         service.collectOrdersWithCancel(block, Set.of(block.getHash()), new ArrayList<OrderCancelInfo>(), newOrders,
-                toBeSpent, store, true, 10, true, live);
+                toBeSpent, store, true, 10, true, live, 10);
+    }
+
+    @Test
+    void aMultiTransactionOrderActionIsNeverMatchedAfterActivation() throws Exception {
+        net.bigtai.params.TestParams orderParams = new net.bigtai.params.TestParams() {
+            @Override
+            public boolean orderSettlementChain() {
+                return true;
+            }
+        };
+        orderParams.setHardeningChainlength(0L);
+        Block multi = orderOpenBlock("second-action");
+        TestService service = new TestService(orderParams);
+        service.wrap = new BlockWrap(multi, BlockEvaluation.build(multi.getHash(), 0, -1, 0, 0, 0, false),
+                orderParams);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+
+        Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
+        Set<OrderRecord> toBeSpent = new HashSet<>();
+        service.collectOrdersWithCancel(multi, Set.of(multi.getHash()), new ArrayList<OrderCancelInfo>(), newOrders,
+                toBeSpent, store, true, 10, true, Set.of(), 10);
+
+        assertTrue(newOrders.isEmpty(), "a multi-transaction ORDER_OPEN must not be matched after activation");
+        assertTrue(toBeSpent.isEmpty(), "no payout/refund input may be selected");
+        verify(store, never()).getOrder(any(), any());
     }
 
     @Test
@@ -349,7 +374,7 @@ class OrderSettlementAdmissionTest {
         Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
         Set<OrderRecord> toBeSpent = new HashSet<>();
         multi.collectOrdersWithCancel(beacon, Set.of(oldBlock.getHash(), freshBlock.getHash()),
-                new ArrayList<OrderCancelInfo>(), newOrders, toBeSpent, store, true, 10, true, Set.of());
+                new ArrayList<OrderCancelInfo>(), newOrders, toBeSpent, store, true, 10, true, Set.of(), 10);
 
         assertEquals(Set.of(freshBlock.getHash()), newOrders.keySet(), "the old order is not credited again");
         assertEquals(Set.of(fresh), toBeSpent);

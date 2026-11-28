@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -180,6 +181,9 @@ class PredictionCancelDbTest {
                 BlockType.BLOCKTYPE_CONTRACT_EVENT.name(), 0, 0);
         event.addTransaction(eventTx);
         store.put(event);
+        // The real connect pass indexes the event row as UNCONFIRMED; only the
+        // block evaluation becomes confirmed later.
+        net.bigtai.l1.contract.handler.ContractConnectHelper.connectContractEvent(event, store);
 
         // The wallet's cancellation format: inputless, dataSignature over the hash.
         Transaction cancelTx = new Transaction(PARAMS);
@@ -237,12 +241,32 @@ class PredictionCancelDbTest {
         assertTrue(fundingBefore.isSpent(), "confirmation spends the event's funding outpoint");
         Sha256Hash payoutHash = payoutHash(result);
 
+        // The event row stays unconfirmed (prediction confirmation writes the
+        // BLOCK evaluation), yet payout recovery must resolve it from the
+        // canonical event index without walking checkpoints.
+        List<net.bigtai.core.ContractEventRecord> indexed =
+                ContractBlockStore.of(store).getContractEventsByToken(CONTRACTID);
+        assertEquals(1, indexed.size(), "the event index has the connected prediction event");
+        assertFalse(indexed.get(0).isConfirmed(),
+                "prediction confirmation updates the event block evaluation, not the event-row flag");
+        assertTrue(store.getBlockEvaluationsByhashs(event.getHash()).isConfirmed());
+        assertArrayEquals(ownerScript.getProgram(),
+                new PredictionContractExecutor().recoverPayoutScript(store, result, ownerAddress, PARAMS),
+                "a canonical event block is found even when its event-row flag is still false");
+
         // Rollback: the result and the event/cancel confirmations it performed
         // are undone so the replay can process the same references again.
         service.unconfirmBlocksSorted(store, Set.of(wrap), new HashSet<>());
         assertFalse(ContractBlockStore.of(store).getContractresult(resultKey).isConfirmed());
         assertFalse(store.getBlockEvaluationsByhashs(event.getHash()).isConfirmed());
         assertFalse(store.getBlockEvaluationsByhashs(cancel.getHash()).isConfirmed());
+        // Rollback removes the event's canonical confirmation; the index must
+        // not keep serving it as a payout destination.
+        assertNull(new PredictionContractExecutor().recoverPayoutScript(store,
+                new Contractresult(Sha256Hash.ZERO_HASH, false, false, Sha256Hash.ZERO_HASH, null, null,
+                        CONTRACTID, -1, 0, 0),
+                ownerAddress, PARAMS),
+                "a rolled-back event is not canonical payout evidence");
         assertFalse(refundUtxo(beacon.getHash(), result).isConfirmed(),
                 "the virtual refund is unconfirmed with its beacon");
         UTXO fundingAfterRollback = store.getTransactionOutput(funding.getHash(), fundingTx.getHash(), 0);

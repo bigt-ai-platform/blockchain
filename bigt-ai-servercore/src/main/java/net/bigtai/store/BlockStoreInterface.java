@@ -657,11 +657,21 @@ public interface BlockStoreInterface {
 
 	void saveAnchor(AnchorRecord anchor) throws BlockStoreException;
 
+	/**
+	 * Persist an L0-revalidated anchor, replacing any locally observed/posted
+	 * row at the same (chain, height) even when the hash differs. Used only
+	 * after the watcher has adopted or confirmed the canonical branch.
+	 */
+	void upsertAnchor(AnchorRecord anchor) throws BlockStoreException;
+
 	AnchorRecord getAnchorByChainIdAndHeight(String chainId, long l1Height) throws BlockStoreException;
 
 	List<AnchorRecord> getAnchorsByChainId(String chainId, long sinceHeight, int limit) throws BlockStoreException;
 
 	AnchorRecord getLatestAnchorByChainId(String chainId) throws BlockStoreException;
+
+	/** Highest CONFIRMED anchor row; local observed/posted rows are excluded. */
+	AnchorRecord getLatestConfirmedAnchorByChainId(String chainId) throws BlockStoreException;
 
 	AnchorRecord getAnchorByBlockHash(Sha256Hash blockHash) throws BlockStoreException;
 

@@ -13,6 +13,7 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Token;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.l1.contract.handler.ContractConnectHelper;
 import net.bigtai.l1.prediction.contract.PredictionContractExecutor;
@@ -37,6 +38,24 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
     private static final Logger log = LoggerFactory.getLogger(PredictionContractEventCancelHandler.class);
 
     @Override
+    public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
+        NetworkParameters params = ctx.base() == null ? null : ctx.base().getNetworkParameters();
+        long boundary = ctx.chainlength();
+        // Below the activation height the old batcher's multi-cancel blocks stay
+        // replayable; when the reward chainlength is unknown, defer to hardened
+        // pre-confirm instead of guessing from DAG height.
+        if (boundary >= 0 && (params == null || params.isHardeningActive(boundary))
+                && ctx.block().getTransactions().size() != 1) {
+            if (ctx.throwExceptions()) {
+                throw new net.bigtai.exception.VerificationException.InvalidTransactionDataException(
+                        "a prediction cancellation block must contain exactly one transaction");
+            }
+            return SolidityState.getFailState();
+        }
+        return SolidityState.getSuccessState();
+    }
+
+    @Override
     public boolean checkPreConfirm(SolidityContext ctx) throws BlockStoreException {
         if (ctx.store() == null || ctx.base() == null || ctx.block() == null) {
             return true;
@@ -48,6 +67,11 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
         Block block = ctx.block();
         if (block.getTransactions().isEmpty()) {
             return true;
+        }
+        if (block.getTransactions().size() != 1) {
+            log.warn("prediction cancellation rejected: multiple transactions in one action block {}",
+                    block.getHash());
+            return false;
         }
         ContractEventCancelInfo cancel;
         try {

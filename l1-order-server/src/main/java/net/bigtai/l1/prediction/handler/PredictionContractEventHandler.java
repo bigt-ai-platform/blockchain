@@ -37,6 +37,18 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
 
     @Override
     public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
+        NetworkParameters params = ctx.base() == null ? null : ctx.base().getNetworkParameters();
+        long boundary = ctx.chainlength();
+        // Only enforce when the authoritative reward chainlength is known. A
+        // full check with no chainlength must defer to hardened pre-confirm.
+        if (boundary >= 0 && (params == null || params.isHardeningActive(boundary))
+                && ctx.block().getTransactions().size() != 1) {
+            if (ctx.throwExceptions()) {
+                throw new net.bigtai.exception.VerificationException.InvalidTransactionDataException(
+                        "a prediction event block must contain exactly one transaction");
+            }
+            return SolidityState.getFailState();
+        }
         return ContractValidationSupport.checkFormalContractEvent(ctx.block(), ctx.store(), ctx.throwExceptions());
     }
 
@@ -59,6 +71,11 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
         Block block = ctx.block();
         if (block.getTransactions().isEmpty()) {
             return true;
+        }
+        if (block.getTransactions().size() != 1) {
+            log.warn("prediction event rejected: multiple transactions in one action block {}",
+                    block.getHash());
+            return false;
         }
         ContractEventInfo info;
         try {

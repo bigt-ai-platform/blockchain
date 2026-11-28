@@ -47,6 +47,24 @@ class OrderValidationSupportTest {
     }
 
     @Test
+    void orderActionBlocksMustContainExactlyOneTransaction() {
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        block.addTransaction(new Transaction(params));
+        block.addTransaction(new Transaction(params));
+        TestParams hardened = TestParams.get();
+        hardened.setHardeningChainlength(0L);
+        OrderValidationSupport hardenedSupport = new OrderValidationSupport(hardened,
+                mock(BlockStoreInterface.class));
+        assertThrows(net.bigtai.exception.VerificationException.InvalidTransactionDataException.class,
+                () -> hardenedSupport.checkFormalOrderOpen(block, 10, true),
+                "a multi-transaction ORDER_OPEN would connect only tx zero");
+        assertThrows(net.bigtai.exception.VerificationException.InvalidTransactionDataException.class,
+                () -> hardenedSupport.checkFormalOrderCancel(block, 10, true),
+                "a multi-transaction ORDER_CANCEL must be rejected on receipt");
+    }
+
+    @Test
     void versionOneBuyPriceUsesOfferOverTarget() {
         OrderRecord r = record(NetworkParameters.BIGT_AI_TOKENID_STRING, 1_000_000, "target", 2_000_000, 2);
         OrderOpenInfo info = new OrderOpenInfo();

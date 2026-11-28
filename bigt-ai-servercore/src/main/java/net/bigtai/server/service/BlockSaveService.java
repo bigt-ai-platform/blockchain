@@ -42,6 +42,44 @@ import net.bigtai.store.BlockStoreService;
 @Service
 public class BlockSaveService {
 
+	/**
+	 * Block types whose transactions are independent actions carrying their own
+	 * beneficiary/funding. Packing several in one block makes the block-level
+	 * validator read only transaction zero while connect/confirm touches every
+	 * transaction, so each must be its own block. This includes prediction
+	 * contract events and ORDER open/cancel.
+	 */
+	private static final java.util.Set<BlockType> SINGLE_TRANSACTION_BATCH_TYPES = java.util.Set.of(
+			BlockType.BLOCKTYPE_STABLECOIN_POLICY,
+			BlockType.BLOCKTYPE_SECURITY_ACTION,
+			BlockType.BLOCKTYPE_SECURITY_CLAIM,
+			BlockType.BLOCKTYPE_CONTRACT_EVENT,
+			BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+			BlockType.BLOCKTYPE_ORDER_OPEN,
+			BlockType.BLOCKTYPE_ORDER_CANCEL);
+
+	static boolean requiresSingletonBatch(BlockType type) {
+		return SINGLE_TRANSACTION_BATCH_TYPES.contains(type);
+	}
+
+	/**
+	 * The persisted-row path is shared with L0. Only the L1 ORDER deployment
+	 * gets the new action splitting/retry behaviour; L0 keeps its historical
+	 * block composition.
+	 */
+	private static final java.util.Set<BlockType> PERSISTED_L1_ACTION_TYPES = java.util.Set.of(
+			BlockType.BLOCKTYPE_CONTRACT_EVENT,
+			BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+			BlockType.BLOCKTYPE_ORDER_OPEN,
+			BlockType.BLOCKTYPE_ORDER_CANCEL);
+
+	private boolean requiresPersistedSingleton(BlockType type) {
+		return networkParameters.orderSettlementChain() && PERSISTED_L1_ACTION_TYPES.contains(type);
+	}
+
+	private record PendingAction(Block block, Sha256Hash sourceRow, boolean sourceSingleton) {
+	}
+
 	@Autowired
 	protected StoreService storeService;
 
@@ -367,6 +405,7 @@ public class BlockSaveService {
 			// never recorded on L0. The fail-closed validation in
 			// addNonChain/saveBatchBlock then applies to this path too.
 			Block crosstangle = null;
+			List<PendingAction> actionBlocks = new ArrayList<>();
 			for (BatchBlock batchBlock : batchBlocks) {
 				byte[] payloadBytes = batchBlock.getBlock();
 				Block putBlock = this.networkParameters.getDefaultSerializer().makeBlock(payloadBytes);
@@ -378,6 +417,16 @@ public class BlockSaveService {
 							crosstangle.setBlockType(net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE);
 						}
 						crosstangle.addTransaction(transaction);
+					} else if (requiresPersistedSingleton(putBlock.getBlockType())) {
+						// Persisted rows carry the original action type. Never fold
+						// them into the TRANSFER prototype: the receive-side shape
+						// checks then see the right type and each beneficiary keeps
+						// its own funding/action.
+						Block action = cacheBlockPrototypeService.getBlockPrototype(store);
+						action.setBlockType(putBlock.getBlockType());
+						action.addTransaction(transaction);
+						actionBlocks.add(new PendingAction(action, batchBlock.getHash(),
+								putBlock.getTransactions().size() == 1));
 					} else {
 						block.addTransaction(transaction);
 					}
@@ -396,16 +445,42 @@ public class BlockSaveService {
 							crosstangle.getHashAsString(), e.getMessage());
 				}
 			}
+			java.util.Set<Sha256Hash> retainSourceRows = new java.util.HashSet<>();
+			for (PendingAction pending : actionBlocks) {
+				Block action = pending.block();
+				try {
+					saveBatchBlock(action, store);
+					markStatus(action, net.bigtai.server.data.TransactionStatus.IN_BLOCK, store);
+				} catch (Exception e) {
+					logger.warn("Batch action save failed, retaining tx in batch queue ({}): {}",
+							action.getHashAsString(), e.getMessage());
+					if (pending.sourceSingleton()) {
+						// Reconstruction can be byte-identical to the source row;
+						// deleting it after the duplicate-tolerant insert would
+						// lose the action. Retain the original row.
+						retainSourceRows.add(pending.sourceRow());
+					} else {
+						// A multi-action legacy row is replaced by the outstanding
+						// single-action block; its successful siblings are already
+						// saved.
+						store.insertBatchBlock(action);
+					}
+				}
+			}
 			if (block.getTransactions().isEmpty()) {
 				for (BatchBlock batchBlock : batchBlocks) {
-					store.deleteBatchBlock(batchBlock.getHash());
+					if (!retainSourceRows.contains(batchBlock.getHash())) {
+						store.deleteBatchBlock(batchBlock.getHash());
+					}
 				}
 				return;
 			}
 			saveBlock(block, store);
 			markStatus(block, net.bigtai.server.data.TransactionStatus.IN_BLOCK, store);
 			for (BatchBlock batchBlock : batchBlocks) {
-				store.deleteBatchBlock(batchBlock.getHash());
+				if (!retainSourceRows.contains(batchBlock.getHash())) {
+					store.deleteBatchBlock(batchBlock.getHash());
+				}
 			}
 		} finally {
 			store.close();
@@ -426,19 +501,18 @@ public class BlockSaveService {
 			int window = 0;
 			for (Map.Entry<BlockType, List<Transaction>> typed : txnsByType.entrySet()) {
 				List<Transaction> txns = typed.getValue();
-				if (typed.getKey() == BlockType.BLOCKTYPE_STABLECOIN_POLICY
-						|| typed.getKey() == BlockType.BLOCKTYPE_SECURITY_ACTION
-						|| typed.getKey() == BlockType.BLOCKTYPE_SECURITY_CLAIM) {
-					// Stablecoin policy and typed security blocks are
-					// authority/holder-signed messages carrying exactly one
-					// transaction (the handler rejects any other shape). Packing
-					// several into one batch would reject the whole block, so save
-					// each on its own.
+				if (requiresSingletonBatch(typed.getKey())) {
+					// These blocks carry one independent action/tx (their
+					// handlers reject any other shape). Packing several into one
+					// batch would reject the whole block; worse, a block-level
+					// validator that reads tx zero while connect/fill touches
+					// every tx would credit/spend the wrong party. Save each on
+					// its own.
 					for (Transaction tx : txns) {
 						try {
 							totalBatched += batchTransactionGroup(List.of(tx));
 						} catch (Exception e) {
-							logger.warn("Stablecoin policy block save failed, requeueing tx {}",
+							logger.warn("Single-transaction batch save failed, requeueing tx {}",
 									tx.getHash(), e);
 							mempoolService.requeue(List.of(tx));
 						}
@@ -545,7 +619,7 @@ public class BlockSaveService {
 		return "";
 	}
 
-	private int batchTransactionGroup(List<Transaction> txns) throws Exception {
+	protected int batchTransactionGroup(List<Transaction> txns) throws Exception {
 		// BYTE-SAFE grouping: a batch block of batch.txPerBlock PQ-signed
 		// transactions is 20-48 MB — over MAX_DEFAULT_BLOCK_SIZE (20 MB), so
 		// peers reject it with LargerThanMaxBlockSize and it NEVER syncs: its

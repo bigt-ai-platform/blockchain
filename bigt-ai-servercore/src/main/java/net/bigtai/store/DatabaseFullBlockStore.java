@@ -2949,6 +2949,34 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public void upsertAnchor(AnchorRecord anchor) throws BlockStoreException {
+		final String sql = "INSERT INTO anchor (chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, "
+				+ "signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed) "
+				+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+				+ "ON CONFLICT (chainid, l1height) DO UPDATE SET eventId = EXCLUDED.eventId, "
+				+ "l1RewardHeadHash = EXCLUDED.l1RewardHeadHash, confirmedRoot = EXCLUDED.confirmedRoot, "
+				+ "signatureHex = EXCLUDED.signatureHex, signatureHexList = EXCLUDED.signatureHexList, "
+				+ "spvProofHex = EXCLUDED.spvProofHex, burnJson = EXCLUDED.burnJson, "
+				+ "blockHash = EXCLUDED.blockHash, confirmed = EXCLUDED.confirmed";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			s.setString(1, anchor.getChainId());
+			s.setString(2, anchor.getEventId());
+			s.setString(3, anchor.getL1RewardHeadHash().toString());
+			s.setLong(4, anchor.getL1Height());
+			s.setString(5, anchor.getConfirmedRoot() != null ? anchor.getConfirmedRoot().toString() : null);
+			s.setString(6, anchor.getSignatureHex());
+			s.setString(7, anchor.getSignatureHexList());
+			s.setString(8, anchor.getSpvProofHex());
+			s.setString(9, anchor.getBurnJson());
+			s.setString(10, anchor.getBlockHash().toString());
+			s.setBoolean(11, anchor.isConfirmed());
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public AnchorRecord getAnchorByChainIdAndHeight(String chainId, long l1Height) throws BlockStoreException {
 		try (PreparedStatement s = getConnection().prepareStatement(SELECT_ANCHOR_BY_CHAINID_HEIGHT_SQL)) {
 			s.setString(1, chainId);
@@ -2987,6 +3015,21 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	@Override
 	public AnchorRecord getLatestAnchorByChainId(String chainId) throws BlockStoreException {
 		try (PreparedStatement s = getConnection().prepareStatement(SELECT_LATEST_ANCHOR_BY_CHAINID_SQL)) {
+			s.setString(1, chainId);
+			try (ResultSet rs = s.executeQuery()) {
+				if (rs.next()) {
+					return setAnchorRecord(rs);
+				}
+			}
+			return null;
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public AnchorRecord getLatestConfirmedAnchorByChainId(String chainId) throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement(SELECT_LATEST_CONFIRMED_ANCHOR_BY_CHAINID_SQL)) {
 			s.setString(1, chainId);
 			try (ResultSet rs = s.executeQuery()) {
 				if (rs.next()) {

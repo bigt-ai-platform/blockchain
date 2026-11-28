@@ -52,6 +52,34 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	private final MempoolService mempoolService;
 
 	/**
+	 * ORDER-only mempool work collected while unconfirming a superseded marker
+	 * or an abandoned branch. It runs only after the surrounding batch commits,
+	 * so a rollback never leaves the old branch's transactions queued.
+	 */
+	private final java.util.List<Block> deferredMempool = new java.util.ArrayList<>();
+
+	private boolean defersMempoolToCommit() {
+		return networkParameters != null && networkParameters.orderSettlementChain();
+	}
+
+	/**
+	 * The post-commit action for work collected by the supersession gates, or
+	 * null when there is nothing to re-admit.
+	 */
+	public Runnable deferredMempoolAction(BlockStoreInterface store) {
+		if (deferredMempool.isEmpty()) {
+			return null;
+		}
+		java.util.List<Block> blocks = new java.util.ArrayList<>(deferredMempool);
+		deferredMempool.clear();
+		return () -> {
+			for (Block block : blocks) {
+				reMempool(block, store);
+			}
+		};
+	}
+
+	/**
 	 * Lazily-resolved CasperService for the monotone-finality guard; optional
 	 * because this class is constructed manually in several places (tests,
 	 * tools) where no Spring context exists — the guard then simply no-ops.
@@ -360,8 +388,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// Check all referenced blocks have their requirements
 		long t = System.currentTimeMillis();
 		SolidityState solidityState = checkReferencedBlockRequirements(newChainlengthBlock, cutoffHeight, store);
-		if (solidityState.notSuccessState())
+		if (solidityState.notSuccessState()) {
+			// A missing referenced block OR a missing prerequisite of one is a
+			// retryable dependency, not an invalid winner. This classification is
+			// ORDER-only: L0 keeps its historical reject/retry boundary.
+			if (networkParameters.orderSettlementChain() && isRetryableMissingDependency(solidityState)) {
+				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+						"checkReferencedBlockRequirements is failed: " + solidityState);
+			}
 			throw new VerificationException(" checkReferencedBlockRequirements is failed: " + solidityState);
+		}
 		perfRequirementsMs = System.currentTimeMillis() - t;
 
 		// Solidify referenced blocks
@@ -818,6 +854,54 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	}
 
 	/**
+	 * The explicit result of a reorg attempt. A caller that owns the database
+	 * transaction must inspect {@link #status()}:
+	 * <ul>
+	 * <li>{@link Status#DEFERRED}: nothing was unwound or adopted (a missing
+	 * parent, unsolid winner, finality veto, ...). The current head is intact.</li>
+	 * <li>{@link Status#ADOPTED}: the old branch was unwound and every winner
+	 * block reconnected.</li>
+	 * <li>{@link Status#RECONNECT_FAILED}: the old branch was unwound but the
+	 * winner could not reconnect; a transaction owner must abort.</li>
+	 * </ul>
+	 * The historical {@code rejected} return alone could not distinguish these
+	 * (all can be a normal return with {@code null}).
+	 */
+	public enum ReorgStatus {
+		DEFERRED, ADOPTED, RECONNECT_FAILED
+	}
+
+	public record ReorgOutcome(Sha256Hash rejected, ReorgStatus status, Runnable afterCommit) {
+		public static final ReorgOutcome DEFERRED = new ReorgOutcome(null, ReorgStatus.DEFERRED, null);
+
+		public ReorgOutcome(Sha256Hash rejected, ReorgStatus status) {
+			this(rejected, status, null);
+		}
+
+		/** True when the old branch was left unwound without adopting a winner. */
+		public boolean reconnectFailed() {
+			return status == ReorgStatus.RECONNECT_FAILED;
+		}
+
+		/** True when no branch was unwound (a missing dependency, veto, no-op). */
+		public boolean deferred() {
+			return status == ReorgStatus.DEFERRED;
+		}
+
+		/** True only when the winner was fully reconnected. */
+		public boolean adopted() {
+			return status == ReorgStatus.ADOPTED;
+		}
+
+		/** Run work that is only safe after the adoption's database commit. */
+		public void settle() {
+			if (afterCommit != null) {
+				afterCommit.run();
+			}
+		}
+	}
+
+	/**
 	 * @param prewarmWorkerStores optional extra store connections (opened and
 	 *        closed by the caller) used to fan beacon-crypto verification out
 	 *        across cores before the serial walk; {@code null} keeps the fully
@@ -826,6 +910,21 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	public Sha256Hash handleNewBestChain(Block newChainHead, BlockStoreInterface store,
 			java.util.List<BlockStoreInterface> prewarmWorkerStores)
 			throws BlockStoreException, VerificationException {
+		return handleNewBestChainAttempt(newChainHead, store, prewarmWorkerStores, false).rejected();
+	}
+
+	/**
+	 * Runs a reorg attempt and returns both the quarantine candidate and whether
+	 * the reconnect failed after the old branch was unwound.
+	 *
+	 * @param atomicReconnect when true the caller owns (or will abort) the
+	 *        surrounding database batch: the reconnect walk must not commit
+	 *        part-way through, or a later failure cannot be rolled back.
+	 */
+	public ReorgOutcome handleNewBestChainAttempt(Block newChainHead, BlockStoreInterface store,
+			java.util.List<BlockStoreInterface> prewarmWorkerStores, boolean atomicReconnect)
+			throws BlockStoreException, VerificationException {
+		deferredMempool.clear();
 		// Election-state divergence recovery. While adopting a winning branch,
 		// this node's frozen election state (validators_) may differ from the
 		// winner's, so beacons that are authentic under a local deposit can fail
@@ -834,14 +933,25 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// adoption (probe + unwind + reconnect) instead of deadlocking.
 		ServiceBaseCheck.setReorgElectionLenient(true);
 		try {
-			return handleNewBestChainInternal(newChainHead, store, prewarmWorkerStores);
+			return handleNewBestChainInternal(newChainHead, store, prewarmWorkerStores, atomicReconnect);
 		} finally {
 			ServiceBaseCheck.setReorgElectionLenient(false);
 		}
 	}
 
-	private Sha256Hash handleNewBestChainInternal(Block newChainHead, BlockStoreInterface store,
-			java.util.List<BlockStoreInterface> prewarmWorkerStores)
+	/**
+	 * Pre-unwind proof that a winning block is materializable. Extracted so a
+	 * test/extension can isolate the unwind/reconnect transaction contract from
+	 * the (expensive) full consensus solidity probe.
+	 */
+	protected SolidityState probeWinnerSolidity(Block winning, BlockStoreInterface store)
+			throws BlockStoreException {
+		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+				.checkSolidity(winning, false, store, false);
+	}
+
+	private ReorgOutcome handleNewBestChainInternal(Block newChainHead, BlockStoreInterface store,
+			java.util.List<BlockStoreInterface> prewarmWorkerStores, boolean atomicReconnect)
 			throws BlockStoreException, VerificationException {
 		// Set when the chosen winning branch fails reward verification: the
 		// caller quarantines it from fork choice so this reorg is not retried
@@ -858,7 +968,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		final Block splitPoint = findSplit(newChainHead, head, store);
 		if (splitPoint == null) {
 			logger.info(" splitPoint is null, the chain ist not complete: {} ", newChainHead);
-			return null;
+			return ReorgOutcome.DEFERRED;
 		}
 		// NO-OP REORG GUARD.
 		// findSplit returns a block that is an ancestor-or-self of newChainHead.
@@ -876,7 +986,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (splitPoint.getHash().equals(newChainHead.getHash())) {
 			logger.info("reorg no-op: split point {} is already the confirmed chain tip; nothing to unwind",
 					newChainHead.getHash());
-			return null;
+			return ReorgOutcome.DEFERRED;
 		}
 
 		logger.info("Re-organize after split at height {}", splitPoint.getHeight());
@@ -927,7 +1037,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				if (finLen > 0 && splitCl < finLen) {
 					logger.warn("Reorg REFUSED: reward-split at cl {} would unwind finalized checkpoint epoch={} "
 							+ "(block {}, cl={})", splitCl, fin.getEpoch(), fin.getBlockHash(), finLen);
-					return null;
+					return ReorgOutcome.DEFERRED;
 				}
 			}
 		} catch (Exception e) {
@@ -982,14 +1092,14 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 					markBranchAwaiting(newChainHead, winning,
 							store.get(winning.getPrevBlockHash()) == null ? winning.getPrevBlockHash()
 									: winning.getPrevBranchBlockHash());
-					return null;
+					return ReorgOutcome.DEFERRED;
 				}
 				for (Sha256Hash required : getAllRequiredBlockHashes(winning, true)) {
 					if (store.get(required) == null) {
 						logger.warn("Reorg deferred: winning block {} requires {} which is not yet local; "
 								+ "keeping current chain until sync delivers it", winning.getHash(), required);
 						markBranchAwaiting(newChainHead, winning, required);
-						return null;
+						return ReorgOutcome.DEFERRED;
 					}
 				}
 			} catch (Exception e) {
@@ -1013,13 +1123,12 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				continue;
 			}
 			try {
-				SolidityState st = new ServiceBaseCheck(serverConfiguration, networkParameters,
-						cacheBlockService, jsonmapper).checkSolidity(winning, false, store, false);
+				SolidityState st = probeWinnerSolidity(winning, store);
 				if (st != null && st.notSuccessState() && isRetryableMissingDependency(st)) {
 					logger.warn("Reorg deferred: winning block {} not yet solid ({}); "
 							+ "keeping current chain until sync solidifies it", winning.getHash(), st);
 					fireReconnectHook("deferred-unsolid:" + winning.getHash().toString());
-					return null;
+					return ReorgOutcome.DEFERRED;
 				}
 			} catch (Exception e) {
 				logger.debug("Reorg solidity probe skipped for {}: {}", winning.getHash(), e.getMessage());
@@ -1105,7 +1214,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 							+ "outside the unwind set; keeping current chain until the marker goes stale",
 							winning.getHash(), wsd.getSlot(), marker);
 					fireReconnectHook("deferred-same-slot:" + winning.getHash().toString());
-					return null;
+					return ReorgOutcome.DEFERRED;
 				}
 				// winning > marker: gate supersedes the marker in-batch — safe.
 			}
@@ -1145,7 +1254,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 							+ "outside the unwind set; keeping current chain until the marker goes stale",
 							winning.getHash(), wcl, clMarker);
 					fireReconnectHook("deferred-same-chainlength:" + winning.getHash().toString());
-					return null;
+					return ReorgOutcome.DEFERRED;
 				}
 				// winning > marker: gate supersedes the marker in-batch — safe.
 			}
@@ -1177,6 +1286,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			// store.beginDatabaseBatchWrite();
 		}
 		Block cursor = null;
+		boolean reconnectFailed = false;
 		// Walk in ascending chronological order.
 		try {
 			for (Iterator<Block> it = newBlocks.descendingIterator(); it.hasNext();) {
@@ -1185,7 +1295,12 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				verifyRewardChainConfirmReferenced(cursor, store);
 				// if we build a chain longer than head, do a commit, even it may be
 				// failed after this.
-				if (getRewardInfo(cursor).getChainlength() > getRewardInfo(head).getChainlength()) {
+				//
+				// NOT when the caller owns an atomic batch: that commit would make
+				// the unwind (and this partial progress) durable, so a later
+				// reconnect failure could no longer be rolled back.
+				if (!atomicReconnect
+						&& getRewardInfo(cursor).getChainlength() > getRewardInfo(head).getChainlength()) {
 					store.commitDatabaseBatchWrite();
 					store.beginDatabaseBatchWrite();
 				}
@@ -1200,12 +1315,12 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			// it to genesis where it could never catch up or adopt the peers'
 			// later finalized checkpoint.
 			//
-			// Recovery: log loudly. The independent periodic sync loop
-			// (SyncBlockService.startSingleProcessDo, runs every ~50 s) will pull
-			// the winning chain from the peers and a later slot's
-			// handleNewBestChain retries the reorg cleanly — the node must not
-			// silently sit at ~0. The key improvement over the old code: this
-			// failure is now OBSERVED and recoverable, not a silent collapse.
+			// Recovery: report the failure explicitly so a transaction-owning
+			// caller can abort instead of committing the unwind. A caller without
+			// an owned batch still relies on the independent periodic sync loop
+			// (SyncBlockService.startSingleProcessDo, runs every ~50 s) to pull the
+			// winning chain from the peers and retry the reorg cleanly.
+			reconnectFailed = true;
 			logger.warn("Reorg reconnect failed at {} after unwinding old chain; the periodic sync loop "
 					+ "will re-materialize the winning chain and retry the reorg. Do not restart with a "
 					+ "collapsed chain: {}",
@@ -1234,11 +1349,25 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 
 		// Update the pointer to the best known block.
 		// setChainHead(storedNewHead);
-		return rejected;
+		Runnable afterCommit = reconnectFailed ? null : deferredMempoolAction(store);
+		return new ReorgOutcome(rejected,
+				reconnectFailed ? ReorgStatus.RECONNECT_FAILED : ReorgStatus.ADOPTED, afterCommit);
 	}
 
 	private void unconfirmBlocks(BlockStoreInterface store, List<Sha256Hash> blocksInChainlengthInterval)
 			throws BlockStoreException {
+		unconfirmBlocks(store, blocksInChainlengthInterval,
+				defersMempoolToCommit() ? deferredMempool : null);
+	}
+
+	/**
+	 * @param deferredMempool when non-null, transactions are NOT re-submitted
+	 *        here. The caller runs {@link ReorgOutcome#settle()} only after the
+	 *        adoption commits, so a failed reconnect leaves the confirmed
+	 *        branch's transactions out of the in-memory pool.
+	 */
+	private void unconfirmBlocks(BlockStoreInterface store, List<Sha256Hash> blocksInChainlengthInterval,
+			List<Block> deferredMempool) throws BlockStoreException {
 		HashSet<BlockWrap> blocksToRemoveBlocks = new HashSet<>();
 		for (Sha256Hash b : blocksInChainlengthInterval) {
 			BlockWrap bw = getBlockWrap(b, store);
@@ -1258,7 +1387,11 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			} catch (Exception e) {
 				logger.debug("Failed to record DROPPED status for block {}: {}", bw.getBlockHash(), e.getMessage());
 			}
-			reMempool(bw.getBlock(), store);
+			if (deferredMempool != null) {
+				deferredMempool.add(bw.getBlock());
+			} else {
+				reMempool(bw.getBlock(), store);
+			}
 		}
 	}
 
@@ -1276,8 +1409,12 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				// client retry. The tx must bypass the seenTxIds dedup, its own
 				// outpoint guard must be released, and fee-relaxed verification
 				// lets whole-UTXO locks the chain already accepted re-enter.
-				pool.reSubmit(tx, store);
-				TransactionStatusRecord.mark(store, tx, TransactionStatus.MEMPOOL, null, null, networkParameters);
+				// Only a transaction actually admitted may be relabelled; a tx
+				// already sealed in the winning branch is refused and keeps its
+				// confirmed status.
+				if (pool.reSubmit(tx, store)) {
+					TransactionStatusRecord.mark(store, tx, TransactionStatus.MEMPOOL, null, null, networkParameters);
+				}
 			} catch (Exception e) {
 				logger.debug("re-mempool failed for tx {}: {}", tx.getHash(), e.getMessage());
 			}
