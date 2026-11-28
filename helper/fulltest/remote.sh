@@ -778,7 +778,7 @@ mvn test -pl layer0-server \
     -Dtest="$TEST_CLASS" \
     -Dserver.url="$SERVER_URL" \
     -Dl1.url="$L1_URL" \
-    -Dbigtangle.stablecoin.e2e="${STABLECOIN_E2E:-false}" \
+    -Dbigtangle.stablecoin.e2e="${STABLECOIN_E2E:-true}" \
     $DB_ARGS \
     -Dsurefire.failIfNoSpecifiedTests=false
 
