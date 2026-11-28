@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -170,6 +171,18 @@ class SettlementVetoConfirmationTest {
             @Override
             protected void confirm(BlockWrap blockWrap, HashSet<Sha256Hash> traversedBlockHashes, long chainlength,
                     boolean confirmation, BlockStoreInterface store) {
+            }
+
+            @Override
+            protected void connectUTXOs(Block block, BlockStoreInterface store) {
+            }
+
+            @Override
+            protected void connectUTXOs(Block block, List<Transaction> transactions, BlockStoreInterface store) {
+            }
+
+            @Override
+            protected void connectTypeSpecificUTXOs(Block block, BlockStoreInterface store) {
             }
 
             @Override
