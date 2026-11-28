@@ -209,6 +209,17 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * Whether this chain may replay a pre-reset ledger in genesis (an L1
+	 * carry-over). Default false: only a chain that explicitly opts in can mint
+	 * a caller-supplied genesis distribution, so setting the carry-over env on
+	 * an unrelated non-minting chain fails closed instead of creating unbacked
+	 * BIG.
+	 */
+	public boolean genesisCarryoverAllowed() {
+		return false;
+	}
+
+	/**
 	 * Whether this chain settles an ORDER book and therefore uses the ORDER
 	 * settlement rules (hash-ordered bounded reference set, funding companions).
 	 * It is a property of the chain parameters, not of a process-wide handler

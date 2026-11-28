@@ -1,10 +1,17 @@
 package net.bigtai.bridge;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -82,6 +89,17 @@ public class BridgeService {
 
     @Autowired
     private ObjectMapper jsonmapper;
+
+    /**
+     * Outpoints whose wrapped mint is already represented in the chain's
+     * genesis carry-over (see {@code bridge.pegInSkipOutpointsFile}). Loaded
+     * lazily and reloaded when the file changes.
+     */
+    private volatile Set<String> pegInSkipOutpoints = Set.of();
+    private volatile String pegInSkipFileLoaded;
+    private volatile long pegInSkipFileModified = Long.MIN_VALUE;
+    private volatile boolean pegInSkipLoadFailed;
+    private volatile String pegInSkipFailureLogged;
 
     /**
      * Startup guard: a single-key vault is the weakest custody (one key held in
@@ -613,6 +631,14 @@ public class BridgeService {
         List<UTXO> outputs = getRemoteBalances(l0Urls);
         for (UTXO output : outputs) {
             try {
+                // A ledger-preserving reset replays the old BIG ledger in
+                // genesis instead of re-minting each lock. Skip exactly those
+                // outpoints, or the same collateral would be minted twice.
+                if (pegInOutpointSkipped(output.getBlockHash(), output.getIndex())) {
+                    logger.debug("Vault lock {}:{} is covered by the genesis carry-over, skipping",
+                            output.getBlockHash(), output.getIndex());
+                    continue;
+                }
                 if (vaultOutpointRecorded(store, output.getBlockHash(), output.getIndex())) {
                     logger.debug("Vault lock {}:{} already issued, skipping", output.getBlockHash(), output.getIndex());
                     continue;
@@ -701,6 +727,83 @@ public class BridgeService {
             } catch (Exception e) {
                 logger.warn("Failed to process peg-in from L0", e);
             }
+        }
+    }
+
+    /**
+     * True when the L0 lock outpoint is listed in
+     * {@code bridge.pegInSkipOutpointsFile}, i.e. its wrapped mint is already
+     * part of the chain's genesis carry-over. With the property unset nothing is
+     * skipped. With it set but unreadable, EVERY outpoint is skipped (fail
+     * closed) so a broken file can never double-mint collateral.
+     */
+    boolean pegInOutpointSkipped(Sha256Hash blockHash, long index) {
+        String file = bridgeConfiguration.getPegInSkipOutpointsFile();
+        if (file == null || file.isBlank()) {
+            return false;
+        }
+        loadPegInSkipOutpoints(file);
+        if (pegInSkipLoadFailed) {
+            return true;
+        }
+        return pegInSkipOutpoints.contains(blockHash.toString() + ":" + index);
+    }
+
+    private synchronized void loadPegInSkipOutpoints(String file) {
+        Path path;
+        try {
+            path = Paths.get(file);
+        } catch (RuntimeException e) {
+            failPegInSkipLoad(file, e);
+            return;
+        }
+        if (!Files.isRegularFile(path)) {
+            failPegInSkipLoad(file, new java.io.FileNotFoundException(file));
+            return;
+        }
+        long modified;
+        try {
+            modified = Files.getLastModifiedTime(path).toMillis();
+        } catch (Exception e) {
+            failPegInSkipLoad(file, e);
+            return;
+        }
+        if (!pegInSkipLoadFailed && file.equals(pegInSkipFileLoaded)
+                && modified == pegInSkipFileModified) {
+            return;
+        }
+        try {
+            Set<String> parsed = new HashSet<>();
+            for (String raw : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+                String line = raw.trim();
+                if (line.isEmpty() || line.startsWith("#")) {
+                    continue;
+                }
+                if (!line.matches("[0-9a-fA-F]{64}:\\d+")) {
+                    throw new IllegalArgumentException(
+                            "invalid outpoint '" + line + "' (expected <64-hex-blockhash>:<index>)");
+                }
+                parsed.add(line.toLowerCase(Locale.ROOT));
+            }
+            pegInSkipOutpoints = Set.copyOf(parsed);
+            pegInSkipFileLoaded = file;
+            pegInSkipFileModified = modified;
+            pegInSkipLoadFailed = false;
+            pegInSkipFailureLogged = null;
+            logger.info("Peg-in skip list: {} already-carried-over outpoint(s) from {}", parsed.size(), file);
+        } catch (Exception e) {
+            failPegInSkipLoad(file, e);
+        }
+    }
+
+    private void failPegInSkipLoad(String file, Exception e) {
+        pegInSkipLoadFailed = true;
+        pegInSkipOutpoints = Set.of();
+        String key = file + "|" + e.getClass().getName() + "|" + e.getMessage();
+        if (!key.equals(pegInSkipFailureLogged)) {
+            pegInSkipFailureLogged = key;
+            logger.error("Cannot read bridge.pegInSkipOutpointsFile {} ({}); refusing all peg-ins "
+                    + "until it is readable", file, e.getMessage());
         }
     }
 

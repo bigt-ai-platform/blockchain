@@ -24,6 +24,9 @@ public class OrderMatchL1TestParams extends TestParams {
     public boolean genesisMintsBIG() { return false; }
 
     @Override
+    public boolean genesisCarryoverAllowed() { return true; }
+
+    @Override
     public boolean orderSettlementChain() { return true; }
 
     @Override

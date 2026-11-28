@@ -66,6 +66,16 @@ public class UtilGeneseBlock {
 	public static final String L1_BOOTSTRAP_SAT_ENV_LEGACY = "BIGTANGLE_GENESIS_L1_BOOTSTRAP_SAT";
 	public static final long L1_BOOTSTRAP_SAT_DEFAULT = 33_000_000_000L;
 
+	/**
+	 * L1 carry-over: a GenesisOutput CSV that replays the pre-reset L1 ledger
+	 * (one row per unspent holder address) into the fresh genesis coinbase.
+	 * Valid only on a chain that does NOT mint BIG in genesis; it replaces the
+	 * bootstrap distribution. Every node must use the identical file or the
+	 * genesis hash differs and P2P rejects the peer.
+	 */
+	public static final String L1_CARRYOVER_CSV_PROPERTY = "bigtangle.genesis.l1CarryoverCsv";
+	public static final String L1_CARRYOVER_CSV_ENV = "BIGT_AI_GENESIS_L1_CARRYOVER_CSV";
+
     public static void add(NetworkParameters params, BigInteger amount, String account, Transaction coinbase) {
         // amount, many public keys
         String[] list = account.split(",");
@@ -126,8 +136,11 @@ public class UtilGeneseBlock {
 	 * <p>If a GenesisOutput CSV is configured via {@value #GENESIS_CSV_PROPERTY}
 	 * (or {@value #GENESIS_CSV_ENV}), the CSV distribution is used instead.
 	 *
-	 * <p>For a chain whose genesis does not mint BIG (an L1), a small bootstrap
-	 * distribution can be configured via {@value #L1_BOOTSTRAP_PUB_PROPERTY} /
+	 * <p>For a chain whose genesis does not mint BIG (an L1), a pre-reset ledger
+	 * can be replayed via {@value #L1_CARRYOVER_CSV_PROPERTY} /
+	 * {@value #L1_CARRYOVER_CSV_ENV}; that replaces the bootstrap distribution
+	 * below. Without a carry-over, a small bootstrap distribution can be
+	 * configured via {@value #L1_BOOTSTRAP_PUB_PROPERTY} /
 	 * {@value #L1_BOOTSTRAP_PUB_ENV}; it funds the first validators so they can
 	 * stake and produce the first beacon.
 	 */
@@ -137,12 +150,55 @@ public class UtilGeneseBlock {
 	        csv = System.getenv(GENESIS_CSV_ENV);
 	    if (csv == null || csv.trim().isEmpty())
 	        csv = System.getenv(GENESIS_CSV_ENV_LEGACY);
-	    if (csv != null && !csv.trim().isEmpty())
+	    if (csv != null && !csv.trim().isEmpty()) {
+	        // The generic CSV is the L0 full-supply distribution. On an L1 it is
+	        // always a mistake: BIG must come from the carry-over or a peg-in.
+	        if (!params.genesisMintsBIG()) {
+	            throw new IllegalStateException("chain " + params.getChainId()
+	                    + " must not mint a generic genesis distribution (L0-only); use "
+	                    + L1_CARRYOVER_CSV_PROPERTY + " for an L1 carry-over");
+	        }
 	        return createGenesis(params, loadGenesisOutputsFromCsv(csv.trim()));
+	    }
+	    if (!params.genesisMintsBIG()) {
+	        String carryover = firstNonBlank(System.getProperty(L1_CARRYOVER_CSV_PROPERTY),
+	                System.getenv(L1_CARRYOVER_CSV_ENV));
+	        if (carryover != null) {
+	            if (!params.genesisCarryoverAllowed()) {
+	                throw new IllegalStateException("chain " + params.getChainId()
+	                        + " does not allow a genesis carry-over; only an opted-in L1 may set "
+	                        + L1_CARRYOVER_CSV_PROPERTY);
+	            }
+	            List<GenesisOutput> distribution = loadGenesisOutputsFromCsv(carryover);
+	            validateCarryover(distribution, carryover);
+	            return buildGenesis(params, distribution);
+	        }
+	    }
 	    List<GenesisOutput> bootstrap = l1BootstrapOutputs(params);
 	    if (!bootstrap.isEmpty())
 	        return buildGenesis(params, bootstrap);
 	    return buildGenesis(params, null);
+	}
+
+	/**
+	 * Reject a corrupt carry-over before it becomes a genesis hash. An empty
+	 * file would silently create a chain with no BIG at all, and a zero/negative
+	 * output would make the coinbase invalid.
+	 */
+	private static void validateCarryover(List<GenesisOutput> distribution, String path) {
+	    if (distribution.isEmpty()) {
+	        throw new IllegalArgumentException("L1 carry-over CSV has no rows: " + path);
+	    }
+	    for (GenesisOutput out : distribution) {
+	        if (out.amount == null || out.amount.signum() <= 0) {
+	            throw new IllegalArgumentException("L1 carry-over CSV has a non-positive amount: " + path);
+	        }
+	        boolean hasAddress = out.address != null && !out.address.isBlank();
+	        boolean hasPubkey = out.pubkeyHex != null && !out.pubkeyHex.isBlank();
+	        if (!hasAddress && !hasPubkey) {
+	            throw new IllegalArgumentException("L1 carry-over CSV row has no address or pubkey: " + path);
+	        }
+	    }
 	}
 
 	/**
@@ -151,8 +207,9 @@ public class UtilGeneseBlock {
 	 * otherwise it falls back to the legacy single/multisig {@code genesisPub}
 	 * output minting the total supply. Only a chain with
 	 * {@link NetworkParameters#genesisMintsBIG()} may mint a caller-supplied
-	 * distribution: L1 BIG outside the deterministic bootstrap must be backed by
-	 * an L0 peg-in lock.
+	 * distribution through this entry point: an L1 carry-over is loaded from
+	 * {@value #L1_CARRYOVER_CSV_PROPERTY} by {@link #createGenesis(NetworkParameters)}
+	 * and is never accepted through here.
 	 */
 	public static Block createGenesis(NetworkParameters params, List<GenesisOutput> distribution) {
 	    if (distribution != null && !distribution.isEmpty() && !params.genesisMintsBIG()) {
