@@ -40,10 +40,39 @@ public class OrderPayoutConservationTest {
 	}
 
 	@Test
-	public void roundingDustPasses() {
-		// Escrow removed 100, only 99 paid out: truncation dust is allowed.
+	public void legacyPredicateStillAllowsTruncationDust() {
+		// L0 and pre-activation replay keep the historical verdict: a payout
+		// that leaves truncation dust behind was accepted before hardening, so
+		// replaying the same beacon must not start rejecting it now.
 		List<OrderRecord> escrowed = List.of(order(100, TOKEN));
-		assertDoesNotThrow(() -> ServiceBaseOrder.assertPayoutConservation(escrowed, List.of(), payouts(TOKEN, 99)));
+		assertDoesNotThrow(() -> ServiceBaseOrder.assertPayoutConservation(escrowed, List.of(),
+				payouts(TOKEN, 99), false));
+	}
+
+	@Test
+	public void legacyPredicateStillRejectsMinting() {
+		List<OrderRecord> escrowed = List.of(order(100, TOKEN));
+		assertThrows(InvalidTransactionDataException.class,
+				() -> ServiceBaseOrder.assertPayoutConservation(escrowed, List.of(), payouts(TOKEN, 101), false));
+	}
+
+	@Test
+	public void missingPayoutIsRejected() {
+		// Escrow removed 100 but only 99 paid: truncation dust is NOT allowed,
+		// because it would silently burn value from the settlement.
+		List<OrderRecord> escrowed = List.of(order(100, TOKEN));
+		assertThrows(InvalidTransactionDataException.class,
+				() -> ServiceBaseOrder.assertPayoutConservation(escrowed, List.of(), payouts(TOKEN, 99)));
+	}
+
+	@Test
+	public void payoutWithoutEscrowIsRejected() {
+		List<OrderRecord> escrowed = List.of(order(100, TOKEN));
+		TreeMap<ByteBuffer, TreeMap<String, BigInteger>> p = payouts(TOKEN, 100);
+		p.get(ByteBuffer.wrap(new byte[] { 9 })).put(BASE, BigInteger.ONE);
+		assertThrows(InvalidTransactionDataException.class,
+				() -> ServiceBaseOrder.assertPayoutConservation(escrowed, List.of(), p),
+				"a token nobody escrowed must not be minted by the payout transaction");
 	}
 
 	@Test

@@ -236,6 +236,91 @@ public class PredictionState {
         }
     }
 
+    /**
+     * Collapse identity aliases created before identity hardening. A PQ
+     * address is case-insensitive, but a pre-activation checkpoint stores the
+     * original spelling, so the same resolver can appear twice and count for
+     * two committee seats. At the activation boundary the checkpoint is
+     * canonicalised deterministically:
+     * <ul>
+     * <li>votes: the lexicographically smallest spelling wins; duplicate
+     * aliases are dropped (never counted twice);</li>
+     * <li>staked voter maps: one canonical key per identity; the canonical
+     * vote wins and the bonded amounts are summed (all of it was really
+     * escrowed, so refund/slash accounting keeps every unit).</li>
+     * </ul>
+     * A PENDING quorum that only existed because one identity was counted
+     * twice is reopened; otherwise an old checkpoint could finalize on a
+     * quorum the hardened rules never granted. Replay below activation never
+     * calls this, so historical results are unchanged.
+     */
+    public void reconcileIdentityAliases(PredictionConfig cfg) {
+        votes = canonicalVotes(votes);
+        voteOutcomeByVoter = canonicalOutcomes(voteOutcomeByVoter);
+        voteAmountByVoter = canonicalAmounts(voteAmountByVoter);
+        // The aggregate outcome weights must be derived from the SAME
+        // canonical voter map that pays out. Reusing the pre-hardening weights
+        // let one identity's stake count for one outcome at resolution and for
+        // the opposite outcome at payout when its aliases backed both sides.
+        voteWeights = canonicalWeights(voteOutcomeByVoter, voteAmountByVoter);
+        if (PredictionState.PENDING.equals(status) && cfg != null && !cfg.staked && !quorumReached(cfg)) {
+            status = PredictionState.OPEN;
+            disputeDeadlineSec = 0;
+        }
+    }
+
+    private static Map<String, String> canonicalVotes(Map<String, String> source) {
+        Map<String, String> out = new TreeMap<>();
+        Map<String, String> identity = new java.util.HashMap<>();
+        for (Map.Entry<String, String> e : new TreeMap<>(source).entrySet()) {
+            String key = e.getKey().toLowerCase(java.util.Locale.ROOT);
+            if (identity.putIfAbsent(key, e.getKey()) == null) {
+                out.put(e.getKey(), e.getValue());
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, String> canonicalOutcomes(Map<String, String> source) {
+        Map<String, String> out = new TreeMap<>();
+        Map<String, String> canonicalKey = new java.util.HashMap<>();
+        for (Map.Entry<String, String> e : new TreeMap<>(source).entrySet()) {
+            String key = e.getKey().toLowerCase(java.util.Locale.ROOT);
+            String existing = canonicalKey.putIfAbsent(key, e.getKey());
+            if (existing == null) {
+                out.put(e.getKey(), e.getValue());
+            }
+            // A later alias keeps the canonical entry's outcome: one identity
+            // has one stance, and the canonical spelling is deterministic.
+        }
+        return out;
+    }
+
+    private static Map<String, BigInteger> canonicalAmounts(Map<String, BigInteger> source) {
+        Map<String, BigInteger> out = new TreeMap<>();
+        Map<String, String> canonicalKey = new java.util.HashMap<>();
+        for (Map.Entry<String, BigInteger> e : new TreeMap<>(source).entrySet()) {
+            String key = e.getKey().toLowerCase(java.util.Locale.ROOT);
+            String canonical = canonicalKey.putIfAbsent(key, e.getKey());
+            String target = canonical == null ? e.getKey() : canonical;
+            out.merge(target, e.getValue(), BigInteger::add);
+        }
+        return out;
+    }
+
+    /** Recompute outcome totals from the canonical voter -> stake map. */
+    private static Map<String, BigInteger> canonicalWeights(Map<String, String> outcomes,
+            Map<String, BigInteger> amounts) {
+        Map<String, BigInteger> out = new TreeMap<>();
+        for (Map.Entry<String, String> e : outcomes.entrySet()) {
+            BigInteger amount = amounts.getOrDefault(e.getKey(), BigInteger.ZERO);
+            if (amount.signum() > 0) {
+                out.merge(e.getValue(), amount, BigInteger::add);
+            }
+        }
+        return out;
+    }
+
     /** Votes agreeing with the leading outcome; used for M-of-N quorum. */
     public Map<String, Integer> voteTally() {
         Map<String, Integer> tally = new TreeMap<>();

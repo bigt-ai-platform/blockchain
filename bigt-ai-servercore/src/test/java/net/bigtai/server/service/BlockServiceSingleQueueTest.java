@@ -10,8 +10,10 @@ import org.junit.jupiter.api.Test;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
 import net.bigtai.params.TestParams;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.DurableAdmissionStore;
 
 /** One submission must enter exactly one batch queue. */
 class BlockServiceSingleQueueTest {
@@ -27,6 +29,33 @@ class BlockServiceSingleQueueTest {
     void orderSubmissionUsesOnlyTheDurableQueue() throws Exception {
         BlockService service = new BlockService();
         MempoolService mempool = mock(MempoolService.class);
+        DurableAdmissionStore store = mock(DurableAdmissionStore.class);
+        service.mempoolService = mempool;
+        service.networkParameters = new OrderParams();
+        Block block = Block.setBlock7(new OrderParams(), Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        org.mockito.Mockito.when(mempool.admitDurable(block, store))
+                .thenReturn(new MempoolService.DurableAdmission(java.util.List.of(), java.util.List.of()));
+        org.mockito.Mockito.when(store.claimActionAdmission(any(), org.mockito.ArgumentMatchers.eq("DURABLE")))
+                .thenReturn(new DurableAdmissionStore.ActionAdmissionClaim("DURABLE", true, 1L));
+
+        service.batchBlock(block, store);
+
+        verify(store).insertBatchBlock(block);
+        verify(store).commitDatabaseBatchWrite();
+        verify(mempool, never()).submit(any());
+    }
+
+    /**
+     * A store without the durable-admission capability (L0 and other chains
+     * that never opted in) must keep the exact historical path: validate the
+     * block, then insert the queue row. No claim/reservation calls exist on
+     * the shared interface any more.
+     */
+    @Test
+    void nonDurableStoreKeepsLegacyAdmissionAndPersist() throws Exception {
+        BlockService service = new BlockService();
+        MempoolService mempool = mock(MempoolService.class);
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         service.mempoolService = mempool;
         service.networkParameters = new OrderParams();
@@ -36,12 +65,16 @@ class BlockServiceSingleQueueTest {
 
         service.batchBlock(block, store);
 
+        verify(mempool).validateForAdmission(block);
+        verify(mempool, never()).admitDurable(any(), any());
         verify(store).insertBatchBlock(block);
-        verify(mempool, never()).submit(any());
+        verify(store, never()).beginDatabaseBatchWrite();
+        verify(store, never()).commitDatabaseBatchWrite();
+        verify(store, never()).abortDatabaseBatchWrite();
     }
 
     @Test
-    void invalidOrderActionIsRejectedBeforeItEntersTheDurableQueue() throws Exception {
+    void legacyAdmissionRejectionDoesNotPersistTheRow() throws Exception {
         BlockService service = new BlockService();
         MempoolService mempool = mock(MempoolService.class);
         BlockStoreInterface store = mock(BlockStoreInterface.class);
@@ -49,8 +82,53 @@ class BlockServiceSingleQueueTest {
         service.networkParameters = new OrderParams();
         Block block = Block.setBlock7(new OrderParams(), Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        org.mockito.Mockito.when(mempool.validateForAdmission(block)).thenReturn(false);
+
+        service.batchBlock(block, store);
+
+        verify(store, never()).insertBatchBlock(any());
+    }
+
+    /**
+     * A durable conflict is still reported as a conflict, and the admission
+     * transaction is aborted exactly once.
+     */
+    @Test
+    void durableConflictKeepsItsExceptionTypeAndAbortsOnce() throws Exception {
+        BlockService service = new BlockService();
+        MempoolService mempool = mock(MempoolService.class);
+        DurableAdmissionStore store = mock(DurableAdmissionStore.class);
+        service.mempoolService = mempool;
+        service.networkParameters = new OrderParams();
+        Block block = Block.setBlock7(new OrderParams(), Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        block.addTransaction(new Transaction(new OrderParams()));
+        org.mockito.Mockito.when(mempool.admitDurable(block, store))
+                .thenReturn(new MempoolService.DurableAdmission(java.util.List.of(), java.util.List.of()));
+        org.mockito.Mockito.when(store.claimActionAdmission(any(), org.mockito.ArgumentMatchers.eq("DURABLE")))
+                .thenReturn(new DurableAdmissionStore.ActionAdmissionClaim("MICRO", false, 1L));
+        org.mockito.Mockito.when(store.replaceActionAdmission(any(), org.mockito.ArgumentMatchers.eq("MICRO"),
+                org.mockito.ArgumentMatchers.eq("DURABLE"), org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(false);
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.exception.VerificationException.ConflictPossibleException.class,
+                () -> service.batchBlock(block, store));
+        verify(store, org.mockito.Mockito.times(1)).abortDatabaseBatchWrite();
+        verify(store, never()).insertBatchBlock(any());
+    }
+
+    @Test
+    void invalidOrderActionIsRejectedBeforeItEntersTheDurableQueue() throws Exception {
+        BlockService service = new BlockService();
+        MempoolService mempool = mock(MempoolService.class);
+        DurableAdmissionStore store = mock(DurableAdmissionStore.class);
+        service.mempoolService = mempool;
+        service.networkParameters = new OrderParams();
+        Block block = Block.setBlock7(new OrderParams(), Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
         org.mockito.Mockito.doThrow(new net.bigtai.exception.VerificationException(
-                "invalid signature")).when(mempool).validateForAdmission(block);
+                "invalid signature")).when(mempool).admitDurable(block, store);
 
         org.junit.jupiter.api.Assertions.assertThrows(net.bigtai.exception.VerificationException.class,
                 () -> service.batchBlock(block, store));

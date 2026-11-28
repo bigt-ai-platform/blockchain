@@ -138,6 +138,173 @@ class PredictionEventAuthenticationTest {
                 Sha256Hash.ZERO_HASH, "", null, "aa", false, true, false, 1, 0, 0, null);
     }
 
+    private UTXO prevOut(String address, Script script, Sha256Hash txHash, BigInteger value, String tokenid) {
+        return new UTXO(txHash, 0, new Coin(value, Utils.HEX.decode(tokenid)), false, script, address,
+                Sha256Hash.ZERO_HASH, "", null, tokenid, false, true, false, 1, 0, 0, null);
+    }
+
+    /**
+     * The wallet adds FEE_DEFAULT to a BIG-denominated burn but records only the
+     * declared offer in ContractEventInfo. The fee is fee revenue, so it must be
+     * neither credited as split collateral (which would pay out an unbacked
+     * set) nor refunded by a failed action.
+     */
+    @Test
+    void anAttachedBigFeeIsNotCreditedAsSplitCollateral() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("fee-cap".getBytes(StandardCharsets.UTF_8));
+        String big = NetworkParameters.BIGT_AI_TOKENID_STRING;
+        PredictionConfig bigCfg = new PredictionConfig("fee-contract", new BigInteger("1000"), big, "yes-token",
+                "no-token", "q?", 1000, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
+        ContractEventInfo info = new ContractEventInfo("fee-contract", BigInteger.TEN, big,
+                owner.toAddressString(params), null, null, "{\"action\":\"split\"}");
+
+        // The owner declares 10; the transaction burns 1011 in and returns 1
+        // in change: net 1010 = 10 collateral + FEE_DEFAULT.
+        BigInteger fund = BigInteger.TEN.add(Coin.FEE_DEFAULT.getValue()).add(BigInteger.ONE);
+        Transaction tx = new Transaction(params);
+        tx.addInput(Sha256Hash.ZERO_HASH, prevTx, 0, new Script(new byte[] {}));
+        tx.addOutput(new Coin(BigInteger.ONE, Utils.HEX.decode(big)), ownerScript);
+        tx.setData(info.toByteArray());
+        tx.setDataClassName("ContractEventInfo");
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx, fund, big));
+
+        Event activated = new Event();
+        activated.beneficiary = owner.toAddressString(params);
+        // collect() records the declared offer before computing the burns.
+        activated.declaredOfferTokenid = info.getOfferTokenid();
+        activated.declaredCollateral = info.getOfferValue();
+        executor.fillBurns(activated, block(tx), store, bigCfg, true);
+        assertEquals(BigInteger.TEN, activated.burnCollateral,
+                "the attached fee must not be credited as split collateral");
+
+        Event legacy = new Event();
+        legacy.beneficiary = owner.toAddressString(params);
+        executor.fillBurns(legacy, block(tx), store, bigCfg, false);
+        assertEquals(fund.subtract(BigInteger.ONE), legacy.burnCollateral,
+                "below activation the historical net burn is preserved for replay");
+    }
+
+    /**
+     * A declaration that equals the whole burn cannot also pay the required
+     * fee. Accepting it would credit the fee as collateral while fee revenue
+     * stays zero, so the settlement must reject the split.
+     */
+    @Test
+    void aDeclaredBigOfferCannotAbsorbTheAttachedFee() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("fee-absorbed".getBytes(StandardCharsets.UTF_8));
+        String big = NetworkParameters.BIGT_AI_TOKENID_STRING;
+        PredictionConfig bigCfg = new PredictionConfig("fee-contract", new BigInteger("1000"), big, "yes-token",
+                "no-token", "q?", 1000, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
+        ContractEventInfo info = new ContractEventInfo("fee-contract", BigInteger.TEN, big,
+                owner.toAddressString(params), null, null, "{\"action\":\"split\"}");
+
+        // The whole 10 BIG burn is declared as collateral; no fee remains.
+        Transaction tx = new Transaction(params);
+        tx.addInput(Sha256Hash.ZERO_HASH, prevTx, 0, new Script(new byte[] {}));
+        tx.setData(info.toByteArray());
+        tx.setDataClassName("ContractEventInfo");
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx, BigInteger.TEN, big));
+
+        Event e = new Event();
+        e.beneficiary = owner.toAddressString(params);
+        e.declaredOfferTokenid = info.getOfferTokenid();
+        e.declaredCollateral = info.getOfferValue();
+        assertThrows(IllegalStateException.class,
+                () -> executor.fillBurns(e, block(tx), store, bigCfg, true),
+                "the declared collateral must leave the attached fee in the burn");
+    }
+
+    /**
+     * In a BIG-collateral market an event may declare an outcome token as its
+     * offer while still attaching the native BIG fee. The BIG burn is then
+     * entirely fee: it must not be refunded as collateral by a failed action
+     * (and simultaneously counted as fee revenue).
+     */
+    @Test
+    void anOutcomeDenominatedEventInABigMarketDoesNotRefundItsBigFee() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("outcome-fee".getBytes(StandardCharsets.UTF_8));
+        String big = NetworkParameters.BIGT_AI_TOKENID_STRING;
+        PredictionConfig bigCfg = new PredictionConfig("fee-contract", new BigInteger("1000"), big, "yes-token",
+                "no-token", "q?", 1000, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
+        // The offer is an outcome token, so the BIG net burn is only the fee.
+        ContractEventInfo info = new ContractEventInfo("fee-contract", BigInteger.TEN, "yes-token",
+                owner.toAddressString(params), null, null, "{\"action\":\"split\"}");
+
+        Transaction tx = new Transaction(params);
+        tx.addInput(Sha256Hash.ZERO_HASH, prevTx, 0, new Script(new byte[] {}));
+        tx.addOutput(new Coin(BigInteger.ONE, Utils.HEX.decode(big)), ownerScript);
+        tx.setData(info.toByteArray());
+        tx.setDataClassName("ContractEventInfo");
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx, new BigInteger("11"), big));
+
+        Event e = new Event();
+        e.beneficiary = owner.toAddressString(params);
+        e.payoutScript = ownerScript.getProgram();
+        e.action = "split";
+        e.declaredOfferTokenid = info.getOfferTokenid();
+        e.declaredCollateral = info.getOfferValue();
+        executor.fillBurns(e, block(tx), store, bigCfg, true);
+        assertEquals(BigInteger.ZERO, e.burnCollateral,
+                "the native BIG fee is neither collateral nor refundable");
+
+        // The market is uninitialized, so the split cannot apply and the
+        // refund path runs. It must not pay the fee back as collateral.
+        PredictionState uninitialized = PredictionState.fresh();
+        TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
+        assertFalse(executor.applyEvent(uninitialized, bigCfg, e, payouts, 1, true, d -> true));
+        assertFalse(payouts.getOrDefault(owner.toAddressString(params), new TreeMap<>()).containsKey(big),
+                "a failed event must not refund the attached fee as collateral");
+    }
+
+    /**
+     * When collateral itself is not BIG there is no native fee to separate.
+     * Capping the burn at a smaller declared offer would destroy real
+     * collateral, so the verified burn must win.
+     */
+    @Test
+    void nonBigCollateralIsNotTruncatedByASmallerDeclaredOffer() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("nonbig-collateral".getBytes(StandardCharsets.UTF_8));
+        String coll = "cc0d";
+        PredictionConfig nonBigCfg = new PredictionConfig("contract", new BigInteger("1000"), coll, "yes-token",
+                "no-token", "q?", 1000, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
+
+        // 12 collateral burned but only 10 declared.
+        Transaction tx = new Transaction(params);
+        tx.addInput(Sha256Hash.ZERO_HASH, prevTx, 0, new Script(new byte[] {}));
+        tx.setData(new ContractEventInfo("contract", BigInteger.TEN, coll,
+                owner.toAddressString(params), null, null, "{\"action\":\"split\"}").toByteArray());
+        tx.setDataClassName("ContractEventInfo");
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx, new BigInteger("12"), coll));
+
+        Event e = new Event();
+        e.beneficiary = owner.toAddressString(params);
+        e.declaredOfferTokenid = coll;
+        e.declaredCollateral = BigInteger.TEN;
+        executor.fillBurns(e, block(tx), store, nonBigCfg, true);
+        assertEquals(new BigInteger("12"), e.burnCollateral,
+                "a non-BIG collateral burn has no fee component and must not be truncated");
+    }
+
     @Test
     void beneficiaryMustHaveSignedTheEventTransaction() throws Exception {
         PQKey signer = PQKey.createNew();
@@ -899,7 +1066,13 @@ class PredictionEventAuthenticationTest {
     }
 
     private Token predictionMarketToken() {
-        return predictionMarketToken(base58Committee());
+        PQKey r1 = PQKey.createNew();
+        PQKey r2 = PQKey.createNew();
+        PQKey r3 = PQKey.createNew();
+        String committee = r1.toAddressString(params) + "," + r2.toAddressString(params) + ","
+                + r3.toAddressString(params);
+        String payouts = base58Address() + "," + base58Address() + "," + base58Address();
+        return predictionMarketToken(committee, payouts);
     }
 
     private Token predictionMarketToken(String committee) {

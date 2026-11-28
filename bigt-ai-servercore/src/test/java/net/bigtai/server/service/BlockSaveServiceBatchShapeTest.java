@@ -17,6 +17,7 @@ import net.bigtai.core.Transaction;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.BatchBlock;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.DurableAdmissionStore;
 
 /** Per-beneficiary action blocks must never share a batch block. */
 class BlockSaveServiceBatchShapeTest {
@@ -99,7 +100,13 @@ class BlockSaveServiceBatchShapeTest {
 
         BatchBlock orderRow = batchRow(orderBlock);
         BatchBlock eventRow = batchRow(eventBlock);
-        BlockStoreInterface store = org.mockito.Mockito.mock(BlockStoreInterface.class);
+        DurableAdmissionStore store = org.mockito.Mockito.mock(DurableAdmissionStore.class);
+        org.mockito.Mockito.when(store.getActionAdmissionOwner(org.mockito.ArgumentMatchers.any()))
+                .thenReturn("DURABLE");
+        org.mockito.Mockito.when(store.assertActionAdmissionOwner(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("DURABLE"))).thenReturn(true);
+        org.mockito.Mockito.when(store.markActionPublished(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("DURABLE"), org.mockito.ArgumentMatchers.any())).thenReturn(true);
         org.mockito.Mockito.when(store.getBatchBlockList()).thenReturn(List.of(orderRow, eventRow));
         StoreService storeService = org.mockito.Mockito.mock(StoreService.class);
         org.mockito.Mockito.when(storeService.getStore()).thenReturn(store);
@@ -111,7 +118,12 @@ class BlockSaveServiceBatchShapeTest {
         List<Block> saved = new ArrayList<>();
         BlockSaveService saver = new BlockSaveService() {
             @Override
-            public void saveBatchBlock(Block block, BlockStoreInterface blockStore) {
+            protected void saveBatchBlock(Block block, BlockStoreInterface blockStore, boolean manageTransaction,
+                    boolean announce) {
+                // The publication path must defer the transaction and the
+                // announcement to the claim commit.
+                assertFalse(manageTransaction, "the claim path must own the transaction");
+                assertFalse(announce, "the claim path must announce after commit");
                 saved.add(block);
             }
         };
@@ -152,7 +164,13 @@ class BlockSaveServiceBatchShapeTest {
         orderBlock.addTransaction(new Transaction(params));
         BatchBlock row = batchRow(orderBlock);
 
-        BlockStoreInterface store = org.mockito.Mockito.mock(BlockStoreInterface.class);
+        DurableAdmissionStore store = org.mockito.Mockito.mock(DurableAdmissionStore.class);
+        org.mockito.Mockito.when(store.getActionAdmissionOwner(org.mockito.ArgumentMatchers.any()))
+                .thenReturn("DURABLE");
+        org.mockito.Mockito.when(store.assertActionAdmissionOwner(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("DURABLE"))).thenReturn(true);
+        org.mockito.Mockito.when(store.markActionPublished(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("DURABLE"), org.mockito.ArgumentMatchers.any())).thenReturn(true);
         org.mockito.Mockito.when(store.getBatchBlockList()).thenReturn(List.of(row));
         StoreService storeService = org.mockito.Mockito.mock(StoreService.class);
         org.mockito.Mockito.when(storeService.getStore()).thenReturn(store);
@@ -165,7 +183,8 @@ class BlockSaveServiceBatchShapeTest {
         boolean[] fail = { true };
         BlockSaveService saver = new BlockSaveService() {
             @Override
-            public void saveBatchBlock(Block block, BlockStoreInterface blockStore) {
+            protected void saveBatchBlock(Block block, BlockStoreInterface blockStore, boolean manageTransaction,
+                    boolean announce) {
                 if (fail[0]) {
                     throw new IllegalStateException("simulated save failure");
                 }
@@ -188,11 +207,134 @@ class BlockSaveServiceBatchShapeTest {
         org.mockito.Mockito.verify(store).deleteBatchBlock(row.getHash());
     }
 
+    /**
+     * The block must be committed together with its publication claim, and
+     * announced only after that commit. Committing inside the block write
+     * releases the claim row lock before markActionPublished, so a crash could
+     * leave a published block with a DURABLE claim and a retry could publish a
+     * second block.
+     */
+    @Test
+    void publicationCommitsTheBlockAndClaimBeforeBroadcasting() throws Exception {
+        TestParams params = new OrderParams();
+        Block orderBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        orderBlock.addTransaction(new Transaction(params));
+        BatchBlock row = batchRow(orderBlock);
+
+        List<String> order = new ArrayList<>();
+        DurableAdmissionStore store = org.mockito.Mockito.mock(DurableAdmissionStore.class);
+        org.mockito.Mockito.when(store.isDatabaseBatchWrite()).thenReturn(false);
+        org.mockito.Mockito.when(store.getActionAdmissionOwner(org.mockito.ArgumentMatchers.any()))
+                .thenReturn("DURABLE");
+        org.mockito.Mockito.when(store.isActionPublishedConfirmed(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(false);
+        org.mockito.Mockito.when(store.assertActionAdmissionOwner(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("DURABLE"))).thenAnswer(i -> {
+                    order.add("lock");
+                    return true;
+                });
+        org.mockito.Mockito.when(store.markActionPublished(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("DURABLE"), org.mockito.ArgumentMatchers.any())).thenAnswer(i -> {
+                    order.add("publish");
+                    return true;
+                });
+        org.mockito.Mockito.doAnswer(i -> {
+            order.add("begin");
+            return null;
+        }).when(store).beginDatabaseBatchWrite();
+        org.mockito.Mockito.doAnswer(i -> {
+            order.add("commit");
+            return null;
+        }).when(store).commitDatabaseBatchWrite();
+        org.mockito.Mockito.doAnswer(i -> {
+            order.add("default");
+            return null;
+        }).when(store).defaultDatabaseBatchWrite();
+        org.mockito.Mockito.when(store.getBatchBlockList()).thenReturn(List.of(row));
+        StoreService storeService = org.mockito.Mockito.mock(StoreService.class);
+        org.mockito.Mockito.when(storeService.getStore()).thenReturn(store);
+        CacheBlockPrototypeService prototypes = org.mockito.Mockito.mock(CacheBlockPrototypeService.class);
+        org.mockito.Mockito.when(prototypes.getBlockPrototype(store))
+                .thenAnswer(invocation -> Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                        BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0));
+
+        BlockSaveService saver = new BlockSaveService() {
+            @Override
+            protected void saveBatchBlock(Block block, BlockStoreInterface blockStore, boolean manageTransaction,
+                    boolean announce) {
+                assertFalse(manageTransaction, "the claim path must own the transaction");
+                assertFalse(announce, "the block must not be announced before the claim commits");
+                order.add("save");
+            }
+
+            @Override
+            public void broadcastBlock(Block block) {
+                order.add("broadcast");
+            }
+        };
+        saver.networkParameters = params;
+        saver.storeService = storeService;
+        saver.cacheBlockPrototypeService = prototypes;
+
+        saver.batchBlocks();
+
+        org.junit.jupiter.api.Assertions.assertEquals(
+                List.of("begin", "lock", "save", "publish", "commit", "broadcast"), order,
+                "the block and claim commit together, then the committed block is announced");
+    }
+
     private static BatchBlock batchRow(Block block) {
         BatchBlock row = new BatchBlock();
         row.setHash(block.getHash());
         row.setBlock(block.bitcoinSerialize());
         return row;
+    }
+
+    /**
+     * A crash after the action was written (markActionPublished) but before the
+     * source row was deleted leaves a PUBLISHED claim behind. The action is
+     * already on the confirmed chain, so the row must be dropped instead of
+     * being retained and re-published (or retained forever).
+     */
+    @Test
+    void queueRowForAnAlreadyConfirmedPublicationIsDropped() throws Exception {
+        TestParams params = new OrderParams();
+        Block orderBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        orderBlock.addTransaction(new Transaction(params));
+        BatchBlock row = batchRow(orderBlock);
+
+        DurableAdmissionStore store = org.mockito.Mockito.mock(DurableAdmissionStore.class);
+        org.mockito.Mockito.when(store.getActionAdmissionOwner(org.mockito.ArgumentMatchers.any()))
+                .thenReturn("PUBLISHED");
+        org.mockito.Mockito.when(store.isActionPublishedConfirmed(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(true);
+        org.mockito.Mockito.when(store.getBatchBlockList()).thenReturn(List.of(row));
+        StoreService storeService = org.mockito.Mockito.mock(StoreService.class);
+        org.mockito.Mockito.when(storeService.getStore()).thenReturn(store);
+        CacheBlockPrototypeService prototypes = org.mockito.Mockito.mock(CacheBlockPrototypeService.class);
+        org.mockito.Mockito.when(prototypes.getBlockPrototype(store))
+                .thenAnswer(invocation -> Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                        BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0));
+
+        List<Block> saved = new ArrayList<>();
+        BlockSaveService saver = new BlockSaveService() {
+            @Override
+            protected void saveBatchBlock(Block block, BlockStoreInterface blockStore, boolean manageTransaction,
+                    boolean announce) {
+                saved.add(block);
+            }
+        };
+        saver.networkParameters = params;
+        saver.storeService = storeService;
+        saver.cacheBlockPrototypeService = prototypes;
+
+        saver.batchBlocks();
+
+        org.junit.jupiter.api.Assertions.assertTrue(saved.isEmpty(),
+                "an action whose block already confirmed must not be published a second time");
+        org.mockito.Mockito.verify(store).deleteBatchBlock(row.getHash());
     }
 
     @Test
@@ -205,7 +347,7 @@ class BlockSaveServiceBatchShapeTest {
                 BlockType.BLOCKTYPE_CONTRACT_EVENT.name(), 0, 0);
         eventBlock.addTransaction(new Transaction(params));
 
-        BlockStoreInterface store = org.mockito.Mockito.mock(BlockStoreInterface.class);
+        DurableAdmissionStore store = org.mockito.Mockito.mock(DurableAdmissionStore.class);
         org.mockito.Mockito.when(store.getBatchBlockList())
                 .thenReturn(List.of(batchRow(orderBlock), batchRow(eventBlock)));
         StoreService storeService = org.mockito.Mockito.mock(StoreService.class);

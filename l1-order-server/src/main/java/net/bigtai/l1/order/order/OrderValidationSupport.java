@@ -86,7 +86,12 @@ public final class OrderValidationSupport {
         // The escrow is a Coin (BigInteger). An oversized one is rejected by
         // the exact equality below, never by a silent long truncation.
         if (orderInfo.getVersion() == 1) {
-            orderInfo.setOfferValue(burnedCoins.getValue());
+            // Legacy payloads carry no offer amount. The wallet attached the
+            // native fee to a BIG burn, so the escrow is the burn minus that
+            // fee; non-BIG burns have no attached native fee. Use the same
+            // split at validation and connection, or a v1 BIG order can never
+            // satisfy both checks.
+            orderInfo.setOfferValue(legacyVersionOneEscrow(burnedCoins));
             orderInfo.setOfferTokenid(burnedCoins.getTokenHex());
         }
         // Independently of the fee subtraction and any rounding: a zero (or
@@ -399,7 +404,7 @@ public final class OrderValidationSupport {
             OrderOpenInfo reqInfo = new OrderOpenInfo().parse(block.getTransactions().get(0).getData());
             if (reqInfo.getVersion() == 1) {
                 Coin burned = countBurnedToken(block);
-                reqInfo.setOfferValue(burned.getValue());
+                reqInfo.setOfferValue(legacyVersionOneEscrow(burned));
                 reqInfo.setOfferTokenid(burned.getTokenHex());
             }
             boolean buy = reqInfo.buy();
@@ -418,6 +423,22 @@ public final class OrderValidationSupport {
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * The version-1 payload has no offer field, so its escrow is derived from
+     * the verified burn. A BIG wallet burn includes the attached native fee;
+     * that fee is not escrow. Used identically by validation and connection so
+     * both compute the same historical amount.
+     */
+    static BigInteger legacyVersionOneEscrow(Coin burned) {
+        if (burned == null) {
+            return BigInteger.ZERO;
+        }
+        if (!burned.isBIG()) {
+            return burned.getValue();
+        }
+        return burned.getValue().subtract(Coin.FEE_DEFAULT.getValue()).max(BigInteger.ZERO);
     }
 
     /** A valid order amount or price: the shared 1 .. 2^256-1 ORDER bound. */

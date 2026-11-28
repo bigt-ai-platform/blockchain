@@ -4,6 +4,7 @@ import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluationDisplay;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.ProtocolException;
 import net.bigtai.exception.VerificationException;
@@ -21,6 +22,7 @@ import net.bigtai.server.service.base.ServiceBaseCheck;
 import net.bigtai.server.service.base.ServiceBaseConnect;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.BlockStoreService;
+import net.bigtai.store.DurableAdmissionStore;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -124,13 +126,99 @@ public class BlockService {
 					|| scheduleConfiguration.isBlockBatchService_active();
 			boolean microConsumer = scheduleConfiguration != null && scheduleConfiguration.isMicroBatch_active();
 			if (durableConsumer) {
-				// Durable queue is the single authority. Validate first because
-				// the persisted consumer skips full transactional validation on
-				// the assumption the mempool did it.
-				if (!mempoolService.validateForAdmission(block)) {
+				if (!(store instanceof DurableAdmissionStore durableStore)) {
+					// Non-durable stores (L0) keep the historical admission
+					// path exactly as before: validate, then persist the row,
+					// with no publication claims or funding reservations.
+					if (!mempoolService.validateForAdmission(block)) {
+						return;
+					}
+					store.insertBatchBlock(block);
 					return;
 				}
-				store.insertBatchBlock(block);
+				// Durable queue is the single authority. Validate first because
+				// the persisted consumer skips full transactional validation on
+				// the assumption the mempool did it, and reserve its funding
+				// inputs in the same database transaction as the row so a
+				// restart still rejects a conflicting spend.
+				MempoolService.DurableAdmission admission =
+						mempoolService.admitDurable(block, durableStore);
+				if (admission == null) {
+					return; // wholly duplicate submission
+				}
+				boolean started = false;
+				boolean needsAbort = false;
+				try {
+					durableStore.beginDatabaseBatchWrite();
+					started = true;
+					needsAbort = true;
+					boolean otherQueueOwns = false;
+					boolean anyExistingDurable = false;
+					boolean anyNewDurable = false;
+					for (Transaction tx : block.getTransactions()) {
+						net.bigtai.store.DurableAdmissionStore.ActionAdmissionClaim claim =
+								MempoolService.claimAction(durableStore, tx.getHash(), "DURABLE");
+						if ("DURABLE".equals(claim.owner()) || "PUBLISHED".equals(claim.owner())) {
+							if (claim.newlyAcquired()) {
+								anyNewDurable = true;
+							} else {
+								anyExistingDurable = true;
+							}
+							continue;
+						}
+						// A MICRO claim whose process died before publishing is
+						// recoverable only after its lease expires.
+						if ("MICRO".equals(claim.owner())
+								&& durableStore.replaceActionAdmission(tx.getHash(), "MICRO", "DURABLE", 60_000L)) {
+							anyNewDurable = true;
+							continue;
+						}
+						otherQueueOwns = true;
+						break;
+					}
+					if (otherQueueOwns) {
+						throw new VerificationException.ConflictPossibleException(
+								"durable submission overlaps a micro-batch action still owned by another queue");
+					}
+					if (anyExistingDurable) {
+						if (anyNewDurable) {
+							throw new VerificationException.ConflictPossibleException(
+									"durable submission mixes already-queued and fresh transactions");
+						}
+						// The row and reservation were committed by an earlier
+						// attempt; acknowledge without a second queue row/hash.
+						return;
+					}
+					for (MempoolService.ReservedInput reserved : admission.inputs()) {
+						if (!durableStore.claimTransactionOutputSpendPending(reserved.utxo(), reserved.txHash())) {
+							throw new VerificationException.ConflictPossibleException(
+									"durable admission lost the outpoint race: " + reserved.utxo().getTxHash()
+											+ ":" + reserved.utxo().getIndex());
+						}
+					}
+					durableStore.insertBatchBlock(block);
+					durableStore.commitDatabaseBatchWrite();
+					needsAbort = false;
+				} catch (RuntimeException e) {
+					throw e;
+				} catch (BlockStoreException e) {
+					throw e;
+				} catch (Exception e) {
+					throw new BlockStoreException(e);
+				} finally {
+					if (started && needsAbort) {
+						try {
+							durableStore.abortDatabaseBatchWrite();
+						} catch (Exception abortFailure) {
+							logger.warn("ORDER durable admission abort failed: {}", abortFailure.getMessage());
+						}
+					}
+					try {
+						durableStore.defaultDatabaseBatchWrite();
+					} catch (Exception ignore) {
+					}
+				}
+				mempoolService.recordDurableAdmission(admission);
 				return;
 			}
 			if (microConsumer) {

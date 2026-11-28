@@ -129,6 +129,13 @@ public class PredictionContractExecutor implements ContractExecutor {
         final boolean hardening = networkParameters.isHardeningActive(beaconChainlength);
         validateVaultTokens(store, cfg, beaconChainlength, hardening);
         PredictionState state = loadPrevState(prevResult);
+        if (hardening) {
+            // A checkpoint written below activation may hold the same resolver
+            // under two spellings. Reconcile once at the boundary before any
+            // liveness tally or new event, so historical aliases cannot count
+            // one identity twice.
+            state.reconcileIdentityAliases(cfg);
+        }
         long now = beaconBlock.getTimeSeconds();
 
         List<Event> events = collect(support, store, referencedBlocks, cfg, networkParameters, hardening);
@@ -339,9 +346,30 @@ public class PredictionContractExecutor implements ContractExecutor {
      * re-issuable "collateral" cannot be inflated. Violations abort execution
      * (the beacon rejects the contract result).
      */
+    /** Hardened markets require one distinct token id per outcome. */
+    static void requireDistinctOutcomes(PredictionConfig cfg) {
+        if (new java.util.HashSet<>(cfg.outcomeTokenids).size() != cfg.outcomeTokenids.size()) {
+            throw new IllegalStateException(
+                    "prediction contract " + cfg.contractid + ": outcome token ids must be distinct");
+        }
+    }
+
+    /** Hardened markets require one distinct resolver identity per committee seat. */
+    public static void requireDistinctCommittee(PredictionConfig cfg) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String member : cfg.committee) {
+            if (member == null || !seen.add(member.toLowerCase(java.util.Locale.ROOT))) {
+                throw new IllegalStateException(
+                        "prediction contract " + cfg.contractid + ": committee identities must be distinct");
+            }
+        }
+    }
+
     static void validateVaultTokens(BlockStoreInterface store, PredictionConfig cfg, long chainlength,
             boolean hardening) throws BlockStoreException {
-        for (String outcome : cfg.outcomeTokenids) {
+        if (hardening) {
+            requireDistinctOutcomes(cfg);
+        }        for (String outcome : cfg.outcomeTokenids) {
             Token t = firstToken(store, outcome);
             if (t == null) {
                 throw new IllegalStateException(
@@ -502,6 +530,8 @@ public class PredictionContractExecutor implements ContractExecutor {
             e.action = isCancelled ? ACTION_CANCEL_REFUND : action.optString("action", "");
             e.outcome = action.optString("outcome", "");
             e.blockTimeSec = b.getTimeSeconds();
+            e.declaredOfferTokenid = info.getOfferTokenid();
+            e.declaredCollateral = info.getOfferValue();
             fillBurns(e, b, store, cfg, hardening);
             if (hardening) {
                 authenticate(e, b, store, networkParameters);
@@ -556,6 +586,41 @@ public class PredictionContractExecutor implements ContractExecutor {
             }
         }
         e.burnCollateral = collateral;
+        // Wallet.payContract adds FEE_DEFAULT to a BIG burn but records only
+        // the declared offer as the contract value. Reconcile the three facts
+        // (verified BIG burn, declared offer token/value, collateral token):
+        //  - BIG collateral: only the declared BIG offer is collateral; any
+        //    excess BIG burn is the native fee (never credited or refunded);
+        //    an event that declares a non-BIG offer has no BIG collateral at
+        //    all, so its BIG net burn is entirely fee.
+        //  - non-BIG collateral: there is no native BIG fee to separate, so the
+        //    actual burned collateral is the collateral, even if the declared
+        //    offer is smaller (truncating it would burn value).
+        if (hardening) {
+            boolean bigCollateral = NetworkParameters.BIGT_AI_TOKENID_STRING.equals(cfg.collateralTokenid);
+            if (bigCollateral) {
+                BigInteger declared = (e.declaredCollateral != null
+                        && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(e.declaredOfferTokenid))
+                                ? e.declaredCollateral.max(BigInteger.ZERO)
+                                : BigInteger.ZERO;
+                BigInteger fee = net.bigtai.core.Coin.FEE_DEFAULT.getValue();
+                if (declared.signum() > 0 && collateral.compareTo(declared.add(fee)) < 0) {
+                    // The verified burn cannot fund both the declared
+                    // collateral and the attached fee. Crediting the whole
+                    // burn as collateral would refund/credit the fee; accept
+                    // only a burn that actually separates the two amounts.
+                    throw new IllegalStateException("prediction event " + e.blockHash
+                            + " declares BIG collateral " + declared + " but burns only " + collateral
+                            + " including the required fee " + fee);
+                }
+                // Fee first, then collateral: any excess above the declaration
+                // is fee revenue, never collateral.
+                e.burnCollateral = collateral.min(declared);
+                collateral = e.burnCollateral;
+            } else {
+                e.burnCollateral = collateral;
+            }
+        }
         burns.values().removeIf(v -> v.signum() == 0);
         e.burns = burns;
     }
@@ -574,10 +639,14 @@ public class PredictionContractExecutor implements ContractExecutor {
             throws BlockStoreException {
         e.authenticated = false;
         e.payoutScript = null;
-        byte[] script = verifiedPayoutScript(b, e.beneficiary, store, networkParameters);
-        if (script != null) {
+        PQKey key = verifiedBeneficiaryKey(b, e.beneficiary, store, networkParameters);
+        if (key != null) {
             e.authenticated = true;
-            e.payoutScript = script;
+            e.payoutScript = ScriptBuilder.createOutputScript(key).getProgram();
+            // Canonical identity from the verified key: the supplied address was
+            // matched case-insensitively, so proposer/challenger/voter maps must
+            // use one stable spelling or the same key can become two participants.
+            e.beneficiary = key.toAddressString(networkParameters);
         }
     }
 
@@ -750,13 +819,16 @@ public class PredictionContractExecutor implements ContractExecutor {
     boolean applyEvent(PredictionState state, PredictionConfig cfg, Event e,
             TreeMap<String, TreeMap<String, BigInteger>> payouts, long now, boolean hardening,
             Predicate<String> payable) {
+        if (hardening && ACTION_CREATE.equals(e.action)) {
+            requireDistinctCommittee(cfg);
+        }
         boolean applied = switch (e.action) {
         case ACTION_CREATE -> applyCreate(state, cfg, e);
         case ACTION_SPLIT -> applySplit(state, cfg, e, payouts);
         case ACTION_MERGE -> applyMerge(state, cfg, e, payouts, hardening);
-        case ACTION_RESOLVE -> applyResolve(state, cfg, e, payouts, now);
+        case ACTION_RESOLVE -> applyResolve(state, cfg, e, payouts, now, hardening);
         case ACTION_DISPUTE -> applyDispute(state, cfg, e, payouts, now, payable, hardening);
-        case ACTION_VOTE -> applyVote(state, cfg, e, now);
+        case ACTION_VOTE -> applyVote(state, cfg, e, now, hardening);
         case ACTION_REDEEM -> applyRedeem(state, cfg, e, payouts, hardening);
         case ACTION_CANCEL_REFUND -> false;
         default -> false;
@@ -847,7 +919,7 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     private boolean applyResolve(PredictionState state, PredictionConfig cfg, Event e,
-            TreeMap<String, TreeMap<String, BigInteger>> payouts, long now) {
+            TreeMap<String, TreeMap<String, BigInteger>> payouts, long now, boolean hardening) {
         if (!state.initialized) return false;
         if (PredictionState.FINAL.equals(state.status)) return false;
         if (e.blockTimeSec < cfg.resolutionTimeSec) return false;
@@ -856,9 +928,10 @@ public class PredictionContractExecutor implements ContractExecutor {
         if (cfg.staked) {
             return applyProposeStaked(state, cfg, e, outcome, now);
         }
-        if (!cfg.isCommittee(e.beneficiary)) return false;
+        if (!(hardening ? cfg.isCommittee(e.beneficiary) : cfg.isCommitteeExact(e.beneficiary))) return false;
         if (PredictionState.PENDING.equals(state.status)) return false;
-        state.votes.put(e.beneficiary, outcome);
+        String voter = hardening ? existingKeyIgnoreCase(state.votes, e.beneficiary) : null;
+        state.votes.put(voter != null ? voter : e.beneficiary, outcome);
         if (state.quorumReached(cfg)) {
             state.status = PredictionState.PENDING;
             state.disputeDeadlineSec = now + cfg.disputeWindowSec;
@@ -883,7 +956,7 @@ public class PredictionContractExecutor implements ContractExecutor {
             TreeMap<String, TreeMap<String, BigInteger>> payouts, long now, Predicate<String> payable,
             boolean hardening) {
         if (cfg.staked) {
-            return applyChallengeStaked(state, cfg, e, now);
+            return applyChallengeStaked(state, cfg, e, now, hardening);
         }
         if (!PredictionState.PENDING.equals(state.status)) return false;
         if (now >= state.disputeDeadlineSec) return false;
@@ -913,13 +986,38 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     /** staked mode: a conflicting bonded outcome freezes the proposal and opens the vote. */
-    private boolean applyChallengeStaked(PredictionState state, PredictionConfig cfg, Event e, long now) {
+    private static boolean sameIdentity(String a, String b) {
+        return a != null && a.equalsIgnoreCase(b);
+    }
+
+    private static String existingKeyIgnoreCase(Map<String, ?> map, String key) {
+        for (String existing : map.keySet()) {
+            if (existing.equalsIgnoreCase(key)) {
+                return existing;
+            }
+        }
+        return null;
+    }
+
+    private static String voterKey(PredictionState state, String identity) {
+        String existing = existingKeyIgnoreCase(state.voteOutcomeByVoter, identity);
+        if (existing != null) {
+            return existing;
+        }
+        existing = existingKeyIgnoreCase(state.voteAmountByVoter, identity);
+        return existing != null ? existing : identity;
+    }
+
+    private boolean applyChallengeStaked(PredictionState state, PredictionConfig cfg, Event e, long now,
+            boolean hardening) {
         if (!PredictionState.PENDING.equals(state.status)) return false;
         if (now >= state.disputeDeadlineSec) return false;
         if (state.challenger != null) return false;
         String contested = normalizeOutcome(cfg, e.outcome);
         if (contested == null || contested.equals(state.proposalOutcome)) return false;
-        if (e.beneficiary == null || e.beneficiary.equals(state.proposer)) return false;
+        if (e.beneficiary == null
+                || (hardening ? sameIdentity(e.beneficiary, state.proposer)
+                        : e.beneficiary.equals(state.proposer))) return false;
         BigInteger bond = e.burnCollateral;
         if (bond == null || bond.compareTo(cfg.proposalBond) < 0) return false;
         state.challenger = e.beneficiary;
@@ -932,7 +1030,7 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     /** staked mode: a token holder bonds collateral to back one of the two live outcomes. */
-    private boolean applyVote(PredictionState state, PredictionConfig cfg, Event e, long now) {
+    private boolean applyVote(PredictionState state, PredictionConfig cfg, Event e, long now, boolean hardening) {
         if (!cfg.staked) return false;
         if (!PredictionState.VOTING.equals(state.status)) return false;
         if (now >= state.voteDeadlineSec) return false;
@@ -942,11 +1040,12 @@ public class PredictionContractExecutor implements ContractExecutor {
         if (e.beneficiary == null) return false;
         BigInteger stake = e.burnCollateral;
         if (stake == null || stake.signum() <= 0) return false;
-        String prev = state.voteOutcomeByVoter.get(e.beneficiary);
+        String voter = hardening ? voterKey(state, e.beneficiary) : e.beneficiary;
+        String prev = state.voteOutcomeByVoter.get(voter);
         if (prev != null && !prev.equals(outcome)) return false;
         state.voteWeights.merge(outcome, stake, BigInteger::add);
-        state.voteOutcomeByVoter.put(e.beneficiary, outcome);
-        state.voteAmountByVoter.merge(e.beneficiary, stake, BigInteger::add);
+        state.voteOutcomeByVoter.put(voter, outcome);
+        state.voteAmountByVoter.merge(voter, stake, BigInteger::add);
         return true;
     }
 
@@ -1124,7 +1223,7 @@ public class PredictionContractExecutor implements ContractExecutor {
      */
     private static String normalizeOutcome(PredictionConfig cfg, String outcome) {
         if (outcome == null) return null;
-        String lower = outcome.toLowerCase();
+        String lower = outcome.toLowerCase(java.util.Locale.ROOT);
         if (OUTCOME_INVALID.equals(lower)) return OUTCOME_INVALID;
         if (OUTCOME_YES.equals(lower)) return cfg.yesTokenid();
         if (OUTCOME_NO.equals(lower)) return cfg.noTokenid();
@@ -1433,6 +1532,10 @@ public class PredictionContractExecutor implements ContractExecutor {
         String outcome;
         long blockTimeSec;
         BigInteger burnCollateral = BigInteger.ZERO;
+        /** Split/action collateral declared by the wallet, excluding an attached BIG fee. */
+        BigInteger declaredCollateral;
+        /** Token id that {@link #declaredCollateral} is denominated in. */
+        String declaredOfferTokenid;
         /** script of the output spent by the authenticated beneficiary - not the first input's. */
         byte[] payoutScript;
         /** true once an input proves the beneficiary's key signed the event. */

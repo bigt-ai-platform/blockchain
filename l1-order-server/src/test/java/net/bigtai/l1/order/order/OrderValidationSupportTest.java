@@ -30,6 +30,7 @@ import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutPoint;
 import net.bigtai.core.UTXO;
+import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.SolidityState;
@@ -62,6 +63,56 @@ class OrderValidationSupportTest {
         assertThrows(net.bigtai.exception.VerificationException.InvalidTransactionDataException.class,
                 () -> hardenedSupport.checkFormalOrderCancel(block, 10, true),
                 "a multi-transaction ORDER_CANCEL must be rejected on receipt");
+    }
+
+    @Test
+    void legacyVersionOneBigEscrowUsesBurnMinusFeeAtValidationAndConnection() throws Exception {
+        PQKey key = PQKey.createNew();
+        java.math.BigInteger escrow = java.math.BigInteger.valueOf(1_000_000);
+        java.math.BigInteger burn = escrow.add(Coin.FEE_DEFAULT.getValue());
+        assertEquals(escrow, OrderValidationSupport.legacyVersionOneEscrow(
+                new Coin(burn, Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING))),
+                "the attached BIG fee is not escrow");
+
+        OrderOpenInfo info = new OrderOpenInfo();
+        info.setVersion(1);
+        info.setTargetTokenid("target");
+        info.setTargetValue(java.math.BigInteger.valueOf(2_000_000));
+        info.setBeneficiaryPubKey(key.getPubKey());
+        info.setBeneficiaryAddress(key.toAddressString(params));
+        info.setOrderBaseToken(NetworkParameters.BIGT_AI_TOKENID_STRING);
+        info.setValidFromTime(1L);
+        info.setValidToTime(2L);
+
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("OrderOpen");
+        tx.setData(info.toByteArray());
+        tx.addInput(Sha256Hash.ZERO_HASH, Sha256Hash.of("legacy-big-funding".getBytes()), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        block.addTransaction(tx);
+
+        UTXO funding = new UTXO(Sha256Hash.of("legacy-big-funding".getBytes()), 0,
+                new Coin(burn, Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)), false,
+                new net.bigtai.script.Script(new byte[] {}), "", Sha256Hash.ZERO_HASH, "", null,
+                NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(funding);
+        Token target = new Token("target", "Target");
+        target.setDecimals(2);
+        when(store.getTokenID("target")).thenReturn(List.of(target));
+
+        OrderValidationSupport support = new OrderValidationSupport(params, store);
+        assertEquals(SolidityState.State.Success, support.checkFullOrderOpen(block, 10, true).getState(),
+                "a v1 BIG order funds fee + escrow from one burn");
+
+        support.connectOrder(block);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Collection<OrderRecord>> inserted = ArgumentCaptor.forClass(Collection.class);
+        verify(store).insertOrder(inserted.capture());
+        assertEquals(escrow, inserted.getValue().iterator().next().getOfferValue(),
+                "connection records the same legacy escrow validation accepted");
     }
 
     @Test
@@ -247,6 +298,13 @@ class OrderValidationSupportTest {
         ArgumentCaptor<Collection<OrderRecord>> inserted = ArgumentCaptor.forClass(Collection.class);
         verify(store).insertOrder(inserted.capture());
         assertEquals(1, inserted.getValue().size());
-        assertEquals(java.math.BigInteger.valueOf(50), inserted.getValue().iterator().next().getPrice());
+        // The v1 BIG burn includes the attached fee, so escrow is
+        // 1_000_000 - FEE_DEFAULT; the derived price uses that escrow.
+        java.math.BigInteger escrow = java.math.BigInteger.valueOf(1_000_000)
+                .subtract(Coin.FEE_DEFAULT.getValue());
+        assertEquals(java.math.BigInteger.valueOf(49),
+                inserted.getValue().iterator().next().getPrice());
+        assertEquals(escrow, inserted.getValue().iterator().next().getOfferValue(),
+                "connection uses the same burn-minus-fee escrow as validation");
     }
 }

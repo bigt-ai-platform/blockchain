@@ -138,7 +138,19 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
             // dispute settlement.
             try {
                 PredictionConfig cfg = PredictionConfig.fromToken(contractid, tokens.get(0));
+                PredictionContractExecutor.requireDistinctCommittee(cfg);
                 for (String member : cfg.committee) {
+                    try {
+                        net.bigtai.crypto.pq.PQAddress address = net.bigtai.crypto.pq.PQAddress.fromHex(member);
+                        if (address.network() != net.bigtai.crypto.pq.PQConstants.NETWORK_TESTNET) {
+                            log.warn("prediction create rejected: resolver identity has the wrong PQ network for {}",
+                                    block.getHash());
+                            return false;
+                        }
+                    } catch (RuntimeException malformedIdentity) {
+                        log.warn("prediction create rejected: malformed resolver identity for {}", block.getHash());
+                        return false;
+                    }
                     if (!PredictionContractExecutor.isBase58Address(params, cfg.payoutDestination(member))) {
                         log.warn("prediction create rejected: committee member has no usable payout destination "
                                 + "for {}", block.getHash());

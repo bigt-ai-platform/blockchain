@@ -12,10 +12,13 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
+import net.bigtai.core.Block;
 import net.bigtai.core.OrderExecutionResult;
 import net.bigtai.core.SecurityEntitlement;
 import net.bigtai.core.SecuritySnapshot;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.UTXO;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.l1.order.store.OrderBlockStore;
 import net.bigtai.l1.order.store.Orderresult;
@@ -29,7 +32,7 @@ import net.bigtai.params.NetworkParameters;
  * market engine and the security snapshot/entitlement tables owned by
  * l1-order.
  */
-public class OrderPostgreSQLFullBlockStore extends ContractStoreBase implements OrderBlockStore {
+public class OrderPostgreSQLFullBlockStore extends ContractStoreBase implements OrderBlockStore, DurableAdmissionStore {
 
 	protected final String UPDATE_ORDERRESULT_CONFIRMED_SQL = getUpdate() + " orderresult SET confirmed = ? "
 			+ " WHERE blockhash = ?";
@@ -102,6 +105,9 @@ public class OrderPostgreSQLFullBlockStore extends ContractStoreBase implements 
         sql.add(CREATE_ORDER_RESULT_TABLE);
         sql.add(CREATE_SECURITY_SNAPSHOT_TABLE);
         sql.add(CREATE_SECURITY_ENTITLEMENT_TABLE);
+        sql.add(ENSURE_OUTPUTS_SPENDPENDINGTXHASH);
+        sql.add(CREATE_ACTION_ADMISSION_TABLE);
+        sql.add(ENSURE_ACTION_ADMISSION_BLOCKHASH);
         return sql;
     }
 
@@ -119,6 +125,7 @@ public class OrderPostgreSQLFullBlockStore extends ContractStoreBase implements 
         sql.add("DROP TABLE IF EXISTS orderresult");
         sql.add("DROP TABLE IF EXISTS security_snapshot");
         sql.add("DROP TABLE IF EXISTS security_entitlement");
+        sql.add("DROP TABLE IF EXISTS actionadmission");
         return sql;
     }
 
@@ -127,7 +134,389 @@ public class OrderPostgreSQLFullBlockStore extends ContractStoreBase implements 
         super.updateDatabse();
         // Existing order databases predate the security tables.
         updateTables(List.of(CREATE_SECURITY_SNAPSHOT_TABLE, CREATE_SECURITY_ENTITLEMENT_TABLE,
-                CREATE_SECURITY_ENTITLEMENT_ACTION_INDEX, CREATE_SECURITY_SNAPSHOT_TOKEN_INDEX));
+                CREATE_SECURITY_ENTITLEMENT_ACTION_INDEX, CREATE_SECURITY_SNAPSHOT_TOKEN_INDEX,
+                ENSURE_OUTPUTS_SPENDPENDINGTXHASH, CREATE_ACTION_ADMISSION_TABLE,
+                ENSURE_ACTION_ADMISSION_BLOCKHASH));
+    }
+
+    private static final String CREATE_ACTION_ADMISSION_TABLE = "CREATE TABLE IF NOT EXISTS actionadmission ("
+            + " txhash BYTEA PRIMARY KEY, owner VARCHAR(16) NOT NULL, inserttime BIGINT NOT NULL,"
+            + " blockhash BYTEA)";
+
+    private static final String ENSURE_ACTION_ADMISSION_BLOCKHASH =
+            "ALTER TABLE actionadmission ADD COLUMN IF NOT EXISTS blockhash BYTEA";
+
+    private static final String ENSURE_OUTPUTS_SPENDPENDINGTXHASH =
+            "ALTER TABLE outputs ADD COLUMN IF NOT EXISTS spendpendingtxhash BYTEA";
+
+    private static final String CLAIM_OUTPUT_SPENDPENDING_SQL = "UPDATE outputs SET spendpending = true, "
+            + "spendpendingtime = ?, spendpendingtxhash = ? WHERE hash = ? AND outputindex = ? AND blockhash = ? "
+            + "AND spent = false AND (spendpending = false OR spendpendingtxhash = ?)";
+
+    private static final String RELEASE_OUTPUT_SPENDPENDING_SQL = "UPDATE outputs SET spendpending = false, "
+            + "spendpendingtime = 0, spendpendingtxhash = NULL WHERE hash = ? AND outputindex = ? AND blockhash = ? "
+            + "AND spent = false AND spendpending = true AND spendpendingtxhash = ?";
+
+    private static final String SELECT_OUTPUT_SPENDPENDINGTXHASH_SQL =
+            "SELECT spendpendingtxhash FROM outputs WHERE hash = ? AND outputindex = ? AND blockhash = ?";
+
+    @Override
+    public boolean claimTransactionOutputSpendPending(UTXO utxo, Sha256Hash txHash) throws BlockStoreException {
+        try (PreparedStatement s = getConnection().prepareStatement(CLAIM_OUTPUT_SPENDPENDING_SQL)) {
+            s.setLong(1, System.currentTimeMillis());
+            s.setBytes(2, txHash.getBytes());
+            s.setBytes(3, utxo.getTxHash().getBytes());
+            s.setLong(4, utxo.getIndex());
+            s.setBytes(5, utxo.getBlockHash().getBytes());
+            s.setBytes(6, txHash.getBytes());
+            return s.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public boolean releaseTransactionOutputSpendPending(UTXO utxo, Sha256Hash txHash) throws BlockStoreException {
+        try (PreparedStatement s = getConnection().prepareStatement(RELEASE_OUTPUT_SPENDPENDING_SQL)) {
+            s.setBytes(1, utxo.getTxHash().getBytes());
+            s.setLong(2, utxo.getIndex());
+            s.setBytes(3, utxo.getBlockHash().getBytes());
+            s.setBytes(4, txHash.getBytes());
+            return s.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public ActionAdmissionClaim claimActionAdmission(Sha256Hash txHash, String owner) throws BlockStoreException {
+        // A conflict followed by a missing row is a race with a concurrent
+        // release (or with a delete that has just committed), NOT ownership:
+        // returning "newly acquired" there made the caller believe it held a
+        // claim that assertActionAdmissionOwner/publisherOwns then rejected. On
+        // the micro path that mismatch silently drops a drained transaction
+        // (batchTransactionGroup returns without requeueing). Retry until the
+        // persisted row is actually observed.
+        for (int attempt = 0; attempt < 4; attempt++) {
+            long now = System.currentTimeMillis();
+            try (PreparedStatement insert = getConnection().prepareStatement(
+                    "INSERT INTO actionadmission (txhash, owner, inserttime) VALUES (?, ?, ?) "
+                            + "ON CONFLICT (txhash) DO NOTHING")) {
+                insert.setBytes(1, txHash.getBytes());
+                insert.setString(2, owner);
+                insert.setLong(3, now);
+                if (insert.executeUpdate() > 0) {
+                    return new ActionAdmissionClaim(owner, true, now);
+                }
+            } catch (SQLException e) {
+                throw new BlockStoreException(e);
+            }
+            try (PreparedStatement select = getConnection()
+                    .prepareStatement("SELECT owner, inserttime FROM actionadmission WHERE txhash = ?")) {
+                select.setBytes(1, txHash.getBytes());
+                try (ResultSet rs = select.executeQuery()) {
+                    if (rs.next()) {
+                        return new ActionAdmissionClaim(rs.getString(1), false, rs.getLong(2));
+                    }
+                }
+            } catch (SQLException e) {
+                throw new BlockStoreException(e);
+            }
+        }
+        throw new BlockStoreException("actionadmission claim row vanished while claiming " + txHash);
+    }
+
+    @Override
+    public boolean replaceActionAdmission(Sha256Hash txHash, String expectedOwner, String newOwner, long maxAgeMs)
+            throws BlockStoreException {
+        try (PreparedStatement s = getConnection().prepareStatement(
+                "UPDATE actionadmission SET owner = ?, inserttime = ? WHERE txhash = ? AND owner = ? "
+                        + "AND inserttime <= ?")) {
+            long now = System.currentTimeMillis();
+            s.setString(1, newOwner);
+            s.setLong(2, now);
+            s.setBytes(3, txHash.getBytes());
+            s.setString(4, expectedOwner);
+            s.setLong(5, now - maxAgeMs);
+            return s.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public void releaseActionAdmission(Sha256Hash txHash, String owner) throws BlockStoreException {
+        try (PreparedStatement s = getConnection().prepareStatement(
+                "DELETE FROM actionadmission WHERE txhash = ? AND owner = ?")) {
+            s.setBytes(1, txHash.getBytes());
+            s.setString(2, owner);
+            s.executeUpdate();
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public String getActionAdmissionOwner(Sha256Hash txHash) throws BlockStoreException {
+        try (PreparedStatement s = getConnection()
+                .prepareStatement("SELECT owner FROM actionadmission WHERE txhash = ?")) {
+            s.setBytes(1, txHash.getBytes());
+            try (ResultSet rs = s.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public boolean assertActionAdmissionOwner(Sha256Hash txHash, String owner) throws BlockStoreException {
+        try (PreparedStatement s = getConnection()
+                .prepareStatement("SELECT owner FROM actionadmission WHERE txhash = ? FOR UPDATE")) {
+            s.setBytes(1, txHash.getBytes());
+            try (ResultSet rs = s.executeQuery()) {
+                return rs.next() && owner.equals(rs.getString(1));
+            }
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public boolean markActionPublished(Sha256Hash txHash, String owner, Sha256Hash blockHash)
+            throws BlockStoreException {
+        // inserttime restarts here so the stale-claim lease measures from
+        // publication, not from the (possibly much earlier) admission.
+        try (PreparedStatement s = getConnection().prepareStatement(
+                "UPDATE actionadmission SET owner = 'PUBLISHED', blockhash = ?, inserttime = ? "
+                        + "WHERE txhash = ? AND owner = ?")) {
+            s.setBytes(1, blockHash == null ? null : blockHash.getBytes());
+            s.setLong(2, System.currentTimeMillis());
+            s.setBytes(3, txHash.getBytes());
+            s.setString(4, owner);
+            return s.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public boolean reclaimStalePublishedAction(Sha256Hash txHash, String newOwner, long maxAgeMs)
+            throws BlockStoreException {
+        // A PUBLISHED claim may only be retaken on authoritative evidence that
+        // the original publication is no longer eligible:
+        //  - its writing block is recorded invalidated (solid < 0) or was
+        //    conflict-invalidated (chainlength < -1), or
+        //  - a DROPPED claim has no recorded block, or that block is no longer
+        //    eligible (missing/invalidated).
+        // "confirmed = false" alone is NOT evidence: a valid block awaiting a
+        // beacon for longer than the lease can still confirm afterwards, so
+        // leasing it would publish the same action twice.
+        //
+        // A DROPPED claim whose block was re-adopted (confirmed again) keeps
+        // its published ownership instead of being taken over by a retry.
+        long now = System.currentTimeMillis();
+        try (PreparedStatement restore = getConnection().prepareStatement(
+                "UPDATE actionadmission a SET owner = 'PUBLISHED' WHERE a.txhash = ? AND a.owner = 'DROPPED' "
+                        + "AND a.blockhash IS NOT NULL AND EXISTS (SELECT 1 FROM blocks b "
+                        + "WHERE b.hash = a.blockhash AND b.confirmed = true)")) {
+            restore.setBytes(1, txHash.getBytes());
+            restore.executeUpdate();
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+        try (PreparedStatement s = getConnection().prepareStatement(
+                "UPDATE actionadmission a SET owner = ?, inserttime = ? WHERE a.txhash = ? "
+                        + "AND ((a.owner = 'PUBLISHED' AND a.blockhash IS NOT NULL AND a.inserttime <= ? "
+                        + "AND EXISTS (SELECT 1 FROM blocks b WHERE b.hash = a.blockhash "
+                        + "AND b.confirmed = false AND (b.solid < 0 OR b.chainlength < -1))) "
+                        + "OR (a.owner = 'DROPPED' AND a.inserttime <= ? AND (a.blockhash IS NULL "
+                        + "OR NOT EXISTS (SELECT 1 FROM blocks b WHERE b.hash = a.blockhash "
+                        + "AND b.confirmed = true))))")) {
+            s.setString(1, newOwner);
+            s.setLong(2, now);
+            s.setBytes(3, txHash.getBytes());
+            s.setLong(4, now - maxAgeMs);
+            s.setLong(5, now - maxAgeMs);
+            return s.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public int invalidatePublishedActions(Block block) throws BlockStoreException {
+        if (block == null || block.getTransactions() == null) {
+            return 0;
+        }
+        try (PreparedStatement s = getConnection().prepareStatement(
+                "UPDATE actionadmission SET owner = 'DROPPED', inserttime = ? WHERE owner = 'PUBLISHED' "
+                        + "AND txhash = ? "
+                        // Only the block that actually published the claim may
+                        // drop it. An older unwound block must never invalidate
+                        // a newer, still-live publication of the same action.
+                        + "AND blockhash = ?")) {
+            long now = System.currentTimeMillis();
+            for (Transaction tx : block.getTransactions()) {
+                s.setLong(1, now);
+                s.setBytes(2, tx.getHash().getBytes());
+                s.setBytes(3, block.getHash().getBytes());
+                s.addBatch();
+            }
+            int rows = 0;
+            for (int updated : s.executeBatch()) {
+                if (updated > 0) {
+                    rows += updated;
+                }
+            }
+            return rows;
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public boolean adoptPublishedBlockFromStatus(Sha256Hash txHash) throws BlockStoreException {
+        // Legacy rows were written before markActionPublished recorded the
+        // block hash and could not be reclaimed or recognised as confirmed
+        // residue. Prefer the transaction-status row; fall back to an output
+        // row for a transaction whose status was never recorded.
+        try {
+            byte[] blockHash = null;
+            try (PreparedStatement status = getConnection().prepareStatement(
+                    "SELECT blockhash FROM transactionstatus WHERE txhash = ? AND blockhash IS NOT NULL")) {
+                status.setBytes(1, txHash.getBytes());
+                try (ResultSet rs = status.executeQuery()) {
+                    if (rs.next()) {
+                        blockHash = rs.getBytes(1);
+                    }
+                }
+            }
+            if (blockHash == null) {
+                try (PreparedStatement outputs = getConnection().prepareStatement(
+                        "SELECT o.blockhash FROM outputs o JOIN blocks b ON b.hash = o.blockhash "
+                                + "WHERE o.hash = ? AND o.blockhash IS NOT NULL "
+                                + "ORDER BY b.confirmed DESC LIMIT 1")) {
+                    outputs.setBytes(1, txHash.getBytes());
+                    try (ResultSet rs = outputs.executeQuery()) {
+                        if (rs.next()) {
+                            blockHash = rs.getBytes(1);
+                        }
+                    }
+                }
+            }
+            if (blockHash == null) {
+                // Inputless cancellations have neither a status row nor outputs.
+                // Their transaction hash appears as the block's merkle root for
+                // a singleton action block, so a bounded byte scan of the action
+                // block types provides the publication evidence. Candidates are
+                // re-verified by deserializing the block (a multi-tx block's
+                // merkle root is not a transaction hash).
+                java.util.List<Sha256Hash> candidates = new java.util.ArrayList<>();
+                try (PreparedStatement scan = getConnection().prepareStatement(
+                        "SELECT b.hash FROM blocks b WHERE b.blocktype IN "
+                                + "('BLOCKTYPE_ORDER_OPEN','BLOCKTYPE_ORDER_CANCEL',"
+                                + "'BLOCKTYPE_CONTRACT_EVENT','BLOCKTYPE_CONTRACTEVENT_CANCEL') "
+                                // Block.writeHeader serializes the merkle root with
+                                // getReversedBytes(); a singleton's root IS this
+                                // transaction hash, so the stored bytes contain the
+                                // reversed form. Search both spellings so older
+                                // encodings are still found; the deserialization
+                                // check below remains authoritative.
+                                + "AND (position(CAST(? AS bytea) IN b.block) > 0 "
+                                + "OR position(CAST(? AS bytea) IN b.block) > 0) "
+                                + "ORDER BY b.confirmed DESC, b.height DESC LIMIT 20")) {
+                    scan.setBytes(1, txHash.getBytes());
+                    scan.setBytes(2, txHash.getReversedBytes());
+                    try (ResultSet rs = scan.executeQuery()) {
+                        while (rs.next()) {
+                            candidates.add(Sha256Hash.wrap(rs.getBytes(1)));
+                        }
+                    }
+                }
+                for (Sha256Hash candidate : candidates) {
+                    Block block = get(candidate);
+                    if (block != null && block.getTransactions() != null
+                            && block.getTransactions().stream()
+                                    .anyMatch(tx -> txHash.equals(tx.getHash()))) {
+                        blockHash = candidate.getBytes();
+                        break;
+                    }
+                }
+            }
+            if (blockHash == null) {
+                return false;
+            }
+            try (PreparedStatement update = getConnection().prepareStatement(
+                    "UPDATE actionadmission SET blockhash = ? WHERE txhash = ? AND owner = 'PUBLISHED' "
+                            + "AND blockhash IS NULL")) {
+                update.setBytes(1, blockHash);
+                update.setBytes(2, txHash.getBytes());
+                return update.executeUpdate() > 0;
+            }
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public boolean isActionPublishedConfirmed(Sha256Hash txHash) throws BlockStoreException {
+        try (PreparedStatement s = getConnection().prepareStatement(
+                "SELECT 1 FROM actionadmission a JOIN blocks b ON b.hash = a.blockhash "
+                        + "WHERE a.txhash = ? AND a.owner = 'PUBLISHED' AND b.confirmed = true LIMIT 1")) {
+            s.setBytes(1, txHash.getBytes());
+            try (ResultSet rs = s.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public void resetActionAdmission(Sha256Hash txHash) throws BlockStoreException {
+        try (PreparedStatement s = getConnection()
+                .prepareStatement("DELETE FROM actionadmission WHERE txhash = ?")) {
+            s.setBytes(1, txHash.getBytes());
+            s.executeUpdate();
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public void resetInvalidatedActionAdmission(Sha256Hash txHash) throws BlockStoreException {
+        // Never delete a claim whose recorded block is confirmed or still a
+        // live unconfirmed candidate: an older branch's unwind must not take
+        // ownership away from a newer publication.
+        try (PreparedStatement s = getConnection().prepareStatement(
+                "DELETE FROM actionadmission a WHERE a.txhash = ? AND (a.blockhash IS NULL "
+                        + "OR NOT EXISTS (SELECT 1 FROM blocks b WHERE b.hash = a.blockhash "
+                        + "AND (b.confirmed = true OR (b.confirmed = false "
+                        + "AND b.solid >= 0 AND b.chainlength >= -1))))")) {
+            s.setBytes(1, txHash.getBytes());
+            s.executeUpdate();
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+    }
+
+    @Override
+    public Sha256Hash getSpendPendingTxHash(UTXO utxo) throws BlockStoreException {
+        try (PreparedStatement s = getConnection().prepareStatement(SELECT_OUTPUT_SPENDPENDINGTXHASH_SQL)) {
+            s.setBytes(1, utxo.getTxHash().getBytes());
+            s.setLong(2, utxo.getIndex());
+            s.setBytes(3, utxo.getBlockHash().getBytes());
+            try (ResultSet rs = s.executeQuery()) {
+                if (rs.next()) {
+                    byte[] owner = rs.getBytes(1);
+                    return owner == null || owner.length == 0 ? null : Sha256Hash.wrap(owner);
+                }
+            }
+            return null;
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
     }
 
     @Override

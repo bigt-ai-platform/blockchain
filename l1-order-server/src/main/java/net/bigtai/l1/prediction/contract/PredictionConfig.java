@@ -4,6 +4,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import net.bigtai.core.KeyValue;
 import net.bigtai.core.Token;
@@ -209,12 +210,34 @@ public class PredictionConfig {
     }
 
     public boolean isCommittee(String address) {
+        if (address == null) {
+            return false;
+        }
+        for (String member : committee) {
+            if (member.equalsIgnoreCase(address)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Historical exact-match membership used below activation. */
+    public boolean isCommitteeExact(String address) {
         return committee.contains(address);
     }
 
     /** The address that receives a committee member's slash share. */
     public String payoutDestination(String resolver) {
-        return committeePayouts.getOrDefault(resolver, resolver);
+        String mapped = committeePayouts.get(resolver);
+        if (mapped != null) {
+            return mapped;
+        }
+        for (Map.Entry<String, String> entry : committeePayouts.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(resolver)) {
+                return entry.getValue();
+            }
+        }
+        return resolver;
     }
 
     private static String req(String contractid, TokenKeyValues kvs, String key) {

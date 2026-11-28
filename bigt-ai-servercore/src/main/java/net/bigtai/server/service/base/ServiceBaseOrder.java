@@ -429,7 +429,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			o.setDefault();
 		}
 
-		assertPayoutConservation(toBeSpentOrders, remainingOrders.values(), payouts);
+		assertPayoutConservation(toBeSpentOrders, remainingOrders.values(), payouts,
+				networkParameters.orderSettlementChain() && hardenedPayout);
 
 		// Make deterministic tx with proceeds
 		Transaction tx = createOrderPayoutTransaction(block, payouts);
@@ -613,15 +614,28 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	}
 
 	/**
-	 * Defense-in-depth conservation invariant. The order payout transaction has a
-	 * synthetic input and therefore no UTXO-level value check, so a matching bug
-	 * could otherwise mint tokens. This independently verifies, per token, that
-	 * the proceeds never exceed the value removed from order escrow (escrowed
-	 * orders minus still-open remaining orders). Truncation dust is allowed to
-	 * stay behind, hence the inequality rather than equality.
+	 * Hardened (L1 order-settlement) conservation invariant. The order payout
+	 * transaction has a synthetic input and therefore no UTXO-level value
+	 * check, so a matching bug could otherwise mint or burn tokens. This
+	 * independently verifies, per token, that the proceeds equal the value
+	 * removed from order escrow (escrowed orders minus still-open remaining
+	 * orders). Truncation dust is never allowed to stay behind on this path:
+	 * every debited unit is either paid or still escrowed.
 	 */
 	protected static void assertPayoutConservation(Collection<OrderRecord> escrowedOrders,
 			Collection<OrderRecord> remainingOrders, TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts) {
+		assertPayoutConservation(escrowedOrders, remainingOrders, payouts, true);
+	}
+
+	/**
+	 * @param exact true for the hardened L1 settlement rule (equality per
+	 *            token); false preserves the historical predicate used by L0
+	 *            and by pre-activation replay, which allowed truncation dust
+	 *            (paid may be less than escrow removed) but never minting.
+	 */
+	protected static void assertPayoutConservation(Collection<OrderRecord> escrowedOrders,
+			Collection<OrderRecord> remainingOrders, TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts,
+			boolean exact) {
 		Map<String, BigInteger> escrowDelta = new HashMap<>();
 		for (OrderRecord o : escrowedOrders)
 			escrowDelta.merge(o.getOfferTokenid(), o.getOfferValue(), BigInteger::add);
@@ -633,11 +647,27 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			for (Entry<String, BigInteger> e : byToken.entrySet())
 				paid.merge(e.getKey(), e.getValue(), BigInteger::add);
 
-		for (Entry<String, BigInteger> e : paid.entrySet()) {
-			BigInteger available = escrowDelta.getOrDefault(e.getKey(), BigInteger.ZERO);
-			if (e.getValue().compareTo(available) > 0)
-				throw new InvalidTransactionDataException("Order payout conservation violated for token " + e.getKey()
-						+ ": paid " + e.getValue() + " > escrowed " + available);
+		if (!exact) {
+			// Historical predicate: proceeds may not exceed the escrow they
+			// came from. Truncation dust staying behind was accepted, so L0 and
+			// below-activation replay keep their original verdict.
+			for (Entry<String, BigInteger> e : paid.entrySet()) {
+				BigInteger available = escrowDelta.getOrDefault(e.getKey(), BigInteger.ZERO);
+				if (e.getValue().compareTo(available) > 0)
+					throw new InvalidTransactionDataException("Order payout conservation violated for token "
+							+ e.getKey() + ": paid " + e.getValue() + " > escrowed " + available);
+			}
+			return;
+		}
+
+		java.util.Set<String> tokens = new java.util.HashSet<>(escrowDelta.keySet());
+		tokens.addAll(paid.keySet());
+		for (String token : tokens) {
+			BigInteger expected = escrowDelta.getOrDefault(token, BigInteger.ZERO);
+			BigInteger actual = paid.getOrDefault(token, BigInteger.ZERO);
+			if (!actual.equals(expected))
+				throw new InvalidTransactionDataException("Order payout conservation violated for token " + token
+						+ ": paid " + actual + " but escrow removed " + expected);
 		}
 	}
 

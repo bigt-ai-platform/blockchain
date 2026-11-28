@@ -966,6 +966,19 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 	public boolean addNonChain(Block block, boolean allowUnsolid, BlockStoreInterface blockStore,
 			boolean allowMissingPredecessor, boolean batch) throws BlockStoreException {
+		return addNonChain(block, allowUnsolid, blockStore, allowMissingPredecessor, batch, true);
+	}
+
+	/**
+	 * @param manageTransaction when false the caller already owns the database
+	 *            transaction and must commit it. Used by the order publication
+	 *            path, which has to commit the block together with its
+	 *            action-admission claim; committing here would release the
+	 *            claim-row lock and announce/persist the block before the claim
+	 *            is durable.
+	 */
+	public boolean addNonChain(Block block, boolean allowUnsolid, BlockStoreInterface blockStore,
+			boolean allowMissingPredecessor, boolean batch, boolean manageTransaction) throws BlockStoreException {
 	 	log.debug("addNonChain hash={}", block.getHashAsString());
 		// Layer scoping: only accept block types allowed on this chain. Every
 		// ingestion path (gossip, sync, batch, local save) reaches this method,
@@ -1019,15 +1032,23 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 		// Accept the block
 		try {
-			blockStore.beginDatabaseBatchWrite();
+			if (manageTransaction) {
+				blockStore.beginDatabaseBatchWrite();
+			}
 			connect(block, solidityState, blockStore);
-			blockStore.commitDatabaseBatchWrite();
+			if (manageTransaction) {
+				blockStore.commitDatabaseBatchWrite();
+			}
 		} catch (Exception e) {
-			blockStore.abortDatabaseBatchWrite();
+			if (manageTransaction) {
+				blockStore.abortDatabaseBatchWrite();
+			}
 			cacheBlockService.evictBlock(block, blockStore);
 			throw e;
 		} finally {
-			blockStore.defaultDatabaseBatchWrite();
+			if (manageTransaction) {
+				blockStore.defaultDatabaseBatchWrite();
+			}
 		}
 		// Only a block whose FULL content check passed may skip re-verification
 		// at beacon connect. In particular, do NOT mark MissingCalculation:

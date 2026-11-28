@@ -1,17 +1,27 @@
 package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Proxy;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.Coin;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
+import net.bigtai.core.UTXO;
+import net.bigtai.core.Utils;
 import net.bigtai.exception.VerificationException;
+import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.script.Script;
 import net.bigtai.server.core.BlockWrap;
@@ -19,6 +29,7 @@ import net.bigtai.server.data.TransactionStatus;
 import net.bigtai.server.data.TransactionStatusRecord;
 import net.bigtai.server.service.base.ServiceVerifyReward;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.DurableAdmissionStore;
 
 /**
  * Unit tests for mempool re-admission hardening (twin-block incident
@@ -26,6 +37,13 @@ import net.bigtai.store.BlockStoreInterface;
  * Plain JUnit, no Spring context required.
  */
 public class MempoolDedupTest {
+
+    private static final class OrderParams extends TestParams {
+        @Override
+        public boolean orderSettlementChain() {
+            return true;
+        }
+    }
 
     private Transaction newTx() {
         Transaction tx = new Transaction(TestParams.get());
@@ -134,6 +152,138 @@ public class MempoolDedupTest {
         }
     }
 
+    @Test
+    public void partiallyRejectedMicroBatchReleasesTheAcceptedPrefix() throws Exception {
+        OrderParams params = new OrderParams();
+        DurableAdmissionStore store = mock(DurableAdmissionStore.class);
+        when(store.claimActionAdmission(any(), eq("MICRO")))
+                .thenReturn(new net.bigtai.store.DurableAdmissionStore.ActionAdmissionClaim("MICRO", true, 1L));
+
+        MempoolService mempool = new MempoolService();
+        setMempoolField(mempool, "networkParameters", params);
+        StoreService storeService = mock(StoreService.class);
+        when(storeService.getStore()).thenReturn(store);
+        setMempoolField(mempool, "storeService", storeService);
+
+        Transaction valid = newTx();
+        valid.setData("valid-prefix".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Transaction rejected = newTx();
+        rejected.setData(new byte[2 * 1024 * 1024]);
+
+        assertThrows(VerificationException.class,
+                () -> mempool.submitTransactions(List.of(valid, rejected), store));
+        assertEquals(0, mempool.size(), "the accepted prefix is removed with the rejected item");
+        // The whole payload owned one database transaction, so the abort
+        // already removed the claim/reservation rows; a second release would
+        // be redundant (and could race a fresh claimant).
+        verify(store, org.mockito.Mockito.never()).releaseActionAdmission(valid.getHash(), "MICRO");
+        verify(store).abortDatabaseBatchWrite();
+
+        // Without clearing seenTxIds and the claim, this retry would be
+        // silently dropped as a duplicate that is no longer queued.
+        mempool.submitTransactions(List.of(valid), store);
+        assertEquals(1, mempool.size(), "the valid prefix is retryable in the same process");
+    }
+
+    /**
+     * L0 keeps the historical dedup ordering: a rejected transaction is
+     * recorded as seen before validation, so its resubmission returns false
+     * instead of re-running validation and throwing again.
+     */
+    @Test
+    public void rejectedL0ResubmissionReturnsTheHistoricalResult() {
+        MempoolService mempool = new MempoolService();
+        Transaction rejected = newTx();
+        rejected.addOutput(new Coin(java.math.BigInteger.ONE,
+                Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)), new Script(new byte[] {}));
+
+        assertThrows(VerificationException.class, () -> mempool.submitTransaction(rejected));
+        assertDoesNotThrow(() -> mempool.submitTransaction(rejected),
+                "an L0 resubmission of a rejected tx is a silent duplicate, not a second validation");
+        assertEquals(0, mempool.size());
+    }
+
+    /**
+     * Without durable ownership the process-local outpoint map keeps its
+     * historical overwrite semantics; the fail-closed putIfAbsent belongs only
+     * to the durable reservation path.
+     */
+    @Test
+    public void nonDurableOutpointMapOverwritesLikeHead() throws Exception {
+        MempoolService mempool = new MempoolService();
+        Transaction first = newTx();
+        Transaction second = newTx();
+        Sha256Hash blockHash = Sha256Hash.of("funding-block".getBytes());
+        Sha256Hash fundingTx = Sha256Hash.of("funding-tx".getBytes());
+        Script script = new Script(new byte[] {});
+        first.addInput(blockHash, fundingTx, 0, script);
+        second.addInput(blockHash, fundingTx, 0, script);
+
+        finishCheckAndAdd(mempool, first, false);
+        finishCheckAndAdd(mempool, second, false);
+
+        Map<net.bigtai.core.TransactionOutPoint, Sha256Hash> spent = spentOutpoints(mempool);
+        assertEquals(second.getHash(), spent.get(first.getInputs().get(0).getOutpoint()),
+                "the non-durable path overwrites the outpoint owner exactly as before");
+    }
+
+    private static void finishCheckAndAdd(MempoolService mempool, Transaction tx, boolean durable)
+            throws Exception {
+        java.lang.reflect.Method method = MempoolService.class.getDeclaredMethod("finishCheckAndAdd",
+                Transaction.class, boolean.class);
+        method.setAccessible(true);
+        method.invoke(mempool, tx, durable);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<net.bigtai.core.TransactionOutPoint, Sha256Hash> spentOutpoints(MempoolService mempool)
+            throws Exception {
+        java.lang.reflect.Field field = MempoolService.class.getDeclaredField("spentOutpoints");
+        field.setAccessible(true);
+        return (Map<net.bigtai.core.TransactionOutPoint, Sha256Hash>) field.get(mempool);
+    }
+
+    @Test
+    public void microAdmissionReservesTheOutpointInTheDatabase() throws Exception {
+        OrderParams params = new OrderParams();
+        Sha256Hash blockHash = Sha256Hash.of("funding-block".getBytes());
+        Sha256Hash fundingTx = Sha256Hash.of("funding-tx".getBytes());
+        Script script = new Script(new byte[] {});
+        UTXO utxo = new UTXO(fundingTx, 0, new Coin(java.math.BigInteger.TEN,
+                Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)), false, script, "addr", blockHash,
+                "", null, NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
+
+        boolean[] reserved = { false };
+        DurableAdmissionStore store = mock(DurableAdmissionStore.class);
+        when(store.getTransactionOutput(eq(blockHash), eq(fundingTx), eq(0L))).thenReturn(utxo);
+        when(store.claimTransactionOutputSpendPending(any(UTXO.class), any())).thenAnswer(inv -> {
+            if (reserved[0]) {
+                return false;
+            }
+            reserved[0] = true;
+            return true;
+        });
+
+        MempoolService mempool = new MempoolService();
+        setMempoolField(mempool, "networkParameters", params);
+
+        Transaction first = new Transaction(params);
+        first.addInput(blockHash, fundingTx, 0, script);
+        Transaction competitor = new Transaction(params);
+        competitor.addInput(blockHash, fundingTx, 0, script);
+
+        assertEquals(1, mempool.reserveAdmissionInputs(first, store, true).size());
+        assertThrows(VerificationException.ConflictPossibleException.class,
+                () -> mempool.reserveAdmissionInputs(competitor, store, true),
+                "two different transactions must not both own the funded outpoint");
+    }
+
+    private static void setMempoolField(MempoolService mempool, String name, Object value) throws Exception {
+        java.lang.reflect.Field field = MempoolService.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(mempool, value);
+    }
+
     private static final class RecordingMempool extends MempoolService {
         private final List<Transaction> requeued = new java.util.ArrayList<>();
 
@@ -157,5 +307,36 @@ public class MempoolDedupTest {
                 "an accepted re-admission reports success");
         assertEquals(1, mempool.size());
         assertEquals(tx.getHash(), mempool.getPending().get(0).getHash());
+    }
+
+    @Test
+    public void mixedDurableSubmissionDoesNotMarkItsFreshTransactionSeen() throws Exception {
+        MempoolService mempool = new MempoolService();
+        Transaction first = newTx();
+        Transaction second = newTx();
+        Transaction fresh = newTx();
+        first.setData("durable-first".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        second.setData("durable-second".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        fresh.setData("durable-fresh".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Block initial = Block.setBlock7(TestParams.get(), Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        initial.addTransaction(first);
+        initial.addTransaction(second);
+        MempoolService.DurableAdmission admitted = mempool.admitDurable(initial, null);
+        assertNotNull(admitted);
+        mempool.recordDurableAdmission(admitted);
+
+        Block mixed = Block.setBlock7(TestParams.get(), Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        mixed.addTransaction(first);
+        mixed.addTransaction(fresh);
+        assertThrows(VerificationException.ConflictPossibleException.class,
+                () -> mempool.admitDurable(mixed, null));
+
+        Block freshOnly = Block.setBlock7(TestParams.get(), Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        freshOnly.addTransaction(fresh);
+        assertNotNull(mempool.admitDurable(freshOnly, null),
+                "the fresh tx from a rejected mixed submission must remain admissible");
     }
 }

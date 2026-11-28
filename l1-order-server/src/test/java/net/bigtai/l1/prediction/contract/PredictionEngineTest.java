@@ -128,6 +128,113 @@ public class PredictionEngineTest {
     }
 
     @Test
+    public void oneResolverIdentityCannotSatisfyTwoSeatsWithCaseVariants() {
+        apply(createEvent("create"), 1);
+        apply(event("resolve-a", "resolver1", "resolve", "yes", 1001), 1001);
+        assertEquals(1, state.votes.size());
+
+        apply(event("resolve-b", "RESOLVER1", "resolve", "no", 1002), 1002);
+        assertEquals(1, state.votes.size(),
+                "case variants of one resolver are one seat, not two");
+        assertFalse(state.quorumReached(cfg), "one identity must not reach a 2-of-3 quorum");
+        assertEquals(NO, state.votes.values().iterator().next());
+
+        apply(event("resolve-c", "resolver2", "resolve", "no", 1003), 1003);
+        assertTrue(state.quorumReached(cfg), "two distinct identities do reach the quorum");
+    }
+
+    @Test
+    public void preActivationAliasesCannotReachQuorumAndThePendingStateIsReopened() throws Exception {
+        apply(createEvent("create"), 1);
+        // A checkpoint written below activation recorded the same key twice
+        // under different spellings and reached a 2-of-3 quorum.
+        PredictionState legacy = PredictionState.fromBytes(state.toBytes());
+        legacy.votes.put("resolver1", YES);
+        legacy.votes.put("RESOLVER1", YES);
+        legacy.status = PredictionState.PENDING;
+        legacy.disputeDeadlineSec = 1100;
+
+        legacy.reconcileIdentityAliases(cfg);
+        assertEquals(1, legacy.votes.size(), "one identity is one vote");
+        assertEquals(PredictionState.OPEN, legacy.status,
+                "a quorum that only existed through duplicate spellings must be reopened");
+
+        // The hardened liveness must not finalize the reopened market from the
+        // old duplicate tally; a second distinct resolver still can.
+        TreeMap<String, TreeMap<String, BigInteger>> aliasPayouts = new TreeMap<>();
+        executor.applyLiveness(legacy, cfg, 1100, aliasPayouts, true);
+        assertFalse(PredictionState.FINAL.equals(legacy.status),
+                "no quorum means no pending resolution to finalize");
+        executor.applyEvent(legacy, cfg, event("resolve-b", "resolver2", "resolve", "yes", 1100), aliasPayouts,
+                1100, true, d -> true);
+        assertTrue(PredictionState.PENDING.equals(legacy.status));
+        executor.applyLiveness(legacy, cfg, 1201, aliasPayouts, true);
+        assertEquals(PredictionState.FINAL, legacy.status);
+        assertEquals(YES, legacy.outcome);
+    }
+
+    @Test
+    public void stakedCheckpointAliasesUseOneWeightAndOnePayoutEntitlement() {
+        PredictionState legacy = PredictionState.fresh();
+        legacy.initialized = true;
+        legacy.status = PredictionState.VOTING;
+        legacy.proposalOutcome = YES;
+        legacy.challengeOutcome = NO;
+        legacy.proposer = ALICE;
+        legacy.proposerBond = BigInteger.TEN;
+        legacy.challenger = BOB;
+        legacy.challengerBond = BigInteger.TEN;
+        legacy.voteDeadlineSec = 50;
+        // One identity stored under two spellings that backed opposite
+        // outcomes. The old aggregate weights counted 10 for each side while
+        // the merged voter map paid all 20 to the canonical side.
+        legacy.voteOutcomeByVoter.put("VOTER", YES);
+        legacy.voteAmountByVoter.put("VOTER", BigInteger.TEN);
+        legacy.voteOutcomeByVoter.put("voter", NO);
+        legacy.voteAmountByVoter.put("voter", BigInteger.TEN);
+        legacy.voteWeights.put(YES, BigInteger.TEN);
+        legacy.voteWeights.put(NO, BigInteger.TEN);
+
+        legacy.reconcileIdentityAliases(stakedCfg);
+        assertEquals(1, legacy.voteOutcomeByVoter.size(), "one identity is one voter");
+        assertEquals(1, legacy.voteAmountByVoter.size(), "the bonded amount is merged, not lost");
+        assertEquals(new BigInteger("20"), legacy.voteWeights.get(YES),
+                "resolution weight uses the same canonical side as payout");
+        assertNull(legacy.voteWeights.get(NO));
+
+        TreeMap<String, TreeMap<String, BigInteger>> aliasPayouts = new TreeMap<>();
+        executor.applyLiveness(legacy, stakedCfg, 51, aliasPayouts, true);
+        assertEquals(YES, legacy.outcome, "the canonical vote backs the proposal");
+        assertEquals(BigInteger.ZERO,
+                aliasPayouts.getOrDefault("voter", new TreeMap<>()).getOrDefault(COLL, BigInteger.ZERO),
+                "the dropped spelling receives no separate payout");
+        assertEquals(new BigInteger("26"),
+                aliasPayouts.getOrDefault("VOTER", new TreeMap<>()).getOrDefault(COLL, BigInteger.ZERO),
+                "the canonical voter is paid its merged stake plus its share of the loser bond");
+        assertEquals(new BigInteger("13"),
+                aliasPayouts.getOrDefault(ALICE, new TreeMap<>()).getOrDefault(COLL, BigInteger.ZERO),
+                "the proposer's bond and bonus remain funded");
+    }
+
+    @Test
+    public void duplicateOutcomeTokenIdsAreRejectedOnlyByHardenedValidation() {
+        PredictionConfig duplicate = new PredictionConfig("duplicate-outcomes", S, COLL, List.of(YES, YES), "q?",
+                1000, 100, 500, BigInteger.TEN, List.of(), 1, false, BigInteger.TEN, 60);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> PredictionContractExecutor.requireDistinctOutcomes(duplicate),
+                "hardened validation must reject duplicate outcome ids");
+    }
+
+    @Test
+    public void duplicateCanonicalCommitteeIdentitiesAreRejectedAtHardenedValidation() {
+        PredictionConfig duplicateCommittee = new PredictionConfig("duplicate-committee", S, COLL, "aa", "bb", "q?",
+                1000, 100, 500, BigInteger.TEN, List.of("PQ-R1", "pq-r1"), 1, false, BigInteger.TEN, 60);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> PredictionContractExecutor.requireDistinctCommittee(duplicateCommittee),
+                "two spellings of one resolver must not satisfy a two-member quorum");
+    }
+
+    @Test
     public void unequalMergeIsRefusedAndAllBurnedTokensAreRefunded() {
         apply(createEvent("create"), 1);
         apply(burning("split", BOB, "split", "", 2, COLL, "100"), 2);

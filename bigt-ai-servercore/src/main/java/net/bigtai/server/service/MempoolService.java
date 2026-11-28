@@ -36,10 +36,13 @@ import net.bigtai.core.UserSettingDataInfo;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
+import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.VerificationException;
 import net.bigtai.server.data.TransactionStatus;
 import net.bigtai.server.data.TransactionStatusRecord;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.DurableAdmissionStore;
+import net.bigtai.store.DurableAdmissionStore.ActionAdmissionClaim;
 
 @Service
 public class MempoolService {
@@ -178,9 +181,8 @@ public class MempoolService {
 
     /**
      * Validate a block's transactions for durable batching WITHOUT enqueueing
-     * them. The persisted queue is the sole publisher on L1 ORDER, so this is
-     * the admission check that the batch consumer would otherwise assume the
-     * in-memory pool already performed.
+     * them. This is the historical admission check used by stores that do not
+     * implement {@link DurableAdmissionStore} (L0 and other non-order chains).
      *
      * @return true when at least one fresh transaction was validated; false
      *         when the whole submission was already seen and must be ignored.
@@ -201,6 +203,115 @@ public class MempoolService {
             verifyTransaction(tx);
         }
         return true;
+    }
+
+    /**
+     * Validate a block for durable batching, WITHOUT enqueueing or recording
+     * admission. Returns null when every transaction was already admitted
+     * (idempotent retry); rejects a mixed fresh/duplicate submission. Funding
+     * inputs are returned so the caller can reserve them atomically with the
+     * durable row.
+     */
+    public DurableAdmission admitDurable(Block block, BlockStoreInterface store) throws BlockStoreException {
+        List<Transaction> txs = block.getTransactions();
+        if (txs == null || txs.isEmpty()) {
+            return null;
+        }
+        boolean anySeen = false;
+        boolean anyFresh = false;
+        boolean anySealed = false;
+        boolean anyInFlight = false;
+        for (Transaction tx : txs) {
+            net.bigtai.server.data.TransactionStatusRecord status = store == null ? null
+                    : store.getTransactionStatus(tx.getHash());
+            boolean sealed = status != null && isSealed(status.getStatus());
+            if (sealed) {
+                anySealed = true;
+            } else if (inFlightTxIds.contains(tx.getHash())) {
+                anyInFlight = true;
+            } else if (seenTxIds.contains(tx.getHash())) {
+                anySeen = true;
+            } else {
+                anyFresh = true;
+            }
+        }
+        if (anyInFlight) {
+            throw new VerificationException.ConflictPossibleException(
+                    "durable submission overlaps a transaction still being admitted");
+        }
+        if (!anyFresh) {
+            // All transactions are already published or admitted: idempotent
+            // acknowledgement, no new durable row.
+            return null;
+        }
+        if (anySealed || anySeen) {
+            throw new VerificationException.ConflictPossibleException(
+                    "durable submission mixes already-admitted and fresh transactions");
+        }
+
+        Set<TransactionOutPoint> submissionOutpoints = new HashSet<>();
+        List<ReservedInput> reserved = new java.util.ArrayList<>();
+        List<Transaction> admitted = new java.util.ArrayList<>();
+        for (Transaction tx : txs) {
+            checkTransactionSize(tx);
+            checkMempoolConflicts(tx);
+            List<TransactionInput> inputs = tx.getInputs();
+            if (inputs != null) {
+                for (TransactionInput in : inputs) {
+                    TransactionOutPoint outpoint = in.getOutpoint();
+                    if (outpoint == null || outpoint.isCoinBase()) {
+                        continue;
+                    }
+                    if (!submissionOutpoints.add(outpoint)) {
+                        throw new VerificationException.ConflictPossibleException(
+                                "durable submission spends the same outpoint twice: " + outpoint);
+                    }
+                    UTXO utxo = store.getTransactionOutput(outpoint.getBlockHash(), outpoint.getTxHash(),
+                            outpoint.getIndex());
+                    if (utxo == null) {
+                        throw new VerificationException("Mempool: UTXO not found for " + outpoint);
+                    }
+                    if (utxo.isSpent()) {
+                        throw new VerificationException.ConflictPossibleException(
+                                "Durable double-spend: outpoint " + outpoint + " is already spent");
+                    }
+                    // A spendpending flag may be this transaction's own durable
+                    // reservation from a previous attempt; the conditional claim
+                    // in the same DB transaction decides ownership.
+                    reserved.add(new ReservedInput(utxo, tx.getHash()));
+                }
+            }
+            verifyTransaction(tx, store);
+            admitted.add(tx);
+        }
+        return new DurableAdmission(admitted, reserved);
+    }
+
+    /** Record in-memory admission only after the durable row/inputs are committed. */
+    public void recordDurableAdmission(DurableAdmission admission) {
+        if (admission == null) {
+            return;
+        }
+        for (Transaction tx : admission.transactions()) {
+            seenTxIds.add(tx.getHash());
+            finishCheckAndAdd(tx, true);
+        }
+    }
+
+    /** Release the in-memory outpoint guards for a vetoed durable admission. */
+    public void releaseDurableAdmission(Block block) {
+        if (block == null || block.getTransactions() == null) {
+            return;
+        }
+        for (Transaction tx : block.getTransactions()) {
+            releaseOutpoints(tx);
+        }
+    }
+
+    public record ReservedInput(UTXO utxo, Sha256Hash txHash) {
+    }
+
+    public record DurableAdmission(List<Transaction> transactions, List<ReservedInput> inputs) {
     }
 
     public void submitTransaction(Transaction tx) {
@@ -277,13 +388,41 @@ public class MempoolService {
     }
 
     private boolean reSubmitUnsealed(Transaction tx, BlockStoreInterface store) {
-        checkTransactionSize(tx);
-        releaseOutpoints(tx);
-        checkMempoolConflicts(tx);
-        verifyTransaction(tx, store, false);
-        finishCheckAndAdd(tx);
-        addToPending(tx);
-        return true;
+        DurableAdmissionStore durableStore = store instanceof DurableAdmissionStore durable ? durable : null;
+        try {
+            if (durableStore != null) {
+                // Reorg recovery: reset only a claim whose recorded block is
+                // invalidated (or has no evidence). A newer, still-live
+                // publication must keep its ownership even while an older
+                // branch is being unwound.
+                durableStore.resetInvalidatedActionAdmission(tx.getHash());
+                String owner = durableStore.claimActionAdmission(tx.getHash(), "MICRO").owner();
+                if (!"MICRO".equals(owner)) {
+                    return false;
+                }
+            }
+        } catch (BlockStoreException e) {
+            throw new VerificationException("Mempool: recovery admission failed", e);
+        }
+        List<UTXO> reserved = List.of();
+        try {
+            checkTransactionSize(tx);
+            releaseOutpoints(tx);
+            checkMempoolConflicts(tx);
+            verifyTransaction(tx, store, false);
+            reserved = reserveAdmissionInputs(tx, durableStore, true);
+            finishCheckAndAdd(tx, durableStore != null);
+            addToPending(tx);
+            return true;
+        } catch (RuntimeException e) {
+            releaseReservations(durableStore, reserved, tx);
+            releaseAdmission(durableStore, tx, true);
+            throw e;
+        } catch (BlockStoreException e) {
+            releaseReservations(durableStore, reserved, tx);
+            releaseAdmission(durableStore, tx, true);
+            throw new VerificationException("Mempool: recovery admission failed", e);
+        }
     }
 
     /** Sealed in a block that was not dropped: must not be re-admitted. */
@@ -340,23 +479,115 @@ public class MempoolService {
         // submissions behind 'already spent by pending' until restart
         // (observed as a permanent ~4000-claim wedge on every max-load run).
         List<Transaction> added = new ArrayList<>();
+        boolean ownBatch = false;
+        DurableAdmissionStore durableStore = store instanceof DurableAdmissionStore durable ? durable : null;
         try {
+            if (durableStore != null && !durableStore.isDatabaseBatchWrite()) {
+                // One transaction for the whole payload: the claims and every
+                // input reservation commit together. A later rejection rolls
+                // back the accepted prefix instead of leaving reservations
+                // behind that no queued transaction owns.
+                durableStore.beginDatabaseBatchWrite();
+                ownBatch = true;
+            }
             for (Transaction tx : txs) {
                 checkTransactionSize(tx);
                 checkCapacity();
                 // Only fresh transactions are queued (see submitTransaction);
-                // a duplicate in the batch must not be drained twice.
+                // a duplicate in the batch must not be drained twice. Stage
+                // the accepted prefix instead of publishing it immediately:
+                // the drainer must never see a tx that this batch may still
+                // roll back.
                 if (checkAndAdd(tx, store)) {
-                    addToPending(tx);
                     added.add(tx);
                 }
             }
-        } catch (Exception e) {
-            for (Transaction t : added) {
-                removeFromPending(t);
+            if (ownBatch) {
+                store.commitDatabaseBatchWrite();
+                ownBatch = false;
             }
-            throw e;
+            for (Transaction t : added) {
+                addToPending(t);
+            }
+        } catch (Exception e) {
+            boolean rolledBack = ownBatch;
+            if (ownBatch) {
+                try {
+                    store.abortDatabaseBatchWrite();
+                } catch (Exception abortFailure) {
+                    log.warn("Failed to abort micro admission batch: {}", abortFailure.getMessage());
+                }
+                ownBatch = false;
+            }
+            for (Transaction t : added) {
+                if (!removeStagedPending(t)) {
+                    releaseOutpoints(t);
+                }
+                // The accepted prefix must become retryable again: clearing
+                // only the queues left seenTxIds and the MICRO admission claim
+                // behind, so the client's retry returned "duplicate" without
+                // ever being queued or rejected. When this method owns the DB
+                // transaction the abort already removed those rows; only the
+                // in-memory state needs cleanup.
+                seenTxIds.remove(t.getHash());
+                if (!rolledBack) {
+                    releaseMicroClaim(durableStore, t);
+                    releaseReservations(durableStore, reservationsFor(t, durableStore), t);
+                }
+            }
+            if (e instanceof RuntimeException runtimeFailure) {
+                throw runtimeFailure;
+            }
+            throw new VerificationException("Mempool: admission batch failed", e);
         }
+    }
+
+    /** Remove a transaction this call staged but never published to the queue. */
+    private boolean removeStagedPending(Transaction tx) {
+        if (!pendingTxns.remove(tx)) {
+            return false;
+        }
+        ConcurrentLinkedQueue<Transaction> typeQueue = pendingTxnsByType.get(getTransactionType(tx));
+        if (typeQueue != null) {
+            typeQueue.remove(tx);
+        }
+        mempoolSize.decrementAndGet();
+        releaseOutpoints(tx);
+        return true;
+    }
+
+    private void releaseMicroClaim(DurableAdmissionStore store, Transaction tx) {
+        if (store == null || networkParameters == null || !networkParameters.orderSettlementChain()) {
+            return;
+        }
+        try {
+            store.releaseActionAdmission(tx.getHash(), "MICRO");
+        } catch (BlockStoreException e) {
+            log.warn("Failed to release MICRO admission claim for {}: {}", tx.getHash(), e.getMessage());
+        }
+    }
+
+    private List<UTXO> reservationsFor(Transaction tx, DurableAdmissionStore store) {
+        List<UTXO> reserved = new ArrayList<>();
+        if (store == null || tx.getInputs() == null) {
+            return reserved;
+        }
+        for (TransactionInput in : tx.getInputs()) {
+            TransactionOutPoint outpoint = in.getOutpoint();
+            if (outpoint == null || outpoint.isCoinBase()) {
+                continue;
+            }
+            try {
+                UTXO utxo = store.getTransactionOutput(outpoint.getBlockHash(), outpoint.getTxHash(),
+                        outpoint.getIndex());
+                if (utxo != null) {
+                    reserved.add(utxo);
+                }
+            } catch (BlockStoreException e) {
+                log.warn("Failed to look up reservation for {}: {}", outpoint, e.getMessage());
+            }
+        }
+        return reserved;
     }
 
     /** Rollback helper for atomic admission above. */
@@ -510,27 +741,326 @@ public class MempoolService {
      * blocks. Throws {@link VerificationException} for conflicting or invalid
      * transactions.
      */
+    /**
+     * A PUBLISHED claim means a block carrying the transaction was written. If
+     * that block never joined the confirmed chain (a reorg removed it, or the
+     * process died before the confirmation sweep), the claim must not block a
+     * client retry forever. The claim is reclaimed only after this lease and
+     * only while its writing block is not confirmed, so a live action is never
+     * admitted a second time.
+     */
+    static final long PUBLISHED_CLAIM_LEASE_MS = 30 * 60 * 1000L;
+
+    /**
+     * Claim (or re-claim) publication ownership for one transaction. A stale
+     * PUBLISHED claim from a block that never confirmed is taken over and
+     * reported as {@code newlyAcquired}: this call acquired publication
+     * ownership, so the caller must insert its queue row / enqueue the payload
+     * (an inherited row has no queue entry of its own).
+     */
+    static ActionAdmissionClaim claimAction(DurableAdmissionStore store, Sha256Hash txHash, String owner)
+            throws BlockStoreException {
+        ActionAdmissionClaim claim = store.claimActionAdmission(txHash, owner);
+        if ("PUBLISHED".equals(claim.owner())) {
+            // A legacy claim may not have recorded its publishing block. Adopt
+            // it from the transaction status/output rows so a confirmed action
+            // is recognised and an invalidated one can be reclaimed.
+            store.adoptPublishedBlockFromStatus(txHash);
+        }
+        // A DROPPED claim was already invalidated by a rollback, so a retry
+        // must not wait out the publication lease; only a PUBLISHED claim that
+        // has merely aged needs the lease as a guard. Re-adopting a confirmed
+        // block still wins because the store restores it to PUBLISHED before
+        // considering a retake.
+        long maxAgeMs = "DROPPED".equals(claim.owner()) ? 0L : PUBLISHED_CLAIM_LEASE_MS;
+        if (("PUBLISHED".equals(claim.owner()) || "DROPPED".equals(claim.owner()))
+                && store.reclaimStalePublishedAction(txHash, owner, maxAgeMs)) {
+            ActionAdmissionClaim retaken = store.claimActionAdmission(txHash, owner);
+            if (owner.equals(retaken.owner())) {
+                return new ActionAdmissionClaim(owner, true, retaken.insertTime());
+            }
+            return retaken;
+        }
+        if ("DROPPED".equals(claim.owner())) {
+            // The store may have restored PUBLISHED because the recorded block
+            // was re-adopted while this retry was being considered. Report the
+            // persisted owner so the caller does not treat the stale DROPPED
+            // snapshot as retryable.
+            String current = store.getActionAdmissionOwner(txHash);
+            if (current != null && !current.equals(claim.owner())) {
+                return new ActionAdmissionClaim(current, false, claim.insertTime());
+            }
+        }
+        return claim;
+    }
+
     private boolean checkAndAdd(Transaction tx) {
-        // No store opened here: transactions without spendable inputs (e.g.
-        // orders) never need one, so the open stays lazy inside
-        // {@link #verifyTransaction(Transaction)}.
-        if (isDuplicateResubmission(tx)) {
+        DurableAdmissionStore admissionStore = durableAdmissionStore();
+        if (admissionStore == null) {
+            // Non-durable stores (L0 and other chains) keep the historical
+            // dedup ordering: the id is recorded before validation, so a
+            // rejected resubmission is refused without re-running validation.
+            if (isDuplicateResubmission(tx)) {
+                return false;
+            }
+            checkMempoolConflicts(tx);
+            verifyTransaction(tx);
+            finishCheckAndAdd(tx, false);
+            return true;
+        }
+        if (!claimSeen(tx)) {
+            closeQuietly(admissionStore);
             return false;
         }
-        checkMempoolConflicts(tx);
-        verifyTransaction(tx);
-        finishCheckAndAdd(tx);
-        return true;
+        boolean ownBatch = false;
+        boolean claimedMicro = false;
+        boolean admitted = false;
+        List<UTXO> reserved = List.of();
+        try {
+            checkMempoolConflicts(tx);
+            verifyTransaction(tx);
+
+            // The action claim, every outpoint reservation and the in-memory
+            // admission either become visible together or not at all. Without
+            // this, a mid-reservation failure could release the claim while
+            // another input stayed locked.
+            ownBatch = !admissionStore.isDatabaseBatchWrite();
+            if (ownBatch) {
+                admissionStore.beginDatabaseBatchWrite();
+            }
+            ActionAdmissionClaim claim = claimAction(admissionStore, tx.getHash(), "MICRO");
+            if (!"MICRO".equals(claim.owner())) {
+                return false;
+            }
+            claimedMicro = claim.newlyAcquired();
+            if (!claimedMicro && isPending(tx.getHash())) {
+                // Another micro submission already accepted this id.
+                return false;
+            }
+            // An existing MICRO claim with no pending copy is a restart
+            // recovery: re-enqueue this payload under the same claim.
+            reserved = reserveAdmissionInputs(tx, admissionStore, claimedMicro);
+            if (ownBatch) {
+                admissionStore.commitDatabaseBatchWrite();
+                ownBatch = false;
+            }
+
+            finishCheckAndAdd(tx, true);
+            acceptSeen(tx);
+            admitted = true;
+            return true;
+        } catch (AlreadyDurablyQueuedException already) {
+            return false;
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (BlockStoreException e) {
+            throw new VerificationException("Mempool: admission claim failed", e);
+        } finally {
+            if (ownBatch) {
+                try {
+                    admissionStore.abortDatabaseBatchWrite();
+                } catch (Exception ignore) {
+                }
+            }
+            if (!admitted) {
+                abandonSeen(tx);
+                // When this call owns the transaction, the abort already
+                // removed the claim/reservations. In the nested case the
+                // enclosing transaction aborts as the failure propagates, but
+                // releasing this call's own claim/reservation here is safe and
+                // keeps the in-memory rollback complete.
+                if (!ownBatch) {
+                    releaseAdmission(admissionStore, tx, claimedMicro);
+                    releaseReservations(admissionStore, reserved, tx);
+                }
+            }
+            closeQuietly(admissionStore);
+        }
     }
 
     private boolean checkAndAdd(Transaction tx, BlockStoreInterface sharedStore) {
-        if (isDuplicateResubmission(tx)) {
+        boolean durableChain = networkParameters != null && networkParameters.orderSettlementChain();
+        DurableAdmissionStore admissionStore = durableChain
+                && sharedStore instanceof DurableAdmissionStore durable ? durable : null;
+        if (admissionStore == null) {
+            // Historical path for L0 and every store without durable
+            // ownership: record the id first, then validate.
+            if (isDuplicateResubmission(tx)) {
+                return false;
+            }
+            checkMempoolConflicts(tx);
+            verifyTransaction(tx, sharedStore);
+            finishCheckAndAdd(tx, false);
+            return true;
+        }
+        if (!claimSeen(tx)) {
             return false;
         }
-        checkMempoolConflicts(tx);
-        verifyTransaction(tx, sharedStore);
-        finishCheckAndAdd(tx);
-        return true;
+        boolean ownBatch = false;
+        boolean claimedMicro = false;
+        boolean admitted = false;
+        List<UTXO> reserved = List.of();
+        try {
+            checkMempoolConflicts(tx);
+            verifyTransaction(tx, sharedStore, true, true);
+
+            ownBatch = !admissionStore.isDatabaseBatchWrite();
+            if (ownBatch) {
+                admissionStore.beginDatabaseBatchWrite();
+            }
+            ActionAdmissionClaim claim = claimAction(admissionStore, tx.getHash(), "MICRO");
+            if (!"MICRO".equals(claim.owner())) {
+                return false;
+            }
+            claimedMicro = claim.newlyAcquired();
+            if (!claimedMicro && isPending(tx.getHash())) {
+                abandonSeen(tx);
+                return false;
+            }
+            // An existing MICRO claim with no pending copy is a restart
+            // recovery: re-enqueue this payload under the same claim.
+            reserved = reserveAdmissionInputs(tx, admissionStore, claimedMicro);
+            if (ownBatch) {
+                admissionStore.commitDatabaseBatchWrite();
+                ownBatch = false;
+            }
+
+            finishCheckAndAdd(tx, true);
+            acceptSeen(tx);
+            admitted = true;
+            return true;
+        } catch (AlreadyDurablyQueuedException already) {
+            return false;
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (BlockStoreException e) {
+            throw new VerificationException("Mempool: admission claim failed", e);
+        } finally {
+            if (ownBatch) {
+                try {
+                    admissionStore.abortDatabaseBatchWrite();
+                } catch (Exception ignore) {
+                }
+            }
+            if (!admitted) {
+                abandonSeen(tx);
+                if (!ownBatch) {
+                    releaseAdmission(admissionStore, tx, claimedMicro);
+                    releaseReservations(admissionStore, reserved, tx);
+                }
+            }
+        }
+    }
+
+    /**
+     * The durable store for the current chain, or null when this deployment
+     * does not persist publication ownership (L0 and other non-order chains).
+     * Opening the candidate here is what lets the dedup ordering be chosen
+     * before validation; a non-durable candidate is closed immediately.
+     */
+    private DurableAdmissionStore durableAdmissionStore() {
+        if (networkParameters == null || !networkParameters.orderSettlementChain()) {
+            return null;
+        }
+        BlockStoreInterface candidate;
+        try {
+            candidate = storeService.getStore();
+        } catch (Exception e) {
+            throw new VerificationException("Mempool: cannot open store for verification");
+        }
+        if (candidate instanceof DurableAdmissionStore durable) {
+            return durable;
+        }
+        closeQuietly(candidate);
+        return null;
+    }
+
+    private static void closeQuietly(BlockStoreInterface store) {
+        if (store == null) {
+            return;
+        }
+        try {
+            store.close();
+        } catch (Exception ignore) {
+        }
+    }
+
+    /**
+     * Reserve every funding outpoint in the shared database, using the same
+     * owner-checked conditional update as durable admission. The process-local
+     * {@code spentOutpoints} map is only a fast pre-check: it cannot arbitrate
+     * two transactions in one process, nor a micro and a durable caller on
+     * separate connections. The database row is the authority.
+     *
+     * @param newlyClaimedAction whether this admission acquired the action
+     *            claim; only then may a failure release the reservations (a
+     *            restart recovery keeps the reservation its earlier attempt
+     *            committed).
+     */
+    List<UTXO> reserveAdmissionInputs(Transaction tx, DurableAdmissionStore store, boolean newlyClaimedAction)
+            throws BlockStoreException {
+        if (store == null) {
+            return List.of();
+        }
+        List<UTXO> claimed = new ArrayList<>();
+        List<TransactionInput> inputs = tx.getInputs();
+        if (inputs == null) {
+            return claimed;
+        }
+        for (TransactionInput in : inputs) {
+            TransactionOutPoint outpoint = in.getOutpoint();
+            if (outpoint == null || outpoint.isCoinBase()) {
+                continue;
+            }
+            UTXO utxo = store.getTransactionOutput(outpoint.getBlockHash(), outpoint.getTxHash(),
+                    outpoint.getIndex());
+            if (utxo == null) {
+                releaseReservations(store, claimed, tx, newlyClaimedAction);
+                throw new VerificationException("Mempool: UTXO not found for " + outpoint);
+            }
+            if (utxo.isSpent()) {
+                releaseReservations(store, claimed, tx, newlyClaimedAction);
+                throw new VerificationException.ConflictPossibleException(
+                        "Mempool double-spend: outpoint " + outpoint + " is already spent");
+            }
+            if (!store.claimTransactionOutputSpendPending(utxo, tx.getHash())) {
+                releaseReservations(store, claimed, tx, newlyClaimedAction);
+                throw new VerificationException.ConflictPossibleException(
+                        "Mempool double-spend: outpoint " + outpoint + " is reserved by another transaction");
+            }
+            claimed.add(utxo);
+        }
+        return claimed;
+    }
+
+    private static void releaseReservations(DurableAdmissionStore store, List<UTXO> reserved, Transaction tx) {
+        releaseReservations(store, reserved, tx, true);
+    }
+
+    private static void releaseReservations(DurableAdmissionStore store, List<UTXO> reserved, Transaction tx,
+            boolean owned) {
+        if (!owned || store == null || reserved == null || reserved.isEmpty()) {
+            return;
+        }
+        for (UTXO utxo : reserved) {
+            try {
+                store.releaseTransactionOutputSpendPending(utxo, tx.getHash());
+            } catch (BlockStoreException e) {
+                log.warn("Failed to release outpoint reservation for {}: {}", tx.getHash(), e.getMessage());
+            }
+        }
+    }
+
+    private void releaseAdmission(DurableAdmissionStore store, Transaction tx, boolean claimedMicro) {
+        if (!claimedMicro || store == null || networkParameters == null
+                || !networkParameters.orderSettlementChain()) {
+            return;
+        }
+        try {
+            store.releaseActionAdmission(tx.getHash(), "MICRO");
+        } catch (BlockStoreException e) {
+            log.warn("Failed to release MICRO admission claim for {}: {}", tx.getHash(), e.getMessage());
+        }
     }
 
     /**
@@ -543,6 +1073,17 @@ public class MempoolService {
      */
     private final java.util.Set<Sha256Hash> seenTxIds = java.util.Collections.newSetFromMap(
             new java.util.concurrent.ConcurrentHashMap<>());
+    /** Validation currently in progress; NOT evidence of successful admission. */
+    private final java.util.Set<Sha256Hash> inFlightTxIds = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<>());
+
+    private boolean claimSeen(Transaction tx) {
+        Sha256Hash hash = tx.getHash();
+        if (seenTxIds.contains(hash) || !inFlightTxIds.add(hash)) {
+            return false;
+        }
+        return true;
+    }
 
     private boolean isDuplicateResubmission(Transaction tx) {
         boolean fresh = seenTxIds.add(tx.getHash());
@@ -552,6 +1093,20 @@ public class MempoolService {
             seenTxIds.add(tx.getHash());
         }
         return !fresh;
+    }
+
+    private void acceptSeen(Transaction tx) {
+        Sha256Hash hash = tx.getHash();
+        inFlightTxIds.remove(hash);
+        seenTxIds.add(hash);
+        if (seenTxIds.size() > 100_000) {
+            seenTxIds.clear();
+            seenTxIds.add(hash);
+        }
+    }
+
+    private void abandonSeen(Transaction tx) {
+        inFlightTxIds.remove(tx.getHash());
     }
 
     /**
@@ -576,8 +1131,15 @@ public class MempoolService {
         }
     }
 
-    /** Records the accepted tx's outpoints in the mempool conflict maps. */
-    private void finishCheckAndAdd(Transaction tx) {
+    /**
+     * Records the accepted tx's outpoints in the mempool conflict maps.
+     *
+     * @param durableOwnership true only when the database reservation already
+     *            arbitrated ownership. That path fails closed if another
+     *            transaction now holds the process-local entry; the historical
+     *            non-durable path retains its plain overwrite.
+     */
+    private void finishCheckAndAdd(Transaction tx, boolean durableOwnership) {
         List<TransactionInput> inputs = tx.getInputs();
         Set<TransactionOutPoint> outpoints = new HashSet<>();
         if (inputs != null) {
@@ -590,7 +1152,21 @@ public class MempoolService {
             }
         }
         for (TransactionOutPoint outpoint : outpoints) {
-            spentOutpoints.put(outpoint, tx.getHash());
+            if (!durableOwnership) {
+                spentOutpoints.put(outpoint, tx.getHash());
+                continue;
+            }
+            Sha256Hash existing = spentOutpoints.putIfAbsent(outpoint, tx.getHash());
+            if (existing != null && !existing.equals(tx.getHash())) {
+                // The database reservation is authoritative; a process-local
+                // entry owned by another tx means this admission lost the race
+                // even though its claim/verification passed.
+                for (TransactionOutPoint added : outpoints) {
+                    spentOutpoints.remove(added, tx.getHash());
+                }
+                throw new VerificationException.ConflictPossibleException(
+                        "Mempool double-spend: outpoint " + outpoint + " already spent by pending tx");
+            }
         }
         if (!outpoints.isEmpty()) {
             txOutpoints.put(tx, outpoints);
@@ -611,7 +1187,7 @@ public class MempoolService {
             throw new VerificationException("Mempool: cannot open store for verification");
         }
         try {
-            verifyTransaction(tx, store);
+            verifyTransaction(tx, store, true, true);
         } finally {
             try {
                 store.close();
@@ -644,7 +1220,19 @@ public class MempoolService {
      *            whole-UTXO lock (e.g. a vault peg-in that pays out exactly its
      *            input value) is valid on-chain even though it pays no fee.
      */
+    @SuppressWarnings("serial")
+    private static final class AlreadyDurablyQueuedException extends VerificationException {
+        AlreadyDurablyQueuedException() {
+            super("transaction already owns a durable batch reservation");
+        }
+    }
+
     private void verifyTransaction(Transaction tx, BlockStoreInterface sharedStore, boolean requireFee) {
+        verifyTransaction(tx, sharedStore, requireFee, false);
+    }
+
+    private void verifyTransaction(Transaction tx, BlockStoreInterface sharedStore, boolean requireFee,
+            boolean ownReservationIsDuplicate) {
         tx.verify();
         // Coinbase-like transactions mint value by protocol design; their value
         // conservation is validated by the reward solidity checks, not here.
@@ -690,6 +1278,38 @@ public class MempoolService {
                     throw new VerificationException("Mempool: UTXO not found for " + outpoint);
                 }
                 inputUtxos.set(index, utxo);
+                if (utxo.isSpendPending() && sharedStore instanceof DurableAdmissionStore durableStore) {
+                    Sha256Hash owner;
+                    try {
+                        owner = durableStore.getSpendPendingTxHash(utxo);
+                    } catch (BlockStoreException e) {
+                        throw new VerificationException("Mempool: outpoint reservation lookup failed", e);
+                    }
+                    if (owner == null || !owner.equals(tx.getHash())) {
+                        throw new VerificationException.ConflictPossibleException(
+                                "Durable outpoint reservation belongs to another transaction: " + outpoint);
+                    }
+                    if (ownReservationIsDuplicate) {
+                        // A persisted spendpending owner alone does not prove
+                        // the DURABLE queue owns publication: after a restart
+                        // the in-memory MICRO queue is empty while the row and
+                        // its reservation survive. Consult the action owner
+                        // first; only DURABLE/PUBLISHED (or a claim-less legacy
+                        // reservation) is the batcher's duplicate. A MICRO
+                        // claim is this transaction's own restart recovery and
+                        // must be re-enqueued with the existing reservation.
+                        String actionOwner;
+                        try {
+                            actionOwner = durableStore.getActionAdmissionOwner(tx.getHash());
+                        } catch (BlockStoreException e) {
+                            throw new VerificationException(
+                                    "Mempool: outpoint reservation owner lookup failed", e);
+                        }
+                        if (!"MICRO".equals(actionOwner)) {
+                            throw new AlreadyDurablyQueuedException();
+                        }
+                    }
+                }
                 String tokenKey = Utils.HEX.encode(utxo.getValue().getTokenid());
                 if (valueIn.containsKey(tokenKey)) {
                     valueIn.put(tokenKey, valueIn.get(tokenKey).add(utxo.getValue()));
@@ -733,6 +1353,7 @@ public class MempoolService {
                 feePaid = true;
             }
         }
+        verifyPredictionFeeSplit(tx, valueIn, valueOut, sharedStore);
         if (requireFee && !feePaid && valueIn.containsKey(NetworkParameters.BIGT_AI_TOKENID_STRING)) {
             log.debug("NoFeeException reject: tx={} inputs={} valueIn={} valueOut={}",
                     tx.getHash(), inputs == null ? 0 : inputs.size(), valueIn, valueOut);
@@ -777,6 +1398,69 @@ public class MempoolService {
             }
         }
         return false;
+    }
+
+    /**
+     * A prediction event that declares BIG collateral attaches its native fee
+     * to the same burn. Admission must split the verified BIG burn into the
+     * declared collateral plus the fee, instead of counting the collateral as
+     * fee payment. Below activation the historical admission verdict is kept.
+     */
+    private void verifyPredictionFeeSplit(Transaction tx, Map<String, net.bigtai.core.Coin> valueIn,
+            Map<String, net.bigtai.core.Coin> valueOut, BlockStoreInterface store) {
+        if (networkParameters == null || !networkParameters.orderSettlementChain() || tx.getData() == null
+                || !"ContractEventInfo".equals(tx.getDataClassName())) {
+            return;
+        }
+        if (!hardenedPredictionAdmission(store)) {
+            return;
+        }
+        ContractEventInfo info;
+        try {
+            info = new ContractEventInfo().parseChecked(tx.getData());
+        } catch (IOException | RuntimeException malformed) {
+            // The type-specific validator owns malformed payload rejection.
+            return;
+        }
+        if (!NetworkParameters.BIGT_AI_TOKENID_STRING.equals(info.getOfferTokenid())
+                || info.getOfferValue() == null || info.getOfferValue().signum() <= 0) {
+            return;
+        }
+        String big = NetworkParameters.BIGT_AI_TOKENID_STRING;
+        net.bigtai.core.Coin input = valueIn.get(big);
+        net.bigtai.core.Coin output = valueOut.get(big);
+        java.math.BigInteger netBurn = (input == null ? java.math.BigInteger.ZERO : input.getValue())
+                .subtract(output == null ? java.math.BigInteger.ZERO : output.getValue());
+        java.math.BigInteger declared = info.getOfferValue();
+        if (netBurn.compareTo(declared) < 0) {
+            throw new VerificationException.InvalidTransactionDataException(
+                    "prediction BIG collateral exceeds the verified burn: declared " + declared + " burn "
+                            + netBurn);
+        }
+        java.math.BigInteger required = declared.add(net.bigtai.core.Coin.FEE_DEFAULT.getValue());
+        if (netBurn.compareTo(required) < 0) {
+            throw new VerificationException.NoFeeException(
+                    "prediction BIG collateral must leave the attached fee: burn " + netBurn + " collateral "
+                            + declared + " required " + required);
+        }
+    }
+
+    /** Hardening decision at the next settlement height, not a stale head. */
+    private boolean hardenedPredictionAdmission(BlockStoreInterface store) {
+        try {
+            long nextChainlength = 0;
+            if (store != null) {
+                net.bigtai.core.TXReward head = store.getMaxConfirmedReward();
+                if (head != null) {
+                    nextChainlength = Math.max(0, head.getChainLength() + 1);
+                }
+            }
+            return networkParameters.isHardeningActive(nextChainlength);
+        } catch (Exception unavailable) {
+            // Never turn an admission read failure into a consensus rule; the
+            // executor still applies the beacon-height split at settlement.
+            return networkParameters.isHardeningActive(0);
+        }
     }
 
     private void verifyTransactionData(Transaction tx) {

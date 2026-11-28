@@ -83,6 +83,7 @@ import net.bigtai.server.service.CacheBlockService;
  
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.BlockStoreInterface.OutputSpentStatus;
+import net.bigtai.store.DurableAdmissionStore;
 
 public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
@@ -2142,7 +2143,21 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
  					.blockHash(block.getBlockHash()).base(this).build();
  			if (!handlerFor(block.getBlock().getBlockType()).get().checkPreConfirm(preCtx)) {
  				blockStore.updateBlockEvaluationSolid(block.getBlockHash(), -1);
- 				// Remove the vetoed block from the persisted settlement set, so
+				if (blockStore instanceof DurableAdmissionStore durableStore) {
+					// ORDER-only. Propagate a failure: continuing would leave the
+					// durable claim held by a vetoed block.
+					durableStore.releaseDurableReservations(block.getBlock());
+					// A vetoed block will never confirm, so its publication
+					// claim is authoritative invalidation: mark it DROPPED so
+					// the sender can retry immediately instead of waiting out
+					// the publication lease.
+					durableStore.invalidatePublishedActions(block.getBlock());
+					net.bigtai.server.service.MempoolService pool = mempool();
+					if (pool != null) {
+						pool.releaseDurableAdmission(block.getBlock());
+					}
+				}
+				// Remove the vetoed block from the persisted settlement set, so
  				// a restart/rollback never sees a member confirmation rejected.
  				settlementReferenceVetoed(block.getBlockHash(), blockStore);
  				return;
@@ -2515,6 +2530,13 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			BlockStoreInterface blockStore) throws BlockStoreException {
 		try {
 			confirm(blockWrap, traversedBlockHashes, chainlength, false, blockStore);
+			// The block is now off the confirmed chain: any action it published
+			// can be retried immediately, including an inputless cancellation
+			// that has no transaction-status row to recover from. Only stores
+			// that persist admission claims have anything to invalidate.
+			if (blockStore instanceof DurableAdmissionStore durableStore) {
+				durableStore.invalidatePublishedActions(blockWrap.getBlock());
+			}
 		} catch (VerificationException.L1RollbackDependencyException e) {
 			// An L1 prediction rollback was abandoned halfway (its event or
 			// cancellation target is not readable yet). Keep the block queued
@@ -2522,6 +2544,13 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// leave an orphaned result confirmed.
 			throw e;
 		} catch (VerificationException.MissingDependencyException e) {
+			if (blockStore instanceof DurableAdmissionStore) {
+				// The ORDER unwind runs inside one database transaction (see
+				// unconfirmBlocksSorted). Ignoring this would commit a
+				// half-finished unwind, so let it abort and retry the whole
+				// beacon. L0 and other stores keep the historical tolerance.
+				throw e;
+			}
 			// Historical shared behaviour, preserved for L0 and other chains:
 			// the block may simply be out of order in this unwind pass.
 		}
@@ -2538,9 +2567,44 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		traversedConfirms = new HashSet<>();
 		ArrayList<BlockWrap> arrayList = new ArrayList<>(blocks);
 		arrayList.sort(Comparator.comparingLong((BlockWrap w) -> w.getBlock().getHeight()) );
-		for (BlockWrap block : arrayList) {
-			unconfirm(block, traversedConfirms, -1, store);
-
+		// L1 owns several feature confirmations (order matching, prediction
+		// execution) in one beacon unwind. If one of them cannot complete, the
+		// whole unwind must roll back: a half-cleared spend or an advanced
+		// prediction checkpoint would otherwise survive a dependency failure
+		// that the caller retries from the beginning. Non-durable stores (L0)
+		// keep their historical per-block writes.
+		DurableAdmissionStore durableStore = store instanceof DurableAdmissionStore durable ? durable : null;
+		boolean ownBatch = durableStore != null && !durableStore.isDatabaseBatchWrite();
+		boolean beganBatch = ownBatch;
+		try {
+			if (ownBatch) {
+				durableStore.beginDatabaseBatchWrite();
+			}
+			for (BlockWrap block : arrayList) {
+				unconfirm(block, traversedConfirms, -1, store);
+			}
+			if (ownBatch) {
+				durableStore.commitDatabaseBatchWrite();
+				ownBatch = false;
+			}
+		} finally {
+			if (beganBatch) {
+				if (ownBatch) {
+					try {
+						durableStore.abortDatabaseBatchWrite();
+					} catch (BlockStoreException abortFailure) {
+						logger.error("Failed to roll back beacon unconfirmation", abortFailure);
+					}
+				}
+				// commit/abort normally restore auto-commit; make it explicit so
+				// a failed finalization cannot leave the shared connection in
+				// batch mode for the next caller.
+				try {
+					durableStore.defaultDatabaseBatchWrite();
+				} catch (BlockStoreException resetFailure) {
+					logger.error("Failed to reset batch mode after beacon unconfirmation", resetFailure);
+				}
+			}
 		}
 		checkSum(store);
 	}

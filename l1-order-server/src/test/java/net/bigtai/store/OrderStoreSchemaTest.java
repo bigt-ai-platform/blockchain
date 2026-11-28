@@ -42,6 +42,9 @@ public class OrderStoreSchemaTest {
         assertTrue(all.contains("CREATE TABLE IF NOT EXISTS evm_receipt"), "EVM receipt tables");
         assertTrue(all.contains("CREATE TABLE IF NOT EXISTS security_snapshot"), "security snapshot tables");
         assertTrue(all.contains("CREATE TABLE IF NOT EXISTS security_entitlement"), "security entitlement tables");
+        assertTrue(all.contains("CREATE TABLE IF NOT EXISTS actionadmission"), "L1 action admission claims");
+        assertTrue(all.contains("inserttime BIGINT NOT NULL, blockhash BYTEA"),
+                "the claim records the block that published it");
     }
 
     @Test
@@ -50,6 +53,8 @@ public class OrderStoreSchemaTest {
         assertTrue(drops.contains("orderresult"));
         assertTrue(drops.contains("security_snapshot"));
         assertTrue(drops.contains("security_entitlement"));
+        assertTrue(drops.contains("actionadmission"),
+                "reset must not leave stale publication claims behind");
     }
 
     @Test
