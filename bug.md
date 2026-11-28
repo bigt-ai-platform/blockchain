@@ -115,21 +115,27 @@ platform conversions), unchanged.
 `FILE`, `GOVERNANCE`, `TOKEN_CREATION` and `STABLECOIN_POLICY` are not allowed
 on L0, including the test chain.
 
-27 legacy L0 integration tests that create tokens or userdata in-process are
+27 legacy L0 integration tests that create tokens or userdata in-process were
 quarantined (method-level `@Disabled`, reason recorded) because they need a
 chain that accepts those block types:
 
-- `TokenTest`: 9
-- `ValidatorService2Test`: 11
-- `UserdataTest`: 2
-- `FullPrunedBlockGraphTest`: 2
-- `RewardService2Test`: 2
-- `BridgeServiceTest#testPerTokenPegOutNeverExceedsPegIn`: 1
+- `TokenTest`: 9 — **moved** to `l1-order-server` (`TokenL1Test`, in-process
+  `L1OrderIntegrationTest`; bootstrap funds the token fees)
+- `ValidatorService2Test`: 11 — **moved** to `l1-order-server` (14 tests)
+- `UserdataTest`: 2 — **moved** to `l1-social-server` (`UserdataL1Test`,
+  fee-free; `USERDATA` added to the social allowed block types)
+- `FullPrunedBlockGraphTest`: 2 — **moved** to `l1-order-server` (8 tests)
+- `RewardService2Test`: 2 — **moved** to `l1-order-server` (4 tests)
+- `BridgeServiceTest#testPerTokenPegOutNeverExceedsPegIn`: 1 — still
+  quarantined: the other 19 bridge tests are L0-specific and fail on the L1
+  harness, so the class cannot move wholesale.
 
-Migration: port them to an in-process L1-order test harness (or the remote
-L1 harness). Until then, `RemoteStablecoinIT` runs against L1-order
-(`l1Url`), and L1 token behavior is covered by the remote suite plus the
-servercore unit tests.
+The shared integration harness (`AbstractServerIntegrationTest`,
+`RewardService`/`TipsService`/`MCMCService` test doubles) now lives in the
+`bigt-ai-servercore` test-jar so L1 modules can run the same block/wallet
+helpers. `helper/testl1.sh` runs the L1-order and L1-social suites; the L1
+surefire config forks a fresh JVM per class to keep the shared token/domain
+static state independent.
 
 ---
 

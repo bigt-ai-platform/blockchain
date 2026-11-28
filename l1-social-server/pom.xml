@@ -22,6 +22,31 @@
 		</dependency>
 		<dependency>
 			<groupId>net.bigtai</groupId>
+			<artifactId>bigt-ai-servercore</artifactId>
+			<version>${project.version}</version>
+			<type>test-jar</type>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.jgrapht</groupId>
+			<artifactId>jgrapht-core</artifactId>
+			<version>1.5.2</version>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-test</artifactId>
+			<version>${org.springframework.boot.version}</version>
+			<scope>test</scope>
+			<exclusions>
+				<exclusion>
+					<groupId>org.springframework.boot</groupId>
+					<artifactId>spring-boot-starter-logging</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<dependency>
+			<groupId>net.bigtai</groupId>
 			<artifactId>bigt-ai-bridge</artifactId>
 			<version>${project.version}</version>
 		</dependency>
@@ -47,6 +72,18 @@
 						</goals>
 					</execution>
 				</executions>
+			</plugin>
+			<!-- Coin.FEE_DEFAULT is a static final read at class load; the social
+			     chain is fee-free, so the test JVM must start with this set. -->
+			<plugin>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<configuration>
+					<systemPropertyVariables>
+						<bigtangle.fee.default>0</bigtangle.fee.default>
+					</systemPropertyVariables>
+					<reuseForks>false</reuseForks>
+					<forkCount>1</forkCount>
+				</configuration>
 			</plugin>
 		</plugins>
 	</build>

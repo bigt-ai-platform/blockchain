@@ -41,7 +41,7 @@ for i in $(seq 1 30); do
 done
 
 echo "=== Recreating databases ==="
-for db in info_nft info_order info_contract info_payment; do
+for db in info_nft info_order info_contract info_payment info_social; do
     docker exec test-bigtai-postgres psql -U root -d postgres -c "DROP DATABASE IF EXISTS $db;" 2>/dev/null || true
     docker exec test-bigtai-postgres psql -U root -d postgres -c "CREATE DATABASE $db;" 2>/dev/null || true
 done
@@ -52,7 +52,7 @@ DB_ARGS="-DDB_HOSTNAME=localhost -DB_PORT=$PG_PORT -DB_USERNAME=root -DB_PASSWOR
 
 echo "=== Building modules ==="
 mvn install -DskipTests -q -f "$ROOT/pom.xml" -am \
-  -pl l1-contract-server,l1-order-server 2>&1 | tail -1
+  -pl l1-contract-server,l1-order-server,l1-social-server 2>&1 | tail -1
 echo "=== Modules built ==="
 
 EXIT_CODE=0
@@ -64,6 +64,10 @@ mvn test -pl l1-contract-server -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_A
 echo "=== Running Order tests ==="
 mvn test -pl l1-order-server -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" \
   -Dsurefire.failIfNoSpecifiedTests=false $DB_ARGS -DDB_NAME=info_order || { echo "Order tests FAILED"; EXIT_CODE=1; }
+
+echo "=== Running Social tests ==="
+mvn test -pl l1-social-server -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" \
+  -Dsurefire.failIfNoSpecifiedTests=false $DB_ARGS -DDB_NAME=info_social || { echo "Social tests FAILED"; EXIT_CODE=1; }
 
 if [ "$EXIT_CODE" -eq 0 ]; then
     echo "=== All L1 tests passed ==="

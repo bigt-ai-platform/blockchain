@@ -68,7 +68,7 @@ import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.service.base.ServiceBaseConnect;
 import net.bigtai.utils.Json;
 import net.bigtai.wallet.FreeStandingTransactionOutput;
-public class ValidatorService2Test extends AbstractIntegrationTest {
+public class ValidatorService2Test extends L1OrderIntegrationTest {
 
 	interface TestCase {
 		public boolean expectsException();
@@ -91,7 +91,6 @@ public class ValidatorService2Test extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testSolidityTokenMalformedData1() throws Exception {
 
 		// Generate an eligible issuance tokenInfo
@@ -126,7 +125,6 @@ public class ValidatorService2Test extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testSolidityTokenMalformedData2() throws Exception {
 
 		// Generate an eligible issuance tokenInfo
@@ -161,7 +159,6 @@ public class ValidatorService2Test extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testSolidityTokenMalformedDataSignature1() throws Exception {
 
 		// Generate an eligible issuance tokenInfo
@@ -198,7 +195,6 @@ public class ValidatorService2Test extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testSolidityTokenMalformedDataSignature2() throws Exception {
 
 		// Generate an eligible issuance tokenInfo
@@ -594,7 +590,6 @@ public class ValidatorService2Test extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testSolidityTokenTransferTransaction() throws Exception {
 
 		// Make block including it
@@ -618,7 +613,6 @@ public class ValidatorService2Test extends AbstractIntegrationTest {
 	}
 
 	@Test
-    @org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
     public void testSolidityTokenPredecessorWrongTokenid() throws JsonProcessingException, Exception {
 
 		// Generate an eligible issuance
@@ -664,7 +658,6 @@ public class ValidatorService2Test extends AbstractIntegrationTest {
 	}
 
 	@Test
-    @org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
     public void testSolidityTokenWrongTokenindex() throws JsonProcessingException, Exception {
 
 		PQKey outKey = PQKey.createNew();
@@ -710,7 +703,6 @@ public class ValidatorService2Test extends AbstractIntegrationTest {
 	}
 
 	@Test
-    @org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
     public void testSolidityTokenPredecessorStopped() throws JsonProcessingException, Exception {
 
 		PQKey outKey = PQKey.createNew();
@@ -756,7 +748,6 @@ public class ValidatorService2Test extends AbstractIntegrationTest {
 	}
 
 	@Test
-    @org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
     public void testSolidityTokenPredecessorConflictingType() throws JsonProcessingException, Exception {
 
 		PQKey outKey = PQKey.createNew();
@@ -803,7 +794,6 @@ public class ValidatorService2Test extends AbstractIntegrationTest {
 	}
 
 	@Test
-    @org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
     public void testSolidityTokenPredecessorConflictingName() throws JsonProcessingException, Exception {
 
 		PQKey outKey = PQKey.createNew();
@@ -849,7 +839,6 @@ public class ValidatorService2Test extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testSolidityTokenWrongTokenCoinbase() throws Exception {
 
 		// Generate an eligible issuance tokenInfo

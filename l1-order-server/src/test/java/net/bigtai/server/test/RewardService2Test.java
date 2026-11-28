@@ -36,7 +36,7 @@ import net.bigtai.utils.OkHttp3Util;
 /*
  * test payment, buy and sell and create the roll back of reward  by switch to longest chain
  */
-public class RewardService2Test extends AbstractIntegrationTest {
+public class RewardService2Test extends L1OrderIntegrationTest {
 
 	// test payment, buy and sell
 	public Block createReward(List<Block> blocksAddedAll) throws Exception {
@@ -70,7 +70,6 @@ public class RewardService2Test extends AbstractIntegrationTest {
 
 	@Test
 	// the switch to longest chain
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testReorgMiningReward() throws Exception {
 		List<Block> a1 = new ArrayList<Block>();
 		List<Block> a2 = new ArrayList<Block>();
@@ -127,7 +126,6 @@ public class RewardService2Test extends AbstractIntegrationTest {
 
 	@Test
 	// the switch to longest chain
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testReorgMiningRewardShuffle() throws Exception {
 		List<Block> a1 = new ArrayList<Block>();
 		List<Block> a2 = new ArrayList<Block>();

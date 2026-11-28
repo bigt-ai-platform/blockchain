@@ -26,6 +26,7 @@ public class SocialL1TestParams extends TestParams {
                 BlockType.BLOCKTYPE_TRANSFER,
                 BlockType.BLOCKTYPE_BEACON,
                 BlockType.BLOCKTYPE_CROSSTANGLE,
+                BlockType.BLOCKTYPE_USERDATA,
                 BlockType.BLOCKTYPE_STAKE,
                 BlockType.BLOCKTYPE_SLASHING,
                 BlockType.BLOCKTYPE_EXIT);

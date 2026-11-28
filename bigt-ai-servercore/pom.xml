@@ -164,6 +164,21 @@
 				</configuration>
 			</plugin>
 
+			<!-- Shared integration-test harness (AbstractServerIntegrationTest,
+			     RewardService/TipsService/MCMCService test doubles) for L0 and
+			     the L1 modules. Consumed with <type>test-jar</type>. -->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-jar-plugin</artifactId>
+				<executions>
+					<execution>
+						<goals>
+							<goal>test-jar</goal>
+						</goals>
+					</execution>
+				</executions>
+			</plugin>
+
 			<plugin>
 				<groupId>pl.project13.maven</groupId>
 				<artifactId>git-commit-id-plugin</artifactId>

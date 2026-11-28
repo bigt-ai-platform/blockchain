@@ -1,4 +1,6 @@
-package net.bigtai.server.test;
+package net.bigtai.l1.order;
+
+import net.bigtai.server.test.L1OrderIntegrationTest;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -99,7 +101,7 @@ example
 
 ### display with tokenname +"@" + domainname +":"+ tokenid
  */
-public class TokenTest extends AbstractIntegrationTest {
+public class TokenL1Test extends L1OrderIntegrationTest {
 
 	private PQKey userkey = PQKey.createNew();
 	private String tokenid;
@@ -175,7 +177,6 @@ public class TokenTest extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testWrongDomainname() throws Exception {
 
 		{
@@ -208,7 +209,6 @@ public class TokenTest extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testMakeTestToken() throws Exception {
 		PQKey key = PQKey.createNew();
 		List<Block> addedBlocks = new ArrayList<>();
@@ -279,7 +279,6 @@ public class TokenTest extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testCreateTokenWithDomain() throws Exception {
 
 		PQKey shopkey = createShopToken();
@@ -635,7 +634,6 @@ public class TokenTest extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testTokenidNotInWallet() throws Exception {
 
 		PQKey key = prepareIdentity();
@@ -743,7 +741,6 @@ public class TokenTest extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testGetTokenById() throws Exception {
 
 		PQKey walletKey = wallet.walletKeys().get(0);
@@ -938,7 +935,6 @@ public class TokenTest extends AbstractIntegrationTest {
 	}
 
     @Test
-    @org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
     public void testGetTokenConflict() throws Exception {
     	PQKey  testkey= wallet.walletKeys().get(0);
     	payBigTo(testkey, Coin.FEE_DEFAULT.getValue(), null);
@@ -974,7 +970,6 @@ public class TokenTest extends AbstractIntegrationTest {
                 .compareTo(BigInteger.ZERO) > 0);
     }
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void walletCreateDomain() throws Exception {
 		 resetStore();
 
@@ -1002,7 +997,6 @@ public class TokenTest extends AbstractIntegrationTest {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testCreateTokenMulti() throws Exception {
 
 		createShopToken();
@@ -1136,7 +1130,6 @@ public class TokenTest extends AbstractIntegrationTest {
 	 * balance token selectors.
 	 */
 	@Test
-	@org.junit.jupiter.api.Disabled("L0 no longer allows token creation; this test needs the L1-order harness (quarantined, tracked in bug.md).")
 	public void testSearchTokensByNameOrId() throws Exception {
 		PQKey walletKey = wallet.walletKeys().get(0);
 		Block tokenBlock = testCreateToken(walletKey, "SearchMeToken");

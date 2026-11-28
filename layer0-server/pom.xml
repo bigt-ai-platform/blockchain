@@ -24,6 +24,13 @@
 		</dependency>
 		<dependency>
 			<groupId>net.bigtai</groupId>
+			<artifactId>bigt-ai-servercore</artifactId>
+			<version>${project.version}</version>
+			<type>test-jar</type>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>net.bigtai</groupId>
 			<artifactId>bigt-ai-bridge</artifactId>
 			<version>${project.version}</version>
 		</dependency>
