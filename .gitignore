@@ -5,6 +5,8 @@
 **/.settings/
 **/.classpath
 logs/
+# BIG ledger snapshots written by prod-order.sh reset (operational records)
+helper/prod/big-snapshots/
 /.idea/
 *.class
 

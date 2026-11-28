@@ -48,11 +48,18 @@
 #                             at a time (index 0 last), verify API per host
 #   prod-order.sh reset     stop nodes, DROP the ordermatch databases (fresh genesis),
 #                           purge the ordermatch Kafka topics, then up (destructive — --yes).
-#                           Ends with the init-setup: peg the existing L0 BIG into
-#                           the new chain once a validator is active.
-#   prod-order.sh init-setup  peg the existing L0 BIG into the running chain
-#                           (the reset step, re-runnable after staking; needs an
-#                           active validator, BRIDGE_VAULT_PUBKEY and the L0 wallet)
+#                           The existing L0 BIG comes back automatically: the bridge
+#                           re-mints every outstanding ordermatch vault lock after the
+#                           wipe, so no new peg-in is created (ORDER_RESET_KEEP_BIG=0
+#                           restores the old fixed peg-in). The BIG ledger is snapshotted
+#                           before the drop and verified afterwards (big-report).
+#   prod-order.sh init-setup  peg NEW L0 BIG into the running chain (explicit top-up;
+#                           re-runnable, needs an active validator, BRIDGE_VAULT_PUBKEY
+#                           and the L0 wallet)
+#   prod-order.sh big-snapshot  write the current unspent BIG ledger (address,sat) plus
+#                           its sha256 under ORDER_BIG_SNAPSHOT_DIR (read-only)
+#   prod-order.sh big-report [CSV]  compare the live BIG total with a snapshot
+#                           (default: the newest snapshot)
 #   prod-order.sh status    container state + API health per host
 #   prod-order.sh logs [N]  tail container logs (default 50 lines)
 #   prod-order.sh down      stop + remove containers (databases kept)
@@ -72,11 +79,13 @@
 #                           and password file without starting the node
 #   prod-order.sh nodes       list nodes as "idx host advertised api-port container image"
 #
-# Genesis funding: ORDER's genesis mints no BIG (only L0 does). A fresh chain
-# therefore has no BIG token until a peg-in mint confirms, so `reset` runs an
-# init-setup after `up`: it pegs the EXISTING L0 BIG into chainId ordermatch
-# for the validators (prod-social-fund.sh check/split/pegin + waitmint) and
-# reports when the mint is visible. It does NOT stake — run
+# Genesis funding: ORDER's genesis mints no BIG (only L0 does). What carries BIG
+# over a reset is the BRIDGE: processPegInFromL0 polls L0 getBalances(vault) and
+# re-mints every OUTSTANDING ordermatch vault lock the wiped L1 store no longer
+# records, to its original beneficiary. `reset` therefore snapshots the BIG
+# ledger before the drop and lets that re-mint restore it; it only runs the old
+# fixed peg-in when there is nothing to restore (ORDER_RESET_KEEP_BIG=0 forces
+# it). `init-setup` remains the explicit top-up. Neither stakes — run
 # `add-validator.sh register --chain order` afterwards. ORDER_GENESIS_CSV is
 # rejected (only L0 genesis mints BIG).
 #
@@ -89,6 +98,15 @@
 #                             read from ORDER_VALIDATOR_ENV_DIR/ordermatch-*.env
 #   ORDER_VALIDATOR_ENV_DIR   default /home/jcui/keys/validators
 #   ORDER_INIT_WAIT_SEC=1800  L0-finality + L1-mint wait per beneficiary
+#   ORDER_RESET_KEEP_BIG=1    let reset restore BIG from the existing locks and
+#                             skip the new peg-in (0 = old fixed-peg behaviour)
+#   ORDER_BIG_SNAPSHOT_DIR    where reset writes the pre-drop ledger snapshot
+#                             (default helper/prod/big-snapshots)
+#   ORDER_RESET_VERIFY_SEC    how long reset waits for the re-mint (default 600)
+#   ORDER_RESET_VERIFY_STRICT  fail the reset if the total stays below the
+#                             snapshot (default false: warn and print big-report)
+#   ALLOW_SKIP_BIG_SNAPSHOT   proceed even if the pre-drop ledger cannot be read
+#                             (default false: fail closed)
 #
 # The init-setup refuses to start unless BRIDGE_VAULT_PUBKEY is set (the ORDER
 # nodes cannot mint without the vault key) and an L1 genesis bootstrap is
@@ -313,9 +331,11 @@ L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-}"
 ORDER_KAFKA_CHAINS="${ORDER_KAFKA_CHAINS:-ordermatch}"
 # ── reset init-setup: move the EXISTING L0 BIG into the fresh ORDER chain ──
 # ORDER genesis mints no BIG, so after a reset the chain has no BIG token at
-# all until a peg-in mint confirms. reset therefore pegs BIG from L0 into
-# l1-order for the validators as its init-setup step (L0 wallet -> vault ->
-# chainId ordermatch). No staking: stake with add-validator.sh register.
+# all until something mints it. The existing L0 vault locks are re-minted by
+# the bridge (chainId ordermatch) once the fresh chain confirms blocks, so
+# reset only pegs NEW BIG for the validators when there is nothing to restore
+# (or when ORDER_RESET_KEEP_BIG=0). No staking: stake with
+# add-validator.sh register.
 FUND_HELPER="${PROD_DIR}/prod-social-fund.sh"
 ORDER_INIT_PEGIN="${ORDER_INIT_PEGIN:-1}"        # 0 = skip the init-setup
 ORDER_INIT_BIG="${ORDER_INIT_BIG:-33000}"        # whole BIG per beneficiary
@@ -324,6 +344,18 @@ ORDER_INIT_L0_URL="${ORDER_INIT_L0_URL:-${BRIDGE_L0_URL:-https://eu1.bigtangle.o
 ORDER_INIT_PUBKEYS="${ORDER_INIT_PUBKEYS:-}"     # CSV override
 ORDER_VALIDATOR_ENV_DIR="${ORDER_VALIDATOR_ENV_DIR:-/home/jcui/keys/validators}"
 ORDER_INIT_WAIT_SEC="${ORDER_INIT_WAIT_SEC:-1800}"
+# ── BIG preservation across reset ─────────────────────────────────────────
+# The bridge — not genesis — carries BIG over a reset: processPegInFromL0 polls
+# L0 getBalances(vault address) and re-mints every OUTSTANDING ordermatch vault
+# lock the wiped L1 store no longer records (to its original beneficiary).
+# Creating NEW locks on top (the old fixed peg-in) would double the L1 supply
+# and drain L0, so reset snapshots the ledger, skips the redundant peg-in when
+# the existing locks will re-mint, and checks the new total afterwards.
+ORDER_BIG_SNAPSHOT_DIR="${ORDER_BIG_SNAPSHOT_DIR:-${PROD_DIR}/big-snapshots}"
+ORDER_RESET_KEEP_BIG="${ORDER_RESET_KEEP_BIG:-1}"        # 0 = old fixed peg-in
+ORDER_RESET_VERIFY_SEC="${ORDER_RESET_VERIFY_SEC:-600}"  # wait for the re-mint
+ORDER_RESET_VERIFY_STRICT="${ORDER_RESET_VERIFY_STRICT:-false}"
+ALLOW_SKIP_BIG_SNAPSHOT="${ALLOW_SKIP_BIG_SNAPSHOT:-false}"
 if [ -n "${ORDER_GENESIS_CSV:-}" ]; then
     echo "[prod-order] FAIL: ORDER_GENESIS_CSV is not supported — only L0 genesis mints BIG; fund ORDER validators by peg-in" >&2
     exit 1
@@ -1472,6 +1504,134 @@ init_setup_pegin() {
     log "init-setup: BIG is on l1-order. Next: add-validator.sh register --chain order --url ${api} --validator <file> --api-key <SERVER_APIKEY>"
 }
 
+# ── BIG ledger snapshot / verification across reset ───────────────────────
+# output.coinvalue is BigInteger.toByteArray() (big-endian two's complement).
+# Every BIG amount stays below 2^63, so the low 64 bits are exact; the quoted
+# hex -> bit(64) cast is the only lossless way psql can turn bytea into an int.
+big_ledger_sql() {
+    cat <<'SQL'
+SELECT COALESCE(o.toaddress, '') AS address,
+       SUM(('x' || lpad(right(encode(o.coinvalue, 'hex'), 16), 16, '0'))::bit(64)::bigint) AS sat
+FROM outputs o
+WHERE o.confirmed = true
+  AND o.spent = false
+  AND o.tokenid = 'bc'
+GROUP BY 1
+ORDER BY 1;
+SQL
+}
+
+query_big_ledger() { # $1=node-index, SQL on stdin -> "address,sat" rows
+    local idx="$1" host pgc
+    host="${HOSTS[$idx]}"
+    pgc="$(pg_container_of "$idx")"
+    [ -n "$pgc" ] || { echo "${host}: no running postgres container" >&2; return 1; }
+    remote "$host" "docker exec -i ${pgc} psql -U '${DB_USERNAME}' -d '${DBNS[$idx]}' -A -F, -t -v ON_ERROR_STOP=1"
+}
+
+sum_big_sat() { # stdin=address,sat rows -> total sat (bash ints: supply is 1e17 < 2^63)
+    local total=0 addr sat
+    while IFS=, read -r addr sat; do
+        case "$sat" in ''|*[!0-9]*) continue ;; esac
+        total=$(( total + sat ))
+    done
+    printf '%s' "$total"
+}
+
+# Fail closed: the caller must be able to prove what BIG existed before it is
+# dropped. A missing database is a fresh deploy, not a loss.
+snapshot_big() { # $1=node-index -> BIG_SNAPSHOT_FILE, BIG_SNAPSHOT_TOTAL
+    BIG_SNAPSHOT_FILE=""; BIG_SNAPSHOT_TOTAL=0
+    local idx="$1" host="${HOSTS[$1]}" rows err total f
+    err="$(mktemp)"
+    if ! rows="$(big_ledger_sql | query_big_ledger "$idx" 2>"$err")"; then
+        if grep -qi 'does not exist' "$err"; then
+            log "${host}: no ${DBNS[$idx]} database — fresh chain, nothing to snapshot"
+            rm -f "$err"; return 0
+        fi
+        sed -n '1,5p' "$err" >&2; rm -f "$err"; return 1
+    fi
+    rm -f "$err"
+    total="$(printf '%s\n' "$rows" | sum_big_sat)"
+    mkdir -p "$ORDER_BIG_SNAPSHOT_DIR"
+    f="${ORDER_BIG_SNAPSHOT_DIR}/ordermatch-big-$(date +%Y%m%dT%H%M%S).csv"
+    {
+        echo "address,sat"
+        printf '%s\n' "$rows"
+        echo "TOTAL,${total}"
+    } > "$f"
+    sha256sum "$f" | awk '{print $1}' > "${f}.sha256"
+    BIG_SNAPSHOT_FILE="$f"; BIG_SNAPSHOT_TOTAL="$total"
+    log "${host}: BIG snapshot: $(printf '%s\n' "$rows" | sed '/^$/d' | wc -l) addresses, ${total} sat -> ${f}"
+}
+
+# The re-mint needs the bridge active AND a signing key; without them the fresh
+# chain would only hold the genesis bootstrap.
+bridge_can_remint() { # $1=node-index
+    local idx="$1" host="${HOSTS[$1]}" cname="${CNAMES[$1]}" active pri
+    active="${BRIDGE_ACTIVE:-$(live_env_value "$host" "$cname" BRIDGE_ACTIVE 2>/dev/null || true)}"
+    pri="${BRIDGE_ISSUANCE_PRIKEY:-$(live_env_value "$host" "$cname" BRIDGE_ISSUANCEPRIKEYHEX 2>/dev/null || true)}"
+    [ "$active" = "true" ] && [ -n "$pri" ]
+}
+
+# Wait for the fresh chain's BIG total to reach the snapshot (the bridge mints
+# the outstanding locks in its own time). Per-address drift is reported because
+# a transfer before the reset returns to the ORIGINAL depositor, not the holder.
+verify_big_after_reset() {
+    [ -n "${BIG_SNAPSHOT_FILE:-}" ] && [ "${BIG_SNAPSHOT_TOTAL:-0}" -gt 0 ] || return 0
+    local deadline now rows actual tmp
+    deadline=$(( $(date +%s) + ORDER_RESET_VERIFY_SEC ))
+    log "reset: waiting up to ${ORDER_RESET_VERIFY_SEC}s for the bridge to re-mint the existing locks (target ${BIG_SNAPSHOT_TOTAL} sat)"
+    while :; do
+        rows="$(big_ledger_sql | query_big_ledger 0 2>/dev/null || true)"
+        actual="$(printf '%s\n' "$rows" | sum_big_sat)"
+        if [ "$actual" -ge "$BIG_SNAPSHOT_TOTAL" ]; then
+            log "reset: BIG total ${actual} sat >= snapshot ${BIG_SNAPSHOT_TOTAL} sat — preserved"
+            break
+        fi
+        now=$(date +%s)
+        if [ "$now" -ge "$deadline" ]; then
+            echo "[prod-order] WARN reset: BIG total ${actual} sat < snapshot ${BIG_SNAPSHOT_TOTAL} sat — not everything re-minted yet" >&2
+            return 1
+        fi
+        sleep 10
+    done
+    tmp="$(mktemp)"
+    printf '%s\n' "$rows" > "$tmp"
+    awk -F, 'NR == FNR { if (FNR > 1 && $1 != "TOTAL") want[$1] = $2; next }
+             { got[$1] = $2 }
+             END { for (a in want) if (want[a] != got[a])
+                       printf "  %s: was %s sat, now %s sat\n", a, want[a], (a in got ? got[a] : 0) }' \
+        "$BIG_SNAPSHOT_FILE" "$tmp" | sed -n '1,20p' >&2
+    rm -f "$tmp"
+    return 0
+}
+
+cmd_big_snapshot() {
+    snapshot_big 0 || die "cannot read the ordermatch BIG ledger"
+    log "wrote ${BIG_SNAPSHOT_FILE} (${BIG_SNAPSHOT_TOTAL} sat)"
+}
+
+cmd_big_report() { # [$1=snapshot CSV] — default: newest under ORDER_BIG_SNAPSHOT_DIR
+    local snap="${1:-}" want rows got
+    if [ -z "$snap" ]; then
+        snap="$(ls -1t "$ORDER_BIG_SNAPSHOT_DIR"/ordermatch-big-*.csv 2>/dev/null | head -n 1 || true)"
+    fi
+    [ -n "$snap" ] && [ -f "$snap" ] || die "no BIG snapshot found (run: $0 big-snapshot, or pass a CSV)"
+    want="$(sed -n 's/^TOTAL,//p' "$snap" | tail -n 1)"
+    [ -n "$want" ] || die "${snap} has no TOTAL row"
+    rows="$(big_ledger_sql | query_big_ledger 0)" || die "cannot read the ordermatch BIG ledger"
+    got="$(printf '%s\n' "$rows" | sum_big_sat)"
+    log "snapshot ${snap}: ${want} sat"
+    log "live ledger: ${got} sat"
+    if [ "$got" -ge "$want" ]; then
+        log "BIG preserved (live total >= snapshot)"
+    else
+        log "WARN BIG below the snapshot: $(( want - got )) sat missing"
+        return 1
+    fi
+}
+
 # Pull the pinned image on one host before anything destructive, so a bad or
 # missing tag fails while the old container is still there to fall back to.
 pull_image() { # $1=host
@@ -1627,7 +1787,7 @@ purge_kafka() {
 }
 
 cmd_reset() {
-    local yes=false
+    local yes=false reuse_locks=false
     [ "${1:-}" = "--yes" ] && yes=true
     if [ "$yes" = false ]; then
         if [ ! -t 0 ]; then
@@ -1651,8 +1811,29 @@ cmd_reset() {
     # their API key, DB password, bridge keys, genesis bootstrap and validator
     # keys can no longer be inherited.
     capture_live_genesis_bootstrap
-    init_setup_preflight
-    init_setup_require_bootstrap
+    # Snapshot the BIG ledger BEFORE anything destructive: a reset that cannot
+    # prove what BIG existed must not silently destroy it.
+    if ! snapshot_big 0; then
+        [ "$ALLOW_SKIP_BIG_SNAPSHOT" = "true" ] \
+            || die "cannot snapshot the BIG ledger — refusing reset (set ALLOW_SKIP_BIG_SNAPSHOT=true to accept the loss)"
+        log "WARN reset: BIG snapshot failed; continuing because ALLOW_SKIP_BIG_SNAPSHOT=true"
+    fi
+    # The outstanding L0 vault locks are re-minted by the bridge after the wipe,
+    # so a new fixed peg-in would double the L1 supply and drain L0. Skip it
+    # when a snapshot proves pre-reset BIG and the bridge can sign the re-mint.
+    reuse_locks=false
+    if [ "$ORDER_INIT_PEGIN" = "1" ] && [ "$ORDER_RESET_KEEP_BIG" = "1" ] \
+        && [ "${BIG_SNAPSHOT_TOTAL:-0}" -gt 0 ] && bridge_can_remint 0; then
+        reuse_locks=true
+        log "reset: ${BIG_SNAPSHOT_TOTAL} sat of BIG is backed by outstanding L0 vault locks the bridge re-mints after the wipe"
+        log "       skipping the fixed ${ORDER_INIT_BIG} BIG/validator peg-in (ORDER_RESET_KEEP_BIG=0 forces the old behaviour)"
+    fi
+    if [ "$reuse_locks" = true ]; then
+        init_setup_require_bootstrap
+    else
+        init_setup_preflight
+        init_setup_require_bootstrap
+    fi
     local ri
     for ri in "${!HOSTS[@]}"; do
         capture_live_node_config "$ri"
@@ -1671,10 +1852,19 @@ cmd_reset() {
     # A reset is the explicit fresh-chain bootstrap: finality and votes do not
     # exist yet, and validators are staked afterwards.
     ALLOW_FRESH_CHAIN=true cmd_up
-    # Init-setup: bring the existing BIG onto the fresh chain (L0 -> L1 peg-in).
-    # The mint can only confirm once a validator is active; on a brand-new chain
-    # that is a separate staking step, so report it instead of hanging.
-    if [ "$ORDER_INIT_PEGIN" = "1" ] && init_setup_ready; then
+    if [ "$reuse_locks" = true ]; then
+        # The existing locks come back through the bridge, not a new peg-in.
+        if init_setup_ready; then
+            verify_big_after_reset || {
+                log "WARN reset: BIG is still below the snapshot — re-check once the bridge catches up: $0 big-report"
+                [ "$ORDER_RESET_VERIFY_STRICT" = "true" ] && return 1
+            }
+        else
+            log "reset: no active ORDER validator yet — the existing BIG re-mints once one stakes."
+            log "      Stake: add-validator.sh register --chain order --url https://${ADVS[0]} --validator <file> --api-key <SERVER_APIKEY>"
+            log "      Then verify: $0 big-report ${BIG_SNAPSHOT_FILE}"
+        fi
+    elif [ "$ORDER_INIT_PEGIN" = "1" ] && init_setup_ready; then
         init_setup_pegin
     elif [ "$ORDER_INIT_PEGIN" = "1" ]; then
         log "WARN reset: no active ORDER validator yet — the BIG peg-in cannot confirm."
@@ -1813,6 +2003,8 @@ case "${1:-}" in
     down) shift; cmd_down "$@" ;;
     resync) shift; cmd_resync "$@" ;;
     init-setup) shift; cmd_init_setup "$@" ;;
+    big-snapshot) shift; cmd_big_snapshot "$@" ;;
+    big-report) shift; cmd_big_report "$@" ;;
     up-one) shift; cmd_up_one "$@" ;;
     key) shift; cmd_deploy_key "$@" ;;
     nodes) shift; cmd_nodes "$@" ;;
