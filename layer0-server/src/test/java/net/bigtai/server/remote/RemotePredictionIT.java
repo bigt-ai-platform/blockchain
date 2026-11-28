@@ -138,7 +138,11 @@ public class RemotePredictionIT extends RemoteTestBase {
         assertTrue(waitFor(() -> tokenBalance(yesId).signum() == 0 && tokenBalance(noId).signum() == 0, 90),
                 "merge should burn the YES+NO pair back into the vault");
         // Payout of SPLIT_AMOUNT minus the merge fee tx (FEE_DEFAULT = 1000).
-        assertTrue(totalBc().compareTo(bcBeforeMerge.add(SPLIT_AMOUNT).subtract(BigInteger.valueOf(5000))) >= 0,
+        BigInteger mergeTarget = bcBeforeMerge.add(SPLIT_AMOUNT).subtract(BigInteger.valueOf(5000));
+        // The merge fee tx spends a large BIG input; until it confirms that
+        // input is spend-pending and getBalance() excludes it, so a single
+        // immediate sample can show the pre-merge balance minus the collateral.
+        assertTrue(waitFor(() -> totalBc().compareTo(mergeTarget) >= 0, 90),
                 "merge should return the collateral (balance " + totalBc() + " vs before " + bcBeforeMerge + ")");
         log.info("merge confirmed: collateral returned (bc {} -> {})", bcBeforeMerge, totalBc());
     }
@@ -268,7 +272,8 @@ public class RemotePredictionIT extends RemoteTestBase {
                 return false;
             }
         }), 90), "merge should burn the complete set back into the vault");
-        assertTrue(totalBc().compareTo(bcBeforeMerge.add(SPLIT_AMOUNT).subtract(BigInteger.valueOf(5000))) >= 0,
+        BigInteger mergeTarget = bcBeforeMerge.add(SPLIT_AMOUNT).subtract(BigInteger.valueOf(5000));
+        assertTrue(waitFor(() -> totalBc().compareTo(mergeTarget) >= 0, 90),
                 "merge should return the collateral (balance " + totalBc() + " vs before " + bcBeforeMerge + ")");
         log.info("multi-outcome merge confirmed: collateral returned (bc {} -> {})", bcBeforeMerge, totalBc());
     }
