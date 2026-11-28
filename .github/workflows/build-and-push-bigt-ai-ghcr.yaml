@@ -1,8 +1,9 @@
 name: build-and-push-bigt-ai-ghcr
+# main is intentionally NOT an automatic trigger: development lands on main
+# directly and an image is published only by an explicit workflow_dispatch run.
 on:
   push:
     branches:
-      - main
       - develop
       - pos
   workflow_dispatch:
