@@ -10,8 +10,6 @@ RUN groupadd -g 10001 bigtai && useradd -u 10001 -g bigtai -m -s /bin/bash bigta
 
 COPY --chown=bigtai:bigtai layer0-server/target/layer0-server-${BIG_AI_VERSION}-exec.jar /app/app.jar
 
-ENV APP_MODULE=layer0-server
-
 USER bigtai
 
 EXPOSE 8088
@@ -22,4 +20,4 @@ EXPOSE 8088
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
   CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/${HEALTHCHECK_PORT:-${SERVER_PORT:-8088}}; printf 'GET /actuator/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; RESP=$(cat <&3); case \"$RESP\" in *\\\"status\\\":\\\"UP\\\"*) exit 0 ;; *) exit 1 ;; esac"]
 
-ENTRYPOINT ["sh", "-c", "java ${JAVA_OPTS} --add-exports java.base/sun.nio.ch=ALL-UNNAMED -jar /app/${APP_MODULE}.jar"]
+ENTRYPOINT ["sh", "-c", "java ${JAVA_OPTS} --add-exports java.base/sun.nio.ch=ALL-UNNAMED -jar /app/app.jar"]

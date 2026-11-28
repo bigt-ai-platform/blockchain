@@ -314,8 +314,11 @@ Example lifecycle for a payment/order: `MEMPOOL` → `BATCHED` → `IN_BLOCK` �
 
 ### Run tests
 ```sh
-# Unit + PoS consensus + mempool tests (no DB)
+# Component suite + full 3-node L0 Docker network (core, servercore, layer0-server)
 bash helper/testall.sh
+
+# Fast component-only path (no Docker network)
+RUN_FULLTEST=0 bash helper/testall.sh
 ```
 
 ## Post-Quantum Signature Design
@@ -487,7 +490,7 @@ benchmark key store.
 
 ## Test-suite performance work
 
-`testall.sh` runs `bigt-ai-core` tests (no DB) then `bigt-ai-servercore` PoS consensus + mempool tests. Original runtime was ~11:17 with a surefire fork timeout failure (600 s).
+`testall.sh` runs `bigt-ai-core` tests (no DB) then `bigt-ai-servercore` PoS consensus + mempool tests, then the full 3-node L0 Docker network via `helper/fulltest/run-tests.sh` (skip that stage with `RUN_FULLTEST=0`). Original component runtime was ~11:17 with a surefire fork timeout failure (600 s).
 
 ### Bottleneck (historical)
 

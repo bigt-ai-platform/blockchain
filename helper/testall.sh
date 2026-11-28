@@ -58,4 +58,23 @@ echo "=== Build done ==="
 
 echo "=== Running PoS consensus and mempool tests ==="
 mvn test -pl bigt-ai-servercore -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" "${KAFKA_SUITE_ARGS[@]}" -Dsurefire.failIfNoSpecifiedTests=false $TEST_ARG
+echo "=== Component tests passed ==="
+
+# Full-network e2e. The Docker L0 network is heavier than the component suite
+# (three nodes + three postgres + Kafka), so it is opt-out rather than opt-in:
+# RUN_FULLTEST=0 keeps the fast component-only path. A targeted -Dtest filter
+# belongs to bigt-ai-servercore, so it skips the network stage.
+if [ "${RUN_FULLTEST:-1}" != "1" ]; then
+    echo "=== Full network tests skipped (RUN_FULLTEST=${RUN_FULLTEST}) ==="
+elif [ -n "$SPECIFIC_TEST" ]; then
+    echo "=== Full network tests skipped for targeted test run (${SPECIFIC_TEST}) ==="
+else
+    echo "=== Running full L0 Docker network tests ==="
+    # Per-commit image tag: a changed Dockerfile/jar is rebuilt instead of
+    # silently reusing an older local image.
+    L0_IMAGE="${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server:testall-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo local)}"
+    export L0_IMAGE
+    "${ROOT}/helper/fulltest/run-tests.sh"
+    echo "=== Full network tests passed ==="
+fi
 echo "=== All tests passed ==="

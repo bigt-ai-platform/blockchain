@@ -241,14 +241,30 @@ removed — clients must be funded via a genesis distribution CSV), then submits
 batched multi-recipient payments through the mempool and prints TPS, latency,
 wall time and OK/fail counts. Tune with `SERVER_URL`, `CLIENTS`, `PAYMENTS`.
 
-### Running the PoS/mempool unit suite (no Docker)
+### Running the full suite (component + full network)
 
 ```bash
 bash helper/testall.sh
 ```
 
 Runs `bigt-ai-core` then `bigt-ai-servercore` (incl. `PosConsensusHardeningTest`,
-`MempoolServiceTest`, `StoreDomainTest`, `CoreStoreSchemaTest`).
+`MempoolServiceTest`, `StoreDomainTest`, `CoreStoreSchemaTest`), then
+`helper/fulltest/run-tests.sh`: the 3-node L0 Docker network above plus the
+`layer0-server` integration suite. The network stage builds
+`ghcr.io/bigt-ai-platform/layer0-server` from the local tree when the image is
+absent.
+
+For the fast component-only path (no Docker network):
+
+```bash
+RUN_FULLTEST=0 bash helper/testall.sh
+```
+
+A targeted `-Dtest` run skips the network stage automatically:
+
+```bash
+bash helper/testall.sh "MempoolServiceTest"
+```
 
 ## Test Scenarios
 
