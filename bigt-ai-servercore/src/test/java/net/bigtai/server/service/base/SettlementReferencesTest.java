@@ -1,0 +1,456 @@
+package net.bigtai.server.service.base;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockEvaluation;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.TransactionInput;
+import net.bigtai.params.TestParams;
+import net.bigtai.server.core.BlockWrap;
+import net.bigtai.store.BlockStoreInterface;
+
+/**
+ * The beacon's settlement set is bounded and hash-ordered. An order-open block
+ * settles only when the value that funds it was confirmed by an EARLIER beacon:
+ * a funding block in the same beacon's reference set (or an unconfirmed one) is
+ * deferred, so a veto after virtual payout generation cannot invalidate a payout
+ * that was already written. The L0 path stays on insertion-time selection.
+ */
+class SettlementReferencesTest {
+
+    private static final Comparator<Sha256Hash> BY_HASH = Comparator.comparing(Sha256Hash::toString);
+    private static final long BEACON = 10;
+
+    private List<Sha256Hash> refs(int count) {
+        List<Sha256Hash> refs = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            refs.add(Sha256Hash.of(("ref-" + i).getBytes(StandardCharsets.UTF_8)));
+        }
+        return refs;
+    }
+
+    /** A store whose blocks have no inputs unless stubbed otherwise. */
+    private BlockStoreInterface transferStore() throws Exception {
+        TestParams params = new TestParams();
+        Block empty = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_STABLECOIN_POLICY.name(), 0, 0);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockWrap(any())).thenAnswer(invocation -> new BlockWrap(empty,
+                BlockEvaluation.build(invocation.getArgument(0), 0, -1, 0, 0, 0, false), params));
+        return store;
+    }
+
+    @Test
+    void boundedToTheSameLimitAsConfirmation() throws Exception {
+        BlockStoreInterface store = transferStore();
+        List<Sha256Hash> selected = SettlementReferences.select(new LinkedHashSet<>(refs(100)), store, BEACON);
+        assertEquals(SettlementReferences.MAX_PER_CYCLE, selected.size());
+    }
+
+    @Test
+    void selectionDoesNotDependOnInputIterationOrder() throws Exception {
+        BlockStoreInterface store = transferStore();
+        List<Sha256Hash> refs = refs(60);
+        Set<Sha256Hash> forward = new LinkedHashSet<>(refs);
+        List<Sha256Hash> shuffled = new ArrayList<>(refs);
+        Collections.reverse(shuffled);
+        Set<Sha256Hash> backward = new LinkedHashSet<>(shuffled);
+
+        assertEquals(SettlementReferences.select(forward, store, BEACON),
+                SettlementReferences.select(backward, store, BEACON));
+    }
+
+    @Test
+    void exactlyTheFortySmallestHashesSettleAndTheRestWait() throws Exception {
+        BlockStoreInterface store = transferStore();
+        List<Sha256Hash> refs = refs(41);
+        List<Sha256Hash> sorted = new ArrayList<>(refs);
+        sorted.sort(BY_HASH);
+        List<Sha256Hash> expectedSelected = new ArrayList<>(sorted.subList(0, 40));
+        Sha256Hash expectedExcluded = sorted.get(40);
+
+        List<Sha256Hash> selected = SettlementReferences.select(new LinkedHashSet<>(refs), store, BEACON);
+
+        assertEquals(expectedSelected, selected, "the same 40 hashes in the same order");
+        assertFalse(selected.contains(expectedExcluded), "the 41st hash is not settled this cycle");
+        assertEquals(List.of(expectedExcluded),
+                SettlementReferences.select(new LinkedHashSet<>(List.of(expectedExcluded)), store, BEACON));
+    }
+
+    private Block orderFundedBy(Sha256Hash dep, TestParams params) {
+        return orderFundedBy(dep, params, 0);
+    }
+
+    private Block orderFundedBy(Sha256Hash dep, TestParams params, int unique) {
+        Block orderBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        Transaction tx = new Transaction(params);
+        tx.addInput(dep, Sha256Hash.of(("funding-tx-" + unique).getBytes(StandardCharsets.UTF_8)), unique,
+                new net.bigtai.script.Script(new byte[] {}));
+        orderBlock.addTransaction(tx);
+        return orderBlock;
+    }
+
+    private BlockStoreInterface storeForOrder(Block orderBlock, Sha256Hash order, TestParams params)
+            throws Exception {
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        Block empty = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_STABLECOIN_POLICY.name(), 0, 0);
+        when(store.getBlockWrap(any())).thenAnswer(invocation -> new BlockWrap(empty,
+                BlockEvaluation.build(invocation.getArgument(0), 0, -1, 0, 0, 0, false), params));
+        when(store.getBlockWrap(order)).thenReturn(
+                new BlockWrap(orderBlock, BlockEvaluation.build(order, 0, -1, 0, 0, 0, false), params));
+        return store;
+    }
+
+    @Test
+    void anOrderFundedByHistoryConfirmedBeforeThisBeaconIsSettled() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("earlier-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+        when(store.getBlockEvaluationsByhashs(dep))
+                .thenReturn(BlockEvaluation.build(dep, 1, BEACON - 1, 0, 0, 2, true));
+
+        assertEquals(List.of(order), SettlementReferences.select(Set.of(order), store, BEACON));
+    }
+
+    @Test
+    void anOrderFundedByTheSameBeaconIsDeferredEvenAfterItConfirms() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("same-beacon-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+        // The funding block was confirmed by THIS beacon. Virtual payout
+        // generation ran before that confirmation, so the order must stay
+        // deferred; otherwise the two stages disagree.
+        when(store.getBlockEvaluationsByhashs(dep))
+                .thenReturn(BlockEvaluation.build(dep, 1, BEACON, 0, 0, 2, true));
+
+        assertTrue(SettlementReferences.select(Set.of(order), store, BEACON).isEmpty());
+    }
+
+    @Test
+    void anUnconfirmedFundingBlockInTheReferenceSetDefersTheOrder() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("unconfirmed-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+        when(store.getBlockType(dep)).thenReturn(BlockType.BLOCKTYPE_STABLECOIN_POLICY);
+        when(store.getBlockEvaluationsByhashs(dep))
+                .thenReturn(BlockEvaluation.build(dep, 1, -1, 0, 0, 0, false));
+
+        List<Sha256Hash> selected = SettlementReferences.select(Set.of(order, dep), store, BEACON);
+        assertFalse(selected.contains(order), "the order is deferred until its funding is final");
+        // The funding transfer itself is ordinary work and may still confirm;
+        // it is not pulled in *for* the deferred order.
+        assertTrue(selected.contains(dep));
+    }
+
+    @Test
+    void anUnknownFundingBlockDefersTheOrder() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("missing-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+        // No evaluation row: not confirmed, so not final.
+        assertTrue(SettlementReferences.select(Set.of(order), store, BEACON).isEmpty());
+    }
+
+    @Test
+    void aVetoedFundingBlockIsNeverConfirmedSoTheOrderIsDeferred() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("vetoed-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+        when(store.getBlockEvaluationsByhashs(dep))
+                .thenReturn(BlockEvaluation.build(dep, 1, -1, 0, 0, -1, false));
+
+        assertTrue(SettlementReferences.select(Set.of(order), store, BEACON).isEmpty());
+    }
+
+    @Test
+    void deferredOrdersDoNotStarveTheTransferAndSettleOnceItConfirms() throws Exception {
+        // Reviewer's backlog: 40 orders rank ahead of the transfer T that
+        // funds them, and T itself is funded by confirmed history. Beacon 1
+        // selects T (not nothing); after T confirms, the next beacon selects
+        // the 40 orders that T backs. Each order spends a REAL output of T:
+        // the (block hash, transaction hash, output index) tuple is asserted.
+        TestParams params = new TestParams();
+        Sha256Hash anchor = Sha256Hash.of("final-anchor".getBytes(StandardCharsets.UTF_8));
+
+        Block transferBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Transaction transferTx = new Transaction(params);
+        transferTx.addInput(anchor, Sha256Hash.of("anchor-tx".getBytes(StandardCharsets.UTF_8)), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        for (int i = 0; i < 40; i++) {
+            transferTx.addOutput(new net.bigtai.core.Coin(java.math.BigInteger.valueOf(i + 1), new byte[] { 1 }),
+                    new net.bigtai.script.Script(new byte[] {}));
+        }
+        transferBlock.addTransaction(transferTx);
+        Sha256Hash transfer = transferBlock.getHash();
+        Sha256Hash transferTxHash = transferTx.getHash();
+        assertEquals(40, transferTx.getOutputs().size(), "the funding transfer has 40 real outputs");
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockType(any())).thenReturn(BlockType.BLOCKTYPE_TRANSFER);
+        when(store.getBlockType(transfer)).thenReturn(BlockType.BLOCKTYPE_TRANSFER);
+        when(store.getBlockWrap(transfer)).thenReturn(
+                new BlockWrap(transferBlock, BlockEvaluation.build(transfer, 1, -1, 0, 0, 0, false), params));
+        when(store.getBlockEvaluationsByhashs(anchor))
+                .thenReturn(BlockEvaluation.build(anchor, 1, BEACON - 9, 0, 0, 2, true));
+
+        Set<Sha256Hash> refs = new LinkedHashSet<>();
+        List<Sha256Hash> orders = new ArrayList<>();
+        Set<String> spentOutpoints = new HashSet<>();
+        for (int i = 0; i < 40; i++) {
+            Block order = orderSpending(transfer, transferTxHash, i, params, transfer);
+            TransactionInput input = order.getTransactions().get(0).getInputs().get(0);
+            assertTrue(order.getHash().toString().compareTo(transfer.toString()) < 0,
+                    "the order ranks ahead of the transfer");
+            assertEquals(1, order.getTransactions().get(0).getInputs().size());
+            assertEquals(transfer, input.getOutpoint().getBlockHash());
+            assertEquals(transferTxHash, input.getOutpoint().getTxHash());
+            assertEquals((long) i, input.getOutpoint().getIndex());
+            assertTrue(spentOutpoints.add(transfer + ":" + transferTxHash + ":" + i),
+                    "each order spends a distinct (block, tx, index) outpoint");
+            Sha256Hash orderHash = order.getHash();
+            orders.add(orderHash);
+            refs.add(orderHash);
+            when(store.getBlockType(orderHash)).thenReturn(BlockType.BLOCKTYPE_ORDER_OPEN);
+            when(store.getBlockWrap(orderHash)).thenReturn(
+                    new BlockWrap(order, BlockEvaluation.build(orderHash, 0, -1, 0, 0, 0, false), params));
+        }
+        assertEquals(40, spentOutpoints.size(), "all 40 outputs are claimed exactly once");
+        refs.add(transfer);
+        // T is pending at beacon 1.
+        when(store.getBlockEvaluationsByhashs(transfer))
+                .thenReturn(BlockEvaluation.build(transfer, 1, -1, 0, 0, 0, false));
+
+        assertEquals(List.of(transfer), SettlementReferences.select(refs, store, BEACON),
+                "the eligible transfer is selected even though 40 orders rank ahead");
+
+        // T confirmed in the previous beacon: the orders that spend its
+        // outputs are now eligible and fill the set.
+        when(store.getBlockEvaluationsByhashs(transfer))
+                .thenReturn(BlockEvaluation.build(transfer, 1, BEACON, 0, 0, 2, true));
+        List<Sha256Hash> next = SettlementReferences.select(refs, store, BEACON + 1);
+        assertEquals(40, next.size());
+        assertTrue(next.containsAll(orders), "all 40 orders backed by T become eligible");
+        assertFalse(next.contains(transfer), "the already-confirmed T is not needed again");
+    }
+
+    /**
+     * Builds an order-open block that spends exactly (sourceBlock, sourceTx,
+     * index) and whose block hash sorts before {@code upperBound}, so the
+     * backlog ranking is deterministic without faking the outpoint.
+     */
+    private Block orderSpending(Sha256Hash sourceBlock, Sha256Hash sourceTx, int index, TestParams params,
+            Sha256Hash upperBound) {
+        for (int attempt = 0; attempt < 2048; attempt++) {
+            Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                    BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+            Transaction tx = new Transaction(params);
+            tx.addInput(sourceBlock, sourceTx, index, new net.bigtai.script.Script(new byte[] {}));
+            block.addTransaction(tx);
+            for (int marker = 0; marker < attempt; marker++) {
+                Transaction extra = new Transaction(params);
+                extra.setData(("marker-" + index + "-" + marker).getBytes(StandardCharsets.UTF_8));
+                block.addTransaction(extra);
+            }
+            if (block.getHash().toString().compareTo(upperBound.toString()) < 0) {
+                return block;
+            }
+        }
+        throw new IllegalStateException("could not build an order below the transfer hash");
+    }
+
+    @Test
+    void aTransferWithAPendingSourceIsDeferredUntilItConfirms() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash source = Sha256Hash.of("pending-transfer-source".getBytes(StandardCharsets.UTF_8));
+        Block transferBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Transaction tx = new Transaction(params);
+        tx.addInput(source, Sha256Hash.of("src-tx".getBytes(StandardCharsets.UTF_8)), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        transferBlock.addTransaction(tx);
+        Sha256Hash transfer = transferBlock.getHash();
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockType(transfer)).thenReturn(BlockType.BLOCKTYPE_TRANSFER);
+        when(store.getBlockWrap(transfer)).thenReturn(
+                new BlockWrap(transferBlock, BlockEvaluation.build(transfer, 1, -1, 0, 0, 0, false), params));
+        when(store.getBlockEvaluationsByhashs(source))
+                .thenReturn(BlockEvaluation.build(source, 1, -1, 0, 0, 0, false));
+
+        assertTrue(SettlementReferences.select(Set.of(transfer), store, BEACON).isEmpty(),
+                "a transfer cannot confirm while its source is pending");
+
+        when(store.getBlockEvaluationsByhashs(source))
+                .thenReturn(BlockEvaluation.build(source, 1, BEACON, 0, 0, 2, true));
+        assertEquals(List.of(transfer), SettlementReferences.select(Set.of(transfer), store, BEACON + 1),
+                "once the source is confirmed earlier, the transfer is eligible");
+    }
+
+    @Test
+    void aPolicyBlockWithAPendingFeeInputIsDeferred() throws Exception {
+        // A policy block is not inputless: the wallet adds a BIG fee input and
+        // can create change. Its change must not become order funding until
+        // that fee source has confirmed.
+        TestParams params = new TestParams();
+        Sha256Hash fee = Sha256Hash.of("policy-fee".getBytes(StandardCharsets.UTF_8));
+        Block policy = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_STABLECOIN_POLICY.name(), 0, 0);
+        Transaction tx = new Transaction(params);
+        tx.addInput(fee, Sha256Hash.of("fee-tx".getBytes(StandardCharsets.UTF_8)), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        policy.addTransaction(tx);
+        Sha256Hash hash = policy.getHash();
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockWrap(hash)).thenReturn(
+                new BlockWrap(policy, BlockEvaluation.build(hash, 0, -1, 0, 0, 0, false), params));
+        when(store.getBlockEvaluationsByhashs(fee))
+                .thenReturn(BlockEvaluation.build(fee, 1, -1, 0, 0, 0, false));
+
+        assertTrue(SettlementReferences.select(Set.of(hash), store, BEACON).isEmpty(),
+                "a policy block with a pending fee input is deferred");
+
+        when(store.getBlockEvaluationsByhashs(fee))
+                .thenReturn(BlockEvaluation.build(fee, 1, BEACON, 0, 0, 2, true));
+        assertEquals(List.of(hash), SettlementReferences.select(Set.of(hash), store, BEACON + 1));
+    }
+
+    @Test
+    void anInputBearingBlockOfAnyTypeIsDeferredUntilItsSourceConfirms() throws Exception {
+        // CROSSTANGLE is not transfer/order but can create an output an order
+        // spends; the funding rule must not be a type whitelist.
+        TestParams params = new TestParams();
+        Sha256Hash source = Sha256Hash.of("cross-source".getBytes(StandardCharsets.UTF_8));
+        Block cross = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+        Transaction tx = new Transaction(params);
+        tx.addInput(source, Sha256Hash.of("cross-tx".getBytes(StandardCharsets.UTF_8)), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        cross.addTransaction(tx);
+        Sha256Hash crossHash = cross.getHash();
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockType(crossHash)).thenReturn(BlockType.BLOCKTYPE_CROSSTANGLE);
+        when(store.getBlockWrap(crossHash)).thenReturn(
+                new BlockWrap(cross, BlockEvaluation.build(crossHash, 0, -1, 0, 0, 0, false), params));
+        when(store.getBlockEvaluationsByhashs(source))
+                .thenReturn(BlockEvaluation.build(source, 1, -1, 0, 0, 0, false));
+
+        assertTrue(SettlementReferences.select(Set.of(crossHash), store, BEACON).isEmpty(),
+                "an input-bearing CROSSTANGLE block waits for its source");
+
+        when(store.getBlockEvaluationsByhashs(source))
+                .thenReturn(BlockEvaluation.build(source, 1, BEACON, 0, 0, 2, true));
+        assertEquals(List.of(crossHash), SettlementReferences.select(Set.of(crossHash), store, BEACON + 1));
+    }
+
+    @Test
+    void anInputlessIssuanceBlockIsEligibleImmediately() throws Exception {
+        TestParams params = new TestParams();
+        Block issuance = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TOKEN_CREATION.name(), 0, 0);
+        // No transactions/inputs: a pure issuance keeps its own rules.
+        Sha256Hash hash = issuance.getHash();
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockType(hash)).thenReturn(BlockType.BLOCKTYPE_TOKEN_CREATION);
+        when(store.getBlockWrap(hash)).thenReturn(
+                new BlockWrap(issuance, BlockEvaluation.build(hash, 0, -1, 0, 0, 0, false), params));
+
+        assertEquals(List.of(hash), SettlementReferences.select(Set.of(hash), store, BEACON));
+    }
+
+    @Test
+    void aReReferencedConfirmedFundingBlockIsNotReConfirmed() throws Exception {
+        // A confirmed transfer re-referenced by a later beacon must not be
+        // selected as new work: re-confirming would overwrite its original
+        // height and invalidate the strict "funding confirmed earlier" proof.
+        TestParams params = new TestParams();
+        Sha256Hash anchor = Sha256Hash.of("re-anchor".getBytes(StandardCharsets.UTF_8));
+        Block depBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Transaction depTx = new Transaction(params);
+        depTx.addInput(anchor, Sha256Hash.of("anchor-tx".getBytes(StandardCharsets.UTF_8)), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        depBlock.addTransaction(depTx);
+        Sha256Hash dep = depBlock.getHash();
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockType(any())).thenReturn(BlockType.BLOCKTYPE_STABLECOIN_POLICY);
+        when(store.getBlockType(dep)).thenReturn(BlockType.BLOCKTYPE_TRANSFER);
+        when(store.getBlockType(order)).thenReturn(BlockType.BLOCKTYPE_ORDER_OPEN);
+        when(store.getBlockWrap(order)).thenReturn(
+                new BlockWrap(orderBlock, BlockEvaluation.build(order, 0, -1, 0, 0, 0, false), params));
+        when(store.getBlockEvaluationsByhashs(anchor))
+                .thenReturn(BlockEvaluation.build(anchor, 1, 1, 0, 0, 2, true));
+        when(store.getBlockEvaluationsByhashs(dep))
+                .thenReturn(BlockEvaluation.build(dep, 1, BEACON - 1, 0, 0, 2, true));
+
+        assertEquals(List.of(order), SettlementReferences.select(Set.of(order, dep), store, BEACON),
+                "the confirmed transfer is historical, the dependent order is the new work");
+        assertEquals(List.of(order), SettlementReferences.select(Set.of(order, dep), store, BEACON),
+                "replay selects the same set; the funding height is not rewritten");
+    }
+
+    @Test
+    void l0KeepsInsertionTimeOrderEvenWhenItDiffersFromHashOrder() throws Exception {
+        List<Sha256Hash> refs = refs(41);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockEvaluationsByhashs(any())).thenAnswer(invocation -> {
+            Sha256Hash hash = invocation.getArgument(0);
+            int index = refs.indexOf(hash);
+            return BlockEvaluation.build(hash, 0, -1, 0, index + 1L, 0, false);
+        });
+
+        List<Sha256Hash> l0 = SettlementReferences.selectOldest(new LinkedHashSet<>(refs), store);
+        assertEquals(new ArrayList<>(refs.subList(0, 40)), l0, "L0 still settles the oldest 40");
+
+        BlockStoreInterface l1Store = transferStore();
+        List<Sha256Hash> l1 = SettlementReferences.select(new LinkedHashSet<>(refs), l1Store, BEACON);
+        assertNotEquals(l0, l1, "the ORDER chain uses a different, chain-data ordering");
+    }
+
+    @Test
+    void smallReferenceSetIsSettledWhollyOnBothPaths() throws Exception {
+        List<Sha256Hash> refs = refs(3);
+        BlockStoreInterface store = transferStore();
+        assertEquals(3, SettlementReferences.select(new LinkedHashSet<>(refs), store, BEACON).size());
+        assertEquals(3, SettlementReferences.selectOldest(new LinkedHashSet<>(refs), store).size());
+        assertTrue(SettlementReferences.select(Set.of(), store, BEACON).isEmpty());
+    }
+}

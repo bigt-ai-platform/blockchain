@@ -46,5 +46,7 @@ public enum ReqCmd {
     createNft, saveUserdata,
     // Equity / bond security actions
     getSecurityActions, getSecurityAction, getSecurityClaims, getSecuritySnapshot,
-    getSecurityEntitlements, getSecuritySupply, createSecuritySnapshot
+    getSecurityEntitlements, getSecuritySupply, createSecuritySnapshot,
+    // Rollout gate: this node's validator identity + recent own attestations
+    getFinalityEvidence
 }

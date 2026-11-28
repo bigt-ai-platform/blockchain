@@ -4,24 +4,33 @@
  *******************************************************************************/
 package net.bigtai.server.utils;
 
+import java.math.BigInteger;
+import java.util.Comparator;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
-import it.unimi.dsi.fastutil.longs.Long2ObjectRBTreeMap;
-import it.unimi.dsi.fastutil.longs.LongComparators;
+import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectRBTreeMap;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import net.bigtai.core.Side;
+import net.bigtai.ordermatch.FillPolicy;
 import net.bigtai.ordermatch.Order;
 import net.bigtai.ordermatch.OrderBookListener;
 import net.bigtai.ordermatch.PriceLevel;
 
 /**
  * An order book.
+ *
+ * <p>Price and quantity are both {@link BigInteger}: a scaled rate and money
+ * respectively, matching the {@code Coin}/UTXO layer. The book orders by
+ * numeric price (reverse for bids, natural for asks), so priority among orders
+ * at the same price is preserved by the price-level list.</p>
  */
 public class OrderBook {
 
-    private Long2ObjectRBTreeMap<PriceLevel> bids;
-    private Long2ObjectRBTreeMap<PriceLevel> asks;
+    private Object2ObjectRBTreeMap<BigInteger, PriceLevel> bids;
+    private Object2ObjectRBTreeMap<BigInteger, PriceLevel> asks;
 
     private ConcurrentHashMap<String, Order> orders;
 
@@ -45,15 +54,21 @@ public class OrderBook {
      * @param listener a listener for outbound events from the order book
      */
     public OrderBook(OrderBookListener listener) {
-        this.bids = new Long2ObjectRBTreeMap<>(LongComparators.OPPOSITE_COMPARATOR);
-        this.asks = new Long2ObjectRBTreeMap<>(LongComparators.NATURAL_COMPARATOR);
+        // Bids descend (best = highest), asks ascend (best = lowest). Same-price
+        // orders stay in one PriceLevel list, preserving time priority.
+        this.bids = new Object2ObjectRBTreeMap<>(Comparator.<BigInteger>reverseOrder());
+        this.asks = new Object2ObjectRBTreeMap<>(Comparator.naturalOrder());
 //        this.orders = new Long2ObjectOpenHashMap<>();
         this.orders = new ConcurrentHashMap<>();
         this.listener = listener;
     }
     
-    public void enter(long orderId_, Side side, long price, long size) {
+    public void enter(long orderId_, Side side, BigInteger price, BigInteger size) {
         this.enter(String.valueOf(orderId_), side, price, size);
+    }
+
+    public void enter(long orderId_, Side side, BigInteger price, BigInteger size, FillPolicy fillPolicy) {
+        this.enter(String.valueOf(orderId_), side, price, size, fillPolicy);
     }
 
     /**
@@ -73,65 +88,80 @@ public class OrderBook {
      * @param price the limit price
      * @param size the size
      */
-    public void enter(String orderId, Side side, long price, long size) {
+    public void enter(String orderId, Side side, BigInteger price, BigInteger size) {
+        enter(orderId, side, price, size, null);
+    }
+
+    /**
+     * Enter an order, matching only fills the policy declares payable. The
+     * policy is consulted before a resting order is reduced or removed, so a
+     * rejected fill leaves the book unchanged for a later, larger order.
+     */
+    public void enter(String orderId, Side side, BigInteger price, BigInteger size, FillPolicy fillPolicy) {
         try {
             this.lock();
             if (orders.containsKey(orderId)) {
                 return;
             }
             if (side == Side.BUY)
-                buy(orderId, price, size);
+                buy(orderId, price, size, fillPolicy);
             else
-                sell(orderId, price, size);
+                sell(orderId, price, size, fillPolicy);
         }
         finally {
             this.unlock();
         }
     }
 
-    private void buy(String orderId, long price, long size) {
-        long remainingQuantity = size;
+    private void buy(String orderId, BigInteger price, BigInteger size, FillPolicy fillPolicy) {
+        BigInteger remainingQuantity = size;
 
-        PriceLevel bestLevel = getBestLevel(asks);
-
-        while (remainingQuantity > 0 && bestLevel != null && bestLevel.getPrice() <= price) {
-            remainingQuantity = bestLevel.match(orderId, Side.BUY, remainingQuantity, listener);
-
-            if (bestLevel.isEmpty())
-                asks.remove(bestLevel.getPrice());
-
-            bestLevel = getBestLevel(asks);
+        // Traverse levels lazily in price order. A skipped (non-payable) level
+        // stays in the map and does not block later prices; an exhausted level
+        // is removed through the iterator, so rebuilding the book does not
+        // copy the whole opposite side.
+        ObjectIterator<Object2ObjectMap.Entry<BigInteger, PriceLevel>> it =
+                asks.object2ObjectEntrySet().iterator();
+        while (remainingQuantity.signum() > 0 && it.hasNext()) {
+            PriceLevel level = it.next().getValue();
+            if (level.getPrice().compareTo(price) > 0) {
+                break;
+            }
+            remainingQuantity = level.match(orderId, Side.BUY, remainingQuantity, listener, fillPolicy);
+            if (level.isEmpty())
+                it.remove();
         }
 
-        if (remainingQuantity > 0) {
+        if (remainingQuantity.signum() > 0) {
             orders.put(orderId, add(bids, orderId, Side.BUY, price, remainingQuantity));
 
             listener.add(orderId, Side.BUY, price, remainingQuantity);
         }
     }
 
-    private void sell(String orderId, long price, long size) {
-        long remainingQuantity = size;
+    private void sell(String orderId, BigInteger price, BigInteger size, FillPolicy fillPolicy) {
+        BigInteger remainingQuantity = size;
 
-        PriceLevel bestLevel = getBestLevel(bids);
-
-        while (remainingQuantity > 0 && bestLevel != null && bestLevel.getPrice() >= price) {
-            remainingQuantity = bestLevel.match(orderId, Side.SELL, remainingQuantity, listener);
-
-            if (bestLevel.isEmpty())
-                bids.remove(bestLevel.getPrice());
-
-            bestLevel = getBestLevel(bids);
+        ObjectIterator<Object2ObjectMap.Entry<BigInteger, PriceLevel>> it =
+                bids.object2ObjectEntrySet().iterator();
+        while (remainingQuantity.signum() > 0 && it.hasNext()) {
+            PriceLevel level = it.next().getValue();
+            if (level.getPrice().compareTo(price) < 0) {
+                break;
+            }
+            remainingQuantity = level.match(orderId, Side.SELL, remainingQuantity, listener, fillPolicy);
+            if (level.isEmpty())
+                it.remove();
         }
 
-        if (remainingQuantity > 0) {
+        if (remainingQuantity.signum() > 0) {
             orders.put(orderId, add(asks, orderId, Side.SELL, price, remainingQuantity));
 
             listener.add(orderId, Side.SELL, price, remainingQuantity);
         }
     }
     
-    public void cancel(long orderId, long size) {
+    public void cancel(long orderId, BigInteger size) {
         this.cancel(String.valueOf(orderId), size);
     }
 
@@ -147,19 +177,19 @@ public class OrderBook {
      * @param orderId the order identifier
      * @param size the new size
      */
-    public void cancel(String orderId, long size) {
+    public void cancel(String orderId, BigInteger size) {
         try {
             this.lock();
             Order order = orders.get(orderId);
             if (order == null) {
                 return;
             }
-            long remainingQuantity = order.getRemainingQuantity();
+            BigInteger remainingQuantity = order.getRemainingQuantity();
 
-            if (size >= remainingQuantity) {
+            if (size.compareTo(remainingQuantity) >= 0) {
                 return;
             }
-            if (size > 0) {
+            if (size.signum() > 0) {
                 order.resize(size);
             } else {
                 delete(order);
@@ -167,21 +197,15 @@ public class OrderBook {
                 orders.remove(orderId);
             }
 
-            listener.cancel(orderId, remainingQuantity - size, size);
+            listener.cancel(orderId, remainingQuantity.subtract(size), size);
         }
         finally {
             this.unlock();
         }
     }
 
-    private PriceLevel getBestLevel(Long2ObjectRBTreeMap<PriceLevel> levels) {
-        if (levels.isEmpty())
-            return null;
-
-        return levels.get(levels.firstLongKey());
-    }
-
-    private Order add(Long2ObjectRBTreeMap<PriceLevel> levels, String orderId, Side side, long price, long size) {
+    private Order add(Object2ObjectRBTreeMap<BigInteger, PriceLevel> levels, String orderId, Side side,
+            BigInteger price, BigInteger size) {
         PriceLevel level = levels.get(price);
         if (level == null) {
             level = new PriceLevel(side, price);

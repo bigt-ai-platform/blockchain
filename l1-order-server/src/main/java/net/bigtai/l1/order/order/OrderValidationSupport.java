@@ -1,6 +1,7 @@
 package net.bigtai.l1.order.order;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.util.List;
 
 import com.google.common.math.LongMath;
@@ -8,19 +9,20 @@ import com.google.common.math.LongMath;
 import net.bigtai.core.Block;
 import net.bigtai.core.Coin;
 import net.bigtai.core.OrderCancelInfo;
+import net.bigtai.core.OrderLimits;
+import net.bigtai.core.OrderMath;
 import net.bigtai.core.OrderOpenInfo;
 import net.bigtai.core.OrderRecord;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Side;
+import net.bigtai.core.Token;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
-import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.exception.BlockStoreException;
-import net.bigtai.exception.VerificationException.InsufficientSignaturesException;
 import net.bigtai.exception.VerificationException.InvalidOrderException;
 import net.bigtai.exception.VerificationException.InvalidTransactionDataException;
 import net.bigtai.exception.VerificationException.MalformedTransactionDataException;
@@ -47,6 +49,11 @@ public final class OrderValidationSupport {
     public SolidityState checkFullOrderOpen(Block block, long height, boolean throwExceptions)
             throws BlockStoreException {
         List<Transaction> transactions = block.getTransactions();
+        if (enforceSingleton(height) && transactions.size() != 1) {
+            if (throwExceptions) throw new InvalidTransactionDataException(
+                    "an ORDER_OPEN block must contain exactly one transaction");
+            return SolidityState.getFailState();
+        }
         if (transactions.get(0).getData() == null) {
             if (throwExceptions) throw new MissingTransactionDataException();
             return SolidityState.getFailState();
@@ -66,23 +73,32 @@ public final class OrderValidationSupport {
             if (throwExceptions) throw new InvalidTransactionDataException("Invalid target tokenid");
             return SolidityState.getFailState();
         }
-        if (orderInfo.getTargetValue() < 1 || orderInfo.getTargetValue() > Long.MAX_VALUE) {
+        if (!isValidAmount(orderInfo.getTargetValue())) {
             if (throwExceptions) throw new InvalidTransactionDataException("Invalid target value");
             return SolidityState.getFailState();
         }
         Coin burnedCoins = orderInfo.getVersion() > 1
                 ? countBurnedToken(block, orderInfo.getOfferTokenid())
                 : countBurnedToken(block);
-        if (burnedCoins == null || burnedCoins.getValue().longValue() == 0) {
+        if (burnedCoins == null || burnedCoins.getValue().signum() <= 0) {
             return SolidityState.getFailState();
         }
-        if (burnedCoins.getValue().longValue() > Long.MAX_VALUE) {
-            if (throwExceptions) throw new InvalidOrderException("The order is too large.");
-            return SolidityState.getFailState();
-        }
+        // The escrow is a Coin (BigInteger). An oversized one is rejected by
+        // the exact equality below, never by a silent long truncation.
         if (orderInfo.getVersion() == 1) {
-            orderInfo.setOfferValue(burnedCoins.getValue().longValue());
+            // Legacy payloads carry no offer amount. The wallet attached the
+            // native fee to a BIG burn, so the escrow is the burn minus that
+            // fee; non-BIG burns have no attached native fee. Use the same
+            // split at validation and connection, or a v1 BIG order can never
+            // satisfy both checks.
+            orderInfo.setOfferValue(legacyVersionOneEscrow(burnedCoins));
             orderInfo.setOfferTokenid(burnedCoins.getTokenHex());
+        }
+        // Independently of the fee subtraction and any rounding: a zero (or
+        // out-of-range) offer is not a valid order.
+        if (!isValidAmount(orderInfo.getOfferValue())) {
+            if (throwExceptions) throw new InvalidOrderException("Invalid offer value: " + orderInfo.getOfferValue());
+            return SolidityState.getFailState();
         }
         if (burnedCoins.isBIG()) {
             if (!burnedCoins.subtract(Coin.FEE_DEFAULT)
@@ -103,8 +119,15 @@ public final class OrderValidationSupport {
                         "Invalid exchange combination. Ensure order base token is sold or bought.");
             return SolidityState.getFailState();
         }
-        if (orderInfo.getPrice() != null && orderInfo.getPrice() <= 0 && orderInfo.getVersion() > 1) {
+        if (orderInfo.getVersion() > 1 && !OrderLimits.isValid(orderInfo.getPrice())) {
             if (throwExceptions) throw new InvalidOrderException("The given order's price is not integer.");
+            return SolidityState.getFailState();
+        }
+        if (orderInfo.getVersion() > 1 && !coversLimitPrice(orderInfo)) {
+            if (throwExceptions)
+                throw new InvalidOrderException(orderInfo.buy()
+                        ? "The order's base amount does not cover its quantity at the stated limit price"
+                        : "The order's declared base exceeds the proceeds at the stated limit price");
             return SolidityState.getFailState();
         }
         if (orderInfo.getValidToTime() > Math.addExact(orderInfo.getValidFromTime(),
@@ -120,8 +143,66 @@ public final class OrderValidationSupport {
         return SolidityState.getSuccessState();
     }
 
+    /**
+     * The base side of the order at the stated limit, using the settlement
+     * rounding (truncation).
+     *
+     * <p>A BUY escrows base, so {@code offerValue} must cover
+     * {@code floor(price * targetValue / scale)}; otherwise a partial fill
+     * drives the escrow below zero.</p>
+     *
+     * <p>A SELL escrows tokens and its {@code targetValue} is the expected base,
+     * not funds. The limit price is the executable guarantee, so the declared
+     * expectation may not exceed what that limit can yield: a seller asking for
+     * more base than {@code floor(price * offerValue / scale)} has stated a
+     * price it is not willing to trade at. Below that bound the target is
+     * informational.</p>
+     */
+    boolean coversLimitPrice(OrderOpenInfo info) throws BlockStoreException {
+        String tradedTokenid = info.buy() ? info.getTargetTokenid() : info.getOfferTokenid();
+        List<Token> tokens = store.getTokenID(tradedTokenid);
+        if (tokens == null || tokens.isEmpty()) {
+            return false;
+        }
+        int decimals = tokens.get(0).getDecimals();
+        Integer shift = networkParameters.getOrderPriceShift(info.getOrderBaseToken());
+        int scale = decimals + (shift == null ? 0 : shift);
+        if (info.buy()) {
+            return coversLimitPrice(info.getOfferValue(), info.getTargetValue(), info.getPrice(), scale);
+        }
+        return sellTargetWithinLimit(info.getTargetValue(), info.getOfferValue(), info.getPrice(), scale);
+    }
+
+    /** Pure rule shared with tests: buy escrow >= floor(price * quantity / 10^scale). */
+    public static boolean coversLimitPrice(BigInteger base, BigInteger quantity, BigInteger price, int scale) {
+        if (base == null || quantity == null || price == null) {
+            return false;
+        }
+        return base.compareTo(OrderMath.matchedValue(price, quantity, scale)) >= 0;
+    }
+
+    /**
+     * Pure rule shared with tests: a sell target must not exceed the base the
+     * stated limit can yield. Below it the target is informational.
+     */
+    public static boolean sellTargetWithinLimit(BigInteger target, BigInteger quantity, BigInteger price, int scale) {
+        if (target == null || quantity == null || price == null) {
+            return false;
+        }
+        return target.compareTo(OrderMath.matchedValue(price, quantity, scale)) <= 0;
+    }
+
     public SolidityState checkFormalOrderOpen(Block block, boolean throwExceptions) {
+        return checkFormalOrderOpen(block, -1L, throwExceptions);
+    }
+
+    public SolidityState checkFormalOrderOpen(Block block, long chainlength, boolean throwExceptions) {
         List<Transaction> transactions = block.getTransactions();
+        if (enforceSingleton(chainlength) && transactions.size() != 1) {
+            if (throwExceptions) throw new InvalidTransactionDataException(
+                    "an ORDER_OPEN block must contain exactly one transaction");
+            return SolidityState.getFailState();
+        }
         if (transactions.get(0).getData() == null) {
             if (throwExceptions) throw new MissingTransactionDataException();
             return SolidityState.getFailState();
@@ -141,9 +222,14 @@ public final class OrderValidationSupport {
             if (throwExceptions) throw new InvalidTransactionDataException("Invalid target tokenid");
             return SolidityState.getFailState();
         }
-        if (orderInfo.getTargetValue() < 1 || orderInfo.getTargetValue() > Long.MAX_VALUE) {
+        if (!isValidAmount(orderInfo.getTargetValue())) {
             if (throwExceptions)
-                throw new InvalidTransactionDataException("Invalid target long value: " + orderInfo.getTargetValue());
+                throw new InvalidTransactionDataException("Invalid target value: " + orderInfo.getTargetValue());
+            return SolidityState.getFailState();
+        }
+        if (orderInfo.getVersion() > 1 && !isValidAmount(orderInfo.getOfferValue())) {
+            if (throwExceptions)
+                throw new InvalidTransactionDataException("Invalid offer value: " + orderInfo.getOfferValue());
             return SolidityState.getFailState();
         }
         if (orderInfo.getValidToTime() > Math.addExact(orderInfo.getValidFromTime(),
@@ -161,6 +247,11 @@ public final class OrderValidationSupport {
 
     public SolidityState checkFullOrderCancel(Block block, long height, boolean throwExceptions)
             throws BlockStoreException {
+        if (enforceSingleton(height) && block.getTransactions().size() != 1) {
+            if (throwExceptions) throw new InvalidTransactionDataException(
+                    "an ORDER_CANCEL block must contain exactly one transaction");
+            return SolidityState.getFailState();
+        }
         if (!block.getTransactions().get(0).getOutputs().isEmpty()) {
             if (throwExceptions) throw new TransactionOutputsDisallowedException();
             return SolidityState.getFailState();
@@ -185,17 +276,31 @@ public final class OrderValidationSupport {
         if (order == null) {
             return SolidityState.from(info.getBlockHash(), true);
         }
-        byte[] pubKey = order.getBeneficiaryPubKey();
-        byte[] data = tx.getHash().getBytes();
-        byte[] signature = block.getTransactions().get(0).getDataSignature();
-        if (!PQScriptUtils.verifyPQ(pubKey, signature, Sha256Hash.wrap(data))) {
-            if (throwExceptions) throw new InsufficientSignaturesException();
-            return SolidityState.getFailState();
-        }
+        // Signature/authorization is decided by the shared matcher+pre-confirm
+        // verdict, which knows the activation height. Full validation therefore
+        // never depends on the uncommitted dataSignature.
         return SolidityState.getSuccessState();
     }
 
+    /**
+     * The single ORDER cancellation authorization verdict. Below activation it
+     * verifies the historical tx-hash signature; above activation it verifies
+     * the committed payload. A missing target order is retryable in both.
+     */
+    public boolean checkOrderCancelAuthorized(Block block, boolean hardened) throws BlockStoreException {
+        return net.bigtai.server.service.base.OrderCancelAuthorization.isAuthorized(block, store, hardened);
+    }
+
     public SolidityState checkFormalOrderCancel(Block block, boolean throwExceptions) {
+        return checkFormalOrderCancel(block, -1L, throwExceptions);
+    }
+
+    public SolidityState checkFormalOrderCancel(Block block, long chainlength, boolean throwExceptions) {
+        if (enforceSingleton(chainlength) && block.getTransactions().size() != 1) {
+            if (throwExceptions) throw new InvalidTransactionDataException(
+                    "an ORDER_CANCEL block must contain exactly one transaction");
+            return SolidityState.getFailState();
+        }
         if (!block.getTransactions().get(0).getOutputs().isEmpty()) {
             if (throwExceptions) throw new TransactionOutputsDisallowedException();
             return SolidityState.getFailState();
@@ -217,6 +322,10 @@ public final class OrderValidationSupport {
             return SolidityState.getFailState();
         }
         return SolidityState.getSuccessState();
+    }
+
+    private boolean enforceSingleton(long chainlength) {
+        return chainlength >= 0 && networkParameters != null && networkParameters.isHardeningActive(chainlength);
     }
 
     private boolean checkOrderBaseToken(OrderOpenInfo orderInfo, Coin burnedCoins) {
@@ -295,7 +404,7 @@ public final class OrderValidationSupport {
             OrderOpenInfo reqInfo = new OrderOpenInfo().parse(block.getTransactions().get(0).getData());
             if (reqInfo.getVersion() == 1) {
                 Coin burned = countBurnedToken(block);
-                reqInfo.setOfferValue(burned.getValue().longValue());
+                reqInfo.setOfferValue(legacyVersionOneEscrow(burned));
                 reqInfo.setOfferTokenid(burned.getTokenHex());
             }
             boolean buy = reqInfo.buy();
@@ -316,6 +425,27 @@ public final class OrderValidationSupport {
         }
     }
 
+    /**
+     * The version-1 payload has no offer field, so its escrow is derived from
+     * the verified burn. A BIG wallet burn includes the attached native fee;
+     * that fee is not escrow. Used identically by validation and connection so
+     * both compute the same historical amount.
+     */
+    static BigInteger legacyVersionOneEscrow(Coin burned) {
+        if (burned == null) {
+            return BigInteger.ZERO;
+        }
+        if (!burned.isBIG()) {
+            return burned.getValue();
+        }
+        return burned.getValue().subtract(Coin.FEE_DEFAULT.getValue()).max(BigInteger.ZERO);
+    }
+
+    /** A valid order amount or price: the shared 1 .. 2^256-1 ORDER bound. */
+    public static boolean isValidAmount(BigInteger value) {
+        return OrderLimits.isValid(value);
+    }
+
     /** Legacy version-1 orders carry no price in the payload; derive it. */
     void versionPrice(OrderRecord record, OrderOpenInfo reqInfo) {
         if (reqInfo.getVersion() != 1) {
@@ -323,17 +453,23 @@ public final class OrderValidationSupport {
         }
         boolean buy = record.getOfferTokenid().equals(NetworkParameters.BIGT_AI_TOKENID_STRING);
         if (buy) {
-            record.setPrice(calc(record.getOfferValue(), LongMath.checkedPow(10, record.getTokenDecimals()),
-                    record.getTargetValue()));
+            record.setPrice(calc(record.getOfferValue(), record.getTokenDecimals(), record.getTargetValue()));
         } else {
-            record.setPrice(calc(record.getTargetValue(), LongMath.checkedPow(10, record.getTokenDecimals()),
-                    record.getOfferValue()));
+            record.setPrice(calc(record.getTargetValue(), record.getTokenDecimals(), record.getOfferValue()));
         }
     }
 
-    private long calc(long m, long factor, long d) {
-        return java.math.BigInteger.valueOf(m).multiply(java.math.BigInteger.valueOf(factor))
-                .divide(java.math.BigInteger.valueOf(d)).longValue();
+    /**
+     * Derive the price for a legacy payload, entirely in BigInteger (the scale
+     * is a power of ten that a token may make larger than long arithmetic can
+     * hold). The existing truncating division is preserved.
+     */
+    private BigInteger calc(BigInteger m, int decimals, BigInteger d) {
+        BigInteger price = m.multiply(BigInteger.TEN.pow(decimals)).divide(d);
+        if (!OrderLimits.isValid(price)) {
+            throw new InvalidOrderException("Derived price is outside 1 .. 2^256-1: " + price);
+        }
+        return price;
     }
 
     public void connectCancelOrder(Block block) throws BlockStoreException {

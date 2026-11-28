@@ -153,6 +153,132 @@ public class BlockStoreService {
 		this.reconcileMinIntervalMs = ms;
 	}
 
+	@FunctionalInterface
+	public interface BlockStoreAction {
+		void run() throws Exception;
+	}
+
+	/**
+	 * Run {@code action} in a database batch owned by this call unless an
+	 * enclosing batch already exists. A failure aborts the owned batch so a
+	 * partially applied unwind is not committed; an enclosing transaction is
+	 * left to its owner.
+	 */
+	public static void runInOwnedBatch(BlockStoreInterface store, BlockStoreAction action) throws Exception {
+		boolean ownBatch = !store.isDatabaseBatchWrite();
+		try {
+			if (ownBatch) {
+				store.beginDatabaseBatchWrite();
+			}
+			action.run();
+			if (ownBatch) {
+				store.commitDatabaseBatchWrite();
+				ownBatch = false;
+			}
+		} catch (Exception e) {
+			if (ownBatch) {
+				try {
+					store.abortDatabaseBatchWrite();
+				} catch (Exception abortFailure) {
+					log.warn("owned batch abort failed: {}", abortFailure.getMessage());
+				}
+			}
+			throw e;
+		} finally {
+			if (ownBatch) {
+				try {
+					store.defaultDatabaseBatchWrite();
+				} catch (Exception ignore) {
+				}
+			}
+		}
+	}
+
+	/**
+	 * A reorg attempt that unwound the old branch and then failed to reconnect
+	 * the winner. The caller must abort its transaction; the fields carry the
+	 * quarantine candidate (when the failure was a consensus invalidity rather
+	 * than a retryable missing dependency).
+	 */
+	public static final class ReorgAbortedException extends VerificationException {
+		private static final long serialVersionUID = 1L;
+		private final Sha256Hash rejected;
+
+		public ReorgAbortedException(Sha256Hash rejected) {
+			super("reorg reconnect failed after unwinding the old branch");
+			this.rejected = rejected;
+		}
+
+		public Sha256Hash rejected() {
+			return rejected;
+		}
+	}
+
+	/**
+	 * Adopt a reconciled branch with the production transaction contract.
+	 *
+	 * <p>Only the ORDER settlement chain needs the atomic wrapper: its unwind
+	 * clears order spends and trade/ticker rows in a way that must not survive a
+	 * failed reconnect. L0 keeps its historical (unowned) transaction boundary;
+	 * the caller's enclosing transaction, if any, remains the owner. A failed
+	 * reconnect is reported explicitly through
+	 * {@link ServiceVerifyReward.ReorgOutcome#reconnectFailed()} and aborts an
+	 * owned batch instead of committing the old branch's unwind.</p>
+	 */
+	public static ServiceVerifyReward.ReorgOutcome adoptBranchInOwnedBatch(BlockStoreInterface store,
+			NetworkParameters params, ServiceVerifyReward verifier, Block candidate,
+			List<BlockStoreInterface> prewarmWorkerStores) throws BlockStoreException, VerificationException {
+		if (params == null || !params.orderSettlementChain()) {
+			return verifier.handleNewBestChainAttempt(candidate, store, prewarmWorkerStores, false);
+		}
+		ServiceVerifyReward.ReorgOutcome[] outcome = new ServiceVerifyReward.ReorgOutcome[1];
+		boolean ownsBatch = !store.isDatabaseBatchWrite();
+		try {
+			runInOwnedBatch(store, () -> {
+				outcome[0] = verifier.handleNewBestChainAttempt(candidate, store, prewarmWorkerStores, true);
+				if (outcome[0] != null && outcome[0].reconnectFailed()) {
+					throw new ReorgAbortedException(outcome[0].rejected());
+				}
+			});
+		} catch (ReorgAbortedException e) {
+			throw e;
+		} catch (BlockStoreException | VerificationException e) {
+			throw e;
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			// runInOwnedBatch is generic over its action; the reorg itself only
+			// throws these two checked families.
+			throw new BlockStoreException(e);
+		}
+		if (ownsBatch && outcome[0] != null) {
+			// The owned batch has committed; only now is it safe to put the
+			// abandoned branch's transactions back into the mempool.
+			outcome[0].settle();
+		}
+		return outcome[0];
+	}
+
+	/**
+	 * Translate an ordered-batch reorg abort for the incoming-connect queue.
+	 * A retryable winner (no consensus-invalid block identified) must stay a
+	 * {@link MissingDependencyException} so {@code processChainConnected}
+	 * retains it; an identified invalid winner is quarantined and delivered as
+	 * a non-retryable verification failure so its queue row is dropped.
+	 */
+	static VerificationException reorgFailureForConnect(ReorgAbortedException e,
+			net.bigtai.server.service.GhostService ghost) {
+		if (e.rejected() != null) {
+			if (ghost != null) {
+				ghost.rejectBlock(e.rejected());
+			}
+			return new VerificationException(
+					"reorg reconnect failed for invalid block " + e.rejected(), e);
+		}
+		return new MissingDependencyException(
+				"reorg reconnect failed after unwind; keeping the winner queued for retry");
+	}
+
 	/** Gated entry used by {@link #updateChainConnected}; honors the interval. */
 	private void maybeReconcileParallelBranches(BlockStoreInterface store) {
 		if (reconcileMinIntervalMs <= 0) {
@@ -749,9 +875,14 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				return;
 			}
 			long connectStart = System.currentTimeMillis();
-			connectRewardBlock(block, solidityState, store);
+			ServiceVerifyReward.ReorgOutcome adoption = connectRewardBlock(block, solidityState, store);
 			long connectRewardMs = System.currentTimeMillis() - connectStart;
 			store.commitDatabaseBatchWrite();
+			if (adoption != null) {
+				// Mempool re-admission of the abandoned branch's transactions is
+				// deferred until the adoption is durable.
+				adoption.settle();
+			}
 			long commitMs = System.currentTimeMillis() - connectStart - connectRewardMs;
 			long totalMs = System.currentTimeMillis() - phaseStart;
 			if (totalMs > 1000) {
@@ -760,6 +891,13 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						verifyMs, solidifyMs, checkMs, totalMs - verifyMs - solidifyMs - checkMs,
 						connectRewardMs, commitMs, totalMs);
 			}
+		} catch (ReorgAbortedException e) {
+			// Roll back the unwind FIRST, then quarantine the identified invalid
+			// block. A retryable winner stays a MissingDependencyException so the
+			// queue keeps it; an invalid one becomes non-retryable and is dropped.
+			store.abortDatabaseBatchWrite();
+			cacheBlockService.evictBlock(block, store);
+			throw reorgFailureForConnect(e, ghostServiceProvider.getIfAvailable());
 		} catch (Exception e) {
 			store.abortDatabaseBatchWrite();
 			cacheBlockService.evictBlock(block, store);
@@ -828,6 +966,19 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 	public boolean addNonChain(Block block, boolean allowUnsolid, BlockStoreInterface blockStore,
 			boolean allowMissingPredecessor, boolean batch) throws BlockStoreException {
+		return addNonChain(block, allowUnsolid, blockStore, allowMissingPredecessor, batch, true);
+	}
+
+	/**
+	 * @param manageTransaction when false the caller already owns the database
+	 *            transaction and must commit it. Used by the order publication
+	 *            path, which has to commit the block together with its
+	 *            action-admission claim; committing here would release the
+	 *            claim-row lock and announce/persist the block before the claim
+	 *            is durable.
+	 */
+	public boolean addNonChain(Block block, boolean allowUnsolid, BlockStoreInterface blockStore,
+			boolean allowMissingPredecessor, boolean batch, boolean manageTransaction) throws BlockStoreException {
 	 	log.debug("addNonChain hash={}", block.getHashAsString());
 		// Layer scoping: only accept block types allowed on this chain. Every
 		// ingestion path (gossip, sync, batch, local save) reaches this method,
@@ -881,15 +1032,23 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 		// Accept the block
 		try {
-			blockStore.beginDatabaseBatchWrite();
+			if (manageTransaction) {
+				blockStore.beginDatabaseBatchWrite();
+			}
 			connect(block, solidityState, blockStore);
-			blockStore.commitDatabaseBatchWrite();
+			if (manageTransaction) {
+				blockStore.commitDatabaseBatchWrite();
+			}
 		} catch (Exception e) {
-			blockStore.abortDatabaseBatchWrite();
+			if (manageTransaction) {
+				blockStore.abortDatabaseBatchWrite();
+			}
 			cacheBlockService.evictBlock(block, blockStore);
 			throw e;
 		} finally {
-			blockStore.defaultDatabaseBatchWrite();
+			if (manageTransaction) {
+				blockStore.defaultDatabaseBatchWrite();
+			}
 		}
 		// Only a block whose FULL content check passed may skip re-verification
 		// at beacon connect. In particular, do NOT mark MissingCalculation:
@@ -906,12 +1065,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		return true;
 	}
 
-	private void connectRewardBlock(final Block block, SolidityState solidityState, BlockStoreInterface store)
-			throws BlockStoreException, VerificationException {
+	private ServiceVerifyReward.ReorgOutcome connectRewardBlock(final Block block, SolidityState solidityState,
+			BlockStoreInterface store) throws BlockStoreException, VerificationException {
 
 		if (solidityState.isFailState()) {
 			connect(block, solidityState, store);
-			return;
+			return null;
 		}
 		Block head = store.get(cacheBlockService.getMaxConfirmedReward(store).getBlockHash());
 		ServiceVerifyReward serviceVerifyReward = new ServiceVerifyReward(serverConfiguration, networkParameters,
@@ -933,6 +1092,13 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						block.getHash());
 			}
 			logConnectPhase("extendHead", block, cbStart);
+			// A slot/height supersession may have unconfirmed an old marker and
+			// deferred its transactions. If so, the caller settles after commit;
+			// an ordinary extension with no supersession returns null.
+			Runnable afterCommit = serviceVerifyReward.deferredMempoolAction(store);
+			return afterCommit == null ? null
+					: new ServiceVerifyReward.ReorgOutcome(null, ServiceVerifyReward.ReorgStatus.ADOPTED,
+							afterCommit);
 		} else {
 			// This block connects to somewhere other than the top of the best
 			// known chain. We treat these differently.
@@ -975,7 +1141,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 							store.getRewardChainLength(block.getHash()));
 					if (serviceVerifyReward.chainlengthGateRefuses(block, gateCl, store)) {
 						logConnectPhase("refusedSibling", block, cbStart);
-						return;
+						return null;
 					}
 				} catch (Exception e) {
 					log.debug("chainlength-gate short-circuit skipped: {}", e.getMessage());
@@ -985,11 +1151,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			long ghostStart = System.currentTimeMillis();
 			if (serviceVerifyReward.branchAwaitsMissingInput(block, store)) {
 				logConnectPhase("awaitingMissingInput", block, cbStart);
-				return;
+				return null;
 			}
 			if (initSyncSkipsNonLonger(incomingCl, tipCl)) {
 				logConnectPhase("initSyncSibling", block, cbStart);
-				return;
+				return null;
 			}
 			boolean haveNewBestChain = ghostWinsForkChoice(block, store);
 			logConnectPhase("connect+ghost", block, cbStart);
@@ -1107,7 +1273,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				log.info("fork branch: incoming cl={} < confirmed tip cl={} — saved unconfirmed, backward reorg refused",
 						incomingCl, tipCl);
 				logConnectPhase("connect+belowTip", block, cbStart);
-				return;
+				return null;
 			}
 			if (shorterBranch) {
 				// Won fork choice AND anchored on a known justified checkpoint:
@@ -1115,6 +1281,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				log.info("fork branch: adopting shorter justified canonical branch (incoming cl={} < tip cl={})",
 						incomingCl, tipCl);
 			}
+			boolean orderChain = networkParameters != null && networkParameters.orderSettlementChain();
+			ServiceVerifyReward.ReorgOutcome adoptionOutcome = null;
 			if (haveNewBestChain) {
 				log.info("Block is causing a re-organize");
 				// Open a few extra pooled connections so the reorg's beacon
@@ -1130,7 +1298,14 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					prewarmStores.clear();
 				}
 				try {
-					Sha256Hash rejectedBlock = serviceVerifyReward.handleNewBestChain(block, store, prewarmStores);
+					// Route the incoming ORDER beacon through the same
+					// outcome-aware adoption used by scheduled reconciliation.
+					// saveChainConnected owns the surrounding batch; a reconnect
+					// failure must propagate out of here so its catch aborts the
+					// old branch's unwind instead of committing it.
+					adoptionOutcome = adoptBranchInOwnedBatch(store,
+							networkParameters, serviceVerifyReward, block, prewarmStores);
+					Sha256Hash rejectedBlock = adoptionOutcome == null ? null : adoptionOutcome.rejected();
 					if (rejectedBlock != null) {
 						// The chosen winner failed reward verification and can never
 						// connect. Quarantine it so GHOST stops selecting it and a
@@ -1150,7 +1325,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						}
 					}
 				}
-				if (reconciled) {
+				boolean adoptedAfterUnwind = adoptionOutcome != null && adoptionOutcome.adopted();
+				// ORDER gates cleanup on a real adoption. L0 keeps its historical
+				// reconcile/connect checkpoint behaviour.
+				boolean cleanupAbandoned = orderChain ? (adoptedAfterUnwind && reconciled) : reconciled;
+				if (cleanupAbandoned) {
 					// The abandoned minority branch may carry cached/persisted
 					// checkpoints above the justified anchor. Drop only those —
 					// NOT everything down to genesis: a sweep from epoch 1 wiped
@@ -1183,7 +1362,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// justified checkpoint (material lead / fork-order adoption). Demote
 			// it now so validators stop voting from an off-chain source; the
 			// finalized anchor below it survives and is shared by both sides.
-			if (haveNewBestChain && casper != null) {
+			boolean repairCheckpoints = orderChain ? (adoptionOutcome != null && adoptionOutcome.adopted())
+					: haveNewBestChain;
+			if (repairCheckpoints && casper != null) {
 				try {
 					// The adopted chain may have changed WHICH sibling sits at
 					// an epoch boundary: re-root any checkpoint (including a
@@ -1195,7 +1376,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					log.debug("justified demotion after reorg failed: {}", e.getMessage());
 				}
 			}
-
+			return adoptionOutcome;
 		}
 	}
 
@@ -1439,15 +1620,53 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					log.debug("prewarm store open failed: {}", e.getMessage());
 					prewarmStores.clear();
 				}
+				// The scheduled caller does not hold a transaction. Without one,
+				// an ORDER unwind that clears spend records and then hits a
+				// missing cancellation dependency would abort the retry with
+				// those rows already committed. adoptBranchInOwnedBatch owns a
+				// batch only for the ORDER settlement chain so a failed unwind
+				// (or a winner that cannot reconnect) is rolled back atomically;
+				// an enclosing transaction (sync path) is left to its owner and
+				// L0 keeps its historical transaction boundary.
+				boolean orderChain = networkParameters != null && networkParameters.orderSettlementChain();
 				try {
-					Sha256Hash rejectedBlock = serviceVerifyReward.handleNewBestChain(candBlock, store,
-							prewarmStores);
+					ServiceVerifyReward.ReorgOutcome outcome = adoptBranchInOwnedBatch(store,
+							networkParameters, serviceVerifyReward, candBlock, prewarmStores);
+					if (orderChain) {
+						if (outcome == null || outcome.deferred()) {
+							// A missing parent / unsolid winner / veto unwound
+							// nothing. Do not run abandoned-branch checkpoint
+							// cleanup or claim an adoption; the current head is
+							// still authoritative.
+							log.debug("reconcile: adoption deferred for {}; keeping current head", candidate);
+							continue;
+						}
+						if (!outcome.adopted()) {
+							// ORDER throws out of the helper on a reconnect
+							// failure; this guards any future non-throwing path.
+							if (outcome.rejected() != null) {
+								ghost.rejectBlock(outcome.rejected());
+							}
+							log.warn("reconcile: reconnect failed for {}; keeping the current head", candidate);
+							continue;
+						}
+					}
+					Sha256Hash rejectedBlock = outcome == null ? null : outcome.rejected();
 					if (rejectedBlock != null) {
 						ghost.rejectBlock(rejectedBlock);
 						log.warn("reconcile: quarantined invalid block {} (reward reconnect failed); "
 								+ "trying next seed", rejectedBlock);
 						continue;
 					}
+				} catch (ReorgAbortedException e) {
+					// The owned batch was aborted by runInOwnedBatch, restoring
+					// the unwound order spends, ticker and confirmed head.
+					if (e.rejected() != null) {
+						ghost.rejectBlock(e.rejected());
+						log.warn("reconcile: quarantined invalid block {} (reward reconnect failed)",
+								e.rejected());
+					}
+					throw e;
 				} finally {
 					for (BlockStoreInterface s : prewarmStores) {
 						try {

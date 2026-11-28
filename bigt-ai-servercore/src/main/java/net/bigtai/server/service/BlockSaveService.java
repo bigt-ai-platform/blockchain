@@ -33,6 +33,7 @@ import net.bigtai.server.config.ServerConfiguration;
 import net.bigtai.server.data.BatchBlock;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.BlockStoreService;
+import net.bigtai.store.DurableAdmissionStore;
 
 /**
  * <p>
@@ -41,6 +42,152 @@ import net.bigtai.store.BlockStoreService;
  */
 @Service
 public class BlockSaveService {
+
+	/**
+	 * Block types whose transactions are independent actions carrying their own
+	 * beneficiary/funding. Packing several in one block makes the block-level
+	 * validator read only transaction zero while connect/confirm touches every
+	 * transaction, so each must be its own block. This includes prediction
+	 * contract events and ORDER open/cancel.
+	 */
+	private static final java.util.Set<BlockType> SINGLE_TRANSACTION_BATCH_TYPES = java.util.Set.of(
+			BlockType.BLOCKTYPE_STABLECOIN_POLICY,
+			BlockType.BLOCKTYPE_SECURITY_ACTION,
+			BlockType.BLOCKTYPE_SECURITY_CLAIM,
+			BlockType.BLOCKTYPE_CONTRACT_EVENT,
+			BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+			BlockType.BLOCKTYPE_ORDER_OPEN,
+			BlockType.BLOCKTYPE_ORDER_CANCEL);
+
+	static boolean requiresSingletonBatch(BlockType type) {
+		return SINGLE_TRANSACTION_BATCH_TYPES.contains(type);
+	}
+
+	/**
+	 * The persisted-row path is shared with L0. Only the L1 ORDER deployment
+	 * gets the new action splitting/retry behaviour; L0 keeps its historical
+	 * block composition.
+	 */
+	private static final java.util.Set<BlockType> PERSISTED_L1_ACTION_TYPES = java.util.Set.of(
+			BlockType.BLOCKTYPE_CONTRACT_EVENT,
+			BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+			BlockType.BLOCKTYPE_ORDER_OPEN,
+			BlockType.BLOCKTYPE_ORDER_CANCEL);
+
+	private boolean requiresPersistedSingleton(BlockType type) {
+		return networkParameters.orderSettlementChain() && PERSISTED_L1_ACTION_TYPES.contains(type);
+	}
+
+	/** Final publisher check: never publish an action another queue now owns. */
+	private boolean publisherOwns(Block block, BlockStoreInterface store, String owner) throws BlockStoreException {
+		if (!networkParameters.orderSettlementChain() || !(store instanceof DurableAdmissionStore durableStore)) {
+			return true;
+		}
+		for (Transaction tx : block.getTransactions()) {
+			if (!owner.equals(durableStore.getActionAdmissionOwner(tx.getHash()))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * True when every action transaction carries a PUBLISHED claim whose writing
+	 * block is confirmed: the action already reached the chain and its queue row
+	 * is only crash residue.
+	 */
+	private boolean alreadyPublished(Block action, BlockStoreInterface store) throws BlockStoreException {
+		if (!networkParameters.orderSettlementChain() || !(store instanceof DurableAdmissionStore durableStore)) {
+			return false;
+		}
+		for (Transaction tx : action.getTransactions()) {
+			if (!"PUBLISHED".equals(durableStore.getActionAdmissionOwner(tx.getHash()))) {
+				return false;
+			}
+			// Legacy claims recorded no publishing block; adopt it from the
+			// transaction status/output rows so confirmed residue is recognised
+			// (and can be dropped) instead of being retained forever.
+			durableStore.adoptPublishedBlockFromStatus(tx.getHash());
+			if (!durableStore.isActionPublishedConfirmed(tx.getHash())) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Publish an action block while holding its admission rows locked, so a
+	 * concurrent takeover cannot land between the ownership check and the write.
+	 *
+	 * <p>The block and its publication claims are committed together: the
+	 * block write must not commit its own transaction (that would release the
+	 * claim row locks before {@code markActionPublished}), and the block is
+	 * announced only after the claim commit. A crash between commit and
+	 * broadcast leaves both durable, so a retry can never publish a second
+	 * block while the first is already on disk.</p>
+	 */
+	private void saveOwnedBatchBlock(Block block, DurableAdmissionStore store, String owner) throws Exception {
+		boolean ownedAtEntry = !store.isDatabaseBatchWrite();
+		boolean ownBatch = ownedAtEntry;
+		boolean committed = false;
+		try {
+			if (ownBatch) {
+				store.beginDatabaseBatchWrite();
+			}
+			for (Transaction tx : block.getTransactions()) {
+				if (!store.assertActionAdmissionOwner(tx.getHash(), owner)) {
+					throw new IllegalStateException("publication ownership lost for " + tx.getHash());
+				}
+			}
+			// The caller owns the transaction: persist without an inner
+			// begin/commit and without announcing, so the claim update below
+			// commits atomically with the block.
+			saveBatchBlock(block, store, false, false);
+			for (Transaction tx : block.getTransactions()) {
+				if (!store.markActionPublished(tx.getHash(), owner, block.getHash())) {
+					throw new IllegalStateException("publication ownership lost after write for " + tx.getHash());
+				}
+			}
+			if (ownBatch) {
+				store.commitDatabaseBatchWrite();
+				ownBatch = false;
+				committed = true;
+			}
+		} catch (Exception e) {
+			if (ownBatch) {
+				try {
+					store.abortDatabaseBatchWrite();
+				} catch (Exception ignore) {
+				}
+				try {
+					cacheBlockService.evictBlock(block, store);
+				} catch (Exception ignore) {
+				}
+			}
+			throw e;
+		} finally {
+			if (ownBatch) {
+				try {
+					store.defaultDatabaseBatchWrite();
+				} catch (Exception ignore) {
+				}
+			}
+		}
+		// Announce only after OUR transaction committed the block and claim. A
+		// nested caller (none today) owns the commit and is responsible for
+		// announcing after it completes.
+		if (committed) {
+			try {
+				broadcastBlock(block);
+			} catch (RuntimeException e) {
+				logger.warn("published action block {} could not be broadcast: {}", block.getHashAsString(),
+						e.getMessage());
+			}
+		}
+	}
+
+	private record PendingAction(Block block, Sha256Hash sourceRow, boolean sourceSingleton) {
+	}
 
 	@Autowired
 	protected StoreService storeService;
@@ -151,6 +298,19 @@ public class BlockSaveService {
 	 *  AND cache operations.  Batch blocks are
 	 *  transient mempool dumps that don't need archival. */
 	public void saveBatchBlock(Block block, BlockStoreInterface store) throws Exception {
+		saveBatchBlock(block, store, true, true);
+	}
+
+	/**
+	 * @param manageTransaction false when the caller already owns the database
+	 *            transaction and will commit it together with its own writes
+	 *            (the publication-claim path). The inner
+	 *            begin/commit in {@code addNonChain} must then be skipped.
+	 * @param announce false to defer {@code broadcastBlock} until after the
+	 *            publication claim has committed.
+	 */
+	protected void saveBatchBlock(Block block, BlockStoreInterface store, boolean manageTransaction, boolean announce)
+			throws Exception {
 		// Guard against stale in-memory tx hash caches: mempool tx objects can
 		// carry a hash computed before later field changes. The merkle root is
 		// written from the cached leaves while a syncing peer recomputes them
@@ -162,7 +322,7 @@ public class BlockSaveService {
 		store.setBatchDurability(true);
 		try (AutoCloseable cacheFlag = net.bigtai.store.DatabaseFullBlockStoreBase.skipCacheForBatch();
 		     AutoCloseable copyFlag = net.bigtai.store.DatabaseFullBlockStoreBase.usePgCopyForBatch()) {
-			blockgraph.addNonChain(block, true, store, true, true);
+			blockgraph.addNonChain(block, true, store, true, true, manageTransaction);
 		}
 		store.setBatchDurability(false);
 		// Do NOT mark the block validated here unconditionally: addNonChain
@@ -176,7 +336,9 @@ public class BlockSaveService {
 		markStatus(block, net.bigtai.server.data.TransactionStatus.BATCHED, store);
 		notifyCrosstangle(block, store);
 		notifyChainDerived(block, store);
-		broadcastBlock(block);
+		if (announce) {
+			broadcastBlock(block);
+		}
 	}
 
 	/** Applies chain-derived state (validator deposits, slashing, exits, ...) when a block is saved. */
@@ -214,7 +376,7 @@ public class BlockSaveService {
 		}
 	}
 
-	private void accumulateBlockFees(Block block, BlockStoreInterface store) throws Exception {
+	void accumulateBlockFees(Block block, BlockStoreInterface store) throws Exception {
 		if (block.getTransactions() == null) return;
 
 		String chainId = networkParameters.getChainId();
@@ -267,6 +429,9 @@ public class BlockSaveService {
 				}
 			}
 			java.math.BigInteger surplus = txIn.subtract(txOut);
+			// A BIG-denominated contract event deposits its declared offer as
+			// contract collateral; only the remainder is fee revenue.
+			surplus = surplus.subtract(declaredBigOffer(tx, store));
 			if (surplus.compareTo(java.math.BigInteger.ZERO) > 0) {
 				feeSurplus = feeSurplus.add(surplus);
 			}
@@ -280,6 +445,73 @@ public class BlockSaveService {
 				: new java.math.BigInteger(existing);
 		java.math.BigInteger updated = current.add(feeSurplus);
 		store.savePosState("fee", chainId, updated.toByteArray());
+	}
+
+	private java.math.BigInteger declaredBigOffer(Transaction tx, BlockStoreInterface store) {
+		// Only the L1 order chain treats a declared offer as escrow rather than
+		// fee. L0's fee accounting (and its settlement results) must not change.
+		if (!networkParameters.orderSettlementChain() || tx.getData() == null) {
+			return java.math.BigInteger.ZERO;
+		}
+		try {
+			String className = tx.getDataClassName();
+			if ("ContractEventInfo".equals(className)) {
+				// Prediction settlement only separates the fee from BIG
+				// collateral under the hardened rule. Below activation the
+				// executor treats the verified net burn as collateral, so
+				// subtracting the declaration here would book the same value
+				// twice (collateral + fee). Keep the historical fee result.
+				if (!hardenedPredictionFeeRule(store)) {
+					return java.math.BigInteger.ZERO;
+				}
+				net.bigtai.core.ContractEventInfo info = new net.bigtai.core.ContractEventInfo()
+						.parseChecked(tx.getData());
+				if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(info.getOfferTokenid())
+						&& info.getOfferValue() != null && info.getOfferValue().signum() > 0) {
+					return info.getOfferValue();
+				}
+			} else if ("OrderOpen".equals(className)) {
+				// A funded order escrows its offer for the matcher: the net burn
+				// is escrow + fee, and only the fee is revenue. Replaying a
+				// pre-activation block must keep its historical whole-burn fee,
+				// so the escrow split only applies once hardening is active.
+				if (!hardenedPredictionFeeRule(store)) {
+					return java.math.BigInteger.ZERO;
+				}
+				net.bigtai.core.OrderOpenInfo info = new net.bigtai.core.OrderOpenInfo()
+						.parseChecked(tx.getData());
+				if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(info.getOfferTokenid())
+						&& info.getOfferValue() != null && info.getOfferValue().signum() > 0) {
+					return info.getOfferValue();
+				}
+			}
+		} catch (Exception ignore) {
+			// Malformed actions are rejected by their handler; fee accounting
+			// must not guess a collateral/escrow amount.
+		}
+		return java.math.BigInteger.ZERO;
+	}
+
+	/**
+	 * Whether the hardened fee accounting applies at the next settlement
+	 * height. The prediction executor splits an attached BIG fee from the
+	 * declared collateral; the order escrow split activates at the same height.
+	 * Mirrors the executor's beacon chainlength rule so fee accounting and
+	 * settlement use the same split.
+	 */
+	private boolean hardenedPredictionFeeRule(BlockStoreInterface store) {
+		try {
+			long nextChainlength = 0;
+			if (store != null) {
+				net.bigtai.core.TXReward head = store.getMaxConfirmedReward();
+				if (head != null) {
+					nextChainlength = Math.max(0, head.getChainLength() + 1);
+				}
+			}
+			return networkParameters.isHardeningActive(nextChainlength);
+		} catch (Exception unavailable) {
+			return networkParameters.isHardeningActive(0);
+		}
 	}
 
 	public void broadcastBlock(Block block) {
@@ -367,6 +599,7 @@ public class BlockSaveService {
 			// never recorded on L0. The fail-closed validation in
 			// addNonChain/saveBatchBlock then applies to this path too.
 			Block crosstangle = null;
+			List<PendingAction> actionBlocks = new ArrayList<>();
 			for (BatchBlock batchBlock : batchBlocks) {
 				byte[] payloadBytes = batchBlock.getBlock();
 				Block putBlock = this.networkParameters.getDefaultSerializer().makeBlock(payloadBytes);
@@ -378,6 +611,16 @@ public class BlockSaveService {
 							crosstangle.setBlockType(net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE);
 						}
 						crosstangle.addTransaction(transaction);
+					} else if (requiresPersistedSingleton(putBlock.getBlockType())) {
+						// Persisted rows carry the original action type. Never fold
+						// them into the TRANSFER prototype: the receive-side shape
+						// checks then see the right type and each beneficiary keeps
+						// its own funding/action.
+						Block action = cacheBlockPrototypeService.getBlockPrototype(store);
+						action.setBlockType(putBlock.getBlockType());
+						action.addTransaction(transaction);
+						actionBlocks.add(new PendingAction(action, batchBlock.getHash(),
+								putBlock.getTransactions().size() == 1));
 					} else {
 						block.addTransaction(transaction);
 					}
@@ -396,16 +639,79 @@ public class BlockSaveService {
 							crosstangle.getHashAsString(), e.getMessage());
 				}
 			}
+			java.util.Set<Sha256Hash> retainSourceRows = new java.util.HashSet<>();
+			for (PendingAction pending : actionBlocks) {
+				Block action = pending.block();
+				try {
+					DurableAdmissionStore durableStore =
+							store instanceof DurableAdmissionStore durable ? durable : null;
+					if (durableStore != null && networkParameters.orderSettlementChain()) {
+						if (alreadyPublished(action, durableStore)) {
+							// A crash between publication and deletion left the
+							// queue row behind for an action that is already on
+							// the confirmed chain. Re-publishing it would be a
+							// duplicate; retaining it would keep the row forever.
+							logger.info("Dropping queue row for already-published action {}",
+									action.getHashAsString());
+							continue;
+						}
+						for (Transaction tx : action.getTransactions()) {
+							String owner = durableStore.getActionAdmissionOwner(tx.getHash());
+							if (owner == null) {
+								// Upgrade path: pre-admission-table rows have no
+								// claim. Adopt them as durable on first consumption.
+								durableStore.claimActionAdmission(tx.getHash(), "DURABLE");
+							} else if ("PUBLISHED".equals(owner) || "DROPPED".equals(owner)) {
+								// Published by a block that never confirmed (the
+								// process died, or a reorg dropped it). An
+								// unconfirmation marks the claim DROPPED so an
+								// inputless action is retryable immediately;
+								// PUBLISHED needs recorded invalidation evidence.
+								MempoolService.claimAction(durableStore, tx.getHash(), "DURABLE");
+							}
+						}
+					}
+					if (!publisherOwns(action, store, "DURABLE")) {
+						logger.warn("Batch action {} lost publication ownership; retaining row", action.getHashAsString());
+						retainSourceRows.add(pending.sourceRow());
+						continue;
+					}
+					if (durableStore != null) {
+						saveOwnedBatchBlock(action, durableStore, "DURABLE");
+					} else {
+						saveBatchBlock(action, store);
+					}
+					markStatus(action, net.bigtai.server.data.TransactionStatus.IN_BLOCK, store);
+				} catch (Exception e) {
+					logger.warn("Batch action save failed, retaining tx in batch queue ({}): {}",
+							action.getHashAsString(), e.getMessage());
+					if (pending.sourceSingleton()) {
+						// Reconstruction can be byte-identical to the source row;
+						// deleting it after the duplicate-tolerant insert would
+						// lose the action. Retain the original row.
+						retainSourceRows.add(pending.sourceRow());
+					} else {
+						// A multi-action legacy row is replaced by the outstanding
+						// single-action block; its successful siblings are already
+						// saved.
+						store.insertBatchBlock(action);
+					}
+				}
+			}
 			if (block.getTransactions().isEmpty()) {
 				for (BatchBlock batchBlock : batchBlocks) {
-					store.deleteBatchBlock(batchBlock.getHash());
+					if (!retainSourceRows.contains(batchBlock.getHash())) {
+						store.deleteBatchBlock(batchBlock.getHash());
+					}
 				}
 				return;
 			}
 			saveBlock(block, store);
 			markStatus(block, net.bigtai.server.data.TransactionStatus.IN_BLOCK, store);
 			for (BatchBlock batchBlock : batchBlocks) {
-				store.deleteBatchBlock(batchBlock.getHash());
+				if (!retainSourceRows.contains(batchBlock.getHash())) {
+					store.deleteBatchBlock(batchBlock.getHash());
+				}
 			}
 		} finally {
 			store.close();
@@ -426,19 +732,18 @@ public class BlockSaveService {
 			int window = 0;
 			for (Map.Entry<BlockType, List<Transaction>> typed : txnsByType.entrySet()) {
 				List<Transaction> txns = typed.getValue();
-				if (typed.getKey() == BlockType.BLOCKTYPE_STABLECOIN_POLICY
-						|| typed.getKey() == BlockType.BLOCKTYPE_SECURITY_ACTION
-						|| typed.getKey() == BlockType.BLOCKTYPE_SECURITY_CLAIM) {
-					// Stablecoin policy and typed security blocks are
-					// authority/holder-signed messages carrying exactly one
-					// transaction (the handler rejects any other shape). Packing
-					// several into one batch would reject the whole block, so save
-					// each on its own.
+				if (requiresSingletonBatch(typed.getKey())) {
+					// These blocks carry one independent action/tx (their
+					// handlers reject any other shape). Packing several into one
+					// batch would reject the whole block; worse, a block-level
+					// validator that reads tx zero while connect/fill touches
+					// every tx would credit/spend the wrong party. Save each on
+					// its own.
 					for (Transaction tx : txns) {
 						try {
 							totalBatched += batchTransactionGroup(List.of(tx));
 						} catch (Exception e) {
-							logger.warn("Stablecoin policy block save failed, requeueing tx {}",
+							logger.warn("Single-transaction batch save failed, requeueing tx {}",
 									tx.getHash(), e);
 							mempoolService.requeue(List.of(tx));
 						}
@@ -545,7 +850,7 @@ public class BlockSaveService {
 		return "";
 	}
 
-	private int batchTransactionGroup(List<Transaction> txns) throws Exception {
+	protected int batchTransactionGroup(List<Transaction> txns) throws Exception {
 		// BYTE-SAFE grouping: a batch block of batch.txPerBlock PQ-signed
 		// transactions is 20-48 MB — over MAX_DEFAULT_BLOCK_SIZE (20 MB), so
 		// peers reject it with LargerThanMaxBlockSize and it NEVER syncs: its
@@ -562,7 +867,16 @@ public class BlockSaveService {
 					block.addTransaction(tx);
 				}
 				setBlockTypeFromTransactions(block);
-				saveBatchBlock(block, store);
+				if (requiresSingletonBatch(block.getBlockType())
+						&& networkParameters.orderSettlementChain()
+						&& store instanceof DurableAdmissionStore durableStore) {
+					if (!publisherOwns(block, durableStore, "MICRO")) {
+						return 0;
+					}
+					saveOwnedBatchBlock(block, durableStore, "MICRO");
+				} else {
+					saveBatchBlock(block, store);
+				}
 			} finally {
 				store.close();
 			}
@@ -594,7 +908,16 @@ public class BlockSaveService {
 								b.addTransaction(tx);
 							}
 							setBlockTypeFromTransactions(b);
-							saveBatchBlock(b, s);
+							if (requiresSingletonBatch(b.getBlockType())
+									&& networkParameters.orderSettlementChain()
+									&& s instanceof DurableAdmissionStore durableStore) {
+								if (!publisherOwns(b, durableStore, "MICRO")) {
+									return;
+								}
+								saveOwnedBatchBlock(b, durableStore, "MICRO");
+							} else {
+								saveBatchBlock(b, s);
+							}
 						} catch (Exception e) {
 							throw new RuntimeException(e);
 						}

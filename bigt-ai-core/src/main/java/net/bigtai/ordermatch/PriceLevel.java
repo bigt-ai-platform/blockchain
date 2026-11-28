@@ -4,6 +4,7 @@
  *******************************************************************************/
 package net.bigtai.ordermatch;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 
 import net.bigtai.core.Side;
@@ -12,11 +13,12 @@ public class PriceLevel {
 
     private Side side;
 
-    private long price;
+    /** Price in scaled base units: a rate, BigInteger like the amounts, ordered by value. */
+    private BigInteger price;
 
     private ArrayList<Order> orders;
 
-    public PriceLevel(Side side, long price) {
+    public PriceLevel(Side side, BigInteger price) {
         this.side   = side;
         this.price  = price;
         this.orders = new ArrayList<>();
@@ -26,7 +28,7 @@ public class PriceLevel {
         return side;
     }
 
-    public long getPrice() {
+    public BigInteger getPrice() {
         return price;
     }
 
@@ -34,7 +36,7 @@ public class PriceLevel {
         return orders.isEmpty();
     }
 
-    public Order add(String orderId, long size) {
+    public Order add(String orderId, BigInteger size) {
         Order order = new Order(this, orderId, size);
 
         orders.add(order);
@@ -42,24 +44,45 @@ public class PriceLevel {
         return order;
     }
 
-    public long match(String orderId, Side side, long quantity, OrderBookListener listener) {
-        while (quantity > 0 && !orders.isEmpty()) {
-            Order order = orders.get(0);
+    public BigInteger match(String orderId, Side side, BigInteger quantity, OrderBookListener listener) {
+        return match(orderId, side, quantity, listener, null);
+    }
 
-            long orderQuantity = order.getRemainingQuantity();
+    /**
+     * Match the incoming quantity against this price level.
+     *
+     * <p>When a {@link FillPolicy} rejects a candidate fill, the resting order
+     * is left untouched and the walk moves to the next order at this level: a
+     * fill that rounds the base leg to zero must not consume the resting
+     * quantity, or a later order that could pay for a larger lot would find it
+     * already gone. A rejected order stays in the book for the next incoming
+     * order.</p>
+     */
+    public BigInteger match(String orderId, Side side, BigInteger quantity, OrderBookListener listener,
+            FillPolicy fillPolicy) {
+        int index = 0;
+        while (quantity.signum() > 0 && index < orders.size()) {
+            Order order = orders.get(index);
 
-            if (orderQuantity > quantity) {
+            BigInteger orderQuantity = order.getRemainingQuantity();
+            BigInteger fill = orderQuantity.min(quantity);
+            if (fillPolicy != null && !fillPolicy.payable(price, fill)) {
+                index++;
+                continue;
+            }
+
+            if (orderQuantity.compareTo(quantity) > 0) {
                 order.reduce(quantity);
 
                 listener.match(order.getId(), orderId, side, price, quantity, order.getRemainingQuantity());
 
-                quantity = 0;
+                quantity = BigInteger.ZERO;
             } else {
-                orders.remove(0);
+                orders.remove(index);
 
-                listener.match(order.getId(), orderId, side, price, orderQuantity, 0);
+                listener.match(order.getId(), orderId, side, price, orderQuantity, BigInteger.ZERO);
 
-                quantity -= orderQuantity;
+                quantity = quantity.subtract(orderQuantity);
             }
         }
 

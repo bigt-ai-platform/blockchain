@@ -353,6 +353,39 @@ public class SocialFundTool {
         System.out.println("BURN_TXID=" + tx.getHashAsString() + " SAT=" + src.getValue().getValue());
     }
 
+    /**
+     * Wait until {@code pubkeyHex} holds {@code sat} BIG on {@code url}, without
+     * staking. Used by the ORDER reset init-setup: it proves the L0 peg-in was
+     * minted on the fresh L1 before the operator stakes the validators.
+     */
+    private void waitmint(String url, String pubkeyHex, BigInteger sat, int timeoutSec) throws Exception {
+        ObjectMapper m = Json.jsonmapper();
+        String base = url.replaceAll("/+$", "") + "/";
+        String hashHex = Utils.HEX.encode(Utils.sha256hash160(Utils.HEX.decode(pubkeyHex)));
+        System.out.println("WAITMINT pubkeyHash=" + hashHex + " sat=" + sat + " on " + base);
+        long deadline = System.currentTimeMillis() + Math.max(1, timeoutSec) * 1000L;
+        while (System.currentTimeMillis() < deadline) {
+            byte[] resp = OkHttp3Util.postString(base + "getBalances", m.writeValueAsString(List.of(hashHex)));
+            GetBalancesResponse bal = m.readValue(resp, GetBalancesResponse.class);
+            BigInteger total = BigInteger.ZERO;
+            for (UTXO x : bal.getOutputs()) {
+                if (x == null || x.getValue() == null || x.isSpent() || !x.isConfirmed()) continue;
+                if (java.util.Arrays.equals(x.getValue().getTokenid(), NetworkParameters.BIGT_AI_TOKENID)) {
+                    total = total.add(x.getValue().getValue());
+                }
+            }
+            System.out.println("  balance_sat=" + total);
+            if (total.compareTo(sat) >= 0) {
+                System.out.println("MINTED_SAT=" + total);
+                return;
+            }
+            Thread.sleep(4000);
+        }
+        System.err.println("ABORT: " + hashHex + " never reached " + sat + " sat on " + base
+                + " within " + timeoutSec + "s — check bridge.active + vault pubkey + anchor.l0Url on the ORDER nodes");
+        System.exit(3);
+    }
+
     /** Wait for `pubkeyHex` to hold >= sat on `url`, then stakeDeposit + activateValidator. */
     private void stakenode(String url, String pubkeyHex, BigInteger sat) throws Exception {
         ObjectMapper m = Json.jsonmapper();
@@ -491,6 +524,7 @@ public class SocialFundTool {
             System.err.println("  preflight/split/pegin/stake: <sat>");
             System.err.println("  give:  <toBase58> <sat>");
             System.err.println("  stakenode: <url> <pubkeyHex> <sat>");
+            System.err.println("  waitmint: <url> <pubkeyHex> <sat> [timeoutSec]");
             System.err.println("  burn: <url> <blockHash> <index> <memo>");
             System.exit(1);
         }
@@ -504,6 +538,8 @@ public class SocialFundTool {
             case "pegin": t.pegin(new BigInteger(args[2])); break;
             case "give": t.give(args[2], new BigInteger(args[3])); break;
             case "stakenode": t.stakenode(args[2], args[3], new BigInteger(args[4])); break;
+            case "waitmint": t.waitmint(args[2], args[3], new BigInteger(args[4]),
+                    args.length > 5 ? Integer.parseInt(args[5]) : 1800); break;
             case "stake": t.stake(new BigInteger(args[2])); break;
             case "burn": t.burn(args[2], args[3], Integer.parseInt(args[4]), args[5]); break;
             default:

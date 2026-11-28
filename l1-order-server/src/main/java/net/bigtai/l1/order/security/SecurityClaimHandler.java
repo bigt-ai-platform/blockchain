@@ -2,7 +2,6 @@ package net.bigtai.l1.order.security;
 
 import java.math.BigInteger;
 import java.util.List;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,6 +24,8 @@ import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
 import net.bigtai.server.service.base.handler.SolidityContext;
+import net.bigtai.server.stablecoin.StablecoinPolicySupport;
+import net.bigtai.server.stablecoin.StablecoinTransferHandler;
 
 /**
  * Consensus handler for {@code BLOCKTYPE_SECURITY_CLAIM}.
@@ -61,6 +62,11 @@ public class SecurityClaimHandler implements BlockTypeHandler {
                 && !SecurityActivation.isActive(ctx.base().getNetworkParameters(), ctx.chainlength())) {
             return SolidityState.getFailState();
         }
+        // Hardened settlement rules bind only at/above the chain's hardening
+        // chainlength, so replays and a mixed-version rollout keep computing the
+        // original result below it.
+        final boolean hardening = withStore && ctx.base() != null
+                && ctx.base().getNetworkParameters().isHardeningActive(ctx.chainlength());
         Block block = ctx.block();
         Transaction tx = SecurityActionSupport.onlyTransaction(block);
         if (tx == null || tx.getData() == null
@@ -78,7 +84,7 @@ public class SecurityClaimHandler implements BlockTypeHandler {
         if (claimType == null || claim.getActionId() == null || claim.getActionId().isEmpty()
                 || !SecurityActionSupport.isHex32(claim.getAddressHash())
                 || claim.getAmount() == null || claim.getAmount().signum() <= 0
-                || (!vote && (claim.getPayoutAmount() == null || claim.getPayoutAmount().signum() <= 0))
+                || (!hardening && !vote && (claim.getPayoutAmount() == null || claim.getPayoutAmount().signum() <= 0))
                 || claim.getProof() == null) {
             return SolidityState.getFailState();
         }
@@ -130,26 +136,42 @@ public class SecurityClaimHandler implements BlockTypeHandler {
         if (!spendsEntitledAddress(tx, claim.getAddressHash(), ctx)) {
             return SolidityState.getFailState();
         }
-        if (!vote && !paysEntitledAddress(tx, claim, ctx)) {
+        if (!vote && !paysEntitledAddress(tx, claim, ctx, hardening)) {
+            return SolidityState.getFailState();
+        }
+        // A claim is a value movement like any transfer. The whole-transaction
+        // check covers every input owner and every policy-controlled output —
+        // not just the first qualifying entitlement output — and applies to
+        // vote claims too (they still spend).
+        if (hardening && !StablecoinTransferHandler.isTransactionEligibleAt(tx, ctx.store(),
+                ctx.base().getNetworkParameters(), ctx.chainlength() - StablecoinPolicySupport.policyDelay())) {
             return SolidityState.getFailState();
         }
         return SolidityState.getSuccessState();
     }
 
     /**
-     * A claim must actually pay the entitlement to the entitled address. The
-     * payout is a normal UTXO output from a claim/issuer vault; the standard
-     * value-conservation checks still apply to the transaction.
+     * A claim must actually pay the entitlement to the entitled address.
+     *
+     * <p>Hardened mode compares the output with the Merkle-proven
+     * {@code claim.amount}, not the self-declared {@code payoutAmount}: paying
+     * less used to consume the nullifier for a short payment even though
+     * ordinary UTXO value conservation still held. Below the hardening height
+     * the original {@code payoutAmount} comparison is preserved.</p>
      */
-    private boolean paysEntitledAddress(Transaction tx, SecurityClaimInfo claim, SolidityContext ctx) {
-        if (claim.getPayoutTokenId() == null || claim.getPayoutTokenId().isEmpty()
-                || claim.getPayoutAmount() == null || claim.getPayoutAmount().signum() <= 0) {
+    private boolean paysEntitledAddress(Transaction tx, SecurityClaimInfo claim, SolidityContext ctx,
+            boolean hardening) {
+        if (claim.getPayoutTokenId() == null || claim.getPayoutTokenId().isEmpty()) {
+            return false;
+        }
+        BigInteger required = hardening ? claim.getAmount() : claim.getPayoutAmount();
+        if (required == null || required.signum() <= 0) {
             return false;
         }
         for (TransactionOutput out : tx.getOutputs()) {
             if (out.getValue() == null
                     || !claim.getPayoutTokenId().equals(out.getValue().getTokenHex())
-                    || out.getValue().getValue().compareTo(claim.getPayoutAmount()) < 0) {
+                    || out.getValue().getValue().compareTo(required) < 0) {
                 continue;
             }
             try {

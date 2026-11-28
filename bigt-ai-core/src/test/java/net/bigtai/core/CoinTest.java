@@ -112,15 +112,16 @@ public class CoinTest {
     public void testOrder() {
         MonetaryFormat mf = MonetaryFormat.FIAT.noCode();
         OrderRecord orderRecord = new OrderRecord();
-        orderRecord.setOfferValue(48);
-        orderRecord.setTargetValue(24);
+        orderRecord.setOfferValue(java.math.BigInteger.valueOf(48));
+        orderRecord.setTargetValue(java.math.BigInteger.valueOf(24));
         orderRecord.setOfferTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
         // "SELL"
         Token t = new Token();
         t.setDecimals(2);
-        assertEquals("0.48", mf.format(orderRecord.getOfferValue(), t.getDecimals()));
-        assertEquals("0.00005", mf.format(
-                orderRecord.getTargetValue() * LongMath.pow(10, t.getDecimals()) / orderRecord.getOfferValue()));
+        assertEquals("0.48", mf.format(orderRecord.getOfferValue().longValueExact(), t.getDecimals()));
+        assertEquals("0.00005", mf.format(orderRecord.getTargetValue()
+                .multiply(java.math.BigInteger.valueOf(LongMath.pow(10, t.getDecimals())))
+                .divide(orderRecord.getOfferValue()).longValueExact()));
     }
     }
 

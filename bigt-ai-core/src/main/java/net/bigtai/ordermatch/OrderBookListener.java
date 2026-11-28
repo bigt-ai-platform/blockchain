@@ -4,10 +4,15 @@
  *******************************************************************************/
 package net.bigtai.ordermatch;
 
+import java.math.BigInteger;
+
 import net.bigtai.core.Side;
 
 /**
  * The interface for outbound events from an order book.
+ *
+ * <p>Quantities are money and the price is a scaled rate: both are
+ * {@link BigInteger}, so neither an amount nor a price is narrowed to 64 bits.</p>
  */
 public interface OrderBookListener {
 
@@ -23,7 +28,7 @@ public interface OrderBookListener {
      * @param remainingQuantity the remaining quantity of the resting order
      */
     void match(String restingOrderId, String incomingOrderId, Side incomingSide,
-            long price, long executedQuantity, long remainingQuantity);
+            BigInteger price, BigInteger executedQuantity, BigInteger remainingQuantity);
 
     /**
      * Add an order to the order book.
@@ -33,7 +38,7 @@ public interface OrderBookListener {
      * @param price the limit price
      * @param size the size
      */
-    void add(String orderId, Side side, long price, long size);
+    void add(String orderId, Side side, BigInteger price, BigInteger size);
 
     /**
      * Cancel a quantity of an order.
@@ -42,6 +47,6 @@ public interface OrderBookListener {
      * @param canceledQuantity the canceled quantity
      * @param remainingQuantity the remaining quantity
      */
-    void cancel(String orderId, long canceledQuantity, long remainingQuantity);
+    void cancel(String orderId, BigInteger canceledQuantity, BigInteger remainingQuantity);
 
 }

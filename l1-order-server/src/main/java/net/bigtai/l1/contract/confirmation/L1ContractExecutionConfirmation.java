@@ -1,6 +1,7 @@
 package net.bigtai.l1.contract.confirmation;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,7 @@ import org.slf4j.LoggerFactory;
 
 import net.bigtai.l1.contract.store.ContractBlockStore;
 import net.bigtai.core.Block;
+import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.ContractEventCancelInfo;
 import net.bigtai.core.ContractEventInfo;
@@ -28,11 +30,14 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.core.ConflictCandidate;
 import net.bigtai.l1.contract.data.Contractresult;
+import net.bigtai.l1.contract.handler.ContractConnectHelper;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.ServiceBaseConnect;
+import net.bigtai.server.service.base.SettlementReferences;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.server.service.base.handler.ContractExecutionExtension;
 import net.bigtai.l1.contract.executor.ContractExecutorRegistry;
+import net.bigtai.l1.prediction.contract.PredictionContractExecutor;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -184,21 +189,44 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
 
     private void confirmPredictionExecution(ServiceBaseConfirmation base, BlockWrap blockWrap, boolean confirmation,
             BlockStoreInterface store) {
+        if (!confirmation) {
+            rollbackPredictionExecution(base, blockWrap, store);
+            return;
+        }
         try {
-            if (!confirmation) return;
             RewardInfo rewardInfo = new RewardInfo()
                     .parseChecked(blockWrap.getBlock().getTransactions().get(0).getData());
             ServiceBaseConnect serviceBase = base.newServiceBaseConnect();
+            long chainlength = PredictionContractExecutor.beaconChainlength(blockWrap.getBlock(), store);
+            // Prediction must use the beacon's ACCEPTED set. Reading the full
+            // reference list could execute an event the selector deferred for
+            // pending funding, or re-confirm an already-confirmed event and
+            // overwrite the height that proves its funding.
+            Set<Sha256Hash> accepted = base.settlementReferences(blockWrap.getBlockHash(), store);
+            if (accepted == null) {
+                accepted = new TreeSet<>(SettlementReferences.select(rewardInfo.getBlocks(), store, chainlength));
+            }
             Set<Sha256Hash> referencedBlocks = new TreeSet<>();
             for (Sha256Hash h : rewardInfo.getBlocks()) {
+                if (!accepted.contains(h)) continue;
                 Block b = base.getBlock(h, store);
                 if (b == null) continue;
                 if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT
                         || b.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
+                    BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(h);
+                    if (evaluation == null || evaluation.getSolid() < 0) {
+                        // Vetoed (or unreadable) event: it may not execute.
+                        continue;
+                    }
+                    if (evaluation.isConfirmed()) {
+                        // Historical reward reference: its height must stay.
+                        continue;
+                    }
                     referencedBlocks.add(h);
                 }
             }
             if (referencedBlocks.isEmpty()) return;
+            final Set<Sha256Hash> acceptedSet = accepted;
             Map<String, Set<Sha256Hash>> byContract = new TreeMap<>();
             for (Sha256Hash h : referencedBlocks) {
                 Block b = base.getBlock(h, store);
@@ -210,7 +238,11 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     ContractEventCancelInfo cancel = new ContractEventCancelInfo()
                             .parseChecked(b.getTransactions().get(0).getData());
                     Block event = base.getBlock(cancel.getBlockHash(), store);
-                    if (event != null && event.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
+                    if (event == null) {
+                        throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                                "prediction confirmation missing cancellation target " + cancel.getBlockHash());
+                    }
+                    if (event.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
                         contractid = new ContractEventInfo()
                                 .parseChecked(event.getTransactions().get(0).getData()).getContractTokenid();
                     }
@@ -218,12 +250,32 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 if (contractid == null) continue;
                 byContract.computeIfAbsent(contractid, k -> new TreeSet<>()).add(h);
             }
-            long chainlength = blockWrap.getBlockEvaluation().getChainlength();
+            // Phase 1: reject unsupported markets before any settlement is
+            // computed, then execute every supported contract without touching
+            // the store. Only a DETERMINISTIC unsupported (IllegalStateException)
+            // is skipped; a store read failure propagates — it must never be
+            // mistaken for a market verdict.
+            List<PendingPrediction> pending = new ArrayList<>();
             for (Map.Entry<String, Set<Sha256Hash>> e : byContract.entrySet()) {
                 String contractid = e.getKey();
                 Token contract = store.getTokenID(contractid).get(0);
                 String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
                 if (classname == null || ContractExecutorRegistry.getExact(classname).isEmpty()) continue;
+                if (PredictionContractExecutor.CLASSNAME.equals(classname)) {
+                    try {
+                        PredictionContractExecutor.validateMarket(store, base.getNetworkParameters(), contractid,
+                                chainlength);
+                    } catch (BlockStoreException readFailure) {
+                        throw new RuntimeException(readFailure);
+                    } catch (RuntimeException unsupported) {
+                        // Unsupported market: its events are vetoed by the
+                        // event pre-confirm, so no spend is recorded for it and
+                        // refusing to settle it cannot lose funds.
+                        logger.warn("prediction contract {} rejected before execution: {}", contractid,
+                                unsupported.getMessage());
+                        continue;
+                    }
+                }
                 Contractresult lastConfirmed = ContractBlockStore.of(store).getMaxConfirmedContractresult(contractid);
                 Contractresult prev = lastConfirmed == null ? Contractresult.firstContractresult() : lastConfirmed;
                 ContractExecutionResult result = ContractExecutorRegistry.getExact(classname)
@@ -238,30 +290,218 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                         })
                         .orElse(null);
                 if (result == null) continue;
-                for (Sha256Hash ref : result.getReferencedBlocks()) {
-                    Block refBlock = base.getBlock(ref, store);
-                    confirmContractEventTransaction(base, refBlock, true, chainlength, store);
-                }
-                Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), contractid);
-                ContractBlockStore.of(store).insertContractResult(result, resultKey);
-                ContractBlockStore.of(store).updateContractresultChainlength(resultKey, chainlength);
-                ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, true);
-                if (!result.getOutputTx().getOutputs().isEmpty()) {
-                    base.confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), store);
-                    base.connectVirtualUTXOs(blockWrap.getBlock(), List.of(result.getOutputTx()), store);
-                }
-                ContractBlockStore.of(store).updateContractResultSpent(result.getPrevblockhash(), resultKey, true);
+                pending.add(new PendingPrediction(contractid, result));
             }
-        } catch (Exception e) {
+
+            // Phase 2: persist as ONE unit. The writes cover several tables
+            // (event confirmation, spend records, contract results, virtual
+            // UTXOs); a failure rolls the whole settlement back instead of
+            // leaving a subset applied for the caller to confirm around.
+            // If an enclosing beacon transaction is already open, participate
+            // in it and let its owner commit/roll back. Opening our own batch
+            // would commit the enclosing order/prediction writes early.
+            boolean ownBatch = !store.isDatabaseBatchWrite();
+            boolean batch = false;
+            try {
+                if (ownBatch) {
+                    store.beginDatabaseBatchWrite();
+                    batch = true;
+                }
+                for (PendingPrediction p : pending) {
+                    // A result must not be applied if any event it depends on
+                    // was vetoed or was not accepted by this beacon. Skipping
+                    // only the reference would still write a position/payout
+                    // against an unaccepted event and spend its inputs.
+                    boolean applicable = true;
+                    for (Sha256Hash ref : p.result.getReferencedBlocks()) {
+                        BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(ref);
+                        if (evaluation == null || evaluation.getSolid() < 0) {
+                            applicable = false;
+                            break;
+                        }
+                        if (!evaluation.isConfirmed() && !acceptedSet.contains(ref)) {
+                            applicable = false;
+                            break;
+                        }
+                    }
+                    if (!applicable) {
+                        continue;
+                    }
+                    for (Sha256Hash ref : p.result.getReferencedBlocks()) {
+                        Block refBlock = base.getBlock(ref, store);
+                        if (refBlock == null) continue;
+                        BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(ref);
+                        if (evaluation != null && evaluation.isConfirmed()) {
+                            // Never rewrite a historical confirmation height.
+                            continue;
+                        }
+                        confirmContractEventTransaction(base, refBlock, true, chainlength, store);
+                    }
+                    Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), p.contractid);
+                    ContractBlockStore.of(store).insertContractResult(p.result, resultKey);
+                    ContractBlockStore.of(store).updateContractresultChainlength(resultKey, chainlength);
+                    ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, true);
+                    if (!p.result.getOutputTx().getOutputs().isEmpty()) {
+                        base.confirmTransaction(blockWrap.getBlock(), true, p.result.getOutputTx(), store);
+                        base.connectVirtualUTXOs(blockWrap.getBlock(), List.of(p.result.getOutputTx()), store);
+                    }
+                    ContractBlockStore.of(store).updateContractResultSpent(p.result.getPrevblockhash(), resultKey, true);
+                }
+                if (ownBatch) {
+                    store.commitDatabaseBatchWrite();
+                    batch = false;
+                }
+            } finally {
+                if (batch) {
+                    try {
+                        store.abortDatabaseBatchWrite();
+                    } catch (BlockStoreException abortFailure) {
+                        logger.error("Failed to roll back prediction settlement", abortFailure);
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            // Propagate: the caller must not confirm this beacon around a
+            // settlement it could not apply. Every validator sees the same.
             logger.error("Failed to verify prediction contract execution", e);
+            throw e;
+        } catch (Exception e) {
+            // Same for checked store/parse failures: never log-and-continue,
+            // which would let the beacon confirm with a partial settlement.
+            logger.error("Failed to verify prediction contract execution", e);
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * Undo the prediction result this beacon wrote. The forward path marks the
+     * new result confirmed/at the beacon height and spends its predecessor;
+     * both must be reversed or the next execution loads an orphaned position
+     * from the discarded branch.
+     */
+    private void rollbackPredictionExecution(ServiceBaseConfirmation base, BlockWrap blockWrap,
+            BlockStoreInterface store) {
+        try {
+            RewardInfo rewardInfo = new RewardInfo()
+                    .parseChecked(blockWrap.getBlock().getTransactions().get(0).getData());
+            Set<Sha256Hash> accepted = base.settlementReferences(blockWrap.getBlockHash(), store);
+            Set<Sha256Hash> refs = accepted != null ? accepted : rewardInfo.getBlocks();
+            long beaconChainlength = PredictionContractExecutor.beaconChainlength(blockWrap.getBlock(), store);
+            boolean hardening = base.getNetworkParameters() != null
+                    && base.getNetworkParameters().isHardeningActive(beaconChainlength);
+            Set<String> contractids = new TreeSet<>();
+            for (Sha256Hash h : refs) {
+                Block b = base.getBlock(h, store);
+                if (b == null) {
+                    // A missing event/cancel means we cannot know whether this
+                    // beacon wrote a result for its contract. Retry rather than
+                    // report a rollback that leaves an orphan confirmed.
+                    throw new net.bigtai.exception.VerificationException.L1RollbackDependencyException(
+                            "prediction rollback missing event block " + h);
+                }
+                if (hardening && (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT
+                        || b.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL)) {
+                    unconfirmIfConfirmedByThisBeacon(base, b, beaconChainlength, store);
+                }
+                String contractid = null;
+                if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
+                    contractid = new ContractEventInfo()
+                            .parseChecked(b.getTransactions().get(0).getData()).getContractTokenid();
+                } else if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
+                    ContractEventCancelInfo cancel = new ContractEventCancelInfo()
+                            .parseChecked(b.getTransactions().get(0).getData());
+                    Block event = base.getBlock(cancel.getBlockHash(), store);
+                    if (event == null) {
+                        // The cancel's target carries the contract id. Without
+                        // it we cannot know which prediction result this beacon
+                        // wrote, so retry instead of silently skipping the
+                        // rollback and leaving an orphan confirmed.
+                        throw new net.bigtai.exception.VerificationException.L1RollbackDependencyException(
+                                "prediction rollback missing cancellation target " + cancel.getBlockHash());
+                    }
+                    if (event.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT) {
+                        contractid = new ContractEventInfo()
+                                .parseChecked(event.getTransactions().get(0).getData()).getContractTokenid();
+                    }
+                }
+                if (contractid != null) {
+                    contractids.add(contractid);
+                }
+            }
+            for (String contractid : contractids) {
+                Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), contractid);
+                Contractresult result = ContractBlockStore.of(store).getContractresult(resultKey);
+                if (result == null || !resultKey.equals(result.getBlockHash()) || !result.isConfirmed()) {
+                    continue;
+                }
+                Sha256Hash prev = result.getPrevblockhash();
+                if (prev != null && !Sha256Hash.ZERO_HASH.equals(prev)) {
+                    Contractresult predecessor = ContractBlockStore.of(store).getContractresult(prev);
+                    // Restore only if THIS beacon spent the predecessor; a
+                    // later result may have spent it in the meantime.
+                    if (predecessor != null && prev.equals(predecessor.getBlockHash()) && predecessor.isSpent()
+                            && resultKey.equals(predecessor.getSpenderBlockHash())) {
+                        ContractBlockStore.of(store).updateContractResultSpent(prev, null, false);
+                    }
+                }
+                ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, false);
+                ContractBlockStore.of(store).updateContractresultChainlength(resultKey, -1);
+            }
+        } catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
+            throw e;
+        } catch (Exception e) {
+            logger.error("Failed to roll back prediction contract execution", e);
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static final class PendingPrediction {
+        final String contractid;
+        final ContractExecutionResult result;
+
+        PendingPrediction(String contractid, ContractExecutionResult result) {
+            this.contractid = contractid;
+            this.result = result;
         }
     }
 
     private void confirmContractEventTransaction(ServiceBaseConfirmation base, Block block, boolean confirm,
             long chainlength, BlockStoreInterface store) throws BlockStoreException {
+        BlockEvaluation existing = store.getBlockEvaluationsByhashs(block.getHash());
+        if (existing != null && (existing.isConfirmed() || existing.getSolid() < 0)) {
+            // Already confirmed: preserve the original height. Vetoed: never
+            // spend/confirm its inputs through the prediction path.
+            return;
+        }
+        if (confirm && block.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
+            // Persist the target -> cancel mapping even if this block reached
+            // confirmation without the normal connect pass. It is consulted
+            // when the cancelled target settles in a later beacon.
+            ContractConnectHelper.connectContractEventCancel(block, store);
+        }
         store.updateBlockEvaluationConfirmed(block.getHash(), confirm);
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         base.confirmTransaction(block, confirm, store);
+        base.evictTransactionsAndBlockEva(block, store);
+    }
+
+    /**
+     * Undo the event/cancel confirmation this beacon performed. Only a block
+     * confirmed at this exact beacon chainlength is touched: a historical
+     * event keeps the height that proved its funding. The forward pass spends
+     * the event's inputs directly, so rollback must release them too; without
+     * this, reconfirmation would skip the still-confirmed reference and never
+     * restore the position or its refund.
+     */
+    private void unconfirmIfConfirmedByThisBeacon(ServiceBaseConfirmation base, Block block, long chainlength,
+            BlockStoreInterface store) throws BlockStoreException {
+        BlockEvaluation existing = store.getBlockEvaluationsByhashs(block.getHash());
+        if (existing == null || !existing.isConfirmed() || existing.getChainlength() != chainlength) {
+            return;
+        }
+        store.updateBlockEvaluationConfirmed(block.getHash(), false);
+        store.updateBlockEvaluationChainlength(block.getHash(), -1);
+        base.confirmTransaction(block, false, store);
         base.evictTransactionsAndBlockEva(block, store);
     }
 

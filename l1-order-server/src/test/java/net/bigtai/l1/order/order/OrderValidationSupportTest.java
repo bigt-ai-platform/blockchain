@@ -1,6 +1,9 @@
 package net.bigtai.l1.order.order;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
@@ -15,8 +18,11 @@ import org.mockito.ArgumentCaptor;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.Coin;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.OrderCancelInfo;
 import net.bigtai.core.OrderOpenInfo;
 import net.bigtai.core.OrderRecord;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Side;
 import net.bigtai.core.Token;
@@ -24,8 +30,10 @@ import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutPoint;
 import net.bigtai.core.UTXO;
+import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.data.SolidityState;
 import net.bigtai.store.BlockStoreInterface;
 
 class OrderValidationSupportTest {
@@ -34,9 +42,77 @@ class OrderValidationSupportTest {
 
     private OrderRecord record(String offerToken, long offerValue, String targetToken, long targetValue,
             int decimals) {
-        return new OrderRecord(Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, offerValue, offerToken, false, false,
-                null, targetValue, targetToken, new byte[0], 0L, 0L, Side.BUY.name(), "", targetToken, null,
-                decimals);
+        return new OrderRecord(Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, java.math.BigInteger.valueOf(offerValue),
+                offerToken, false, false, null, java.math.BigInteger.valueOf(targetValue), targetToken, new byte[0],
+                0L, 0L, Side.BUY.name(), "", targetToken, null, decimals);
+    }
+
+    @Test
+    void orderActionBlocksMustContainExactlyOneTransaction() {
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        block.addTransaction(new Transaction(params));
+        block.addTransaction(new Transaction(params));
+        TestParams hardened = TestParams.get();
+        hardened.setHardeningChainlength(0L);
+        OrderValidationSupport hardenedSupport = new OrderValidationSupport(hardened,
+                mock(BlockStoreInterface.class));
+        assertThrows(net.bigtai.exception.VerificationException.InvalidTransactionDataException.class,
+                () -> hardenedSupport.checkFormalOrderOpen(block, 10, true),
+                "a multi-transaction ORDER_OPEN would connect only tx zero");
+        assertThrows(net.bigtai.exception.VerificationException.InvalidTransactionDataException.class,
+                () -> hardenedSupport.checkFormalOrderCancel(block, 10, true),
+                "a multi-transaction ORDER_CANCEL must be rejected on receipt");
+    }
+
+    @Test
+    void legacyVersionOneBigEscrowUsesBurnMinusFeeAtValidationAndConnection() throws Exception {
+        PQKey key = PQKey.createNew();
+        java.math.BigInteger escrow = java.math.BigInteger.valueOf(1_000_000);
+        java.math.BigInteger burn = escrow.add(Coin.FEE_DEFAULT.getValue());
+        assertEquals(escrow, OrderValidationSupport.legacyVersionOneEscrow(
+                new Coin(burn, Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING))),
+                "the attached BIG fee is not escrow");
+
+        OrderOpenInfo info = new OrderOpenInfo();
+        info.setVersion(1);
+        info.setTargetTokenid("target");
+        info.setTargetValue(java.math.BigInteger.valueOf(2_000_000));
+        info.setBeneficiaryPubKey(key.getPubKey());
+        info.setBeneficiaryAddress(key.toAddressString(params));
+        info.setOrderBaseToken(NetworkParameters.BIGT_AI_TOKENID_STRING);
+        info.setValidFromTime(1L);
+        info.setValidToTime(2L);
+
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("OrderOpen");
+        tx.setData(info.toByteArray());
+        tx.addInput(Sha256Hash.ZERO_HASH, Sha256Hash.of("legacy-big-funding".getBytes()), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        block.addTransaction(tx);
+
+        UTXO funding = new UTXO(Sha256Hash.of("legacy-big-funding".getBytes()), 0,
+                new Coin(burn, Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)), false,
+                new net.bigtai.script.Script(new byte[] {}), "", Sha256Hash.ZERO_HASH, "", null,
+                NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(funding);
+        Token target = new Token("target", "Target");
+        target.setDecimals(2);
+        when(store.getTokenID("target")).thenReturn(List.of(target));
+
+        OrderValidationSupport support = new OrderValidationSupport(params, store);
+        assertEquals(SolidityState.State.Success, support.checkFullOrderOpen(block, 10, true).getState(),
+                "a v1 BIG order funds fee + escrow from one burn");
+
+        support.connectOrder(block);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Collection<OrderRecord>> inserted = ArgumentCaptor.forClass(Collection.class);
+        verify(store).insertOrder(inserted.capture());
+        assertEquals(escrow, inserted.getValue().iterator().next().getOfferValue(),
+                "connection records the same legacy escrow validation accepted");
     }
 
     @Test
@@ -45,7 +121,7 @@ class OrderValidationSupportTest {
         OrderOpenInfo info = new OrderOpenInfo();
         info.setVersion(1);
         new OrderValidationSupport(params, null).versionPrice(r, info);
-        assertEquals(50L, r.getPrice());
+        assertEquals(java.math.BigInteger.valueOf(50), r.getPrice());
     }
 
     @Test
@@ -54,17 +130,132 @@ class OrderValidationSupportTest {
         OrderOpenInfo info = new OrderOpenInfo();
         info.setVersion(1);
         new OrderValidationSupport(params, null).versionPrice(r, info);
-        assertEquals(50L, r.getPrice());
+        assertEquals(java.math.BigInteger.valueOf(50), r.getPrice());
+    }
+
+    @Test
+    void escrowMustCoverQuantityAtTheLimitPrice() {
+        java.math.BigInteger price = java.math.BigInteger.TEN.pow(20);
+        java.math.BigInteger quantity = java.math.BigInteger.TEN.pow(20);
+        java.math.BigInteger escrow = java.math.BigInteger.TEN.pow(34);
+        assertEquals(escrow, net.bigtai.core.OrderMath.matchedValue(price, quantity, 6));
+        assertTrue(OrderValidationSupport.coversLimitPrice(escrow, quantity, price, 6));
+        assertFalse(OrderValidationSupport.coversLimitPrice(escrow.subtract(java.math.BigInteger.ONE),
+                quantity, price, 6));
+        // Same truncating rounding as settlement: 7 * 3 / 10 = 2.
+        assertTrue(OrderValidationSupport.coversLimitPrice(java.math.BigInteger.valueOf(2),
+                java.math.BigInteger.valueOf(7), java.math.BigInteger.valueOf(3), 1));
+        assertFalse(OrderValidationSupport.coversLimitPrice(java.math.BigInteger.ONE,
+                java.math.BigInteger.valueOf(7), java.math.BigInteger.valueOf(3), 1));
+    }
+
+    @Test
+    void sellTargetMayNotExceedTheLimitProceeds() {
+        // price 15 / scale 1: two units yield floor(30/10) = 3.
+        assertTrue(OrderValidationSupport.sellTargetWithinLimit(java.math.BigInteger.valueOf(3),
+                java.math.BigInteger.TWO, java.math.BigInteger.valueOf(15), 1));
+        assertTrue(OrderValidationSupport.sellTargetWithinLimit(java.math.BigInteger.TWO,
+                java.math.BigInteger.TWO, java.math.BigInteger.valueOf(15), 1),
+                "asking for less than the limit yields is allowed (informational)");
+        assertFalse(OrderValidationSupport.sellTargetWithinLimit(java.math.BigInteger.valueOf(4),
+                java.math.BigInteger.TWO, java.math.BigInteger.valueOf(15), 1),
+                "asking for more than the limit can yield is inconsistent");
     }
 
     @Test
     void versionTwoPriceIsLeftAlone() {
         OrderRecord r = record(NetworkParameters.BIGT_AI_TOKENID_STRING, 20, "target", 10, 2);
-        r.setPrice(7L);
+        r.setPrice(java.math.BigInteger.valueOf(7));
         OrderOpenInfo info = new OrderOpenInfo();
         info.setVersion(2);
         new OrderValidationSupport(params, null).versionPrice(r, info);
-        assertEquals(7L, r.getPrice());
+        assertEquals(java.math.BigInteger.valueOf(7), r.getPrice());
+    }
+
+    @Test
+    void orderCancelAcceptsCommittedAuthorizationAndKeepsLegacyReplay() throws Exception {
+        PQKey key = PQKey.createNew();
+        Sha256Hash target = Sha256Hash.of("cancel-target".getBytes());
+        OrderRecord order = mock(OrderRecord.class);
+        when(order.getBeneficiaryPubKey()).thenReturn(key.getPubKey());
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getOrder(target, Sha256Hash.ZERO_HASH)).thenReturn(order);
+
+        var authorization = key.sign(OrderCancelInfo.authorizationHash(target));
+        Transaction committed = new Transaction(params);
+        committed.setDataClassName("OrderCancelInfo");
+        committed.setData(new OrderCancelInfo(target, key.getPubKey(), authorization.serialize()).toByteArray());
+        committed.setDataSignature(key.sign(committed.getHash()).serialize());
+        Block committedBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        committedBlock.addTransaction(committed);
+
+        OrderValidationSupport support = new OrderValidationSupport(params, store);
+        assertEquals(SolidityState.State.Success,
+                support.checkFullOrderCancel(committedBlock, 10, true).getState());
+        assertTrue(support.checkOrderCancelAuthorized(committedBlock, true));
+        assertTrue(support.checkOrderCancelAuthorized(committedBlock, false),
+                "the wallet block also carries the legacy signature");
+
+        // Committed-only is the hardened rule: full validation no longer uses
+        // dataSignature, so this copy is valid above activation and has no
+        // legacy verdict below it.
+        Transaction committedOnly = new Transaction(params);
+        committedOnly.setDataClassName("OrderCancelInfo");
+        committedOnly.setData(new OrderCancelInfo(target, key.getPubKey(), authorization.serialize()).toByteArray());
+        Block committedOnlyBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        committedOnlyBlock.addTransaction(committedOnly);
+        assertEquals(SolidityState.State.Success,
+                support.checkFullOrderCancel(committedOnlyBlock, 10, true).getState());
+        assertTrue(support.checkOrderCancelAuthorized(committedOnlyBlock, true));
+        assertFalse(support.checkOrderCancelAuthorized(committedOnlyBlock, false));
+
+        Transaction legacy = new Transaction(params);
+        legacy.setDataClassName("OrderCancelInfo");
+        legacy.setData(new OrderCancelInfo(target).toByteArray());
+        legacy.setDataSignature(key.sign(legacy.getHash()).serialize());
+        Block legacyBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        legacyBlock.addTransaction(legacy);
+
+        assertEquals(SolidityState.State.Success,
+                support.checkFullOrderCancel(legacyBlock, 10, true).getState());
+        assertTrue(support.checkOrderCancelAuthorized(legacyBlock, false));
+        assertFalse(support.checkOrderCancelAuthorized(legacyBlock, true),
+                "the hardened rule requires the committed authorization");
+    }
+
+    @Test
+    void aMissingOrderOwnerIsRetryableInBothAuthorizationRules() throws Exception {
+        PQKey key = PQKey.createNew();
+        Sha256Hash target = Sha256Hash.of("missing-order-target".getBytes());
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getOrder(target, Sha256Hash.ZERO_HASH)).thenReturn(null);
+
+        var authorization = key.sign(OrderCancelInfo.authorizationHash(target));
+        Transaction committed = new Transaction(params);
+        committed.setDataClassName("OrderCancelInfo");
+        committed.setData(new OrderCancelInfo(target, key.getPubKey(), authorization.serialize()).toByteArray());
+        Block committedBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        committedBlock.addTransaction(committed);
+        OrderValidationSupport support = new OrderValidationSupport(params, store);
+
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> support.checkOrderCancelAuthorized(committedBlock, true));
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> support.checkOrderCancelAuthorized(committedBlock, false));
+
+        Transaction legacy = new Transaction(params);
+        legacy.setDataClassName("OrderCancelInfo");
+        legacy.setData(new OrderCancelInfo(target).toByteArray());
+        legacy.setDataSignature(key.sign(legacy.getHash()).serialize());
+        Block legacyBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_CANCEL.name(), 0, 0);
+        legacyBlock.addTransaction(legacy);
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> support.checkOrderCancelAuthorized(legacyBlock, false));
     }
 
     @Test
@@ -80,13 +271,13 @@ class OrderValidationSupportTest {
         OrderOpenInfo info = new OrderOpenInfo();
         info.setVersion(1);
         info.setTargetTokenid("target");
-        info.setTargetValue(2_000_000);
+        info.setTargetValue(java.math.BigInteger.valueOf(2_000_000));
         info.setBeneficiaryPubKey(new byte[0]);
         info.setBeneficiaryAddress("");
         info.setOrderBaseToken(NetworkParameters.BIGT_AI_TOKENID_STRING);
         info.setValidFromTime(1L);
         info.setValidToTime(2L);
-        info.setPrice(0L);
+        info.setPrice(java.math.BigInteger.ZERO);
 
         UTXO offered = new UTXO();
         offered.setValue(Coin.valueOf(1_000_000L));
@@ -107,6 +298,13 @@ class OrderValidationSupportTest {
         ArgumentCaptor<Collection<OrderRecord>> inserted = ArgumentCaptor.forClass(Collection.class);
         verify(store).insertOrder(inserted.capture());
         assertEquals(1, inserted.getValue().size());
-        assertEquals(50L, inserted.getValue().iterator().next().getPrice());
+        // The v1 BIG burn includes the attached fee, so escrow is
+        // 1_000_000 - FEE_DEFAULT; the derived price uses that escrow.
+        java.math.BigInteger escrow = java.math.BigInteger.valueOf(1_000_000)
+                .subtract(Coin.FEE_DEFAULT.getValue());
+        assertEquals(java.math.BigInteger.valueOf(49),
+                inserted.getValue().iterator().next().getPrice());
+        assertEquals(escrow, inserted.getValue().iterator().next().getOfferValue(),
+                "connection uses the same burn-minus-fee escrow as validation");
     }
 }

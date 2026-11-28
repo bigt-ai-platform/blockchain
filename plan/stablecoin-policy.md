@@ -276,10 +276,12 @@ for `BLOCKTYPE_TRANSFER` on `L1-order`:
   is `checkPreConfirm` at the confirming chainlength `L`.
 - Effective rule: a transfer confirmed at `L` is checked against the highest
   version policy confirmed at or before `L - policyDelay`
-  (`StablecoinPolicySupport.activePolicy`). `policyDelay` defaults to 1 block
-  and should be at least the finality depth in production
-  (`-Dbigtangle.stablecoin.policyDelay`). The policy row's confirmation
-  chainlength comes from the block evaluation; no schema change is needed.
+  (`StablecoinPolicySupport.activePolicy`). `policyDelay` is the consensus
+  constant `StablecoinPolicySupport.POLICY_DELAY_BLOCKS` (1 block). It used to
+  be a `-D` system property; that let two validators compute different
+  policy-in-force heights from the same beacon, so changing it now requires a
+  coordinated release. The policy row's confirmation chainlength comes from
+  the block evaluation; no schema change is needed.
 - No policy in force: allow (non-stablecoin transfer, or pre-activation).
 - For each transaction, determine the stablecoin token ids present in inputs
   and outputs. Resolve each token's own policy; never apply issuer A's policy

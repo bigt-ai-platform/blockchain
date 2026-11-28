@@ -133,6 +133,60 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * Consensus activation height of this chain's defect-hardening rules
+	 * (stablecoin payout verdicts, security-claim settlement, prediction
+	 * beneficiary binding/policy/settlement durability).
+	 *
+	 * <p>Default {@link Long#MAX_VALUE}: the hardened rules are inert, so a
+	 * chain that has not opted in keeps computing the original result at every
+	 * height — this is what makes the upgrade safe to replay and to roll out
+	 * across a mixed-version window. A chain opts in by pinning the agreed
+	 * beacon chainlength in its parameters subclass (see
+	 * {@code OrderMatchL1Params}); below that height every validator computes
+	 * the pre-hardening result.</p>
+	 */
+	protected long hardeningChainlength = Long.MAX_VALUE;
+
+	/** First chainlength at which this chain's hardening rules bind. */
+	public long getHardeningChainlength() {
+		return hardeningChainlength;
+	}
+
+	public void setHardeningChainlength(long chainlength) {
+		this.hardeningChainlength = chainlength;
+	}
+
+	/** True when the hardening rules bind at {@code chainlength}. */
+	public boolean isHardeningActive(long chainlength) {
+		return chainlength >= hardeningChainlength;
+	}
+
+	/**
+	 * First chainlength at which the fixed-width (32-byte) order money format
+	 * (version-3 {@code OrderOpenInfo}) is valid. Below it only v1/v2 payloads
+	 * are accepted, so a v3 block confirmed earlier is invalid.
+	 *
+	 * <p>Default 0: the wallet always builds v3, and the disposable ORDER
+	 * prod-test chain is reset for this change, so genesis is the post-rollout
+	 * chain. A chain that is NOT reset must pin the agreed rollout height in
+	 * its {@link NetworkParameters} subclass (all validators the same build) —
+	 * otherwise v3 orders would be admitted and then vetoed at confirmation.</p>
+	 */
+	protected long moneyFormatChainlength = 0L;
+
+	public long getMoneyFormatChainlength() {
+		return moneyFormatChainlength;
+	}
+
+	public void setMoneyFormatChainlength(long chainlength) {
+		this.moneyFormatChainlength = chainlength;
+	}
+
+	public boolean isMoneyFormatActive(long chainlength) {
+		return chainlength >= moneyFormatChainlength;
+	}
+
+	/**
 	 * The set of {@link BlockType}s that a node running these parameters will
 	 * accept. Layer 0 accepts the full settlement set; a Layer 1 sub-chain
 	 * accepts only the types that belong to it. Enforced in
@@ -152,6 +206,16 @@ public abstract class NetworkParameters {
 	 *  Only Layer 0 should mint BIG. L1 chains get BIG via bridge peg only. */
 	public boolean genesisMintsBIG() {
 		return true;
+	}
+
+	/**
+	 * Whether this chain settles an ORDER book and therefore uses the ORDER
+	 * settlement rules (hash-ordered bounded reference set, funding companions).
+	 * It is a property of the chain parameters, not of a process-wide handler
+	 * registry, so two contexts sharing a JVM cannot select the wrong rule.
+	 */
+	public boolean orderSettlementChain() {
+		return false;
 	}
 
 	/** Genesis coinbase tag; changing it gives a reset chain a genesis hash distinct from its predecessor. */

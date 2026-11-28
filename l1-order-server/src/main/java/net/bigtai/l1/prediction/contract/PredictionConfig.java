@@ -2,7 +2,9 @@ package net.bigtai.l1.prediction.contract;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import net.bigtai.core.KeyValue;
 import net.bigtai.core.Token;
@@ -43,6 +45,12 @@ public class PredictionConfig {
     public final long autoInvalidSec;
     public final BigInteger disputeBond;
     public final List<String> committee;
+    /**
+     * Resolver identity (the authenticating PQ address in {@link #committee})
+     * to the address that receives its slash share. Empty means identity ->
+     * identity (legacy markets).
+     */
+    public final java.util.Map<String, String> committeePayouts;
     public final int quorum;
     /** v2 oracle mode: true when {@code oracle=staked}. */
     public final boolean staked;
@@ -72,6 +80,24 @@ public class PredictionConfig {
             List<String> outcomeTokenids, String question, long resolutionTimeSec, long disputeWindowSec,
             long autoInvalidSec, BigInteger disputeBond, List<String> committee, int quorum, boolean staked,
             BigInteger proposalBond, long voteWindowSec) {
+        this(contractid, supply, collateralTokenid, outcomeTokenids, question, resolutionTimeSec, disputeWindowSec,
+                autoInvalidSec, disputeBond, committee, quorum, staked, proposalBond, voteWindowSec,
+                java.util.Map.of());
+    }
+
+    public PredictionConfig(String contractid, BigInteger supply, String collateralTokenid, String yesTokenid,
+            String noTokenid, String question, long resolutionTimeSec, long disputeWindowSec, long autoInvalidSec,
+            BigInteger disputeBond, List<String> committee, int quorum, boolean staked, BigInteger proposalBond,
+            long voteWindowSec, java.util.Map<String, String> committeePayouts) {
+        this(contractid, supply, collateralTokenid, List.of(yesTokenid, noTokenid), question, resolutionTimeSec,
+                disputeWindowSec, autoInvalidSec, disputeBond, committee, quorum, staked, proposalBond,
+                voteWindowSec, committeePayouts);
+    }
+
+    public PredictionConfig(String contractid, BigInteger supply, String collateralTokenid,
+            List<String> outcomeTokenids, String question, long resolutionTimeSec, long disputeWindowSec,
+            long autoInvalidSec, BigInteger disputeBond, List<String> committee, int quorum, boolean staked,
+            BigInteger proposalBond, long voteWindowSec, java.util.Map<String, String> committeePayouts) {
         if (outcomeTokenids == null || outcomeTokenids.size() < 2) {
             throw new IllegalArgumentException("prediction contract " + contractid + ": need >= 2 outcome tokens");
         }
@@ -85,6 +111,8 @@ public class PredictionConfig {
         this.autoInvalidSec = autoInvalidSec;
         this.disputeBond = disputeBond;
         this.committee = committee;
+        this.committeePayouts = committeePayouts == null ? java.util.Map.of()
+                : java.util.Collections.unmodifiableMap(new LinkedHashMap<>(committeePayouts));
         this.quorum = quorum;
         this.staked = staked;
         this.proposalBond = proposalBond;
@@ -115,12 +143,28 @@ public class PredictionConfig {
             throw new IllegalStateException("prediction contract " + contractid + ": committee needs >= 2 members");
         }
         int quorum = committee.size() / 2 + 1;
+        String committeePayoutSpec = value(kvs, "committeePayout");
+        java.util.Map<String, String> committeePayouts = new LinkedHashMap<>();
+        if (committeePayoutSpec != null && !committeePayoutSpec.trim().isEmpty()) {
+            String[] parts = committeePayoutSpec.split(",", -1);
+            // Lenient below activation: a malformed mapping must not change
+            // historical acceptance. The hardened create check rejects an
+            // identity that consequently has no usable destination.
+            if (parts.length == committee.size()) {
+                for (int i = 0; i < parts.length; i++) {
+                    String payout = parts[i].trim();
+                    if (!payout.isEmpty()) {
+                        committeePayouts.put(committee.get(i), payout);
+                    }
+                }
+            }
+        }
         String pb = value(kvs, "proposalBond");
         BigInteger proposalBond = pb == null ? disputeBond : new BigInteger(pb);
         String vw = value(kvs, "voteWindowSec");
         long voteWindow = vw == null ? disputeWindow : Long.parseLong(vw);
         return new PredictionConfig(contractid, supply, collateral, outcomes, question, resolutionTime, disputeWindow,
-                autoInvalid, disputeBond, committee, quorum, staked, proposalBond, voteWindow);
+                autoInvalid, disputeBond, committee, quorum, staked, proposalBond, voteWindow, committeePayouts);
     }
 
     private static List<String> parseOutcomes(String contractid, TokenKeyValues kvs) {
@@ -166,7 +210,34 @@ public class PredictionConfig {
     }
 
     public boolean isCommittee(String address) {
+        if (address == null) {
+            return false;
+        }
+        for (String member : committee) {
+            if (member.equalsIgnoreCase(address)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Historical exact-match membership used below activation. */
+    public boolean isCommitteeExact(String address) {
         return committee.contains(address);
+    }
+
+    /** The address that receives a committee member's slash share. */
+    public String payoutDestination(String resolver) {
+        String mapped = committeePayouts.get(resolver);
+        if (mapped != null) {
+            return mapped;
+        }
+        for (Map.Entry<String, String> entry : committeePayouts.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(resolver)) {
+                return entry.getValue();
+            }
+        }
+        return resolver;
     }
 
     private static String req(String contractid, TokenKeyValues kvs, String key) {

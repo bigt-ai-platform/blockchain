@@ -489,6 +489,7 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	protected final String SELECT_ANCHOR_BY_CHAINID_HEIGHT_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE chainId = ? AND l1Height = ?";
 	protected final String SELECT_ANCHORS_BY_CHAINID_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE chainId = ? AND l1Height >= ? ORDER BY l1Height ASC";
 	protected final String SELECT_LATEST_ANCHOR_BY_CHAINID_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE chainId = ? ORDER BY l1Height DESC LIMIT 1";
+	protected final String SELECT_LATEST_CONFIRMED_ANCHOR_BY_CHAINID_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE chainId = ? AND confirmed = true ORDER BY l1Height DESC LIMIT 1";
 	protected final String SELECT_ANCHOR_BY_BLOCKHASH_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE blockHash = ?";
 	protected final String SELECT_ALL_ANCHORS_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor";
 	protected final String UPDATE_ANCHOR_CONFIRMED_SQL = "UPDATE anchor SET confirmed = ? WHERE chainId = ? AND l1Height = ?";
@@ -1666,6 +1667,15 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 
 		try {
 			getConnection().setAutoCommit(false);
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public boolean isDatabaseBatchWrite() throws BlockStoreException {
+		try {
+			return !getConnection().getAutoCommit();
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
@@ -2895,6 +2905,22 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			throw new BlockStoreException(ex);
 		}
 
+	}
+
+	@Override
+	public net.bigtai.core.BlockType getBlockType(Sha256Hash hash) throws BlockStoreException {
+		try (PreparedStatement preparedStatement = getConnection()
+				.prepareStatement("SELECT blocktype FROM blocks WHERE hash = ?")) {
+			preparedStatement.setBytes(1, hash.getBytes());
+			ResultSet resultSet = preparedStatement.executeQuery();
+			if (!resultSet.next()) {
+				return null;
+			}
+			String type = resultSet.getString(1);
+			return type == null ? null : net.bigtai.core.BlockType.valueOf(type);
+		} catch (SQLException ex) {
+			throw new BlockStoreException(ex);
+		}
 	}
 
 	@Override

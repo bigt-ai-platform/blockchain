@@ -106,9 +106,9 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
                 // ZEROHASH if confirmed by order blocks,
                 // issuing ordermatch blockhash if issued by ordermatch block
             + "    collectinghash BYTEA NOT NULL,\n" 
-            + "    offercoinvalue bigint NOT NULL,\n" 
+            + "    offercoinvalue __MONEY__ NOT NULL,\n" 
             + "    offertokenid TEXT,\n" 
-             + "   targetcoinvalue bigint,\n" 
+             + "   targetcoinvalue __MONEY__,\n" 
             + "    targettokenid TEXT,\n" 
                 // buy or sell
             + "    side varchar(255),\n" 
@@ -126,7 +126,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
                // order base token
             + "    orderbasetoken TEXT,\n" 
             + "    tokendecimals int ,\n" 
-             + "   price bigint,\n" 
+             + "   price __MONEY__,\n" 
             // true iff a order block of this order is confirmed
             + "    confirmed boolean NOT NULL,\n" 
             // true if used by a confirmed  ordermatch block (either
@@ -150,8 +150,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    txhash varchar(255) NOT NULL,\n"
             + "    tokenid TEXT NOT NULL,\n" 
             + "    basetokenid TEXT NOT NULL,\n" 
-            + "    price bigint NOT NULL,\n"
-            + "    executedQuantity bigint NOT NULL,\n" 
+            + "    price __MONEY__ NOT NULL,\n"
+            + "    executedQuantity __MONEY__ NOT NULL,\n" 
             + "    inserttime bigint NOT NULL,\n"
             + "    PRIMARY KEY (id) \n" 
             + ")\n";
@@ -161,12 +161,12 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
     		   + "    matchday varchar(255) NOT NULL,\n"
     		   + "    tokenid TEXT NOT NULL,\n"
     		   + "    basetokenid TEXT NOT NULL,\n"
-    		   + "    avgprice bigint NOT NULL,\n"
-    		   + "    totalQuantity bigint NOT NULL,\n"
-    		   + "    highprice bigint NOT NULL,\n"
-    		   + "    lowprice bigint NOT NULL,\n"
-    		   + "    open bigint NOT NULL,\n"
-    		   + "    close bigint NOT NULL,\n"
+    		   + "    avgprice __MONEY__ NOT NULL,\n"
+    		   + "    totalQuantity __MONEY__ NOT NULL,\n"
+    		   + "    highprice __MONEY__ NOT NULL,\n"
+    		   + "    lowprice __MONEY__ NOT NULL,\n"
+    		   + "    open __MONEY__ NOT NULL,\n"
+    		   + "    close __MONEY__ NOT NULL,\n"
     		   + "    matchinterval varchar(255) NOT NULL,\n"
     		   + "    inserttime bigint NOT NULL,\n"
     		   + "    PRIMARY KEY (id) \n"
@@ -177,8 +177,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    txhash varchar(255) NOT NULL,\n"
             + "    tokenid TEXT NOT NULL,\n" 
             + "    basetokenid TEXT NOT NULL,\n" 
-            + "    price bigint NOT NULL,\n"
-            + "    executedQuantity bigint NOT NULL,\n" 
+            + "    price __MONEY__ NOT NULL,\n"
+            + "    executedQuantity __MONEY__ NOT NULL,\n" 
             + "    inserttime bigint NOT NULL,\n"
             + "    token_basetoken_md5 UUID NOT NULL,\n"
             + "    CONSTRAINT matchinglast_unique UNIQUE (token_basetoken_md5)\n"
@@ -187,8 +187,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    txhash varchar(255) NOT NULL,\n"
             + "    tokenid TEXT NOT NULL,\n" 
             + "    basetokenid TEXT NOT NULL,\n" 
-            + "    price bigint NOT NULL,\n"
-            + "    executedQuantity bigint NOT NULL,\n" 
+            + "    price __MONEY__ NOT NULL,\n"
+            + "    executedQuantity __MONEY__ NOT NULL,\n" 
             + "    inserttime bigint NOT NULL,\n"
             + "    PRIMARY KEY ( tokenid,basetokenid) \n" 
             + ")\n";
@@ -481,7 +481,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add(CREATE_TOKENS_TABLE);
         // The reward pipeline (epoch rewards via generateOrderMatching) reads
         // the order book on every layer, so the order tables are always created.
-        sqlStatements.add(CREATE_MATCHING_TABLE);
+        sqlStatements.add(money(CREATE_MATCHING_TABLE));
         sqlStatements.add(CREATE_MULTISIGNADDRESS_TABLE); 
         sqlStatements.add(CREATE_MULTISIGN_TABLE);
         sqlStatements.add(CREATE_TX_REWARD_TABLE);
@@ -495,12 +495,12 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add(CREATE_BATCHBLOCK_TABLE);
         sqlStatements.add(CREATE_TRANSACTIONSTATUS_TABLE);
         sqlStatements.add(CREATE_SUBTANGLE_PERMISSION_TABLE);
-        sqlStatements.add(CREATE_ORDERS_TABLE);
+        sqlStatements.add(money(CREATE_ORDERS_TABLE));
         sqlStatements.add(CREATE_MYSERVERBLOCKS_TABLE);
         sqlStatements.add(CREATE_SETTINGS_TABLE);
  
-        sqlStatements.add(CREATE_MATCHING_LAST_TABLE);
-        sqlStatements.add(CREATE_MATCHING_LAST_DAY_TABLE);
+        sqlStatements.add(money(CREATE_MATCHING_LAST_TABLE));
+        sqlStatements.add(money(CREATE_MATCHING_LAST_DAY_TABLE));
         sqlStatements.add(CREATE_ANCHOR_TABLE);
         sqlStatements.add(CREATE_VAULT_TABLE);
         // Existing databases do NOT run this list (see tablesExists()); new
@@ -514,7 +514,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add(CREATE_ACCESS_GRANT_TABLE);
         sqlStatements.add(CREATE_CHAINBLOCKQUEUE_TABLE);
         sqlStatements.add(CREATE_LOCKOBJECT_TABLE);
-        sqlStatements.add(CREATE_MATCHINGDAILY_TABLE);
+        sqlStatements.add(money(CREATE_MATCHINGDAILY_TABLE));
         sqlStatements.add(CREATE_ACCOUNT_TABLE);
         return sqlStatements;
     }
@@ -553,6 +553,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         ensureContractTables();
         ensureOutputsUniqueIndex();
         ensureAdditiveColumns();
+        ensureMoneyColumns();
 
      }
 
@@ -572,6 +573,69 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         ensureColumn("vault", "pegInBlockHash", "varchar(255)");
         ensureColumn("anchor", "signatureHexList", "TEXT");
         ensureColumn("stake_deposits", "refund_lock", "BOOLEAN DEFAULT FALSE");
+    }
+
+    /**
+     * Widening of money columns from bigint to numeric(78,0). Amounts are
+     * BigInteger in the wire format and the Java model (Coin/UTXO, order
+     * values, match quantities); a 64-bit column would silently truncate them.
+     * The widening is lossless and idempotent, and runs on every store open so
+     * a half-applied migration retries.
+     */
+    /** Money columns are widened on L1 ORDER only; L0's tables stay bigint. */
+    private boolean isOrderChain() {
+        return params != null && "ordermatch".equals(params.getChainId());
+    }
+
+    /** Replace the money placeholder in a CREATE TABLE string for this chain. */
+    private String money(String ddl) {
+        return ddl.replace("__MONEY__", isOrderChain() ? "numeric(78,0)" : "bigint");
+    }
+
+    protected void ensureMoneyColumns() throws BlockStoreException, SQLException {
+        if (!isOrderChain()) {
+            return;
+        }
+        ensureNumericColumn("orders", "offercoinvalue");
+        ensureNumericColumn("orders", "targetcoinvalue");
+        ensureNumericColumn("orders", "price");
+        ensureNumericColumn("matching", "executedquantity");
+        ensureNumericColumn("matching", "price");
+        ensureNumericColumn("matchinglast", "executedquantity");
+        ensureNumericColumn("matchinglast", "price");
+        ensureNumericColumn("matchinglastday", "executedquantity");
+        ensureNumericColumn("matchinglastday", "price");
+        ensureNumericColumn("matchingdaily", "totalquantity");
+        ensureNumericColumn("matchingdaily", "avgprice");
+        ensureNumericColumn("matchingdaily", "highprice");
+        ensureNumericColumn("matchingdaily", "lowprice");
+        ensureNumericColumn("matchingdaily", "open");
+        ensureNumericColumn("matchingdaily", "close");
+    }
+
+    private void ensureNumericColumn(String table, String column) throws BlockStoreException, SQLException {
+        String type = columnDataType(table, column);
+        if (type == null || "numeric".equalsIgnoreCase(type)) {
+            return;
+        }
+        List<String> sqlStatements = new ArrayList<String>();
+        // Table/column names are compile-time constants, never user input.
+        sqlStatements.add("ALTER TABLE " + table + " ALTER COLUMN " + column
+                + " TYPE numeric(78,0) USING " + column + "::numeric");
+        updateTables(sqlStatements);
+        log.info("schema: widened {}.{} from {} to numeric(78,0)", table, column, type);
+    }
+
+    private String columnDataType(String table, String column) throws SQLException {
+        try (PreparedStatement s = getConnection().prepareStatement(
+                "SELECT data_type FROM information_schema.columns"
+                        + " WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?")) {
+            s.setString(1, table);
+            s.setString(2, column);
+            try (ResultSet rs = s.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
     }
 
     private void ensureColumn(String table, String column, String ddl)
@@ -669,7 +733,9 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
     public List<MatchLastdayResult> getTimeAVGBetweenMatchingEvents(String tokenid, String basetoken, Long startDate,
             Long endDate, int count) throws BlockStoreException {
         String sql = "SELECT tokenid, basetokenid, (inserttime / 86400) * 86400 AS dayepoch,"
-                + " round(avg(price))::bigint AS avgprice, sum(executedquantity)::bigint AS quantity"
+                // No bigint casts: price and volume are BigInteger now, and an
+                // aggregate volume can exceed any single order's maximum.
+                + " round(avg(price)) AS avgprice, sum(executedquantity) AS quantity"
                 + " FROM matching WHERE basetokenid = ? AND tokenid = ?"
                 + " AND inserttime >= extract(epoch from now())::bigint - 2592000"
                 + " GROUP BY tokenid, basetokenid, dayepoch ORDER BY dayepoch DESC LIMIT " + count;
@@ -679,8 +745,11 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             try (ResultSet resultSet = preparedStatement.executeQuery()) {
                 List<MatchLastdayResult> list = new ArrayList<>();
                 while (resultSet.next()) {
+                    java.math.BigDecimal price = resultSet.getBigDecimal(4);
+                    java.math.BigDecimal quantity = resultSet.getBigDecimal(5);
                     list.add(new MatchLastdayResult("", resultSet.getString(1), resultSet.getString(2),
-                            resultSet.getLong(4), resultSet.getLong(5), resultSet.getLong(3)));
+                            price == null ? null : price.toBigIntegerExact(),
+                            quantity == null ? null : quantity.toBigIntegerExact(), resultSet.getLong(3)));
                 }
                 return list;
             }

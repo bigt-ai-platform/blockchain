@@ -43,7 +43,7 @@ public class Tokensums  extends DataClass implements java.io.Serializable {
     public void ordersum() {
         for (OrderRecord orderRecord : orders) {
             if (orderRecord.getOfferTokenid().equals(tokenid)) {
-                order = order.add(BigInteger.valueOf(orderRecord.getOfferValue()));
+                order = order.add(orderRecord.getOfferValue());
             }
       
         }

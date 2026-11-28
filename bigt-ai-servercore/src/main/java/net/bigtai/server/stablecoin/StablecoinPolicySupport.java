@@ -5,18 +5,27 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import java.math.BigInteger;
+import java.util.ArrayList;
+
+import net.bigtai.core.Address;
 import net.bigtai.core.Block;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.KeyValue;
 import net.bigtai.core.MultiSignAddress;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StablecoinPolicy;
+import net.bigtai.core.StablecoinPolicyMode;
 import net.bigtai.core.Token;
 import net.bigtai.core.Transaction;
+import net.bigtai.core.TransactionInput;
+import net.bigtai.core.UTXO;
 import net.bigtai.core.UserData;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
+import net.bigtai.script.ScriptBuilder;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.response.MultiSignByRequest;
@@ -165,13 +174,20 @@ public final class StablecoinPolicySupport {
 
     /**
      * Number of blocks a confirmed policy waits before it binds transfers.
-     * Default 1 so a policy and a transfer confirmed in the same beacon do not
-     * race on insertion order. Production should set this at least to the
-     * finality depth; the system property keeps testnets configurable.
+     * Fixed at 1 so a policy and a transfer confirmed in the same beacon do
+     * not race on insertion order.
+     *
+     * <p>This is a consensus constant, not a tuning knob: when it was a JVM
+     * system property two validators with different {@code -D} values computed
+     * different policy-in-force heights for the same beacon. Changing it is a
+     * coordinated chain upgrade (a new release), never an operator setting.</p>
      */
     public static int policyDelay() {
-        return Math.max(0, Integer.getInteger("bigtangle.stablecoin.policyDelay", 1));
+        return POLICY_DELAY_BLOCKS;
     }
+
+    /** Consensus constant for {@link #policyDelay()} — see its contract. */
+    public static final int POLICY_DELAY_BLOCKS = 1;
 
     /** A policy together with the confirmation position that makes it binding. */
     public static final class ActivePolicy {
@@ -304,6 +320,183 @@ public final class StablecoinPolicySupport {
             }
         }
         return valid >= token.getSignnumber();
+    }
+
+    /**
+     * Policy verdict for one payout destination that may have more than one
+     * literal string encoding. A PQ key exposes both the address derived from
+     * its output script and the hex serialization of {@code PQAddress}
+     * ({@code toBase58()} returns hex for that type), while a policy hashes
+     * literal strings, so a list can contain either form.
+     *
+     * <p>Before the hardening gate the first eligible encoding won, which let a
+     * denylist rejection on one form be overridden by the other even though the
+     * payout still went to the rejected script. Hardened, a denial on any
+     * encoding of the same key is final under a denylist; an allowlist is
+     * satisfied by any listed encoding. No derivable encoding is ineligible.</p>
+     */
+    public static boolean payoutEligible(StablecoinPolicy policy, java.util.List<String> addressForms,
+            boolean hardened) {
+        if (policy == null || addressForms == null || addressForms.isEmpty()) {
+            return false;
+        }
+        java.util.List<byte[]> hashes = new java.util.ArrayList<>(addressForms.size());
+        for (String address : addressForms) {
+            byte[] hash = addressHash(address);
+            if (hash != null) {
+                hashes.add(hash);
+            }
+        }
+        if (hashes.isEmpty()) {
+            return false;
+        }
+        boolean anyEligible = false;
+        for (byte[] hash : hashes) {
+            if (policy.isEligible(hash)) {
+                anyEligible = true;
+            } else if (hardened && policy.getModeEnum() == StablecoinPolicyMode.DENYLIST) {
+                return false;
+            }
+        }
+        return anyEligible;
+    }
+
+    /** The two literal encodings a PQ key exposes to a policy list. */
+    public static List<String> addressForms(byte[] pubkey, NetworkParameters params) {
+        List<String> forms = new ArrayList<>(2);
+        if (pubkey == null) {
+            return forms;
+        }
+        try {
+            Address address = ScriptBuilder.createOutputScript(PQKey.fromPublicOnly(pubkey)).getToAddress(params);
+            if (address != null) {
+                forms.add(address.toBase58());
+            }
+        } catch (Exception e) {
+            // not a pay-to-address script; the PQ encoding is still checked
+        }
+        try {
+            forms.add(PQKey.fromPublicOnly(pubkey).toAddress(params).toBase58());
+        } catch (Exception e) {
+            // no PQ encoding either
+        }
+        return forms;
+    }
+
+    /**
+     * The one eligibility decision for an ORDER_OPEN block, used by both the
+     * confirmation pre-check and the matcher. They must agree: the matcher used
+     * to evaluate only the beneficiary, while confirmation evaluates the actual
+     * transaction (funding input owners + outputs), so an order funded by one
+     * address for a different beneficiary could be vetoed at confirmation yet
+     * still enter matching.
+     *
+     * <p>No policy on either side means eligible without reading the block. With
+     * a policy: the whole transaction must satisfy the transfer rules and the
+     * beneficiary must be eligible (deny-final once hardened).</p>
+     */
+    public static boolean orderOpenEligible(Block orderBlock, String offerTokenid, String targetTokenid,
+            byte[] beneficiaryPubkey, NetworkParameters params, BlockStoreInterface store, long maxChainlength,
+            boolean hardened) throws BlockStoreException {
+        if (orderBlock == null || orderBlock.getTransactions().isEmpty()) {
+            return false;
+        }
+        // v1 payloads omit the offer token; derive it from what the block burns
+        // so confirmation and matching resolve the same token.
+        if (offerTokenid == null || offerTokenid.isEmpty()) {
+            offerTokenid = burnedTokenid(orderBlock, store);
+        }
+        // EVERY transaction in the block, not just transaction zero: order
+        // funding is counted across the block, and a policy-controlled input or
+        // output outside the declared pair (or in a sibling transaction) must
+        // still be checked.
+        for (Transaction tx : orderBlock.getTransactions()) {
+            if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, store, params, maxChainlength)) {
+                return false;
+            }
+        }
+        return orderPayoutEligible(offerTokenid, targetTokenid, beneficiaryPubkey, params, store, maxChainlength,
+                hardened);
+    }
+
+    /**
+     * The payout-side decision for an order whose funding is already committed:
+     * pause on both declared tokens (independent of list membership) and the
+     * beneficiary's eligibility. It reads policy state only — never the order
+     * block or its funding inputs — so a node that pruned spent history reaches
+     * the same verdict as one that kept it.
+     */
+    public static boolean orderPayoutEligible(String offerTokenid, String targetTokenid, byte[] beneficiaryPubkey,
+            NetworkParameters params, BlockStoreInterface store, long maxChainlength, boolean hardened)
+            throws BlockStoreException {
+        StablecoinPolicy offerPolicy = policyAt(store, offerTokenid, maxChainlength);
+        StablecoinPolicy targetPolicy = policyAt(store, targetTokenid, maxChainlength);
+        // Pause is independent of address membership: an order buying a paused
+        // token need not carry that token in its funding transaction.
+        if (offerPolicy != null && offerPolicy.isPaused()) {
+            return false;
+        }
+        if (targetPolicy != null && targetPolicy.isPaused()) {
+            return false;
+        }
+        if (beneficiaryPubkey != null) {
+            List<String> forms = addressForms(beneficiaryPubkey, params);
+            if (offerPolicy != null && !payoutEligible(offerPolicy, forms, hardened)) {
+                return false;
+            }
+            if (targetPolicy != null && !payoutEligible(targetPolicy, forms, hardened)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The confirmation and matching decision for an order-cancel block: every
+     * transaction in it is checked for a policy-controlled input or output.
+     * Both paths must use this predicate so a vetoed cancellation can never
+     * refund an order from the matcher while confirmation rejects the block.
+     */
+    public static boolean orderCancelEligible(Block cancelBlock, NetworkParameters params, BlockStoreInterface store,
+            long maxChainlength) throws BlockStoreException {
+        if (cancelBlock == null || cancelBlock.getTransactions() == null) {
+            return false;
+        }
+        for (Transaction tx : cancelBlock.getTransactions()) {
+            if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, store, params, maxChainlength)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The token this order-open block burns (the v1 escrow token). */
+    private static String burnedTokenid(Block block, BlockStoreInterface store) throws BlockStoreException {
+        for (Transaction tx : block.getTransactions()) {
+            if (tx.isCoinBase()) {
+                continue;
+            }
+            for (TransactionInput in : tx.getInputs()) {
+                if (in.getOutpoint() == null) {
+                    continue;
+                }
+                UTXO prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
+                        in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+                if (prevOut != null && prevOut.getValue() != null) {
+                    return Utils.HEX.encode(prevOut.getValue().getTokenid());
+                }
+            }
+        }
+        return null;
+    }
+
+    private static StablecoinPolicy policyAt(BlockStoreInterface store, String tokenid, long maxChainlength)
+            throws BlockStoreException {
+        if (tokenid == null || NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
+            return null;
+        }
+        ActivePolicy active = activePolicy(store, tokenid, maxChainlength);
+        return active == null ? null : active.policy;
     }
 
     public static byte[] addressHash(String address) {

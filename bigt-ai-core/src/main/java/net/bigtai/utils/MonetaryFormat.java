@@ -353,9 +353,11 @@ public final class MonetaryFormat {
         BigInteger satoshis =  value.abs();
        
         // shifting
-        long shiftDivisor = checkedPow(10, decimal - shift);
-        BigInteger numbers = satoshis .divide(BigInteger.valueOf(shiftDivisor));
-        BigInteger decimals = satoshis .remainder(BigInteger.valueOf( shiftDivisor));
+        // The divisor can exceed a long (an 18-decimal quote plus a six-place
+        // price shift needs 10^24), so the scale must stay BigInteger.
+        BigInteger shiftDivisor = BigInteger.TEN.pow(decimal - shift);
+        BigInteger numbers = satoshis .divide(shiftDivisor);
+        BigInteger decimals = satoshis .remainder(shiftDivisor);
         String decimalsStr="";
         if(decimals.signum() >0) {
         // formatting

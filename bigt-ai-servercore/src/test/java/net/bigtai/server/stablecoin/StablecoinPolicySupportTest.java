@@ -102,8 +102,52 @@ class StablecoinPolicySupportTest {
         assertEquals(expected, picked.getListRoot());
     }
 
-    private UserData row(String tokenid, Sha256Hash blockHash) {
+    /**
+     * A PQ key has two literal encodings (script address and PQAddress hex).
+     * Legacy eligibility took the first eligible encoding, so a denylist entry
+     * on one form could be overridden by the other while paying the denied
+     * script. Hardened eligibility makes that denial final.
+     */
+    @Test
+    void denylistVerdictIsFinalAcrossBothAddressEncodings() {
+        String scriptAddress = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT";
+        String pqHex = "00" + "01" + "01" + "ab".repeat(32);
+
+        StablecoinPolicy denyScript = policy(StablecoinPolicyMode.DENYLIST, List.of(scriptAddress));
+        assertTrue(StablecoinPolicySupport.payoutEligible(denyScript,
+                List.of(pqHex, scriptAddress), false), "legacy: the second encoding rescued a denied first one");
+        assertFalse(StablecoinPolicySupport.payoutEligible(denyScript,
+                List.of(pqHex, scriptAddress), true), "hardened: a denial on either encoding is final");
+        assertFalse(StablecoinPolicySupport.payoutEligible(denyScript,
+                List.of(scriptAddress, pqHex), true), "order must not matter");
+
+        StablecoinPolicy denyHex = policy(StablecoinPolicyMode.DENYLIST, List.of(pqHex));
+        assertFalse(StablecoinPolicySupport.payoutEligible(denyHex,
+                List.of(scriptAddress, pqHex), true), "the hex form must deny the same key");
+
+        StablecoinPolicy allowOnlyHex = policy(StablecoinPolicyMode.ALLOWLIST, List.of(pqHex));
+        assertTrue(StablecoinPolicySupport.payoutEligible(allowOnlyHex,
+                List.of(scriptAddress, pqHex), true), "an allowlist entry in either form still admits the key");
+
+        StablecoinPolicy empty = policy(StablecoinPolicyMode.ALLOWLIST, List.of());
+        assertFalse(StablecoinPolicySupport.payoutEligible(empty, List.of(scriptAddress), true),
+                "an empty allowlist denies everyone");
+
+        StablecoinPolicy clean = policy(StablecoinPolicyMode.DENYLIST, List.of());
+        assertTrue(StablecoinPolicySupport.payoutEligible(clean, List.of(scriptAddress, pqHex), true));
+        assertFalse(StablecoinPolicySupport.payoutEligible(clean, List.of(), true),
+                "no derivable encoding must fail closed");
+    }
+
+    private StablecoinPolicy policy(StablecoinPolicyMode mode, List<String> entries) {
         StablecoinPolicy policy = new StablecoinPolicy();
+        policy.setModeEnum(mode);
+        policy.setEntries(entries.stream().map(StablecoinPolicy::addressHash).toList());
+        policy.setListRoot(StablecoinPolicy.computeListRoot(policy.getEntries()));
+        return policy;
+    }
+
+    private UserData row(String tokenid, Sha256Hash blockHash) {        StablecoinPolicy policy = new StablecoinPolicy();
         policy.setTokenid(tokenid);
         policy.setTokenBlockHash(blockHash);
         policy.setPolicyversion(2);

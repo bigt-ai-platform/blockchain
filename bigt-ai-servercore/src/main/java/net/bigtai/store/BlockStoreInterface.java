@@ -22,6 +22,7 @@ import jakarta.annotation.Nullable;
 import net.bigtai.core.Address;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluation;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.BlockEvaluationDisplay;
 import net.bigtai.core.Coin;
 import net.bigtai.core.MultiSign;
@@ -171,6 +172,9 @@ public interface BlockStoreInterface {
 	 */
 	void beginDatabaseBatchWrite() throws BlockStoreException;
 
+	/** True when the connection is already inside an enclosing batch/transaction. */
+	boolean isDatabaseBatchWrite() throws BlockStoreException;
+
 	void commitDatabaseBatchWrite() throws BlockStoreException;
 
 	void abortDatabaseBatchWrite() throws BlockStoreException;
@@ -189,6 +193,13 @@ public interface BlockStoreInterface {
 	List<Sha256Hash> getApproverBlockHashes(Sha256Hash hash) throws BlockStoreException;
 
 	BlockWrap getBlockWrap(Sha256Hash hash) throws BlockStoreException;
+
+	/**
+	 * The block's type without parsing its body. Used by deterministic
+	 * settlement selection to find order-open blocks cheaply; a missing row
+	 * returns {@code null} (callers treat that as a dependency to retry).
+	 */
+	BlockType getBlockType(Sha256Hash hash) throws BlockStoreException;
 
 	List<BlockWrap> getBlockWraps(java.util.Collection<Sha256Hash> hashes) throws BlockStoreException;
 
@@ -646,11 +657,21 @@ public interface BlockStoreInterface {
 
 	void saveAnchor(AnchorRecord anchor) throws BlockStoreException;
 
+	/**
+	 * Persist an L0-revalidated anchor, replacing any locally observed/posted
+	 * row at the same (chain, height) even when the hash differs. Used only
+	 * after the watcher has adopted or confirmed the canonical branch.
+	 */
+	void upsertAnchor(AnchorRecord anchor) throws BlockStoreException;
+
 	AnchorRecord getAnchorByChainIdAndHeight(String chainId, long l1Height) throws BlockStoreException;
 
 	List<AnchorRecord> getAnchorsByChainId(String chainId, long sinceHeight, int limit) throws BlockStoreException;
 
 	AnchorRecord getLatestAnchorByChainId(String chainId) throws BlockStoreException;
+
+	/** Highest CONFIRMED anchor row; local observed/posted rows are excluded. */
+	AnchorRecord getLatestConfirmedAnchorByChainId(String chainId) throws BlockStoreException;
 
 	AnchorRecord getAnchorByBlockHash(Sha256Hash blockHash) throws BlockStoreException;
 

@@ -39,8 +39,14 @@ public class OrderTransactionValidator implements TransactionDataValidator {
             if (info.getTargetTokenid() == null) {
                 throw new VerificationException.InvalidTransactionDataException("Invalid target tokenid");
             }
-            if (info.getTargetValue() < 1 || info.getTargetValue() > Long.MAX_VALUE) {
+            if (!OrderValidationSupport.isValidAmount(info.getTargetValue())) {
                 throw new VerificationException.InvalidTransactionDataException("Invalid target value");
+            }
+            if (info.getVersion() > 1 && !OrderValidationSupport.isValidAmount(info.getOfferValue())) {
+                throw new VerificationException.InvalidTransactionDataException("Invalid offer value");
+            }
+            if (info.getVersion() > 1 && !OrderValidationSupport.isValidAmount(info.getPrice())) {
+                throw new VerificationException.InvalidTransactionDataException("Invalid order price");
             }
             long from = info.getValidFromTime() == null ? 0 : info.getValidFromTime();
             long to = info.getValidToTime() == null ? 0 : info.getValidToTime();

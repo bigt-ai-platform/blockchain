@@ -5,15 +5,24 @@
 
 package net.bigtai.core;
 
+import java.math.BigInteger;
+
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 public class OrderRecord extends SpentBlock {
 
 
 	// order matching block
 	private Sha256Hash issuingMatcherBlockHash;
-	private long offerValue;
+	/** Money: the same value a {@link Coin} carries. Serialized as a decimal string for JS clients. */
+	@JsonSerialize(using = ToStringSerializer.class)
+	private BigInteger offerValue;
 	private String offerTokenid;
 
-	private long targetValue;
+	/** Money: the same value a {@link Coin} carries. Serialized as a decimal string for JS clients. */
+	@JsonSerialize(using = ToStringSerializer.class)
+	private BigInteger targetValue;
 	private String targetTokenid;
 	// owner public key of the order
 	private byte[] beneficiaryPubKey;
@@ -31,7 +40,10 @@ public class OrderRecord extends SpentBlock {
 	private String orderBaseToken;
 	private int tokenDecimals;
 	// Base token for the order
-	private Long price;
+	// Bounded tick, but still a 64-bit value: a JS client must read it as a
+	// decimal string to stay exact above 2^53.
+	@JsonSerialize(using = ToStringSerializer.class)
+	private BigInteger price;
 
 	/*
 	 * for wallet set the order status from cancel
@@ -42,10 +54,10 @@ public class OrderRecord extends SpentBlock {
     public OrderRecord() {
 	}
 
-	public OrderRecord(Sha256Hash initialBlockHash, Sha256Hash issuingMatcherBlockHash, long offerValue,
-			String offerTokenid, boolean confirmed, boolean spent, Sha256Hash spenderBlockHash, long targetValue,
+	public OrderRecord(Sha256Hash initialBlockHash, Sha256Hash issuingMatcherBlockHash, BigInteger offerValue,
+			String offerTokenid, boolean confirmed, boolean spent, Sha256Hash spenderBlockHash, BigInteger targetValue,
 			String targetTokenid, byte[] beneficiaryPubKey, Long validToTime, Long validFromTime, String side,
-			String beneficiaryAddress, String orderBaseToken, Long price, int tokenDecimals) {
+			String beneficiaryAddress, String orderBaseToken, BigInteger price, int tokenDecimals) {
 		super();
 		this.setBlockHash(initialBlockHash);
 		this.issuingMatcherBlockHash = issuingMatcherBlockHash;
@@ -74,11 +86,11 @@ public class OrderRecord extends SpentBlock {
 				old.getOrderBaseToken(), old.getPrice(), old.getTokenDecimals());
 	}
 
-	public Long getPrice() {
+	public BigInteger getPrice() {
 		return price;
 	}
 
-	public void setPrice(Long price) {
+	public void setPrice(BigInteger price) {
 		this.price = price;
 	}
 
@@ -98,11 +110,11 @@ public class OrderRecord extends SpentBlock {
 		this.issuingMatcherBlockHash = issuingMatcherBlockHash;
 	}
 
-	public long getOfferValue() {
+	public BigInteger getOfferValue() {
 		return offerValue;
 	}
 
-	public void setOfferValue(long offerValue) {
+	public void setOfferValue(BigInteger offerValue) {
 		this.offerValue = offerValue;
 	}
 
@@ -114,11 +126,11 @@ public class OrderRecord extends SpentBlock {
 		this.offerTokenid = offerTokenid;
 	}
 
-	public long getTargetValue() {
+	public BigInteger getTargetValue() {
 		return targetValue;
 	}
 
-	public void setTargetValue(long targetValue) {
+	public void setTargetValue(BigInteger targetValue) {
 		this.targetValue = targetValue;
 	}
 

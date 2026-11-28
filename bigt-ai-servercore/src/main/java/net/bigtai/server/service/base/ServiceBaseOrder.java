@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,7 +37,10 @@ import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.core.MemoInfo;
+import net.bigtai.core.OrderCancel;
 import net.bigtai.core.OrderCancelInfo;
+import net.bigtai.core.OrderFill;
+import net.bigtai.core.OrderMath;
 import net.bigtai.core.OrderRecord;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
@@ -64,6 +68,130 @@ import net.bigtai.store.BlockStoreInterface;
 public abstract class ServiceBaseOrder extends ServiceBase {
 
 	private static final Logger logger = LoggerFactory.getLogger(ServiceBaseOrder.class);
+
+	/**
+	 * The accepted settlement set recorded for the beacon currently being
+	 * confirmed. Order matching, virtual payout generation and prediction
+	 * execution must all consume this one set; otherwise a deferred or
+	 * already-confirmed event can still execute through a path that reads the
+	 * beacon's full reference list.
+	 */
+	private final Map<Sha256Hash, Set<Sha256Hash>> acceptedSettlementReferences = new ConcurrentHashMap<>();
+
+	private static final String SETTLEMENT_POS_SERVICE = "ordersettle";
+
+	/** Beacon whose accepted set is being confirmed on this thread. */
+	private final ThreadLocal<Sha256Hash> settlementBeacon = new ThreadLocal<>();
+
+	public void beginSettlement(Sha256Hash beacon) {
+		settlementBeacon.set(beacon);
+	}
+
+	public void endSettlement() {
+		settlementBeacon.remove();
+	}
+
+	/**
+	 * Amend the accepted set when a pre-confirm handler vetoes a referenced
+	 * block. The persisted record must reflect the post-veto membership, not
+	 * the candidate list saved before the handlers ran.
+	 */
+	public void settlementReferenceVetoed(Sha256Hash blockHash, BlockStoreInterface store)
+			throws BlockStoreException {
+		Sha256Hash beacon = settlementBeacon.get();
+		if (beacon == null) {
+			return;
+		}
+		Set<Sha256Hash> current = settlementReferences(beacon, store);
+		if (current == null || !current.contains(blockHash)) {
+			return;
+		}
+		java.util.TreeSet<Sha256Hash> updated = new java.util.TreeSet<>(
+				java.util.Comparator.comparing(Sha256Hash::toString));
+		updated.addAll(current);
+		updated.remove(blockHash);
+		recordSettlementReferences(beacon, updated, store);
+	}
+
+	/** Record the blocks this beacon accepts (excluding the beacon) in memory only. */
+	public void recordSettlementReferences(Sha256Hash beacon, Collection<Sha256Hash> references) {
+		acceptedSettlementReferences.put(beacon, sortedReferences(references));
+	}
+
+	/**
+	 * Record the accepted set in memory and persist it under the beacon hash,
+	 * so a rollback can recover the exact settlement decision after the
+	 * in-memory context is gone.
+	 */
+	public void recordSettlementReferences(Sha256Hash beacon, Collection<Sha256Hash> references,
+			BlockStoreInterface store) throws BlockStoreException {
+		Set<Sha256Hash> sorted = sortedReferences(references);
+		acceptedSettlementReferences.put(beacon, sorted);
+		if (store != null && networkParameters != null && networkParameters.orderSettlementChain()) {
+			store.savePosState(SETTLEMENT_POS_SERVICE, beacon.toString(), encodeReferences(sorted));
+		}
+	}
+
+	/** The accepted set, or {@code null} when none is recorded for the beacon. */
+	public Set<Sha256Hash> settlementReferences(Sha256Hash beacon) {
+		return acceptedSettlementReferences.get(beacon);
+	}
+
+	/**
+	 * The accepted set for a beacon, recovering the persisted decision when the
+	 * in-memory context is gone (rollback after confirmation).
+	 */
+	public Set<Sha256Hash> settlementReferences(Sha256Hash beacon, BlockStoreInterface store)
+			throws BlockStoreException {
+		Set<Sha256Hash> recorded = acceptedSettlementReferences.get(beacon);
+		if (recorded != null) {
+			return recorded;
+		}
+		if (store == null || networkParameters == null || !networkParameters.orderSettlementChain()) {
+			return null;
+		}
+		byte[] raw = store.getPosState(SETTLEMENT_POS_SERVICE, beacon.toString());
+		if (raw == null) {
+			return null;
+		}
+		if (raw.length % 32 != 0) {
+			// A truncated record must never be used as a smaller settlement:
+			// 31 bytes would otherwise look like an intentionally empty set.
+			throw new BlockStoreException("truncated settlement record for " + beacon + ": " + raw.length
+					+ " bytes (not a multiple of 32)");
+		}
+		Set<Sha256Hash> parsed = decodeReferences(raw);
+		acceptedSettlementReferences.put(beacon, parsed);
+		return parsed;
+	}
+
+	/** Drop the in-memory context; the persisted decision is kept for rollback. */
+	public void clearSettlementReferences(Sha256Hash beacon) {
+		acceptedSettlementReferences.remove(beacon);
+	}
+
+	private static Set<Sha256Hash> sortedReferences(Collection<Sha256Hash> references) {
+		java.util.TreeSet<Sha256Hash> sorted = new java.util.TreeSet<>(
+				java.util.Comparator.comparing(Sha256Hash::toString));
+		sorted.addAll(references);
+		return java.util.Collections.unmodifiableSet(new java.util.LinkedHashSet<>(sorted));
+	}
+
+	private static byte[] encodeReferences(Collection<Sha256Hash> references) {
+		java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(references.size() * 32);
+		for (Sha256Hash hash : references) {
+			out.writeBytes(hash.getBytes());
+		}
+		return out.toByteArray();
+	}
+
+	private static Set<Sha256Hash> decodeReferences(byte[] raw) {
+		java.util.LinkedHashSet<Sha256Hash> refs = new java.util.LinkedHashSet<>();
+		for (int offset = 0; offset + 32 <= raw.length; offset += 32) {
+			refs.add(Sha256Hash.wrap(java.util.Arrays.copyOfRange(raw, offset, offset + 32)));
+		}
+		return refs;
+	}
 
 	public ServiceBaseOrder(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
 			CacheBlockService cacheBlockService, ObjectMapper jsonmapper) {
@@ -116,14 +244,14 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		Side side = o.getSide();
 		// must be in in base unit ;
 
-		long price = o.getPrice();
-		if (price <= 0)
+		BigInteger price = o.getPrice();
+		if (price == null || price.signum() <= 0)
 			logger.warn(" price is wrong " + price);
 		// throw new RuntimeException(" price is wrong " +price);
 		String tradetokenId = o.getOfferTokenid().equals(o.getOrderBaseToken()) ? o.getTargetTokenid()
 				: o.getOfferTokenid();
 
-		long size = o.getOfferTokenid().equals(o.getOrderBaseToken()) ? o.getTargetValue() : o.getOfferValue();
+		BigInteger size = o.getOfferTokenid().equals(o.getOrderBaseToken()) ? o.getTargetValue() : o.getOfferValue();
 
 		TradePair tokenPaar = new TradePair(tradetokenId, o.getOrderBaseToken());
 
@@ -133,7 +261,15 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			orderBooks.put(tokenPaar, orderBook);
 		}
 		orderId2Order.add(o);
-		orderBook.enter(orderId, side, price, size);
+		// The seller's base leg is scaled by the incoming order's token
+		// decimals (the same value settlement uses). Let the book reject a
+		// candidate fill BEFORE it mutates either side: a fill that rounds the
+		// base leg to zero must leave the resting quantity available for a
+		// later, larger order that can pay for it.
+		Integer priceShift = networkParameters.getOrderPriceShift(o.getOrderBaseToken());
+		int sellerScale = o.getTokenDecimals() + (priceShift == null ? 0 : priceShift);
+		orderBook.enter(orderId, side, price, size,
+				(executionPrice, quantity) -> OrderMath.movesBase(executionPrice, quantity, sellerScale));
 	}
 
 	/**
@@ -157,7 +293,30 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 		// Get previous order matching block
 		Sha256Hash prevHash = rewardInfo.getPrevRewardHash();
-		Set<Sha256Hash> collectedBlocks = rewardInfo.getBlocks();
+		// The same effective beacon height confirmation uses
+		// (max(embedded, stored) on reconnect), so both evaluate policy and
+		// funding at the same height and cannot disagree when a pause/list
+		// update falls between them.
+		long storedChainlength = blockStore.getRewardChainLength(block.getHash());
+		final long beaconChainlength = Math.max(rewardInfo.getChainlength(), storedChainlength);
+		// Settle the same bounded, deterministic set the confirmation settles,
+		// and the same one virtual payout generation used. An order only enters
+		// it when its funding was confirmed by an EARLIER beacon, so a funding
+		// veto later in this confirmation pass cannot invalidate a virtual
+		// payout that was already written. A chain with no order book keeps the
+		// full reference set, exactly as before the L1 rule existed.
+		Set<Sha256Hash> collectedBlocks;
+		Set<Sha256Hash> recorded = settlementReferences(block.getHash(), blockStore);
+		if (recorded != null) {
+			// Confirmation recorded the exact accepted set before any block was
+			// confirmed. Use it instead of recomputing against the mutated state.
+			collectedBlocks = new java.util.LinkedHashSet<>(recorded);
+		} else if (networkParameters.orderSettlementChain()) {
+			collectedBlocks = new java.util.LinkedHashSet<>(
+					SettlementReferences.select(rewardInfo.getBlocks(), blockStore, beaconChainlength));
+		} else {
+			collectedBlocks = rewardInfo.getBlocks();
+		}
 		final Block prevMatchingBlock = getBlock(prevHash, blockStore);
 
 		// Deterministic randomization
@@ -167,13 +326,26 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		List<OrderCancelInfo> cancels = new ArrayList<>();
 		Map<Sha256Hash, OrderRecord> sortedNewOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
+		final boolean moneyFormat = networkParameters.isMoneyFormatActive(beaconChainlength);
+		final long policyLimit = beaconChainlength - StablecoinPolicySupport.policyDelay();
+		final boolean hardenedPayout = networkParameters.isHardeningActive(beaconChainlength);
 		HashMap<Sha256Hash, OrderRecord> remainingOrders = blockStore.getOrderMatchingIssuedOrders(prevHash);
+		// A version-3 order is invalid below the money-format height. The
+		// confirmation veto rejects such blocks, but an unconfirmed row can
+		// still reach this matcher or be carried forward, so apply the same
+		// eligibility decision to the matching set.
+		for (Iterator<Entry<Sha256Hash, OrderRecord>> it = remainingOrders.entrySet().iterator(); it.hasNext();) {
+			if (!orderFormatEligible(it.next().getValue(), moneyFormat, blockStore)) {
+				it.remove();
+			}
+		}
 		Set<OrderRecord> toBeSpentOrders = new HashSet<>();
 		Set<OrderRecord> cancelledOrders = new HashSet<>();
 		for (OrderRecord r : remainingOrders.values()) {
 			toBeSpentOrders.add(OrderRecord.cloneOrderRecord(r));
 		}
-		collectOrdersWithCancel(block, collectedBlocks, cancels, sortedNewOrders, toBeSpentOrders, blockStore);
+		collectOrdersWithCancel(block, collectedBlocks, cancels, sortedNewOrders, toBeSpentOrders, blockStore,
+				moneyFormat, policyLimit, hardenedPayout, remainingOrders.keySet(), beaconChainlength);
 		// sort order for execute in deterministic randomness
 		Map<Sha256Hash, OrderRecord> sortedOldOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
@@ -185,17 +357,30 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		timeoutOrdersToCancelled(block, remainingOrders, cancelledOrders);
 		cancelOrderstoCancelled(cancels, remainingOrders, cancelledOrders);
 
-		long policyLimit = rewardInfo.getChainlength() - StablecoinPolicySupport.policyDelay();
 		// A blocked/paused beneficiary must not be refunded either. Dropping the
 		// cancel keeps the order (and its funds) locked until the address is
 		// unblocked; paying it would move value through the policy.
-		cancelledOrders.removeIf(o -> {
-			try {
-				return !stablecoinOrderEligible(o, policyLimit, blockStore);
-			} catch (BlockStoreException e) {
-				return true; // fail closed: keep the order locked
+		for (Iterator<OrderRecord> it = cancelledOrders.iterator(); it.hasNext();) {
+			OrderRecord o = it.next();
+			boolean eligible;
+			if (hardenedPayout) {
+				// A store error must abort the whole calculation: treating it as
+				// "eligible" pays a refund that a validator whose read succeeded
+				// omits, which splits consensus on the virtual transaction, not
+				// just on a log line.
+				eligible = stablecoinOrderEligible(o, policyLimit, blockStore, true);
+			} else {
+				try {
+					eligible = stablecoinOrderEligible(o, policyLimit, blockStore, false);
+				} catch (BlockStoreException e) {
+					// Pre-hardening result: keep the order locked (drop the
+					// cancel) instead of paying a refund on a failed lookup.
+					eligible = false;
+				}
 			}
-		});
+			if (!eligible)
+				it.remove();
+		}
 
 		// Remove the now cancelled orders from rest of orders
 		for (OrderRecord c : cancelledOrders) {
@@ -216,21 +401,21 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		// Add old orders first without not valid yet
 		for (OrderRecord o : sortedOldOrders.values()) {
 			if (o.isValidYet(block.getTimeSeconds()) && o.isValidYet(prevMatchingBlock.getTimeSeconds())
-					&& stablecoinOrderEligible(o, policyLimit, blockStore))
+					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
 		// Now orders not valid before but valid now
 		for (OrderRecord o : sortedOldOrders.values()) {
 			if (o.isValidYet(block.getTimeSeconds()) && !o.isValidYet(prevMatchingBlock.getTimeSeconds())
-					&& stablecoinOrderEligible(o, policyLimit, blockStore))
+					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
 		// Now new orders that are valid yet
 		for (OrderRecord o : sortedNewOrders.values()) {
 			if (o.isValidYet(block.getTimeSeconds())
-					&& stablecoinOrderEligible(o, policyLimit, blockStore))
+					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
@@ -244,7 +429,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			o.setDefault();
 		}
 
-		assertPayoutConservation(toBeSpentOrders, remainingOrders.values(), payouts);
+		assertPayoutConservation(toBeSpentOrders, remainingOrders.values(), payouts,
+				networkParameters.orderSettlementChain() && hardenedPayout);
 
 		// Make deterministic tx with proceeds
 		Transaction tx = createOrderPayoutTransaction(block, payouts);
@@ -253,14 +439,60 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	}
 
 	protected void collectOrdersWithCancel(Block block, Set<Sha256Hash> collectedBlocks, List<OrderCancelInfo> cancels,
-			Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpentOrders, BlockStoreInterface blockStore)
+			Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpentOrders, BlockStoreInterface blockStore,
+			boolean moneyFormat, long policyLimit, boolean hardenedPayout, Set<Sha256Hash> liveOrderBlocks,
+			long beaconChainlength)
 			throws BlockStoreException {
+		final boolean singletonOrderActions = networkParameters.orderSettlementChain()
+				&& networkParameters.isHardeningActive(beaconChainlength);
 		for (Sha256Hash bHash : collectedBlocks) {
+			// The accepted set is recorded before per-block pre-confirm
+			// handlers run. A handler may veto a block in this pass (solid < 0)
+			// while leaving it unconfirmed; never match a block the chain just
+			// rejected.
+			net.bigtai.core.BlockEvaluation evaluation = blockStore.getBlockEvaluationsByhashs(bHash);
+			if (evaluation != null && evaluation.getSolid() < 0) {
+				continue;
+			}
 			BlockWrap b = getBlockWrap(bHash, blockStore);
 			if (b == null)
 				throw new MissingDependencyException();
+			if (singletonOrderActions
+					&& (b.getBlock().getBlockType() == BlockType.BLOCKTYPE_ORDER_OPEN
+							|| b.getBlock().getBlockType() == BlockType.BLOCKTYPE_ORDER_CANCEL)
+					&& b.getBlock().getTransactions().size() != 1) {
+				// Confirmation's hardened pre-check vetoes this block. Never let
+				// the matcher read tx zero and write a fill/refund before that
+				// veto, especially when the block was admitted below activation
+				// and settles now.
+				continue;
+			}
 			if (b.getBlock().getBlockType() == BlockType.BLOCKTYPE_ORDER_OPEN) {
-
+				// A previously settled order must never be processed as new.
+				// Confirmation may remove an already-confirmed block after its
+				// spent-input check while the matcher still sees it in the
+				// reference set; re-reading the ORIGINAL record here would add
+				// a stale (or already paid) order back to newOrders and
+				// toBeSpentOrders. Two independent facts identify that case,
+				// and both are stable across confirmation of this beacon's
+				// references (only the beacon's own matching writes them):
+				//   - the order is still resting, so it is already carried by
+				//     the previous beacon (liveOrderBlocks);
+				//   - the order was matched/refunded by an EARLIER beacon, so
+				//     its original row is spent by a different beacon. A row
+				//     spent by the beacon currently being undone must still be
+				//     processed: unconfirmation regenerates this very match to
+				//     restore it.
+				if (liveOrderBlocks.contains(b.getBlock().getHash())) {
+					continue;
+				}
+				// Admission eligibility BEFORE the order enters either
+				// collection: a vetoed open must not be carried into the next
+				// beacon (where a later policy change could match or refund it).
+				// Confirmation applies the same decision to the same block.
+				if (!newOrderAdmissible(b.getBlock(), moneyFormat, policyLimit, hardenedPayout, blockStore)) {
+					continue;
+				}
 				OrderRecord order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
 				// order is null, write it to
 				if (order == null) {
@@ -268,15 +500,108 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 					connectTypeSpecificUTXOs(b.getBlock(), blockStore);
 					order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
 				}
-				if (order != null) {
+				if (order != null && !settledByAnotherBeacon(order, block.getHash())
+						&& orderFormatEligible(order, moneyFormat, blockStore)) {
 					newOrders.put(b.getBlock().getHash(), OrderRecord.cloneOrderRecord(order));
 					toBeSpentOrders.add(order);
 				}
 			} else if (b.getBlock().getBlockType() == BlockType.BLOCKTYPE_ORDER_CANCEL) {
+				// The confirmation pre-check vetoes a cancellation block whose
+				// movement is policy-controlled (OrderCancelHandler). Applying
+				// the same decision here is essential: a vetoed cancel must not
+				// refund the resting order even though its block is in this
+				// beacon's reference set. Shared predicate, one verdict.
+				if (!StablecoinPolicySupport.orderCancelEligible(b.getBlock(), networkParameters, blockStore,
+						policyLimit)) {
+					continue;
+				}
+				if (!orderCancelAuthorized(b.getBlock(), blockStore, hardenedPayout)) {
+					// The hardened confirmation pre-check rejects this cancel;
+					// applying it here would write a refund the confirmation
+					// then recomputes without. One verdict in both places.
+					continue;
+				}
 				OrderCancelInfo info = new OrderCancelInfo()
 						.parseChecked(b.getBlock().getTransactions().get(0).getData());
 				cancels.add(info);
 			}
+		}
+		// A cancellation may have confirmed in an earlier beacon while its
+		// funded order was deferred (inputless cancellation vs. pending
+		// funding). When that order is finally admitted, its target is not in
+		// this beacon's cancel list, so consult the persisted confirmed
+		// cancellations. This is a hardened rule: below the activation height
+		// the historical matcher result is preserved, and L0 is unchanged.
+		if (hardenedPayout && networkParameters.orderSettlementChain() && !newOrders.isEmpty()) {
+			HashSet<String> orderHashes = new HashSet<>();
+			for (Sha256Hash h : newOrders.keySet()) {
+				orderHashes.add(h.toString());
+			}
+			for (OrderCancel cancel : blockStore.getOrderCancelByOrderBlockHash(orderHashes)) {
+				net.bigtai.core.BlockEvaluation evaluation = blockStore
+						.getBlockEvaluationsByhashs(cancel.getBlockHash());
+				if (evaluation == null || !evaluation.isConfirmed() || evaluation.getSolid() < 0
+						|| !networkParameters.isHardeningActive(evaluation.getChainlength())) {
+					// A cancellation confirmed below activation does not carry
+					// forward and acquire the hardened authorization rule.
+					continue;
+				}
+				BlockWrap cancelBlock = getBlockWrap(cancel.getBlockHash(), blockStore);
+				if (cancelBlock == null) {
+					throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+							"order cancellation block unavailable " + cancel.getBlockHash());
+				}
+				if (orderCancelAuthorized(cancelBlock.getBlock(), blockStore, true)) {
+					cancels.add(new OrderCancelInfo(cancel.getOrderBlockHash()));
+				}
+			}
+		}
+	}
+
+	/**
+	 * The same authorization verdict the hardened/legacy pre-confirm applies.
+	 * Delegates to the shared helper so the matcher and confirmation cannot
+	 * disagree, including on a missing target order (retryable).
+	 */
+	protected boolean orderCancelAuthorized(Block cancelBlock, BlockStoreInterface blockStore, boolean hardened)
+			throws BlockStoreException {
+		return OrderCancelAuthorization.isAuthorized(cancelBlock, blockStore, hardened);
+	}
+
+	/**
+	 * A row spent by an earlier beacon is already settled; a row spent by the
+	 * beacon being matched may be the one unconfirmation is about to restore.
+	 */
+	private static boolean settledByAnotherBeacon(OrderRecord order, Sha256Hash beacon) {
+		return order.isSpent() && !beacon.equals(order.getSpenderBlockHash());
+	}
+
+	/**
+	 * A version-3 (fixed-width money) order is only eligible from the money
+	 * format activation height. Below it, drop it from the matching set instead
+	 * of matching or carrying it forward. No read happens once the format is
+	 * active.
+	 */
+	private boolean orderFormatEligible(OrderRecord order, boolean moneyFormat, BlockStoreInterface blockStore)
+			throws BlockStoreException {
+		if (moneyFormat) {
+			return true;
+		}
+		Block orderBlock = getBlock(order.getBlockHash(), blockStore);
+		if (orderBlock == null) {
+			// Missing history: fetch/retry instead of silently shrinking the
+			// book relative to a peer that still has the block.
+			throw new MissingDependencyException();
+		}
+		if (orderBlock.getTransactions().isEmpty() || orderBlock.getTransactions().get(0).getData() == null) {
+			return false;
+		}
+		try {
+			net.bigtai.core.OrderOpenInfo info = new net.bigtai.core.OrderOpenInfo()
+					.parseChecked(orderBlock.getTransactions().get(0).getData());
+			return info.getVersion() < 3;
+		} catch (RuntimeException e) {
+			return false;
 		}
 	}
 
@@ -289,77 +614,110 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	}
 
 	/**
-	 * Defense-in-depth conservation invariant. The order payout transaction has a
-	 * synthetic input and therefore no UTXO-level value check, so a matching bug
-	 * could otherwise mint tokens. This independently verifies, per token, that
-	 * the proceeds never exceed the value removed from order escrow (escrowed
-	 * orders minus still-open remaining orders). Truncation dust is allowed to
-	 * stay behind, hence the inequality rather than equality.
+	 * Hardened (L1 order-settlement) conservation invariant. The order payout
+	 * transaction has a synthetic input and therefore no UTXO-level value
+	 * check, so a matching bug could otherwise mint or burn tokens. This
+	 * independently verifies, per token, that the proceeds equal the value
+	 * removed from order escrow (escrowed orders minus still-open remaining
+	 * orders). Truncation dust is never allowed to stay behind on this path:
+	 * every debited unit is either paid or still escrowed.
 	 */
 	protected static void assertPayoutConservation(Collection<OrderRecord> escrowedOrders,
 			Collection<OrderRecord> remainingOrders, TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts) {
+		assertPayoutConservation(escrowedOrders, remainingOrders, payouts, true);
+	}
+
+	/**
+	 * @param exact true for the hardened L1 settlement rule (equality per
+	 *            token); false preserves the historical predicate used by L0
+	 *            and by pre-activation replay, which allowed truncation dust
+	 *            (paid may be less than escrow removed) but never minting.
+	 */
+	protected static void assertPayoutConservation(Collection<OrderRecord> escrowedOrders,
+			Collection<OrderRecord> remainingOrders, TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts,
+			boolean exact) {
 		Map<String, BigInteger> escrowDelta = new HashMap<>();
 		for (OrderRecord o : escrowedOrders)
-			escrowDelta.merge(o.getOfferTokenid(), BigInteger.valueOf(o.getOfferValue()), BigInteger::add);
+			escrowDelta.merge(o.getOfferTokenid(), o.getOfferValue(), BigInteger::add);
 		for (OrderRecord o : remainingOrders)
-			escrowDelta.merge(o.getOfferTokenid(), BigInteger.valueOf(o.getOfferValue()), BigInteger::subtract);
+			escrowDelta.merge(o.getOfferTokenid(), o.getOfferValue(), BigInteger::subtract);
 
 		Map<String, BigInteger> paid = new HashMap<>();
 		for (TreeMap<String, BigInteger> byToken : payouts.values())
 			for (Entry<String, BigInteger> e : byToken.entrySet())
 				paid.merge(e.getKey(), e.getValue(), BigInteger::add);
 
-		for (Entry<String, BigInteger> e : paid.entrySet()) {
-			BigInteger available = escrowDelta.getOrDefault(e.getKey(), BigInteger.ZERO);
-			if (e.getValue().compareTo(available) > 0)
-				throw new InvalidTransactionDataException("Order payout conservation violated for token " + e.getKey()
-						+ ": paid " + e.getValue() + " > escrowed " + available);
+		if (!exact) {
+			// Historical predicate: proceeds may not exceed the escrow they
+			// came from. Truncation dust staying behind was accepted, so L0 and
+			// below-activation replay keep their original verdict.
+			for (Entry<String, BigInteger> e : paid.entrySet()) {
+				BigInteger available = escrowDelta.getOrDefault(e.getKey(), BigInteger.ZERO);
+				if (e.getValue().compareTo(available) > 0)
+					throw new InvalidTransactionDataException("Order payout conservation violated for token "
+							+ e.getKey() + ": paid " + e.getValue() + " > escrowed " + available);
+			}
+			return;
+		}
+
+		java.util.Set<String> tokens = new java.util.HashSet<>(escrowDelta.keySet());
+		tokens.addAll(paid.keySet());
+		for (String token : tokens) {
+			BigInteger expected = escrowDelta.getOrDefault(token, BigInteger.ZERO);
+			BigInteger actual = paid.getOrDefault(token, BigInteger.ZERO);
+			if (!actual.equals(expected))
+				throw new InvalidTransactionDataException("Order payout conservation violated for token " + token
+						+ ": paid " + actual + " but escrow removed " + expected);
 		}
 	}
 
 	/**
-	 * True when the order's beneficiary is eligible for both sides' tokens
-	 * under the policy in force at the beacon's chainlength (non-BIG tokens
-	 * only). Ineligible or paused orders are kept out of the order book, so
-	 * their funds stay locked in the order instead of being paid or burned.
+	 * Matching-side eligibility. Must be the SAME decision as the confirmation
+	 * pre-check ({@link net.bigtai.server.stablecoin.StablecoinPolicySupport#orderOpenEligible}):
+	 * the whole order-open transaction (funding input owners + outputs) and the
+	 * beneficiary. Loading the order block is only needed when a policy is in
+	 * force for one of its tokens.
 	 */
-	private boolean stablecoinOrderEligible(OrderRecord order, long policyLimit,
-			BlockStoreInterface blockStore) throws BlockStoreException {
-		if (order.getBeneficiaryPubKey() == null) {
-			return true;
-		}
-		for (String tokenid : new String[] { order.getOfferTokenid(), order.getTargetTokenid() }) {
-			if (tokenid == null || NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
-				continue;
-			}
-			StablecoinPolicySupport.ActivePolicy active =
-					StablecoinPolicySupport.activePolicy(blockStore, tokenid, policyLimit);
-			if (active == null) {
-				continue;
-			}
-			if (active.policy.isPaused() || !payoutEligible(active.policy, order.getBeneficiaryPubKey())) {
-				return false;
-			}
-		}
-		return true;
+	private boolean stablecoinOrderEligible(OrderRecord order, long policyLimit, BlockStoreInterface blockStore,
+			boolean hardenedPayout) throws BlockStoreException {
+		// A resting order's funding is already committed and was checked when it
+		// was admitted. Re-reading the order block and its funding inputs here
+		// made the verdict depend on local history retention (a pruned spent UTXO
+		// is silently skipped by the transfer check). Only the payout-side facts
+		// are evaluated per beacon.
+		return StablecoinPolicySupport.orderPayoutEligible(order.getOfferTokenid(), order.getTargetTokenid(),
+				order.getBeneficiaryPubKey(), networkParameters, blockStore, policyLimit, hardenedPayout);
 	}
 
-	private boolean payoutEligible(StablecoinPolicy policy, byte[] pubkey) {
-		try {
-			Script script = ScriptBuilder.createOutputScript(PQKey.fromPublicOnly(pubkey));
-			Address address = script.getToAddress(networkParameters);
-			if (address != null && policy.isEligible(StablecoinPolicySupport.addressHash(address.toBase58()))) {
-				return true;
-			}
-		} catch (Exception e) {
-			// fall through to the PQ address form
-		}
-		try {
-			String pqAddress = PQKey.fromPublicOnly(pubkey).toAddress(networkParameters).toBase58();
-			return policy.isEligible(StablecoinPolicySupport.addressHash(pqAddress));
-		} catch (Exception e) {
+	/**
+	 * Admission decision for a newly referenced order-open block: format gate
+	 * plus the shared policy decision on the block itself, before any order
+	 * record is created or added to the matching set.
+	 */
+	private boolean newOrderAdmissible(Block orderBlock, boolean moneyFormat, long policyLimit,
+			boolean hardenedPayout, BlockStoreInterface blockStore) throws BlockStoreException {
+		if (orderBlock.getTransactions().isEmpty() || orderBlock.getTransactions().get(0).getData() == null) {
 			return false;
 		}
+		net.bigtai.core.OrderOpenInfo info;
+		try {
+			info = new net.bigtai.core.OrderOpenInfo().parseChecked(orderBlock.getTransactions().get(0).getData());
+		} catch (RuntimeException e) {
+			return false;
+		}
+		if (!moneyFormat && info.getVersion() >= 3) {
+			return false;
+		}
+		// The same funding verdict the confirmation pre-check applies: an order
+		// whose funding block was vetoed in this pass must not enter matching.
+		// Without this, confirmation rejects the order while the matcher still
+		// pays it out — the two paths must agree on the value that funds it.
+		if (OrderFundingSupport.spendsVetoedFunding(orderBlock, blockStore)) {
+			return false;
+		}
+		return StablecoinPolicySupport.orderOpenEligible(orderBlock, info.getOfferTokenid(),
+				info.getTargetTokenid(), info.getBeneficiaryPubKey(), networkParameters, blockStore, policyLimit,
+				hardenedPayout);
 	}
 
 	protected Transaction createOrderPayoutTransaction(Block block,
@@ -406,8 +764,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			byte[] incomingPubKey = incomingOrder.getBeneficiaryPubKey();
 
 			// Now disburse proceeds accordingly
-			long executedPrice = matchEvent.price;
-			long executedAmount = matchEvent.executedQuantity;
+			BigInteger executedPrice = matchEvent.price;
+			BigInteger executedAmount = matchEvent.executedQuantity;
 			// if
 			// (!orderBook.getKey().getOrderToken().equals(incomingOrder.getTargetTokenid()))
 
@@ -425,97 +783,107 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 	private void processIncomingSell(TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts,
 			HashMap<Sha256Hash, OrderRecord> remainingOrders, String baseToken, OrderRecord restingOrder,
-			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, long executedPrice,
-			long executedAmount) {
-		long sellableAmount = incomingOrder.getOfferValue();
-		long buyableAmount = restingOrder.getTargetValue();
-		long incomingPrice = incomingOrder.getPrice();
+			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, BigInteger executedPrice,
+			BigInteger executedAmount) {
 		Integer priceshift = networkParameters.getOrderPriceShift(baseToken);
 		// The resting order receives the tokens
 		payout(payouts, restingPubKey, restingOrder.getTargetTokenid(), executedAmount);
 
 		// The incoming order receives the base token according to the
-		// resting price
-		payout(payouts, incomingPubKey, baseToken,
-				totalAmount(executedAmount, executedPrice, incomingOrder.getTokenDecimals() + priceshift));
+		// resting price. The same amount is what its expectation is reduced by:
+		// the target tracks actual proceeds, not the seller's limit.
+		BigInteger sellerProceeds = totalAmount(executedAmount, executedPrice,
+				incomingOrder.getTokenDecimals() + priceshift);
+		payout(payouts, incomingPubKey, baseToken, sellerProceeds);
 
-		// Finally, the orders could be fulfilled now, so we can
-		// remove them from the order list
-		// Otherwise, we will make the orders smaller by the
-		// executed amounts
-		incomingOrder.setOfferValue(incomingOrder.getOfferValue() - executedAmount);
-		incomingOrder.setTargetValue(incomingOrder.getTargetValue()
-				- totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift));
-		restingOrder.setOfferValue(restingOrder.getOfferValue()
-				- totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift));
-		restingOrder.setTargetValue(restingOrder.getTargetValue() - executedAmount);
-		if (sellableAmount == executedAmount) {
+		OrderFill incoming = OrderFill.apply(Side.SELL, incomingOrder.getOfferValue(),
+				incomingOrder.getTargetValue(), executedAmount, sellerProceeds);
+		incomingOrder.setOfferValue(incoming.offerValue);
+		incomingOrder.setTargetValue(incoming.targetValue);
+
+		OrderFill resting = OrderFill.apply(Side.BUY, restingOrder.getOfferValue(), restingOrder.getTargetValue(),
+				executedAmount,
+				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift));
+		// A completed bid returns its remaining base escrow (price improvement
+		// or dust) instead of dropping it with the order.
+		if (resting.refund.signum() > 0) {
+			payout(payouts, restingPubKey, baseToken, resting.refund);
+		}
+		restingOrder.setOfferValue(resting.offerValue);
+		restingOrder.setTargetValue(resting.targetValue);
+
+		if (incoming.offerValue.signum() == 0) {
 			remainingOrders.remove(incomingOrder.getBlockHash());
 		}
-		if (buyableAmount == executedAmount) {
+		if (resting.targetValue.signum() == 0) {
 			remainingOrders.remove(restingOrder.getBlockHash());
 		}
 	}
 
 	private void processIncomingBuy(TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts,
 			HashMap<Sha256Hash, OrderRecord> remainingOrders, String baseToken, OrderRecord restingOrder,
-			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, long executedPrice,
-			long executedAmount) {
-		long sellableAmount = restingOrder.getOfferValue();
-		long buyableAmount = incomingOrder.getTargetValue();
-		long incomingPrice = incomingOrder.getPrice();
+			OrderRecord incomingOrder, byte[] restingPubKey, byte[] incomingPubKey, BigInteger executedPrice,
+			BigInteger executedAmount) {
+		BigInteger incomingPrice = incomingOrder.getPrice();
 
 		// The resting order receives the basetoken according to its price
 		// resting is sell order
 		Integer priceshift = networkParameters.getOrderPriceShift(baseToken);
-		payout(payouts, restingPubKey, baseToken,
-				totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift));
+		int scale = incomingOrder.getTokenDecimals() + priceshift;
+		// Split the buyer's limit debit into the seller's proceeds and the
+		// buyer's improvement by ROUNDED DIFFERENCE, not by rounding the price
+		// gap separately: floor(limit) may exceed floor(exec) + floor(gap).
+		OrderMath.BuyFill split = OrderMath.buyFill(executedAmount, executedPrice, incomingPrice, scale);
+		payout(payouts, restingPubKey, baseToken, split.executionCost);
+		if (split.improvement.signum() > 0) {
+			payout(payouts, incomingPubKey, baseToken, split.improvement);
+		}
 
 		// The incoming order receives the tokens
 		payout(payouts, incomingPubKey, incomingOrder.getTargetTokenid(), executedAmount);
 
-		// The difference in price is returned to the incoming
-		// beneficiary
-		payout(payouts, incomingPubKey, baseToken, totalAmount(executedAmount, (incomingPrice - executedPrice),
-				incomingOrder.getTokenDecimals() + priceshift));
+		OrderFill resting = OrderFill.apply(Side.SELL, restingOrder.getOfferValue(),
+				restingOrder.getTargetValue(), executedAmount, split.executionCost);
+		restingOrder.setOfferValue(resting.offerValue);
+		restingOrder.setTargetValue(resting.targetValue);
 
-		// Finally, the orders could be fulfilled now, so we can
-		// remove them from the order list
-		restingOrder.setOfferValue(restingOrder.getOfferValue() - executedAmount);
-		restingOrder.setTargetValue(restingOrder.getTargetValue()
-				- totalAmount(executedAmount, executedPrice, restingOrder.getTokenDecimals() + priceshift));
-		incomingOrder.setOfferValue(incomingOrder.getOfferValue()
-				- totalAmount(executedAmount, incomingPrice, incomingOrder.getTokenDecimals() + priceshift));
-		incomingOrder.setTargetValue(incomingOrder.getTargetValue() - executedAmount);
-		if (sellableAmount == executedAmount) {
+		OrderFill incoming = OrderFill.apply(Side.BUY, incomingOrder.getOfferValue(),
+				incomingOrder.getTargetValue(), executedAmount, split.limitDebit);
+		// A completed bid returns its remaining base escrow.
+		if (incoming.refund.signum() > 0) {
+			payout(payouts, incomingPubKey, baseToken, incoming.refund);
+		}
+		incomingOrder.setOfferValue(incoming.offerValue);
+		incomingOrder.setTargetValue(incoming.targetValue);
+
+		if (resting.offerValue.signum() == 0) {
 			remainingOrders.remove(restingOrder.getBlockHash());
 		}
-		if (buyableAmount == executedAmount) {
+		if (incoming.targetValue.signum() == 0) {
 			remainingOrders.remove(incomingOrder.getBlockHash());
 		}
 	}
 
 	/*
-	 * It must use BigInteger to calculation to avoid overflow. Order can handle
-	 * only Long
+	 * Price is a bounded long tick; the amount is money (BigInteger), so the
+	 * product is computed exactly and stays BigInteger.
 	 */
-	public Long totalAmount(long price, long amount, int tokenDecimal) {
-
-		BigInteger[] rearray = BigInteger.valueOf(price).multiply(BigInteger.valueOf(amount))
-				.divideAndRemainder(BigInteger.valueOf(LongMath.checkedPow(10, tokenDecimal)));
-		BigInteger re = rearray[0];
-		BigInteger remainder = rearray[1];
-		if (remainder.compareTo(BigInteger.ZERO) > 0) {
-			// This remainder will cut
-			// logger.debug("Price and quantity value with remainder " + remainder
-			// + "/"
-			// + BigInteger.valueOf(LongMath.checkedPow(10, tokenDecimal)));
+	/** Reject a fill that would leave a negative remaining escrow/expectation. */
+	private static BigInteger subtractEscrow(BigInteger current, BigInteger amount, String what) {
+		BigInteger next = current.subtract(amount);
+		if (next.signum() < 0) {
+			throw new InvalidTransactionDataException(
+					"fill leaves a negative " + what + ": " + next + " (escrow does not cover the limit price)");
 		}
+		return next;
+	}
 
-		if (re.compareTo(BigInteger.ZERO) < 0 || re.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
+	public BigInteger totalAmount(BigInteger amount, BigInteger price, int tokenDecimal) {
+		BigInteger re = OrderMath.matchedValue(price, amount, tokenDecimal);
+		if (re.signum() < 0) {
 			throw new InvalidTransactionDataException("Invalid target total value: " + re);
 		}
-		return re.longValue();
+		return re;
 	}
 
 	protected void payoutCancelledOrders(TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts,
@@ -523,14 +891,14 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		for (OrderRecord o : cancelledOrders) {
 			byte[] beneficiaryPubKey = o.getBeneficiaryPubKey();
 			String offerTokenid = o.getOfferTokenid();
-			long offerValue = o.getOfferValue();
+			BigInteger offerValue = o.getOfferValue();
 
 			payout(payouts, beneficiaryPubKey, offerTokenid, offerValue);
 		}
 	}
 
 	protected void payout(TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts, byte[] beneficiaryPubKey,
-			String tokenid, long tokenValue) {
+			String tokenid, BigInteger tokenValue) {
 		TreeMap<String, BigInteger> proceeds = payouts.get(ByteBuffer.wrap(beneficiaryPubKey));
 		if (proceeds == null) {
 			proceeds = new TreeMap<>();
@@ -541,7 +909,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			offerTokenProceeds = BigInteger.ZERO;
 			proceeds.put(tokenid, offerTokenProceeds);
 		}
-		proceeds.put(tokenid, offerTokenProceeds.add(BigInteger.valueOf(tokenValue)));
+		proceeds.put(tokenid, offerTokenProceeds.add(tokenValue));
 	}
 
 	protected void cancelOrderstoCancelled(List<OrderCancelInfo> cancels,

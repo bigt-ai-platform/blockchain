@@ -993,7 +993,7 @@ public abstract class AbstractIntegrationTest {
 			String tokenId = o.getOfferTokenid();
 			if (!hashMap.containsKey(tokenId))
 				hashMap.put(tokenId, 0L);
-			hashMap.put(tokenId, hashMap.get(tokenId) + o.getOfferValue());
+			hashMap.put(tokenId, hashMap.get(tokenId) + o.getOfferValue().longValueExact());
 		}
 	}
 
@@ -2016,9 +2016,10 @@ public abstract class AbstractIntegrationTest {
 
 		if (!NetworkParameters.BIGT_AI_TOKENID_STRING.equals(orderRecord.getOfferTokenid())) {
 			// sell order and make buy
-			long price = orderRecord.getTargetValue() / orderRecord.getOfferValue();
+			java.math.BigInteger price = orderRecord.getTargetValue().divide(orderRecord.getOfferValue());
 
-			Block buyOrder = wrapTransaction(wallet.buyOrder(null, orderRecord.getOfferTokenid(), price, orderRecord.getOfferValue(),
+			Block buyOrder = wrapTransaction(wallet.buyOrder(null, orderRecord.getOfferTokenid(), price,
+					orderRecord.getOfferValue(),
 					null, null, NetworkParameters.BIGT_AI_TOKENID_STRING, false));
 			blocksAddedAll.add(buyOrder);
 			// makeOrderExecutionAndReward(blocksAddedAll);

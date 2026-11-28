@@ -1438,13 +1438,14 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			for (OrderRecord record : records) {
 				preparedStatement.setBytes(1, record.getBlockHash().getBytes());
 				preparedStatement.setBytes(2, record.getIssuingMatcherBlockHash().getBytes());
-				preparedStatement.setLong(3, record.getOfferValue());
+				preparedStatement.setBigDecimal(3, new java.math.BigDecimal(record.getOfferValue()));
 				preparedStatement.setString(4, record.getOfferTokenid());
 				preparedStatement.setBoolean(5, record.isConfirmed());
 				preparedStatement.setBoolean(6, record.isSpent());
 				preparedStatement.setBytes(7,
 						record.getSpenderBlockHash() != null ? record.getSpenderBlockHash().getBytes() : null);
-				preparedStatement.setLong(8, record.getTargetValue());
+				preparedStatement.setBigDecimal(8, record.getTargetValue() == null ? null
+						: new java.math.BigDecimal(record.getTargetValue()));
 				preparedStatement.setString(9, record.getTargetTokenid());
 				preparedStatement.setBytes(10, record.getBeneficiaryPubKey());
 				preparedStatement.setLong(11, record.getValidToTime());
@@ -1452,7 +1453,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				preparedStatement.setString(13, record.getSide() == null ? null : record.getSide().name());
 				preparedStatement.setString(14, record.getBeneficiaryAddress());
 				preparedStatement.setString(15, record.getOrderBaseToken());
-				preparedStatement.setLong(16, record.getPrice());
+				preparedStatement.setBigDecimal(16,
+						record.getPrice() == null ? null : new java.math.BigDecimal(record.getPrice()));
 				preparedStatement.setInt(17, record.getTokenDecimals());
 				preparedStatement.addBatch();
 			}
@@ -1707,17 +1709,28 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	}
 
+	/** Exact read of a numeric money column; never narrows to long. */
+	private static BigInteger bigInteger(ResultSet resultSet, String column) throws SQLException {
+		java.math.BigDecimal value = resultSet.getBigDecimal(column);
+		return value == null ? null : value.toBigIntegerExact();
+	}
+
+	private static BigInteger bigInteger(ResultSet resultSet, int column) throws SQLException {
+		java.math.BigDecimal value = resultSet.getBigDecimal(column);
+		return value == null ? null : value.toBigIntegerExact();
+	}
+
 	private OrderRecord setOrder(ResultSet resultSet) throws SQLException {
 		return new OrderRecord(Sha256Hash.wrap(resultSet.getBytes("blockhash")),
-				Sha256Hash.wrap(resultSet.getBytes("collectinghash")), resultSet.getLong("offercoinvalue"),
+				Sha256Hash.wrap(resultSet.getBytes("collectinghash")), bigInteger(resultSet, "offercoinvalue"),
 				resultSet.getString("offertokenid"), resultSet.getBoolean("confirmed"), resultSet.getBoolean("spent"),
 				resultSet.getBytes("spenderblockhash") == null ? null
 						: Sha256Hash.wrap(resultSet.getBytes("spenderblockhash")),
-				resultSet.getLong("targetcoinvalue"), resultSet.getString("targetTokenid"),
+				bigInteger(resultSet, "targetcoinvalue"), resultSet.getString("targetTokenid"),
 				resultSet.getBytes("beneficiarypubkey"), resultSet.getLong("validToTime"),
 				resultSet.getLong("validFromTime"), resultSet.getString("side"),
 				resultSet.getString("beneficiaryaddress"), resultSet.getString("orderbasetoken"),
-				resultSet.getLong("price"), resultSet.getInt("tokendecimals"));
+				bigInteger(resultSet, "price"), resultSet.getInt("tokendecimals"));
 
 	}
 
@@ -1857,8 +1870,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				preparedStatement.setString(1, match.getTxhash());
 				preparedStatement.setString(2, match.getTokenid());
 				preparedStatement.setString(3, match.getBasetokenid());
-				preparedStatement.setLong(4, match.getPrice());
-				preparedStatement.setLong(5, match.getExecutedQuantity());
+				preparedStatement.setBigDecimal(4, new java.math.BigDecimal(match.getPrice()));
+				preparedStatement.setBigDecimal(5, new java.math.BigDecimal(match.getExecutedQuantity()));
 				preparedStatement.setLong(6, match.getInserttime());
 				preparedStatement.addBatch();
 			}
@@ -1890,8 +1903,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				preparedStatement.setString(1, match.getTxhash());
 				preparedStatement.setString(2, match.getTokenid());
 				preparedStatement.setString(3, match.getBasetokenid());
-				preparedStatement.setLong(4, match.getPrice());
-				preparedStatement.setLong(5, match.getExecutedQuantity());
+				preparedStatement.setBigDecimal(4, new java.math.BigDecimal(match.getPrice()));
+				preparedStatement.setBigDecimal(5, new java.math.BigDecimal(match.getExecutedQuantity()));
 				preparedStatement.setLong(6, match.getInserttime());
 				String combined = match.getTokenid() + "\0" + match.getBasetokenid();
 				preparedStatement.setObject(7, java.util.UUID.nameUUIDFromBytes(
@@ -1951,8 +1964,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			List<MatchLastdayResult> list = new ArrayList<>();
 			while (resultSet.next()) {
 				list.add(new MatchLastdayResult(resultSet.getString(1), resultSet.getString(2), resultSet.getString(3),
-						resultSet.getLong(4), resultSet.getLong(5), resultSet.getLong(6), resultSet.getLong(7),
-						resultSet.getLong(8)));
+						bigInteger(resultSet, 4), bigInteger(resultSet, 5), resultSet.getLong(6),
+						bigInteger(resultSet, 7), bigInteger(resultSet, 8)));
 			}
 			return list;
 		} catch (SQLException ex) {
@@ -1970,14 +1983,80 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	@Override
 	public void deleteMatchingEvents(String hash) throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(DELETE_MATCHING_EVENT_BY_HASH)) {
-			preparedStatement.setString(1, Utils.HEX.encode(hash.getBytes()));
-			preparedStatement.executeUpdate();
+		try {
+			// Remember which pairs this transaction touched before deleting it.
+			List<String[]> pairs = new ArrayList<>();
+			try (PreparedStatement query = getConnection()
+					.prepareStatement("SELECT DISTINCT tokenid, basetokenid FROM matching WHERE txhash = ?")) {
+				query.setString(1, hash);
+				try (ResultSet resultSet = query.executeQuery()) {
+					while (resultSet.next()) {
+						pairs.add(new String[] { resultSet.getString(1), resultSet.getString(2) });
+					}
+				}
+			}
+			try (PreparedStatement delete = getConnection().prepareStatement(DELETE_MATCHING_EVENT_BY_HASH)) {
+				// matching.txhash stores Transaction#getHashAsString() (already hex).
+				delete.setString(1, hash);
+				delete.executeUpdate();
+			}
+			// matchinglast is a one-row-per-pair ticker. Restore the previous
+			// surviving fill, or remove the row when the rolled-back fill was
+			// the only one; otherwise the latest-price API keeps reporting a
+			// trade that history no longer contains.
+			//
+			// Forward insertion keeps the FIRST fill per pair of the last
+			// inserted batch (filterMatch), and every fill of one beacon shares
+			// its payout txhash and timestamp. Timestamp+txhash therefore
+			// cannot distinguish two fills at different prices: pick the last
+			// inserted batch by its highest serial id (the insertion-order fill
+			// ordinal) and then the first fill of that same batch by its lowest
+			// id. That is exactly the row the forward pass chose.
+			for (String[] pair : pairs) {
+				MatchResult previous = null;
+				String lastBatch = null;
+				try (PreparedStatement query = getConnection().prepareStatement(
+						"SELECT txhash FROM matching WHERE tokenid = ? AND basetokenid = ?"
+								+ " ORDER BY id DESC LIMIT 1")) {
+					query.setString(1, pair[0]);
+					query.setString(2, pair[1]);
+					try (ResultSet resultSet = query.executeQuery()) {
+						if (resultSet.next()) {
+							lastBatch = resultSet.getString(1);
+						}
+					}
+				}
+				if (lastBatch != null) {
+					try (PreparedStatement query = getConnection().prepareStatement(
+							"SELECT txhash, tokenid, basetokenid, price, executedQuantity, inserttime FROM matching"
+									+ " WHERE tokenid = ? AND basetokenid = ? AND txhash = ?"
+									+ " ORDER BY id ASC LIMIT 1")) {
+						query.setString(1, pair[0]);
+						query.setString(2, pair[1]);
+						query.setString(3, lastBatch);
+						try (ResultSet resultSet = query.executeQuery()) {
+							if (resultSet.next()) {
+								previous = new MatchResult(resultSet.getString(1), resultSet.getString(2),
+										resultSet.getString(3), bigInteger(resultSet, "price"),
+										bigInteger(resultSet, "executedQuantity"), resultSet.getLong(6));
+							}
+						}
+					}
+				}
+				if (previous != null) {
+					insertMatchingEventLast(List.of(previous));
+				} else {
+					try (PreparedStatement delete = getConnection()
+							.prepareStatement(DELETE_MATCHING_EVENT_LAST_BY_KEY)) {
+						delete.setString(1, pair[0]);
+						delete.setString(2, pair[1]);
+						delete.executeUpdate();
+					}
+				}
+			}
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
-
 	}
 
 	@Override
@@ -2051,7 +2130,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				sql.append(",'").append(s).append("'");
 			}
 			preparedStatement = getConnection()
-					.prepareStatement(SELECT_ORDERCANCEL_SQL + " AND orderblockhash IN (" + sql.substring(1) + ")");
+					.prepareStatement(SELECT_ORDERCANCEL_SQL + " AND encode(orderblockhash, 'hex') IN ("
+							+ sql.substring(1) + ")");
 			ResultSet resultSet = preparedStatement.executeQuery();
 			while (resultSet.next()) {
 				OrderCancel orderCancel = new OrderCancel();
@@ -2059,7 +2139,10 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				orderCancel.setOrderBlockHash(Sha256Hash.wrap(resultSet.getBytes("orderblockhash")));
 				orderCancel.setConfirmed(resultSet.getBoolean("confirmed"));
 				orderCancel.setSpent(resultSet.getBoolean("spent"));
-				orderCancel.setSpenderBlockHash(Sha256Hash.wrap(resultSet.getBytes("spenderblockhash")));
+				byte[] spender = resultSet.getBytes("spenderblockhash");
+				if (spender != null) {
+					orderCancel.setSpenderBlockHash(Sha256Hash.wrap(spender));
+				}
 				orderCancel.setTime(resultSet.getLong("time"));
 				orderCancels.add(orderCancel);
 			}
@@ -2114,7 +2197,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			List<MatchLastdayResult> list = new ArrayList<>();
 			while (resultSet.next()) {
 				list.add(new MatchLastdayResult(resultSet.getString(1), resultSet.getString(2), resultSet.getString(3),
-						resultSet.getLong(4), resultSet.getLong(5), resultSet.getLong(6)));
+						bigInteger(resultSet, 4), bigInteger(resultSet, 5), resultSet.getLong(6)));
 			}
 			return list;
 		} catch (SQLException ex) {
@@ -2149,8 +2232,9 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			DateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd");
 			while (resultSet.next()) {
 				list.add(
-						new MatchLastdayResult("", resultSet.getString(1), resultSet.getString(2), resultSet.getLong(3),
-								resultSet.getLong(4), dateFormat.parse(resultSet.getString(5)).getTime() / 1000));
+						new MatchLastdayResult("", resultSet.getString(1), resultSet.getString(2),
+								bigInteger(resultSet, 3), bigInteger(resultSet, 4),
+								dateFormat.parse(resultSet.getString(5)).getTime() / 1000));
 			}
 			return list;
 		} catch (Exception ex) {
@@ -2427,10 +2511,10 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			preparedStatement.setString(1, matchResult.getMatchday());
 			preparedStatement.setString(2, matchResult.getTokenid());
 			preparedStatement.setString(3, matchResult.getBasetokenid());
-			preparedStatement.setLong(4, matchResult.getPrice());
-			preparedStatement.setLong(5, matchResult.getExecutedQuantity());
-			preparedStatement.setLong(6, matchResult.getHignprice());
-			preparedStatement.setLong(7, matchResult.getLowprice());
+			preparedStatement.setBigDecimal(4, new java.math.BigDecimal(matchResult.getPrice()));
+			preparedStatement.setBigDecimal(5, new java.math.BigDecimal(matchResult.getExecutedQuantity()));
+			preparedStatement.setBigDecimal(6, new java.math.BigDecimal(matchResult.getHignprice()));
+			preparedStatement.setBigDecimal(7, new java.math.BigDecimal(matchResult.getLowprice()));
 			preparedStatement.setLong(8, new Date().getTime());
 			preparedStatement.execute();
 		} catch (SQLException e) {
@@ -2492,8 +2576,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 			preparedStatement.setString(1, matchResult.getTokenid());
 			preparedStatement.setString(2, matchResult.getBasetokenid());
-			preparedStatement.setLong(3, matchResult.getPrice());
-			preparedStatement.setLong(4, matchResult.getExecutedQuantity());
+			preparedStatement.setBigDecimal(3, new java.math.BigDecimal(matchResult.getPrice()));
+			preparedStatement.setBigDecimal(4, new java.math.BigDecimal(matchResult.getExecutedQuantity()));
 
 			preparedStatement.setLong(5, new Date().getTime());
 			preparedStatement.execute();
@@ -2584,15 +2668,16 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				AVGMatchResult matchResult = new AVGMatchResult();
 				matchResult.setTokenid(resultSet.getString(1));
 				matchResult.setBasetokenid(resultSet.getString(2));
-				matchResult.setPrice(resultSet.getLong(3) / resultSet.getLong(4));
-				BigDecimal avgprice;
-				avgprice = new BigDecimal(resultSet.getLong(3)).divide(new BigDecimal(resultSet.getLong(4)),
+				java.math.BigInteger priceSum = bigInteger(resultSet, 3);
+				java.math.BigInteger tradeCount = bigInteger(resultSet, 4);
+				matchResult.setPrice(priceSum.divide(tradeCount));
+				BigDecimal avgprice = new BigDecimal(priceSum).divide(new BigDecimal(tradeCount),
 						RoundingMode.HALF_DOWN);
 				matchResult.setAvgprice(avgprice);
 				matchResult.setMatchday(matchday);
-				matchResult.setHignprice(resultSet.getLong(5));
-				matchResult.setLowprice(resultSet.getLong(6));
-				matchResult.setExecutedQuantity(resultSet.getLong(7));
+				matchResult.setHignprice(bigInteger(resultSet, 5));
+				matchResult.setLowprice(bigInteger(resultSet, 6));
+				matchResult.setExecutedQuantity(bigInteger(resultSet, 7));
 				orderTickers.add(matchResult);
 
 			}
@@ -2626,8 +2711,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				matchResult = new MatchResult();
 				matchResult.setTokenid(resultSet.getString(1));
 				matchResult.setBasetokenid(resultSet.getString(2));
-				matchResult.setPrice(resultSet.getLong(3));
-				matchResult.setExecutedQuantity(resultSet.getLong(4));
+				matchResult.setPrice(bigInteger(resultSet, 3));
+				matchResult.setExecutedQuantity(bigInteger(resultSet, 4));
 			}
 			return matchResult;
 		} catch (SQLException e) {
@@ -2864,6 +2949,34 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public void upsertAnchor(AnchorRecord anchor) throws BlockStoreException {
+		final String sql = "INSERT INTO anchor (chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, "
+				+ "signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed) "
+				+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+				+ "ON CONFLICT (chainid, l1height) DO UPDATE SET eventId = EXCLUDED.eventId, "
+				+ "l1RewardHeadHash = EXCLUDED.l1RewardHeadHash, confirmedRoot = EXCLUDED.confirmedRoot, "
+				+ "signatureHex = EXCLUDED.signatureHex, signatureHexList = EXCLUDED.signatureHexList, "
+				+ "spvProofHex = EXCLUDED.spvProofHex, burnJson = EXCLUDED.burnJson, "
+				+ "blockHash = EXCLUDED.blockHash, confirmed = EXCLUDED.confirmed";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			s.setString(1, anchor.getChainId());
+			s.setString(2, anchor.getEventId());
+			s.setString(3, anchor.getL1RewardHeadHash().toString());
+			s.setLong(4, anchor.getL1Height());
+			s.setString(5, anchor.getConfirmedRoot() != null ? anchor.getConfirmedRoot().toString() : null);
+			s.setString(6, anchor.getSignatureHex());
+			s.setString(7, anchor.getSignatureHexList());
+			s.setString(8, anchor.getSpvProofHex());
+			s.setString(9, anchor.getBurnJson());
+			s.setString(10, anchor.getBlockHash().toString());
+			s.setBoolean(11, anchor.isConfirmed());
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public AnchorRecord getAnchorByChainIdAndHeight(String chainId, long l1Height) throws BlockStoreException {
 		try (PreparedStatement s = getConnection().prepareStatement(SELECT_ANCHOR_BY_CHAINID_HEIGHT_SQL)) {
 			s.setString(1, chainId);
@@ -2902,6 +3015,21 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	@Override
 	public AnchorRecord getLatestAnchorByChainId(String chainId) throws BlockStoreException {
 		try (PreparedStatement s = getConnection().prepareStatement(SELECT_LATEST_ANCHOR_BY_CHAINID_SQL)) {
+			s.setString(1, chainId);
+			try (ResultSet rs = s.executeQuery()) {
+				if (rs.next()) {
+					return setAnchorRecord(rs);
+				}
+			}
+			return null;
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public AnchorRecord getLatestConfirmedAnchorByChainId(String chainId) throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement(SELECT_LATEST_CONFIRMED_ANCHOR_BY_CHAINID_SQL)) {
 			s.setString(1, chainId);
 			try (ResultSet rs = s.executeQuery()) {
 				if (rs.next()) {

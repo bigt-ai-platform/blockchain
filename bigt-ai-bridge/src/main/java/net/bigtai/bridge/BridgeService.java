@@ -610,8 +610,7 @@ public class BridgeService {
             return;
         }
 
-        PQKey vaultKey = PQKey.fromPublicOnly(Utils.HEX.decode(bridgeConfiguration.getVaultPubKeyHex()));
-        List<UTXO> outputs = getRemoteBalances(l0Urls, vaultKey);
+        List<UTXO> outputs = getRemoteBalances(l0Urls);
         for (UTXO output : outputs) {
             try {
                 if (vaultOutpointRecorded(store, output.getBlockHash(), output.getIndex())) {
@@ -793,9 +792,23 @@ public class BridgeService {
         blockSaveService.saveBlockPermissive(b, store);
     }
 
-    private List<UTXO> getRemoteBalances(java.util.List<String> l0Urls, PQKey vaultKey) throws Exception {
+    /**
+     * The hash160 key the L0 {@code getBalances} lookup must use for the vault.
+     * Multisig vaults pay a P2SH script, so the key is the hash of that script —
+     * querying a member key's hash would find nothing.
+     */
+    byte[] vaultBalanceKeyHash160() {
+        return vaultAddress().getHash160();
+    }
+
+    private List<UTXO> getRemoteBalances(java.util.List<String> l0Urls) throws Exception {
+        // Balance lookup is keyed on the output address' hash160, which for an
+        // M-of-N vault is the P2SH hash of the redeem script — NOT the hash160 of
+        // any single vault key. Using the single-key hash here silently skipped
+        // every peg-in once the vault moved to multisig (no lock was ever
+        // observed, so nothing was minted).
         List<String> keyStrHex = new ArrayList<>();
-        keyStrHex.add(Utils.HEX.encode(Utils.sha256hash160(vaultKey.getPubKey())));
+        keyStrHex.add(Utils.HEX.encode(vaultBalanceKeyHash160()));
         byte[] response = OkHttp3Util.post(AnchorConfiguration.paths(l0Urls, ReqCmd.getBalances.name()),
                 Json.jsonmapper().writeValueAsString(keyStrHex).getBytes());
         GetBalancesResponse r = jsonmapper.readValue(response, GetBalancesResponse.class);

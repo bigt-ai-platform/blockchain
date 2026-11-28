@@ -16,13 +16,13 @@ public class OrderOpenHandler implements BlockTypeHandler {
 	@Override
 	public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
 		return new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store())
-				.checkFullOrderOpen(ctx.block(), ctx.height(), ctx.throwExceptions());
+				.checkFullOrderOpen(ctx.block(), ctx.chainlength(), ctx.throwExceptions());
 	}
 
 	@Override
 	public SolidityState checkFormal(SolidityContext ctx) throws BlockStoreException {
 		return new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store())
-				.checkFormalOrderOpen(ctx.block(), ctx.throwExceptions());
+				.checkFormalOrderOpen(ctx.block(), ctx.chainlength(), ctx.throwExceptions());
 	}
 
 	@Override
@@ -31,13 +31,39 @@ public class OrderOpenHandler implements BlockTypeHandler {
 			return true;
 		}
 		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
-		for (Transaction tx : ctx.block().getTransactions()) {
-			if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, ctx.store(),
-					ctx.base().getNetworkParameters(), limit)) {
+		net.bigtai.params.NetworkParameters params = ctx.base().getNetworkParameters();
+		boolean moneyFormat = params.isMoneyFormatActive(ctx.chainlength());
+		if (params.isHardeningActive(ctx.chainlength()) && ctx.block().getTransactions().size() != 1) {
+			return false;
+		}
+		net.bigtai.core.OrderOpenInfo info;
+		try {
+			Transaction tx = ctx.block().getTransactions().get(0);
+			if (!"OrderOpen".equals(tx.getDataClassName()) || tx.getData() == null) {
 				return false;
 			}
+			info = new net.bigtai.core.OrderOpenInfo().parseChecked(tx.getData());
+		} catch (RuntimeException e) {
+			return false;
 		}
-		return true;
+		// The fixed-width money format is a height-gated consensus rule: a v3
+		// order confirmed before the agreed ORDER height is invalid.
+		if (info.getVersion() >= 3 && !moneyFormat) {
+			return false;
+		}
+		// A selected order may settle together with the unconfirmed block that
+		// funds it. If that funding block was itself vetoed earlier in this
+		// confirmation pass (solid < 0), the order's value does not exist on
+		// the chain: reject the order instead of settling it unfunded. The
+		// matcher applies the same predicate before admitting the order.
+		if (net.bigtai.server.service.base.OrderFundingSupport.spendsVetoedFunding(ctx.block(), ctx.store())) {
+			return false;
+		}
+		// The same decision the matcher makes: whole order-open transaction
+		// (funding input owners + outputs) and the beneficiary.
+		return StablecoinPolicySupport.orderOpenEligible(ctx.block(), info.getOfferTokenid(),
+				info.getTargetTokenid(), info.getBeneficiaryPubKey(), params, ctx.store(), limit,
+				params.isHardeningActive(ctx.chainlength()));
 	}
 
 	@Override

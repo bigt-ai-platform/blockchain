@@ -32,6 +32,13 @@ public interface OrderBlockStore extends BlockStoreInterface {
 
     void updateOrderConfirmedOnly(Sha256Hash blockhash, boolean confirm) throws BlockStoreException;
 
+    /**
+     * Undo the settlement performed by one beacon: every order row that beacon
+     * marked spent becomes unspent again. Used by unconfirmation so a rollback
+     * does not depend on the recomputed match reproducing the same spent set.
+     */
+    int clearOrderSettlementBySpender(Sha256Hash spenderBlockHash) throws BlockStoreException;
+
     void insertOrderResult(OrderExecutionResult record, Sha256Hash blockhash) throws BlockStoreException;
 
     void updateOrderResultSpent(Sha256Hash result, Sha256Hash spentBlock, boolean spent) throws BlockStoreException;

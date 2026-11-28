@@ -135,6 +135,19 @@ public class VerificationException extends RuntimeException {
         }
     }
 
+    /**
+     * A missing dependency discovered while undoing an L1 beacon (currently a
+     * prediction rollback). Unlike a plain {@link MissingDependencyException},
+     * the shared unconfirm path must NOT swallow this: the rollback was
+     * abandoned halfway and has to be retried. L0 keeps its historical
+     * tolerate-and-continue behaviour for plain missing dependencies.
+     */
+    public static class L1RollbackDependencyException extends MissingDependencyException {
+        public L1RollbackDependencyException(String string) {
+            super(string);
+        }
+    }
+
     public static class UnsolidException extends VerificationException {
         public UnsolidException() {
             super("Not solid. Server disallows unsolid blocks.");

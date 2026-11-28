@@ -1,6 +1,5 @@
 package net.bigtai.layer1.handler;
 
-import net.bigtai.core.Transaction;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.l1.order.order.OrderValidationSupport;
 import net.bigtai.server.data.SolidityState;
@@ -8,20 +7,19 @@ import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
 import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
-import net.bigtai.server.stablecoin.StablecoinTransferHandler;
 
 public class OrderCancelHandler implements BlockTypeHandler {
 
 	@Override
 	public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
 		return new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store())
-				.checkFullOrderCancel(ctx.block(), ctx.height(), ctx.throwExceptions());
+				.checkFullOrderCancel(ctx.block(), ctx.chainlength(), ctx.throwExceptions());
 	}
 
 	@Override
 	public SolidityState checkFormal(SolidityContext ctx) throws BlockStoreException {
 		return new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store())
-				.checkFormalOrderCancel(ctx.block(), ctx.throwExceptions());
+				.checkFormalOrderCancel(ctx.block(), ctx.chainlength(), ctx.throwExceptions());
 	}
 
 	@Override
@@ -29,14 +27,16 @@ public class OrderCancelHandler implements BlockTypeHandler {
 		if (ctx.store() == null || ctx.base() == null) {
 			return true;
 		}
-		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
-		for (Transaction tx : ctx.block().getTransactions()) {
-			if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, ctx.store(),
-					ctx.base().getNetworkParameters(), limit)) {
-				return false;
-			}
+		net.bigtai.params.NetworkParameters params = ctx.base().getNetworkParameters();
+		boolean hardened = params != null && params.isHardeningActive(ctx.chainlength());
+		if (hardened && ctx.block().getTransactions().size() != 1) {
+			return false;
 		}
-		return true;
+		if (!new OrderValidationSupport(params, ctx.store()).checkOrderCancelAuthorized(ctx.block(), hardened)) {
+			return false;
+		}
+		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
+		return StablecoinPolicySupport.orderCancelEligible(ctx.block(), params, ctx.store(), limit);
 	}
 
 	@Override
