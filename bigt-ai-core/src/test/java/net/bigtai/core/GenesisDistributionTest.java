@@ -157,6 +157,11 @@ public class GenesisDistributionTest {
         public boolean genesisMintsBIG() {
             return false;
         }
+
+        @Override
+        public boolean genesisCarryoverAllowed() {
+            return true;
+        }
     }
 
     @Test
@@ -185,6 +190,111 @@ public class GenesisDistributionTest {
                     () -> UtilGeneseBlock.createGenesis(new NonMintingParams()));
         } finally {
             System.clearProperty(UtilGeneseBlock.GENESIS_CSV_PROPERTY);
+        }
+    }
+
+    @Test
+    public void testL1CarryoverReplacesBootstrap() throws Exception {
+        NetworkParameters l1 = new NonMintingParams();
+        PQKey bootstrap = PQKey.createNew();
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        String addrA = Address.fromHash160(l1, a.getPubKeyHash()).toBase58();
+        String addrB = Address.fromHash160(l1, b.getPubKeyHash()).toBase58();
+
+        Path f = Files.createTempFile("carryover", ".csv");
+        Files.write(f, Arrays.asList(
+                "address,pubkey,value",
+                addrA + ",,123",
+                addrB + ",,456"));
+
+        System.setProperty(UtilGeneseBlock.L1_BOOTSTRAP_PUB_PROPERTY,
+                Utils.HEX.encode(bootstrap.getPubKey()));
+        System.setProperty(UtilGeneseBlock.L1_BOOTSTRAP_SAT_PROPERTY, "33000000000");
+        System.setProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY, f.toString());
+        try {
+            Block genesis = UtilGeneseBlock.createGenesis(l1);
+            List<TransactionOutput> outs = genesis.getTransactions().get(0).getOutputs();
+            assertEquals(2, outs.size(), "carry-over replaces the bootstrap outputs");
+            assertEquals(BigInteger.valueOf(123), outs.get(0).getValue().getValue());
+            assertEquals(BigInteger.valueOf(456), outs.get(1).getValue().getValue());
+
+            // Determinism is part of consensus: the same file must hash the same.
+            assertEquals(genesis.getHash(), UtilGeneseBlock.createGenesis(l1).getHash());
+        } finally {
+            System.clearProperty(UtilGeneseBlock.L1_BOOTSTRAP_PUB_PROPERTY);
+            System.clearProperty(UtilGeneseBlock.L1_BOOTSTRAP_SAT_PROPERTY);
+            System.clearProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY);
+        }
+    }
+
+    @Test
+    public void testL0IgnoresCarryoverCsv() throws Exception {
+        NetworkParameters l0 = MainNetParams.get();
+        Path f = Files.createTempFile("carryover", ".csv");
+        Files.write(f, Arrays.asList(
+                "address,pubkey,value",
+                Address.fromHash160(l0, PQKey.createNew().getPubKeyHash()).toBase58() + ",,777"));
+
+        System.setProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY, f.toString());
+        try {
+            Block genesis = UtilGeneseBlock.createGenesis(l0);
+            List<TransactionOutput> outs = genesis.getTransactions().get(0).getOutputs();
+            assertEquals(1, outs.size(), "L0 keeps its full-supply genesis output");
+            assertEquals(NetworkParameters.BigtaiCoinTotal, outs.get(0).getValue().getValue());
+        } finally {
+            System.clearProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY);
+        }
+    }
+
+    @Test
+    public void testL1EmptyCarryoverFails() throws Exception {
+        Path f = Files.createTempFile("carryover", ".csv");
+        Files.write(f, List.of("address,pubkey,value"));
+        System.setProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY, f.toString());
+        try {
+            assertThrows(IllegalArgumentException.class,
+                    () -> UtilGeneseBlock.createGenesis(new NonMintingParams()));
+        } finally {
+            System.clearProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY);
+        }
+    }
+
+    @Test
+    public void testL1CarryoverWithZeroAmountFails() throws Exception {
+        NetworkParameters l1 = new NonMintingParams();
+        Path f = Files.createTempFile("carryover", ".csv");
+        Files.write(f, Arrays.asList(
+                "address,pubkey,value",
+                Address.fromHash160(l1, PQKey.createNew().getPubKeyHash()).toBase58() + ",,0"));
+        System.setProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY, f.toString());
+        try {
+            assertThrows(IllegalArgumentException.class,
+                    () -> UtilGeneseBlock.createGenesis(l1));
+        } finally {
+            System.clearProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY);
+        }
+    }
+
+    @Test
+    public void testNonMintingChainWithoutOptInRejectsCarryover() throws Exception {
+        NetworkParameters l1 = new TestParams() {
+            @Override
+            public boolean genesisMintsBIG() { return false; }
+            @Override
+            public String getChainId() { return "testl1"; }
+        };
+        Path f = Files.createTempFile("carryover", ".csv");
+        Files.write(f, Arrays.asList(
+                "address,pubkey,value",
+                Address.fromHash160(l1, PQKey.createNew().getPubKeyHash()).toBase58() + ",,1"));
+        System.setProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY, f.toString());
+        try {
+            assertThrows(IllegalStateException.class,
+                    () -> UtilGeneseBlock.createGenesis(l1),
+                    "only a chain that opts in may replay a ledger in genesis");
+        } finally {
+            System.clearProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY);
         }
     }
 }

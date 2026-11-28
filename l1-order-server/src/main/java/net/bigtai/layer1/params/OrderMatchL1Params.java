@@ -44,6 +44,14 @@ public class OrderMatchL1Params extends MainNetParams {
     @Override
     public boolean genesisMintsBIG() { return false; }
 
+    /**
+     * ORDER may replay its pre-reset BIG ledger into a fresh genesis so a reset
+     * preserves every holder (including later L1 transferees), not only the
+     * original L0 depositor.
+     */
+    @Override
+    public boolean genesisCarryoverAllowed() { return true; }
+
     @Override
     public boolean orderSettlementChain() { return true; }
 

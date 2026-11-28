@@ -42,6 +42,16 @@ public class BridgeConfiguration {
     private List<String> vaultPriKeyHexList = new ArrayList<>();
 
     /**
+     * Optional file listing L0 lock outpoints ({@code <blockhash>:<index>}, one
+     * per line, {@code #} comments allowed) whose wrapped mint is already
+     * represented in the chain's genesis carry-over. The peg-in watcher skips
+     * them so a ledger-preserving reset cannot mint the same collateral again.
+     * Empty = no skip list. A configured but unreadable file fails closed: no
+     * peg-in is minted until it becomes readable.
+     */
+    private String pegInSkipOutpointsFile;
+
+    /**
      * Peg-out finality gate (default true): a peg-out is honoured only after the
      * anchor's L0 block is Casper-FINALIZED, not merely confirmed (confirmation
      * is optimistic and reversible). Tests/dev that do not run Casper finality
@@ -102,5 +112,10 @@ public class BridgeConfiguration {
     public List<String> getVaultPriKeyHexList() { return vaultPriKeyHexList; }
     public void setVaultPriKeyHexList(List<String> vaultPriKeyHexList) {
         this.vaultPriKeyHexList = vaultPriKeyHexList != null ? vaultPriKeyHexList : new ArrayList<>();
+    }
+
+    public String getPegInSkipOutpointsFile() { return pegInSkipOutpointsFile; }
+    public void setPegInSkipOutpointsFile(String pegInSkipOutpointsFile) {
+        this.pegInSkipOutpointsFile = pegInSkipOutpointsFile;
     }
 }
