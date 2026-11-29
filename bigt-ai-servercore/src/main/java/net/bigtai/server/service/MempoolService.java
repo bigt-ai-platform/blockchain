@@ -22,6 +22,7 @@ import org.springframework.stereotype.Service;
 import net.bigtai.core.Block;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.BlockType;
+import net.bigtai.server.service.base.ServiceBaseCheck;
 import net.bigtai.script.Script;
 import net.bigtai.core.ContractEventInfo;
 import net.bigtai.core.EVMTransactionInfo;
@@ -1393,6 +1394,27 @@ public class MempoolService {
                 if (utxo == null) {
                     throw new VerificationException("Mempool: UTXO not found for " + outpoint);
                 }
+                // M4: the bonded-stake guard the block check applies. Spending a
+                // bonded deposit (index 0) or its slashing refund bypasses the
+                // withdrawal delay; the mempool used to admit it and only the
+                // block check refused it.
+                if ((outpoint.getIndex() == 0
+                        || outpoint.getIndex() == net.bigtai.server.service.StakeService.SLASHING_REFUND_OUTPUT_INDEX)) {
+                    try {
+                        if (sharedStore.getStakeDepositByOutput(outpoint.getBlockHash(),
+                                outpoint.getTxHash()) != null) {
+                            throw new VerificationException.InvalidTransactionException(
+                                    "Mempool: cannot spend a bonded stake output: " + outpoint);
+                        }
+                    } catch (net.bigtai.exception.BlockStoreException e) {
+                        throw new VerificationException("Mempool: stake deposit lookup failed", e);
+                    }
+                }
+                // M4: the burned-address rule, same as the block check.
+                if (ServiceBaseCheck.isBurnedAddress(utxo.getAddress(), confirmedChainlength(sharedStore))) {
+                    throw new VerificationException.InvalidTransactionException(
+                            "Mempool: source address is burned: " + utxo.getAddress());
+                }
                 if (utxo.isSpent()) {
                     // M1: L0 never takes the durable path, so the spendpending
                     // guard below is ORDER-only. Without this check a replay of an
@@ -1514,8 +1536,21 @@ public class MempoolService {
         }
     }
 
-    private static boolean hasNonBigToken(Map<String, net.bigtai.core.Coin> valueIn,
-            Map<String, net.bigtai.core.Coin> valueOut) {
+    /**
+     * Confirmed reward chainlength, used for the height-gated admission rules
+     * (burned addresses activate at a chain height). Falls back to 0 when the
+     * store cannot answer, so admission never fails for bookkeeping reasons.
+     */
+    private static long confirmedChainlength(BlockStoreInterface store) {
+        try {
+            net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
+            return tip == null ? 0L : tip.getChainLength();
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static boolean hasNonBigToken(Map<String, net.bigtai.core.Coin> valueIn,            Map<String, net.bigtai.core.Coin> valueOut) {
         for (String tokenid : valueIn.keySet()) {
             if (!NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
                 return true;

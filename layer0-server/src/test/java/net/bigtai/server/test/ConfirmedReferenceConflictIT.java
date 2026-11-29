@@ -97,12 +97,9 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
 
     @org.junit.jupiter.api.AfterEach
     public void restoreActivation() {
-        // Never leak the activation switch into the next test in this JVM.
-        if (previousActivation == null) {
-            System.clearProperty(L0ConsensusFixGate.PROPERTY);
-        } else {
-            System.setProperty(L0ConsensusFixGate.PROPERTY, previousActivation);
-        }
+        // Never leak the activation switch into the next test in this JVM
+        // (sibling ITs run in the same fork and would otherwise inherit it).
+        System.clearProperty(L0ConsensusFixGate.PROPERTY);
     }
 
     /** Confirms a beacon chain of {@code n} beacons from genesis. */

@@ -84,8 +84,17 @@ precedent: the fix applies to blocks at or above the configured height.
 | M10 | fixed (status upsert never downgrades a sealed row to MEMPOOL) | build only |
 | P1 | fixed behind the gate (an output whose creating block is parked is unspendable) | `ConfirmedReferenceConflictIT` red before, green after |
 | M8 | fixed (`batchBlock` feeds one consumer; capacity checked per transaction) | targeted L0 set (incl. `DoubleBatchStatusIT`) |
+| M4a | fixed (admission applies the bonded-stake and burned-address rules) | `MempoolDedupTest` |
 
-Still open: C1–C9, P5, P7, M4 (admission still lacks the burned-address rule and the producer still skips batch tx checks), L1–L3, L5–L10.
+Still open: C1–C9, P5, P7, M4b (the producer still skips batch transaction checks:
+`ServiceBaseCheck.checkFullTransactionalSolidity` returns Success for `batch`), L1–L3,
+L5–L10.
+
+M4b is deliberately not done: enabling the producer-side batch check rejects the
+locally built double-spend fixtures the P1/P3 tests need (they fail with
+"precondition: `op` is spent by the confirmed winner"), so it needs its own test
+strategy and, because it changes what this node is willing to build, the
+operator's activation decision.
 
 Note for running L0 integration tests: pass `-am`. With `-pl layer0-server` alone, Maven
 resolves `bigt-ai-servercore` from the local repository, so the test silently runs

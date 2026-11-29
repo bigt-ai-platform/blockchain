@@ -174,7 +174,7 @@ class BlockServiceSingleQueueTest {
     }
 
     @Test
-    void l0SubmissionKeepsThePersistedQueue() throws Exception {
+    void l0SubmissionUsesExactlyOneQueue() throws Exception {
         BlockService service = new BlockService();
         MempoolService mempool = mock(MempoolService.class);
         BlockStoreInterface store = mock(BlockStoreInterface.class);
@@ -185,7 +185,9 @@ class BlockServiceSingleQueueTest {
 
         service.batchBlock(block, store);
 
-        verify(mempool).submit(block);
+        // M8: feeding both consumers drained every transaction twice into twin
+        // blocks. With no schedule configuration the row batcher is the default.
         verify(store).insertBatchBlock(block);
+        verify(mempool, org.mockito.Mockito.never()).submit(block);
     }
 }

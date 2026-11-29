@@ -351,4 +351,80 @@ public class MempoolDedupTest {
         assertNotNull(mempool.admitDurable(freshOnly, null),
                 "the fresh tx from a rejected mixed submission must remain admissible");
     }
+
+    /**
+     * M4: admission must apply the block rule that a bonded stake output (a
+     * deposit at index 0, or its slashing refund) cannot be spent before the
+     * withdrawal delay. The mempool admitted it; only the block check refused it,
+     * so the producer built a block its peers reject.
+     */
+    @Test
+    public void bondedStakeOutputIsRejectedAtAdmission() throws Exception {
+        MempoolService mempool = bondedStoreMempool(true, "1NotBurned1111111111111111111111111111",
+                0L);
+        Transaction tx = newTx();
+        tx.addInput(Sha256Hash.of("stake-block".getBytes()), Sha256Hash.of("stake-tx".getBytes()), 0,
+                new Script(new byte[] { 0x51 }));
+        tx.addOutput(new Coin(java.math.BigInteger.valueOf(1000),
+                Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)), new Script(new byte[] { 0x51 }));
+
+        VerificationException.InvalidTransactionException rejected = assertThrows(
+                VerificationException.InvalidTransactionException.class,
+                () -> mempool.submitTransaction(tx),
+                "a bonded stake output must not be spendable through the mempool");
+        assertTrue(rejected.getMessage() != null && rejected.getMessage().contains("bonded"),
+                "rejection must name the bonded output, got: " + rejected.getMessage());
+    }
+
+    /**
+     * M4: admission must apply the burned-address rule too. The address list is
+     * height-gated, so the confirmed chainlength decides it.
+     */
+    @Test
+    public void burnedSourceAddressIsRejectedAtAdmission() throws Exception {
+        // 1ACA4... is locked from chain 552648 (see BurnedAddress.init()).
+        MempoolService mempool = bondedStoreMempool(false, "1ACA4Yt4YYwCxiVDR2SpcYN7XuvAeCGU7s",
+                600_000L);
+        Transaction tx = newTx();
+        tx.addInput(Sha256Hash.of("burned-block".getBytes()), Sha256Hash.of("burned-tx".getBytes()), 0,
+                new Script(new byte[] { 0x51 }));
+        tx.addOutput(new Coin(java.math.BigInteger.valueOf(1000),
+                Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)), new Script(new byte[] { 0x51 }));
+
+        VerificationException.InvalidTransactionException rejected = assertThrows(
+                VerificationException.InvalidTransactionException.class,
+                () -> mempool.submitTransaction(tx),
+                "a spend from a burned address must be refused at admission");
+        assertTrue(rejected.getMessage() != null && rejected.getMessage().contains("burned"),
+                "rejection must name the burned address, got: " + rejected.getMessage());
+    }
+
+    /** Mempool whose UTXO row is funded and optionally registered as a bond. */
+    private MempoolService bondedStoreMempool(boolean bonded, String utxoAddress, long confirmedChainlength)
+            throws Exception {
+        Sha256Hash blockHash = Sha256Hash.of((bonded ? "stake-block" : "burned-block").getBytes());
+        Sha256Hash txHash = Sha256Hash.of((bonded ? "stake-tx" : "burned-tx").getBytes());
+        Script script = new Script(new byte[] { 0x51 });
+        UTXO utxo = new UTXO(txHash, 0,
+                new Coin(java.math.BigInteger.valueOf(10_000), Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)),
+                false, script, utxoAddress, blockHash, "", null,
+                NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(eq(blockHash), eq(txHash), eq(0L))).thenReturn(utxo);
+        net.bigtai.core.TXReward tip = mock(net.bigtai.core.TXReward.class);
+        when(tip.getChainLength()).thenReturn(confirmedChainlength);
+        when(store.getMaxConfirmedReward()).thenReturn(tip);
+        if (bonded) {
+            when(store.getStakeDepositByOutput(eq(blockHash), eq(txHash)))
+                    .thenReturn(new net.bigtai.core.StakeRecord(new byte[] { 0x01 },
+                            net.bigtai.server.service.StakeService.MIN_STAKE, new byte[] { 0x02 }));
+        }
+
+        MempoolService mempool = new MempoolService();
+        StoreService storeService = mock(StoreService.class);
+        when(storeService.getStore()).thenReturn(store);
+        setMempoolField(mempool, "storeService", storeService);
+        return mempool;
+    }
 }

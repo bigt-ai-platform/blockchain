@@ -527,17 +527,26 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	private Boolean checkBurnedFromAddress(final Transaction tx, Long chain) {
 		String fromAddress = fromAddress(tx);
+		return isBurnedAddress(fromAddress, chain == null ? 0L : chain);
+	}
+
+	/**
+	 * True when {@code address} is a governance-locked ("burned") source address
+	 * on this chain. Shared with mempool admission, which must apply the same
+	 * rule the block check applies (M4) — otherwise a transaction from a burned
+	 * address is admitted, batched, and rejected only when peers validate the
+	 * block.
+	 */
+	public static boolean isBurnedAddress(String address, long chain) {
+		if (address == null || address.isEmpty()) {
+			return false;
+		}
 		for (BurnedAddress burned : BurnedAddress.init()) {
-			// logger.debug(" checkBurnedFromAddress " + fromAddress + " " +
-			// burned.getLockaddress() + " " + chain + " "
-			// + burned.getChain());
-			if (burned.getLockaddress().equals(fromAddress) && chain >= burned.getChain()) {
+			if (burned.getLockaddress().equals(address) && chain >= burned.getChain()) {
 				return true;
 			}
 		}
-
 		return false;
-
 	}
 
 	private String fromAddress(final Transaction tx) {
