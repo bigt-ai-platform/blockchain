@@ -258,9 +258,13 @@ public class DispatcherController extends BaseDispatcherController {
 			return true;
 		}
 		case processWithdrawal: {
-			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
-			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
-			long epoch = Long.parseLong(request.getOrDefault("epoch", "0").toString());
+			// Review finding C10: the epoch is NOT taken from the caller. A
+			// caller-chosen epoch (e.g. 9e18) released and deactivated stake rows
+			// on that node only, which is a silent multi-node state split.
+			// Withdrawals always run for this node's current CHAIN epoch (the
+			// same domain the confirm path uses).
+			long epoch = net.bigtai.server.service.SlotService.currentChainEpoch(store,
+					networkParameters.getSlotsPerEpoch());
 			stakeService.processWithdrawals(epoch, store);
 			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
 			return true;

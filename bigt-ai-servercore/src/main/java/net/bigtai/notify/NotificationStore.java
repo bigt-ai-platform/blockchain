@@ -461,7 +461,9 @@ public class NotificationStore {
         StringBuilder sql = new StringBuilder(512);
         sql.append("SELECT DISTINCT b.chainlength, o.blockhash, o.hash")
                 .append(" FROM outputs o JOIN blocks b ON b.hash = o.blockhash")
-                .append(" WHERE o.toaddress = ? AND o.confirmed = TRUE AND o.coinbase = FALSE")
+                // P6: outputs.confirmed is never written on L0 (only the block-derived
+                // state is authoritative: b.confirmed AND b.chainlength > 0).
+                .append(" WHERE o.toaddress = ? AND o.coinbase = FALSE")
                 .append(" AND b.confirmed = TRUE AND b.chainlength > 0 AND b.chainlength <= ?");
         if (tokenId != null && !tokenId.isBlank()) {
             sql.append(" AND o.tokenid = ?");
@@ -508,7 +510,9 @@ public class NotificationStore {
             String tokenId) throws SQLException {
         StringBuilder sql = new StringBuilder(256);
         sql.append("SELECT outputindex, coinvalue, tokenid, toaddress, memo FROM outputs")
-                .append(" WHERE hash = ? AND blockhash = ? AND toaddress = ? AND confirmed = TRUE");
+                // P6: outputs.confirmed is never written on L0; the caller scopes by the
+                // containing block and checks finalization from the block row.
+                .append(" WHERE hash = ? AND blockhash = ? AND toaddress = ?");
         boolean filterToken = tokenId != null && !tokenId.isBlank();
         if (filterToken) {
             sql.append(" AND tokenid = ?");
@@ -543,7 +547,9 @@ public class NotificationStore {
         StringBuilder sql = new StringBuilder(256);
         sql.append("SELECT o.blockhash, o.outputindex, o.coinvalue, o.tokenid, o.toaddress, o.memo, b.chainlength")
                 .append(" FROM outputs o JOIN blocks b ON b.hash = o.blockhash")
-                .append(" WHERE o.hash = ? AND o.confirmed = TRUE AND b.confirmed = TRUE")
+                // P6: outputs.confirmed is never written on L0 — finalization is decided by
+                // the containing block alone.
+                .append(" WHERE o.hash = ? AND b.confirmed = TRUE")
                 .append(" AND b.chainlength > 0 AND b.chainlength <= ?");
         boolean filterToken = tokenId != null && !tokenId.isBlank();
         if (filterToken) {

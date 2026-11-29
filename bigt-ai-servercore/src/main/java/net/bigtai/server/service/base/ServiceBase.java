@@ -783,7 +783,18 @@ public abstract class ServiceBase {
 					Block prev = store.get(b.getPrevBlockHash());
 					Block prevBranch = store.get(b.getPrevBranchBlockHash());
 					if (prev != null && prevBranch != null && allInputsExist(b, store)) {
-						st = SolidityState.getSuccessState();
+						if (L0ConsensusFixGate.active(b)) {
+							// P4 fix: MissingPredecessor is decided BEFORE the
+							// conservation and signature checks, so forcing Success
+							// here declared an unvalidated block valid. Re-run the
+							// real check on the main store, as the sequential path
+							// does; a block whose input is created earlier in the
+							// same batch is then validated instead of assumed.
+							st = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
+									jsonmapper).checkSolidity(b, false, store, false);
+						} else {
+							st = SolidityState.getSuccessState();
+						}
 					}
 				}
 				solidifyBlock(b, st, false, store);

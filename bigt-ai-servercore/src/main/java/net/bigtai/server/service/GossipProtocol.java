@@ -58,6 +58,14 @@ public class GossipProtocol implements DisposableBean {
      *  its reader thread forever (peers reconnect within one discovery cycle,
      *  so a timed-out idle connection is simply re-established). */
     private static final int GOSSIP_READ_TIMEOUT_MS = 120_000;
+    /**
+     * Hard cap on one gossip frame (M11). The p2p port is unauthenticated, so a
+     * peer that announces a ~1 GB frame used to make the reader allocate it
+     * before any validation and OOM the node. Bound it at the largest frame the
+     * protocol can legitimately carry (a reward block including its reference
+     * list).
+     */
+    private static final int GOSSIP_MAX_FRAME_BYTES = net.bigtai.params.NetworkParameters.MAX_REWARD_BLOCK_SIZE;
     @Autowired
     private NetworkParameters networkParameters;
 
@@ -116,6 +124,13 @@ public class GossipProtocol implements DisposableBean {
                 if (magic != MAGIC) continue;
                 int type = in.readInt();
                 int len = in.readInt();
+                if (len <= 0 || len > GOSSIP_MAX_FRAME_BYTES) {
+                    // Unauthenticated peer announced an impossible frame: drop the
+                    // connection instead of allocating what it asked for.
+                    log.warn("Gossip frame rejected: len={} (max={}) from {}", len, GOSSIP_MAX_FRAME_BYTES,
+                            sock.getRemoteSocketAddress());
+                    return;
+                }
                 byte[] data = new byte[len];
                 in.readFully(data);
                 dispatch(type, data);

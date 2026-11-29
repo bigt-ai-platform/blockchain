@@ -323,8 +323,12 @@ public class BlockSaveService {
 		try (AutoCloseable cacheFlag = net.bigtai.store.DatabaseFullBlockStoreBase.skipCacheForBatch();
 		     AutoCloseable copyFlag = net.bigtai.store.DatabaseFullBlockStoreBase.usePgCopyForBatch()) {
 			blockgraph.addNonChain(block, true, store, true, true, manageTransaction);
+		} finally {
+			// L4: an exception here used to leave a pooled connection stuck with
+			// synchronous_commit=off — every later commit on that connection was
+			// silently non-durable.
+			store.setBatchDurability(false);
 		}
-		store.setBatchDurability(false);
 		// Do NOT mark the block validated here unconditionally: addNonChain
 		// already marks content-valid batch blocks (Success/MissingCalculation)
 		// and must leave an Invalid block unmarked so the confirmation sweep

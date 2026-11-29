@@ -477,6 +477,21 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				: SettlementReferences.selectOldest(referrencedBlocks, store);
 		for (Sha256Hash hash : settlementReferences) {
 			BlockWrap blockWrap = getBlockWrap(hash, store);
+			if (blockWrap != null
+					&& L0ConsensusFixGate.active(newChainlengthBlock)
+					&& blockWrap.getBlockEvaluation() != null
+					&& blockWrap.getBlockEvaluation().getSolid() < 0) {
+				// P2 fix (activation-gated): solidifyBlocks() just re-marked this
+				// reference Invalid — typically a block rehabilitateInvalidBlocks()
+				// put back to solid=0 without re-checking it (gossip can carry a
+				// TRANSFER with a garbage signature that spends a victim's
+				// output). Confirming it anyway marked the victim's output spent
+				// and moved its value into the fee surplus. Leave it out; it is
+				// re-offered by a later beacon if it becomes valid again.
+				logger.warn("beacon {}: referenced block {} is invalid (solid) and will not be confirmed",
+						newChainlengthBlock.getHash(), hash);
+				continue;
+			}
 			if (blockWrap != null) {
 				allApprovedNewBlocks.add(blockWrap);
 			} else {
@@ -510,8 +525,41 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// block may reference blocks already confirmed by the first.
 		t = System.currentTimeMillis();
 		if (hasSpentInputs(allApprovedNewBlocks, true, store)) {
-			allApprovedNewBlocks.removeIf(bw -> bw.getBlockEvaluation().getChainlength() > 0);
-			if (allApprovedNewBlocks.size() <= 1) return;
+			if (L0ConsensusFixGate.active(newChainlengthBlock)) {
+				// P3 fix (activation-gated): drop exactly the references the gate
+				// flagged as spending an output that is already spent by a
+				// DIFFERENT, confirmed block. The legacy predicate below removed
+				// every block with a positive chainlength instead — i.e. the
+				// beacon itself and the already-confirmed references — and then
+				// confirmed the conflicting loser in their place, reassigning
+				// outputs.spenderblockhash to the double spend.
+				//
+				// Confirmed re-references are legitimate ("the second reward
+				// block may reference blocks already confirmed by the first") and
+				// are never flagged: spentByOther answers NoConflict when the
+				// claimant created the output it spends. The beacon is never
+				// dropped either — removing it from its own reference set made a
+				// firing gate a silent no-op for every other reference.
+				Set<BlockWrap> flagged = new HashSet<>();
+				for (BlockWrap bw : allApprovedNewBlocks) {
+					if (bw.getBlockHash().equals(newChainlengthBlock.getHash())) {
+						continue;
+					}
+					if (hasSpentInputs(java.util.Collections.singleton(bw), true, store)) {
+						flagged.add(bw);
+					}
+				}
+				if (!flagged.isEmpty()) {
+					logger.warn("beacon {}: {} referenced block(s) spend an output already spent by a "
+									+ "confirmed block; they are not confirmed: {}", newChainlengthBlock.getHash(),
+							flagged.size(), flagged.stream().map(BlockWrap::getBlockHash).collect(Collectors.toList()));
+				}
+				allApprovedNewBlocks.removeAll(flagged);
+				if (allApprovedNewBlocks.size() <= 1) return;
+			} else {
+				allApprovedNewBlocks.removeIf(bw -> bw.getBlockEvaluation().getChainlength() > 0);
+				if (allApprovedNewBlocks.size() <= 1) return;
+			}
 		}
 		perfConflictMs = System.currentTimeMillis() - t;
 		// If any conflicts exist between the current set of
