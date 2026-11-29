@@ -102,6 +102,9 @@ against the last installed servercore jar instead of the working tree.
 
 ## Consensus
 
+Phased design for C1–C9 (target invariants, per-phase activation heights, test
+plan, open questions): `plan/l0-consensus-redesign.md`. Not implemented.
+
 ### C1 — PoS state transitions only run in a confirm path production never calls
 
 - Files: `bigt-ai-servercore/.../store/BlockStoreService.java`
