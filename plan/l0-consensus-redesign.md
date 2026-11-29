@@ -220,6 +220,29 @@ Design:
   the bootstrap window, or drop the hint from consensus entirely and keep it as
   a sync acceleration only.
 
+#### C3 open decision: which clock bounds the slot
+
+The review proposes rejecting `slot > wallSlot + skew`. Two candidate bounds,
+and the choice is a policy decision, not an implementation detail:
+
+- **wall clock** (`(now - genesis) / slotInterval`): matches what an attacker
+  cannot fake only if clocks agree. A node whose clock lags rejects honest
+  beacons, so it must be classified retryable; too tight a skew turns a slow
+  node into a permanent fork.
+- **chain-derived** (`slot <= parentChainlength + N * slotsPerEpoch`): identical
+  on every node with no clock input, which is what every other election input
+  now is (C2). The cost is outage slack: after a stall longer than `N` epochs
+  the first honest beacon sits further ahead of the chainlength than the bound
+  allows and would be refused — i.e. it delays recovery exactly when recovery
+  matters most.
+
+Recommendation: chain-derived with `N = 2`, plus a retryable classification and a
+counter for refusals, and a test that a 1-epoch stall recovers while a +3-epoch
+beacon is refused. Do not implement it before C2 is active: until the seed is
+ancestry-bound, "too far in the future" and "elected under a different seed"
+cannot be told apart on a stalled node, and the bound would mask C2's symptom
+instead of C3's attack.
+
 ### C4: finalized anchor
 
 Current: `CasperService.adoptFinalizedAnchor(epoch, hash)` accepts an epoch/hash

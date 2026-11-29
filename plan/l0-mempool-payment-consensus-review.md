@@ -24,6 +24,13 @@ and passes with it; P3's entry records what it pinned down.
 
 ## Summary
 
+Counts (this table is authoritative): **3 Critical, 12 High, 13 Medium, 10 Low**
+— the `L1–L10` row covers ten findings, so the row count is 37 + 10 = 47 table
+rows but 38 findings. An earlier summary of this review said "11 High, 15
+Medium"; the table is the corrected version (P1–P4, C4–C7 and M1–M4 are the
+twelve Highs).
+
+
 | ID | Sev | Area | Title | L0 change |
 |---|---|---|---|---|
 | C1 | Critical | consensus | Stake/slash/exit/withdraw/leak only wired into the dead `confirmDo` path | yes |
