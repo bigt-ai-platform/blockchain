@@ -12,6 +12,20 @@ height agreed by the whole mesh before it is deployed. The existing
 mechanism; this note assumes it stays opt-in per phase, not one flag for all
 nine.
 
+## 0b. Build note (corrects b816b7fc8)
+
+`mvn -B clean install -DskipTests` over the whole repository succeeds
+(2026-11-29), and with that build `bigt-ai-servercore` is 336/336 and the targeted
+L0 set 84/84 with the activation on.
+
+An intermittent `OrderPostgreSQLFullBlockStore is not abstract and does not
+override abstract method updateOrderresultChainlength` failure appears only in
+incremental `-pl … -am` builds, where partially installed jars are on the compile
+classpath. It is stale-artifact noise, not a source defect: `mvn -pl
+l1-order-server clean compile` succeeds on its own, and the full clean build
+succeeds. Treat a lone "does not override" or "cannot access … class file not
+found" error as a signal to clean, not to edit code.
+
 ## 0a. Decision: the evaluation point
 
 **Decided (2026-11-29): option A.** A block's validity, and the state it
