@@ -1,6 +1,7 @@
 package net.bigtai.server.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -22,6 +23,7 @@ import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
+import net.bigtai.core.Transaction;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.server.service.RandaoService;
@@ -592,5 +594,66 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         } finally {
             System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
+    }
+
+    /**
+     * C9, first consumer of the evaluation point: an EXIT is valid iff the
+     * deposit was NOT slashed at the exit's PARENT. A node that has already
+     * applied a later slash must still accept a historical exit the mesh
+     * confirmed; today it rejects it, which is the C9 defect.
+     */
+    @Test
+    public void exitIsEvaluatedAgainstItsParentNotTheLocalTip() throws Exception {
+        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
+        try {
+            List<PQKey> validators = activateValidators(2);
+            List<Block> chain = buildConfirmedChain(6);
+            PQKey validator = validators.get(0);
+            Block parent = chain.get(2);
+            long parentChainlength = store.getRewardChainLength(parent.getHash());
+            assertTrue(parentChainlength > 0, "precondition: the parent has a reward chainlength");
+
+            // A slash applied LATER than the exit's parent (what a node that has
+            // replayed further would have in its live stake table).
+            StakeService.recordSlashAt(validator.getPubKey(), parentChainlength + 2, store);
+            store.updateStakeSlashing(validator.getPubKey(), -1L);
+
+            Block exit = exitBlock(parent, validator, parentChainlength);
+            ServiceBaseCheck checker = new ServiceBaseCheck(serverConfiguration, networkParameters,
+                    cacheBlockService, jsonmapper);
+
+            assertEquals(net.bigtai.server.data.SolidityState.State.Success,
+                    checker.checkSolidity(exit, false, store, false).getState(),
+                    "C9: an exit whose parent predates the slash must be valid");
+
+            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
+            assertNotEquals(net.bigtai.server.data.SolidityState.State.Success,
+                    checker.checkSolidity(exit, false, store, false).getState(),
+                    "legacy behaviour (gate off) rejects the same exit — that is the defect");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
+        }
+    }
+
+    /** An EXIT block on {@code parent}, signed by {@code validator}, nonce = parent chainlength. */
+    private Block exitBlock(Block parent, PQKey validator, long nonce) throws Exception {
+        Block exit = Block.createBlock(networkParameters, parent, parent);
+        exit.setBlockType(BlockType.BLOCKTYPE_EXIT);
+        exit.setHeight(parent.getHeight() + 1);
+        byte[] pub = validator.getPubKey();
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(pub.length + 8);
+        buf.put(pub);
+        buf.putLong(nonce);
+        byte[] signature = validator.sign(Sha256Hash.of(buf.array())).serialize();
+        java.util.Map<String, Object> data = new java.util.HashMap<>();
+        data.put("pubkey", net.bigtai.core.Utils.HEX.encode(pub));
+        data.put("signature", net.bigtai.core.Utils.HEX.encode(signature));
+        data.put("nonce", nonce);
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName(net.bigtai.server.service.StakeService.EXIT_DATA_CLASS);
+        tx.setData(net.bigtai.utils.Json.jsonmapper().writeValueAsString(data).getBytes(StandardCharsets.UTF_8));
+        exit.addTransaction(tx);
+        exit.invalidateTransactionHashes();
+        return exit;
     }
 }

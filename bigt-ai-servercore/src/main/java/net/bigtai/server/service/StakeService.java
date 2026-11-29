@@ -486,6 +486,18 @@ public class StakeService {
         }
     }
 
+    /** True when the ledger knows any slash position for {@code pubkey}. */
+    public static boolean hasSlashRecord(byte[] pubkey, BlockStoreInterface store) {
+        if (pubkey == null) {
+            return false;
+        }
+        try {
+            return store.getPosState(SLASH_LEDGER_SERVICE, Utils.HEX.encode(pubkey)) != null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /**
      * True when {@code pubkey} was slashed at or before {@code chainlength} —
      * the decision's predicate: a verdict is a function of the chain position

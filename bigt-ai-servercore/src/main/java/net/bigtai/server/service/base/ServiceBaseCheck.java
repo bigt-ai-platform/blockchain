@@ -755,12 +755,26 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// idempotently at apply time. The nonce window below is defense
 				// in depth on top of this.
 				net.bigtai.core.StakeRecord dep = store.getStakeDeposit(pubkey);
-				if (dep == null || dep.isSlashed() || dep.getActivatedEpoch() < 0) {
+				if (dep == null || dep.getActivatedEpoch() < 0) {
 					throw new BlockStoreException("EXIT request has no active, exit-eligible deposit");
 				}
 				Block parent = store.get(block.getPrevBlockHash());
 				if (parent == null) {
 					return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+				}
+				// C9: evaluate "slashed" at the block's PARENT, not now. A node that
+				// already applied a later slash must not reject a historical EXIT the
+				// mesh confirmed; the slash ledger makes that answerable.
+				boolean slashed = dep.isSlashed();
+				if (slashed && net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(
+						networkParameters.getEpochForSlot(slotOfBlock(parent)))) {
+					long evalChainlength = net.bigtai.server.service.StakeService.evaluationChainlength(block, store);
+					// Fail closed for a slash recorded before the ledger existed.
+					slashed = !net.bigtai.server.service.StakeService.hasSlashRecord(pubkey, store)
+							|| net.bigtai.server.service.StakeService.isSlashedAsOf(pubkey, evalChainlength, store);
+				}
+				if (slashed) {
+					throw new BlockStoreException("EXIT request has no active, exit-eligible deposit");
 				}
 				// The parent MUST be a beacon (or genesis at chain position 0),
 				// so a submitter cannot point at an arbitrary block to escape
@@ -1060,6 +1074,24 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		} catch (Exception e) {
 			return new byte[32];
 		}
+	}
+
+	/** Slot carried by a beacon's SlotData, or -1 when it carries none. */
+	private static long slotOfBlock(Block block) {
+		if (block == null || block.getTransactions() == null) {
+			return -1;
+		}
+		for (Transaction tx : block.getTransactions()) {
+			if (net.bigtai.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+				try {
+					net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.decode(tx);
+					return sd == null ? -1 : sd.getSlot();
+				} catch (java.io.IOException e) {
+					return -1;
+				}
+			}
+		}
+		return -1;
 	}
 
 	/** Reward chainlength of a beacon's prevRewardHash, or -1 when unknown here. */

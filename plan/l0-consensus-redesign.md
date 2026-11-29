@@ -53,9 +53,17 @@ Implemented so far:
   the phase-3 checks will use; `SlashLedgerTest` pins that a slash does not apply
   before its own position and that application order does not matter.
 
-Still to do under this decision: the consumers (EXIT validity, C9), the
-`applyConfirmed`/`applyUnconfirmed` pair (C1) with per-block deltas keyed by
-block hash, and the deferral classification on the validation path.
+First consumer wired (C9): `checkExitSolidity` evaluates "slashed" at the
+block's PARENT chainlength through `isSlashedAsOf`, and fails closed when the
+validator's slash predates the ledger (no row ⇒ keep the legacy answer).
+`ConsensusPhase0HarnessIT#exitIsEvaluatedAgainstItsParentNotTheLocalTip` asserts
+the exit is valid with the gate on and rejected with it off — the defect and the
+fix in one test.
+
+Still to do under this decision: the `applyConfirmed`/`applyUnconfirmed` pair
+(C1) with per-block deltas keyed by block hash, the remaining consumers (C6 bond
+lookups, C5 slashing order), and the deferral classification on the validation
+path.
 
 ## 0. Implementation progress
 
