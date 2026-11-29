@@ -148,6 +148,11 @@ ROOT="$(cd "${PROD_DIR}/../.." && pwd)"
 L0_HOSTS="${L0_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,s2001.bigt.ai,s1001.bigt.ai,s2001.bigt.ai}"
 L0_ADVERTISED="${L0_ADVERTISED:-eu1.bigtangle.org,eu2.bigtangle.org,eu3.bigtangle.org,eu4.bigtangle.org,eu5.bigtangle.org}"
 L0_IMAGE="${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}"
+# Consensus-fix activation epoch for this L0 mesh (plan/l0-consensus-redesign.md).
+# 0 = active from genesis. EVERY node must carry the same value: the fixes change
+# which beacons are accepted (C2/C3), which validator set is frozen (C7) and how
+# the epoch fee pool is split (C8), so a mixed mesh forks.
+L0_CONSENSUS_FIX_ACTIVATION_EPOCH="${L0_CONSENSUS_FIX_ACTIVATION_EPOCH:-0}"
 CONTAINER="${CONTAINER:-l0-server}"
 L0_CONTAINERS="${L0_CONTAINERS:-l0-server,l0-server,l0-server-1,l0-server-1,l0-server-2}"
 # Per-host kafka consumer group suffix (optional CSV parallel to L0_HOSTS).
@@ -955,6 +960,7 @@ start_one() { # $1=host-index
         "-e DB_PASSWORD='${db_pass}'" \
         "-e POS_WEAKSUBJECTIVITYCHECKPOINT='${wsc}'" \
         "-e HEALTHCHECK_PORT=${port}" \
+        "-e L0_CONSENSUS_FIX_ACTIVATION_EPOCH='${L0_CONSENSUS_FIX_ACTIVATION_EPOCH}'" \
         "-e JAVA_OPTS='${L0_JAVA_OPTS}'" \
         "${bridge_env}" \
         "${notify_env}" \

@@ -81,6 +81,9 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         store.saveStakeDeposit(new StakeRecord(testProposer.getPubKey(), StakeService.MIN_STAKE,
                 testProposer.getPubKeyHash()));
         stakeService.activateValidator(testProposer.getPubKey(), 0, store);
+        // It is part of the active set (and therefore of the snapshot), so the
+        // tests that resolve the elected index need its key too.
+        keys.add(testProposer);
         return keys;
     }
 

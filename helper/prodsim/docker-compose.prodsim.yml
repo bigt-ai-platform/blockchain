@@ -65,6 +65,8 @@ services:
       SERVER_PORT: 8081
       DB_HOSTNAME: postgres-l0-0
       DB_NAME: layer0
+      # Consensus fixes active from genesis; every node must match.
+      L0_CONSENSUS_FIX_ACTIVATION_EPOCH: "0"
       POS_VALIDATOR_KEY: "821d95e8b04cd2b6edcf663881734915501e92d5d377308b522a5a6725243870404fee8dc9d8bdc015386e353d5206be982bb67c4bb4f7f5fb1afb0ac7dea38b"
     volumes:
       - ./genesis:/genesis:ro

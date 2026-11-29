@@ -33,6 +33,8 @@ services:
       DB_HOSTNAME: postgres
       DB_PORT: 5432
       DB_NAME: layer0
+      # Consensus fixes active from genesis; every node must match.
+      L0_CONSENSUS_FIX_ACTIVATION_EPOCH: "0"
       DB_USERNAME: root
       DB_PASSWORD: test1234
       DBTYPE: postgresql
