@@ -82,8 +82,10 @@ precedent: the fix applies to blocks at or above the configured height.
 | M7 | fixed (`pendingTxnsByType` is a `ConcurrentHashMap`) | build only |
 | M9 | fixed (`evictTokenTransactions` clears the dedup entry) | build only |
 | M10 | fixed (status upsert never downgrades a sealed row to MEMPOOL) | build only |
+| P1 | fixed behind the gate (an output whose creating block is parked is unspendable) | `ConfirmedReferenceConflictIT` red before, green after |
+| M8 | fixed (`batchBlock` feeds one consumer; capacity checked per transaction) | targeted L0 set (incl. `DoubleBatchStatusIT`) |
 
-Still open: C1–C9, P1, P5, P7, M4, M8, L1–L3, L5–L10.
+Still open: C1–C9, P5, P7, M4 (admission still lacks the burned-address rule and the producer still skips batch tx checks), L1–L3, L5–L10.
 
 Note for running L0 integration tests: pass `-am`. With `-pl layer0-server` alone, Maven
 resolves `bigt-ai-servercore` from the local repository, so the test silently runs

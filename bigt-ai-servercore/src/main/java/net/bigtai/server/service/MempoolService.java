@@ -149,11 +149,14 @@ public class MempoolService {
         BlockType blockType = block.getBlockType();
         List<Transaction> txs = block.getTransactions();
         if (txs != null) {
-            checkCapacity();
             ConcurrentLinkedQueue<Transaction> typeQueue = pendingTxnsByType
                     .computeIfAbsent(blockType, k -> new ConcurrentLinkedQueue<>());
             int accepted = 0;
             for (Transaction tx : txs) {
+                // M8: capacity is a per-TRANSACTION bound. Checking it once per
+                // block let a block larger than the remaining capacity overshoot
+                // the cap by its whole size.
+                checkCapacity();
                 // Only fresh txs are queued (see submitTransaction); a tx that
                 // is already pending must not be queued again or the drain
                 // would batch it twice and create conflicting twin blocks.

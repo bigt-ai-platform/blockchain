@@ -93,6 +93,14 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	public static final long NoConflict = -10;
 	/** Sentinel: the conflicting spend/issuance is already confirmed. */
 	public static final long ConflictWithConfirmed = -5;
+	/**
+	 * Conflict returned when the outpoint being spent was CREATED by a block
+	 * that is parked (solid &lt; 0) — e.g. the output of a double-spend loser.
+	 * Positive so {@link #hasConflictDependency(long, boolean)} treats it as a
+	 * conflict for both check modes (and the caller parks the spender at
+	 * chainlength -1).
+	 */
+	public static final long ConflictWithParkedSource = 1;
 
 	/** True while the mempool is below half its configured admission cap. */
 	private boolean mempoolHasRoom() {
@@ -1243,8 +1251,16 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				continue;
 			}
 			BlockWrap claimant = firstClaimant.get(op);
-			cache.put(key, claimant == null ? NoConflict
-					: spentByOther(claimant, e.getValue(), spenderWraps, checkChainlength));
+			long verdict = claimant == null ? NoConflict
+					: spentByOther(claimant, e.getValue(), spenderWraps, checkChainlength);
+			// P1: the outpoint's creating block may be parked even though the
+			// outpoint itself is unspent (the spender then has no conflict row to
+			// see). One extra row read per unresolved outpoint, only while the
+			// gate is active.
+			if (verdict == NoConflict && claimant != null && creatingBlockParked(claimant, op, store)) {
+				verdict = ConflictWithParkedSource;
+			}
+			cache.put(key, verdict);
 		}
 		long fillMs = System.currentTimeMillis() - fillStart;
 		long fallbackStart = System.currentTimeMillis();
@@ -2011,8 +2027,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	private long checkUTXOSpent(ConflictCandidate c, boolean checkChainlength, BlockStoreInterface store)
 			throws BlockStoreException {
 		TransactionOutPoint txout = c.getConflictPoint().getConnectedOutpoint();
-		UTXO a = null;
-		try {
+		UTXO a = null;		try {
 			byte[] utxobyte = cacheBlockService.getTransactionOutput(utxoKey(txout), store);
 			if (utxobyte != null)
 				a = jsonmapper.readValue(utxobyte, UTXO.class);
@@ -2035,8 +2050,40 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		// the TransactionOutPoint does not exist, assume no conflict
 		if (a == null)
 			return NoConflict;
+		// P1: an output created by a PARKED block is not spendable. Spending it
+		// used to confirm — the parked loser's spend of the same outpoint had
+		// already been applied, so the shared source output was spent twice.
+		if (creatingBlockParked(c.getBlock(), txout, store)) {
+			return ConflictWithParkedSource;
+		}
 		return checkSpentByOther(c, checkChainlength, a, store);
 
+	}
+
+	/**
+	 * P1 (behind {@link L0ConsensusFixGate}): true when {@code txout} was created
+	 * by a block whose evaluation is invalid ({@code solid < 0}).
+	 *
+	 * <p>Conflict detection only asked whether an outpoint was SPENT, never
+	 * whether its creating block could still become part of the chain. A parked
+	 * double-spend loser keeps its output rows, so a spend of that output was
+	 * referenced and confirmed: the shared source was effectively spent twice.
+	 */
+	private boolean creatingBlockParked(BlockWrap claimant, TransactionOutPoint txout, BlockStoreInterface store) {
+		if (claimant == null || txout == null || txout.getBlockHash() == null) {
+			return false;
+		}
+		if (!L0ConsensusFixGate.active(claimant.getBlock())) {
+			return false;
+		}
+		try {
+			BlockWrap source = getBlockWrap(txout.getBlockHash(), store);
+			return source != null && source.getBlockEvaluation() != null
+					&& source.getBlockEvaluation().getSolid() < 0;
+		} catch (Exception e) {
+			logger.debug("creatingBlockParked lookup failed for {}", txout, e);
+			return false;
+		}
 	}
 
 	private UTXO utxoKey(TransactionOutPoint txout) {

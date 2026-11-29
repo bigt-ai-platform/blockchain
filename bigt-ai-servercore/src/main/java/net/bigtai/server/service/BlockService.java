@@ -230,7 +230,18 @@ public class BlockService {
 			throw new net.bigtai.exception.VerificationException(
 					"ORDER batchBlock rejected: no batch consumer is enabled");
 		}
-		mempoolService.submit(block);
+		// M8: exactly ONE consumer may drain this block's transactions. Both used
+		// to be fed unconditionally, so on a node with the row batcher and the
+		// in-memory micro batcher both enabled every transaction was drained
+		// twice into twin blocks that spend the same inputs (one orphaned, its
+		// transactions stuck BATCHED). Route by the configured consumer; the row
+		// consumer is the historical default.
+		boolean microOnly = scheduleConfiguration != null && scheduleConfiguration.isMicroBatch_active()
+				&& !scheduleConfiguration.isBlockBatchService_active();
+		if (microOnly) {
+			mempoolService.submit(block);
+			return;
+		}
 		store.insertBatchBlock(block);
 	}
 

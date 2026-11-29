@@ -144,6 +144,9 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         return utxo;
     }
 
+    /** Recipient key of the last {@link #buildSpendTx} output. */
+    private PQKey lastRecipient;
+
     /** A signed spend of {@code source} paying everything to a fresh key. */
     private Transaction buildSpendTx(UTXO source, PQKey owner) throws Exception {
         FreeStandingTransactionOutput coin = new FreeStandingTransactionOutput(networkParameters, source);
@@ -151,6 +154,7 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         Transaction tx = new Transaction(networkParameters);
         tx.addInput(source.getBlockHash(), coin);
         PQKey recipient = PQKey.createNew();
+        lastRecipient = recipient;
         tx.addOutput(source.getValue(), Address.fromHash160(networkParameters, recipient.getPubKeyHash()));
         w.signTransaction(tx, null);
         return tx;
@@ -277,5 +281,91 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
                         "P3: a reference that double-spends a confirmed output must never be confirmed"),
                 () -> assertTrue(getBlockEvaluation(winner.getHash(), store).isConfirmed(),
                         "the confirmed winner must stay confirmed"));
+    }
+
+    /**
+     * P1: a spend of a PARKED double-spend loser's output must not confirm.
+     *
+     * <p>Conflict detection only asked whether an outpoint was already spent,
+     * never whether the block that CREATED it could still enter the chain. A
+     * parked loser keeps its output rows, so a child spending that output was
+     * referenced and confirmed: the shared source output ended up spent twice
+     * (once by the confirmed winner, once through the loser's child).
+     */
+    @Test
+    public void spendOfParkedLosersOutputIsNotConfirmed() throws Exception {
+        ServiceBaseConfirmation.clearConflictCache();
+        buildConfirmedChain(CHAIN_LENGTH);
+
+        UTXO genesisUtxo = genesisUtxo();
+        PQKey owner = PQKey.fromMLDSA(genesisKeySeed());
+        TransactionOutPoint op = TransactionOutPoint.fromTransactionOutPoint4(networkParameters, 0,
+                genesisUtxo.getBlockHash(), genesisUtxo.getTxHash());
+
+        // 1. The winner's spend of `op` confirms.
+        Transaction winningTx = buildSpendTx(genesisUtxo, owner);
+        Block winner = saveBatchBlockWith(winningTx);
+        assertNotNull(makeRewardBlock(), "the winner's beacon must be created");
+        assertTrue(getBlockEvaluation(winner.getHash(), store).isConfirmed(),
+                "precondition: the winner is confirmed");
+
+        // 2. A double-spend loser of `op` is parked by the conflict gate.
+        Transaction losingTx = buildSpendTx(genesisUtxo, owner);
+        PQKey loserOwner = lastRecipient;
+        Block loser = saveBatchBlockWith(losingTx);
+        UTXO winnerChange = getUTXO(winningTx.getOutput(0).getOutPointFor(winner.getHash()), store);
+        assertNotNull(winnerChange, "precondition: the winner's output is indexed");
+        Block innocent = saveBatchBlockWith(buildSpendTx(winnerChange, owner));
+
+        TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+        BlockWrap headWrap = blockService.getBlockWrap(tip.getBlockHash(), store);
+        Block parkBeacon = rewardService.createMiningRewardBlock(tip.getBlockHash(), headWrap, headWrap, false,
+                store);
+        assertNotNull(parkBeacon, "park beacon must be created");
+        RewardInfo parkRefs = new RewardInfo().parseChecked(parkBeacon.getTransactions().get(0).getData());
+        parkRefs.setBlocks(refsOf(loser.getHash(), innocent.getHash()));
+        parkBeacon.getTransactions().get(0).setData(parkRefs.toByteArray());
+        ServiceBaseConfirmation.clearConflictCache();
+        cacheBlockService.evictAllTransactionOutputs();
+        blockSaveService.saveBlock(parkBeacon, store);
+        blockGraph.updateChain(false);
+        assertEquals(parkBeacon.getHash(), cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
+                "the park beacon must connect as head");
+        BlockEvaluation loserEval = getBlockEvaluation(loser.getHash(), store);
+        assertTrue(loserEval.getSolid() < 0, "precondition: the conflicted loser is parked");
+        assertFalse(loserEval.isConfirmed(), "precondition: the loser is not confirmed");
+
+        // 3. Spend the parked loser's output. Its row exists because the loser was
+        //    saved solid before conflict detection parked it.
+        UTXO loserUtxo = getUTXO(losingTx.getOutput(0).getOutPointFor(loser.getHash()), store);
+        assertNotNull(loserUtxo, "precondition: the parked loser's output row exists");
+        Transaction childTx = buildSpendTx(loserUtxo, loserOwner);
+        Block child = saveBatchBlockWith(childTx);
+
+        // 4. A beacon names the child; the pre-confirm conflict gate must refuse it.
+        TXReward tip2 = cacheBlockService.getMaxConfirmedReward(store);
+        BlockWrap headWrap2 = blockService.getBlockWrap(tip2.getBlockHash(), store);
+        Block childBeacon = rewardService.createMiningRewardBlock(tip2.getBlockHash(), headWrap2, headWrap2,
+                false, store);
+        assertNotNull(childBeacon, "child beacon must be created");
+        RewardInfo childRefs = new RewardInfo().parseChecked(childBeacon.getTransactions().get(0).getData());
+        childRefs.setBlocks(refsOf(child.getHash()));
+        childBeacon.getTransactions().get(0).setData(childRefs.toByteArray());
+        ServiceBaseConfirmation.clearConflictCache();
+        cacheBlockService.evictAllTransactionOutputs();
+        blockSaveService.saveBlock(childBeacon, store);
+        blockGraph.updateChain(false);
+
+        BlockEvaluation childEval = getBlockEvaluation(child.getHash(), store);
+        log.info("after P1 beacon: child.confirmed={} child.chainlength={} child.solid={}",
+                childEval.isConfirmed(), childEval.getChainlength(), childEval.getSolid());
+        assertFalse(childEval.isConfirmed(),
+                "P1: a spend of a parked double-spend loser's output must not be confirmed");
+    }
+
+    private static Set<Sha256Hash> refsOf(Sha256Hash... hashes) {
+        Set<Sha256Hash> refs = new HashSet<>();
+        java.util.Collections.addAll(refs, hashes);
+        return refs;
     }
 }
