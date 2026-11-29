@@ -186,53 +186,65 @@ public class MempoolDedupTest {
     }
 
     /**
-     * L0 keeps the historical dedup ordering: a rejected transaction is
-     * recorded as seen before validation, so its resubmission returns false
-     * instead of re-running validation and throwing again.
+     * M5: an L0 transaction rejected by validation is NOT recorded as seen, so a
+     * retry is re-validated instead of being answered as a duplicate that was
+     * never queued. Before the fix the id was recorded before validation, so a
+     * transaction rejected for a transient reason ("UTXO not found", DB error)
+     * was blacklisted for the life of the process and the client's retry was
+     * silently swallowed.
      */
     @Test
-    public void rejectedL0ResubmissionReturnsTheHistoricalResult() {
+    public void rejectedL0TransactionIsRetryable() {
         MempoolService mempool = new MempoolService();
         Transaction rejected = newTx();
         rejected.addOutput(new Coin(java.math.BigInteger.ONE,
                 Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)), new Script(new byte[] {}));
 
         assertThrows(VerificationException.class, () -> mempool.submitTransaction(rejected));
-        assertDoesNotThrow(() -> mempool.submitTransaction(rejected),
-                "an L0 resubmission of a rejected tx is a silent duplicate, not a second validation");
+        // The retry must report the REAL error again, not a silent duplicate.
+        assertThrows(VerificationException.class, () -> mempool.submitTransaction(rejected),
+                "a rejected L0 transaction must be re-validated on retry, not answered as a duplicate");
         assertEquals(0, mempool.size());
     }
 
     /**
-     * Without durable ownership the process-local outpoint map keeps its
-     * historical overwrite semantics; the fail-closed putIfAbsent belongs only
-     * to the durable reservation path.
+     * M6: the process-local outpoint claim is fail-closed for every store. A
+     * conflict check followed by a plain {@code put} let two concurrent
+     * submissions of the same spend both queue; the second claim now loses the
+     * race instead of silently stealing the outpoint.
      */
     @Test
-    public void nonDurableOutpointMapOverwritesLikeHead() throws Exception {
+    public void nonDurableOutpointClaimIsFailClosed() throws Throwable {
         MempoolService mempool = new MempoolService();
         Transaction first = newTx();
         Transaction second = newTx();
+        first.setData("first-spend".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        second.setData("second-spend".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         Sha256Hash blockHash = Sha256Hash.of("funding-block".getBytes());
         Sha256Hash fundingTx = Sha256Hash.of("funding-tx".getBytes());
         Script script = new Script(new byte[] {});
         first.addInput(blockHash, fundingTx, 0, script);
         second.addInput(blockHash, fundingTx, 0, script);
 
-        finishCheckAndAdd(mempool, first, false);
-        finishCheckAndAdd(mempool, second, false);
+        finishCheckAndAdd(mempool, first);
+        assertThrows(VerificationException.ConflictPossibleException.class,
+                () -> finishCheckAndAdd(mempool, second),
+                "the second spend of a claimed outpoint must lose the race");
 
         Map<net.bigtai.core.TransactionOutPoint, Sha256Hash> spent = spentOutpoints(mempool);
-        assertEquals(second.getHash(), spent.get(first.getInputs().get(0).getOutpoint()),
-                "the non-durable path overwrites the outpoint owner exactly as before");
+        assertEquals(first.getHash(), spent.get(first.getInputs().get(0).getOutpoint()),
+                "the first claimant keeps the outpoint");
     }
 
-    private static void finishCheckAndAdd(MempoolService mempool, Transaction tx, boolean durable)
-            throws Exception {
+    private static void finishCheckAndAdd(MempoolService mempool, Transaction tx) throws Throwable {
         java.lang.reflect.Method method = MempoolService.class.getDeclaredMethod("finishCheckAndAdd",
-                Transaction.class, boolean.class);
+                Transaction.class);
         method.setAccessible(true);
-        method.invoke(mempool, tx, durable);
+        try {
+            method.invoke(mempool, tx);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw e.getCause();
+        }
     }
 
     @SuppressWarnings("unchecked")

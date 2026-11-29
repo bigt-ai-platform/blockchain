@@ -74,8 +74,20 @@ precedent: the fix applies to blocks at or above the configured height.
 | C10 | fixed (endpoint ignores the caller epoch, uses the chain epoch) | build only — **no test yet** |
 | L4 | fixed (`setBatchDurability(false)` in a `finally`) | build only |
 | M11 | fixed (gossip frame length capped at `MAX_REWARD_BLOCK_SIZE`) | build only |
+| M1 | fixed (admission rejects `utxo.isSpent()`) | `L0AdmissionHardeningIT` |
+| M2 | fixed (connect evicts pending txs the block contains) | build only — **no test yet** |
+| M3 | fixed (block type not in `getAllowedBlockTypes()` rejected at admission) | `L0AdmissionHardeningIT` |
+| M5 | fixed (dedup id recorded only after successful validation) | `MempoolDedupTest` |
+| M6 | fixed (outpoints claimed atomically before verification) | `MempoolDedupTest` |
+| M7 | fixed (`pendingTxnsByType` is a `ConcurrentHashMap`) | build only |
+| M9 | fixed (`evictTokenTransactions` clears the dedup entry) | build only |
+| M10 | fixed (status upsert never downgrades a sealed row to MEMPOOL) | build only |
 
-Still open: C1–C9, P1, P5, P7, M1–M10, L1–L3, L5–L10.
+Still open: C1–C9, P1, P5, P7, M4, M8, L1–L3, L5–L10.
+
+Note for running L0 integration tests: pass `-am`. With `-pl layer0-server` alone, Maven
+resolves `bigt-ai-servercore` from the local repository, so the test silently runs
+against the last installed servercore jar instead of the working tree.
 
 ## Consensus
 

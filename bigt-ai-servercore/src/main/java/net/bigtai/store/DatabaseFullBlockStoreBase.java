@@ -422,7 +422,13 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			+ " INTO transactionstatus (txhash, status, blockhash, chainlength, address, createdtime, updatedtime)"
 			+ " VALUES (?, ?, ?, ?, ?, ?, ?)";
 	protected final String UPDATE_TRANSACTIONSTATUS_SQL = getUpdate()
-			+ " transactionstatus SET status = ?, blockhash = ?, chainlength = ?, address = ?, updatedtime = ? WHERE txhash = ?";
+			+ " transactionstatus SET status = ?, blockhash = ?, chainlength = ?, address = ?, updatedtime = ?"
+			// M10: never downgrade a SEALED status back to MEMPOOL. A client
+			// retry of an already-batched transaction used to overwrite the row
+			// with MEMPOOL and a null block hash, so the transaction read MEMPOOL
+			// forever and reconcileInvalidatedBlock could no longer find it.
+			+ " WHERE txhash = ? AND (status NOT IN ('BATCHED', 'IN_BLOCK', 'SOLID', 'CONFIRMED')"
+			+ " OR CAST(? AS VARCHAR) <> 'MEMPOOL')";
 	protected final String SELECT_TRANSACTIONSTATUS_SQL = "SELECT txhash, status, blockhash, chainlength, address, createdtime, updatedtime"
 			+ " FROM transactionstatus WHERE txhash = ?";
 	protected final String SELECT_TRANSACTIONSTATUS_BY_STATUS_SQL = "SELECT txhash, status, blockhash, chainlength, address, createdtime, updatedtime"

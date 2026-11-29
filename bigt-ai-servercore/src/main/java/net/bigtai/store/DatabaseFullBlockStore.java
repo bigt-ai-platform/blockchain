@@ -582,6 +582,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			update.setString(4, record.getAddress());
 			update.setLong(5, record.getUpdatedTime());
 			update.setBytes(6, record.getTxHash().getBytes());
+			update.setString(7, record.getStatus().name());
 			if (update.executeUpdate() == 0) {
 				try (PreparedStatement insert = getConnection().prepareStatement(INSERT_TRANSACTIONSTATUS_SQL)) {
 					insert.setBytes(1, record.getTxHash().getBytes());
@@ -609,7 +610,11 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	protected String getBatchUpsertStatusSuffix() {
 		return " ON CONFLICT (txhash) DO UPDATE SET status = EXCLUDED.status,"
 				+ " blockhash = EXCLUDED.blockhash, chainlength = EXCLUDED.chainlength,"
-				+ " address = EXCLUDED.address, updatedtime = EXCLUDED.updatedtime";
+				+ " address = EXCLUDED.address, updatedtime = EXCLUDED.updatedtime"
+				// M10: the bulk submit path must not downgrade a SEALED status
+				// (BATCHED/IN_BLOCK/SOLID/CONFIRMED) back to MEMPOOL either.
+				+ " WHERE transactionstatus.status NOT IN ('BATCHED', 'IN_BLOCK', 'SOLID', 'CONFIRMED')"
+				+ " OR EXCLUDED.status <> 'MEMPOOL'";
 	}
 
 	@Override

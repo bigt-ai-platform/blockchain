@@ -102,8 +102,14 @@ public class MempoolService {
 
     private final ConcurrentLinkedQueue<Transaction> pendingTxns = new ConcurrentLinkedQueue<>();
 
-    private final Map<BlockType, ConcurrentLinkedQueue<Transaction>> pendingTxnsByType = new EnumMap<>(
-            BlockType.class);
+    /**
+     * M7: a plain {@link EnumMap} mutated with {@code computeIfAbsent} from HTTP,
+     * Kafka and gossip threads can lose a queue (the tx is then counted and
+     * guarded but never drained). A concurrent map keeps per-type queues
+     * creation-safe.
+     */
+    private final Map<BlockType, ConcurrentLinkedQueue<Transaction>> pendingTxnsByType =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private final AtomicInteger totalSubmitted = new AtomicInteger(0);
 
@@ -294,7 +300,7 @@ public class MempoolService {
         }
         for (Transaction tx : admission.transactions()) {
             seenTxIds.add(tx.getHash());
-            finishCheckAndAdd(tx, true);
+            finishCheckAndAdd(tx);
         }
     }
 
@@ -408,10 +414,23 @@ public class MempoolService {
         try {
             checkTransactionSize(tx);
             releaseOutpoints(tx);
-            checkMempoolConflicts(tx);
-            verifyTransaction(tx, store, false);
-            reserved = reserveAdmissionInputs(tx, durableStore, true);
-            finishCheckAndAdd(tx, durableStore != null);
+            if (durableStore != null) {
+                checkMempoolConflicts(tx);
+                verifyTransaction(tx, store, false);
+                reserved = reserveAdmissionInputs(tx, durableStore, true);
+                finishCheckAndAdd(tx);
+            } else {
+                // M6: claim the outpoints BEFORE verification. This path bypasses
+                // seenTxIds on purpose (reorg recovery), so it cannot use
+                // admitNonDurable, but the check-then-act race is the same.
+                finishCheckAndAdd(tx);
+                try {
+                    verifyTransaction(tx, store, false);
+                } catch (RuntimeException e) {
+                    releaseOutpoints(tx);
+                    throw e;
+                }
+            }
             addToPending(tx);
             return true;
         } catch (RuntimeException e) {
@@ -592,15 +611,9 @@ public class MempoolService {
 
     /** Rollback helper for atomic admission above. */
     private void removeFromPending(Transaction tx) {
-        if (!pendingTxns.remove(tx)) {
+        if (!removeFromQueues(tx)) {
             return; // duplicate no-op that was never queued
         }
-        ConcurrentLinkedQueue<Transaction> typeQueue =
-                pendingTxnsByType.get(getTransactionType(tx));
-        if (typeQueue != null) {
-            typeQueue.remove(tx);
-        }
-        mempoolSize.decrementAndGet();
         // Release THIS tx's spend-pending claims so honest retries succeed.
         Set<TransactionOutPoint> ops = txOutpoints.remove(tx);
         if (ops != null) {
@@ -630,6 +643,10 @@ public class MempoolService {
         for (Transaction tx : new ArrayList<>(pendingTxns)) {
             if (carriesToken(tx, id)) {
                 removeFromPending(tx);
+                // M9: the dedup entry must go with the queue entry, or the
+                // client's resubmission is answered as a duplicate that is no
+                // longer pending and the transaction is lost for good.
+                seenTxIds.remove(tx.getHash());
                 removed++;
             }
         }
@@ -637,6 +654,54 @@ public class MempoolService {
             log.info("evicted {} pending transaction(s) for token {}", removed, tokenid);
         }
         return removed;
+    }
+
+    /**
+     * M2: drop pending transactions that {@code block} now contains, keeping the
+     * outpoint guards (a conflicting spend must still not slip into a twin block
+     * before the block confirms).
+     *
+     * <p>Nothing used to remove a pending tx when another builder — or a
+     * re-delivered copy of our own block — included it; only the outpoint guard
+     * was pruned at confirmation. A rotated builder then re-batched confirmed
+     * transactions into duplicate blocks, and non-builders filled the 4,000-entry
+     * cap with transactions that could never be included again.
+     */
+    public int evictIncluded(Block block) {
+        if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return 0;
+        }
+        Set<Sha256Hash> included = new HashSet<>();
+        for (Transaction tx : block.getTransactions()) {
+            if (tx != null && !tx.isCoinBase()) {
+                included.add(tx.getHash());
+            }
+        }
+        if (included.isEmpty()) {
+            return 0;
+        }
+        int removed = 0;
+        for (Transaction tx : new ArrayList<>(pendingTxns)) {
+            if (included.contains(tx.getHash()) && removeFromQueues(tx)) {
+                removed++;
+            }
+        }
+        if (removed > 0) {
+            log.debug("evicted {} pending transaction(s) already included by block {}", removed, block.getHash());
+        }
+        return removed;
+    }
+
+    private boolean removeFromQueues(Transaction tx) {
+        if (!pendingTxns.remove(tx)) {
+            return false;
+        }
+        ConcurrentLinkedQueue<Transaction> typeQueue = pendingTxnsByType.get(getTransactionType(tx));
+        if (typeQueue != null) {
+            typeQueue.remove(tx);
+        }
+        mempoolSize.decrementAndGet();
+        return true;
     }
 
     private static boolean carriesToken(Transaction tx, byte[] tokenid) {
@@ -794,20 +859,79 @@ public class MempoolService {
         return claim;
     }
 
+    /**
+     * Admission for chains without durable publication ownership (L0 and every
+     * non-ORDER chain).
+     *
+     * <p><b>M5</b> — the dedup id is recorded only AFTER validation succeeds. It
+     * used to be recorded before validation, so a transaction rejected for a
+     * transient reason ("UTXO not found", DB error, no fee) was blacklisted for
+     * the life of the process: the client's retry was reported as a duplicate and
+     * neither queued nor rejected.
+     *
+     * <p><b>M6</b> — the outpoint guards are claimed atomically BEFORE
+     * verification (putIfAbsent, fail closed). The old sequence
+     * check({@code containsKey}) → verify → {@code put} let two concurrent
+     * submissions of the same spend both pass the check and both queue.
+     */
+    private boolean admitNonDurable(Transaction tx, BlockStoreInterface sharedStore, boolean requireFee) {
+        Sha256Hash hash = tx.getHash();
+        if (seenTxIds.contains(hash) || !inFlightTxIds.add(hash)) {
+            return false;
+        }
+        boolean admitted = false;
+        try {
+            checkBlockTypeAllowed(tx);
+            // Claim first: this both arbitrates the outpoints and replaces the
+            // separate conflict check (our own entries must not look foreign).
+            finishCheckAndAdd(tx);
+            if (sharedStore != null) {
+                verifyTransaction(tx, sharedStore, requireFee);
+            } else {
+                verifyTransaction(tx, requireFee);
+            }
+            admitted = true;
+            return true;
+        } finally {
+            if (admitted) {
+                acceptSeen(tx);
+            } else {
+                abandonSeen(tx);
+                releaseOutpoints(tx);
+            }
+        }
+    }
+
+    /**
+     * M3: reject a transaction whose block type this chain can never include,
+     * at admission. L0 used to accept L1 payload types (ORDER_*, EVM_*, ...),
+     * which {@code Layer0Params.getAllowedBlockTypes()} refuses at block level:
+     * input-less payloads needed no fee or signature, so ~4,000 of them filled
+     * the mempool, every batch save failed with "Block type ... is not allowed"
+     * and {@code requeue} re-added them forever. Deterministic, so the caller
+     * drops the transaction instead of retrying it.
+     */
+    private void checkBlockTypeAllowed(Transaction tx) {
+        if (networkParameters == null) {
+            return;
+        }
+        java.util.EnumSet<BlockType> allowed = networkParameters.getAllowedBlockTypes();
+        if (allowed == null || allowed.isEmpty()) {
+            return;
+        }
+        BlockType blockType = getTransactionType(tx);
+        if (!allowed.contains(blockType)) {
+            throw new VerificationException.InvalidTransactionException(
+                    "Mempool: block type " + blockType + " is not allowed on this chain: " + tx.getHash());
+        }
+    }
+
     private boolean checkAndAdd(Transaction tx) {
         DurableAdmissionStore admissionStore = durableAdmissionStore();
         if (admissionStore == null) {
-            // Non-durable stores (L0 and other chains) keep the historical
-            // dedup ordering: the id is recorded before validation, so a
-            // rejected resubmission is refused without re-running validation.
-            if (isDuplicateResubmission(tx)) {
-                return false;
-            }
-            checkMempoolConflicts(tx);
-            verifyTransaction(tx);
-            finishCheckAndAdd(tx, false);
-            return true;
+            return admitNonDurable(tx, null, true);
         }
+        checkBlockTypeAllowed(tx);
         if (!claimSeen(tx)) {
             closeQuietly(admissionStore);
             return false;
@@ -845,7 +969,7 @@ public class MempoolService {
                 ownBatch = false;
             }
 
-            finishCheckAndAdd(tx, true);
+            finishCheckAndAdd(tx);
             acceptSeen(tx);
             admitted = true;
             return true;
@@ -883,16 +1007,9 @@ public class MempoolService {
         DurableAdmissionStore admissionStore = durableChain
                 && sharedStore instanceof DurableAdmissionStore durable ? durable : null;
         if (admissionStore == null) {
-            // Historical path for L0 and every store without durable
-            // ownership: record the id first, then validate.
-            if (isDuplicateResubmission(tx)) {
-                return false;
-            }
-            checkMempoolConflicts(tx);
-            verifyTransaction(tx, sharedStore);
-            finishCheckAndAdd(tx, false);
-            return true;
+            return admitNonDurable(tx, sharedStore, true);
         }
+        checkBlockTypeAllowed(tx);
         if (!claimSeen(tx)) {
             return false;
         }
@@ -925,7 +1042,7 @@ public class MempoolService {
                 ownBatch = false;
             }
 
-            finishCheckAndAdd(tx, true);
+            finishCheckAndAdd(tx);
             acceptSeen(tx);
             admitted = true;
             return true;
@@ -1086,13 +1203,7 @@ public class MempoolService {
     }
 
     private boolean isDuplicateResubmission(Transaction tx) {
-        boolean fresh = seenTxIds.add(tx.getHash());
-        if (seenTxIds.size() > 100_000) {
-            // Bounded memory; entries only matter until their batch confirms.
-            seenTxIds.clear();
-            seenTxIds.add(tx.getHash());
-        }
-        return !fresh;
+        return seenTxIds.contains(tx.getHash());
     }
 
     private void acceptSeen(Transaction tx) {
@@ -1134,12 +1245,13 @@ public class MempoolService {
     /**
      * Records the accepted tx's outpoints in the mempool conflict maps.
      *
-     * @param durableOwnership true only when the database reservation already
-     *            arbitrated ownership. That path fails closed if another
-     *            transaction now holds the process-local entry; the historical
-     *            non-durable path retains its plain overwrite.
+     * <p>Always fail-closed: with 4,000 slots and several intake threads (HTTP,
+     * Kafka, gossip) a plain {@code put} let two submissions of the same spend
+     * both pass their conflict check and both queue (M6). The caller claims the
+     * outpoints BEFORE verification and releases them on failure, so the
+     * check-then-act window is closed rather than merely narrowed.
      */
-    private void finishCheckAndAdd(Transaction tx, boolean durableOwnership) {
+    private void finishCheckAndAdd(Transaction tx) {
         List<TransactionInput> inputs = tx.getInputs();
         Set<TransactionOutPoint> outpoints = new HashSet<>();
         if (inputs != null) {
@@ -1152,15 +1264,8 @@ public class MempoolService {
             }
         }
         for (TransactionOutPoint outpoint : outpoints) {
-            if (!durableOwnership) {
-                spentOutpoints.put(outpoint, tx.getHash());
-                continue;
-            }
             Sha256Hash existing = spentOutpoints.putIfAbsent(outpoint, tx.getHash());
             if (existing != null && !existing.equals(tx.getHash())) {
-                // The database reservation is authoritative; a process-local
-                // entry owned by another tx means this admission lost the race
-                // even though its claim/verification passed.
                 for (TransactionOutPoint added : outpoints) {
                     spentOutpoints.remove(added, tx.getHash());
                 }
@@ -1174,10 +1279,18 @@ public class MempoolService {
     }
 
     private void verifyTransaction(Transaction tx) {
-        // Lazy store open: transactions without spendable inputs (orders,
-        // coinbase-like) never touch the DB, so no store is opened for them.
+        verifyTransaction(tx, true);
+    }
+
+    /**
+     * Verify {@code tx}, opening a pooled store only when it actually has
+     * spendable inputs (orders, coinbase-like transactions never touch the DB).
+     *
+     * @param requireFee see {@link #verifyTransaction(Transaction, BlockStoreInterface, boolean)}
+     */
+    private void verifyTransaction(Transaction tx, boolean requireFee) {
         if (!hasSpendableInput(tx)) {
-            verifyTransaction(tx, null);
+            verifyTransaction(tx, null, requireFee);
             return;
         }
         BlockStoreInterface store = null;
@@ -1187,7 +1300,7 @@ public class MempoolService {
             throw new VerificationException("Mempool: cannot open store for verification");
         }
         try {
-            verifyTransaction(tx, store, true, true);
+            verifyTransaction(tx, store, requireFee, true);
         } finally {
             try {
                 store.close();
@@ -1276,6 +1389,19 @@ public class MempoolService {
                 }
                 if (utxo == null) {
                     throw new VerificationException("Mempool: UTXO not found for " + outpoint);
+                }
+                if (utxo.isSpent()) {
+                    // M1: L0 never takes the durable path, so the spendpending
+                    // guard below is ORDER-only. Without this check a replay of an
+                    // already-CONFIRMED spend was admitted (no fee paid), batched,
+                    // parked by conflict detection, and re-queued with its
+                    // batch-mates every slot — a livelock. Deterministic, so the
+                    // caller must drop it rather than retry.
+                    throw new VerificationException.ConflictPossibleException(
+                            "Mempool: outpoint already spent on chain: " + outpoint
+                                    + (utxo.getSpenderBlockHash() != null
+                                            ? " by " + utxo.getSpenderBlockHash()
+                                            : ""));
                 }
                 inputUtxos.set(index, utxo);
                 if (utxo.isSpendPending() && sharedStore instanceof DurableAdmissionStore durableStore) {

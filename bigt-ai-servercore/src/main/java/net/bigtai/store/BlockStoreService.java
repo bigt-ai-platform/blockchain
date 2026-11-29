@@ -1826,6 +1826,18 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		if (!net.bigtai.store.DatabaseFullBlockStoreBase.isCacheSkipped()) {
 			cacheBlockService.cachePutBlock(block, store);
 		}
+		// M2: a block accepted from any source (our own builder, another
+		// builder, gossip or sync) included these transactions; they must leave
+		// the mempool or a rotated builder re-batches them into twin blocks.
+		// Guards stay in place until confirmation, so a conflicting spend still
+		// cannot slip in while this block is unconfirmed.
+		if (mempoolService != null) {
+			try {
+				mempoolService.evictIncluded(block);
+			} catch (Exception e) {
+				log.warn("Mempool eviction after connect failed for {}: {}", block.getHashAsString(), e.getMessage());
+			}
+		}
 		new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
 				.solidifyBlock(block, solidityState, false, store);
 		// Connect-time application of chain-derived state. This is what makes a
