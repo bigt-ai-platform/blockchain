@@ -430,13 +430,34 @@ public class StakeService {
      * the same inputs beacon validation uses (see
      * RandaoService.selectionMixForSlot).
      */
+    /** The confirmed reward tip block, or null when it cannot be read. */
+    private static Block confirmedTipBlock(BlockStoreInterface store) {
+        try {
+            net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
+            return tip == null ? null : store.get(tip.getBlockHash());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     public static byte[] expectedProposerPubkey(long slot, BlockStoreInterface store, long slotsPerEpoch)
             throws Exception {
         List<StakeRecord> validators = SlotService.selectionValidators(slot, store, slotsPerEpoch);
         if (validators.isEmpty()) {
             return null;
         }
-        byte[] mix = net.bigtai.server.service.RandaoService.selectionMixForSlot(slot, slotsPerEpoch, store);
+        byte[] mix;
+        if (net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(
+                slotsPerEpoch > 0 ? slot / slotsPerEpoch : -1)) {
+            // C2: slashing evidence must name the proposer the SAME election
+            // names. The boundary epoch of `slot` is in the past, so walking back
+            // from the current confirmed tip reaches the same boundary every node
+            // holds — unlike the legacy randao/fseed row, which is node-local.
+            mix = net.bigtai.server.service.RandaoService.seedForAncestry(confirmedTipBlock(store), slot,
+                    slotsPerEpoch, store);
+        } else {
+            mix = net.bigtai.server.service.RandaoService.selectionMixForSlot(slot, slotsPerEpoch, store);
+        }
         long idx = SlotService.selectProposerForSlot(slot, validators, mix);
         if (idx < 0 || idx >= validators.size()) {
             return null;

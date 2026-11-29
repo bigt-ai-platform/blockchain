@@ -558,4 +558,39 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         beacon.invalidateTransactionHashes();
         return beacon;
     }
+
+    /**
+     * C2 gap: slashing evidence must name the proposer the SAME election names.
+     * expectedProposerPubkey used the legacy seed, so on an activated node a
+     * SLASHING block whose proposer was elected by ancestry failed the
+     * equivocation check — the reason the epoch-0 activation was staged.
+     */
+    @Test
+    public void slashingEvidenceProposerUsesTheAncestrySeed() throws Exception {
+        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
+        try {
+            activateValidators(3);
+            long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+            List<Block> chain = buildConfirmedChain((int) (2 * slotsPerEpoch + 2));
+            long slot = 2 * slotsPerEpoch + 5;
+
+            List<StakeRecord> snapshot = SlotService.getValidatorSnapshot(0, store);
+            assertNotNull(snapshot, "precondition: the epoch-0 snapshot exists");
+            long idx = SlotService.selectProposerForSlot(slot, snapshot,
+                    RandaoService.seedForAncestry(chain.get(chain.size() - 1), slot, slotsPerEpoch, store));
+            byte[] expected = snapshot.get((int) idx).getPubkey();
+
+            store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
+                    chain.get(0).getHash().getBytes());
+            assertEquals(hex(expected), hex(StakeService.expectedProposerPubkey(slot, store, slotsPerEpoch)),
+                    "the evidence proposer must be the ancestry-elected one");
+
+            store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
+                    chain.get(chain.size() - 1).getHash().getBytes());
+            assertEquals(hex(expected), hex(StakeService.expectedProposerPubkey(slot, store, slotsPerEpoch)),
+                    "C2: the evidence proposer must not depend on this node's finalized tip");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
+        }
+    }
 }
