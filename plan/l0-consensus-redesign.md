@@ -332,11 +332,18 @@ reverts STAKE, SLASHING and EXIT per block (`revertStakeBlock`,
 and reverts the inactivity leak. What is missing is therefore not "an undo
 mechanism" but:
 
-1. `getActiveStakeDeposits` does not require the deposit's block to be
-   CONFIRMED, so an unconfirmed stake is already active (consensus-visible);
+1. ~~`getActiveStakeDeposits` does not require the deposit's block to be
+   CONFIRMED~~ — **done**: gated on the activation epoch, the query now requires
+   `blocks.confirmed` for the deposit's block, exempts rows with no block
+   (genesis/bootstrap), and falls back to the unfiltered set if filtering would
+   empty the validator set (liveness). Tested in both directions by
+   `unconfirmedStakeIsNotActiveButAGenesisDepositIs`. Not yet covered: a genuine
+   confirmed STAKE block (the harness deposits carry no block hash), and the
+   liveness fallback has no counter yet;
 2. application happens at connect/save rather than at confirm, so state is live
    before confirmation — tolerable only while (1) holds;
-3. no test drives the revert path, so nobody knows whether it works.
+3. ~~no test drives the revert path~~ — **done for EXIT**
+   (`exitAppliedAtConnectIsReverted`); STAKE and SLASHING still need fixtures.
 
 Move the dead `confirmDo`/`unconfirmDo` bodies onto the live path:
 

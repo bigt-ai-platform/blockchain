@@ -3240,13 +3240,37 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
  	@Override
  	public List<StakeRecord> getActiveStakeDeposits(long currentEpoch) throws BlockStoreException {
+ 		// C1: a deposit counts as active only once its STAKE block is CONFIRMED.
+ 		// Without this, a stake that may still be reverted — unconfirmed, or
+ 		// parked by a conflict — already counts toward proposer selection,
+ 		// quorum and rewards, so the "active set" is not a chain fact.
+ 		boolean requireConfirmed = net.bigtai.server.service.base.L0ConsensusFixGate
+ 				.activeEpoch(currentEpoch);
+ 		List<StakeRecord> list = queryActiveStakeDeposits(currentEpoch, requireConfirmed);
+ 		if (requireConfirmed && list.isEmpty()) {
+ 			// Liveness: filtering must never empty the validator set, or the chain
+ 			// has no proposer at all. Cold start (every deposit still unconfirmed)
+ 			// and a reorg that unconfirms the last depositor both land here.
+ 			list = queryActiveStakeDeposits(currentEpoch, false);
+ 		}
+ 		return list;
+ 	}
+
+ 	private List<StakeRecord> queryActiveStakeDeposits(long currentEpoch, boolean requireConfirmed)
+ 			throws BlockStoreException {
  		List<StakeRecord> list = new ArrayList<>();
- 		try (PreparedStatement s = getConnection()
- 				.prepareStatement("SELECT * FROM stake_deposits WHERE activated_epoch >= 0 "
- 					+ "AND activated_epoch <= ? "
- 					+ "AND slashed = FALSE AND exiting = FALSE "
- 					+ "AND (withdrawable_epoch < 0 OR withdrawable_epoch > 0) "
- 					+ "ORDER BY pubkey ASC")) {
+ 		String sql = "SELECT * FROM stake_deposits WHERE activated_epoch >= 0 "
+ 				+ "AND activated_epoch <= ? "
+ 				+ "AND slashed = FALSE AND exiting = FALSE "
+ 				+ "AND (withdrawable_epoch < 0 OR withdrawable_epoch > 0) "
+ 				// A row with no block (genesis / bootstrap deposit) stays eligible:
+ 				// there is no block that could confirm it.
+ 				+ (requireConfirmed
+ 						? "AND (blockhash IS NULL OR EXISTS (SELECT 1 FROM blocks b "
+ 								+ "WHERE b.hash = stake_deposits.blockhash AND b.confirmed = TRUE)) "
+ 						: "")
+ 				+ "ORDER BY pubkey ASC";
+ 		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
  			s.setLong(1, currentEpoch);
  			try (ResultSet rs = s.executeQuery()) {
  				while (rs.next()) list.add(setStakeRecord(rs));

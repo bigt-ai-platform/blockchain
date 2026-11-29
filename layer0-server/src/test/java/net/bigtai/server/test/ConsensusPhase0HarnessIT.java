@@ -691,4 +691,46 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         stakeService.revertExitBlock(exit, store);
         assertFalse(store.getStakeDeposit(validator.getPubKey()).isExiting());
     }
+
+    /**
+     * C1: a deposit counts only once its STAKE block is CONFIRMED. A stake that
+     * may still be reverted must not influence proposer selection, quorum or
+     * rewards — the "active set" has to be a chain fact.
+     */
+    @Test
+    public void unconfirmedStakeIsNotActiveButAGenesisDepositIs() throws Exception {
+        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
+        try {
+            activateValidators(1);
+            assertTrue(!store.getActiveStakeDeposits(0).isEmpty(),
+                    "precondition: at least one bootstrap deposit (no block) is active");
+
+            PQKey unconfirmed = PQKey.createNew();
+            StakeRecord pending = new StakeRecord(unconfirmed.getPubKey(), StakeService.MIN_STAKE,
+                    unconfirmed.getPubKeyHash());
+            pending.setBlockHash(Sha256Hash.of("unconfirmed-stake-block".getBytes()));
+            pending.setTxHash(Sha256Hash.of("unconfirmed-stake-tx".getBytes()));
+            pending.setActivatedEpoch(0);
+            store.saveStakeDeposit(pending);
+
+            assertFalse(hasDeposit(store.getActiveStakeDeposits(0), unconfirmed),
+                    "C1: an unconfirmed stake must not be in the active set");
+
+            // The same deposit IS active with the gate off — that is the defect.
+            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
+            assertTrue(hasDeposit(store.getActiveStakeDeposits(0), unconfirmed),
+                    "legacy behaviour counts the unconfirmed stake as active");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
+        }
+    }
+
+    private static boolean hasDeposit(List<StakeRecord> deposits, PQKey key) {
+        for (StakeRecord d : deposits) {
+            if (java.util.Arrays.equals(d.getPubkey(), key.getPubKey())) {
+                return true;
+            }
+        }
+        return false;
+    }
 }
