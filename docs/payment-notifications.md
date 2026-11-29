@@ -3,12 +3,17 @@
 A notifier that sends a signed HTTP callback when a payment, trade order, P2P
 order, or prediction-market action becomes **FINALIZED** on a bigt-ai chain.
 
-It is a separate, outbound-only worker process. It does not run consensus, does
-not serve chain RPC, and does not sit on the validator's request path.
+It is built into `bigt-ai-servercore` and, in the production mesh, runs
+**embedded in each L0/L1 chain server**. It is gated by `notify.enabled`
+(default `false`) and serves `/notify/*` on the node's normal API port. It does
+not run consensus, does not serve chain RPC, and does not sit on the validator's
+request path. A standalone `notify-worker` module remains available for a chain
+that cannot enable the embedded beans; it scans only `net.bigtai.notify` and
+reads one chain DB.
 
-- Chain placement: one worker per chain. Run it against **L0** for native
-  payments (`bc` and L0 tokens). Run a second instance against **L1-payment**
-  for wrapped-token payments on that chain.
+- Chain placement: one notifier per chain database. Embedded mode runs it in
+  every node of that chain (all nodes must share the same HMAC master key); the
+  legacy standalone mode runs one worker per chain DB.
 - Trigger: Casper **finalized** checkpoint only. `CONFIRMED` (revertible) is
   deliberately not supported.
 - Delivery: at-least-once, HMAC-SHA256 signed, retried with backoff, disabled
@@ -394,20 +399,55 @@ credit.
 
 ## 5. Deployment
 
-### Image and rollout
+### Embedded deployment (default for the mesh)
 
-CI builds the worker from the same Maven reactor as the server:
+The notifier is part of the chain server image. Enable it per chain in the
+deployment script:
+
+| Chain | Script | Settings |
+|---|---|---|
+| L0 | `prod.sh` | `NOTIFY_ENABLED=true`, `NOTIFY_CHAIN=L0` |
+| ORDER | `prod-order.sh` | `NOTIFY_ENABLED=true`, `NOTIFY_CHAIN=ORDER` |
+| SOCIAL | `prod-social.sh` | `NOTIFY_ENABLED=true`, `NOTIFY_CHAIN=SOCIAL` |
+
+`NOTIFY_HMAC_KEY` (or `NOTIFY_HMAC_KEY_FILE`) is required and must be identical
+on every node of that chain: subscriptions live in the shared chain DB and any
+node may deliver them. The scripts inherit the enabled flag and key from a live
+container on a rolling restart; a reset needs the key exported (or in the
+file).
+
+`NOTIFY_NODES` selects the designated node(s) that run the embedded notifier
+(default `0`: the first node). Subscriptions are **local DB rows, not chain
+state**, so they are not replicated between nodes; keep one notifier per chain
+DB and send `/notify/register` to that node's API URL. Running it on every
+validator would create independent, non-replicated subscription stores.
+
+```bash
+export NOTIFY_ENABLED=true
+export NOTIFY_HMAC_KEY_FILE=~/.secrets/notify-hmac
+IMAGE_TAG=<version> helper/prod/prod.sh up
+IMAGE_TAG=<version> helper/prod/prod-order.sh up
+```
+
+The node reads its own chain DB and serves `/notify/*` on the normal API port,
+so no extra container, port or DB user is needed. `notify.create-tables=true`
+creates `notification_*` on first start (set `NOTIFY_CREATE_TABLES=false` after
+the DBA pre-creates them). Keep `NOTIFY_ALLOW_PRIVATE=false` on validators.
+
+Trade-off: embedded mode adds the scanner/dispatcher and outbound HTTPS to the
+validator JVM. It is off by default and only starts when `NOTIFY_ENABLED=true`;
+the standalone worker remains the isolation option.
+
+### Standalone fallback (legacy)
+
+CI still builds the worker from the same Maven reactor:
 
 ```
 ghcr.io/bigt-ai-platform/blockchain:bigt-ai-notify-worker-<branch>-<version>
 ghcr.io/bigt-ai-platform/blockchain:bigt-ai-notify-worker-<branch>-latest
 ```
 
-The GHCR job also runs the same `CRITICAL,HIGH` vulnerability gate as the
-server image, using `.trivyignore.yaml`.
-
-Rolling it out on the L0 hosts is a separate, opt-in step — `prod.sh` is
-unchanged and does not start the notifier:
+Use it only for a chain that cannot enable the embedded beans:
 
 ```bash
 NOTIFY_TAG=bigt-ai-notify-worker-main-0.6.120 \

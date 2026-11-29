@@ -200,6 +200,15 @@
 #   ORDER_FEE_DEFAULT (default 1000000 = 1 BIG at 6 decimals — the JVM
 #     -Dbigtangle.fee.default for every ORDER node; all nodes MUST use the
 #     same value or their fee validation diverges),
+#   NOTIFY_ENABLED (default false — run the payment notifier inside the ORDER
+#     server instead of a standalone notify-worker; requires NOTIFY_HMAC_KEY),
+#   NOTIFY_HMAC_KEY / NOTIFY_HMAC_KEY_FILE  shared HMAC master key (>= 32 chars)
+#     for every ORDER node; subscriptions live in the shared DB,
+#   NOTIFY_CHAIN (default ORDER — payload label),
+#   NOTIFY_NODES (CSV of node indices/advertised labels that run the
+#     embedded notifier; default 0 — subscriptions are local DB rows,
+#     not chain state, so keep one notifier per chain DB)
+#   NOTIFY_ALLOW_HTTP / NOTIFY_ALLOW_PRIVATE (default false; development only),
 #   ORDER_KAFKA_CHAINS (default ordermatch — KAFKA_CHAINS for the purge step),
 #   RUN_KAFKA (default true — false disables the Kafka producer + streams on
 #     this chain and skips the reset purge; a reset then also needs
@@ -340,6 +349,19 @@ BRIDGE_L0_URL="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
 ANCHOR_L0URLS="${ANCHOR_L0URLS:-https://eu1.bigtangle.org,https://eu2.bigtangle.org,https://eu3.bigtangle.org}"
 BRIDGE_ISSUANCE_PUBKEY="${BRIDGE_ISSUANCE_PUBKEY:-}"
 BRIDGE_ISSUANCE_PRIKEY="${BRIDGE_ISSUANCE_PRIKEY:-}"
+# ── embedded payment notifier ────────────────────────────────────────────
+# Runs inside the ORDER server (no standalone notify-worker). It reads this
+# node's chain DB and serves /notify/* on the API port. Every ORDER node must
+# use the same HMAC master key: subscriptions live in the shared DB, and any
+# node may deliver them. NOTIFY_ENABLED defaults off; when enabled the key is
+# required (>= 32 chars) and is inherited from the live container on restarts.
+NOTIFY_ENABLED="${NOTIFY_ENABLED:-}"
+NOTIFY_CHAIN="${NOTIFY_CHAIN:-ORDER}"
+NOTIFY_NODES="${NOTIFY_NODES:-0}"
+NOTIFY_HMAC_KEY="${NOTIFY_HMAC_KEY:-}"
+NOTIFY_HMAC_KEY_FILE="${NOTIFY_HMAC_KEY_FILE:-}"
+NOTIFY_ALLOW_HTTP="${NOTIFY_ALLOW_HTTP:-false}"
+NOTIFY_ALLOW_PRIVATE="${NOTIFY_ALLOW_PRIVATE:-false}"
 
 log() { echo "[prod-order] $*"; }
 die() { echo "[prod-order] FAIL: $*" >&2; exit 1; }
@@ -1066,6 +1088,43 @@ start_one() { # $1=host-index
             log "WARN ${host} (${adv}): bridge enabled WITHOUT issuance keys — finalized peg-ins will be skipped"
         fi
     fi
+    # Embedded notifier: explicit env wins, otherwise inherit the live
+    # container so a secretless rolling restart does not silently disable it.
+    local notify_enabled="${NOTIFY_ENABLED:-}" notify_chain="${NOTIFY_CHAIN:-}"
+    # One embedded notifier per chain DB: subscriptions are LOCAL DB rows, not
+    # chain state, so running it on every validator would create independent,
+    # non-replicated subscription stores. NOTIFY_NODES selects the designated
+    # node(s) (indices or advertised labels); default node 0.
+    local notify_on_node=false n
+    for n in $(printf '%s' "$NOTIFY_NODES" | tr ',' ' '); do
+        if [ "$n" = "$idx" ] || [ "$n" = "${ADVS[$idx]}" ] || [ "$n" = "${ADVS[$idx]%%.*}" ]; then
+            notify_on_node=true
+        fi
+    done
+    local notify_key="${NOTIFY_HMAC_KEY:-}" notify_env=""
+    if [ -z "$notify_enabled" ]; then
+        notify_enabled="$(live_env_value "$host" "$cname" NOTIFY_ENABLED)" || true
+    fi
+    notify_enabled="${notify_enabled:-false}"
+    if [ -z "$notify_chain" ]; then
+        notify_chain="$(live_env_value "$host" "$cname" NOTIFY_CHAIN)" || true
+    fi
+    notify_chain="${notify_chain:-ORDER}"
+    if [ -z "$notify_key" ]; then
+        notify_key="$(live_env_value "$host" "$cname" NOTIFY_HMAC_KEY)" || true
+    fi
+    if [ -z "$notify_key" ] && [ -n "$NOTIFY_HMAC_KEY_FILE" ]; then
+        [ -f "$NOTIFY_HMAC_KEY_FILE" ] || die "${host}: NOTIFY_HMAC_KEY_FILE not found: ${NOTIFY_HMAC_KEY_FILE}"
+        notify_key="$(tr -d '\n' < "$NOTIFY_HMAC_KEY_FILE")"
+    fi
+    if [ "$notify_enabled" = "true" ] && [ "$notify_on_node" = true ]; then
+        [ "${#notify_key}" -ge 32 ] \
+            || die "${host} (${adv}): NOTIFY_ENABLED=true requires NOTIFY_HMAC_KEY (>=32 chars) or NOTIFY_HMAC_KEY_FILE"
+        notify_env="-e NOTIFY_ENABLED=true -e NOTIFY_MODE=embedded -e NOTIFY_NET='${SERVER_NET}' -e NOTIFY_CHAIN='${notify_chain}' -e NOTIFY_HMAC_KEY='${notify_key}' -e NOTIFY_ALLOW_HTTP='${NOTIFY_ALLOW_HTTP}' -e NOTIFY_ALLOW_PRIVATE='${NOTIFY_ALLOW_PRIVATE}'"
+        log "${host} (${adv}): embedded notifier enabled (chain ${notify_chain}; /notify/* on this node)"
+    else
+        notify_env="-e NOTIFY_ENABLED=false"
+    fi
     remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
     remote "$host" "docker run -d --name ${cname} --network host --restart unless-stopped" \
         "--init --stop-timeout 30$(kafka_add_hosts "$host")" \
@@ -1076,6 +1135,7 @@ start_one() { # $1=host-index
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "${validator_env}" \
         "${bridge_env}" \
+        "${notify_env}" \
         "${bootstrap_env}" \
         "${carry_env}" \
         "${skip_env}" \
@@ -1882,6 +1942,20 @@ capture_live_node_config() { # $1=node-index
     if [ -z "${BRIDGE_ISSUANCE_PRIKEY:-}" ]; then
         v="$(live_env_value "$host" "$cname" BRIDGE_ISSUANCEPRIKEYHEX)" || true
         [ -n "$v" ] && BRIDGE_ISSUANCE_PRIKEY="$v"
+    fi
+    # Preserve the embedded notifier across reset/down: after cmd_down there is
+    # no live container left to inherit NOTIFY_ENABLED / NOTIFY_HMAC_KEY from.
+    if [ -z "${NOTIFY_ENABLED:-}" ]; then
+        v="$(live_env_value "$host" "$cname" NOTIFY_ENABLED)" || true
+        [ -n "$v" ] && NOTIFY_ENABLED="$v"
+    fi
+    if [ -z "${NOTIFY_HMAC_KEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" NOTIFY_HMAC_KEY)" || true
+        [ -n "$v" ] && NOTIFY_HMAC_KEY="$v"
+    fi
+    if [ -z "${NOTIFY_CHAIN:-}" ]; then
+        v="$(live_env_value "$host" "$cname" NOTIFY_CHAIN)" || true
+        [ -n "$v" ] && NOTIFY_CHAIN="$v"
     fi
     if [ "${#PKEYS[@]}" -eq 0 ]; then
         for h in "${HOSTS[@]}"; do PKEYS+=(""); done

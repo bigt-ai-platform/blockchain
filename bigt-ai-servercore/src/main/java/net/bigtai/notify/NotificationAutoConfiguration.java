@@ -2,6 +2,7 @@ package net.bigtai.notify;
 
 import javax.sql.DataSource;
 
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -23,12 +24,13 @@ import net.bigtai.params.NetworkParameters;
 public class NotificationAutoConfiguration {
 
     @Bean
-    public NotificationStore notificationStore(DataSource dataSource, NotifyProperties props) {
+    public NotificationStore notificationStore(@Qualifier("dataSource") DataSource dataSource,
+            NotifyProperties props) {
         return new NotificationStore(dataSource, props.isCreateTables());
     }
 
     @Bean
-    public FinalityOracle finalityOracle(DataSource dataSource, NotifyProperties props) {
+    public FinalityOracle finalityOracle(@Qualifier("dataSource") DataSource dataSource, NotifyProperties props) {
         return new FinalityOracle(dataSource, props.getFinalityCacheMs());
     }
 

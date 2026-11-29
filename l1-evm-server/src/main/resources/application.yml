@@ -53,3 +53,17 @@ management:
   endpoint:
     prometheus:
       enabled: true
+
+# Embedded payment notifier (docs/payment-notifications.md). Off by default;
+# the production deploy scripts set NOTIFY_ENABLED=true with the shared HMAC
+# key and the chain label. It reads this node's chain DB and serves /notify/*
+# on the node's API port.
+notify:
+  enabled: ${NOTIFY_ENABLED:false}
+  mode: ${NOTIFY_MODE:embedded}
+  chain: ${NOTIFY_CHAIN:EVM}
+  net: ${NOTIFY_NET:${server.net:Mainnet}}
+  hmac-master-key: ${NOTIFY_HMAC_KEY:}
+  allow-http-callbacks: ${NOTIFY_ALLOW_HTTP:false}
+  allow-private-networks: ${NOTIFY_ALLOW_PRIVATE:false}
+  create-tables: ${NOTIFY_CREATE_TABLES:true}

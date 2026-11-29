@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # notify.sh — deploy the payment-finality webhook worker (notify-worker).
 #
+# DEPRECATED for the bigt-ai L0/L1 mesh: the notifier now runs INSIDE each
+# chain server (NOTIFY_ENABLED=true in prod.sh / prod-order.sh / prod-social.sh),
+# so no standalone process is needed. Keep this script only for a chain whose
+# deployment cannot enable the embedded beans.
+#
 # Separate from prod.sh on purpose: prod.sh's L0 deployment is unchanged, and
 # the notifier is opt-in per operator. Run it after prod.sh has deployed the
 # nodes, so each host already has its loopback postgres (port 5441).

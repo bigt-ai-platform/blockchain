@@ -104,6 +104,14 @@
 #     this chain and skips the reset purge; a reset then also needs
 #     ALLOW_KAFKA_PURGE_SKIP=true),
 #   KAFKA_BOOTSTRAP (default the 3 prod mirrors; ignored when RUN_KAFKA=false),
+#   NOTIFY_ENABLED (default false — run the payment notifier inside the SOCIAL
+#     server instead of a standalone notify-worker; requires NOTIFY_HMAC_KEY),
+#   NOTIFY_HMAC_KEY / NOTIFY_HMAC_KEY_FILE  shared HMAC master key (>= 32 chars),
+#   NOTIFY_CHAIN (default SOCIAL — payload label),
+#   NOTIFY_NODES (CSV of node indices/advertised labels that run the
+#     embedded notifier; default 0 — subscriptions are local DB rows,
+#     not chain state, so keep one notifier per chain DB)
+#   NOTIFY_ALLOW_HTTP / NOTIFY_ALLOW_PRIVATE (default false; development only),
 #   SERVER_APIKEY, JAVA_OPTS.
 set -euo pipefail
 
@@ -232,6 +240,17 @@ BRIDGE_L0_URL="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
 ANCHOR_L0URLS="${ANCHOR_L0URLS:-https://eu1.bigtangle.org,https://eu2.bigtangle.org,https://eu3.bigtangle.org}"
 BRIDGE_ISSUANCE_PUBKEY="${BRIDGE_ISSUANCE_PUBKEY:-}"
 BRIDGE_ISSUANCE_PRIKEY="${BRIDGE_ISSUANCE_PRIKEY:-}"
+# ── embedded payment notifier ────────────────────────────────────────────
+# Runs inside the SOCIAL server (no standalone notify-worker). Same contract
+# as L0/ORDER: shared HMAC master key, reads this node's DB, serves /notify/*
+# on the API port.
+NOTIFY_ENABLED="${NOTIFY_ENABLED:-}"
+NOTIFY_CHAIN="${NOTIFY_CHAIN:-SOCIAL}"
+NOTIFY_NODES="${NOTIFY_NODES:-0}"
+NOTIFY_HMAC_KEY="${NOTIFY_HMAC_KEY:-}"
+NOTIFY_HMAC_KEY_FILE="${NOTIFY_HMAC_KEY_FILE:-}"
+NOTIFY_ALLOW_HTTP="${NOTIFY_ALLOW_HTTP:-false}"
+NOTIFY_ALLOW_PRIVATE="${NOTIFY_ALLOW_PRIVATE:-false}"
 
 log() { echo "[prod-social] $*"; }
 die() { echo "[prod-social] FAIL: $*" >&2; exit 1; }
@@ -795,6 +814,43 @@ start_one() { # $1=host-index
             log "WARN ${host} (${adv}): bridge enabled WITHOUT issuance keys — finalized peg-ins will be skipped"
         fi
     fi
+    # Embedded notifier: explicit env wins, otherwise inherit the live
+    # container so a secretless rolling restart does not silently disable it.
+    local notify_enabled="${NOTIFY_ENABLED:-}" notify_chain="${NOTIFY_CHAIN:-}"
+    # One embedded notifier per chain DB: subscriptions are LOCAL DB rows, not
+    # chain state, so running it on every validator would create independent,
+    # non-replicated subscription stores. NOTIFY_NODES selects the designated
+    # node(s) (indices or advertised labels); default node 0.
+    local notify_on_node=false n
+    for n in $(printf '%s' "$NOTIFY_NODES" | tr ',' ' '); do
+        if [ "$n" = "$idx" ] || [ "$n" = "${ADVS[$idx]}" ] || [ "$n" = "${ADVS[$idx]%%.*}" ]; then
+            notify_on_node=true
+        fi
+    done
+    local notify_key="${NOTIFY_HMAC_KEY:-}" notify_env=""
+    if [ -z "$notify_enabled" ]; then
+        notify_enabled="$(live_env_value "$host" "$CONTAINER" NOTIFY_ENABLED)" || true
+    fi
+    notify_enabled="${notify_enabled:-false}"
+    if [ -z "$notify_chain" ]; then
+        notify_chain="$(live_env_value "$host" "$CONTAINER" NOTIFY_CHAIN)" || true
+    fi
+    notify_chain="${notify_chain:-SOCIAL}"
+    if [ -z "$notify_key" ]; then
+        notify_key="$(live_env_value "$host" "$CONTAINER" NOTIFY_HMAC_KEY)" || true
+    fi
+    if [ -z "$notify_key" ] && [ -n "$NOTIFY_HMAC_KEY_FILE" ]; then
+        [ -f "$NOTIFY_HMAC_KEY_FILE" ] || die "${host}: NOTIFY_HMAC_KEY_FILE not found: ${NOTIFY_HMAC_KEY_FILE}"
+        notify_key="$(tr -d '\n' < "$NOTIFY_HMAC_KEY_FILE")"
+    fi
+    if [ "$notify_enabled" = "true" ] && [ "$notify_on_node" = true ]; then
+        [ "${#notify_key}" -ge 32 ] \
+            || die "${host} (${adv}): NOTIFY_ENABLED=true requires NOTIFY_HMAC_KEY (>=32 chars) or NOTIFY_HMAC_KEY_FILE"
+        notify_env="-e NOTIFY_ENABLED=true -e NOTIFY_MODE=embedded -e NOTIFY_NET='${SERVER_NET}' -e NOTIFY_CHAIN='${notify_chain}' -e NOTIFY_HMAC_KEY='${notify_key}' -e NOTIFY_ALLOW_HTTP='${NOTIFY_ALLOW_HTTP}' -e NOTIFY_ALLOW_PRIVATE='${NOTIFY_ALLOW_PRIVATE}'"
+        log "${host} (${adv}): embedded notifier enabled (chain ${notify_chain}; /notify/* on this node)"
+    else
+        notify_env="-e NOTIFY_ENABLED=false"
+    fi
     remote "$host" "docker rm -f ${CONTAINER} >/dev/null 2>&1 || true"
     remote "$host" "docker run -d --name ${CONTAINER} --network host --restart unless-stopped" \
         "--init --stop-timeout 30$(kafka_add_hosts "$host")" \
@@ -804,6 +860,7 @@ start_one() { # $1=host-index
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "${validator_env}" \
         "${bridge_env}" \
+        "${notify_env}" \
         "${bootstrap_env}" \
         "${keystore_mount}" \
         "${keypass_mount}" \

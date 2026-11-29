@@ -101,6 +101,15 @@
 #     floor passed to every node; empty disables the check),
 #   BRIDGE_VAULT_PUBKEY (optional L0 vault pubkey; enables bridge peg-in
 #     validation), BRIDGE_VAULT_PRIKEY (optional; enables peg-out signing),
+#   NOTIFY_ENABLED (default false — run the payment notifier inside the L0
+#     server instead of a standalone notify-worker; requires NOTIFY_HMAC_KEY),
+#   NOTIFY_HMAC_KEY / NOTIFY_HMAC_KEY_FILE  shared HMAC master key (>= 32 chars)
+#     for every L0 node; subscriptions live in the shared DB,
+#   NOTIFY_CHAIN (default L0 — payload label),
+#   NOTIFY_NODES (CSV of node indices/advertised labels that run the
+#     embedded notifier; default 0 — subscriptions are local DB rows,
+#     not chain state, so keep one notifier per chain DB)
+#   NOTIFY_ALLOW_HTTP / NOTIFY_ALLOW_PRIVATE (default false; development only),
 #   GENESIS_CSV (default empty = code-default genesis to the ceremony 2-of-3
 #     multisig; set to a CSV path for prodsim-style per-address minting, then
 #     fund via helper/prod/genesis-payout.sh — see reset.md §6),
@@ -185,6 +194,19 @@ CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/Caddyfile.d}"
 # signing on L0. Empty = bridge off.
 BRIDGE_VAULT_PUBKEY="${BRIDGE_VAULT_PUBKEY:-}"
 BRIDGE_VAULT_PRIKEY="${BRIDGE_VAULT_PRIKEY:-}"
+# ── embedded payment notifier ────────────────────────────────────────────
+# Runs inside the L0 server (no standalone notify-worker). It reads this
+# node's chain DB and serves /notify/* on the API port. Every node must use
+# the same HMAC master key: subscriptions live in the shared DB, and any node
+# may deliver them. NOTIFY_ENABLED defaults off; when enabled the key is
+# required (>= 32 chars) and is inherited from the live container on restarts.
+NOTIFY_ENABLED="${NOTIFY_ENABLED:-}"
+NOTIFY_CHAIN="${NOTIFY_CHAIN:-L0}"
+NOTIFY_NODES="${NOTIFY_NODES:-0}"
+NOTIFY_HMAC_KEY="${NOTIFY_HMAC_KEY:-}"
+NOTIFY_HMAC_KEY_FILE="${NOTIFY_HMAC_KEY_FILE:-}"
+NOTIFY_ALLOW_HTTP="${NOTIFY_ALLOW_HTTP:-false}"
+NOTIFY_ALLOW_PRIVATE="${NOTIFY_ALLOW_PRIVATE:-false}"
 # Genesis distribution CSV (columns: address,pubkey,value). Default empty: a
 # fresh DB mints the code-default genesis (total supply to the ceremony 2-of-3
 # multisig, MainNetParams.genesisPub); wallets are funded afterwards with
@@ -882,6 +904,43 @@ start_one() { # $1=host-index
             die "${host} (${adv}): GENESIS_EXPECTED_SHA256 is set but ${L0_GENESIS_REMOTE} is absent — refusing to start with code-default genesis"
         fi
     fi
+    # Embedded notifier: explicit env wins, otherwise inherit the live
+    # container so a secretless rolling restart does not silently disable it.
+    local notify_enabled="${NOTIFY_ENABLED:-}" notify_chain="${NOTIFY_CHAIN:-}"
+    # One embedded notifier per chain DB: subscriptions are LOCAL DB rows, not
+    # chain state, so running it on every validator would create independent,
+    # non-replicated subscription stores. NOTIFY_NODES selects the designated
+    # node(s) (indices or advertised labels); default node 0.
+    local notify_on_node=false n
+    for n in $(printf '%s' "$NOTIFY_NODES" | tr ',' ' '); do
+        if [ "$n" = "$idx" ] || [ "$n" = "${ADVS[$idx]}" ] || [ "$n" = "${ADVS[$idx]%%.*}" ]; then
+            notify_on_node=true
+        fi
+    done
+    local notify_key="${NOTIFY_HMAC_KEY:-}" notify_env=""
+    if [ -z "$notify_enabled" ]; then
+        notify_enabled="$(live_env_value "$host" "$cname" NOTIFY_ENABLED)" || true
+    fi
+    notify_enabled="${notify_enabled:-false}"
+    if [ -z "$notify_chain" ]; then
+        notify_chain="$(live_env_value "$host" "$cname" NOTIFY_CHAIN)" || true
+    fi
+    notify_chain="${notify_chain:-L0}"
+    if [ -z "$notify_key" ]; then
+        notify_key="$(live_env_value "$host" "$cname" NOTIFY_HMAC_KEY)" || true
+    fi
+    if [ -z "$notify_key" ] && [ -n "$NOTIFY_HMAC_KEY_FILE" ]; then
+        [ -f "$NOTIFY_HMAC_KEY_FILE" ] || die "${host}: NOTIFY_HMAC_KEY_FILE not found: ${NOTIFY_HMAC_KEY_FILE}"
+        notify_key="$(tr -d '\n' < "$NOTIFY_HMAC_KEY_FILE")"
+    fi
+    if [ "$notify_enabled" = "true" ] && [ "$notify_on_node" = true ]; then
+        [ "${#notify_key}" -ge 32 ] \
+            || die "${host} (${adv}): NOTIFY_ENABLED=true requires NOTIFY_HMAC_KEY (>=32 chars) or NOTIFY_HMAC_KEY_FILE"
+        notify_env="-e NOTIFY_ENABLED=true -e NOTIFY_MODE=embedded -e NOTIFY_NET='${SERVER_NET}' -e NOTIFY_CHAIN='${notify_chain}' -e NOTIFY_HMAC_KEY='${notify_key}' -e NOTIFY_ALLOW_HTTP='${NOTIFY_ALLOW_HTTP}' -e NOTIFY_ALLOW_PRIVATE='${NOTIFY_ALLOW_PRIVATE}'"
+        log "${host} (${adv}): embedded notifier enabled (chain ${notify_chain}; /notify/* on this node)"
+    else
+        notify_env="-e NOTIFY_ENABLED=false"
+    fi
     remote "$host" "docker rm -f ${cname} >/dev/null 2>&1 || true"
     remote "$host" "docker run -d --name ${cname} --network host --restart unless-stopped" \
         "--init --stop-timeout 30$(kafka_add_hosts "$host")" \
@@ -893,6 +952,7 @@ start_one() { # $1=host-index
         "-e HEALTHCHECK_PORT=${port}" \
         "-e JAVA_OPTS='${L0_JAVA_OPTS}'" \
         "${bridge_env}" \
+        "${notify_env}" \
         "${genesis_mount}" \
         "${keystore_mount}" \
         "${keypass_mount}" \
