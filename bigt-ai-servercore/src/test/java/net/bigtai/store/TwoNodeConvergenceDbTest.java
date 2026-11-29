@@ -1,0 +1,389 @@
+package net.bigtai.store;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.lang.reflect.Field;
+import java.math.BigInteger;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.AttestationData;
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.Coin;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.Utils;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
+import net.bigtai.server.service.StakeService;
+import net.bigtai.server.service.base.L0ConsensusFixGate;
+
+/**
+ * Two-node convergence for the confirm-time PoS transitions.
+ *
+ * <p>
+ * The plan's phase-0 definition of done asks for two nodes against two schemas
+ * that end byte-identical. This test is the store-level form of that: two
+ * INDEPENDENT PostgreSQL schemas, two stores, and the same blocks applied in
+ * different arrival orders through the same service code, compared after every
+ * stage. It covers exactly what the new code makes order-sensitive: the bond
+ * SET (C6), the applying-container choice (C5), the slash ledger, and the
+ * revert halves.
+ *
+ * <p>
+ * Deliberately not a second Spring context: the PoS services take the store as a
+ * parameter, so one service instance driving two stores is the same code path
+ * without the harness weight. The block set is identical by construction (same
+ * objects), so a digest difference can only come from the store logic.
+ *
+ * <p>
+ * Skipped when no PostgreSQL is reachable (same convention as
+ * {@link AdditiveSchemaMigrationDbTest}).
+ */
+public class TwoNodeConvergenceDbTest {
+
+    private static final String DB_X = "bigtangle_conv_node_x";
+    private static final String DB_Y = "bigtangle_conv_node_y";
+    private static final String HOST = System.getenv().getOrDefault("DB_HOSTNAME", "localhost");
+    private static final String PORT = System.getenv().getOrDefault("DB_PORT", "5432");
+    private static final String USER = System.getenv().getOrDefault("DB_USERNAME", "root");
+    private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "test1234");
+
+    /** First deposit: an epoch early enough that the deposit is ACTIVE by the slashing epoch. */
+    private static final long DEPOSIT_BEACON_CHAINLENGTH = 64;
+    /** Slashing position: 20 epochs later, so the activation delay has elapsed. */
+    private static final long SLASH_BEACON_CHAINLENGTH = 640;
+
+    private NetworkParameters params;
+    private Connection connX;
+    private Connection connY;
+    private PostgreSQLFullBlockStore storeX;
+    private PostgreSQLFullBlockStore storeY;
+    private StakeService stakeService;
+
+    @BeforeEach
+    public void setUp() throws Exception {
+        String base = "jdbc:postgresql://" + HOST + ":" + PORT + "/";
+        Connection maintenance = openOrSkip(base);
+        try (Statement s = maintenance.createStatement()) {
+            for (String db : new String[] { DB_X, DB_Y }) {
+                s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                        + " WHERE datname = '" + db + "' AND pid <> pg_backend_pid()");
+                s.execute("DROP DATABASE IF EXISTS " + db);
+                s.execute("CREATE DATABASE " + db);
+            }
+        } finally {
+            try {
+                maintenance.close();
+            } catch (SQLException e) {
+                // best effort
+            }
+        }
+        connX = DriverManager.getConnection(base + DB_X, USER, PASSWORD);
+        connY = DriverManager.getConnection(base + DB_Y, USER, PASSWORD);
+        params = TestParams.get();
+        storeX = new PostgreSQLFullBlockStore(params, connX);
+        storeY = new PostgreSQLFullBlockStore(params, connY);
+        storeX.create();
+        storeY.create();
+        stakeService = newStakeService();
+    }
+
+    @AfterEach
+    public void tearDown() throws Exception {
+        System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
+        if (storeX != null) {
+            storeX.close();
+        }
+        if (storeY != null) {
+            storeY.close();
+        }
+    }
+
+    /**
+     * The whole point: the same blocks, two arrival orders, identical state after
+     * every stage — including the two reverts, where the order of the unwinds is
+     * reversed relative to the applies.
+     */
+    @Test
+    public void twoSchemasConvergeUnderDifferentApplicationOrders() throws Exception {
+        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
+
+        // ---- The shared block set. Built once: both nodes see the same bytes.
+        Block genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);
+        Block depositBeacon = beacon(genesis, DEPOSIT_BEACON_CHAINLENGTH);
+        Block slashBeacon = beacon(depositBeacon, SLASH_BEACON_CHAINLENGTH);
+        PQKey validator = PQKey.createNew();
+        Block deposit = stakeBlock(depositBeacon, validator, 32_000_000_000L, 10);
+        Block topUp = stakeBlock(depositBeacon, validator, 32_000_000_000L, 11); // >= MIN_STAKE
+        AttestationData a1 = signedAttestation(validator, "head-a");
+        AttestationData a2 = signedAttestation(validator, "head-b");
+        Block slashing = slashingBlock(slashBeacon, a1, a2, 20);
+
+        for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
+            seed(store, depositBeacon, slashBeacon, deposit, topUp, slashing);
+        }
+        assertEquals(fingerprint(storeX), fingerprint(storeY), "precondition: identical starting state");
+
+        // ---- Node X: deposit, then top-up, then slash (chainlength order).
+        stakeService.applyStakeBlock(deposit, storeX);
+        stakeService.applyStakeBlock(topUp, storeX);
+        // ---- Node Y: the TOP-UP arrives first (it was gossiped ahead), then the
+        // original deposit, then the slash. Chainlength order is respected per
+        // block; only the arrival order differs.
+        stakeService.applyStakeBlock(topUp, storeY);
+        stakeService.applyStakeBlock(deposit, storeY);
+
+        assertEquals(fingerprint(storeX), fingerprint(storeY),
+                "C6: the bond set and aggregate must not depend on arrival order");
+        StakeRecord yStake = storeY.getStakeDeposit(validator.getPubKey());
+        assertNotNull(yStake);
+        assertEquals(deposit.getHash(), yStake.getBlockHash(),
+                "the aggregate identity is the EARLIEST bond on both orders");
+        assertEquals(2, storeY.getStakeBonds(validator.getPubKey()).size());
+
+        // ---- Slash on both (same block, same confirming epoch).
+        stakeService.applySlashingBlock(slashing, storeX);
+        stakeService.applySlashingBlock(slashing, storeY);
+        long slashEpoch = SLASH_BEACON_CHAINLENGTH / params.getSlotsPerEpoch();
+        stakeService.applySlashingConfirmed(slashing, slashEpoch, storeX);
+        stakeService.applySlashingConfirmed(slashing, slashEpoch, storeY);
+
+        assertTrue(storeX.getStakeDeposit(validator.getPubKey()).isSlashed());
+        assertEquals(fingerprint(storeX), fingerprint(storeY),
+                "C5: the slashed state, ledger and mints must agree");
+
+        // ---- Reverts, in the reverse order, on both nodes.
+        for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
+            store.updateBlockEvaluationConfirmed(slashing.getHash(), false);
+            stakeService.revertSlashingBlock(slashing, store);
+        }
+        assertEquals(fingerprint(storeX), fingerprint(storeY), "reverting the slash must converge");
+        assertFalse(storeX.getStakeDeposit(validator.getPubKey()).isSlashed());
+
+        for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
+            store.updateBlockEvaluationConfirmed(topUp.getHash(), false);
+            stakeService.revertStakeBlock(topUp, store);
+        }
+        assertEquals(fingerprint(storeX), fingerprint(storeY), "reverting the top-up must converge");
+        assertEquals(0, storeX.getStakeDeposit(validator.getPubKey()).getAmount()
+                .compareTo(StakeService.MIN_STAKE), "only the original bond is left");
+        assertTrue(storeX.getStakeDeposit(validator.getPubKey()).getActivatedEpoch() >= 0,
+                "the validator is still bonded by the original deposit");
+
+        for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
+            store.updateBlockEvaluationConfirmed(deposit.getHash(), false);
+            stakeService.revertStakeBlock(deposit, store);
+        }
+        assertEquals(fingerprint(storeX), fingerprint(storeY), "reverting the last bond must converge");
+        assertTrue(storeX.getStakeDeposit(validator.getPubKey()).getActivatedEpoch() < 0);
+    }
+
+    // ---- digest ----------------------------------------------------------
+
+    /**
+     * Everything the two nodes must agree on: the stake aggregate, the bond set,
+     * the two slash ledgers, and every output row these blocks touched (spend
+     * flags and spenders included).
+     */
+    /** Short, stable summary of {@link #digest} so a failure is readable. */
+    private String fingerprint(PostgreSQLFullBlockStore store) throws Exception {
+        byte[] d = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(digest(store).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return Utils.HEX.encode(d);
+    }
+
+    private String digest(PostgreSQLFullBlockStore store) throws Exception {
+        List<String> lines = new ArrayList<>();
+
+        try (PreparedStatement s = store.getConnection().prepareStatement(
+                "SELECT pubkey, amount, activated_epoch, slashed, exiting, withdrawable_epoch, refund_lock, " + "blockhash, txhash "
+                        + "FROM stake_deposits ORDER BY pubkey");
+                ResultSet rs = s.executeQuery()) {
+            while (rs.next()) {
+                lines.add("stake:" + Utils.HEX.encode(rs.getBytes("pubkey"))
+                        + ":" + rs.getLong("amount")
+                        + ":" + rs.getLong("activated_epoch")
+                        + ":" + rs.getBoolean("slashed")
+                        + ":" + rs.getBoolean("exiting")
+                        + ":" + rs.getLong("withdrawable_epoch")
+                        + ":" + rs.getBoolean("refund_lock")
+                        + ":" + hexOrNull(rs.getBytes("blockhash"))
+                        + ":" + hexOrNull(rs.getBytes("txhash")));
+            }
+        }
+        try (PreparedStatement s = store.getConnection().prepareStatement(
+                "SELECT blockhash, txhash, outputindex, pubkey, amount, activated_epoch FROM stake_bonds");
+                ResultSet rs = s.executeQuery()) {
+            List<String> bonds = new ArrayList<>();
+            while (rs.next()) {
+                bonds.add("bond:" + Utils.HEX.encode(rs.getBytes("blockhash"))
+                        + ":" + Utils.HEX.encode(rs.getBytes("txhash"))
+                        + ":" + rs.getLong("outputindex")
+                        + ":" + Utils.HEX.encode(rs.getBytes("pubkey"))
+                        + ":" + rs.getLong("amount")
+                        + ":" + rs.getLong("activated_epoch"));
+            }
+            Collections.sort(bonds);
+            lines.addAll(bonds);
+        }
+        for (String service : new String[] { "posslash", "posslash_ev" }) {
+            java.util.Map<String, byte[]> rows = store.getPosStateByService(service);
+            List<String> keys = new ArrayList<>(rows.keySet());
+            Collections.sort(keys);
+            for (String key : keys) {
+                lines.add(service + ":" + key + "=" + Utils.HEX.encode(rows.get(key)));
+            }
+        }
+        try (PreparedStatement s = store.getConnection().prepareStatement(
+                "SELECT hash, outputindex, blockhash, spent, spenderblockhash FROM outputs "
+                        + "ORDER BY hash, outputindex, blockhash");
+                ResultSet rs = s.executeQuery()) {
+            while (rs.next()) {
+                byte[] spender = rs.getBytes("spenderblockhash");
+                lines.add("out:" + Utils.HEX.encode(rs.getBytes("hash"))
+                        + ":" + rs.getLong("outputindex")
+                        + ":" + Utils.HEX.encode(rs.getBytes("blockhash"))
+                        + ":" + rs.getBoolean("spent")
+                        + ":" + (spender == null ? "-" : Utils.HEX.encode(spender)));
+            }
+        }
+        Collections.sort(lines);
+        StringBuilder sb = new StringBuilder();
+        for (String line : lines) {
+            sb.append(line).append('\n');
+        }
+        return sb.toString();
+    }
+
+    // ---- fixtures --------------------------------------------------------
+
+    private void seed(PostgreSQLFullBlockStore store, Block... blocks) throws Exception {
+        for (Block block : blocks) {
+            store.put(block);
+            store.updateBlockEvaluationConfirmed(block.getHash(), true);
+            store.updateBlockEvaluationChainlength(block.getHash(), block.getHeight());
+        }
+    }
+
+    /** A confirmed beacon carrying the RewardInfo the epoch derivations read. */
+    private Block beacon(Block parent, long chainlength) throws Exception {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        block.setHeight(chainlength);
+        Transaction tx = new Transaction(params);
+        tx.setData(new RewardInfo(parent.getHash(), new java.util.HashSet<>(), chainlength).toByteArray());
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
+    }
+
+    private Block stakeBlock(Block parent, PQKey depositor, long amount, long height) throws Exception {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_STAKE);
+        block.setHeight(height);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(StakeService.STAKE_DATA_CLASS);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            byte[] pubkey = depositor.getPubKey();
+            out.writeInt(pubkey.length);
+            out.write(pubkey);
+            byte[] creds = depositor.getPubKeyHash();
+            out.writeInt(creds.length);
+            out.write(creds);
+        }
+        tx.setData(bytes.toByteArray());
+        tx.addOutput(new Coin(BigInteger.valueOf(amount), NetworkParameters.BIGT_AI_TOKENID), depositor);
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
+    }
+
+    private Block slashingBlock(Block parent, AttestationData a1, AttestationData a2, long height)
+            throws Exception {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_SLASHING);
+        block.setHeight(height);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(StakeService.SLASHING_DATA_CLASS);
+        java.util.Map<String, Object> data = new java.util.HashMap<>();
+        data.put("attestation1", a1);
+        data.put("attestation2", a2);
+        tx.setData(net.bigtai.utils.Json.jsonmapper().writeValueAsBytes(data));
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
+    }
+
+    private AttestationData signedAttestation(PQKey key, String head) {
+        long slots = params.getSlotsPerEpoch();
+        AttestationData a = new AttestationData();
+        a.setValidatorPubkey(key.getPubKey());
+        a.setSlot(AttestationData.assignedSlot(key.getPubKey(), 0, slots));
+        a.setEpoch(0);
+        a.setSourceEpoch(0);
+        a.setTargetEpoch(0);
+        a.setBeaconBlockHash(Sha256Hash.of(head.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        a.setSignature(key.sign(a.getMessageHash()).serialize());
+        return a;
+    }
+
+    /**
+     * StakeService is a Spring bean with field injection; the transition methods
+     * are store-parameterised, so one instance drives both nodes. Only the two
+     * fields those paths read are required.
+     */
+    private StakeService newStakeService() throws Exception {
+        StakeService service = new StakeService();
+        set(service, "networkParameters", params);
+        // null is handled by isCorrelationSlashingActive (activation 0) and by
+        // every other optional use; avoids depending on its constructor.
+        set(service, "serverConfiguration", null);
+        return service;
+    }
+
+    private static void set(Object target, String field, Object value) throws Exception {
+        Field f = target.getClass().getDeclaredField(field);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+
+    private static String hexOrNull(byte[] value) {
+        return value == null ? "-" : Utils.HEX.encode(value);
+    }
+
+    private Connection openOrSkip(String base) {
+        try {
+            return DriverManager.getConnection(base + "postgres", USER, PASSWORD);
+        } catch (SQLException first) {
+            try {
+                return DriverManager.getConnection(base + "info", USER, PASSWORD);
+            } catch (SQLException second) {
+                Assumptions.abort("no local PostgreSQL available - skipping");
+                throw new IllegalStateException("unreachable");
+            }
+        }
+    }
+}

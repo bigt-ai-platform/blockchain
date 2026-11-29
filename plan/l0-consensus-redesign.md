@@ -212,7 +212,7 @@ gonus penalties need per-slash rows, which is a schema decision.
 |---|---|
 | `mvn -B -DskipTests package` | BUILD SUCCESS (after both review rounds) |
 | `helper/check-layer-deps.sh` | OK |
-| `bigt-ai-servercore`: `StakeBondStoreDbTest`, `SlashingEvidenceIdentityTest`, `MempoolDedupTest`, `PosConsensusHardeningTest`, `ServiceBaseCheckTest`, `BlockSaveServiceTest`, `MempoolServiceTest` | 71 tests, 0 failures |
+| `bigt-ai-servercore`: `TwoNodeConvergenceDbTest`, `StakeBondStoreDbTest`, `SlashingEvidenceIdentityTest`, `MempoolDedupTest`, `PosConsensusHardeningTest`, `ServiceBaseCheckTest`, `BlockSaveServiceTest`, `MempoolServiceTest` | 72 tests, 0 failures |
 | `layer0-server`: `ConsensusPhase0HarnessIT` | 21 tests, 0 failures, 2 `@Disabled` |
 | `layer0-server`: `PoSTest`, `StakeIT`, `SyncForkTest` (incl. the end-to-end reorg), `ParallelBranchReconcileTest`, `VoteDirectionReconcileTest`, `ConfirmedReferenceConflictIT`, `L0AdmissionHardeningIT`, `SiblingBatchDeadlockIT` | 86 tests, 0 failures (107 with the harness) |
 
@@ -318,8 +318,17 @@ gates are closed).
   longer GHOST-winning chain through the real sync path, and asserts the deposit
   is deactivated and its bond removed. Verified RED with the unwind call
   disabled (`activatedEpoch=0` survives the reorg). What it found: F18.
-- The two-node digest test (two schemas/contexts, skewed order) that this note's
-  definition of done requires.
+- ~~The two-node digest test~~ — done, in the store-level form:
+  `TwoNodeConvergenceDbTest` builds **two independent PostgreSQL schemas** and
+  applies the same block set (deposit, valid top-up, attested slashing) in
+  different arrival orders, comparing a digest of `stake_deposits`,
+  `stake_bonds`, both slash ledgers and every `outputs` row after each stage:
+  after the applies, after the slash, and after each of the three reverts
+  (reverse order). Verified **red** by re-introducing an order-dependent
+  aggregate identity (the legacy C6 bug). What it does not cover: two Spring
+  contexts with different validator identities (`randao/fseed`,
+  `validators_<epoch>`, `spendpending`) — those are gate-A/provider surfaces, not
+  the transitions this phase added.
 - The revert must run AFTER `unconfirmBlocksSorted` (the fixture proved this: a
   still-confirmed block is deliberately not reverted, so a caller that reverts
   before unconfirming gets a no-op).
