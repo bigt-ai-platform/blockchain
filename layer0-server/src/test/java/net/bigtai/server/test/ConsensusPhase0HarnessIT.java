@@ -2,6 +2,7 @@ package net.bigtai.server.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -225,5 +226,54 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
 
         assertEquals(hex(onNodeA), hex(onNodeB),
                 "C2: the slot's proposer seed must not depend on this node's local finalized tip");
+    }
+
+    /**
+     * The harness must be able to produce the condition phase 1 is about: a
+     * chain that CROSSES an epoch boundary, so the epoch's validator snapshot is
+     * frozen. With only a handful of beacons every slot sits in epoch 0, whose
+     * boundary epoch is -1 under the derivation
+     * {@code epochForSlot(slot) - 1}, so no snapshot is ever written and the
+     * snapshot component of the digest is vacuous.
+     */
+    @Test
+    public void crossingAnEpochBoundaryFreezesAValidatorSnapshot() throws Exception {
+        activateValidators(3);
+        long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+        buildConfirmedChain((int) slotsPerEpoch + 2);
+
+        byte[] snapshot = store.getPosState("posvalidators", "validators_0");
+        assertNotNull(snapshot, "crossing into epoch 1 must freeze validators_0");
+        assertTrue(snapshot.length > 0, "the frozen snapshot must not be empty");
+        log.info("validators_0 frozen at {} bytes after {} beacons", snapshot.length, slotsPerEpoch + 2);
+    }
+
+    /**
+     * Phase-1 gate for C2 (plan/l0-consensus-redesign.md §5).
+     *
+     * <p>With the chain now spanning a boundary, the seed for a slot whose
+     * boundary epoch is 0 must depend only on that boundary — moving the
+     * finalized tip above it, or forking above it, must not change it. Today the
+     * seed is the node-local {@code randao/fseed}, so it moves; two honest nodes
+     * with different finalized tips elect different proposers for this slot.
+     */
+    @Test
+    @Disabled("C2 (phase 1): seed is the node-local randao/fseed, not the ancestry boundary")
+    public void seedForASlotIgnoresBlocksAboveItsBoundary() throws Exception {
+        activateValidators(3);
+        long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+        List<Block> chain = buildConfirmedChain((int) (2 * slotsPerEpoch + 2));
+        long slot = 2 * slotsPerEpoch + 1;
+
+        store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
+                chain.get(0).getHash().getBytes());
+        String atBoundary = hex(RandaoService.selectionMixForSlot(slot, slotsPerEpoch, store));
+
+        store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
+                chain.get(chain.size() - 1).getHash().getBytes());
+        String afterTipMoved = hex(RandaoService.selectionMixForSlot(slot, slotsPerEpoch, store));
+
+        assertEquals(atBoundary, afterTipMoved,
+                "C2: the slot's seed must not depend on the finalized tip above its boundary");
     }
 }
