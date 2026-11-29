@@ -656,4 +656,39 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         exit.invalidateTransactionHashes();
         return exit;
     }
+
+    /**
+     * C1 prerequisite: the reorg-revert path was implemented but never exercised.
+     * Before deciding whether transitions should move from connect to confirm,
+     * prove that the revert restores the state the connect-time application set.
+     *
+     * <p>EXIT is the smallest transition: apply sets `exiting`, revert clears it.
+     * (STAKE and SLASHING use the same shape via revertStakeBlock /
+     * revertSlashingBlock and need their own fixtures.)
+     */
+    @Test
+    public void exitAppliedAtConnectIsReverted() throws Exception {
+        List<PQKey> validators = activateValidators(2);
+        List<Block> chain = buildConfirmedChain(4);
+        PQKey validator = validators.get(0);
+        Block parent = chain.get(1);
+        long parentChainlength = store.getRewardChainLength(parent.getHash());
+        assertTrue(parentChainlength > 0, "precondition: the parent has a reward chainlength");
+
+        Block exit = exitBlock(parent, validator, parentChainlength);
+        assertFalse(store.getStakeDeposit(validator.getPubKey()).isExiting(),
+                "precondition: the validator is not exiting yet");
+
+        stakeService.applyExitBlock(exit, store);
+        assertTrue(store.getStakeDeposit(validator.getPubKey()).isExiting(),
+                "applying the EXIT block must mark the validator as exiting");
+
+        stakeService.revertExitBlock(exit, store);
+        assertFalse(store.getStakeDeposit(validator.getPubKey()).isExiting(),
+                "C1: the unconfirm revert must clear the exit it applied");
+
+        // Idempotent: a second revert must not resurrect or corrupt state.
+        stakeService.revertExitBlock(exit, store);
+        assertFalse(store.getStakeDeposit(validator.getPubKey()).isExiting());
+    }
 }
