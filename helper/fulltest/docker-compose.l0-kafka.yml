@@ -61,6 +61,8 @@ services:
       DB_NAME: layer0
       # Consensus fixes active from genesis; every node must match.
       L0_CONSENSUS_FIX_ACTIVATION_EPOCH: "0"
+      L0_CONSENSUS_FIX_STATE_TRANSITION_EPOCH: "0"
+      L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH: "0"
       DB_USERNAME: root
       DB_PASSWORD: test1234
       DBTYPE: postgresql

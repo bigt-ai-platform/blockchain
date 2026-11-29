@@ -67,6 +67,8 @@ services:
       DB_NAME: layer0
       # Consensus fixes active from genesis; every node must match.
       L0_CONSENSUS_FIX_ACTIVATION_EPOCH: "0"
+      L0_CONSENSUS_FIX_STATE_TRANSITION_EPOCH: "0"
+      L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH: "0"
       POS_VALIDATOR_KEY: "821d95e8b04cd2b6edcf663881734915501e92d5d377308b522a5a6725243870404fee8dc9d8bdc015386e353d5206be982bb67c4bb4f7f5fb1afb0ac7dea38b"
     volumes:
       - ./genesis:/genesis:ro

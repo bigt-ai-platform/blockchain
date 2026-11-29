@@ -153,6 +153,14 @@ L0_IMAGE="${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}"
 # which beacons are accepted (C2/C3), which validator set is frozen (C7) and how
 # the epoch fee pool is split (C8), so a mixed mesh forks.
 L0_CONSENSUS_FIX_ACTIVATION_EPOCH="${L0_CONSENSUS_FIX_ACTIVATION_EPOCH:-0}"
+# Phase-3 activation (plan/l0-consensus-redesign.md §0d): C6 bond set + C1b
+# confirm-time application + C5 deterministic slashing + C9, and the fork-choice
+# pair L9/L10. 0 = active from genesis. EVERY node must carry the SAME value and
+# the SAME image: a mixed mesh would apply stake/slash state at different times
+# and pick different fork-choice denominators. Gate B implies the slash-ledger
+# fix, so L0_CONSENSUS_FIX_SLASH_LEDGER_EPOCH need not be set separately.
+L0_CONSENSUS_FIX_STATE_TRANSITION_EPOCH="${L0_CONSENSUS_FIX_STATE_TRANSITION_EPOCH:-0}"
+L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH="${L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH:-0}"
 CONTAINER="${CONTAINER:-l0-server}"
 L0_CONTAINERS="${L0_CONTAINERS:-l0-server,l0-server,l0-server-1,l0-server-1,l0-server-2}"
 # Per-host kafka consumer group suffix (optional CSV parallel to L0_HOSTS).
@@ -961,6 +969,8 @@ start_one() { # $1=host-index
         "-e POS_WEAKSUBJECTIVITYCHECKPOINT='${wsc}'" \
         "-e HEALTHCHECK_PORT=${port}" \
         "-e L0_CONSENSUS_FIX_ACTIVATION_EPOCH='${L0_CONSENSUS_FIX_ACTIVATION_EPOCH}'" \
+        "-e L0_CONSENSUS_FIX_STATE_TRANSITION_EPOCH='${L0_CONSENSUS_FIX_STATE_TRANSITION_EPOCH}'" \
+        "-e L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH='${L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH}'" \
         "-e JAVA_OPTS='${L0_JAVA_OPTS}'" \
         "${bridge_env}" \
         "${notify_env}" \

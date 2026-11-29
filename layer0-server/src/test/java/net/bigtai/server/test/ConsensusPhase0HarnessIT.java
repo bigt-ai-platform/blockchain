@@ -1,5 +1,6 @@
 package net.bigtai.server.test;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1041,6 +1042,106 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             stakeService.revertSlashingBlock(different, store);
             assertFalse(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
                     "with no confirmed offence left, the validator is un-slashed");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
+        }
+    }
+
+    /**
+     * The slash ledger used to write NOTHING for a live slash, because the
+     * position came from a beacon-only expression ({@code -1} for a SLASHING
+     * block). Gate A's EXIT check reads that ledger, so it always fell back to
+     * its fail-closed branch. The dedicated gate fixes the ledger without
+     * enabling the bond set / confirm-time application.
+     */
+    @Test
+    public void slashLedgerRecordsTheRealPositionUnderItsOwnGate() throws Exception {
+        List<Block> chain = buildConfirmedChain(2);
+        Block parent = chain.get(1);
+        long parentChainlength = store.getRewardChainLength(parent.getHash());
+        assertTrue(parentChainlength > 0);
+
+        PQKey recorded = PQKey.createNew();
+        PQKey legacy = PQKey.createNew();
+        for (PQKey k : List.of(recorded, legacy)) {
+            store.saveStakeDeposit(new StakeRecord(k.getPubKey(), StakeService.MIN_STAKE, k.getPubKeyHash()));
+            stakeService.activateValidator(k.getPubKey(), 0, store);
+        }
+
+        net.bigtai.core.AttestationData a1 = signedAttestation(recorded, "head-a");
+        net.bigtai.core.AttestationData a2 = signedAttestation(recorded, "head-b");
+        Block slash = slashingBlock(parent, a1, a2);
+        confirmStored(slash, parentChainlength + 1);
+
+        try {
+            // Without the gate: no row (the historical defect).
+            byte[] before = store.getPosState(StakeService.SLASH_LEDGER_SERVICE,
+                    net.bigtai.core.Utils.HEX.encode(legacy.getPubKey()));
+            assertNull(before, "precondition: no ledger row is written without the gate");
+
+            System.setProperty(L0ConsensusFixGate.SLASH_LEDGER_EPOCH_PROPERTY, "0");
+            stakeService.applySlashingBlock(slash, store);
+
+            byte[] row = store.getPosState(StakeService.SLASH_LEDGER_SERVICE,
+                    net.bigtai.core.Utils.HEX.encode(recorded.getPubKey()));
+            assertNotNull(row, "the ledger must record a live slash once the gate is on");
+            assertEquals(parentChainlength,
+                    Long.parseLong(new String(row, StandardCharsets.UTF_8).trim()),
+                    "the position is the slashing block's parent reward chainlength");
+            assertTrue(StakeService.isSlashedAsOf(recorded.getPubKey(), parentChainlength + 10, store));
+            assertFalse(StakeService.isSlashedAsOf(recorded.getPubKey(), parentChainlength - 1, store),
+                    "a slash does not apply before its own position");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.SLASH_LEDGER_EPOCH_PROPERTY);
+        }
+    }
+
+    /**
+     * C5: the applying container must be the BEST one by {@code (chainlength,
+     * blockHash)}, not merely the first one received. A node that saw the worse
+     * container first takes over when the better one arrives.
+     */
+    @Test
+    public void aBetterEvidenceContainerTakesOverTheWorseOneAlreadyApplied() throws Exception {
+        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
+        try {
+            List<Block> chain = buildConfirmedChain(2);
+            PQKey validator = PQKey.createNew();
+            store.saveStakeDeposit(new StakeRecord(validator.getPubKey(), StakeService.MIN_STAKE,
+                    validator.getPubKeyHash()));
+            stakeService.activateValidator(validator.getPubKey(), 0, store);
+
+            net.bigtai.core.AttestationData a1 = signedAttestation(validator, "head-a");
+            net.bigtai.core.AttestationData a2 = signedAttestation(validator, "head-b");
+            Block better = slashingBlock(chain.get(1), a1, a2);   // lower chainlength
+            Block worse = slashingBlock(chain.get(1), a2, a1);    // same evidence, higher chainlength
+            net.bigtai.core.Sha256Hash evidence = StakeService.evidenceHashOfBlock(better, store);
+            assertNotNull(evidence);
+            assertNotEquals(better.getHash(), worse.getHash());
+
+            // The node happens to see the WORSE container confirmed first.
+            confirmStored(worse, 9);
+            stakeService.applySlashingBlock(worse, store);
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed());
+            assertArrayEquals(worse.getHash().getBytes(),
+                    store.getPosState("posslash_ev", "a_" + net.bigtai.core.Utils.HEX.encode(evidence.getBytes())),
+                    "precondition: the worse container applied first");
+
+            // The better one is confirmed later: it must take over.
+            confirmStored(better, 5);
+            stakeService.applySlashingBlock(better, store);
+            assertArrayEquals(better.getHash().getBytes(),
+                    store.getPosState("posslash_ev", "a_" + net.bigtai.core.Utils.HEX.encode(evidence.getBytes())),
+                    "the best container by (chainlength, hash) must be the one that applied");
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
+                    "the validator stays slashed across the takeover");
+
+            // The worse container is retained as a candidate: reverting the
+            // winner promotes it again instead of losing the slash.
+            store.updateBlockEvaluationConfirmed(better.getHash(), false);
+            stakeService.revertSlashingBlock(better, store);
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
+                    "the retained worse container is promoted on revert");
         } finally {
             System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
         }

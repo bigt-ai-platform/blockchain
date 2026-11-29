@@ -1310,7 +1310,24 @@ public class StakeService {
                                 + block.getHash().toString(),
                         block.getHash().getBytes());
             }
-            if (store.getPosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex) != null) {
+            byte[] appliedBytes = store.getPosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex);
+            if (appliedBytes != null && betterContainer(block, appliedBytes, store)) {
+                // The applied container is WORSE by the decision's ordering
+                // (chainlength, then blockHash). A node that received the worse
+                // one first would otherwise keep a different winner than a node
+                // that received the better one first — "first received" leaking
+                // back in. Take over: undo the worse container's effects (its
+                // candidate entry stays, so it can be re-promoted) and let this
+                // one apply below.
+                Block previous = store.get(Sha256Hash.wrap(appliedBytes));
+                if (previous != null) {
+                    log.info("Better SLASHING container {} takes over {} for evidence {}",
+                            block.getHashAsString(), previous.getHashAsString(), evidenceHex);
+                    undoAppliedContainer(previous, store, false);
+                }
+                appliedBytes = null;
+            }
+            if (appliedBytes != null) {
                 net.bigtai.server.service.base.L0ConsensusFixGate.noteDuplicateSlashSkipped();
                 log.info("SLASHING block {} carries evidence {} already applied — deterministic no-op",
                         block.getHashAsString(), evidenceHex);
@@ -1385,13 +1402,132 @@ public class StakeService {
      * mesh, so it is only corrected together with gate B.
      */
     private long slashLedgerPosition(Block block, BlockStoreInterface store) {
-        return stateTransitionActive(block, store) ? chainPositionOf(block, store)
-                : evaluationChainlength(block, store);
+        long position = chainPositionOf(block, store);
+        long slots = networkParameters.getSlotsPerEpoch();
+        long epoch = slots > 0 ? position / slots : 0L;
+        if (stateTransitionActive(block, store)
+                || net.bigtai.server.service.base.L0ConsensusFixGate.slashLedgerActive(epoch)) {
+            return position;
+        }
+        return evaluationChainlength(block, store);
     }
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> slashingData(Block block) throws Exception {
         return Json.jsonmapper().readValue(block.getTransactions().get(0).getData(), Map.class);
+    }
+
+    /**
+     * Undoes everything the applying container did, without promoting anything.
+     *
+     * <p>
+     * Shared by the reorg revert and by C5 takeover (a better container arriving
+     * after a worse one applied). Returns false when {@code block} is not the
+     * applying container: a duplicate or a second offence changed nothing, so
+     * nothing may be undone.
+     *
+     * @param dropCandidates true on revert (the container leaves the ledger);
+     *                       false on takeover (it stays a promotable candidate)
+     */
+    private boolean undoAppliedContainer(Block block, BlockStoreInterface store, boolean dropCandidates)
+            throws Exception {
+        if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING || block.getTransactions().isEmpty()) {
+            return false;
+        }
+        Map<String, Object> data = slashingData(block);
+        byte[] pubkey = slashingEvidencePubkey(data, block, store);
+        if (pubkey == null) {
+            return false;
+        }
+        boolean bondModel = stateTransitionActive(block, store);
+        Sha256Hash evidence = bondModel ? evidenceHashOf(data, store) : null;
+        String evidenceHex = evidence == null ? null : Utils.HEX.encode(evidence.getBytes());
+        if (evidence != null) {
+            if (dropCandidates) {
+                store.deletePosState(SLASH_EVIDENCE_SERVICE,
+                        EVIDENCE_CANDIDATE_PREFIX + evidenceHex + "_" + block.getHash().toString());
+                store.deletePosState(SLASH_EVIDENCE_SERVICE,
+                        EVIDENCE_VALIDATOR_PREFIX + Utils.HEX.encode(pubkey) + "_" + block.getHash().toString());
+            }
+            byte[] applied = store.getPosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex);
+            if (applied == null || !java.util.Arrays.equals(applied, block.getHash().getBytes())) {
+                return false;
+            }
+        }
+        // Restore the confiscated bond(s): every bonded output was burned, so
+        // every one comes back.
+        StakeRecord stake = store.getStakeDeposit(pubkey);
+        if (stake != null) {
+            List<net.bigtai.core.StakeBond> bonds = bondModel ? store.getStakeBonds(pubkey) : List.of();
+            if (!bonds.isEmpty()) {
+                for (net.bigtai.core.StakeBond bond : bonds) {
+                    store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
+                            bond.getOutputIndex(), false, null);
+                }
+            } else if (stake.getBlockHash() != null) {
+                Sha256Hash txHash = stake.getTxHash();
+                if (txHash == null) {
+                    Block stakeBlock = store.get(stake.getBlockHash());
+                    if (stakeBlock != null && !stakeBlock.getTransactions().isEmpty()) {
+                        txHash = stakeBlock.getTransactions().get(0).getHash();
+                    }
+                }
+                if (txHash != null) {
+                    store.updateTransactionOutputSpent(stake.getBlockHash(), txHash, 0, false, null);
+                }
+            }
+        }
+        store.clearStakeSlashing(pubkey);
+        if (evidence != null) {
+            store.deletePosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex);
+            // The ledger position goes with the slash, or a later EXIT would be
+            // evaluated against a slash that no longer exists on this branch.
+            store.deletePosState(SLASH_LEDGER_SERVICE, Utils.HEX.encode(pubkey));
+        }
+        // The refund/reporter mints are cancelled and the refund lock dropped, so
+        // they cannot be claimed for a slash that no longer applies.
+        cancelSlashingMints(block, store);
+        deleteRefundLock(block, store);
+        log.info("Un-applied SLASHING container {} for pubkey={}", block.getHashAsString(),
+                Utils.HEX.encode(pubkey));
+        return true;
+    }
+
+    /**
+     * C5: is {@code candidate} the better container by the decision's ordering
+     * {@code (chainlength, blockHash)}? A node that received the worse container
+     * first must still converge on the same winner as one that received the
+     * better one first.
+     */
+    private boolean betterContainer(Block candidate, byte[] appliedBytes, BlockStoreInterface store)
+            throws Exception {
+        if (appliedBytes == null) {
+            return false;
+        }
+        Block applied;
+        try {
+            applied = store.get(Sha256Hash.wrap(appliedBytes));
+        } catch (Exception e) {
+            return false;
+        }
+        if (applied == null || !isBlockConfirmed(applied, store)) {
+            return true; // stale marker: let the candidate apply
+        }
+        long candidatePosition = blockPositionOf(candidate, store);
+        long appliedPosition = blockPositionOf(applied, store);
+        if (candidatePosition != appliedPosition) {
+            return candidatePosition < appliedPosition;
+        }
+        return candidate.getHash().toString().compareTo(applied.getHash().toString()) < 0;
+    }
+
+    private static long blockPositionOf(Block block, BlockStoreInterface store) {
+        try {
+            net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
+            return evaluation == null ? Long.MAX_VALUE : evaluation.getChainlength();
+        } catch (Exception e) {
+            return Long.MAX_VALUE;
+        }
     }
 
     /** True when {@code block} is the container that applied its evidence (C5). */
@@ -1695,62 +1831,9 @@ public class StakeService {
         }
         boolean bondModel = stateTransitionActive(block, store);
         Sha256Hash evidence = bondModel ? evidenceHashOf(data, store) : null;
-        String evidenceHex = evidence == null ? null : Utils.HEX.encode(evidence.getBytes());
-        String appliedKey = evidenceHex == null ? null : EVIDENCE_APPLIED_PREFIX + evidenceHex;
-        if (evidence != null) {
-            // C5: a container that did NOT apply the evidence (a later duplicate,
-            // or a second offence against an already-slashed validator) applied
-            // nothing, so reverting it must undo nothing. Without this, unwinding
-            // a duplicate un-slashed the validator while the applying container
-            // was still confirmed.
-            store.deletePosState(SLASH_EVIDENCE_SERVICE,
-                    EVIDENCE_CANDIDATE_PREFIX + evidenceHex + "_" + block.getHash().toString());
-            store.deletePosState(SLASH_EVIDENCE_SERVICE,
-                    EVIDENCE_VALIDATOR_PREFIX + Utils.HEX.encode(evidencePubkey) + "_"
-                            + block.getHash().toString());
-            byte[] applied = store.getPosState(SLASH_EVIDENCE_SERVICE, appliedKey);
-            if (applied == null || !java.util.Arrays.equals(applied, block.getHash().getBytes())) {
-                return;
-            }
+        if (!undoAppliedContainer(block, store, true)) {
+            return;
         }
-        // Restore the confiscated bond(s) so a reorged-out slash does not leave
-        // the validator permanently penalised. C6: every bonded output was
-        // confiscated, so every one is restored.
-        StakeRecord stake = store.getStakeDeposit(evidencePubkey);
-        if (stake != null) {
-            List<net.bigtai.core.StakeBond> bonds = bondModel ? store.getStakeBonds(evidencePubkey) : List.of();
-            if (!bonds.isEmpty()) {
-                for (net.bigtai.core.StakeBond bond : bonds) {
-                    store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
-                            bond.getOutputIndex(), false, null);
-                }
-            } else if (stake.getBlockHash() != null) {
-                Sha256Hash txHash = stake.getTxHash();
-                if (txHash == null) {
-                    Block stakeBlock = store.get(stake.getBlockHash());
-                    if (stakeBlock != null && !stakeBlock.getTransactions().isEmpty()) {
-                        txHash = stakeBlock.getTransactions().get(0).getHash();
-                    }
-                }
-                if (txHash != null) {
-                    store.updateTransactionOutputSpent(stake.getBlockHash(), txHash, 0, false, null);
-                }
-            }
-        }
-        store.clearStakeSlashing(evidencePubkey);
-        if (evidence != null) {
-            store.deletePosState(SLASH_EVIDENCE_SERVICE, appliedKey);
-            // The ledger position must go with the slash, or a later EXIT is
-            // evaluated against a slash that no longer exists on this branch.
-            store.deletePosState(SLASH_LEDGER_SERVICE, Utils.HEX.encode(evidencePubkey));
-        }
-        // Cancel the refund/reporter mints the slashing block created so they
-        // cannot be claimed after the slash is reverted, and drop the refund
-        // lock that gated the refund UTXO.
-        cancelSlashingMints(block, store);
-        deleteRefundLock(block, store);
-        log.info("Reorg: un-slashed validator for pubkey={} (block {})",
-                Utils.HEX.encode(evidencePubkey), block.getHashAsString());
         // C5: another confirmed container may still prove an offence against
         // this validator. Same evidence first (the exact container ordering the
         // decision names), then a DIFFERENT offence, both in

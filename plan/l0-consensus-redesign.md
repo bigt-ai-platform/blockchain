@@ -10,11 +10,20 @@ correction it makes to the earlier note.
 
 Three separate activations replace the single flag (details in §0d):
 
-| Gate | Property | Covers |
-|---|---|---|
-| A (existing) | `l0.consensusFix.activationEpoch` | C2, C3, C3b, C4, C7, C8 |
-| B (new) | `l0.consensusFix.stateTransitionEpoch` | C6 → C1b → C5 → C9-SLASHING |
-| C (new) | `l0.consensusFix.forkChoiceEpoch` | L9 + L10 |
+| Gate | Property | Covers | Deployed |
+|---|---|---|---|
+| A (existing) | `l0.consensusFix.activationEpoch` | C2, C3, C3b, C4, C7, C8 | `0` |
+| B (new) | `l0.consensusFix.stateTransitionEpoch` | C6 → C1b → C5 → C9-SLASHING | `0` |
+| C (new) | `l0.consensusFix.forkChoiceEpoch` | L9 + L10 | `0` |
+| D (new) | `l0.consensusFix.slashLedgerEpoch` | the slash-ledger position alone (gate A's EXIT blind spot), for a mesh that wants the EXIT fix without gate B | unset — implied by B |
+
+**Activation is configured to `0`** in `helper/prod/prod.sh` (overridable per
+`L0_CONSENSUS_FIX_*` env) and in the fulltest/prodsim compose files, matching how
+gate A was already rolled out. Requirement: **every node runs the same image and
+the same three values**, and `l0.consensusFix.activationHeight` (P5) stays unset
+until an operator decides to change stored L0 bytes. A mixed mesh applies
+stake/slash state at different times and uses different fork-choice
+denominators, which is a fork by construction.
 
 P5 sits behind the existing height gate `l0.consensusFix.activationHeight` (it
 changes stored L0 bytes, so it is not left ungated). P7 is an L1-only rule behind
@@ -281,6 +290,24 @@ Known, not fixed (recorded so they are not rediscovered as new):
   *proposing* evidence, not applying it, so it cannot affect the verdict).
 - The ancestry seed in `expectedProposerPubkeyForEvidence` is still anchored on
   the local confirmed tip (same as the pre-existing `expectedProposerPubkey`).
+
+### Activated at 0 — operational consequences
+
+With gates B and C at `0` the following take effect on the deployed mesh
+immediately, from the first block of the next start:
+
+- the bond set and confirm-time application (C6/C1b) — the first gated confirm
+  runs `ensureBondSetSeeded` over **confirmed, valid** STAKE blocks to derive the
+  historical bond set, so expect one slower confirm per node at upgrade;
+- deterministic slashing (C5) and the corrected slash ledger (gate D is implied),
+  which also makes gate A's EXIT check answerable from the ledger;
+- finality-bounded bond release, so exit/slash withdrawals start being processed;
+- the L9 denominator and the L10 GHOST tie-break in fork choice.
+
+Rollback is by stopping the mesh, setting the three values back to `-1`, and
+restarting with the previous image: no schema rollback is needed (the
+`stake_bonds` table and the `pos_state` ledgers are additive and ignored when the
+gates are closed).
 
 ### Still missing before activation
 

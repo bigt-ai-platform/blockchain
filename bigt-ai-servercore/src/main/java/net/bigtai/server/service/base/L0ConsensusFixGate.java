@@ -62,6 +62,25 @@ public final class L0ConsensusFixGate {
 	/** Environment variable equivalent of {@link #FORK_CHOICE_EPOCH_PROPERTY}. */
 	public static final String FORK_CHOICE_EPOCH_ENV = "L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH";
 
+	/**
+	 * Slash-ledger activation: write a slash's real chain position even below
+	 * gate B.
+	 *
+	 * <p>
+	 * Gate A's EXIT check consults the slash ledger, but the ledger was only ever
+	 * written with {@code evaluationChainlength}, which is {@code -1} for a
+	 * SLASHING block (that expression parses {@code RewardInfo} from the block's
+	 * own tx 0). Every live slash therefore wrote NO row and the EXIT check took
+	 * its fail-closed branch. Correcting that changes which historical EXIT
+	 * blocks are accepted, so it gets its own epoch: an operator enables it on
+	 * the whole mesh at the same epoch, without also enabling the bond set and
+	 * confirm-time application. Default: never. Gate B implies it.
+	 */
+	public static final String SLASH_LEDGER_EPOCH_PROPERTY = "l0.consensusFix.slashLedgerEpoch";
+
+	/** Environment variable equivalent of {@link #SLASH_LEDGER_EPOCH_PROPERTY}. */
+	public static final String SLASH_LEDGER_EPOCH_ENV = "L0_CONSENSUS_FIX_SLASH_LEDGER_EPOCH";
+
 	/** Never activate (the default): legacy behaviour, no consensus change. */
 	public static final long NEVER_ACTIVATE = -1L;
 
@@ -156,6 +175,17 @@ public final class L0ConsensusFixGate {
 	 */
 	public static boolean stateTransitionActive(long chainEpoch) {
 		long activation = stateTransitionEpoch();
+		return activation != NEVER_ACTIVATE && chainEpoch >= activation;
+	}
+
+	/** Configured slash-ledger activation epoch, or {@link #NEVER_ACTIVATE}. */
+	public static long slashLedgerEpoch() {
+		return readLong(SLASH_LEDGER_EPOCH_PROPERTY, SLASH_LEDGER_EPOCH_ENV);
+	}
+
+	/** True when a slash at {@code chainEpoch} records its real position. */
+	public static boolean slashLedgerActive(long chainEpoch) {
+		long activation = slashLedgerEpoch();
 		return activation != NEVER_ACTIVATE && chainEpoch >= activation;
 	}
 
