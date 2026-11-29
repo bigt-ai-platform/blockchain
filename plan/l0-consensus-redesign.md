@@ -64,6 +64,37 @@ overwrites those columns, which silently unbonds the original deposit — the
 guard then finds nothing to refuse — and makes idempotency compare the
 overwritten value.
 
+**Verified in the tree (2026-11-29), so this is not a stale claim:**
+
+- `applyStakeBlock`'s top-up branch calls
+  `updateStakeDepositAmount(pubkey, sum, block.getHash(), tx.getHash(), keepActivation)`
+  — it overwrites the row's `blockhash`/`txhash` with the TOP-UP block's.
+- the spend guard (`ServiceBaseCheck` → `getStakeDepositByOutput(blockhash, txhash)`)
+  therefore no longer matches the ORIGINAL deposit output, so that output is
+  spendable after a top-up.
+- `lockBondedOutput` only marks the new output spend-pending; it does not keep the
+  original bond identity either.
+- the idempotency check compares `existing.getBlockHash()` with the block being
+  applied, which after a top-up names the top-up — so re-applying an older STAKE
+  block does not short-circuit and adds its amount again.
+
+**Patch plan (next session, in this order):**
+
+1. DDL: `stake_bonds(blockhash, txhash, outputindex, pubkey, amount, activated_epoch,
+   PRIMARY KEY (blockhash, txhash, outputindex))` in the store's create-tables path
+   **and** an idempotent `ensureStakeBonds()` probe in `updateDatabse()` (the
+   create path only runs when `settings` is absent — AGENTS.md).
+2. Backfill at activation: one row per existing `stake_deposits` row with a
+   non-null `blockhash`; leave genesis rows alone.
+3. `applyStakeBlock`: insert a bond row (idempotent on the PK), keep the
+   `stake_deposits` aggregate for selection/weights, and make idempotency per
+   block hash via the bond PK instead of the overwritten columns.
+4. Guard: `getStakeDepositByOutput` also consults `stake_bonds`, so every bonded
+   output stays guarded, not just the newest.
+5. Confiscation: burn all bond rows of the validator; refund = sum − penalty.
+6. Tests: the five cases in the acceptance test above, plus rollback (drop the
+   table and the old path still runs).
+
 **Migration**: additive table (`stake_bonds`) populated from the existing
 `stake_deposits` rows at activation; the old columns stay readable so rollback
 is possible. No destructive ALTER on `stake_deposits`.
