@@ -1025,8 +1025,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// Selection seed, matching RandaoService.getSelectionMix: the shared
 			// FINALIZED checkpoint hash (independent of the local tip fork), else
 			// the deterministic epoch seed.
-			byte[] mix = net.bigtai.server.service.RandaoService.selectionMixForSlot(
-					sd.getSlot(), networkParameters.getSlotsPerEpoch(), store);
+			// C2: with the gate active the seed comes from the beacon's OWN
+			// ancestry (the last beacon at or below epoch slot/32 - 2), so a node
+			// whose finalized tip differs still elects the same proposer.
+			byte[] mix = L0ConsensusFixGate.activeEpoch(
+					net.bigtai.server.service.RandaoService.boundaryEpochForSlot(sd.getSlot(),
+							networkParameters.getSlotsPerEpoch()))
+									? net.bigtai.server.service.RandaoService.seedForAncestry(block, sd.getSlot(),
+											networkParameters.getSlotsPerEpoch(), store)
+					: net.bigtai.server.service.RandaoService.selectionMixForSlot(
+							sd.getSlot(), networkParameters.getSlotsPerEpoch(), store);
 			long expectedIdx = net.bigtai.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
 			if (expectedIdx >= 0 && expectedIdx < active.size()
@@ -1107,8 +1115,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 				return ok;
 			}
-			byte[] mix = net.bigtai.server.service.RandaoService.selectionMixForSlot(
-					sd.getSlot(), networkParameters.getSlotsPerEpoch(), store);
+			// C2: with the gate active the seed comes from the beacon's OWN
+			// ancestry (the last beacon at or below epoch slot/32 - 2), so a node
+			// whose finalized tip differs still elects the same proposer.
+			byte[] mix = L0ConsensusFixGate.activeEpoch(
+					net.bigtai.server.service.RandaoService.boundaryEpochForSlot(sd.getSlot(),
+							networkParameters.getSlotsPerEpoch()))
+									? net.bigtai.server.service.RandaoService.seedForAncestry(block, sd.getSlot(),
+											networkParameters.getSlotsPerEpoch(), store)
+					: net.bigtai.server.service.RandaoService.selectionMixForSlot(
+							sd.getSlot(), networkParameters.getSlotsPerEpoch(), store);
 			long expectedIdx = net.bigtai.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
 			if (expectedIdx < 0 || expectedIdx >= active.size()) {

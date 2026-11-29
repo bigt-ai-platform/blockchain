@@ -249,31 +249,51 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     }
 
     /**
-     * Phase-1 gate for C2 (plan/l0-consensus-redesign.md §5).
+     * Phase-1 gate for C2 (plan/l0-consensus-redesign.md §5), now enabled.
      *
-     * <p>With the chain now spanning a boundary, the seed for a slot whose
-     * boundary epoch is 0 must depend only on that boundary — moving the
-     * finalized tip above it, or forking above it, must not change it. Today the
-     * seed is the node-local {@code randao/fseed}, so it moves; two honest nodes
-     * with different finalized tips elect different proposers for this slot.
+     * <p>The seed for a slot must be a function of the last beacon at or below
+     * {@code slot/32 - 2} on the consuming block's ancestry: independent of this
+     * node's finalized tip, and identical for any two anchors that share that
+     * boundary.
      */
     @Test
-    @Disabled("C2 (phase 1): seed is the node-local randao/fseed, not the ancestry boundary")
-    public void seedForASlotIgnoresBlocksAboveItsBoundary() throws Exception {
+    public void ancestrySeedIgnoresTheFinalizedTipAndBlocksAboveTheBoundary() throws Exception {
         activateValidators(3);
         long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
         List<Block> chain = buildConfirmedChain((int) (2 * slotsPerEpoch + 2));
         long slot = 2 * slotsPerEpoch + 1;
+        long boundaryEpoch = RandaoService.boundaryEpochForSlot(slot, slotsPerEpoch);
+
+        // The boundary block, derived independently of the implementation.
+        int boundaryIndex = -1;
+        for (int i = 0; i < chain.size(); i++) {
+            net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.of(chain.get(i));
+            if (sd != null && sd.getSlot() / slotsPerEpoch <= boundaryEpoch) {
+                boundaryIndex = i;
+            }
+        }
+        assertTrue(boundaryIndex >= 0, "precondition: the chain contains the boundary epoch");
+
+        Block anchor = chain.get(chain.size() - 1);
+        byte[] expected = chain.get(boundaryIndex).getHash().getBytes();
 
         store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
                 chain.get(0).getHash().getBytes());
-        String atBoundary = hex(RandaoService.selectionMixForSlot(slot, slotsPerEpoch, store));
+        String onNodeA = hex(RandaoService.seedForAncestry(anchor, slot, slotsPerEpoch, store));
 
         store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
-                chain.get(chain.size() - 1).getHash().getBytes());
-        String afterTipMoved = hex(RandaoService.selectionMixForSlot(slot, slotsPerEpoch, store));
+                anchor.getHash().getBytes());
+        String onNodeB = hex(RandaoService.seedForAncestry(anchor, slot, slotsPerEpoch, store));
 
-        assertEquals(atBoundary, afterTipMoved,
-                "C2: the slot's seed must not depend on the finalized tip above its boundary");
+        assertEquals(onNodeA, onNodeB,
+                "C2: the slot's seed must not depend on this node's finalized tip");
+        assertEquals(hex(expected), onNodeA,
+                "C2: the seed must be the boundary beacon's hash");
+
+        // Anchors above the boundary (a sibling, the head) must agree with it.
+        String sameBoundary = hex(RandaoService.seedForAncestry(chain.get(boundaryIndex + 1), slot,
+                slotsPerEpoch, store));
+        assertEquals(onNodeA, sameBoundary,
+                "C2: blocks above the boundary must not change the slot's seed");
     }
 }

@@ -26,6 +26,18 @@ public final class L0ConsensusFixGate {
 	/** Environment variable equivalent of {@link #PROPERTY}. */
 	public static final String ENV = "L0_CONSENSUS_FIX_ACTIVATION_HEIGHT";
 
+	/**
+	 * Activating the election changes (C2/C7/C8) by EPOCH rather than by block
+	 * height: an epoch is {@code slot / slotsPerEpoch}, a pure function of chain
+	 * data, so proposer and verifier flip on the same slot with no boundary skew.
+	 * An operator maps the agreed activation height H to its slot epoch and sets
+	 * this property on every node. Default: never.
+	 */
+	public static final String EPOCH_PROPERTY = "l0.consensusFix.activationEpoch";
+
+	/** Environment variable equivalent of {@link #EPOCH_PROPERTY}. */
+	public static final String EPOCH_ENV = "L0_CONSENSUS_FIX_ACTIVATION_EPOCH";
+
 	/** Never activate (the default): legacy behaviour, no consensus change. */
 	public static final long NEVER_ACTIVATE = -1L;
 
@@ -58,5 +70,32 @@ public final class L0ConsensusFixGate {
 	/** True when the fixes apply to {@code block}. */
 	public static boolean active(Block block) {
 		return block != null && active(block.getHeight());
+	}
+
+	private static long readLong(String property, String env) {
+		String raw = System.getProperty(property);
+		if (raw == null || raw.trim().isEmpty()) {
+			raw = System.getenv(env);
+		}
+		if (raw == null || raw.trim().isEmpty()) {
+			return NEVER_ACTIVATE;
+		}
+		try {
+			long value = Long.parseLong(raw.trim());
+			return value < 0 ? NEVER_ACTIVATE : value;
+		} catch (NumberFormatException e) {
+			return NEVER_ACTIVATE;
+		}
+	}
+
+	/** Configured activation epoch, or {@link #NEVER_ACTIVATE}. */
+	public static long activationEpoch() {
+		return readLong(EPOCH_PROPERTY, EPOCH_ENV);
+	}
+
+	/** True when the election fixes apply to slot epoch {@code epoch}. */
+	public static boolean activeEpoch(long epoch) {
+		long activation = activationEpoch();
+		return activation != NEVER_ACTIVATE && epoch >= activation;
 	}
 }

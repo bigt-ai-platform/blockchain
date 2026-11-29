@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import net.bigtai.core.Sha256Hash;
 import net.bigtai.store.BlockStoreInterface;
 
 /** Proposer-election seed: the last finalized checkpoint hash, else a deterministic epoch seed. */
@@ -54,6 +55,87 @@ public class RandaoService {
 
     public byte[] getSelectionMix(long slot, BlockStoreInterface store) {
         return selectionMixForSlot(slot, slotsPerEpoch(), store);
+    }
+
+    /** Epoch whose last beacon is the election boundary for {@code slot}. */
+    public static long boundaryEpochForSlot(long slot, long slotsPerEpoch) {
+        return slotsPerEpoch > 0 ? slot / slotsPerEpoch - 2 : -2L;
+    }
+
+    /** Longest ancestry walk accepted before falling back to the legacy seed. */
+    private static final int MAX_BOUNDARY_WALK = 4 * 256;
+
+    /**
+     * C2 (behind {@link net.bigtai.server.service.base.L0ConsensusFixGate}): the
+     * election seed for {@code slot} derived from the beacon's OWN ancestry.
+     *
+     * <p>The boundary is the last beacon at or below epoch
+     * {@code slot/SLOTS_PER_EPOCH - 2} reached by walking
+     * {@code prevRewardHash} back from {@code ancestryAnchor}. The seed is then
+     * that beacon's hash — a chain fact every node that holds the block's
+     * ancestry computes identically, independent of its local finalized tip, its
+     * clock and its peer set.
+     *
+     * <p>Falls back to the legacy {@link #selectionMixForSlot} seed when the walk
+     * cannot reach the boundary (cold start, pruned ancestry, boundary epoch
+     * &lt; 0). Falling back keeps a node syncing instead of forking; it is also
+     * why this must be activated together with C7 (boundary-keyed snapshots).
+     */
+    public static byte[] seedForAncestry(net.bigtai.core.Block ancestryAnchor, long slot, long slotsPerEpoch,
+            BlockStoreInterface store) {
+        long boundaryEpoch = boundaryEpochForSlot(slot, slotsPerEpoch);
+        if (boundaryEpoch < 0 || ancestryAnchor == null || store == null) {
+            return selectionMixForSlot(slot, slotsPerEpoch, store);
+        }
+        Sha256Hash boundary = boundaryHashAtEpoch(ancestryAnchor, boundaryEpoch, slotsPerEpoch, store);
+        if (boundary == null) {
+            return selectionMixForSlot(slot, slotsPerEpoch, store);
+        }
+        return boundary.getBytes();
+    }
+
+    /**
+     * The newest beacon on {@code anchor}'s reward ancestry whose slot epoch is
+     * at or below {@code boundaryEpoch}; null when the walk cannot get there.
+     */
+    private static Sha256Hash boundaryHashAtEpoch(net.bigtai.core.Block anchor, long boundaryEpoch,
+            long slotsPerEpoch, BlockStoreInterface store) {
+        net.bigtai.core.Block cursor = anchor;
+        int steps = 0;
+        while (cursor != null && steps++ < MAX_BOUNDARY_WALK) {
+            net.bigtai.core.SlotData sd;
+            try {
+                sd = net.bigtai.core.SlotDataCodec.of(cursor);
+            } catch (java.io.IOException e) {
+                return null;
+            }
+            long epoch = sd == null || slotsPerEpoch <= 0 ? -1 : sd.getSlot() / slotsPerEpoch;
+            if (epoch <= boundaryEpoch) {
+                return cursor.getHash();
+            }
+            Sha256Hash prev = rewardPrevHash(cursor);
+            if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
+                return null;
+            }
+            try {
+                cursor = store.get(prev);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static Sha256Hash rewardPrevHash(net.bigtai.core.Block block) {
+        if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return null;
+        }
+        try {
+            return new net.bigtai.core.RewardInfo()
+                    .parseChecked(block.getTransactions().get(0).getData()).getPrevRewardHash();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static byte[] sha256(byte[] input) {

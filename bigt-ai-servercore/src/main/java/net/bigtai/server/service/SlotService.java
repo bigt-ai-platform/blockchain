@@ -1,5 +1,7 @@
 package net.bigtai.server.service;
 
+import net.bigtai.server.service.base.L0ConsensusFixGate;
+
 import java.math.BigInteger;
 import java.util.HashSet;
 import java.util.List;
@@ -365,8 +367,29 @@ public class SlotService {
         // earlier, never the node's live, locally-confirmed set — otherwise
         // nodes at different confirmation heights derive different proposers
         // for the same slot.
-        return selectProposerForSlot(slot, selectionValidators(slot, store, slotsPerEpoch()),
-                randaoService.getSelectionMix(slot, store));
+        //
+        // C2: once the election epoch is active, the seed comes from the
+        // ancestry of the block this node would extend (its confirmed tip), not
+        // from the local finalized row. The verifier derives it from the
+        // beacon's own prevRewardHash, so the two agree on the same ancestry; a
+        // node whose finalized tip differs no longer elects a different
+        // proposer.
+        byte[] mix = L0ConsensusFixGate.activeEpoch(
+                net.bigtai.server.service.RandaoService.boundaryEpochForSlot(slot, slotsPerEpoch()))
+                        ? net.bigtai.server.service.RandaoService.seedForAncestry(confirmedTip(store), slot,
+                                slotsPerEpoch(), store)
+                        : randaoService.getSelectionMix(slot, store);
+        return selectProposerForSlot(slot, selectionValidators(slot, store, slotsPerEpoch()), mix);
+    }
+
+    /** The confirmed reward tip block, or null when it cannot be read. */
+    private Block confirmedTip(BlockStoreInterface store) {
+        try {
+            TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+            return tip == null ? null : store.get(tip.getBlockHash());
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**
