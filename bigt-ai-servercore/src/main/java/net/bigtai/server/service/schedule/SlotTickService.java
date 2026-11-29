@@ -186,13 +186,22 @@ public class SlotTickService {
                     if (finEpoch < chainEpoch - 2 && casper != null) {
                         net.bigtai.server.service.SyncBlockService sync =
                                 syncBlockServiceProvider.getIfAvailable();
-                        net.bigtai.response.GetTXRewardResponse peer =
-                                sync == null ? null : sync.getBestPeerFinalizedCheckpoint();
-                        if (peer != null && peer.getFinalizedEpoch() != null
-                                && peer.getFinalizedEpoch() > finEpoch
-                                && peer.getFinalizedBlockHash() != null) {
-                            casper.adoptFinalizedAnchor(peer.getFinalizedEpoch(),
-                                    net.bigtai.core.Sha256Hash.wrap(peer.getFinalizedBlockHash()), store);
+                        if (net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(chainEpoch)) {
+                            // C4: a QUORUM of peers, never the single highest claim.
+                            net.bigtai.server.service.SyncBlockService.AnchorVote quorum =
+                                    sync == null ? null : sync.getFinalizedCheckpointQuorum();
+                            if (quorum != null && quorum.epoch() > finEpoch) {
+                                casper.adoptFinalizedAnchor(quorum.epoch(), quorum.hash(), store);
+                            }
+                        } else {
+                            net.bigtai.response.GetTXRewardResponse peer =
+                                    sync == null ? null : sync.getBestPeerFinalizedCheckpoint();
+                            if (peer != null && peer.getFinalizedEpoch() != null
+                                    && peer.getFinalizedEpoch() > finEpoch
+                                    && peer.getFinalizedBlockHash() != null) {
+                                casper.adoptFinalizedAnchor(peer.getFinalizedEpoch(),
+                                        net.bigtai.core.Sha256Hash.wrap(peer.getFinalizedBlockHash()), store);
+                            }
                         }
                     }
                 }

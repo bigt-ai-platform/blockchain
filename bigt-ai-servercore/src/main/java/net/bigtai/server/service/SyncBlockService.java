@@ -952,6 +952,85 @@ public class SyncBlockService {
 	 * epoch boundary before adoption ({@code CasperService
 	 * .adoptFinalizedAnchor}). Null when no requester reports finality.
 	 */
+	/** One peer's advertised finalized checkpoint (C4 evidence source). */
+	public record AnchorVote(long epoch, Sha256Hash hash) {
+	}
+
+	/**
+	 * C4: choose the finalized anchor a QUORUM of peers agrees on.
+	 *
+	 * <p>One peer's claim was enough before: {@code getBestPeerFinalizedCheckpoint}
+	 * returned the highest claim from any requester, which lets a single peer
+	 * finalize this node onto a minority fork that then refuses the majority chain
+	 * forever. A quorum is required instead, and the decision is a pure function of
+	 * the collected votes so it can be tested without HTTP.
+	 *
+	 * @param votes         one entry per responding peer (duplicates allowed)
+	 * @param minResponders minimum number of responding peers for ANY adoption
+	 * @return the anchor with the highest epoch that at least 2/3 of the responders
+	 *         agree on, or null when no such anchor exists
+	 */
+	static AnchorVote chooseQuorum(java.util.List<AnchorVote> votes, int minResponders) {
+		if (votes == null || votes.size() < Math.max(1, minResponders)) {
+			return null;
+		}
+		java.util.Map<String, Integer> counts = new java.util.HashMap<>();
+		java.util.Map<String, AnchorVote> byKey = new java.util.HashMap<>();
+		for (AnchorVote v : votes) {
+			if (v == null || v.hash() == null) {
+				continue;
+			}
+			String key = v.epoch() + ":" + v.hash();
+			counts.merge(key, 1, Integer::sum);
+			byKey.putIfAbsent(key, v);
+		}
+		int responders = votes.size();
+		int needed = (responders * 2 + 2) / 3; // ceil(2/3 * responders)
+		AnchorVote best = null;
+		for (java.util.Map.Entry<String, Integer> e : counts.entrySet()) {
+			if (e.getValue() < needed) {
+				continue;
+			}
+			AnchorVote v = byKey.get(e.getKey());
+			if (best == null || v.epoch() > best.epoch()
+					|| (v.epoch() == best.epoch()
+							&& v.hash().toString().compareTo(best.hash().toString()) < 0)) {
+				best = v;
+			}
+		}
+		return best;
+	}
+
+	/**
+	 * C4: collect each requester's finalized checkpoint and return the quorum
+	 * anchor, or null when the peers do not agree. Never trusts one peer.
+	 */
+	public AnchorVote getFinalizedCheckpointQuorum() {
+		java.util.List<AnchorVote> votes = new java.util.ArrayList<>();
+		for (String s : requesterSeedDiscovery.getRequesters()) {
+			s = s == null ? null : s.trim();
+			if (s == null || s.isEmpty()) {
+				continue;
+			}
+			try {
+				byte[] response = OkHttp3Util.postString(s + "/" + ReqCmd.getChainNumber,
+						Json.jsonmapper().writeValueAsString(new HashMap<String, String>()));
+				GetTXRewardResponse r = Json.jsonmapper().readValue(response, GetTXRewardResponse.class);
+				if (r != null && r.getFinalizedChainLength() != null && r.getFinalizedEpoch() != null
+						&& r.getFinalizedBlockHash() != null && r.getFinalizedEpoch() > 0) {
+					votes.add(new AnchorVote(r.getFinalizedEpoch(),
+							Sha256Hash.wrap(r.getFinalizedBlockHash())));
+				}
+			} catch (Exception e) {
+				log.debug("peer finalized vote {}: {}", s, e.getMessage());
+			}
+		}
+		return chooseQuorum(votes, MIN_ANCHOR_RESPONDERS);
+	}
+
+	/** C4: at least this many peers must answer before any anchor is adopted. */
+	public static final int MIN_ANCHOR_RESPONDERS = 3;
+
 	public GetTXRewardResponse getBestPeerFinalizedCheckpoint() {
 		long best = -1;
 		GetTXRewardResponse bestResp = null;

@@ -821,6 +821,17 @@ public class CasperService {
         if (best != null && best.epoch >= epoch) {
             return false;
         }
+        // C4: never finalize beyond what this node itself justified. A peer's
+        // claim may not outrun local evidence, which is what let one peer push a
+        // node onto a minority branch that then refused the majority chain.
+        if (net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(epoch)) {
+            Checkpoint justified = getJustifiedCheckpoint(store);
+            if (justified != null && justified.epoch > 0 && epoch > justified.epoch) {
+                log.warn("anchor adoption refused: epoch {} is above the locally justified {}",
+                        epoch, justified.epoch);
+                return false;
+            }
+        }
         Checkpoint boundary = ensureCheckpoint(epoch, store);
         if (boundary == null || boundary.blockHash == null || !boundary.blockHash.equals(blockHash)) {
             log.debug("anchor adoption refused: advertised {} != chain-derived boundary {}",
