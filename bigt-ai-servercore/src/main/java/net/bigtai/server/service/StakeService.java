@@ -440,6 +440,73 @@ public class StakeService {
         }
     }
 
+    // ---- slash ledger (phase-3 evaluation point) -------------------------
+
+    /**
+     * pos_state service holding, per validator, the CHAINLENGTH at which its
+     * slash was applied (the slashing block's parent reward chainlength).
+     *
+     * <p>This is the storage seed for {@code plan/l0-consensus-redesign.md}'s
+     * evaluation point: "slashed" must be answerable for the state at a block's
+     * parent, not only for "now". Without a chainlength, a syncing node that
+     * already applied a later slash rejects a historical EXIT the mesh confirmed
+     * (C9), and every node's answer depends on how far it has replayed.
+     */
+    public static final String SLASH_LEDGER_SERVICE = "posslash";
+
+    /** The chainlength a block is evaluated against: its parent's reward chainlength. */
+    public static long evaluationChainlength(Block block, BlockStoreInterface store) {
+        try {
+            Sha256Hash prev = new net.bigtai.core.RewardInfo()
+                    .parseChecked(block.getTransactions().get(0).getData()).getPrevRewardHash();
+            return store.getRewardChainLength(prev);
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
+    /** Record the EARLIEST chainlength at which {@code pubkey} was slashed. */
+    public static void recordSlashAt(byte[] pubkey, long chainlength, BlockStoreInterface store) {
+        if (pubkey == null || chainlength < 0) {
+            return;
+        }
+        try {
+            String key = Utils.HEX.encode(pubkey);
+            byte[] existing = store.getPosState(SLASH_LEDGER_SERVICE, key);
+            if (existing != null) {
+                long prev = Long.parseLong(new String(existing, java.nio.charset.StandardCharsets.UTF_8).trim());
+                if (prev <= chainlength) {
+                    return;
+                }
+            }
+            store.savePosState(SLASH_LEDGER_SERVICE, key,
+                    Long.toString(chainlength).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.debug("slash ledger write failed for {}: {}", Utils.HEX.encode(pubkey), e.getMessage());
+        }
+    }
+
+    /**
+     * True when {@code pubkey} was slashed at or before {@code chainlength} —
+     * the decision's predicate: a verdict is a function of the chain position
+     * being evaluated, never of how far this node has replayed. A validator with
+     * no ledger row is never slashed as of any position.
+     */
+    public static boolean isSlashedAsOf(byte[] pubkey, long chainlength, BlockStoreInterface store) {
+        if (pubkey == null || chainlength < 0) {
+            return false;
+        }
+        try {
+            byte[] v = store.getPosState(SLASH_LEDGER_SERVICE, Utils.HEX.encode(pubkey));
+            if (v == null) {
+                return false;
+            }
+            return Long.parseLong(new String(v, java.nio.charset.StandardCharsets.UTF_8).trim()) <= chainlength;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public static byte[] expectedProposerPubkey(long slot, BlockStoreInterface store, long slotsPerEpoch)
             throws Exception {
         List<StakeRecord> validators = SlotService.selectionValidators(slot, store, slotsPerEpoch);
@@ -707,6 +774,7 @@ public class StakeService {
             }
             BigInteger penalty = slashingPenalty(stake, block, store);
             store.updateStakeSlashing(proposer, -1L);
+            recordSlashAt(proposer, evaluationChainlength(block, store), store);
             confiscateBond(proposer, stake, store);
             mintSlashingRefund(block, proposer, stake, penalty, store);
             mintWhistleblowerReward(block, data, penalty, store);
@@ -734,6 +802,7 @@ public class StakeService {
         }
         BigInteger penalty = slashingPenalty(stake, block, store);
         store.updateStakeSlashing(pubkey, -1L);
+        recordSlashAt(pubkey, evaluationChainlength(block, store), store);
         confiscateBond(pubkey, stake, store);
         mintSlashingRefund(block, pubkey, stake, penalty, store);
         mintWhistleblowerReward(block, data, penalty, store);

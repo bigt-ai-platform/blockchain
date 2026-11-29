@@ -12,6 +12,37 @@ height agreed by the whole mesh before it is deployed. The existing
 mechanism; this note assumes it stays opt-in per phase, not one flag for all
 nine.
 
+## 0a. Decision: the evaluation point
+
+**Decided (2026-11-29): option A.** A block's validity, and the state it
+applies, are evaluated against the chain state at its **parent reward
+chainlength**. The confirmed tip is a liveness hint only — sync, peer hints,
+anchor selection — and may never change a validity verdict. When the parent's
+state is not materialisable, the answer is **defer (retryable)**, never "use the
+local tip".
+
+Rationale: the two rejected alternatives both make a verdict node-local. "Now"
+(the current code: `checkExitSolidity`'s `!dep.isSlashed()`,
+`getActiveStakeDeposits(currentChainEpoch(..))`, `slashingPenalty`'s local slash
+count) makes the same block valid on one node and invalid on another, and makes
+a verdict change as the node replays. "Confirmed tip" is the same bug with a
+different name and hides it behind reorg logic.
+
+Implemented so far:
+
+- `StakeService.evaluationChainlength(block, store)` — the single definition of
+  "the chain position this block is evaluated against" (parent reward
+  chainlength).
+- `StakeService.recordSlashAt` / `isSlashedAsOf` — the slash ledger
+  (`pos_state` service `posslash`): the earliest slash chainlength per validator,
+  written where a slash is applied. `isSlashedAsOf(pubkey, L)` is the predicate
+  the phase-3 checks will use; `SlashLedgerTest` pins that a slash does not apply
+  before its own position and that application order does not matter.
+
+Still to do under this decision: the consumers (EXIT validity, C9), the
+`applyConfirmed`/`applyUnconfirmed` pair (C1) with per-block deltas keyed by
+block hash, and the deferral classification on the validation path.
+
 ## 0. Implementation progress
 
 | Item | Status (2026-11-29) |
