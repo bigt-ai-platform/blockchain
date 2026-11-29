@@ -401,16 +401,41 @@ public class SlotService {
      */
     public static void snapshotValidatorsForEpoch(long epoch, BlockStoreInterface store, long slotsPerEpoch)
             throws BlockStoreException {
+        snapshotValidatorsForEpoch(epoch, null, store, slotsPerEpoch);
+    }
+
+    /** pos_state key of the boundary-keyed snapshot (C7). */
+    public static String boundarySnapshotKey(long epoch, Sha256Hash boundaryBeacon) {
+        return "validators_" + epoch + "_" + boundaryBeacon;
+    }
+
+    /**
+     * C7: freeze the validator set for {@code epoch}, keyed by the beacon that
+     * confirmed the boundary crossing.
+     *
+     * <p>When the election epoch is active the set is derived from the chain AS
+     * OF that epoch ({@code getActiveStakeDeposits(epoch)}), not from "the epoch
+     * this node has reached" — the old input made two nodes at different
+     * confirmation heights freeze different sets for the same epoch.
+     *
+     * <p>The legacy {@code validators_<epoch>} row is still written (readers that
+     * have no ancestry yet use it); the boundary-keyed row is the one the
+     * ancestry-bound read path will prefer.
+     */
+    public static void snapshotValidatorsForEpoch(long epoch, Sha256Hash boundaryBeacon,
+            BlockStoreInterface store, long slotsPerEpoch) throws BlockStoreException {
         if (epoch < 0) {
             return;
         }
+        // Activation-delay aware: only validators whose activation epoch has been
+        // reached by the DERIVATION POINT are frozen into the snapshot, so a
+        // deposit still in its delay window can never influence proposer
+        // selection, rewards or justification.
+        boolean gated = L0ConsensusFixGate.activeEpoch(epoch);
+        long selectEpoch = gated ? epoch : SlotService.currentChainEpoch(store, slotsPerEpoch);
+        byte[] encoded = null;
         if (store.getPosState("posvalidators", "validators_" + epoch) == null) {
-            // Activation-delay aware: only validators whose activation epoch the
-            // CURRENT CHAIN epoch has reached are frozen into the snapshot, so a
-            // deposit still in its delay window can never influence proposer
-            // selection, rewards or justification.
-            List<StakeRecord> active = store
-                    .getActiveStakeDeposits(SlotService.currentChainEpoch(store, slotsPerEpoch));
+            List<StakeRecord> active = store.getActiveStakeDeposits(selectEpoch);
             // Never freeze an EMPTY set: with no fallback the epoch two epochs
             // later would have no proposer for any slot, no beacons would
             // confirm, no new snapshot would be written — an unrecoverable halt.
@@ -424,9 +449,33 @@ public class SlotService {
                 }
                 sb.append(Utils.HEX.encode(v.getPubkey())).append(':').append(v.getAmount().longValue());
             }
-            store.savePosState("posvalidators", "validators_" + epoch,
-                    sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            encoded = sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            store.savePosState("posvalidators", "validators_" + epoch, encoded);
+        } else {
+            encoded = store.getPosState("posvalidators", "validators_" + epoch);
         }
+        if (gated && boundaryBeacon != null && encoded != null) {
+            String key = boundarySnapshotKey(epoch, boundaryBeacon);
+            if (store.getPosState("posvalidators", key) == null) {
+                store.savePosState("posvalidators", key, encoded);
+            }
+        }
+    }
+
+    /**
+     * C7: drop the snapshots frozen for {@code epoch} when its boundary beacon is
+     * unconfirmed by a reorg. Without this a snapshot taken on a losing branch
+     * permanently changes this node's expected proposers.
+     */
+    public static void deleteValidatorSnapshot(long epoch, Sha256Hash boundaryBeacon, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (epoch < 0 || !L0ConsensusFixGate.activeEpoch(epoch)) {
+            return;
+        }
+        if (boundaryBeacon != null) {
+            store.deletePosState("posvalidators", boundarySnapshotKey(epoch, boundaryBeacon));
+        }
+        store.deletePosState("posvalidators", "validators_" + epoch);
     }
 
     /** The immutable active-validator snapshot for {@code epoch}, or null if not yet written. */

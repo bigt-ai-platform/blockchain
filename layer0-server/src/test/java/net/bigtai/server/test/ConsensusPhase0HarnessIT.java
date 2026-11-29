@@ -2,6 +2,7 @@ package net.bigtai.server.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -22,7 +23,9 @@ import net.bigtai.core.StakeRecord;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.server.service.RandaoService;
+import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
+import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.server.service.base.ServiceBaseCheck;
 
 /**
@@ -295,5 +298,52 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
                 slotsPerEpoch, store));
         assertEquals(onNodeA, sameBoundary,
                 "C2: blocks above the boundary must not change the slot's seed");
+    }
+
+    /**
+     * C7: the frozen validator set is derived from the epoch itself (so every
+     * node freezes the same set), is keyed by the beacon that confirmed the
+     * boundary crossing, and is reverted when that beacon is unconfirmed.
+     */
+    @Test
+    public void boundarySnapshotIsKeyedByTheCrossingBeaconAndReverted() throws Exception {
+        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
+        try {
+            activateValidators(3);
+            long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+            List<Block> chain = buildConfirmedChain((int) slotsPerEpoch + 2);
+
+            Block crossing = null;
+            for (Block b : chain) {
+                net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.of(b);
+                if (sd != null && sd.getSlot() / slotsPerEpoch == 1) {
+                    crossing = b;
+                    break;
+                }
+            }
+            assertNotNull(crossing, "precondition: the chain crossed into epoch 1");
+
+            byte[] legacy = store.getPosState("posvalidators", "validators_0");
+            assertNotNull(legacy, "the legacy epoch row must exist");
+            byte[] keyed = store.getPosState("posvalidators",
+                    SlotService.boundarySnapshotKey(0, crossing.getHash()));
+            assertNotNull(keyed, "C7: the boundary-keyed row must exist");
+            assertEquals(hex(legacy), hex(keyed), "both rows must carry the same frozen set");
+
+            // Derived from getActiveStakeDeposits(0), not from the node's current
+            // chain epoch: the decoded size must match the epoch's active set.
+            List<StakeRecord> expected = store.getActiveStakeDeposits(0);
+            assertEquals(expected.size(), new String(legacy, StandardCharsets.UTF_8).split(";").length,
+                    "C7: the frozen set must be the active set OF THAT EPOCH");
+
+            SlotService.deleteValidatorSnapshot(0, crossing.getHash(), store);
+            assertNull(store.getPosState("posvalidators", "validators_0"),
+                    "C7: unconfirming the boundary beacon must revert the legacy row");
+            assertNull(store.getPosState("posvalidators",
+                    SlotService.boundarySnapshotKey(0, crossing.getHash())),
+                    "C7: unconfirming the boundary beacon must revert the keyed row");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
+        }
     }
 }

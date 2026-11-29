@@ -658,6 +658,34 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		return POS_STATE_SLOTDATA_MISSING.get();
 	}
 
+	/**
+	 * C7: revert the validator snapshots a reorg takes back. Only the rows this
+	 * branch froze are touched (gated by the same epoch rule as the writer).
+	 */
+	private void deleteValidatorSnapshots(java.util.Collection<BlockWrap> unconfirmed, BlockStoreInterface store) {
+		net.bigtai.server.service.SlotService slotService = slotServiceProvider == null ? null
+				: slotServiceProvider.getIfAvailable();
+		if (slotService == null) {
+			return;
+		}
+		for (BlockWrap bw : unconfirmed) {
+			Block blk = bw.getBlock();
+			if (blk.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+				continue;
+			}
+			net.bigtai.core.SlotData sd = slotDataOf(blk);
+			if (sd == null) {
+				continue;
+			}
+			long boundaryEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 1;
+			try {
+				net.bigtai.server.service.SlotService.deleteValidatorSnapshot(boundaryEpoch, blk.getHash(), store);
+			} catch (Exception e) {
+				logger.debug("Could not delete validator snapshot for {}: {}", blk.getHashAsString(), e.getMessage());
+			}
+		}
+	}
+
 	private void processConfirmedPosState(java.util.Collection<BlockWrap> blocks, BlockStoreInterface store)
 			throws BlockStoreException {
 		net.bigtai.server.service.SlotService slotService = slotServiceProvider == null ? null
@@ -702,7 +730,10 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			}
 			if (sd != null) {
 				long boundaryEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 1;
-				slotService.snapshotValidatorsForEpoch(boundaryEpoch, store,
+				// C7: key the frozen set by the beacon that confirmed the
+				// boundary crossing, so a reorg can delete exactly this branch's
+				// snapshot instead of leaving a losing branch's set in force.
+				slotService.snapshotValidatorsForEpoch(boundaryEpoch, blk.getHash(), store,
 						networkParameters.getSlotsPerEpoch());
 				POS_STATE_SNAPSHOTS.incrementAndGet();
 			} else if (beaconChainlength > 0) {
@@ -1424,6 +1455,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			}
 		}
 		unconfirmBlocksSorted(store, blocksToRemoveBlocks, new HashSet<>());
+		deleteValidatorSnapshots(blocksToRemoveBlocks, store);
 		// Dropped by reorg: mark transactions as DROPPED and put them back into
 		// the mempool so they retry on the winner chain. Status writes use the
 		// same store/connection as the reorg to avoid cross-connection lock
