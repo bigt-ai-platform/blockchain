@@ -42,6 +42,7 @@ import java.util.Map;
 
 import net.bigtai.core.AttestationData;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeBond;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.Token;
@@ -3217,6 +3218,165 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			throw new BlockStoreException(e);
 		}
 		return null;
+	}
+
+	@Override
+	public void replaceStoredBlockBytes(Block block) throws BlockStoreException {
+		if (block == null) {
+			return;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"UPDATE blocks SET block = ? WHERE hash = ? AND solid < 0 AND block IS DISTINCT FROM ?")) {
+			byte[] raw = block.unsafeBitcoinSerialize();
+			s.setBytes(1, raw);
+			s.setBytes(2, block.getHash().getBytes());
+			s.setBytes(3, raw);
+			if (s.executeUpdate() > 0) {
+				log.info("P5: replaced unvalidated stored bytes of block {}", block.getHashAsString());
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	// ---- C6: bonded outputs as a set -------------------------------------
+
+	@Override
+	public void saveStakeBond(StakeBond bond) throws BlockStoreException {
+		if (bond == null || bond.getBlockHash() == null || bond.getTxHash() == null
+				|| bond.getPubkey() == null || bond.getAmount() == null) {
+			return;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"INSERT INTO stake_bonds (blockhash, txhash, outputindex, pubkey, amount, activated_epoch) "
+						+ "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (blockhash, txhash, outputindex) DO NOTHING")) {
+			s.setBytes(1, bond.getBlockHash().getBytes());
+			s.setBytes(2, bond.getTxHash().getBytes());
+			s.setLong(3, bond.getOutputIndex());
+			s.setBytes(4, bond.getPubkey());
+			s.setLong(5, bond.getAmount().longValue());
+			s.setLong(6, bond.getActivatedEpoch());
+			if (s.executeUpdate() > 0) {
+				net.bigtai.server.service.base.L0ConsensusFixGate.noteBondRowWritten();
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public List<StakeBond> getStakeBonds(byte[] pubkey) throws BlockStoreException {
+		List<StakeBond> list = new ArrayList<>();
+		try (PreparedStatement s = getConnection().prepareStatement(
+				// Only bonds whose STAKE block is CONFIRMED: shadow-written rows of
+				// a block that never confirms must not set identity, be confiscated,
+				// or keep a validator alive on revert.
+				"SELECT sb.* FROM stake_bonds sb "
+						+ "JOIN blocks b ON b.hash = sb.blockhash AND b.confirmed = TRUE "
+						+ "WHERE sb.pubkey = ? ORDER BY b.height ASC, sb.blockhash ASC, sb.outputindex ASC")) {
+			s.setBytes(1, pubkey);
+			try (ResultSet rs = s.executeQuery()) {
+				while (rs.next()) list.add(setStakeBond(rs));
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+		return list;
+	}
+
+	@Override
+	public List<StakeBond> getStakeBondsByBlock(Sha256Hash blockHash) throws BlockStoreException {
+		List<StakeBond> list = new ArrayList<>();
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"SELECT * FROM stake_bonds WHERE blockhash = ? ORDER BY outputindex ASC")) {
+			s.setBytes(1, blockHash.getBytes());
+			try (ResultSet rs = s.executeQuery()) {
+				while (rs.next()) list.add(setStakeBond(rs));
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+		return list;
+	}
+
+	@Override
+	public StakeBond getStakeBondByOutput(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
+			throws BlockStoreException {
+		if (blockHash == null || txHash == null) {
+			return null;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"SELECT * FROM stake_bonds WHERE blockhash = ? AND txhash = ? AND outputindex = ? LIMIT 1")) {
+			s.setBytes(1, blockHash.getBytes());
+			s.setBytes(2, txHash.getBytes());
+			s.setLong(3, outputIndex);
+			try (ResultSet rs = s.executeQuery()) {
+				if (rs.next()) return setStakeBond(rs);
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+		return null;
+	}
+
+	@Override
+	public void deleteStakeBondsByBlock(Sha256Hash blockHash) throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"DELETE FROM stake_bonds WHERE blockhash = ?")) {
+			s.setBytes(1, blockHash.getBytes());
+			int removed = s.executeUpdate();
+			for (int i = 0; i < removed; i++) {
+				net.bigtai.server.service.base.L0ConsensusFixGate.noteBondRowReverted();
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void deleteStakeBondsByPubkey(byte[] pubkey) throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement("DELETE FROM stake_bonds WHERE pubkey = ?")) {
+			s.setBytes(1, pubkey);
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public List<Block> getStakeBlocksAbove(long afterHeight, int limit) throws BlockStoreException {
+		List<Block> list = new ArrayList<>();
+		try (PreparedStatement s = getConnection().prepareStatement(
+				// Confirmed and validated only: an unconfirmed or invalid (solid < 2)
+				// STAKE block is gossip, not a bond — seeding it would let anyone
+				// plant guarded outputs on this node.
+				"SELECT block FROM blocks WHERE blocktype = ? AND height > ? AND confirmed = TRUE AND solid = 2 "
+						+ "ORDER BY height ASC LIMIT ?")) {
+			s.setString(1, net.bigtai.core.BlockType.BLOCKTYPE_STAKE.name());
+			s.setLong(2, afterHeight);
+			s.setInt(3, limit);
+			try (ResultSet rs = s.executeQuery()) {
+				while (rs.next()) {
+					Block b = parseStoredBlock(rs);
+					if (b != null) list.add(b);
+				}
+			}
+		} catch (SQLException | java.io.IOException e) {
+			throw new BlockStoreException(e);
+		}
+		return list;
+	}
+
+	/** Maps a {@code stake_bonds} row (optionally joined to {@code blocks}). */
+	private StakeBond setStakeBond(ResultSet rs) throws SQLException {
+		StakeBond bond = new StakeBond();
+		bond.setBlockHash(Sha256Hash.wrap(rs.getBytes("blockhash")));
+		bond.setTxHash(Sha256Hash.wrap(rs.getBytes("txhash")));
+		bond.setOutputIndex(rs.getLong("outputindex"));
+		bond.setPubkey(rs.getBytes("pubkey"));
+		bond.setAmount(java.math.BigInteger.valueOf(rs.getLong("amount")));
+		bond.setActivatedEpoch(rs.getLong("activated_epoch"));
+		return bond;
 	}
 
 	@Override

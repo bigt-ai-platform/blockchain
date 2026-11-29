@@ -315,6 +315,24 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
     		+ "    CONSTRAINT stake_deposits_unique UNIQUE (pubkey_md5)\n"
     		+ ")";
 
+    /**
+     * C6: one row per bonded output. Additive table: {@code stake_deposits}
+     * stays the aggregate a validator is selected by, so a rollback (drop this
+     * table) restores the legacy read paths without a destructive ALTER.
+     */
+    private static final String CREATE_STAKE_BONDS_TABLE = "CREATE TABLE IF NOT EXISTS stake_bonds (\n"
+            + "    blockhash BYTEA NOT NULL,\n"
+            + "    txhash BYTEA NOT NULL,\n"
+            + "    outputindex bigint NOT NULL,\n"
+            + "    pubkey BYTEA NOT NULL,\n"
+            + "    amount bigint NOT NULL,\n"
+            + "    activated_epoch bigint NOT NULL DEFAULT -1,\n"
+            + "    PRIMARY KEY (blockhash, txhash, outputindex)\n"
+            + ")";
+
+    private static final String CREATE_STAKE_BONDS_PUBKEY_INDEX =
+            "CREATE INDEX IF NOT EXISTS stake_bonds_pubkey_idx ON stake_bonds (pubkey)";
+
     private static final String CREATE_BATCHBLOCK_TABLE = "CREATE TABLE batchblock (\n"
     		+ "    hash BYTEA NOT NULL,\n"
     		+ "    block BYTEA NOT NULL,\n"
@@ -490,6 +508,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add(CREATE_PAYMULTISIGNADDRESS_TABLE);
         sqlStatements.add(CREATE_ORDER_CANCEL_TABLE);
         sqlStatements.add(CREATE_STAKE_DEPOSITS_TABLE);
+        sqlStatements.add(CREATE_STAKE_BONDS_TABLE);
+        sqlStatements.add(CREATE_STAKE_BONDS_PUBKEY_INDEX);
         sqlStatements.add(CREATE_ATTESTATION_VOTES_TABLE);
         sqlStatements.add(CREATE_POS_STATE_TABLE);
         sqlStatements.add(CREATE_BATCHBLOCK_TABLE);
@@ -554,8 +574,23 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         ensureOutputsUniqueIndex();
         ensureAdditiveColumns();
         ensureMoneyColumns();
+        // C6: additive table, so it must also be created on an EXISTING database.
+        // getCreateTablesSQL() only runs when `settings` is absent.
+        ensureStakeBondsTable();
 
      }
+
+    /**
+     * C6: create the additive {@code stake_bonds} table on an existing database.
+     * Idempotent (IF NOT EXISTS) so a half-applied migration simply retries on
+     * the next open, like every other {@code ensure*} probe.
+     */
+    protected void ensureStakeBondsTable() throws BlockStoreException, SQLException {
+        List<String> sqlStatements = new ArrayList<String>();
+        sqlStatements.add(CREATE_STAKE_BONDS_TABLE);
+        sqlStatements.add(CREATE_STAKE_BONDS_PUBKEY_INDEX);
+        updateTables(sqlStatements);
+    }
 
     /**
      * Additive-column migrations for a database created by an earlier release.

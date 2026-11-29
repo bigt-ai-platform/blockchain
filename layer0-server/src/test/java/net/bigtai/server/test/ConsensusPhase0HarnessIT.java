@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -723,6 +724,411 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         } finally {
             System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
+    }
+
+    /**
+     * C6 acceptance: a bond is an OUTPUT, not a scalar.
+     *
+     * <p>
+     * The defect: a top-up called {@code updateStakeDepositAmount} with the
+     * TOP-UP block's hash, overwriting the row's identity — so the ORIGINAL
+     * deposit output stopped being matched by the spend guard, and reverting a
+     * top-up (which finds rows by that column) deactivated the whole validator.
+     *
+     * <p>
+     * Deposit A, top up B, then: both outputs are bonded, the aggregate is A+B,
+     * the aggregate's identity is still A, reverting B keeps the validator at A,
+     * and reverting A deactivates it.
+     */
+    @Test
+    public void aTopUpAddsABondInsteadOfUnbondingTheOriginalDeposit() throws Exception {
+        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
+        try {
+            List<Block> chain = buildConfirmedChain(2);
+            PQKey validator = PQKey.createNew();
+
+            // Bonds count only once their STAKE block is confirmed (that is when
+            // C1b applies them), so the fixture confirms before applying.
+            Block deposit = stakeBlock(chain.get(0), validator, StakeService.MIN_STAKE.longValue());
+            confirmStored(deposit, 1);
+            stakeService.applyStakeBlock(deposit, store);
+            StakeRecord afterDeposit = store.getStakeDeposit(validator.getPubKey());
+            assertNotNull(afterDeposit, "the deposit must create the aggregate row");
+            assertEquals(0, afterDeposit.getAmount().compareTo(StakeService.MIN_STAKE));
+
+            Block topUp = stakeBlock(chain.get(1), validator, StakeService.MIN_STAKE.longValue());
+            confirmStored(topUp, 2);
+            stakeService.applyStakeBlock(topUp, store);
+
+            List<net.bigtai.core.StakeBond> bonds = store.getStakeBonds(validator.getPubKey());
+            assertEquals(2, bonds.size(), "a top-up ADDS a bond; it must not replace the original");
+            assertNotNull(store.getStakeBondByOutput(deposit.getHash(),
+                    deposit.getTransactions().get(0).getHash(), 0),
+                    "the ORIGINAL deposit output must stay bonded after a top-up");
+            assertNotNull(store.getStakeBondByOutput(topUp.getHash(),
+                    topUp.getTransactions().get(0).getHash(), 0));
+
+            // C6 spend guard: the ORIGINAL output is refused, and the decision is
+            // derived from the bond row (so it survives pruning of the block).
+            long slots = networkParameters.getSlotsPerEpoch();
+            Sha256Hash depositTx = deposit.getTransactions().get(0).getHash();
+            assertTrue(StakeService.isGuardedBondOutput(deposit.getHash(), depositTx, 0, store, slots),
+                    "the original deposit output must be guarded after a top-up");
+            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "100000");
+            assertFalse(StakeService.isGuardedBondOutput(deposit.getHash(), depositTx, 0, store, slots),
+                    "below the activation the legacy rule applies to that output");
+            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
+
+            StakeRecord afterTopUp = store.getStakeDeposit(validator.getPubKey());
+            assertEquals(0, afterTopUp.getAmount().compareTo(StakeService.MIN_STAKE.multiply(BigInteger.TWO)),
+                    "the aggregate is the SUM of the bond set");
+            assertEquals(deposit.getHash(), afterTopUp.getBlockHash(),
+                    "the aggregate keeps the EARLIEST bond's identity");
+
+            // Re-applying the older deposit is idempotent (the legacy idempotency
+            // check compared the overwritten column and double-added).
+            stakeService.applyStakeBlock(deposit, store);
+            assertEquals(0, store.getStakeDeposit(validator.getPubKey()).getAmount()
+                    .compareTo(StakeService.MIN_STAKE.multiply(BigInteger.TWO)),
+                    "re-applying a bond must not add its amount twice");
+
+            // Reverting the TOP-UP must keep the validator: the legacy path
+            // deactivated it because the aggregate's blockhash named the top-up.
+            // The live unwind unconfirms first, then reverts (ServiceVerifyReward).
+            store.updateBlockEvaluationConfirmed(topUp.getHash(), false);
+            stakeService.revertStakeBlock(topUp, store);
+            assertEquals(1, store.getStakeBonds(validator.getPubKey()).size());
+            StakeRecord afterTopUpRevert = store.getStakeDeposit(validator.getPubKey());
+            assertTrue(afterTopUpRevert.getActivatedEpoch() >= 0,
+                    "reverting a top-up must not unbond the validator");
+            assertEquals(0, afterTopUpRevert.getAmount().compareTo(StakeService.MIN_STAKE));
+
+            // Reverting the original deposit is the last bond: deactivate.
+            store.updateBlockEvaluationConfirmed(deposit.getHash(), false);
+            stakeService.revertStakeBlock(deposit, store);
+            assertEquals(0, store.getStakeBonds(validator.getPubKey()).size());
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).getActivatedEpoch() < 0,
+                    "the validator is deactivated only when its LAST bond is reverted");
+            assertFalse(StakeService.isGuardedBondOutput(deposit.getHash(), depositTx, 0, store, slots),
+                    "a released bond must not stay guarded");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
+        }
+    }
+
+    /**
+     * F1 regression, end to end: gate B must open at a NON-ZERO chain epoch
+     * through the confirm vehicle. The earlier implementation derived a
+     * non-beacon block's position from its own tx 0, got {@code -1} for every
+     * STAKE/SLASHING/EXIT block, and therefore behaved exactly like epoch 0 —
+     * invisible to every fixture that activated at epoch 0.
+     */
+    @Test
+    public void gateBOpensAtANonZeroEpochThroughTheConfirmVehicle() throws Exception {
+        List<Block> chain = buildConfirmedChain(34);
+        Block parent = chain.get(chain.size() - 1);
+        long parentChainlength = store.getRewardChainLength(parent.getHash());
+        long slots = networkParameters.getSlotsPerEpoch();
+        long epoch = parentChainlength / slots;
+        assertTrue(epoch >= 1, "precondition: the parent beacon is past the first chain epoch");
+
+        PQKey validator = PQKey.createNew();
+        Block stake = stakeBlock(parent, validator, StakeService.MIN_STAKE.longValue());
+        confirmStored(stake, parentChainlength + 1);
+        net.bigtai.server.core.BlockWrap wrap = new net.bigtai.server.core.BlockWrap(stake,
+                store.getBlockEvaluationsByhashs(stake.getHash()), networkParameters);
+        try {
+            // One epoch above the block's own: still the legacy path.
+            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, String.valueOf(epoch + 1));
+            net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeService, List.of(wrap), epoch,
+                    slots, -1L, null, store);
+            assertEquals(0, store.getStakeBonds(validator.getPubKey()).size(),
+                    "above the activation epoch the block must be left to the legacy path");
+            assertNull(store.getStakeDeposit(validator.getPubKey()));
+
+            // At the block's own epoch the vehicle applies it.
+            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, String.valueOf(epoch));
+            net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeService, List.of(wrap), epoch,
+                    slots, -1L, null, store);
+            assertEquals(1, store.getStakeBonds(validator.getPubKey()).size(),
+                    "gate B must open at a non-zero epoch");
+            assertNotNull(store.getStakeDeposit(validator.getPubKey()));
+
+            // Re-delivery of the same confirm is a no-op (pos_state/postx marker).
+            net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeService, List.of(wrap), epoch,
+                    slots, -1L, null, store);
+            assertEquals(1, store.getStakeBonds(validator.getPubKey()).size());
+
+            // And the unwind reverts exactly that. The live order is unconfirm
+            // THEN revert (ServiceVerifyReward.unconfirmBlocks), and a block that
+            // is still confirmed must never be reverted.
+            store.updateBlockEvaluationConfirmed(stake.getHash(), false);
+            net.bigtai.server.service.PosTransitionService.applyUnconfirmed(stakeService, List.of(wrap), slots,
+                    store);
+            assertEquals(0, store.getStakeBonds(validator.getPubKey()).size());
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).getActivatedEpoch() < 0);
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
+        }
+    }
+
+    /**
+     * C1b/C6: bond release now runs on the LIVE confirm path (it was only
+     * reachable from the dead {@code confirmDo} plus an HTTP endpoint), and is
+     * bounded by finality so no reachable reorg can undo the deletion.
+     */
+    @Test
+    public void bondReleaseRunsOnTheLiveConfirmPathAndRespectsTheFinalityBound() throws Exception {
+        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
+        try {
+            List<Block> chain = buildConfirmedChain(2);
+            long slots = networkParameters.getSlotsPerEpoch();
+            PQKey validator = PQKey.createNew();
+            Block stake = stakeBlock(chain.get(0), validator, StakeService.MIN_STAKE.longValue());
+            confirmStored(stake, 1);
+            stakeService.applyStakeBlock(stake, store);
+            assertEquals(1, store.getStakeBonds(validator.getPubKey()).size());
+
+            // A due withdrawal, but no finalized checkpoint is known: the bound
+            // refuses to release, because no unwind could restore it.
+            store.updateStakeExit(validator.getPubKey(), 0);
+            net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeService,
+                    new ArrayList<>(), 1, slots, -1L, null, store);
+            assertNotNull(store.getStakeDeposit(validator.getPubKey()),
+                    "no finalized epoch -> no release this batch");
+            assertEquals(1, store.getStakeBonds(validator.getPubKey()).size());
+
+            // Finality has reached the withdrawable epoch: release on the live path.
+            net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeService,
+                    new ArrayList<>(), 1, slots, 1L, null, store);
+            assertNull(store.getStakeDeposit(validator.getPubKey()),
+                    "the bond is released on the live confirm path");
+            assertEquals(0, store.getStakeBonds(validator.getPubKey()).size(),
+                    "the bond set goes with the record");
+            assertFalse(StakeService.isGuardedBondOutput(stake.getHash(),
+                    stake.getTransactions().get(0).getHash(), 0, store, slots),
+                    "a released bond is spendable again");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
+        }
+    }
+
+    /** Stores {@code block} and marks it confirmed at {@code height} (ordering key for bonds). */
+    private void confirmStored(Block block, long height) throws Exception {
+        block.setHeight(height);
+        store.put(block);
+        store.updateBlockEvaluationConfirmed(block.getHash(), true);
+        // Confirmation stamps the confirming beacon's chainlength on the block.
+        store.updateBlockEvaluationChainlength(block.getHash(), height);
+    }
+
+    /**
+     * C5 acceptance: one offence, one applying container, across reorgs.
+     *
+     * <p>
+     * Two containers carry the SAME evidence (pair written in opposite order).
+     * The first confirmed one applies; the second is a no-op. Reverting the
+     * no-op must NOT un-slash (the defect: every confirmed container was
+     * revertible in full). Reverting the applying one while the other is still
+     * confirmed promotes it; reverting that one too finally un-slashes.
+     */
+    @Test
+    public void duplicateSlashingContainersApplyOnceAndRevertExactly() throws Exception {
+        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
+        try {
+            List<Block> chain = buildConfirmedChain(2);
+            PQKey validator = PQKey.createNew();
+            store.saveStakeDeposit(new StakeRecord(validator.getPubKey(), StakeService.MIN_STAKE,
+                    validator.getPubKeyHash()));
+            stakeService.activateValidator(validator.getPubKey(), 0, store);
+
+            net.bigtai.core.AttestationData a1 = signedAttestation(validator, "head-a");
+            net.bigtai.core.AttestationData a2 = signedAttestation(validator, "head-b");
+            Block first = slashingBlock(chain.get(1), a1, a2);
+            Block second = slashingBlock(chain.get(1), a2, a1);
+            assertNotEquals(first.getHash(), second.getHash(), "precondition: two distinct containers");
+
+            confirmStored(first, 5);
+            stakeService.applySlashingBlock(first, store);
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(), "first container applies");
+
+            long dupBefore = L0ConsensusFixGate.duplicateSlashSkipped();
+            confirmStored(second, 6);
+            stakeService.applySlashingBlock(second, store);
+            assertEquals(dupBefore + 1, L0ConsensusFixGate.duplicateSlashSkipped(),
+                    "the second container of the same evidence is a deterministic no-op");
+
+            // A DIFFERENT offence against the already-slashed validator is also a
+            // no-op, and its evidence has no other container to promote — so if
+            // its revert undid anything, nothing would put the slash back.
+            net.bigtai.core.AttestationData a3 = signedAttestation(validator, "head-c");
+            Block otherOffence = slashingBlock(chain.get(1), a1, a3);
+            confirmStored(otherOffence, 7);
+            stakeService.applySlashingBlock(otherOffence, store);
+            store.updateBlockEvaluationConfirmed(otherOffence.getHash(), false);
+            stakeService.revertSlashingBlock(otherOffence, store);
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
+                    "reverting a container that applied nothing must not un-slash the validator");
+
+            // Revert the NO-OP container: nothing it applied, nothing to undo.
+            store.updateBlockEvaluationConfirmed(second.getHash(), false);
+            stakeService.revertSlashingBlock(second, store);
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
+                    "reverting a duplicate must not un-slash while the applying container is confirmed");
+
+            // Re-confirm the duplicate, then revert the APPLYING container: the
+            // still-confirmed duplicate takes over.
+            confirmStored(second, 6);
+            stakeService.applySlashingBlock(second, store);
+            store.updateBlockEvaluationConfirmed(first.getHash(), false);
+            stakeService.revertSlashingBlock(first, store);
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
+                    "the next confirmed container of the same evidence is promoted");
+
+            // Now the only container goes: the slash is gone.
+            store.updateBlockEvaluationConfirmed(second.getHash(), false);
+            stakeService.revertSlashingBlock(second, store);
+            assertFalse(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
+                    "with no confirmed container left, the slash is reverted");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
+        }
+    }
+
+    /**
+     * C5/C1b: reverting the applying container promotes a confirmed container
+     * carrying a DIFFERENT offence against the same validator.
+     *
+     * <p>
+     * The per-evidence index cannot find that container, so without the
+     * validator-keyed index the slash was lost on a reorg even though another
+     * confirmed block had already proven a slashable offence.
+     */
+    @Test
+    public void revertingTheAppliedContainerPromotesAConfirmedDifferentOffence() throws Exception {
+        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
+        try {
+            List<Block> chain = buildConfirmedChain(2);
+            PQKey validator = PQKey.createNew();
+            store.saveStakeDeposit(new StakeRecord(validator.getPubKey(), StakeService.MIN_STAKE,
+                    validator.getPubKeyHash()));
+            stakeService.activateValidator(validator.getPubKey(), 0, store);
+
+            net.bigtai.core.AttestationData a1 = signedAttestation(validator, "head-a");
+            net.bigtai.core.AttestationData a2 = signedAttestation(validator, "head-b");
+            net.bigtai.core.AttestationData a3 = signedAttestation(validator, "head-c");
+            Block first = slashingBlock(chain.get(1), a1, a2);
+            Block different = slashingBlock(chain.get(1), a1, a3);
+
+            confirmStored(first, 5);
+            stakeService.applySlashingBlock(first, store);
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed());
+
+            // Different offence: confirmed, but a no-op because the validator is
+            // already slashed. Its candidate is recorded per validator.
+            confirmStored(different, 6);
+            stakeService.applySlashingBlock(different, store);
+
+            // Revert the applying container: the different (still confirmed)
+            // offence takes over, in (chainlength, hash) order.
+            store.updateBlockEvaluationConfirmed(first.getHash(), false);
+            stakeService.revertSlashingBlock(first, store);
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
+                    "a confirmed different offence must take over the reverted slash");
+
+            // It is now the applying container, so reverting it does un-slash.
+            store.updateBlockEvaluationConfirmed(different.getHash(), false);
+            stakeService.revertSlashingBlock(different, store);
+            assertFalse(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
+                    "with no confirmed offence left, the validator is un-slashed");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
+        }
+    }
+
+    private net.bigtai.core.AttestationData signedAttestation(PQKey key, String head) {
+        long slots = networkParameters.getSlotsPerEpoch();
+        net.bigtai.core.AttestationData a = new net.bigtai.core.AttestationData();
+        a.setValidatorPubkey(key.getPubKey());
+        a.setSlot(net.bigtai.core.AttestationData.assignedSlot(key.getPubKey(), 0, slots));
+        a.setEpoch(0);
+        a.setSourceEpoch(0);
+        a.setTargetEpoch(0);
+        a.setBeaconBlockHash(Sha256Hash.of(head.getBytes(StandardCharsets.UTF_8)));
+        a.setSignature(key.sign(a.getMessageHash()).serialize());
+        return a;
+    }
+
+    private Block slashingBlock(Block parent, net.bigtai.core.AttestationData first,
+            net.bigtai.core.AttestationData second) throws Exception {
+        Block block = Block.createBlock(networkParameters, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_SLASHING);
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName(StakeService.SLASHING_DATA_CLASS);
+        java.util.Map<String, Object> data = new java.util.HashMap<>();
+        data.put("attestation1", first);
+        data.put("attestation2", second);
+        tx.setData(net.bigtai.utils.Json.jsonmapper().writeValueAsBytes(data));
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
+    }
+
+    /**
+     * Gate-B position regression: STAKE/SLASHING/EXIT blocks carry no
+     * RewardInfo, so the gate must read the PARENT's reward chainlength.
+     * The original implementation parsed the block's OWN tx 0 and got -1 for
+     * every such block, which made the gate unreachable at any epoch above 0.
+     */
+    @Test
+    public void stateTransitionGateUsesTheParentPositionOfANonBeaconBlock() throws Exception {
+        List<Block> chain = buildConfirmedChain(3);
+        PQKey validator = PQKey.createNew();
+        Block parent = chain.get(2);
+        Block stake = stakeBlock(parent, validator, StakeService.MIN_STAKE.longValue());
+
+        long parentChainlength = store.getRewardChainLength(parent.getHash());
+        assertTrue(parentChainlength > 0, "precondition: the parent beacon has a reward chainlength");
+        assertEquals(-1L, StakeService.evaluationChainlength(stake, store),
+                "the beacon-only expression cannot position a STAKE block (the original defect)");
+        assertEquals(parentChainlength, StakeService.chainPositionOf(stake, store),
+                "the gate position is the parent beacon's reward chainlength");
+
+        // Activation ABOVE the block's epoch keeps it on the legacy path; at or
+        // below it switches. With the -1 bug both answers were the same.
+        long slots = networkParameters.getSlotsPerEpoch();
+        long blockEpoch = parentChainlength / slots;
+        try {
+            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, String.valueOf(blockEpoch + 1));
+            assertFalse(StakeService.stateTransitionActiveEpoch(stake, store, slots));
+            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, String.valueOf(blockEpoch));
+            assertTrue(StakeService.stateTransitionActiveEpoch(stake, store, slots));
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
+        }
+    }
+
+    /** A chain-shaped STAKE block carrying one bonded BIG output (no fee input). */
+    private Block stakeBlock(Block parent, PQKey depositor, long amount) throws Exception {
+        Block block = Block.createBlock(networkParameters, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_STAKE);
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName(StakeService.STAKE_DATA_CLASS);
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.io.DataOutputStream out = new java.io.DataOutputStream(bytes)) {
+            byte[] pubkey = depositor.getPubKey();
+            out.writeInt(pubkey.length);
+            out.write(pubkey);
+            byte[] creds = depositor.getPubKeyHash();
+            out.writeInt(creds.length);
+            out.write(creds);
+        }
+        tx.setData(bytes.toByteArray());
+        tx.addOutput(new net.bigtai.core.Coin(BigInteger.valueOf(amount),
+                net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID), depositor);
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
     }
 
     private static boolean hasDeposit(List<StakeRecord> deposits, PQKey key) {

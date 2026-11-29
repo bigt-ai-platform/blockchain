@@ -674,6 +674,19 @@ public abstract class ServiceBase {
 			// If already set, nothing to do here... (read only the small
 			// evaluation row — avoids re-reading + decompressing the whole block)
 			BlockEvaluation storedEval = blockStore.getBlockEvaluationsByhashs(block.getHash());
+			// P5 (height-gated): this copy VALIDATED but the stored copy was marked
+			// INVALID. The block hash does not commit memo/dataSignature/PQ
+			// bundles, so a relay can flip them and keep the hash; the first
+			// stored copy must not be permanent. Only the solid < 0 case pays the
+			// write — the normal first-solidify path does not.
+			if (storedEval != null && storedEval.getSolid() < 0 && L0ConsensusFixGate.active(block)) {
+				blockStore.replaceStoredBlockBytes(block);
+				// The cached block is the old (invalid) copy; drop it so readers
+				// see the bytes that were just validated.
+				if (cacheBlockService != null) {
+					cacheBlockService.evictBlock(block, blockStore);
+				}
+			}
 			if (storedEval != null && storedEval.getSolid() == 2) {
 				// EXCEPT when a solid beacon's reward row went missing behind
 				// our back (row archival / pruning while the bytes survived):
@@ -821,6 +834,15 @@ public abstract class ServiceBase {
 				&& s.get(block.getPrevBlockHash()) != null
 				&& s.get(block.getPrevBranchBlockHash()) != null
 				&& allInputsExist(block, s)) {
+			// P4 parity: the forced Success is only correct while the fix is
+			// inactive. With the fix active the block must be re-checked on the
+			// MAIN (transactional) store, which may see a predecessor written
+			// earlier in this batch. Returning Success here bypassed that
+			// re-check entirely — this evaluator runs before the main-thread
+			// branch that contains the gated `checkSolidity`.
+			if (L0ConsensusFixGate.active(block)) {
+				return st;
+			}
 			return SolidityState.getSuccessState();
 		}
 		return st;

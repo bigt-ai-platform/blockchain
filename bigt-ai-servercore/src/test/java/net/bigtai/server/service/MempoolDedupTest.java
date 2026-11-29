@@ -296,8 +296,152 @@ public class MempoolDedupTest {
         field.set(mempool, value);
     }
 
+    /**
+     * M8b: a block admission must be all-or-nothing. The capacity check used to
+     * run per transaction inside the loop, so a block that no longer fit queued
+     * a prefix and threw; the caller dropped the block, leaving the prefix's
+     * outpoint guards claimed and its suffix lost.
+     */
+    @Test
+    public void blockAdmissionRejectsAtomicallyWhenCapacityIsShort() throws Exception {
+        MempoolService mempool = new MempoolService();
+        net.bigtai.server.config.ServerConfiguration configuration = mock(
+                net.bigtai.server.config.ServerConfiguration.class);
+        when(configuration.getMempoolMaxTx()).thenReturn(1);
+        setMempoolField(mempool, "serverConfiguration", configuration);
+
+        Block block = new Block(TestParams.get());
+        block.setBlockType(BlockType.BLOCKTYPE_TRANSFER);
+        block.addTransaction(newTx());
+        Transaction second = newTx();
+        second.setData("second-block-tx".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        block.addTransaction(second);
+
+        assertThrows(VerificationException.MempoolFullException.class,
+                () -> mempool.submit(block),
+                "a block that does not fit must be rejected before any tx is queued");
+        assertEquals(0, mempool.size(), "partial block admission must leave no residue");
+        assertTrue(mempool.getSpentOutpoints().isEmpty());
+    }
+
+    /**
+     * L1: when a drained window spans several blocks and one save fails, only
+     * the failed block's transactions may be re-queued. The siblings are
+     * already persisted; re-queueing them produced twin blocks.
+     */
+    @Test
+    public void partialBatchSaveRequeuesOnlyTheFailedGroup() {
+        RecordingMempool mempool = new RecordingMempool();
+        Transaction savedSibling = newTx();
+        Transaction failed = newTx();
+        savedSibling.setData("saved-sibling".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        failed.setData("failed-group".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        BlockSaveService.PartialBatchException failure = new BlockSaveService.PartialBatchException(
+                new IllegalStateException("save failed"), List.of(failed), 1);
+        BlockSaveService.requeueFailed(mempool, failure, List.of(savedSibling, failed));
+
+        assertEquals(1, mempool.requeued.size());
+        assertEquals(failed.getHash(), mempool.requeued.get(0).getHash());
+        assertEquals(1, BlockSaveService.savedCount(failure, 2));
+    }
+
+    /**
+     * M2b: an inclusion that never confirms must not strand the transaction.
+     * Eviction keeps the outpoint guard on purpose (so a conflicting spend
+     * cannot slip in), which makes the eviction record the only route back into
+     * the pool.
+     */
+    @Test
+    public void evictedTxWhoseBlockNeverConfirmsIsRestored() throws Exception {
+        MempoolService mempool = new MempoolService();
+        Sha256Hash fundingBlock = Sha256Hash.of("m2b-funding-block".getBytes());
+        Sha256Hash fundingTx = Sha256Hash.of("m2b-funding-tx".getBytes());
+        Script script = new Script(new byte[] { 0x51 });
+        Transaction tx = new Transaction(TestParams.get());
+        tx.addInput(fundingBlock, fundingTx, 0, new Script(new byte[] {}));
+        tx.addOutput(new Coin(java.math.BigInteger.valueOf(900),
+                Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)), script);
+        mempool.requeue(List.of(tx));
+        assertEquals(1, mempool.size());
+
+        Block block = new Block(TestParams.get());
+        block.setBlockType(BlockType.BLOCKTYPE_TRANSFER);
+        block.setPrevBlockHash(Sha256Hash.ZERO_HASH);
+        block.setPrevBranchBlockHash(Sha256Hash.ZERO_HASH);
+        block.addTransaction(tx);
+        assertEquals(1, mempool.evictIncluded(block));
+        assertEquals(0, mempool.size());
+        assertFalse(mempool.getSpentOutpoints().isEmpty(), "the guard stays until confirmation");
+
+        UTXO funded = new UTXO(fundingTx, 0,
+                new Coin(java.math.BigInteger.valueOf(1000),
+                        Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)),
+                false, script, "m2b-address", fundingBlock, "", null,
+                NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
+        net.bigtai.core.BlockEvaluation parked = mock(net.bigtai.core.BlockEvaluation.class);
+        when(parked.isConfirmed()).thenReturn(false);
+        when(parked.getChainlength()).thenReturn(0L);
+        BlockStoreInterface store = (BlockStoreInterface) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { BlockStoreInterface.class },
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                    case "getConfirmedBlockForTransaction":
+                        return null;
+                    case "getBlockEvaluationsByhashs":
+                        return parked;
+                    case "getTransactionOutput":
+                        return funded;
+                    case "getStakeDepositByOutput":
+                        return null;
+                    case "getMaxConfirmedReward":
+                        return null;
+                    default:
+                        throw new UnsupportedOperationException(method.getName());
+                    }
+                });
+
+        long now = System.currentTimeMillis() + MempoolService.evictedInclusionLeaseMs() + 1;
+        assertEquals(1, mempool.reconcileEvictedInclusions(store, now),
+                "a tx whose including block never confirms must be re-admitted");
+        assertEquals(1, mempool.size());
+        assertEquals(tx.getHash(), mempool.getPending().get(0).getHash());
+    }
+
+    /** A confirmed inclusion is sealed, not restored. */
+    @Test
+    public void evictedTxThatConfirmsIsNotRestored() throws Exception {
+        MempoolService mempool = new MempoolService();
+        Transaction tx = newTx();
+        mempool.requeue(List.of(tx));
+        Block block = new Block(TestParams.get());
+        block.setBlockType(BlockType.BLOCKTYPE_TRANSFER);
+        block.setPrevBlockHash(Sha256Hash.ZERO_HASH);
+        block.setPrevBranchBlockHash(Sha256Hash.ZERO_HASH);
+        block.addTransaction(tx);
+        mempool.evictIncluded(block);
+
+        BlockStoreInterface store = (BlockStoreInterface) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { BlockStoreInterface.class },
+                (proxy, method, args) -> {
+                    if (method.getName().equals("getConfirmedBlockForTransaction")) {
+                        return block.getHash();
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                });
+
+        long now = System.currentTimeMillis() + MempoolService.evictedInclusionLeaseMs() + 1;
+        assertEquals(0, mempool.reconcileEvictedInclusions(store, now));
+        assertEquals(0, mempool.size());
+    }
+
     private static final class RecordingMempool extends MempoolService {
         private final List<Transaction> requeued = new java.util.ArrayList<>();
+
+        @Override
+        public void requeue(java.util.Collection<Transaction> txs) {
+            requeued.addAll(txs);
+        }
 
         @Override
         public void reSubmitFromInvalidBlock(Transaction tx, BlockStoreInterface store) {

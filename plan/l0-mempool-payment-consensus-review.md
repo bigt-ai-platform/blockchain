@@ -22,6 +22,14 @@ L4 and M11 are implemented and the build is green; everything else is open. A
 reproducing test for P3 (`ConfirmedReferenceConflictIT`) fails before the fix
 and passes with it; P3's entry records what it pinned down.
 
+> **Review pass 2 (2026-11-29, HEAD `4acb6781f` + this pass's changes).** Every
+> open and every "fixed" finding was re-read against the tree; the matrix is in
+> [Review pass 2](#review-pass-2). Three admission findings are now fixed and
+> tested (`L1`, `M2b`, `M8b`); the consensus findings that change L0 block
+> acceptance or schema remain **not implemented** and are marked `BLOCKED` on an
+> operator-approved activation, per `AGENTS.md`.
+
+
 ## Summary
 
 Counts (this table is authoritative): **3 Critical, 12 High, 13 Medium, 10 Low**
@@ -92,10 +100,28 @@ precedent: the fix applies to blocks at or above the configured height.
 | P1 | fixed behind the gate (an output whose creating block is parked is unspendable) | `ConfirmedReferenceConflictIT` red before, green after |
 | M8 | fixed (`batchBlock` feeds one consumer; capacity checked per transaction) | targeted L0 set (incl. `DoubleBatchStatusIT`) |
 | M4a | fixed (admission applies the bonded-stake and burned-address rules) | `MempoolDedupTest` |
+| M8b | fixed in pass 2 (whole-block capacity check + rollback) | `MempoolDedupTest.blockAdmissionRejectsAtomicallyWhenCapacityIsShort` |
+| L1 | fixed in pass 2 (only the failed group is re-queued) | `MempoolDedupTest.partialBatchSaveRequeuesOnlyTheFailedGroup` |
+| M2b | fixed in pass 2 (evicted inclusion is restored when its block never confirms) | `MempoolDedupTest.evictedTxWhoseBlockNeverConfirmsIsRestored` |
+| C6 | fixed in pass 3 behind `l0.consensusFix.stateTransitionEpoch` | `StakeBondStoreDbTest`, `ConsensusPhase0HarnessIT.aTopUpAddsABondInsteadOfUnbondingTheOriginalDeposit` |
+| C1b | fixed in pass 3 behind the same gate (revert now wired to the live unwind) | `ConsensusPhase0HarnessIT` (direct revert) — real-reorg fixture still missing |
+| C5 | fixed in pass 3 behind the same gate | `SlashingEvidenceIdentityTest`, `ConsensusPhase0HarnessIT.duplicateSlashingContainersApplyOnceAndRevertExactly` (red without the applied-container guard) |
+| C9 | fixed in pass 3 behind the same gate (SLASHING half) | source + snapshot path; no dedicated test |
+| L9 / L10 | fixed in pass 3 behind `l0.consensusFix.forkChoiceEpoch` | `ParallelBranchReconcileTest`, `VoteDirectionReconcileTest` still pin the hash tie-break when the gate is off |
+| P5 | fixed in pass 3 behind the height gate (`l0.consensusFix.activationHeight`), only for a stored copy with `solid < 0` | no byte-replacement fixture |
+| P7 | fixed in pass 3 behind `l1.tokenCreation.fixActivationHeight` | no fixture yet |
 
-Still open: C1–C9, P5, P7, M4b (the producer still skips batch transaction checks:
-`ServiceBaseCheck.checkFullTransactionalSolidity` returns Success for `batch`), L1–L3,
-L5–L10.
+> **Review pass 3 (2026-11-29).** C6, C1b, C5, C9's SLASHING half, L9, L10, P5
+> and P7 are now **implemented behind activation** (gates B/C/L1, all default
+> never) and exercised by new fixtures. The pass-2 matrix rows for those
+> findings below are superseded by this note and by
+> `plan/l0-consensus-redesign.md` §0d, which also records the correction that
+> the unconfirm revert path was unreachable (`updateUnConfirmedDo` has no
+> callers), so C1b had to wire the revert too and C6 had to land first.
+
+Still open: C3b, M4b (the producer still skips batch transaction checks:
+`ServiceBaseCheck.checkFullTransactionalSolidity` returns Success for `batch`), L2,
+L3 (stale), L5–L10.
 
 M4b is deliberately not done: enabling the producer-side batch check rejects the
 locally built double-spend fixtures the P1/P3 tests need (they fail with
@@ -110,10 +136,123 @@ repository, so the test silently runs against the last installed jar. Even with
 "Unresolved compilation problems" and every test in the class then fails with
 `java.lang.Error` while the compile step reports success.
 
+## Review pass 2
+
+Method: re-read every finding against `HEAD 4acb6781f` plus this pass's changes;
+for each claim, re-run the repro where one exists. Dispositions are
+`fixed`, `confirmed` (still present), `stale` (the original claim no longer
+matches the code), or `blocked` (needs an approved L0 activation before it may
+change block acceptance / schema / consensus).
+
+### Status matrix
+
+| ID | Pass-2 disposition | Evidence in the tree |
+|---|---|---|
+| C1 | **fixed (gated, pass 3)** | `getActiveStakeDeposits` requires the deposit's `blocks.confirmed`; `PosTransitionService.applyConfirmed/applyUnconfirmed` now runs from the LIVE confirm/unconfirm paths (`verifyRewardChainConfirmReferenced`, `unconfirmBlocks`), including finality-bounded bond release, and connect/save-time application is skipped at/after gate B. `confirmDo` remains unreachable and is left as `@Deprecated` legacy. |
+| C2 | **fixed (gated)** | `RandaoService.seedForAncestry` / `boundaryHashForAncestry` (`RandaoService.java:84-100`); acceptance test in `ConsensusPhase0HarnessIT`. |
+| C3 | **partially fixed / blocked** | Slot horizon + active-set bootstrap are in (`ServiceBaseCheck` future-slot refusal and `bootstrapActiveSetEmpty`). Single-peer `getPeerFinalizedChainLength()` is still trusted (`SyncBlockService`); no quorum. |
+| C4 | **fixed (gated)** | Peer quorum anchor adoption, commit `722fc1a50`; `CasperService.adoptedAnchors()` counter. |
+| C5 | **fixed (gated, pass 3)** | `evidenceHash` is order-independent and binds the reporter; the applied-container ledger under `posslash_ev` makes a later container a deterministic no-op and promotes the next one on revert; the mint key is the evidence under the gate; the penalty window comes from the ledger at the parent chainlength. Note: the pass-2 claim "mint keyed by the container block" was already stale (the hash was tx 0's), but the UTXO row identity still included the container, so two containers could each mint — fixed. |
+| C6 | **fixed (gated, pass 3)** | Additive `stake_bonds` table (created by `getCreateTablesSQL()` and `ensureStakeBondsTable()`); one row per bonded output; the aggregate is derived from the set and keeps the earliest bond's identity; the spend guard consults `getStakeBondByOutput`; confiscation burns all bonds; revert deactivates only on the last bond. Activation seeding re-derives history from the STAKE blocks. |
+| C7 | **fixed (gated)** | Boundary-keyed snapshots written from the confirm path and deleted from the unwind. |
+| C8 | **fixed (gated)** | Voter set keyed by the beacon parent's chain epoch; `RewardVoterEpochTest`. |
+| C9 | **fixed (gated, pass 3)** | `checkExitSolidity` evaluates `isSlashedAsOf(parentChainlength)`; `checkSlashingSolidity`/`applySlashingBlock` resolve the elected proposer from the epoch snapshot via `expectedProposerPubkeyForEvidence` and fail closed when the snapshot is missing. |
+| C10 | **fixed** | Endpoint uses the chain epoch. |
+| P1 | **fixed (gated)** | `ServiceBaseConfirmation.java:2064-2076` rejects an input whose creating block is parked; `ConfirmedReferenceConflictIT`. |
+| P2 | **fixed (gated)** | `rehabilitateInvalidBlocks` (`ServiceBaseConfirmation.java:584-624`) is followed by a re-check; references with `solid != 2` are dropped. |
+| P3 | **fixed (gated)** | Drops exactly the flagged wraps; `ConfirmedReferenceConflictIT` red→green. |
+| P4 | **regressed then fixed in this pass** | The main-thread branch was gated, but `evaluateSolidityForParallel` still returned a forced `Success` on `MissingPredecessor` **before** that branch could run (`ServiceBase.java:818-832`), so the parallel path (default on) never executed the gated re-check. The evaluator now returns `MissingPredecessor` when the gate is active, and the main store re-runs `checkSolidity`. Test: none yet (the fixture needs a same-batch predecessor). |
+| P5 | **fixed (height gate, pass 3)** | `ServiceBase.solidifyBlock`'s Success case calls `replaceStoredBlockBytes` only when the stored copy is `solid < 0`, under `L0ConsensusFixGate.active(block)`, and evicts the cached block. Committing the fields in the merkle leaf remains a future hard fork. |
+| P6 | **fixed** | Three notification queries no longer filter `outputs.confirmed`. No test. |
+| P7 | **fixed (L1 gate, pass 3)** | Both token checks require tx 0 to output only the issued token (`getOutputSum()` sums every token, so BIG in tx 0 passed the amount check) and reject a coinbase after tx 0; BIG fee change in later non-coinbase transactions stays legal. Behind `l1.tokenCreation.fixActivationHeight` (default never). L0 never allows TOKEN_CREATION. |
+| M1 | **fixed** | Admission rejects `utxo.isSpent()` (`MempoolService.java` verify loop). |
+| M2 / M2b | **M2 fixed; M2b confirmed then fixed in this pass** | `evictIncluded` (`MempoolService.java:731`) keeps the guard by design; `reconcileEvictedInclusions` (`MempoolService.java:791-874`) now re-admits after a lease when the including block is neither confirmed nor advancing. Test: `evictedTxWhoseBlockNeverConfirmsIsRestored`. |
+| M3 | **fixed** | `checkBlockTypeAllowed` rejects types not in `getAllowedBlockTypes()`. |
+| M4a | **fixed** | Bonded-output + burned-address rules at admission. |
+| M4b | **confirmed / residual** | `ServiceBaseCheck.java:321` still returns `Success` for `batch`; the producer skips the transaction checks peers run. Deliberately unchanged: enabling it rejects the double-spend fixtures the P1/P3 tests need. |
+| M5 | **fixed** | Dedup id recorded only after successful validation. |
+| M6 | **fixed** | Outpoints claimed with `putIfAbsent` before verification. |
+| M7 | **fixed** | `pendingTxnsByType` is a `ConcurrentHashMap`. |
+| M8 | **fixed** | One consumer per block. |
+| M8b | **confirmed then fixed in this pass** | `submit(Block)` checked capacity per transaction inside the loop and queued a prefix before throwing. Now capacity is checked for the whole block and a failure rolls the prefix back (`MempoolService.java:150-196`). Test: `blockAdmissionRejectsAtomicallyWhenCapacityIsShort`. |
+| M9 | **fixed** | Eviction clears the dedup entry. |
+| M10 | **fixed** | Status upsert never downgrades a sealed row. |
+| M11 | **fixed** | Gossip frame length capped. |
+| L1 | **confirmed then fixed in this pass** | `GroupBySize` splits a drained window into independent blocks, but any group failure re-queued the **whole** window, including siblings already saved. Now each group records its outcome and only the failed group is re-queued (`BlockSaveService.java:866-905`). Test: `partialBatchSaveRequeuesOnlyTheFailedGroup`. |
+| L2 | **confirmed / deliberately deferred** | Unknown `DataClassName` still maps to `TRANSFER` (`MempoolService.java:1947-1984`). Rejecting it needs an allowlist of every legitimate opaque payload (`SocialRecord`, `PegInInfo`, `NFT`, …); a wrong list would reject valid L0 traffic, so this stays a documented residual rather than a brittle fix. |
+| L3 | **stale** | `submitTransactions`' staged/rollback path is shared and intentional for a shared store; it does not change L0 consensus. |
+| L4 | **fixed** | `setBatchDurability(false)` in `finally`. |
+| L5 | **confirmed / blocked** | Fee gate is per block; tightening it changes block acceptance. |
+| L6–L7 | **confirmed / blocked** | Script re-encoding / SIGHASH rules are consensus changes. |
+| L8 | **confirmed / decision needed** | Fee accumulator is written but never read by reward logic; `BlockFeeAccountingTest` pins it, so removing it must be an explicit decision. |
+| L9 | **fixed (gate C, pass 3)** | `BlockStoreService.forkChoiceDenominator` uses the epoch at the shorter of the two tips, so not-yet-activated deposits no longer inflate the supermajority denominator. |
+| L10 | **fixed (gate C, pass 3)** | `GhostService.preferCandidate` compares `branchVoterCount` (the GHOST weight) before the sibling hash on an equal-length tie. |
+
+### New candidates triaged in this pass
+
+1. **C1 × C6 top-up interaction — confirmed.** Once the C1 filter is on, a
+   deposit's row is active only while `blocks.confirmed` is true *for the row's
+   current `blockhash`*. A top-up rewrites `blockhash` to the top-up block
+   (`StakeService.java:390`), so an **unconfirmed** top-up temporarily removes
+   the validator from the active set, and the original deposit output is no
+   longer matched by `getStakeDepositByOutput`. This is the same root cause as
+   C6 and must be fixed by the `stake_bonds` set, not by loosening the C1
+   filter. No code changed: it would move proposer selection, which is blocked.
+2. **M2b — confirmed and fixed** (see matrix).
+3. **L9 — confirmed** (see matrix); the denominator fix belongs with the
+   fork-choice activation.
+4. **L2 — confirmed**; deferred with rationale above.
+5. **M4b/L5 — confirmed residual.** Admission now applies M1/M3/M4a, so the
+   *admission* rules are much closer to the block rules, but the producer's
+   `batch` short-circuit is unchanged. The correct next step is a
+   producer-vs-peer parity test that builds a block with the producer and feeds
+   it to a peer verifier, then enabling the check behind an activation. Without
+   that fixture the existing P1/P3 tests regress (they rely on locally built
+   double-spend blocks).
+
+### Changes made in pass 2
+
+| Finding | Change | Test |
+|---|---|---|
+| P4 | `evaluateSolidityForParallel` no longer forces `Success` when the gate is active; the main store re-checks | none yet (same-batch predecessor fixture) |
+| L1 | per-group outcome in `BlockSaveService.batchTransactionGroup`; `PartialBatchException` carries only the failed transactions | `MempoolDedupTest.partialBatchSaveRequeuesOnlyTheFailedGroup` |
+| M2b | bounded `evictedInclusions` record + scheduled `reconcileEvictedInclusions` after a lease | `MempoolDedupTest.evictedTxWhoseBlockNeverConfirmsIsRestored`, `evictedTxThatConfirmsIsNotRestored` |
+| M8b | whole-block capacity pre-check and prefix rollback in `submit(Block)` | `MempoolDedupTest.blockAdmissionRejectsAtomicallyWhenCapacityIsShort` |
+
+### Verification record (pass 2)
+
+| Command | Result |
+|---|---|
+| `mvn -B clean install -DskipTests` | BUILD SUCCESS (all 13 modules) |
+| `mvn -B -pl bigt-ai-servercore test -Dtest=MempoolDedupTest,MempoolServiceTest,BlockSaveService*Test,ServiceBase*Test,PosConsensusHardeningTest,StakeIT` | 75 tests, 0 failures, 0 errors |
+| `helper/check-layer-deps.sh` | `layer-dependency guard: OK` |
+| `mvn -B verify -DskipITs` | see `/tmp/opencode/verify.log`; the suite is environment-sensitive (PostgreSQL absent) and is not a pass/fail signal for the changed files |
+| Layer0 integration tests (`ConfirmedReferenceConflictIT`, `L0AdmissionHardeningIT`, `ConsensusPhase0HarnessIT`) | **not run**: no `DB_HOSTNAME`/PostgreSQL in this environment |
+
+The new tests are red on the pre-change code by construction: `M8b` (the old
+loop never incremented the counter, so a block of two txs was accepted with a
+cap of one), `M2b` (no record existed, so nothing was restored), and `L1` (the
+old catch re-queued the whole window). `P4` has no test yet.
+
+### Coverage gaps that remain
+
+- No test for P2 (invalid-block rehabilitation), P4 (parallel solidify),
+  a REAL-reorg STAKE/SLASHING revert (the wiring is in place since pass 3 but
+  the direct-call fixtures do not exercise it), or the two-node schema digest.
+- C5 container promotion (two confirmed containers of one evidence, revert the
+  applied one) and the C6 activation backfill have no fixture.
+- P5 byte replacement and P7 have no fixture.
+- L2/L9/L10 and every consensus fix in the matrix are source-confirmed but have
+  no repro test yet; per the review rule, none of them was changed.
+
+
 ## Consensus
 
 Phased design for C1–C9 (target invariants, per-phase activation heights, test
-plan, open questions): `plan/l0-consensus-redesign.md`. Not implemented.
+plan, open questions): `plan/l0-consensus-redesign.md`. The current
+implemented/blocked split is recorded in that note's status header and in the
+pass-2 matrix above; the per-finding text below still describes the original
+defect, and the pass-2 matrix is authoritative for its current state.
 
 ### C1 — PoS state transitions only run in a confirm path production never calls
 

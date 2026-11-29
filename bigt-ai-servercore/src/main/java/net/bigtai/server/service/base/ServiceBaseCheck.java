@@ -346,6 +346,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					String bondKey = in.getOutpoint().getBlockHash().toString()
 							+ ":" + in.getOutpoint().getTxHash().toString();
 					long inIndex = in.getOutpoint().getIndex();
+					// C6: every bonded OUTPUT is guarded, not just the single row
+					// the aggregate points at. Gated on the BOND's own STAKE block
+					// (a function of the referenced outpoint, identical on every
+					// node that can validate this spend), so pre-activation outputs
+					// keep the legacy rule on replay.
+					if (net.bigtai.server.service.StakeService.isGuardedBondOutput(
+							in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(), inIndex, store,
+							networkParameters.getSlotsPerEpoch())) {
+						throw new InvalidTransactionException(
+								"Cannot spend a bonded stake output: " + bondKey + ":" + inIndex);
+					}
 					// Index 0 is the bonded deposit itself; the slashing refund
 					// mint sits at SLASHING_REFUND_OUTPUT_INDEX and is registered
 					// in the stake table too, so a slashed validator cannot spend
@@ -847,8 +858,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					throw new BlockStoreException("SLASHING proposal proof malformed");
 				}
 				if (store != null) {
+					// C9 (SLASHING): the elected proposer is read from the chain's
+					// snapshot, never from the node's live validator set. A missing
+					// snapshot DEFERS (retryable) — rejecting would make the verdict
+					// depend on whether this node has frozen that epoch yet.
+					if (net.bigtai.server.service.StakeService.stateTransitionActiveEpoch(block, store,
+							networkParameters.getSlotsPerEpoch())
+							&& !net.bigtai.server.service.StakeService.hasEvidenceSnapshot(sd1.getSlot(), store,
+									networkParameters.getSlotsPerEpoch())) {
+						return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+					}
 					byte[] proposer = net.bigtai.server.service.StakeService
-							.expectedProposerPubkey(sd1.getSlot(), store, networkParameters.getSlotsPerEpoch());
+							.expectedProposerPubkeyForEvidence(block, sd1.getSlot(), store,
+									networkParameters.getSlotsPerEpoch());
 					if (proposer == null || !net.bigtai.server.service.StakeService
 							.isProposalEquivocation(sd1, sd2, proposer)) {
 						throw new BlockStoreException("SLASHING proposal proof is not an authenticated equivocation");
@@ -2053,9 +2075,32 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 
 		// Check all token issuance transaction outputs are actually of the
-		// given token or fee
-		for (Transaction tx1 : block.getTransactions()) {
+		// given token or fee.
+		//
+		// P7 (gated per L1 chain): tx 0 is the issuance coinbase and may only
+		// mint the ISSUED token. getOutputSum() adds outputs of every token, so a
+		// tx 0 of (X-Y issued + Y BIG) satisfied `amount == X` and minted Y BIG.
+		// A later coinbase would mint outside the supply check entirely. BIG in a
+		// later, NON-coinbase transaction stays legal: that is the fee change,
+		// and per-token conservation for spending transactions is enforced by the
+		// normal transaction checks.
+		boolean p7 = net.bigtai.server.service.base.TokenCreationFixGate.active(block);
+		java.util.List<Transaction> issuanceTxs = block.getTransactions();
+		for (int txIndex = 0; txIndex < issuanceTxs.size(); txIndex++) {
+			Transaction tx1 = issuanceTxs.get(txIndex);
+			if (p7 && txIndex > 0 && tx1.isCoinBase()) {
+				if (throwExceptions)
+					throw new InvalidTransactionException(
+							"TOKEN_CREATION: only tx 0 may be a coinbase");
+				return SolidityState.getFailState();
+			}
 			for (TransactionOutput out : tx1.getOutputs()) {
+				if (p7 && txIndex == 0
+						&& !out.getValue().getTokenHex().equals(currentToken.getToken().getTokenid())) {
+					if (throwExceptions)
+						throw new InvalidTokenOutputException();
+					return SolidityState.getFailState();
+				}
 				if (!out.getValue().getTokenHex().equals(currentToken.getToken().getTokenid())
 						&& !out.getValue().isBIG()) {
 					if (throwExceptions)
@@ -2710,9 +2755,24 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 
 		// Check all token issuance transaction outputs are actually of the
-		// given token
-		for (Transaction tx1 : block.getTransactions()) {
+		// given token. P7 (gated per L1 chain): tx 0 mints only the issued token
+		// and only tx 0 is a coinbase — see checkFullTokenSolidity.
+		boolean p7 = net.bigtai.server.service.base.TokenCreationFixGate.active(block);
+		java.util.List<Transaction> issuanceTxs = block.getTransactions();
+		for (int txIndex = 0; txIndex < issuanceTxs.size(); txIndex++) {
+			Transaction tx1 = issuanceTxs.get(txIndex);
+			if (p7 && txIndex > 0 && tx1.isCoinBase()) {
+				if (throwExceptions)
+					throw new BlockStoreException("TOKEN_CREATION: only tx 0 may be a coinbase");
+				return SolidityState.getFailState();
+			}
 			for (TransactionOutput out : tx1.getOutputs()) {
+				if (p7 && txIndex == 0
+						&& !out.getValue().getTokenHex().equals(currentToken.getToken().getTokenid())) {
+					if (throwExceptions)
+						throw new InvalidTokenOutputException();
+					return SolidityState.getFailState();
+				}
 				if (!out.getValue().getTokenHex().equals(currentToken.getToken().getTokenid())
 						&& !out.getValue().isBIG()) {
 					if (throwExceptions)

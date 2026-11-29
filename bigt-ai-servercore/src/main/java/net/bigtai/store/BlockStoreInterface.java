@@ -35,6 +35,7 @@ import net.bigtai.core.PayMultiSignAddress;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.SpentBlockData;
 import net.bigtai.core.AttestationData;
+import net.bigtai.core.StakeBond;
 import net.bigtai.core.StakeRecord;
 
 import net.bigtai.core.TXReward;
@@ -699,6 +700,49 @@ public interface BlockStoreInterface {
 
 	/** Looks up a deposit whose bonded output is (blockHash, txHash) (bond enforcement). */
 	StakeRecord getStakeDepositByOutput(Sha256Hash blockHash, Sha256Hash txHash) throws BlockStoreException;
+
+	// ---- C6: bonds are a set of outputs, not one scalar row ---------------
+
+	/**
+	 * Records one bonded output. Idempotent on
+	 * {@code (blockhash, txhash, outputindex)}: re-applying a block, or a
+	 * backfill overlapping a live apply, never adds the amount twice.
+	 */
+	void saveStakeBond(StakeBond bond) throws BlockStoreException;
+
+	/**
+	 * P5: replace the stored bytes of a block whose stored copy was marked
+	 * invalid ({@code solid < 0}) with this VALIDATED copy. The block hash does not
+	 * commit memo/dataSignature/PQ bundles, so a relay can keep the hash while
+	 * flipping them; the first stored copy must not be permanent. No-op when the
+	 * stored bytes already match or the row is already validated.
+	 */
+	void replaceStoredBlockBytes(Block block) throws BlockStoreException;
+
+	/** Every bond of a validator, ordered by ascending deposit height. */
+	List<StakeBond> getStakeBonds(byte[] pubkey) throws BlockStoreException;
+
+	/** Every bond created by one STAKE block (reorg revert). */
+	List<StakeBond> getStakeBondsByBlock(Sha256Hash blockHash) throws BlockStoreException;
+
+	/**
+	 * The bond at an exact outpoint, or null. This is the spend guard: an
+	 * output stays guarded for as long as it is bonded, even after a top-up.
+	 */
+	StakeBond getStakeBondByOutput(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
+			throws BlockStoreException;
+
+	/** Removes every bond a reverted STAKE block created. */
+	void deleteStakeBondsByBlock(Sha256Hash blockHash) throws BlockStoreException;
+
+	/** Removes every bond of a validator (processed withdrawal frees them all). */
+	void deleteStakeBondsByPubkey(byte[] pubkey) throws BlockStoreException;
+
+	/**
+	 * C6 backfill: STAKE blocks with {@code height > afterHeight}, ascending,
+	 * at most {@code limit}. Blocks missing their bytes (pruned) are skipped.
+	 */
+	List<Block> getStakeBlocksAbove(long afterHeight, int limit) throws BlockStoreException;
 
 	List<StakeRecord> getActiveStakeDeposits() throws BlockStoreException;
 

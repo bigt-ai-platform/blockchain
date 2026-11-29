@@ -346,14 +346,35 @@ public class StakeService {
         ValidatorPubkeyStore.remember(pubkey, store);
 
         Coin amount = null;
-        for (TransactionOutput out : tx.getOutputs()) {
+        long outputIndex = -1;
+        for (int i = 0; i < tx.getOutputs().size(); i++) {
+            TransactionOutput out = tx.getOutput(i);
             if (out.getValue().isBIG()) {
                 amount = out.getValue();
+                outputIndex = i;
                 break;
             }
         }
         if (amount == null || amount.getValue().compareTo(MIN_STAKE) < 0) {
             return;
+        }
+
+        // C6: the bonded OUTPUT is the unit of bond identity, so it is recorded
+        // before anything touches the aggregate. The insert is idempotent on
+        // (blockhash, txhash, outputindex): a replay, a reorg re-apply and the
+        // activation seeding all converge on one row.
+        //
+        // Nothing is written when no activation is configured, so the default L0
+        // path is unchanged. Once one is configured, pre-activation blocks are
+        // shadow-written here (reads only count bonds whose block is confirmed)
+        // and history before configuration is covered by ensureBondSetSeeded.
+        boolean bondModel = stateTransitionActive(block, store);
+        boolean newBond = false;
+        if (net.bigtai.server.service.base.L0ConsensusFixGate.stateTransitionEpoch()
+                != net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
+            newBond = store.getStakeBondByOutput(block.getHash(), tx.getHash(), outputIndex) == null;
+            store.saveStakeBond(new net.bigtai.core.StakeBond(block.getHash(), tx.getHash(), outputIndex,
+                    pubkey, amount.getValue(), depositActivationEpoch(block, store)));
         }
 
         // Activation delay: the deposit only becomes active (selectable/weighted)
@@ -369,7 +390,15 @@ public class StakeService {
         // follow-up); the delay itself bounds the rate a new deposit can join.
         long activatedEpoch = depositActivationEpoch(block, store);
         StakeRecord existing = store.getStakeDeposit(pubkey);
-        if (existing != null && existing.getBlockHash() != null
+        if (bondModel) {
+            // C6: the aggregate is derived from the bond SET. A top-up adds a
+            // row and recomputes the sum; it never rewrites the identity of the
+            // original deposit, so the original output stays guarded. Re-applying
+            // this block is a no-op because the bond row already exists.
+            if (newBond) {
+                applyBondToAggregate(pubkey, creds, amount.getValue(), block, tx, activatedEpoch, existing, store);
+            }
+        } else if (existing != null && existing.getBlockHash() != null
                 && existing.getBlockHash().equals(block.getHash())) {
             if (existing.getActivatedEpoch() >= 0) {
                 return; // this exact block already applied
@@ -401,25 +430,311 @@ public class StakeService {
                     Utils.HEX.encode(pubkey), amount, block.getHashAsString());
         }
 
-        lockBondedOutput(block, tx, store);
+        lockBondedOutput(block, tx, outputIndex, store);
+    }
+
+    /**
+     * C6: apply one newly-recorded bond to the validator's aggregate row.
+     *
+     * <p>
+     * The aggregate ({@link StakeRecord}) is what selection, weights and rewards
+     * read, so it must equal the sum of the bond set. A top-up therefore
+     * recomputes the sum and keeps the identity of the EARLIEST bond; it never
+     * adopts the top-up block's hash. Rows with no block hash are the
+     * genesis/bootstrap deposits created off-chain: they have no output to
+     * guard, so their amount is kept as a base and the top-up is added to it once
+     * (guarded by {@code newBond}).
+     */
+    private void applyBondToAggregate(byte[] pubkey, byte[] creds, BigInteger bondAmount, Block block,
+            Transaction tx, long activatedEpoch, StakeRecord existing, BlockStoreInterface store)
+            throws Exception {
+        // INCREMENTAL, not sum(bonds): a pre-activation aggregate may carry value
+        // no bond row describes (a genesis base whose identity a legacy top-up
+        // already overwrote). Recomputing from the set would silently drop it.
+        // Idempotency comes from the caller's newBond guard, not from the sum.
+        if (existing == null) {
+            StakeRecord stake = new StakeRecord(pubkey, bondAmount, creds);
+            stake.setBlockHash(block.getHash());
+            stake.setTxHash(tx.getHash());
+            stake.setActivatedEpoch(activatedEpoch);
+            store.saveStakeDeposit(stake);
+            log.info("Applied chain-derived stake deposit (bond set) for pubkey={} amount={} block={}",
+                    Utils.HEX.encode(pubkey), bondAmount, block.getHashAsString());
+            return;
+        }
+        BigInteger amount = existing.getAmount().add(bondAmount);
+        // A released row (activated < 0: its last bond was reverted) re-activates
+        // from THIS deposit's position; an active one keeps its activation.
+        long activation = existing.getActivatedEpoch() >= 0 ? existing.getActivatedEpoch() : activatedEpoch;
+        Sha256Hash identityBlock = existing.getBlockHash();
+        Sha256Hash identityTx = existing.getTxHash();
+        if (identityBlock != null) {
+            // Identity = earliest CONFIRMED bond, never the top-up block.
+            List<net.bigtai.core.StakeBond> bonds = store.getStakeBonds(pubkey);
+            if (!bonds.isEmpty()) {
+                identityBlock = bonds.get(0).getBlockHash();
+                identityTx = bonds.get(0).getTxHash();
+            }
+        }
+        store.updateStakeDepositAmount(pubkey, amount.longValue(), identityBlock, identityTx, activation);
+        log.info("Stake top-up (bond set) for pubkey={}: now {} (block {})",
+                Utils.HEX.encode(pubkey), amount, block.getHashAsString());
+    }
+
+    /** pos_state marker: the bond set has been seeded for this activation epoch. */
+    private static final String BOND_SET_SERVICE = "stake_bonds";
+    private static final String BOND_SET_SEEDED_KEY = "seeded_at_epoch";
+    private static final java.util.concurrent.atomic.AtomicBoolean BOND_SET_SEED_ATTEMPTED =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * C6 activation seeding: an already-running node did not replay history, so
+     * its bond set is empty for every deposit that predates the activation.
+     *
+     * <p>
+     * The aggregate must equal {@code sum(bonds)} from the activation on, so the
+     * history is re-derived from the STAKE blocks themselves — not from
+     * {@code stake_deposits}, whose identity a top-up may already have
+     * overwritten. Inserts are idempotent, so a restart mid-scan simply redoes
+     * the page; the marker is written only after a complete pass, per activation
+     * epoch.
+     */
+    public void ensureBondSetSeeded(BlockStoreInterface store) throws Exception {
+        long activation = net.bigtai.server.service.base.L0ConsensusFixGate.stateTransitionEpoch();
+        if (activation == net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
+            return;
+        }
+        byte[] done = store.getPosState(BOND_SET_SERVICE, BOND_SET_SEEDED_KEY);
+        if (done != null && Long.parseLong(new String(done, java.nio.charset.StandardCharsets.UTF_8).trim()) >= activation) {
+            return;
+        }
+        // A mutex, NOT a once-only latch: the marker above is the authority, and
+        // it lives in the same transaction as the confirmation that triggered
+        // the scan. If that batch rolls back the marker disappears with it, so
+        // the flag is released in `finally` and the next confirm re-derives it
+        // (the inserts are idempotent).
+        if (!BOND_SET_SEED_ATTEMPTED.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            long afterHeight = -1L;
+            long seeded = 0;
+            int page = 500;
+            while (true) {
+                List<Block> blocks = store.getStakeBlocksAbove(afterHeight, page);
+                if (blocks.isEmpty()) {
+                    break;
+                }
+                for (Block block : blocks) {
+                    seedStakeBondsFromBlock(block, store);
+                    afterHeight = Math.max(afterHeight, block.getHeight());
+                    seeded++;
+                }
+                if (blocks.size() < page) {
+                    break;
+                }
+            }
+            store.savePosState(BOND_SET_SERVICE, BOND_SET_SEEDED_KEY,
+                    String.valueOf(activation).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            log.info("C6: seeded the bond set from {} STAKE block(s) before activation epoch {}",
+                    seeded, activation);
+        } finally {
+            BOND_SET_SEED_ATTEMPTED.set(false);
+        }
+    }
+
+    /**
+     * Inserts the bond row of one historical STAKE block WITHOUT touching the
+     * aggregate. Only LEGACY blocks are seeded: a gated block's bond is written by
+     * its own confirm-time apply, and pre-inserting it here would make that apply
+     * see {@code newBond == false} and never add its amount.
+     */
+    private void seedStakeBondsFromBlock(Block block, BlockStoreInterface store) throws Exception {
+        if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return;
+        }
+        if (stateTransitionActive(block, store)) {
+            return;
+        }
+        Transaction tx = block.getTransactions().get(0);
+        if (!STAKE_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+            return;
+        }
+        byte[][] parts;
+        try {
+            parts = parseStakeDepositData(tx.getData());
+        } catch (IOException e) {
+            return;
+        }
+        Coin amount = null;
+        long outputIndex = -1;
+        for (int i = 0; i < tx.getOutputs().size(); i++) {
+            TransactionOutput out = tx.getOutput(i);
+            if (out.getValue().isBIG()) {
+                amount = out.getValue();
+                outputIndex = i;
+                break;
+            }
+        }
+        if (amount == null || amount.getValue().compareTo(MIN_STAKE) < 0) {
+            return;
+        }
+        // Deterministic activation: the block's own chain position, with a
+        // chainlength fallback — never the node's current epoch.
+        long epoch = 0L;
+        try {
+            epoch = chainEpochOf(block, store);
+        } catch (Exception e) {
+            try {
+                net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
+                if (evaluation != null && evaluation.getChainlength() >= 0) {
+                    epoch = evaluation.getChainlength() / networkParameters.getSlotsPerEpoch();
+                }
+            } catch (Exception ignored) {
+                epoch = 0L;
+            }
+        }
+        long activatedEpoch = epoch <= 0 ? 0L : epoch + MAX_SEED_LOOKAHEAD + 1;
+        store.saveStakeBond(new net.bigtai.core.StakeBond(block.getHash(), tx.getHash(), outputIndex,
+                parts[0], amount.getValue(), activatedEpoch));
+    }
+
+    /**
+     * C6: is the state-transition group (bond set / confirm-time application)
+     * active for THIS block? Keyed on the block's own chain epoch, never the
+     * node's tip, so the answer is identical on every node.
+     */
+    public boolean stateTransitionActive(Block block, BlockStoreInterface store) {
+        return stateTransitionActiveEpoch(block, store, networkParameters.getSlotsPerEpoch());
+    }
+
+    /** Static form for callers that already hold the network parameters. */
+    public static boolean stateTransitionActiveEpoch(Block block, BlockStoreInterface store, long slotsPerEpoch) {
+        // Zero cost when no activation is configured: the default L0 path must not
+        // pay a parent lookup per block for a gate that can never open.
+        if (net.bigtai.server.service.base.L0ConsensusFixGate.stateTransitionEpoch()
+                == net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
+            return false;
+        }
+        return net.bigtai.server.service.base.L0ConsensusFixGate
+                .stateTransitionActive(evaluationEpoch(block, store, slotsPerEpoch));
+    }
+
+    /**
+     * The chain epoch a block is evaluated at: {@link #chainPositionOf} divided
+     * by the epoch length. A block with no determinable position is epoch
+     * {@code 0} — deterministic, because the position is a function of the
+     * block's own ancestry, never of the local tip.
+     */
+    public static long evaluationEpoch(Block block, BlockStoreInterface store, long slotsPerEpoch) {
+        long chainlength = chainPositionOf(block, store);
+        if (chainlength < 0) {
+            return 0L;
+        }
+        return slotsPerEpoch > 0 ? chainlength / slotsPerEpoch : 0L;
+    }
+
+    /**
+     * Gate-B chain position of ANY block: the reward chainlength of its parent.
+     *
+     * <p>
+     * Unlike {@link #evaluationChainlength}, which parses {@code RewardInfo}
+     * out of the block's OWN first transaction and is therefore only meaningful
+     * for beacons (it returns {@code -1} for STAKE/SLASHING/EXIT, whose tx 0 is a
+     * deposit/proof/exit payload), this reads the parent: a beacon parent gives
+     * its reward chainlength, genesis gives {@code 0}. A non-beacon parent falls
+     * back to the branch parent. {@code -1} only when neither parent is a beacon
+     * or genesis.
+     */
+    public static long chainPositionOf(Block block, BlockStoreInterface store) {
+        if (block == null) {
+            return -1L;
+        }
+        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            return evaluationChainlength(block, store);
+        }
+        long fromPrev = parentRewardChainlength(block.getPrevBlockHash(), store);
+        if (fromPrev >= 0) {
+            return fromPrev;
+        }
+        return parentRewardChainlength(block.getPrevBranchBlockHash(), store);
+    }
+
+    private static long parentRewardChainlength(Sha256Hash parentHash, BlockStoreInterface store) {
+        if (parentHash == null) {
+            return -1L;
+        }
+        try {
+            Block parent = store.get(parentHash);
+            if (parent == null) {
+                return -1L;
+            }
+            if (parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return 0L;
+            }
+            if (parent.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+                return -1L;
+            }
+            net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                    .parseChecked(parent.getTransactions().get(0).getData());
+            return ri == null ? -1L : ri.getChainlength();
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
+    /**
+     * C6 spend guard, shared by block validation and mempool admission.
+     *
+     * <p>
+     * An outpoint is guarded by the bond rule only when (a) a bond row names it,
+     * (b) that bond's STAKE block is itself at/after the gate-B activation — a
+     * function of the referenced block, so every node that can validate the
+     * spend reaches the same verdict, and pre-activation outputs keep the legacy
+     * rule — and (c) the validator still has a stake record (a processed
+     * withdrawal deletes it, which is what frees the bond).
+     */
+    public static boolean isGuardedBondOutput(Sha256Hash blockHash, Sha256Hash txHash, long index,
+            BlockStoreInterface store, long slotsPerEpoch) throws net.bigtai.exception.BlockStoreException {
+        long activation = net.bigtai.server.service.base.L0ConsensusFixGate.stateTransitionEpoch();
+        if (activation == net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
+            return false;
+        }
+        net.bigtai.core.StakeBond bond = store.getStakeBondByOutput(blockHash, txHash, index);
+        if (bond == null) {
+            return false;
+        }
+        // Derive the STAKE block's chain epoch from the row instead of reading the
+        // block: `activated_epoch` is exactly `depositEpoch + lookahead + 1`, so
+        // the inverse is exact — and it works when the block's BYTES have been
+        // pruned. Loading the block would make an old bond silently spendable
+        // after pruning. A validator with no record has withdrawn: the bond is
+        // released and spendable.
+        long depositEpoch = bond.getActivatedEpoch() <= 0 ? 0L
+                : bond.getActivatedEpoch() - MAX_SEED_LOOKAHEAD - 1;
+        if (depositEpoch < activation) {
+            return false;
+        }
+        return store.getStakeDeposit(bond.getPubkey()) != null;
     }
 
     /**
      * Marks the deposit output spend-pending so the depositor's wallet treats it as
      * locked.
      */
-    private void lockBondedOutput(Block block, Transaction tx, BlockStoreInterface store) throws Exception {
-        if (tx.getOutputs().isEmpty()) {
+    private void lockBondedOutput(Block block, Transaction tx, long outputIndex, BlockStoreInterface store)
+            throws Exception {
+        if (outputIndex < 0 || outputIndex >= tx.getOutputs().size()) {
             return;
         }
-        TransactionOutput out = tx.getOutput(0);
+        TransactionOutput out = tx.getOutput((int) outputIndex);
         if (!out.getValue().isBIG()) {
             return;
         }
         UTXO utxo = new UTXO();
         utxo.setBlockHash(block.getHash());
         utxo.setHash(tx.getHash());
-        utxo.setIndex(0);
+        utxo.setIndex(outputIndex);
         utxo.setValue(out.getValue());
         store.updateTransactionOutputSpendPending(List.of(utxo));
     }
@@ -486,6 +801,27 @@ public class StakeService {
         }
     }
 
+    /**
+     * The chainlength at which {@code pubkey} was slashed, or {@code -1} when the
+     * ledger has no record. The single read used by the C5 penalty window: the
+     * live slash count and the live withdrawable epochs are node-local, this
+     * position is not.
+     */
+    public static long slashChainlengthOf(byte[] pubkey, BlockStoreInterface store) {
+        if (pubkey == null) {
+            return -1L;
+        }
+        try {
+            byte[] v = store.getPosState(SLASH_LEDGER_SERVICE, Utils.HEX.encode(pubkey));
+            if (v == null) {
+                return -1L;
+            }
+            return Long.parseLong(new String(v, java.nio.charset.StandardCharsets.UTF_8).trim());
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
     /** True when the ledger knows any slash position for {@code pubkey}. */
     public static boolean hasSlashRecord(byte[] pubkey, BlockStoreInterface store) {
         if (pubkey == null) {
@@ -544,11 +880,197 @@ public class StakeService {
         return validators.get((int) idx).getPubkey();
     }
 
+    /**
+     * C9 (SLASHING half): the proposer a proposal-equivocation proof must name,
+     * evaluated from the chain's SNAPSHOT for the evidence slot.
+     *
+     * <p>
+     * Legacy {@link #expectedProposerPubkey} falls back to the node's LIVE
+     * validator set when the epoch snapshot is missing, so the same proof can be
+     * valid on one node and invalid on another — and becomes invalid as the node
+     * replays. Under the state-transition gate the snapshot is required: a
+     * missing snapshot means the evidence cannot be authenticated yet, which is
+     * a retryable "not yet", never a different verdict.
+     */
+    public static byte[] expectedProposerPubkeyForEvidence(Block container, long slot, BlockStoreInterface store,
+            long slotsPerEpoch) {
+        // The gate is decided by the CONTAINER's chain position (chain epochs),
+        // never by the evidence slot: slots are wall-clock derived and live in a
+        // different numeric domain from the activation epoch.
+        if (!stateTransitionActiveEpoch(container, store, slotsPerEpoch)) {
+            try {
+                return expectedProposerPubkey(slot, store, slotsPerEpoch);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        long epoch = slotsPerEpoch > 0 ? slot / slotsPerEpoch : -1;
+        try {
+            List<StakeRecord> validators = SlotService.getValidatorSnapshot(epoch - 2, store);
+            if (validators == null || validators.isEmpty()) {
+                return null; // fail closed: no snapshot, no authentication
+            }
+            byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(confirmedTipBlock(store), slot,
+                    slotsPerEpoch, store);
+            long idx = SlotService.selectProposerForSlot(slot, validators, mix);
+            if (idx < 0 || idx >= validators.size()) {
+                return null;
+            }
+            return validators.get((int) idx).getPubkey();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * True when the evidence slot's selection snapshot is present. Under gate B a
+     * missing snapshot means "cannot authenticate YET" — the caller must defer,
+     * not reject, or a node that has not frozen the snapshot (or pruned it)
+     * permanently disagrees with one that has.
+     */
+    public static boolean hasEvidenceSnapshot(long slot, BlockStoreInterface store, long slotsPerEpoch) {
+        long epoch = slotsPerEpoch > 0 ? slot / slotsPerEpoch : -1;
+        List<StakeRecord> validators = SlotService.getValidatorSnapshot(epoch - 2, store);
+        return validators != null && !validators.isEmpty();
+    }
+
     private static byte[] sha256(byte[] in) {
         try {
             return java.security.MessageDigest.getInstance("SHA-256").digest(in);
         } catch (Exception e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    // ---- C5: one offence, one identity, one mint -------------------------
+
+    /** pos_state service holding the evidence→container ledger (C5). */
+    public static final String SLASH_EVIDENCE_SERVICE = "posslash_ev";
+    /** Applied container per evidence hash. */
+    private static final String EVIDENCE_APPLIED_PREFIX = "a_";
+    /** Candidate containers per evidence hash (for promotion after a revert). */
+    private static final String EVIDENCE_CANDIDATE_PREFIX = "c_";
+    /** Candidate containers per VALIDATOR (promotion across different evidence). */
+    private static final String EVIDENCE_VALIDATOR_PREFIX = "v_";
+
+    /**
+     * Deterministic, order-independent identity of ONE slashing offence.
+     *
+     * <p>
+     * A slashing block is just a container. Two honest nodes that receive two
+     * containers of the same evidence in opposite orders must agree on which one
+     * applied and on the mint it produced. The identity is therefore
+     * {@code H(kind, sort(pair) , reporter)} over the canonical signed content
+     * plus the signature bytes, never the container's block hash and never the
+     * order the pair was written in.
+     *
+     * <p>
+     * The reporter is part of the identity on purpose: a container cannot
+     * re-point the payout of an existing offence by carrying a different
+     * {@code reporter} field, because doing so names a different evidence hash
+     * and is refused once the first evidence for that validator has applied.
+     */
+    public static Sha256Hash evidenceHash(AttestationData a1, AttestationData a2, String reporterHex) {
+        if (a1 == null || a2 == null) {
+            return null;
+        }
+        return pairEvidenceHash("attestation", a1.getMessageHash(), a1.getSignature(),
+                a2.getMessageHash(), a2.getSignature(), reporterHex);
+    }
+
+    /** Proposal-equivocation variant of {@link #evidenceHash(AttestationData, AttestationData, String)}. */
+    public static Sha256Hash evidenceHash(net.bigtai.core.SlotData s1, net.bigtai.core.SlotData s2,
+            String reporterHex) {
+        if (s1 == null || s2 == null) {
+            return null;
+        }
+        return pairEvidenceHash("proposal", s1.getMessageHash(), s1.getProposerSignature(),
+                s2.getMessageHash(), s2.getProposerSignature(), reporterHex);
+    }
+
+    private static Sha256Hash pairEvidenceHash(String kind, Sha256Hash m1, byte[] s1, Sha256Hash m2, byte[] s2,
+            String reporterHex) {
+        if (m1 == null || m2 == null) {
+            return null;
+        }
+        byte[] e1 = concat(m1.getBytes(), s1 == null ? new byte[0] : s1);
+        byte[] e2 = concat(m2.getBytes(), s2 == null ? new byte[0] : s2);
+        // Order-independent: sort the two signed members by unsigned bytes.
+        byte[] first = compareUnsigned(e1, e2) <= 0 ? e1 : e2;
+        byte[] second = first == e1 ? e2 : e1;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (DataOutputStream dos = new DataOutputStream(out)) {
+            dos.write(kind.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            dos.writeInt(first.length);
+            dos.write(first);
+            dos.writeInt(second.length);
+            dos.write(second);
+            String reporter = reporterHex == null ? "" : reporterHex.toLowerCase(java.util.Locale.ROOT);
+            dos.write(reporter.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        return Sha256Hash.of(out.toByteArray());
+    }
+
+    private static int compareUnsigned(byte[] a, byte[] b) {
+        int n = Math.min(a.length, b.length);
+        for (int i = 0; i < n; i++) {
+            int cmp = Integer.compare(a[i] & 0xff, b[i] & 0xff);
+            if (cmp != 0) {
+                return cmp;
+            }
+        }
+        return Integer.compare(a.length, b.length);
+    }
+
+    private static byte[] concat(byte[] a, byte[] b) {
+        byte[] out = java.util.Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
+    /**
+     * The evidence identity carried by a slashing block's proof transaction, or
+     * null when the payload is not a well-formed proof.
+     */
+    public static Sha256Hash evidenceHashOf(Map<String, Object> data, BlockStoreInterface store) {
+        if (data == null) {
+            return null;
+        }
+        String reporterHex = data.get("reporter") instanceof String ? (String) data.get("reporter") : null;
+        try {
+            if (Boolean.TRUE.equals(data.get("proposal"))) {
+                net.bigtai.core.SlotData s1 = Json.jsonmapper().convertValue(data.get("slotData1"),
+                        net.bigtai.core.SlotData.class);
+                net.bigtai.core.SlotData s2 = Json.jsonmapper().convertValue(data.get("slotData2"),
+                        net.bigtai.core.SlotData.class);
+                return evidenceHash(s1, s2, reporterHex);
+            }
+            AttestationData a1 = Json.jsonmapper().convertValue(data.get("attestation1"), AttestationData.class);
+            AttestationData a2 = Json.jsonmapper().convertValue(data.get("attestation2"), AttestationData.class);
+            return evidenceHash(a1, a2, reporterHex);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The evidence identity of a slashing block, or null when it cannot be determined. */
+    public static Sha256Hash evidenceHashOfBlock(Block block, BlockStoreInterface store) {
+        if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_SLASHING
+                || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return null;
+        }
+        Transaction tx = block.getTransactions().get(0);
+        if (!SLASHING_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+            return null;
+        }
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
+            return evidenceHashOf(data, store);
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -766,6 +1288,35 @@ public class StakeService {
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
+        // C5: one offence has ONE identity. Under the gate, the first CONFIRMED
+        // container of an evidence hash applies and every later container of the
+        // same evidence is a deterministic no-op on every node — not "first
+        // received wins". The candidate is still recorded so a revert can promote
+        // the next container in (chainlength, hash) order.
+        Sha256Hash evidence = stateTransitionActive(block, store) ? evidenceHashOf(data, store) : null;
+        if (evidence != null) {
+            String evidenceHex = Utils.HEX.encode(evidence.getBytes());
+            store.savePosState(SLASH_EVIDENCE_SERVICE,
+                    EVIDENCE_CANDIDATE_PREFIX + evidenceHex + "_" + block.getHash().toString(),
+                    block.getHash().getBytes());
+            // Also index the candidate by VALIDATOR, so reverting the applying
+            // container can promote a confirmed container carrying a DIFFERENT
+            // offence against the same validator (the per-evidence index cannot
+            // find those).
+            byte[] candidateValidator = slashingEvidencePubkey(data, block, store);
+            if (candidateValidator != null) {
+                store.savePosState(SLASH_EVIDENCE_SERVICE,
+                        EVIDENCE_VALIDATOR_PREFIX + Utils.HEX.encode(candidateValidator) + "_"
+                                + block.getHash().toString(),
+                        block.getHash().getBytes());
+            }
+            if (store.getPosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex) != null) {
+                net.bigtai.server.service.base.L0ConsensusFixGate.noteDuplicateSlashSkipped();
+                log.info("SLASHING block {} carries evidence {} already applied — deterministic no-op",
+                        block.getHashAsString(), evidenceHex);
+                return;
+            }
+        }
         if (Boolean.TRUE.equals(data.get("proposal"))) {
             // Proposal equivocation: two different signed SlotDatas, same slot,
             // by the elected proposer — verified here by every node.
@@ -776,7 +1327,8 @@ public class StakeService {
             if (sd1 == null || sd2 == null) {
                 return;
             }
-            byte[] proposer = expectedProposerPubkey(sd1.getSlot(), store, networkParameters.getSlotsPerEpoch());
+            byte[] proposer = expectedProposerPubkeyForEvidence(block, sd1.getSlot(), store,
+                    networkParameters.getSlotsPerEpoch());
             if (proposer == null || !isProposalEquivocation(sd1, sd2, proposer)) {
                 return; // forged / unauthenticated proposal proof — ignore
             }
@@ -786,10 +1338,11 @@ public class StakeService {
             }
             BigInteger penalty = slashingPenalty(stake, block, store);
             store.updateStakeSlashing(proposer, -1L);
-            recordSlashAt(proposer, evaluationChainlength(block, store), store);
-            confiscateBond(proposer, stake, store);
+            recordSlashAt(proposer, slashLedgerPosition(block, store), store);
+            confiscateBond(proposer, stake, block, store);
             mintSlashingRefund(block, proposer, stake, penalty, store);
             mintWhistleblowerReward(block, data, penalty, store);
+            markEvidenceApplied(block, evidence, store);
             log.info("Validator slashed for proposal equivocation via consensus block {}: slot={}",
                     block.getHashAsString(), sd1.getSlot());
             return;
@@ -814,12 +1367,160 @@ public class StakeService {
         }
         BigInteger penalty = slashingPenalty(stake, block, store);
         store.updateStakeSlashing(pubkey, -1L);
-        recordSlashAt(pubkey, evaluationChainlength(block, store), store);
-        confiscateBond(pubkey, stake, store);
+        recordSlashAt(pubkey, slashLedgerPosition(block, store), store);
+        confiscateBond(pubkey, stake, block, store);
         mintSlashingRefund(block, pubkey, stake, penalty, store);
         mintWhistleblowerReward(block, data, penalty, store);
+        markEvidenceApplied(block, evidence, store);
         log.info("Validator slashed via consensus block {}: pubkey={} (withdrawable set at confirmation)",
                 block.getHashAsString(), Utils.HEX.encode(pubkey));
+    }
+
+    /**
+     * Position written to the slash ledger. Under gate B it is the slashing
+     * block's real chain position. Below it the legacy expression is kept on
+     * purpose: it yields {@code -1} for a SLASHING block (so no ledger row is
+     * written), and gate A's EXIT check treats "no row" as fail-closed. Fixing
+     * that for already-activated gate A would change EXIT validity on a running
+     * mesh, so it is only corrected together with gate B.
+     */
+    private long slashLedgerPosition(Block block, BlockStoreInterface store) {
+        return stateTransitionActive(block, store) ? chainPositionOf(block, store)
+                : evaluationChainlength(block, store);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> slashingData(Block block) throws Exception {
+        return Json.jsonmapper().readValue(block.getTransactions().get(0).getData(), Map.class);
+    }
+
+    /** True when {@code block} is the container that applied its evidence (C5). */
+    private boolean isAppliedContainer(Block block, Map<String, Object> data, BlockStoreInterface store)
+            throws Exception {
+        Sha256Hash evidence = evidenceHashOf(data, store);
+        if (evidence == null) {
+            return true; // no identity: legacy semantics, the container owns its own apply
+        }
+        byte[] applied = store.getPosState(SLASH_EVIDENCE_SERVICE,
+                EVIDENCE_APPLIED_PREFIX + Utils.HEX.encode(evidence.getBytes()));
+        return applied != null && java.util.Arrays.equals(applied, block.getHash().getBytes());
+    }
+
+    /** Records that {@code evidence} applied in {@code block} (C5 ordering). */
+    private static void markEvidenceApplied(Block block, Sha256Hash evidence, BlockStoreInterface store)
+            throws Exception {
+        if (evidence == null) {
+            return;
+        }
+        store.savePosState(SLASH_EVIDENCE_SERVICE,
+                EVIDENCE_APPLIED_PREFIX + Utils.HEX.encode(evidence.getBytes()), block.getHash().getBytes());
+    }
+
+    /**
+     * C5: after the applied container of an evidence hash is reverted, the next
+     * container in {@code (chainlength, blockHash)} order becomes the one that
+     * applies. This keeps "first confirmed wins" true across a reorg instead of
+     * losing the slash entirely until someone re-broadcasts the evidence.
+     */
+    private void promoteNextEvidenceContainer(Sha256Hash evidence, Block excluded, BlockStoreInterface store)
+            throws Exception {
+        if (evidence == null) {
+            return;
+        }
+        String evidenceHex = Utils.HEX.encode(evidence.getBytes());
+        Object[] best = bestConfirmedCandidate(
+                EVIDENCE_CANDIDATE_PREFIX + evidenceHex + "_", excluded == null ? null : excluded.getHash(), store);
+        if (best != null) {
+            log.info("Promoting competing SLASHING container {} for evidence {}",
+                    ((Block) best[0]).getHashAsString(), evidenceHex);
+            applyCandidate((Block) best[0], (Long) best[1], store);
+        }
+    }
+
+    /**
+     * C5: a confirmed container carrying a DIFFERENT offence against the same
+     * validator takes over when the applying container is reverted.
+     *
+     * <p>
+     * Without this, reverting the one applied container lost the slash entirely
+     * even though another confirmed container had already proven a slashable
+     * offence against the same validator — the per-evidence index cannot find
+     * those.
+     */
+    private void promoteNextSlashForValidator(byte[] validator, Block excluded, BlockStoreInterface store)
+            throws Exception {
+        if (validator == null) {
+            return;
+        }
+        String prefix = EVIDENCE_VALIDATOR_PREFIX + Utils.HEX.encode(validator) + "_";
+        while (true) {
+            Object[] best = bestConfirmedCandidate(prefix, excluded == null ? null : excluded.getHash(), store);
+            if (best == null) {
+                return;
+            }
+            Block candidate = (Block) best[0];
+            long chainlength = (Long) best[1];
+            applyCandidate(candidate, chainlength, store);
+            StakeRecord after = store.getStakeDeposit(validator);
+            if (after != null && after.isSlashed()) {
+                return; // promoted successfully
+            }
+            // That container was itself a no-op (its evidence already applied
+            // elsewhere, or its proof did not apply). Drop it and try the next.
+            store.deletePosState(SLASH_EVIDENCE_SERVICE, prefix + candidate.getHash().toString());
+            excluded = candidate;
+        }
+    }
+
+    /** Lowest {@code (chainlength, blockHash)} CONFIRMED candidate under a prefix, or null. */
+    private Object[] bestConfirmedCandidate(String prefix, Sha256Hash excluded, BlockStoreInterface store)
+            throws Exception {
+        Map<String, byte[]> candidates = store.getPosStateByServicePrefix(SLASH_EVIDENCE_SERVICE, prefix);
+        Block best = null;
+        long bestChainlength = Long.MAX_VALUE;
+        String bestHash = null;
+        for (String key : candidates.keySet()) {
+            String hashHex = key.substring(prefix.length());
+            if (excluded != null && hashHex.equals(excluded.toString())) {
+                continue;
+            }
+            Block candidate;
+            try {
+                candidate = store.get(Sha256Hash.wrap(hashHex));
+            } catch (Exception e) {
+                continue;
+            }
+            if (candidate == null) {
+                continue;
+            }
+            long chainlength;
+            try {
+                net.bigtai.core.BlockEvaluation be = store.getBlockEvaluationsByhashs(candidate.getHash());
+                // Only a CONFIRMED container may take over; one on the branch
+                // being unwound must not be promoted.
+                if (be == null || !be.isConfirmed() || be.getChainlength() < 0) {
+                    continue;
+                }
+                chainlength = be.getChainlength();
+            } catch (Exception e) {
+                continue;
+            }
+            int cmp = Long.compare(chainlength, bestChainlength);
+            if (cmp < 0 || (cmp == 0 && (bestHash == null || hashHex.compareTo(bestHash) < 0))) {
+                best = candidate;
+                bestChainlength = chainlength;
+                bestHash = hashHex;
+            }
+        }
+        return best == null ? null : new Object[] { best, bestChainlength };
+    }
+
+    /** Applies a promoted container and, if it took effect, its confirm-time half. */
+    private void applyCandidate(Block candidate, long chainlength, BlockStoreInterface store) throws Exception {
+        applySlashingBlock(candidate, store);
+        if (isAppliedContainer(candidate, slashingData(candidate), store)) {
+            applySlashingConfirmed(candidate, chainlength / networkParameters.getSlotsPerEpoch(), store);
+        }
     }
 
     /**
@@ -827,7 +1528,7 @@ public class StakeService {
      * (attestation pair or proposal equivocation), or null when it cannot be
      * determined.
      */
-    private byte[] slashingEvidencePubkey(Map<String, Object> data, BlockStoreInterface store) {
+    private byte[] slashingEvidencePubkey(Map<String, Object> data, Block block, BlockStoreInterface store) {
         try {
             if (data.get("attestation1") != null) {
                 AttestationData att1 = Json.jsonmapper().convertValue(data.get("attestation1"),
@@ -837,7 +1538,10 @@ public class StakeService {
             if (data.get("slotData1") != null) {
                 net.bigtai.core.SlotData sd1 = Json.jsonmapper().convertValue(data.get("slotData1"),
                         net.bigtai.core.SlotData.class);
-                return sd1 != null ? expectedProposerPubkey(sd1.getSlot(), store,
+                // Must be the SAME resolver the proof check and the apply use
+                // (C9: snapshot, fail-closed), or the confirm/revert half would
+                // address a different validator than the one that was slashed.
+                return sd1 != null ? expectedProposerPubkeyForEvidence(block, sd1.getSlot(), store,
                         networkParameters.getSlotsPerEpoch()) : null;
             }
         } catch (Exception e) {
@@ -864,8 +1568,14 @@ public class StakeService {
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
-        byte[] pubkey = slashingEvidencePubkey(data, store);
+        byte[] pubkey = slashingEvidencePubkey(data, block, store);
         if (pubkey == null) {
+            return;
+        }
+        // C5: only the container that APPLIED the evidence owns the withdrawal
+        // schedule. A later duplicate must not move the slash's or the refund
+        // lock's withdrawable epoch to its own (later) beacon.
+        if (stateTransitionActive(block, store) && !isAppliedContainer(block, data, store)) {
             return;
         }
         StakeRecord stake = store.getStakeDeposit(pubkey);
@@ -895,11 +1605,73 @@ public class StakeService {
         if (block.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
             return;
         }
+        if (stateTransitionActive(block, store)) {
+            revertStakeBonds(block, store);
+            return;
+        }
         List<StakeRecord> affected = store.getStakeDepositsByBlockHash(block.getHash());
         for (StakeRecord stake : affected) {
             store.releaseStakeDeposit(stake.getPubkey());
             log.info("Reorg: deactivated stake deposit for pubkey={} (block {})",
                     Utils.HEX.encode(stake.getPubkey()), block.getHashAsString());
+        }
+    }
+
+    /**
+     * C6 revert: remove exactly the bonds this block created and bring the
+     * aggregate back in line with what remains.
+     *
+     * <p>
+     * This is deliberately NOT the legacy
+     * {@code getStakeDepositsByBlockHash → releaseStakeDeposit} path. With a bond
+     * set, that column names only the EARLIEST bond, so reverting a top-up would
+     * deactivate the whole validator. Here the validator is deactivated only when
+     * its LAST bond is gone; otherwise its amount and identity are recomputed from
+     * the remaining bond rows.
+     */
+    private void revertStakeBonds(Block block, BlockStoreInterface store) throws Exception {
+        List<net.bigtai.core.StakeBond> removed = store.getStakeBondsByBlock(block.getHash());
+        if (removed.isEmpty()) {
+            return;
+        }
+        Map<String, BigInteger> removedByPubkey = new HashMap<>();
+        Map<String, byte[]> pubkeyByKey = new HashMap<>();
+        for (net.bigtai.core.StakeBond bond : removed) {
+            String key = Utils.HEX.encode(bond.getPubkey());
+            pubkeyByKey.put(key, bond.getPubkey());
+            removedByPubkey.merge(key,
+                    bond.getAmount() == null ? BigInteger.ZERO : bond.getAmount(), BigInteger::add);
+        }
+        store.deleteStakeBondsByBlock(block.getHash());
+        for (Map.Entry<String, BigInteger> entry : removedByPubkey.entrySet()) {
+            byte[] pubkey = pubkeyByKey.get(entry.getKey());
+            StakeRecord stake = store.getStakeDeposit(pubkey);
+            if (stake == null) {
+                continue;
+            }
+            // Incremental, mirroring applyBondToAggregate: only this block's
+            // amount leaves; any legacy base the aggregate carries stays.
+            BigInteger left = stake.getAmount().subtract(entry.getValue());
+            long amount = left.signum() < 0 ? 0L : left.longValue();
+            if (stake.getBlockHash() == null) {
+                // Genesis/bootstrap base: there is no bond to lose the identity of.
+                store.updateStakeDepositAmount(pubkey, amount, null, null, stake.getActivatedEpoch());
+                continue;
+            }
+            List<net.bigtai.core.StakeBond> remaining = store.getStakeBonds(pubkey);
+            if (remaining.isEmpty()) {
+                store.updateStakeDepositAmount(pubkey, amount, stake.getBlockHash(), stake.getTxHash(),
+                        stake.getActivatedEpoch());
+                store.releaseStakeDeposit(pubkey);
+                log.info("Reorg: deactivated stake deposit for pubkey={} (last bond, block {})",
+                        entry.getKey(), block.getHashAsString());
+                continue;
+            }
+            net.bigtai.core.StakeBond first = remaining.get(0);
+            store.updateStakeDepositAmount(pubkey, amount, first.getBlockHash(), first.getTxHash(),
+                    stake.getActivatedEpoch());
+            log.info("Reorg: removed {} bond(s) for pubkey={}, aggregate now {} (block {})",
+                    removed.size(), entry.getKey(), amount, block.getHashAsString());
         }
     }
 
@@ -917,26 +1689,61 @@ public class StakeService {
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
-        byte[] evidencePubkey = slashingEvidencePubkey(data, store);
+        byte[] evidencePubkey = slashingEvidencePubkey(data, block, store);
         if (evidencePubkey == null) {
             return;
         }
-        // Restore the confiscated bond so a reorged-out slash does not leave
-        // the validator permanently penalised.
-        StakeRecord stake = store.getStakeDeposit(evidencePubkey);
-        if (stake != null && stake.getBlockHash() != null) {
-            Sha256Hash txHash = stake.getTxHash();
-            if (txHash == null) {
-                Block stakeBlock = store.get(stake.getBlockHash());
-                if (stakeBlock != null && !stakeBlock.getTransactions().isEmpty()) {
-                    txHash = stakeBlock.getTransactions().get(0).getHash();
-                }
+        boolean bondModel = stateTransitionActive(block, store);
+        Sha256Hash evidence = bondModel ? evidenceHashOf(data, store) : null;
+        String evidenceHex = evidence == null ? null : Utils.HEX.encode(evidence.getBytes());
+        String appliedKey = evidenceHex == null ? null : EVIDENCE_APPLIED_PREFIX + evidenceHex;
+        if (evidence != null) {
+            // C5: a container that did NOT apply the evidence (a later duplicate,
+            // or a second offence against an already-slashed validator) applied
+            // nothing, so reverting it must undo nothing. Without this, unwinding
+            // a duplicate un-slashed the validator while the applying container
+            // was still confirmed.
+            store.deletePosState(SLASH_EVIDENCE_SERVICE,
+                    EVIDENCE_CANDIDATE_PREFIX + evidenceHex + "_" + block.getHash().toString());
+            store.deletePosState(SLASH_EVIDENCE_SERVICE,
+                    EVIDENCE_VALIDATOR_PREFIX + Utils.HEX.encode(evidencePubkey) + "_"
+                            + block.getHash().toString());
+            byte[] applied = store.getPosState(SLASH_EVIDENCE_SERVICE, appliedKey);
+            if (applied == null || !java.util.Arrays.equals(applied, block.getHash().getBytes())) {
+                return;
             }
-            if (txHash != null) {
-                store.updateTransactionOutputSpent(stake.getBlockHash(), txHash, 0, false, null);
+        }
+        // Restore the confiscated bond(s) so a reorged-out slash does not leave
+        // the validator permanently penalised. C6: every bonded output was
+        // confiscated, so every one is restored.
+        StakeRecord stake = store.getStakeDeposit(evidencePubkey);
+        if (stake != null) {
+            List<net.bigtai.core.StakeBond> bonds = bondModel ? store.getStakeBonds(evidencePubkey) : List.of();
+            if (!bonds.isEmpty()) {
+                for (net.bigtai.core.StakeBond bond : bonds) {
+                    store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
+                            bond.getOutputIndex(), false, null);
+                }
+            } else if (stake.getBlockHash() != null) {
+                Sha256Hash txHash = stake.getTxHash();
+                if (txHash == null) {
+                    Block stakeBlock = store.get(stake.getBlockHash());
+                    if (stakeBlock != null && !stakeBlock.getTransactions().isEmpty()) {
+                        txHash = stakeBlock.getTransactions().get(0).getHash();
+                    }
+                }
+                if (txHash != null) {
+                    store.updateTransactionOutputSpent(stake.getBlockHash(), txHash, 0, false, null);
+                }
             }
         }
         store.clearStakeSlashing(evidencePubkey);
+        if (evidence != null) {
+            store.deletePosState(SLASH_EVIDENCE_SERVICE, appliedKey);
+            // The ledger position must go with the slash, or a later EXIT is
+            // evaluated against a slash that no longer exists on this branch.
+            store.deletePosState(SLASH_LEDGER_SERVICE, Utils.HEX.encode(evidencePubkey));
+        }
         // Cancel the refund/reporter mints the slashing block created so they
         // cannot be claimed after the slash is reverted, and drop the refund
         // lock that gated the refund UTXO.
@@ -944,6 +1751,17 @@ public class StakeService {
         deleteRefundLock(block, store);
         log.info("Reorg: un-slashed validator for pubkey={} (block {})",
                 Utils.HEX.encode(evidencePubkey), block.getHashAsString());
+        // C5: another confirmed container may still prove an offence against
+        // this validator. Same evidence first (the exact container ordering the
+        // decision names), then a DIFFERENT offence, both in
+        // (chainlength, blockHash) order.
+        if (evidence != null) {
+            promoteNextEvidenceContainer(evidence, block, store);
+            StakeRecord afterSameEvidence = store.getStakeDeposit(evidencePubkey);
+            if (afterSameEvidence == null || !afterSameEvidence.isSlashed()) {
+                promoteNextSlashForValidator(evidencePubkey, block, store);
+            }
+        }
     }
 
     public void activateValidator(byte[] pubkey, long epoch, BlockStoreInterface store) throws Exception {
@@ -984,6 +1802,33 @@ public class StakeService {
      * Consensus-driven.
      */
     public void confiscateBond(byte[] pubkey, StakeRecord stake, BlockStoreInterface store) throws Exception {
+        confiscateBond(pubkey, stake, null, store);
+    }
+
+    /**
+     * C6: confiscation burns EVERY bonded output of the validator, not just the
+     * row the aggregate happens to name. Under the bond set, the aggregate's
+     * identity is the earliest bond, so burning only that one would leave every
+     * later top-up output spendable after a slash.
+     */
+    public void confiscateBond(byte[] pubkey, StakeRecord stake, Block slashingBlock, BlockStoreInterface store)
+            throws Exception {
+        if (slashingBlock != null && stateTransitionActive(slashingBlock, store)) {
+            List<net.bigtai.core.StakeBond> bonds = store.getStakeBonds(pubkey);
+            if (!bonds.isEmpty()) {
+                for (net.bigtai.core.StakeBond bond : bonds) {
+                    try {
+                        store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
+                                bond.getOutputIndex(), true, Sha256Hash.ZERO_HASH);
+                    } catch (Exception e) {
+                        log.warn("Could not confiscate bond {} of pubkey={}: {}", bond,
+                                Utils.HEX.encode(pubkey), e.getMessage());
+                    }
+                }
+                log.info("Confiscated {} bonded output(s) for pubkey={}", bonds.size(), Utils.HEX.encode(pubkey));
+                return;
+            }
+        }
         if (stake.getBlockHash() == null) {
             return; // legacy locally-seeded deposit without a chain block
         }
@@ -1050,18 +1895,45 @@ public class StakeService {
                 return bond;
             }
             BigInteger slashedWeight = BigInteger.ZERO;
-            for (StakeRecord s : store.getAllStakeDeposits()) {
-                if (!s.isSlashed() || s.isRefundLock()) {
-                    continue; // the refund-lock rows are not validator stake
+            if (stateTransitionActive(block, store)) {
+                // C5: count what the CHAIN says was slashed as of this block's
+                // position. `isSlashed()`/`withdrawableEpoch` are this node's
+                // applied state, so two nodes replaying at different speeds
+                // computed different penalties for the same block.
+                long evalChainlength = chainPositionOf(block, store);
+                long windowChainlength = CORRELATION_PENALTY_WINDOW_EPOCHS * networkParameters.getSlotsPerEpoch();
+                for (StakeRecord s : store.getAllStakeDeposits()) {
+                    if (s.isRefundLock()) {
+                        continue; // the refund-lock rows are not validator stake
+                    }
+                    long slashedAt = slashChainlengthOf(s.getPubkey(), store);
+                    if (slashedAt < 0 || evalChainlength < 0 || slashedAt > evalChainlength) {
+                        continue;
+                    }
+                    if (evalChainlength - slashedAt > windowChainlength) {
+                        continue;
+                    }
+                    slashedWeight = slashedWeight.add(effectiveWeight(s));
                 }
-                if (currentEpoch - slashingEpochOf(s, currentEpoch) > CORRELATION_PENALTY_WINDOW_EPOCHS) {
-                    continue;
+                // The validator being slashed right now is not in the ledger
+                // yet (the penalty is derived before recordSlashAt).
+                if (slashChainlengthOf(stake.getPubkey(), store) < 0) {
+                    slashedWeight = slashedWeight.add(effectiveWeight(stake));
                 }
-                slashedWeight = slashedWeight.add(effectiveWeight(s));
+            } else {
+                for (StakeRecord s : store.getAllStakeDeposits()) {
+                    if (!s.isSlashed() || s.isRefundLock()) {
+                        continue; // the refund-lock rows are not validator stake
+                    }
+                    if (currentEpoch - slashingEpochOf(s, currentEpoch) > CORRELATION_PENALTY_WINDOW_EPOCHS) {
+                        continue;
+                    }
+                    slashedWeight = slashedWeight.add(effectiveWeight(s));
+                }
+                // The validator being slashed right now is still ACTIVE, so it is
+                // already in the denominator; it must be added to the numerator.
+                slashedWeight = slashedWeight.add(effectiveWeight(stake));
             }
-            // The validator being slashed right now is still ACTIVE, so it is
-            // already in the denominator; it must be added to the numerator.
-            slashedWeight = slashedWeight.add(effectiveWeight(stake));
             BigInteger correlated = slashedWeight
                     .multiply(BigInteger.valueOf(CORRELATION_PENALTY_MULTIPLIER))
                     .multiply(bond)
@@ -1166,7 +2038,7 @@ public class StakeService {
      */
     private void registerRefundLock(Block block, StakeRecord stake, BigInteger refund,
             BlockStoreInterface store) throws Exception {
-        Sha256Hash mintHash = slashingMintTxHash(block);
+        Sha256Hash mintHash = slashingMintTxHash(block, store);
         StakeRecord existing = store.getStakeDeposit(mintHash.getBytes());
         if (existing != null) {
             return; // idempotent: re-apply of the same slashing block
@@ -1189,7 +2061,7 @@ public class StakeService {
      * never be frozen.
      */
     private void releaseRefundLockAt(Block block, long chainEpoch, BlockStoreInterface store) throws Exception {
-        StakeRecord lock = store.getStakeDeposit(slashingMintTxHash(block).getBytes());
+        StakeRecord lock = store.getStakeDeposit(slashingMintTxHash(block, store).getBytes());
         if (lock == null) {
             return;
         }
@@ -1202,7 +2074,7 @@ public class StakeService {
 
     /** Drops the refund lock on reorg so a reverted slash cannot strand a lock row. */
     private void deleteRefundLock(Block block, BlockStoreInterface store) throws Exception {
-        byte[] key = slashingMintTxHash(block).getBytes();
+        byte[] key = slashingMintTxHash(block, store).getBytes();
         if (store.getStakeDeposit(key) != null) {
             store.deleteStakeDeposit(key);
         }
@@ -1261,7 +2133,7 @@ public class StakeService {
             return null;
         }
         UTXO utxo = new UTXO();
-        utxo.setHash(slashingMintTxHash(block));
+        utxo.setHash(slashingMintTxHash(block, store));
         utxo.setIndex(index);
         utxo.setValue(new Coin(value, NetworkParameters.BIGT_AI_TOKENID));
         utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
@@ -1275,13 +2147,27 @@ public class StakeService {
     }
 
     /**
-     * Deterministic synthetic tx hash for the store-level slashing mints:
-     * the slashing PROOF tx hash itself (always available, even on a
-     * not-yet-hashed block during tests/sync) so the row is idempotent across
-     * re-apply and reorg-revert. The refund/reporter rows are distinguished
-     * by their output index.
+     * Deterministic synthetic tx hash for the store-level slashing mints.
+     *
+     * <p>
+     * C5 (gated): keyed by the EVIDENCE identity, not by the container block, so
+     * two competing SLASHING blocks for the same offence mint under the SAME tx
+     * hash on every node and the second container cannot mint a second payout.
+     * The refund/reporter rows are distinguished by their output index.
+     *
+     * <p>
+     * Legacy (pre-activation): the proof transaction's hash, which is what the
+     * chain already used; keeping it for historical blocks keeps their replay
+     * byte-identical.
      */
-    private Sha256Hash slashingMintTxHash(Block block) {
+    private Sha256Hash slashingMintTxHash(Block block, BlockStoreInterface store) {
+        if (stateTransitionActive(block, store)) {
+            Sha256Hash evidence = evidenceHashOfBlock(block, store);
+            if (evidence != null) {
+                return Sha256Hash.of(concat(
+                        "slash-mint".getBytes(java.nio.charset.StandardCharsets.UTF_8), evidence.getBytes()));
+            }
+        }
         return block.getTransactions().get(0).getHash();
     }
 
@@ -1331,7 +2217,7 @@ public class StakeService {
      */
     private void confirmSlashingMints(Block block, BlockStoreInterface store) throws Exception {
         for (long idx : new long[] { SLASHING_REFUND_OUTPUT_INDEX, SLASHING_REPORTER_OUTPUT_INDEX }) {
-            Sha256Hash mintHash = slashingMintTxHash(block);
+            Sha256Hash mintHash = slashingMintTxHash(block, store);
             UTXO minted = store.getTransactionOutput(block.getHash(), mintHash, idx);
             if (minted != null && minted.getSpenderBlockHash() != null
                     && !minted.getSpenderBlockHash().equals(Sha256Hash.ZERO_HASH)) {
@@ -1348,7 +2234,7 @@ public class StakeService {
      */
     private void cancelSlashingMints(Block block, BlockStoreInterface store) throws Exception {
         for (long idx : new long[] { SLASHING_REFUND_OUTPUT_INDEX, SLASHING_REPORTER_OUTPUT_INDEX }) {
-            store.updateTransactionOutputSpent(block.getHash(), slashingMintTxHash(block), idx, true,
+            store.updateTransactionOutputSpent(block.getHash(), slashingMintTxHash(block, store), idx, true,
                     Sha256Hash.ZERO_HASH);
         }
     }
@@ -1544,7 +2430,7 @@ public class StakeService {
             if (SLASHING_DATA_CLASS.equals(tx.getDataClassName()) && tx.getData() != null) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
-                pubkey = slashingEvidencePubkey(data, store);
+                pubkey = slashingEvidencePubkey(data, block, store);
             }
         } else if (block.getBlockType() == BlockType.BLOCKTYPE_EXIT && !block.getTransactions().isEmpty()) {
             Transaction tx = block.getTransactions().get(0);
@@ -1585,6 +2471,12 @@ public class StakeService {
             // spendable again (the bond spend check no longer sees it).
             ValidatorPubkeyStore.remember(stake.getPubkey(), store);
             store.deleteStakeDeposit(stake.getPubkey());
+            if (net.bigtai.server.service.base.L0ConsensusFixGate.stateTransitionEpoch()
+                    != net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
+                // C6: the bond set goes with the record. A re-deposit by the same
+                // key must start a fresh set, not inherit withdrawn outputs.
+                store.deleteStakeBondsByPubkey(stake.getPubkey());
+            }
             released++;
             log.info("Stake withdrawal processed: pubkey={}, amount={}",
                     Utils.HEX.encode(stake.getPubkey()), stake.getAmount());

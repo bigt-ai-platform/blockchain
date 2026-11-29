@@ -1080,6 +1080,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		});
 		serviceVerifyReward.setCasperServiceProvider(casperServiceProvider);
 		serviceVerifyReward.setSlotServiceProvider(slotServiceProvider);
+		serviceVerifyReward.setStakeServiceProvider(stakeServiceProvider);
 		long cbStart = System.currentTimeMillis();
 		RewardInfo rewardInfo = serviceVerifyReward.getRewardInfo(block);
 		if (rewardInfo.getPrevRewardHash().equals(head.getHash())) {
@@ -1174,12 +1175,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					&& !head.getHash().equals(block.getHash())) {
 				try {
 					net.bigtai.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
-					long totalValidators = 0;
-					try {
-						totalValidators = store.getActiveStakeDeposits().size();
-					} catch (Exception e2) {
-						log.debug("active validator count failed: {}", e2.getMessage());
-					}
+					long totalValidators = forkChoiceDenominator(store, head.getHash(), block.getHash());
 					if (totalValidators > 0
 							&& ghost.shouldAdoptBranch(store, head.getHash(), block.getHash(), totalValidators)) {
 						haveNewBestChain = true;
@@ -1425,12 +1421,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			if (head == null) {
 				return;
 			}
-			long totalValidators = 0;
-			try {
-				totalValidators = store.getActiveStakeDeposits().size();
-			} catch (Exception e) {
-				log.debug("active validator count failed: {}", e.getMessage());
-			}
+			long totalValidators = forkChoiceDenominator(store, head.getHash(), head.getHash());
 			if (totalValidators <= 0) {
 				return;
 			}
@@ -1488,6 +1479,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			});
 			serviceVerifyReward.setCasperServiceProvider(casperServiceProvider);
 			serviceVerifyReward.setSlotServiceProvider(slotServiceProvider);
+			serviceVerifyReward.setStakeServiceProvider(stakeServiceProvider);
 			// WORK-BUDGETED SEED SWEEP. This pass runs on the chain driver
 			// (updateChainConnected); one candidate measured ~10 s on the order
 			// chain, so an unbudgeted pass over ~100 divergent seeds held the
@@ -1761,7 +1753,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			return false;
 		}
 		try {
-			long totalValidators = store.getActiveStakeDeposits().size();
+			long totalValidators = forkChoiceDenominator(store, currentTip, candidateTip);
 			if (totalValidators <= 0) {
 				return false;
 			}
@@ -1769,6 +1761,39 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		} catch (Exception e) {
 			log.debug("shorter-branch vote check failed: {}", e.getMessage());
 			return false;
+		}
+	}
+
+	/**
+	 * L9: the supermajority denominator must be the set that was ELIGIBLE at the
+	 * branches' common position, not every deposit this node can see now.
+	 *
+	 * <p>
+	 * {@code getActiveStakeDeposits()} passes {@code Long.MAX_VALUE}, so a
+	 * deposit whose activation epoch is still in the future counts in the
+	 * denominator and raises the bar the winning branch must clear. Gated on the
+	 * fork-choice activation; below it the legacy count is preserved. Uses the
+	 * SHORTER of the two tips as the position bound — a deterministic function of
+	 * the two branches both sides hold, rather than of the local tip.
+	 */
+	private long forkChoiceDenominator(BlockStoreInterface store, Sha256Hash a, Sha256Hash b) {
+		try {
+			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+			long aLen = store.getRewardChainLength(a);
+			long bLen = store.getRewardChainLength(b);
+			long position = Math.max(0L, Math.min(aLen < 0 ? 0L : aLen, bLen < 0 ? 0L : bLen));
+			long epoch = slotsPerEpoch > 0 ? position / slotsPerEpoch : 0L;
+			if (net.bigtai.server.service.base.L0ConsensusFixGate.forkChoiceActive(epoch)) {
+				return store.getActiveStakeDeposits(epoch).size();
+			}
+			return store.getActiveStakeDeposits().size();
+		} catch (Exception e) {
+			log.debug("fork-choice denominator failed: {}", e.getMessage());
+			try {
+				return store.getActiveStakeDeposits().size();
+			} catch (Exception ignored) {
+				return 0L;
+			}
 		}
 	}
 
@@ -1848,7 +1873,14 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// never enter the validator set and the network could not converge on a
 		// shared active set. Idempotent with both.
 		net.bigtai.server.service.StakeService stakeService = stakeServiceProvider.getIfAvailable();
-		if (stakeService != null) {
+		BlockType connectedType = block.getBlockType();
+		boolean posBlock = connectedType == BlockType.BLOCKTYPE_STAKE
+				|| connectedType == BlockType.BLOCKTYPE_SLASHING || connectedType == BlockType.BLOCKTYPE_EXIT;
+		if (stakeService != null && posBlock && !stakeService.stateTransitionActive(block, store)) {
+			// C1b: at or after the state-transition activation, a block's PoS
+			// state is applied when it is CONFIRMED (PosTransitionService), not
+			// when it merely connects. Below the activation the legacy path is
+			// preserved so a replay stays byte-identical.
 			try {
 				if (block.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
 					stakeService.applyStakeBlock(block, store);
@@ -1920,6 +1952,19 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		}
 	}
 
+	/**
+	 * @deprecated UNREACHABLE in production: nothing calls this method (its only
+	 *             would-be caller is commented out in {@code updateChainConnected}
+	 *             because PoS confirmation is driven by Casper finality). The live
+	 *             PoS state transitions run in
+	 *             {@code ServiceVerifyReward.verifyRewardChainConfirmReferenced}
+	 *             and {@code ServiceVerifyReward.unconfirmBlocks} via
+	 *             {@code PosTransitionService}. Do not add logic here, and if this
+	 *             path is ever revived it must honour
+	 *             {@code L0ConsensusFixGate.stateTransitionEpoch} or it will
+	 *             double-apply every STAKE/SLASHING/EXIT transition.
+	 */
+	@Deprecated
 	public void updateUnConfirmedDo(BlockStoreInterface blockStore) throws BlockStoreException {
 		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
 				cacheBlockService, jsonmapper);
@@ -1946,6 +1991,15 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				prevChainlength);
 	}
 
+	/**
+	 * @deprecated UNREACHABLE in production: {@code updateChain()} calls
+	 *             {@code updateChain(false)} and only {@code confirmTimebox}
+	 *             reaches here. The live confirm path is
+	 *             {@code ServiceVerifyReward.verifyRewardChainConfirmReferenced}
+	 *             (which applies PoS transitions via {@code PosTransitionService}).
+	 *             Kept only because store-level tests drive it directly.
+	 */
+	@Deprecated
 	public void confirmDo(BlockStoreInterface blockStore, long cutoffHeight, Set<BlockWrap> blocksToAdd,
 			boolean resolveConflict, long prevChainlength) throws BlockStoreException {
 		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
@@ -2166,6 +2220,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		}
 	}
 
+	/**
+	 * @deprecated UNREACHABLE in production — see
+	 *             {@link #updateUnConfirmedDo}. The live unwind is
+	 *             {@code ServiceVerifyReward.unconfirmBlocks}.
+	 */
+	@Deprecated
 	public void unconfirmDo(BlockStoreInterface blockStore, long cutoffHeight, long maxHeight)
 			throws BlockStoreException {
 		updateChainlengthConflicts(blockStore, cutoffHeight, maxHeight);

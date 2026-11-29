@@ -106,6 +106,46 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	}
 
 	/**
+	 * The last FINALIZED chain epoch, or {@code -1} when finality is unknown.
+	 *
+	 * <p>
+	 * Bond release deletes stake rows and bonds, which no unwind restores, so it
+	 * is bounded by finality: the reorg guard already refuses to move below it,
+	 * which makes the deletion safe on every branch the node can adopt.
+	 */
+	private long finalizedChainEpoch(BlockStoreInterface store) {
+		if (casperServiceProvider == null) {
+			return -1L;
+		}
+		try {
+			net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
+			if (casper == null) {
+				return -1L;
+			}
+			net.bigtai.server.service.CasperService.Checkpoint fin = casper.getLastFinalizedCheckpoint(store);
+			return fin == null ? -1L : fin.getEpoch();
+		} catch (Exception e) {
+			return -1L;
+		}
+	}
+
+	/**
+	 * C1b: stake/slash/exit transitions applied at CONFIRM and reverted at
+	 * UNCONFIRM. Optional for the same reason as the providers above: this class
+	 * is also constructed without a Spring context.
+	 */
+	private volatile org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.StakeService> stakeServiceProvider;
+
+	public void setStakeServiceProvider(
+			org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.StakeService> p) {
+		this.stakeServiceProvider = p;
+	}
+
+	private net.bigtai.server.service.StakeService stakeServiceOrNull() {
+		return stakeServiceProvider == null ? null : stakeServiceProvider.getIfAvailable();
+	}
+
+	/**
 	 * Test-only synchronization hook for the solidity/reconnect boundary in
 	 * {@link #handleNewBestChain}: receives phase events
 	 * ({@code "materialize-probe-pass"}, {@code "deferred-unsolid:<hash>"},
@@ -588,6 +628,13 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			perfSolidifyBlockMs = System.currentTimeMillis() - t;
 
 			confirmBlocksSorted(store, chainlength, allApprovedNewBlocks, new HashSet<>());
+			// C1b: apply the PoS transitions of the blocks this beacon just
+			// confirmed, in chainlength order, at the confirming beacon's chain
+			// epoch. Gated per block, so a replay of pre-activation history still
+			// takes the legacy connect-time path byte for byte.
+			net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeServiceOrNull(),
+					allApprovedNewBlocks, chainlength / networkParameters.getSlotsPerEpoch(),
+					networkParameters.getSlotsPerEpoch(), finalizedChainEpoch(store), newChainlengthBlock, store);
 		} finally {
 			endSettlement();
 			clearSettlementReferences(newChainlengthBlock.getHash());
@@ -1456,6 +1503,11 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		}
 		unconfirmBlocksSorted(store, blocksToRemoveBlocks, new HashSet<>());
 		deleteValidatorSnapshots(blocksToRemoveBlocks, store);
+		// C1b: revert exactly the transitions confirmation applied on this
+		// branch, in reverse chainlength order. Without this the live unwind path
+		// removed blocks but left their stake/slash/exit state applied.
+		net.bigtai.server.service.PosTransitionService.applyUnconfirmed(stakeServiceOrNull(),
+				blocksToRemoveBlocks, networkParameters.getSlotsPerEpoch(), store);
 		// Dropped by reorg: mark transactions as DROPPED and put them back into
 		// the mempool so they retry on the winner chain. Status writes use the
 		// same store/connection as the reorg to avoid cross-connection lock

@@ -1,9 +1,24 @@
 # L0 consensus redesign: C1–C9
 
-Status: **design only. Nothing here is implemented.** The payment/admission
-findings (P1–P4, M1–M10) are separate and already handled; this note covers the
-nine consensus findings from
-`plan/l0-mempool-payment-consensus-review.md` (C1–C9).
+Status: **implemented behind activation, not activated.** Phase 0 (harness), C2,
+C7, C8, C3's slot horizon/active-set bootstrap, C4's peer-quorum anchor and C9's
+EXIT half were already in the tree. The former "blocked" set — C6, C1b, C5,
+C9's SLASHING half, L9, L10 — plus P5 and P7 are now implemented **behind
+activation gates that default to never**, so a node that does not set them
+behaves exactly as before. See §0d for the implementation record and the
+correction it makes to the earlier note.
+
+Three separate activations replace the single flag (details in §0d):
+
+| Gate | Property | Covers |
+|---|---|---|
+| A (existing) | `l0.consensusFix.activationEpoch` | C2, C3, C3b, C4, C7, C8 |
+| B (new) | `l0.consensusFix.stateTransitionEpoch` | C6 → C1b → C5 → C9-SLASHING |
+| C (new) | `l0.consensusFix.forkChoiceEpoch` | L9 + L10 |
+
+P5 sits behind the existing height gate `l0.consensusFix.activationHeight` (it
+changes stored L0 bytes, so it is not left ungated). P7 is an L1-only rule behind
+`l1.tokenCreation.fixActivationHeight`.
 
 Everything in this note changes which blocks L0 accepts or when state derived
 from them becomes canonical, so per `AGENTS.md` every phase needs an activation
@@ -129,6 +144,161 @@ chain forever.
 requesters agreeing, hash matching the local boundary → adopted; (c) 2 of 4 →
 refused; (d) any anchor above the local justified checkpoint → refused.
 
+## 0d. Implementation record (2026-11-29, phase-3 pass)
+
+### Correction: the revert half was NOT live either
+
+§7/C1 below said the unconfirm path "already reverts STAKE, SLASHING and EXIT
+per block". The *functions* exist, but their only caller was
+`BlockStoreService.unconfirmDo`, which is reached only from
+`updateUnConfirmedDo` — **which has no callers at all**. So in production:
+
+- `revertStakeBlock` / `revertSlashingBlock` / `revertExitBlock`,
+  `resetReferencedWithdrawables` and `revertInactivityLeak` never ran;
+- `applySlashingConfirmed` / `applyExitConfirmed` (the withdrawal-delay start)
+  never ran either, because their caller was `confirmDo`;
+- the paths that do run are `ServiceVerifyReward.verifyRewardChainConfirmReferenced`
+  (confirm) and `ServiceVerifyReward.unconfirmBlocks` (reorg), and neither
+  touched stake state.
+
+`exitAppliedAtConnectIsReverted` called `revertExitBlock` **directly**, so it
+proved the revert function, never the wiring. The consequence is broader than
+"C1b is a cleanup": a reorg could not undo a deposit or a slash, and a slashed
+validator's refund was never locked.
+
+### Order change: C6 before C1b
+
+Wiring the revert first would have been a live hazard, not a fix: with the
+single-row model, a top-up rewrites the aggregate's `blockhash`, and
+`revertStakeBlock` finds rows by that column — reverting a top-up would have
+called `releaseStakeDeposit` and deactivated the whole validator. C6 had to
+land first.
+
+### What landed
+
+| Item | Change | Gate |
+|---|---|---|
+| **C6** | `stake_bonds(blockhash, txhash, outputindex, pubkey, amount, activated_epoch)` additive table + `ensureStakeBondsTable()`; `applyStakeBlock` writes one row per bonded output and derives the aggregate from the set (identity = earliest bond); `revertStakeBlock` deletes the block's bonds and deactivates only when the last bond is gone; `confiscateBond` burns every bond; spend guard consults `getStakeBondByOutput`; activation seeding (`ensureBondSetSeeded`) re-derives history from the STAKE blocks themselves. | B |
+| **C1b** | `PosTransitionService.applyConfirmed/applyUnconfirmed`, called from the LIVE confirm (`verifyRewardChainConfirmReferenced`, right after `confirmBlocksSorted`) and unwind (`unconfirmBlocks`) paths, in chainlength order, recorded per block hash in `pos_state`/`postx`. `applySlashingConfirmed`/`applyExitConfirmed` now run at confirm, and bond release (`processWithdrawals`) runs there too, finality-bounded (F17). Connect-time and save-time application is skipped at/after the activation. | B |
+| **C5** | `evidenceHash` = `H(kind, sort(messageHash‖signature), reporter)` — order-independent, binds the reporter so a container cannot re-point a payout. Applied-container ledger (`posslash_ev/a_<ev>`), candidates (`c_<ev>_<block>`), promotion of the next container in `(chainlength, hash)` order on revert. Mint tx hash keyed by the evidence under the gate (legacy proof-tx hash below it). Penalty window counted from the slash ledger at the parent chainlength. | B |
+| **C9-SLASHING** | `expectedProposerPubkeyForEvidence` reads the epoch SNAPSHOT and fails closed when it is missing, instead of falling back to the node's live set. | B |
+| **L9** | `forkChoiceDenominator` uses `getActiveStakeDeposits(epochAtShorterTip)` instead of `Long.MAX_VALUE`. | C |
+| **L10** | Equal-length tie-break compares `branchVoterCount` (the GHOST weight) before the sibling hash. | C |
+| **P5** | `replaceStoredBlockBytes` on a validating copy: replaces the stored bytes only when the stored copy is `solid < 0` and they differ (see F8). | height gate |
+| **P7** | TOKEN_CREATION: only tx 0 may be a coinbase, and tx 0 may output only the issued token (see F9). | L1 property |
+
+Withdrawals are now wired (F17). Inactivity leak and checkpoint finalization
+still run where they already run — both are driven from other confirmed-beacon
+paths and have live consumers, so moving them buys nothing and risks the batch.
+
+A *second, different* evidence against an already-slashed validator is still a
+single graded slash (one `stake_deposits` row can express one slash). It is
+recorded as a candidate and can TAKE OVER the slash if the applying container is
+reverted (F16), but it does not add a second penalty. Multiple simultaneous
+gonus penalties need per-slash rows, which is a schema decision.
+
+### Verification (this pass)
+
+| Command | Result |
+|---|---|
+| `mvn -B -DskipTests package` | BUILD SUCCESS (after both review rounds) |
+| `helper/check-layer-deps.sh` | OK |
+| `bigt-ai-servercore`: `StakeBondStoreDbTest`, `SlashingEvidenceIdentityTest`, `MempoolDedupTest`, `PosConsensusHardeningTest`, `ServiceBaseCheckTest`, `BlockSaveServiceTest`, `MempoolServiceTest` | 71 tests, 0 failures |
+| `layer0-server`: `ConsensusPhase0HarnessIT` | 21 tests, 0 failures, 2 `@Disabled` |
+| `layer0-server`: `PoSTest`, `StakeIT`, `SyncForkTest` (incl. the end-to-end reorg), `ParallelBranchReconcileTest`, `VoteDirectionReconcileTest`, `ConfirmedReferenceConflictIT`, `L0AdmissionHardeningIT`, `SiblingBatchDeadlockIT` | 86 tests, 0 failures (107 with the harness) |
+
+New fixtures: `aTopUpAddsABondInsteadOfUnbondingTheOriginalDeposit` (C6:
+deposit + top-up, both outputs guarded — and not guarded below the activation,
+or after release — aggregate = sum, identity stays with the earliest bond,
+re-apply idempotent, top-up revert keeps the validator, last-bond revert
+deactivates), `SlashingEvidenceIdentityTest` (C5 identity properties),
+`duplicateSlashingContainersApplyOnceAndRevertExactly` (C5 apply/duplicate/
+promote/revert), `revertingTheAppliedContainerPromotesAConfirmedDifferentOffence`
+(F16), `bondReleaseRunsOnTheLiveConfirmPathAndRespectsTheFinalityBound` (F17) and
+`gateBOpensAtANonZeroEpochThroughTheConfirmVehicle` (F1).
+
+### Self-review of the pass (same day) — defects found and fixed
+
+The first cut passed its tests because every gated fixture used activation
+epoch `0`. A review against the code paths found:
+
+| # | Severity | Defect | Fix |
+|---|---|---|---|
+| F1 | critical | Gate B positioned blocks with `evaluationChainlength`, which parses `RewardInfo` from the block's OWN tx 0 — valid only for beacons. Every STAKE/SLASHING/EXIT block got `-1` → epoch 0, so gate B could never activate at any epoch > 0. The same expression made `recordSlashAt` write nothing for live slashes. | `chainPositionOf` (parent's reward chainlength) for every gate-B decision; `stateTransitionActiveEpoch` short-circuits when no activation is configured. Regression: `stateTransitionGateUsesTheParentPositionOfANonBeaconBlock`. |
+| F2 | high | Every confirmed SLASHING container got a `postx` marker, including no-op duplicates; reverting one ran the full revert and un-slashed the validator while the applying container stayed confirmed. `applySlashingConfirmed` likewise let a duplicate move the withdrawal schedule. | Revert/confirm-time halves act only for the applying container. `duplicateSlashingContainersApplyOnceAndRevertExactly` — verified RED with the guard removed (the different-offence case; same-evidence duplicates are masked by promotion). |
+| F3 | high | Promotion considered unconfirmed candidates (no valid chainlength → sorted first) and never ran the promoted container's confirm-time half. | Confirmed candidates only; promoted container gets `applySlashingConfirmed` at its own position. Revert also clears the slash-ledger row. |
+| F4 | high | Aggregate recomputed as `sum(bonds)` dropped value no bond describes (a genesis base whose identity a legacy top-up had overwritten). | Incremental add/subtract guarded by `newBond`; identity = earliest confirmed bond. |
+| F5 | high | Seeding scanned every stored STAKE block (unconfirmed/invalid gossip included) and pre-inserted the current batch's gated bonds (their amount was then never added). Shadow writes ran with no activation configured. | Seeding: `confirmed AND solid = 2`, legacy blocks only. Shadow writes only once an activation is configured. `getStakeBonds` counts only bonds whose block is confirmed. |
+| F6 | high | Block guard gated on the SPENDING block's position (a TRANSFER rarely has a beacon parent); mempool gated on the node's tip epoch; a withdrawal never freed bonds. | `isGuardedBondOutput`: gated on the bond's own STAKE block, requires the stake record to exist; withdrawal deletes the validator's bonds. |
+| F7 | medium | C9 gate compared a SLOT epoch (wall-clock domain) with the chain-epoch activation; a missing snapshot rejected the proof permanently. | Gate on the container's chain position; missing snapshot defers (retryable). |
+| F8 | medium | P5 was ungated and added a full-bytes `UPDATE` to every first solidify. | Only when the stored copy is `solid < 0`, under the existing height gate (unset in prod); block cache evicted. |
+| F9 | medium | P7 rejected BIG fee change in tx > 0 (legitimate) and missed the real hole: `getOutputSum()` sums every token, so tx 0 could mint BIG inside the issuance amount. | tx 0 may output only the issued token; tx > 0 may not be a coinbase. |
+| F10 | low | Gate evaluated for every connected/saved block. | Block-type check first. |
+
+Second review round (same day, fixes above re-read against the code):
+
+| # | Severity | Defect | Fix |
+|---|---|---|---|
+| F11 | high | L10's tie-break used distinct-voter COUNT while `executeGhost` walks by accumulated STAKE weight, so fork choice and the deterministic order could name different branches — the exact disagreement the original comment promised not to have. | Compare `subtreeWeight` of the two first-divergent siblings from `effectiveForkChoiceWeights`, i.e. precisely what `executeGhost` compares. Unboosted on purpose: the proposer boost is slot-derived (wall clock), which L10 exists to remove. |
+| F12 | high | `slashingEvidencePubkey` resolved a proposal-equivocation validator with the LEGACY live-set function, while the proof check and the apply used the snapshot — so confirm/revert could address a validator that was never slashed (withdrawable epoch set on the wrong key, or on nobody). | Same snapshot resolver everywhere; the container block is passed through. |
+| F13 | high | `isGuardedBondOutput` loaded the STAKE block to decide the gate. Once that block's BYTES are pruned the load returns null and the bond silently becomes spendable. | Derive the deposit epoch from the row (`activated_epoch − MAX_SEED_LOOKAHEAD − 1`, the exact inverse of `depositActivationEpoch`). No block read, pruning-safe, and cheaper. |
+| F14 | medium | Bond-set seeding used a once-only latch. The marker is written in the confirmation batch, so a rollback removed the marker while the latch stayed set → seeding never retried until restart, leaving history unseeded. | Latch is a mutex released in `finally`; the `pos_state` marker is the authority and is re-read each attempt. |
+| F15 | low | The dead `confirmDo`/`unconfirmDo`/`updateUnConfirmedDo` were still unmarked, so the next reader would not know they are unreachable — and reviving one would double-apply under gate B. | `@Deprecated` + javadoc naming the live paths and the gate obligation. |
+| F16 | high | Promotion after a revert only searched the SAME evidence hash, so reverting the applying container lost the slash even when another confirmed container had proven a DIFFERENT offence against the same validator. | Candidates are also indexed per validator (`posslash_ev/v_<pubkey>_<block>`); promotion tries same-evidence first, then the validator's other confirmed containers, skipping ones that turn out to be no-ops. `revertingTheAppliedContainerPromotesAConfirmedDifferentOffence` — verified RED without the call. |
+| F18 | high | The unwind set (`blocksToRemoveBlocks`) contains only REWARD-CHAIN blocks, so a referenced STAKE/SLASHING/EXIT block was unconfirmed by traversal but never reverted — the whole C1b revert was a no-op for exactly the transitions it exists for. | Transitions are additionally indexed by their CONFIRMING BEACON (`postx/b_<beacon>_<block>`); the unwind enumerates that index for every unconfirmed beacon and reverts what is no longer confirmed (guard: a block still confirmed by another beacon is left alone). Found by the end-to-end fixture below, not by review. |
+| F17 | high | `processWithdrawals` was still unreachable in production (its caller was the dead `confirmDo`; only an HTTP endpoint invoked it), so no bond was ever released — a slashed or exited validator could never be evicted. | Wired into `PosTransitionService.applyConfirmed` for gate-B epochs, bounded by the FINALIZED epoch: a withdrawal deletes the stake row and its bonds and no unwind restores that, so it must sit below finality where the reorg guard already refuses to go. No finalized checkpoint ⇒ no release this batch (delayed, never unrevertible). `bondReleaseRunsOnTheLiveConfirmPathAndRespectsTheFinalityBound`. |
+
+New fixture this round: `gateBOpensAtANonZeroEpochThroughTheConfirmVehicle` drives
+`PosTransitionService` at `epoch >= 1` and asserts apply / idempotent re-apply /
+revert. Verified **red** by re-introducing the F1 positioning (it fails with
+"gate B must open at a non-zero epoch"), so it guards the class of bug the
+epoch-0 fixtures could not see. The C6 fixture now also asserts the guard
+directly: guarded after a top-up, not guarded below the activation, and released
+after the last bond is reverted.
+
+Known, not fixed (recorded so they are not rediscovered as new):
+
+- **Gate A's EXIT check inherits F1's position bug**: under the already-active
+  gate A, live slashes wrote no ledger row, so `checkExitSolidity` always takes
+  the fail-closed legacy answer. Correcting it changes EXIT validity on a running
+  mesh, so it is only corrected for gate-B blocks (`slashLedgerPosition`) — the
+  fix therefore arrives with gate B, which is the coordinated rollout.
+- **Gate A's EXIT check is corrected for gate-B slashes only** (see above); the
+  pre-gate-B history stays fail-closed. Enabling gate B fixes it from that epoch
+  on, which is the intended coordinated rollout.
+- Withdrawal release is finality-bounded, so a chain whose finality is stalled
+  also stalls evictions. The HTTP endpoint remains as an operator escape hatch.
+- A second, DIFFERENT offence for a validator whose applying container is
+  reverted is not promoted across evidence hashes (only same-evidence containers
+  are). Needs per-validator promotion or per-slash rows.
+- With gate B configured the spend guard costs one indexed lookup per input.
+- The slashing mint's TX HASH is evidence-keyed (0c), but the mint's UTXO ROW
+  identity still includes the applying container's block hash, as every
+  `outputs` row must. Since only the applying container mints, this cannot
+  double-pay; a promoted container mints under its own row. Reconciling the two
+  identities would need a synthetic block hash for store-level mints.
+- `CasperService.processVote`'s `slashingReported` set still exists (it gates
+  *proposing* evidence, not applying it, so it cannot affect the verdict).
+- The ancestry seed in `expectedProposerPubkeyForEvidence` is still anchored on
+  the local confirmed tip (same as the pre-existing `expectedProposerPubkey`).
+
+### Still missing before activation
+
+- ~~A test that drives a real reorg through `ServiceVerifyReward`~~ — done:
+  `SyncForkTest.reorgThroughTheSyncPathRevertsAStakeAppliedAtConfirm`. It builds a
+  GENUINE signed STAKE block (`processDeposit`), has a beacon of a diverging
+  branch confirm it through `verifyRewardChainConfirmReferenced`, syncs the
+  longer GHOST-winning chain through the real sync path, and asserts the deposit
+  is deactivated and its bond removed. Verified RED with the unwind call
+  disabled (`activatedEpoch=0` survives the reorg). What it found: F18.
+- The two-node digest test (two schemas/contexts, skewed order) that this note's
+  definition of done requires.
+- The revert must run AFTER `unconfirmBlocksSorted` (the fixture proved this: a
+  still-confirmed block is deliberately not reverted, so a caller that reverts
+  before unconfirming gets a no-op).
+- Physical L0 verification: set gate B on a scratch chain, confirm, reorg,
+  restart, and compare the digest.
+
 ## 0b. Build note (corrects b816b7fc8)
 
 `mvn -B clean install -DskipTests` over the whole repository succeeds
@@ -177,10 +347,12 @@ validator's slash predates the ledger (no row ⇒ keep the legacy answer).
 the exit is valid with the gate on and rejected with it off — the defect and the
 fix in one test.
 
-Still to do under this decision: the `applyConfirmed`/`applyUnconfirmed` pair
-(C1) with per-block deltas keyed by block hash, the remaining consumers (C6 bond
-lookups, C5 slashing order), and the deferral classification on the validation
-path.
+Done since (see §0d): the `applyConfirmed`/`applyUnconfirmed` pair (C1b) with
+per-block deltas keyed by block hash (`PosTransitionService`), the C6 bond
+lookups, and the C5 slashing order. Still open: the explicit deferral
+classification on the validation path (C3's "future, not invalid" retryable
+outcome is implemented for the slot horizon; the remaining `MissingDependency`
+cases still rely on the existing retryable mapping).
 
 ## 0. Implementation progress
 
@@ -192,6 +364,8 @@ path.
 | C3 | **slot horizon implemented** (chain-derived: `slot <= parentChainlength + 2 epochs`, refused before election, counted by `ServiceBaseCheck.futureSlotRefusals()`). Bootstrap authentication now uses the ACTIVE set at the source epoch (falls back to any deposit only when that set is empty, counted by `bootstrapActiveSetEmpty()`). Still open: `getPeerFinalizedChainLength()` trusts a single peer. |
 | Activation | **set to epoch 0** (2026-11-29) in `helper/prod/prod.sh` (default, overridable via `L0_CONSENSUS_FIX_ACTIVATION_EPOCH`) and in the fulltest/prodsim compose files. Prerequisite before deploying: every node on the same image and value — a mixed mesh forks on C2/C8. The slashing-evidence blocker is closed. |
 | C8 | **implemented**, same gate: the rewarded voter set is keyed by the beacon parent's CHAIN epoch (what `AttestationData.targetEpoch` carries) instead of the wall-clock slot epoch, in both the proposer and the verifier. Tested at the decision level (`RewardVoterEpochTest`); not yet proven end to end because the harness produces no real attestations. |
+| Pass 2 (2026-11-29) | Re-verified every premise against the tree; see `plan/l0-mempool-payment-consensus-review.md#review-pass-2`. New: P4's parallel evaluator bypass (fixed, gated), C1×C6 top-up interaction (confirmed, blocked on C6), L9 denominator (confirmed, blocked). |
+| Pass 3 (2026-11-29) | **C6, C1b, C5, C9-SLASHING, L9, L10, P5, P7 implemented behind activation** (see §0d). Correction recorded: the unconfirm revert path was never reached because `updateUnConfirmedDo` has no callers, so C1b was wiring, not just cleanup. C3b remains open (decision: drop the peer hint from consensus, keep it for sync). |
 
 ## 1. Why this is one change, not nine
 
@@ -443,6 +617,11 @@ the correct behaviour is to stay unfinalized and keep syncing — not to adopt.
 
 ### C1: the vehicle (rescoped after re-reading the tree)
 
+> **Correction (§0d):** the revert functions existed but their only caller,
+> `unconfirmDo`, was itself unreachable (`updateUnConfirmedDo` has no callers).
+> C1b therefore also wires the revert, not just the apply. Implemented behind
+> gate B.
+
 The revert half already exists: the unconfirm path in `BlockStoreService`
 reverts STAKE, SLASHING and EXIT per block (`revertStakeBlock`,
 `revertSlashingBlock`, `revertExitBlock`), resets referenced withdrawable epochs
@@ -486,6 +665,9 @@ applied (block hash → transition kind) so unconfirm can revert exactly that.
 
 ### C5: deterministic slashing
 
+**Implemented (gate B) — see §0d** for the evidence identity, the applied
+ledger, container promotion and the ledger-based penalty window.
+
 Current: `CasperService.processVote` keeps a per-node `slashingReported` set;
 `applySlashingBlock` is first-applied-wins; the whistleblower mint is keyed by
 `slashingMintTxHash(block)` which embeds the *block hash*, so two competing
@@ -506,6 +688,11 @@ Design (with C1 in place):
 
 ### C6: one bond row per bonded output
 
+**Implemented (gate B) — see §0d.** The `stake_bonds` set, the identity-
+preserving aggregate, the per-output guard, all-bonds confiscation and the
+activation seeding are in the tree; `ensureStakeBondsTable()` runs from
+`updateDatabse()` so an existing database gets the table.
+
 Current: a stake top-up calls
 `updateStakeDepositAmount(pubkey, sum, block.getHash(), tx.getHash(), ...)`,
 overwriting the `blockhash`/`txhash` of the row. The bond guard looks the row up
@@ -522,6 +709,10 @@ after a newer one double-adds, because the idempotency check compares the
 overwritten `blockhash`).
 
 ### C9: validity against the parent
+
+**Implemented (gate B):** the EXIT half was already wired to the slash ledger;
+the SLASHING half now reads the elected proposer from the epoch snapshot and
+fails closed when it is missing (`expectedProposerPubkeyForEvidence`).
 
 `checkExitSolidity` requires `!dep.isSlashed()` and `activatedEpoch >= 0` *now*;
 a node that already applied a later slash rejects a historical EXIT the mesh
@@ -542,8 +733,11 @@ These need no activation height and reduce the risk of the phases:
 
 ## 9. Open questions for the owner
 
-1. **Activation heights**: one per phase (recommended) or one for the whole set?
-   Phases 1 and 2 change proposer selection; a partial rollout splits the mesh.
+1. **Activation heights**: **answered** — per dependency group, not per finding
+   and not one global flag. Phase 1/2 keep gate A; the state group (C6+C1b+C5+
+   C9) shares gate B because they define one semantic; L9+L10 share gate C; P5
+   has none; P7 is per L1 chain. C6 must activate no later than C1b (the revert
+   path depends on it).
 2. **Bootstrap window**: after phase 2, is there any legitimate reason to keep
    "any depositor" authentication? If yes, at which chain height does it end?
 3. **Anchor evidence**: can a cold-starting node obtain ≥2/3 votes offline, or

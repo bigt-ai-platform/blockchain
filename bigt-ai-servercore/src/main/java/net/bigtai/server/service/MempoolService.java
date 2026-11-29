@@ -146,33 +146,95 @@ public class MempoolService {
         }
     }
 
+    /**
+     * M8b: admit every transaction of {@code block} or none of it.
+     *
+     * <p>The capacity check used to run inside the loop, so a block larger than
+     * the remaining capacity queued a prefix and then threw. The caller sees a
+     * failure and does not save the block, so the suffix existed nowhere while
+     * the prefix's outpoint guards stayed claimed — and a mid-loop conflict
+     * throw had the same effect. Capacity is now checked once for the whole
+     * block, and a failure rolls the whole accepted prefix back.
+     */
     public void submit(Block block) {
         BlockType blockType = block.getBlockType();
         List<Transaction> txs = block.getTransactions();
-        if (txs != null) {
-            ConcurrentLinkedQueue<Transaction> typeQueue = pendingTxnsByType
-                    .computeIfAbsent(blockType, k -> new ConcurrentLinkedQueue<>());
-            int accepted = 0;
+        if (txs == null || txs.isEmpty()) {
+            return;
+        }
+        int max = serverConfiguration == null ? 0 : serverConfiguration.getMempoolMaxTx();
+        if (max > 0) {
+            int fresh = 0;
             for (Transaction tx : txs) {
-                // M8: capacity is a per-TRANSACTION bound. Checking it once per
-                // block let a block larger than the remaining capacity overshoot
-                // the cap by its whole size.
-                checkCapacity();
+                Sha256Hash hash = tx.getHash();
+                if (!seenTxIds.contains(hash) && !inFlightTxIds.contains(hash)) {
+                    fresh++;
+                }
+            }
+            if (fresh > 0 && mempoolSize.get() + fresh > max) {
+                throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
+            }
+        }
+        ConcurrentLinkedQueue<Transaction> typeQueue = pendingTxnsByType
+                .computeIfAbsent(blockType, k -> new ConcurrentLinkedQueue<>());
+        List<Transaction> added = new ArrayList<>();
+        try {
+            for (Transaction tx : txs) {
                 // Only fresh txs are queued (see submitTransaction); a tx that
                 // is already pending must not be queued again or the drain
                 // would batch it twice and create conflicting twin blocks.
                 if (checkAndAdd(tx)) {
                     pendingTxns.add(tx);
                     typeQueue.add(tx);
-                    accepted++;
+                    added.add(tx);
                 }
             }
-            if (accepted > 0) {
-                mempoolSize.addAndGet(accepted);
-                totalSubmitted.addAndGet(accepted);
+        } catch (RuntimeException e) {
+            for (Transaction tx : added) {
+                if (pendingTxns.remove(tx)) {
+                    typeQueue.remove(tx);
+                    mempoolSize.decrementAndGet();
+                }
+                releaseOutpoints(tx);
+                seenTxIds.remove(tx.getHash());
             }
+            throw e;
+        }
+        if (!added.isEmpty()) {
+            mempoolSize.addAndGet(added.size());
+            totalSubmitted.addAndGet(added.size());
         }
     }
+
+    /**
+     * M2b: transactions evicted at connect because a block included them, kept
+     * until that block either confirms (then they are sealed and can be
+     * forgotten) or is proven not to be advancing the chain (then they are
+     * re-admitted). {@link #evictIncluded} drops the queue entry but
+     * deliberately keeps the outpoint guard, so without this record an
+     * inclusion by a block that parks or never confirms would leave the
+     * transaction in {@code seenTxIds} with its guard held and its UTXO
+     * unspent: a client retry is answered as a duplicate, and the transaction
+     * is lost until restart.
+     */
+    private record EvictedInclusion(Transaction tx, Sha256Hash blockHash, long evictedAt) {
+    }
+
+    /**
+     * How long an inclusion must fail to confirm before the transaction is
+     * re-admitted. Kept well above a finality window so a merely slow block is
+     * not re-batched into a harmless-but-wasteful twin; mirrors the durable
+     * publication lease.
+     */
+    static long evictedInclusionLeaseMs() {
+        return Long.getLong("server.evictedInclusionLeaseMs", 30 * 60 * 1000L);
+    }
+
+    /** Bounded so a node that never confirms cannot grow this map forever. */
+    private static final int MAX_EVICTED_INCLUSIONS = 20_000;
+
+    private final ConcurrentHashMap<Sha256Hash, EvictedInclusion> evictedInclusions =
+            new ConcurrentHashMap<>();
 
     /** Reject one indivisible oversized transaction before it reaches a block. */
     private void checkTransactionSize(Transaction tx) {
@@ -436,6 +498,9 @@ public class MempoolService {
                 }
             }
             addToPending(tx);
+            // M2b: the transaction is pending again; the inclusion record has
+            // served its purpose (explicit invalidation, not the lease timer).
+            evictedInclusions.remove(tx.getHash());
             return true;
         } catch (RuntimeException e) {
             releaseReservations(durableStore, reserved, tx);
@@ -687,6 +752,10 @@ public class MempoolService {
         int removed = 0;
         for (Transaction tx : new ArrayList<>(pendingTxns)) {
             if (included.contains(tx.getHash()) && removeFromQueues(tx)) {
+                // M2b: remember the inclusion. The guard stays (see the class
+                // comment on spentOutpoints), so the only way this transaction
+                // can ever be queued again is this record.
+                rememberEvictedInclusion(tx, block.getHash());
                 removed++;
             }
         }
@@ -706,6 +775,98 @@ public class MempoolService {
         }
         mempoolSize.decrementAndGet();
         return true;
+    }
+
+    private void rememberEvictedInclusion(Transaction tx, Sha256Hash blockHash) {
+        if (evictedInclusions.size() >= MAX_EVICTED_INCLUSIONS) {
+            // Drop the oldest entry rather than the newest: the newest is the
+            // one most likely to still be waiting for its block.
+            Sha256Hash oldest = null;
+            long oldestAt = Long.MAX_VALUE;
+            for (Map.Entry<Sha256Hash, EvictedInclusion> e : evictedInclusions.entrySet()) {
+                if (e.getValue().evictedAt() < oldestAt) {
+                    oldestAt = e.getValue().evictedAt();
+                    oldest = e.getKey();
+                }
+            }
+            if (oldest != null) {
+                evictedInclusions.remove(oldest);
+            }
+        }
+        evictedInclusions.put(tx.getHash(), new EvictedInclusion(tx, blockHash, System.currentTimeMillis()));
+    }
+
+    /** Scheduled entry point for {@link #reconcileEvictedInclusions(BlockStoreInterface, long)}. */
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 60000)
+    public void reconcileEvictedInclusions() {
+        if (evictedInclusions.isEmpty()) {
+            return;
+        }
+        BlockStoreInterface store = null;
+        try {
+            store = storeService.getStore();
+            reconcileEvictedInclusions(store, System.currentTimeMillis());
+        } catch (Exception e) {
+            log.debug("evicted-inclusion reconciliation skipped: {}", e.getMessage());
+        } finally {
+            closeQuietly(store);
+        }
+    }
+
+    /**
+     * M2b: re-admit a transaction whose including block never advanced the
+     * confirmed chain. An inclusion is forgotten when the transaction confirms
+     * somewhere; it is kept while its block is still a live (chainlength &gt; 0)
+     * or confirmed block. Only an inclusion older than
+     * {@link #evictedInclusionLeaseMs()} whose block is neither is restored, so
+     * a slow-but-healthy block is never duplicated.
+     *
+     * @return number of transactions restored
+     */
+    int reconcileEvictedInclusions(BlockStoreInterface store, long now) {
+        if (store == null || evictedInclusions.isEmpty()) {
+            return 0;
+        }
+        long lease = evictedInclusionLeaseMs();
+        int restored = 0;
+        for (Map.Entry<Sha256Hash, EvictedInclusion> entry : new ArrayList<>(evictedInclusions.entrySet())) {
+            EvictedInclusion inclusion = entry.getValue();
+            if (now - inclusion.evictedAt() < lease) {
+                continue;
+            }
+            try {
+                if (store.getConfirmedBlockForTransaction(entry.getKey()) != null) {
+                    evictedInclusions.remove(entry.getKey(), inclusion);
+                    continue;
+                }
+                net.bigtai.core.BlockEvaluation evaluation = store
+                        .getBlockEvaluationsByhashs(inclusion.blockHash());
+                if (evaluation != null && evaluation.getSolid() >= 0
+                        && (evaluation.isConfirmed() || evaluation.getChainlength() > 0)) {
+                    // The including block is still on a live branch; give it
+                    // time rather than creating a twin. A block that was
+                    // explicitly marked invalid (solid < 0) is dead even if it
+                    // still carries a stale chainlength.
+                    continue;
+                }
+                // No longer pending, not confirmed, and its block is not
+                // advancing: the guard it left behind must not keep answering
+                // client retries as duplicates.
+                seenTxIds.remove(entry.getKey());
+                evictedInclusions.remove(entry.getKey(), inclusion);
+                try {
+                    reSubmitFromInvalidBlock(inclusion.tx(), store);
+                    restored++;
+                    log.debug("restored evicted tx {} after block {} failed to confirm",
+                            entry.getKey(), inclusion.blockHash());
+                } catch (RuntimeException e) {
+                    log.debug("evicted tx {} could not be restored: {}", entry.getKey(), e.getMessage());
+                }
+            } catch (Exception e) {
+                log.debug("evicted-inclusion check failed for {}: {}", entry.getKey(), e.getMessage());
+            }
+        }
+        return restored;
     }
 
     private static boolean carriesToken(Transaction tx, byte[] tokenid) {
@@ -1394,6 +1555,19 @@ public class MempoolService {
                 if (utxo == null) {
                     throw new VerificationException("Mempool: UTXO not found for " + outpoint);
                 }
+                // C6: the same bonded-output rule the block check applies (see
+                // StakeService.isGuardedBondOutput), so admission is never weaker
+                // than validation.
+                try {
+                    if (networkParameters != null && net.bigtai.server.service.StakeService.isGuardedBondOutput(
+                            outpoint.getBlockHash(), outpoint.getTxHash(), outpoint.getIndex(), sharedStore,
+                            networkParameters.getSlotsPerEpoch())) {
+                        throw new VerificationException.InvalidTransactionException(
+                                "Mempool: cannot spend a bonded stake output: " + outpoint);
+                    }
+                } catch (net.bigtai.exception.BlockStoreException e) {
+                    throw new VerificationException("Mempool: stake bond lookup failed", e);
+                }
                 // M4: the bonded-stake guard the block check applies. Spending a
                 // bonded deposit (index 0) or its slashing refund bypasses the
                 // withdrawal delay; the mempool used to admit it and only the
@@ -1778,6 +1952,7 @@ public class MempoolService {
         // deterministic genesis coinbase) is silently dropped as a duplicate,
         // and the next block fails the fee gate (test-harness cross-test leak).
         seenTxIds.clear();
+        evictedInclusions.clear();
         mempoolSize.set(0);
     }
 

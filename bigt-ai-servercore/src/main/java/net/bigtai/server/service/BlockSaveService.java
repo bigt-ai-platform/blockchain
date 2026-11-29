@@ -351,6 +351,16 @@ public class BlockSaveService {
 		if (stakeService == null) {
 			return;
 		}
+		net.bigtai.core.BlockType type = block.getBlockType();
+		if (type != net.bigtai.core.BlockType.BLOCKTYPE_STAKE && type != net.bigtai.core.BlockType.BLOCKTYPE_SLASHING
+				&& type != net.bigtai.core.BlockType.BLOCKTYPE_EXIT) {
+			return;
+		}
+		if (stakeService.stateTransitionActive(block, store)) {
+			// C1b: from the activation on, the transition is applied when the
+			// block is CONFIRMED (PosTransitionService), never at save time.
+			return;
+		}
 		if (block.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_STAKE) {
 			stakeService.applyStakeBlock(block, store);
 		} else if (block.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_SLASHING) {
@@ -762,7 +772,8 @@ public class BlockSaveService {
 						} catch (Exception e) {
 							logger.warn("Transfer batch save failed, requeueing {} txs",
 									group.size(), e);
-							mempoolService.requeue(group);
+							totalBatched += savedCount(e, group.size());
+							requeueFailed(mempoolService, e, group);
 						}
 					}
 				} else {
@@ -775,7 +786,8 @@ public class BlockSaveService {
 						// txs vaporised, wallet capacities halved per run).
 						logger.warn("Batch window save failed, requeueing {} txs",
 								txns.size(), e);
-						mempoolService.requeue(txns);
+						totalBatched += savedCount(e, txns.size());
+						requeueFailed(mempoolService, e, txns);
 					}
 				}
 				window += txns.size();
@@ -854,6 +866,53 @@ public class BlockSaveService {
 		return "";
 	}
 
+	/**
+	 * L1: a multi-block group is saved as independent blocks. When one block
+	 * fails, only ITS transactions may be re-queued — the siblings already
+	 * persisted. Re-queueing the whole window used to put already-saved
+	 * transactions back into the mempool, which the next window drained into
+	 * twin blocks spending the same inputs.
+	 */
+	static final class PartialBatchException extends Exception {
+		private final List<Transaction> failed;
+		private final int saved;
+
+		PartialBatchException(Throwable cause, List<Transaction> failed, int saved) {
+			super(cause == null ? "partial batch save failed" : cause.getMessage(), cause);
+			this.failed = List.copyOf(failed);
+			this.saved = saved;
+		}
+
+		List<Transaction> failedTransactions() {
+			return failed;
+		}
+
+		int saved() {
+			return saved;
+		}
+	}
+
+	/** Re-queue only the transactions whose block was not saved. */
+	static void requeueFailed(MempoolService mempool, Exception failure, List<Transaction> attempted) {
+		if (mempool == null) {
+			return;
+		}
+		if (failure instanceof PartialBatchException partial) {
+			// Transactions in a saved sibling must NOT re-enter the mempool.
+			mempool.requeue(partial.failedTransactions());
+		} else {
+			mempool.requeue(attempted);
+		}
+	}
+
+	/** Count of transactions that actually made it into a saved block. */
+	static int savedCount(Exception failure, int attempted) {
+		if (failure instanceof PartialBatchException partial) {
+			return partial.saved();
+		}
+		return 0;
+	}
+
 	protected int batchTransactionGroup(List<Transaction> txns) throws Exception {
 		// BYTE-SAFE grouping: a batch block of batch.txPerBlock PQ-signed
 		// transactions is 20-48 MB — over MAX_DEFAULT_BLOCK_SIZE (20 MB), so
@@ -894,6 +953,9 @@ public class BlockSaveService {
 			Block predBranchBlock = store.get(proto.getPrevBranchBlockHash());
 			@SuppressWarnings("unchecked")
 			CompletableFuture<Void>[] futures = new CompletableFuture[groups.size()];
+			// L1: record each group's failure instead of failing the whole
+			// barrier, so the caller can re-queue exactly the unsaved groups.
+			final Throwable[] groupFailures = new Throwable[groups.size()];
 			// Pre-open one DB connection per worker thread and share them
 			// across groups, avoiding open/close churn on every block.
 			BlockStoreInterface[] stores = new BlockStoreInterface[groups.size()];
@@ -902,6 +964,7 @@ public class BlockSaveService {
 					stores[g] = storeService.getStore();
 				}
 				for (int g = 0; g < groups.size(); g++) {
+					final int groupIndex = g;
 					final List<Transaction> group = groups.get(g);
 					final BlockStoreInterface s = stores[g];
 					futures[g] = CompletableFuture.runAsync(() -> {
@@ -916,6 +979,8 @@ public class BlockSaveService {
 									&& networkParameters.orderSettlementChain()
 									&& s instanceof DurableAdmissionStore durableStore) {
 								if (!publisherOwns(b, durableStore, "MICRO")) {
+									// Not ours to publish; the owning path will
+									// batch it, so this is not a failure.
 									return;
 								}
 								saveOwnedBatchBlock(b, durableStore, "MICRO");
@@ -923,7 +988,7 @@ public class BlockSaveService {
 								saveBatchBlock(b, s);
 							}
 						} catch (Exception e) {
-							throw new RuntimeException(e);
+							groupFailures[groupIndex] = e;
 						}
 					}, parallelBatchPool);
 				}
@@ -932,6 +997,19 @@ public class BlockSaveService {
 				for (BlockStoreInterface s : stores) {
 					if (s != null) s.close();
 				}
+			}
+			List<Transaction> failed = new ArrayList<>();
+			Throwable firstFailure = null;
+			for (int g = 0; g < groups.size(); g++) {
+				if (groupFailures[g] != null) {
+					failed.addAll(groups.get(g));
+					if (firstFailure == null) {
+						firstFailure = groupFailures[g];
+					}
+				}
+			}
+			if (!failed.isEmpty()) {
+				throw new PartialBatchException(firstFailure, failed, txns.size() - failed.size());
 			}
 		} finally {
 			store.close();

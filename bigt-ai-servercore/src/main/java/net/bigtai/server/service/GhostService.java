@@ -1048,6 +1048,33 @@ public class GhostService {
             if (candLen != curLen) {
                 return candLen > curLen;
             }
+            // L10: an equal-length tie is broken by GHOST WEIGHT before the
+            // hash. A hash-only tie-break is deterministic but grindable: an
+            // equivocating proposer can produce siblings until the hash order
+            // names its branch. Voter count is the same weight the GHOST walk
+            // sums, so the two never disagree. Gated: below the activation the
+            // hash order is preserved for replay.
+            long tieEpoch = networkParameters != null && networkParameters.getSlotsPerEpoch() > 0
+                    ? Math.min(candLen, curLen) / networkParameters.getSlotsPerEpoch()
+                    : 0L;
+            if (net.bigtai.server.service.base.L0ConsensusFixGate.forkChoiceActive(tieEpoch)) {
+                // L10: tie-break on the SAME quantity executeGhost walks by —
+                // accumulated attestation STAKE weight of each first-divergent
+                // sibling — so fork choice and this order cannot name different
+                // winners on an equal-length fork. Deliberately the UNBOOSTED
+                // map: the proposer boost is derived from this node's current
+                // slot, and a wall-clock input here is what L10 exists to remove.
+                // Weight comes from votes, not from block hashes, so an
+                // equivocating proposer cannot grind the tie-break.
+                Map<Sha256Hash, Long> weights = effectiveForkChoiceWeights(store);
+                long candWeight = subtreeWeight(fp.candidateSibling, weights, new HashMap<>(),
+                        new HashSet<>(), store, 0);
+                long curWeight = subtreeWeight(fp.currentSibling, weights, new HashMap<>(),
+                        new HashSet<>(), store, 0);
+                if (candWeight != curWeight) {
+                    return candWeight > curWeight;
+                }
+            }
             return fp.candidateSibling.toString().compareTo(fp.currentSibling.toString()) > 0;
         } catch (Exception e) {
             log.debug("fork-order preference failed: {}", e.getMessage());

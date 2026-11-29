@@ -38,6 +38,30 @@ public final class L0ConsensusFixGate {
 	/** Environment variable equivalent of {@link #EPOCH_PROPERTY}. */
 	public static final String EPOCH_ENV = "L0_CONSENSUS_FIX_ACTIVATION_EPOCH";
 
+	/**
+	 * Phase-3 activation: C6 (bond set) → C1b (transitions at confirm) → C5
+	 * (deterministic slashing) → C9 (slashing validity at the parent). One epoch
+	 * for the whole group, because C1b alone changes when state becomes live
+	 * while C5/C6/C9 define what that state means; rolling them out separately
+	 * would split the mesh on a state semantic, not just on a schedule.
+	 * Default: never.
+	 */
+	public static final String STATE_TRANSITION_EPOCH_PROPERTY = "l0.consensusFix.stateTransitionEpoch";
+
+	/** Environment variable equivalent of {@link #STATE_TRANSITION_EPOCH_PROPERTY}. */
+	public static final String STATE_TRANSITION_EPOCH_ENV = "L0_CONSENSUS_FIX_STATE_TRANSITION_EPOCH";
+
+	/**
+	 * Fork-choice activation: L9 (supermajority denominator at the split point)
+	 * and L10 (GHOST weight before the hash tie-break). Separate from the state
+	 * group: these change which branch is adopted without changing what a
+	 * confirmed block means. Default: never.
+	 */
+	public static final String FORK_CHOICE_EPOCH_PROPERTY = "l0.consensusFix.forkChoiceEpoch";
+
+	/** Environment variable equivalent of {@link #FORK_CHOICE_EPOCH_PROPERTY}. */
+	public static final String FORK_CHOICE_EPOCH_ENV = "L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH";
+
 	/** Never activate (the default): legacy behaviour, no consensus change. */
 	public static final long NEVER_ACTIVATE = -1L;
 
@@ -117,5 +141,90 @@ public final class L0ConsensusFixGate {
 	public static boolean activeEpoch(long epoch) {
 		long activation = activationEpoch();
 		return activation != NEVER_ACTIVATE && epoch >= activation;
+	}
+
+	/** Configured state-transition activation epoch, or {@link #NEVER_ACTIVATE}. */
+	public static long stateTransitionEpoch() {
+		return readLong(STATE_TRANSITION_EPOCH_PROPERTY, STATE_TRANSITION_EPOCH_ENV);
+	}
+
+	/**
+	 * True when the C6/C1b/C5/C9 group applies to a block at {@code chainEpoch}.
+	 * Callers must pass the BLOCK's chain epoch (derived from the block's own
+	 * position), never the node's tip: the gate decides what a block means, so
+	 * it has to be a function of the block.
+	 */
+	public static boolean stateTransitionActive(long chainEpoch) {
+		long activation = stateTransitionEpoch();
+		return activation != NEVER_ACTIVATE && chainEpoch >= activation;
+	}
+
+	/** Configured fork-choice activation epoch, or {@link #NEVER_ACTIVATE}. */
+	public static long forkChoiceEpoch() {
+		return readLong(FORK_CHOICE_EPOCH_PROPERTY, FORK_CHOICE_EPOCH_ENV);
+	}
+
+	/** True when L9/L10 apply at the split point's {@code chainEpoch}. */
+	public static boolean forkChoiceActive(long chainEpoch) {
+		long activation = forkChoiceEpoch();
+		return activation != NEVER_ACTIVATE && chainEpoch >= activation;
+	}
+
+	// ---- instrumentation -------------------------------------------------
+
+	private static final java.util.concurrent.atomic.AtomicLong BOND_ROWS_WRITTEN =
+			new java.util.concurrent.atomic.AtomicLong();
+	private static final java.util.concurrent.atomic.AtomicLong BOND_ROWS_REVERTED =
+			new java.util.concurrent.atomic.AtomicLong();
+	private static final java.util.concurrent.atomic.AtomicLong POS_TRANSITIONS_APPLIED =
+			new java.util.concurrent.atomic.AtomicLong();
+	private static final java.util.concurrent.atomic.AtomicLong POS_TRANSITIONS_REVERTED =
+			new java.util.concurrent.atomic.AtomicLong();
+	private static final java.util.concurrent.atomic.AtomicLong DUPLICATE_SLASH_SKIPPED =
+			new java.util.concurrent.atomic.AtomicLong();
+
+	/** C6: bond rows written (live apply + backfill). */
+	public static long bondRowsWritten() {
+		return BOND_ROWS_WRITTEN.get();
+	}
+
+	/** C6: bond rows removed by a reorg revert. */
+	public static long bondRowsReverted() {
+		return BOND_ROWS_REVERTED.get();
+	}
+
+	/** C1b: confirm-path transitions applied. */
+	public static long posTransitionsApplied() {
+		return POS_TRANSITIONS_APPLIED.get();
+	}
+
+	/** C1b: confirm-path transitions reverted. */
+	public static long posTransitionsReverted() {
+		return POS_TRANSITIONS_REVERTED.get();
+	}
+
+	/** C5: later containers of an already-applied piece of evidence (no-ops). */
+	public static long duplicateSlashSkipped() {
+		return DUPLICATE_SLASH_SKIPPED.get();
+	}
+
+	public static void noteBondRowWritten() {
+		BOND_ROWS_WRITTEN.incrementAndGet();
+	}
+
+	public static void noteBondRowReverted() {
+		BOND_ROWS_REVERTED.incrementAndGet();
+	}
+
+	public static void notePosTransitionApplied() {
+		POS_TRANSITIONS_APPLIED.incrementAndGet();
+	}
+
+	public static void notePosTransitionReverted() {
+		POS_TRANSITIONS_REVERTED.incrementAndGet();
+	}
+
+	public static void noteDuplicateSlashSkipped() {
+		DUPLICATE_SLASH_SKIPPED.incrementAndGet();
 	}
 }
