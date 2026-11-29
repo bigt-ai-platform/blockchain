@@ -981,7 +981,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * rejected, so proposer identity is actually enforced. A beacon WITHOUT
 	 * SlotData is rejected.
 	 */
-	private boolean verifyProposerSignature(Block block, BlockStoreInterface store) {
+	/**
+	 * The proposer-election predicate for a beacon (C2). Public so the
+	 * convergence harness can evaluate ONE beacon under two different node-local
+	 * finality views — the property C2 is about — without a second Spring
+	 * context.
+	 */
+	public boolean verifyProposerSignature(Block block, BlockStoreInterface store) {
 		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
 			return true;
 		}

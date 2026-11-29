@@ -17,6 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
@@ -60,12 +61,15 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         casperService.restoreState();
     }
 
-    private void activateValidators(int count) throws Exception {
+    private List<PQKey> activateValidators(int count) throws Exception {
+        List<PQKey> keys = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             PQKey k = PQKey.createNew();
             store.saveStakeDeposit(new StakeRecord(k.getPubKey(), StakeService.MIN_STAKE, k.getPubKeyHash()));
             stakeService.activateValidator(k.getPubKey(), 0, store);
+            keys.add(k);
         }
+        return keys;
     }
 
     /** Confirms a beacon chain of {@code n} beacons from genesis. */
@@ -345,5 +349,96 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         } finally {
             System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
+    }
+
+    /**
+     * The acceptance test phase 1 was gated on: ONE beacon, evaluated under two
+     * different node-local finality views, is accepted by both. Before C2 the
+     * seed was the local finalized checkpoint, so at most one of the two views
+     * agreed with the proposer and the other deferred a valid beacon.
+     *
+     * <p>Also asserts the election is actually enforced in this fixture (a
+     * non-elected signer is refused), so a bootstrap-window pass cannot make the
+     * first assertion vacuous.
+     */
+    @Test
+    public void sameBeaconIsAcceptedUnderTwoDifferentFinalizedTips() throws Exception {
+        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
+        try {
+            List<PQKey> validators = activateValidators(3);
+            long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+            List<Block> chain = buildConfirmedChain((int) (2 * slotsPerEpoch + 2));
+            Block trunk = chain.get(chain.size() - 1);
+
+            // Close the bootstrap window: a finalized seed that has converged.
+            store.savePosState("randao", RandaoService.FINALIZED_SELECTION_EPOCH_KEY,
+                    "1".getBytes(StandardCharsets.UTF_8));
+
+            long slot = 2 * slotsPerEpoch + 5;
+            List<StakeRecord> snapshot = SlotService.getValidatorSnapshot(0, store);
+            assertNotNull(snapshot, "precondition: the epoch-0 snapshot exists");
+            byte[] mix = RandaoService.seedForAncestry(trunk, slot, slotsPerEpoch, store);
+            long electedIdx = SlotService.selectProposerForSlot(slot, snapshot, mix);
+            assertTrue(electedIdx >= 0 && electedIdx < snapshot.size(),
+                    "precondition: the slot has an elected proposer in the snapshot");
+            PQKey elected = keyFor(validators, snapshot.get((int) electedIdx));
+            assertNotNull(elected, "precondition: the elected validator key is known to the test");
+
+            Block accepted = beaconWithSlotData(trunk, slot, elected);
+            int impostorIdx = (int) ((electedIdx + 1) % snapshot.size());
+            PQKey impostor = keyFor(validators, snapshot.get(impostorIdx));
+            Block refused = impostor == null ? null : beaconWithSlotData(trunk, slot, impostor);
+
+            ServiceBaseCheck checker = new ServiceBaseCheck(serverConfiguration, networkParameters,
+                    cacheBlockService, jsonmapper);
+
+            store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
+                    chain.get(0).getHash().getBytes());
+            assertTrue(checker.verifyProposerSignature(accepted, store),
+                    "node A (finalized tip = first beacon) must accept the elected proposer");
+
+            store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
+                    trunk.getHash().getBytes());
+            assertTrue(checker.verifyProposerSignature(accepted, store),
+                    "C2: node B (finalized tip = head) must accept the SAME beacon");
+            assertTrue(refused == null || !checker.verifyProposerSignature(refused, store),
+                    "the election must be enforced here: a non-elected signer must be refused");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
+        }
+    }
+
+    /** A structurally valid beacon carrying our own SlotData, signed by {@code signer}. */
+    private Block beaconWithSlotData(Block trunk, long slot, PQKey signer) throws Exception {
+        // Reuse the factory's reward transaction (it carries prevRewardHash, which
+        // the ancestry walk needs) inside a fresh block we control the tx list of.
+        Block template = rewardService.createMiningRewardBlock(
+                cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
+                blockService.getBlockWrap(trunk.getHash(), store), blockService.getBlockWrap(trunk.getHash(), store),
+                false, store);
+        assertNotNull(template, "beacon template must be created");
+
+        Block beacon = Block.createBlock(networkParameters, trunk, trunk);
+        beacon.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        beacon.setHeight(trunk.getHeight() + 1);
+        beacon.addTransaction(template.getTransactions().get(0));
+
+        net.bigtai.core.SlotData sd = new net.bigtai.core.SlotData(slot,
+                networkParameters.getEpochForSlot(slot), 0, trunk.getHash());
+        sd.setAttestations(new ArrayList<>());
+        sd.setAttestationRoot(net.bigtai.server.service.CasperService.computeAttestationRoot(sd.getAttestations()));
+        sd.setProposerSignature(signer.sign(sd.getMessageHash()).serialize());
+        beacon.addTransaction(net.bigtai.core.SlotDataCodec.toTransaction(networkParameters, sd));
+        beacon.invalidateTransactionHashes();
+        return beacon;
+    }
+
+    private static PQKey keyFor(List<PQKey> keys, StakeRecord record) {
+        for (PQKey k : keys) {
+            if (java.util.Arrays.equals(k.getPubKey(), record.getPubkey())) {
+                return k;
+            }
+        }
+        return null;
     }
 }
