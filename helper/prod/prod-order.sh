@@ -197,6 +197,9 @@
 #     the kafka consumerIdSuffix per node; default derives the first DNS label
 #     of each ORDER_ADVERTISED entry, e.g. ordereu1 from ordereu1.bigtangle.org),
 #   READINESS_TIMEOUT_MINUTES (default 3 — -Dbigtangle.readinessTimeoutMinutes),
+#   ORDER_FEE_DEFAULT (default 1000000 = 1 BIG at 6 decimals — the JVM
+#     -Dbigtangle.fee.default for every ORDER node; all nodes MUST use the
+#     same value or their fee validation diverges),
 #   ORDER_KAFKA_CHAINS (default ordermatch — KAFKA_CHAINS for the purge step),
 #   RUN_KAFKA (default true — false disables the Kafka producer + streams on
 #     this chain and skips the reset purge; a reset then also needs
@@ -309,6 +312,11 @@ JAVA_OPTS="${JAVA_OPTS:--Xmx3g -Xlog:gc:stdout:time,uptime,level,tags}"
 ORDER_XMX_MAP="${ORDER_XMX_MAP:-hk1004.bigt.ai=1200m}"
 # Container readiness gate (matches the live boot flag -Dbigtangle.readinessTimeoutMinutes=3).
 READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
+# ORDER transaction fee in the token's smallest unit (6 decimals): 1 BIG.
+# Coin.FEE_DEFAULT is a static final read at JVM startup, so this must be a
+# -D flag and identical on every ORDER node. Override only for a deliberate
+# chain-wide fee change (all nodes together).
+ORDER_FEE_DEFAULT="${ORDER_FEE_DEFAULT:-1000000}"
 # wait_api readiness poll budget (iterations × 3 s). Kafka Streams rebalance
 # after a node restart can exceed the old hard-coded 120 s, which aborted the
 # health gate on a node that was actually serving (DB already OK). 200 × 3 s.
@@ -1076,7 +1084,7 @@ start_one() { # $1=host-index
         "${carry_mount}" \
         "${skip_mount}" \
         "--entrypoint java ${ORDER_IMAGE}:${IMAGE_TAG}" \
-        "${JAVA_OPTS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -jar /app/app.jar" \
+        "${JAVA_OPTS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -Dbigtangle.fee.default=${ORDER_FEE_DEFAULT} -jar /app/app.jar" \
         "--server.port=${port}" "--server.address=${ORDER_BIND}" "--server.net=${SERVER_NET}" \
         "--server.requester=${requester}" \
         "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${dbn}" \
