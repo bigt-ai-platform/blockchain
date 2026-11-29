@@ -1062,6 +1062,25 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 	}
 
+	/** Reward chainlength of a beacon's prevRewardHash, or -1 when unknown here. */
+	private long parentRewardChainlength(Block block, BlockStoreInterface store) {
+		try {
+			net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+					.parseChecked(block.getTransactions().get(0).getData());
+			return store.getRewardChainLength(ri.getPrevRewardHash());
+		} catch (Exception e) {
+			return -1L;
+		}
+	}
+
+	private static final java.util.concurrent.atomic.AtomicLong FUTURE_SLOTS_REFUSED =
+			new java.util.concurrent.atomic.AtomicLong();
+
+	/** C3: beacons refused for a slot beyond the chain horizon (phase-0 counter). */
+	public static long futureSlotRefusals() {
+		return FUTURE_SLOTS_REFUSED.get();
+	}
+
 	private boolean verifySlotDataSignature(byte[] pubkey, net.bigtai.core.SlotData sd) {
 		try {
 			PQKey signer = PQKey.fromPublicOnly(pubkey);
@@ -1077,7 +1096,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * the slot's elected proposer, and embedded-attestation integrity.
 	 * Beacons without a SlotData transaction are rejected.
 	 */
-	private boolean verifyBeaconSlotData(Block block, BlockStoreInterface store) {
+	/**
+	 * Beacon slot-data predicate: slot sequence, C3 horizon, and proposer
+	 * election. Public for the convergence harness (same reason as
+	 * {@link #verifyProposerSignature}).
+	 */
+	public boolean verifyBeaconSlotData(Block block, BlockStoreInterface store) {
 		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
 			return true;
 		}
@@ -1102,6 +1126,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (!net.bigtai.server.service.SlotService.slotSequenceValid(sd.getSlot(), sd.getEpoch(),
 					prevBeaconSlot(block, store), networkParameters.getSlotsPerEpoch())) {
 				return false;
+			}
+			// C3: a slot far beyond the chain this beacon descends from. Checked
+			// before election so a +N-epoch beacon is refused whatever it signed.
+			if (L0ConsensusFixGate.activeEpoch(sd.getSlot() / Math.max(1L, networkParameters.getSlotsPerEpoch()))) {
+				long parentChainlength = parentRewardChainlength(block, store);
+				if (!net.bigtai.server.service.SlotService.slotWithinChainHorizon(sd.getSlot(), parentChainlength,
+						networkParameters.getSlotsPerEpoch(),
+						net.bigtai.server.service.SlotService.MAX_SLOT_AHEAD_EPOCHS)) {
+					FUTURE_SLOTS_REFUSED.incrementAndGet();
+					return false;
+				}
 			}
 			// Use the SNAPSHOTTED active validator set from two epochs earlier,
 			// never the node's live set.

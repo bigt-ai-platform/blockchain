@@ -444,6 +444,32 @@ public class SlotService {
         return rewardVoterEpoch(slot, parentChainlength, slotsPerEpoch, true);
     }
 
+    /**
+     * C3: how far ahead of its parent's chainlength a slot may sit. Slots track
+     * chainlength; a beacon claiming a slot far beyond the chain it descends from
+     * is the "publish at now + 3 epochs" attack that makes honest proposers fail
+     * {@code slot > prevSlot} and halts production.
+     *
+     * <p>Chain-derived, not wall-clock: no node's clock can move the verdict, and
+     * the answer is identical on every node that has the parent. Two epochs of
+     * slack absorb ordinary slot drift after missed slots.
+     */
+    public static final long MAX_SLOT_AHEAD_EPOCHS = 2L;
+
+    /**
+     * True when {@code slot} is within {@code maxEpochs} epochs of
+     * {@code parentChainlength}. A negative parent chainlength means "not known
+     * here" and never refuses: a node that cannot see the parent defers on the
+     * missing dependency anyway, and refusing would turn its lag into a fork.
+     */
+    public static boolean slotWithinChainHorizon(long slot, long parentChainlength, long slotsPerEpoch,
+            long maxEpochs) {
+        if (parentChainlength < 0 || slotsPerEpoch <= 0) {
+            return true;
+        }
+        return slot <= parentChainlength + maxEpochs * slotsPerEpoch;
+    }
+
     /** The confirmed reward tip block, or null when it cannot be read. */
     private Block confirmedTip(BlockStoreInterface store) {
         try {
