@@ -830,8 +830,21 @@ public class CasperService {
         boundary.justified = true;
         boundary.finalized = true;
         persistCheckpoint(boundary, store);
+        ADOPTED_ANCHORS.incrementAndGet();
         log.info("Adopted peers' finalized checkpoint as anchor: epoch={}, block={}", epoch, blockHash);
         return true;
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong ADOPTED_ANCHORS =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * Peer-advertised finalized anchors adopted (phase-0 instrumentation,
+     * plan/l0-consensus-redesign.md). After C4 this should only grow with
+     * evidence attached; on a healthy mesh it stays 0.
+     */
+    public static long adoptedAnchors() {
+        return ADOPTED_ANCHORS.get();
     }
 
     /**

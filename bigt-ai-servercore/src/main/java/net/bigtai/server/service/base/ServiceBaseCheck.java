@@ -1349,13 +1349,29 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					continue;
 				}
 				if (verifySlotDataSignature(dep.getPubkey(), sd)) {
-					return verifyEmbeddedAttestations(sd);
+					boolean ok = verifyEmbeddedAttestations(sd);
+					if (ok) {
+						// Phase-0 instrumentation (plan/l0-consensus-redesign.md):
+						// a beacon accepted because "some depositor signed it" must
+						// trend to zero on a healthy mesh after C3. Non-zero here is
+						// the signal, not a log line buried among thousands.
+						BOOTSTRAP_ACCEPTANCES.incrementAndGet();
+					}
+					return ok;
 				}
 			}
 			return false;
 		} catch (Exception e) {
 			return false;
 		}
+	}
+
+	private static final java.util.concurrent.atomic.AtomicLong BOOTSTRAP_ACCEPTANCES =
+			new java.util.concurrent.atomic.AtomicLong();
+
+	/** Beacons authenticated by the "any historical depositor" bootstrap rule. */
+	public static long bootstrapAcceptances() {
+		return BOOTSTRAP_ACCEPTANCES.get();
 	}
 
 	/**

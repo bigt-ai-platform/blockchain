@@ -82,9 +82,19 @@ Required before any of the rest:
   `serverConfiguration.getPeerFinalizedChainLength()`, and the equivocator
   registry.
 - **Instrumentation.** Counters for: confirm-path transitions applied, reverts,
-  snapshot writes, bootstrap-window acceptances, anchor adoptions. The last two
-  are the ones that should trend to zero after phase 2; if they do not, the
-  phase did not work.
+  snapshot writes, bootstrap-window acceptances
+  (`ServiceBaseCheck.bootstrapAcceptances()`), anchor adoptions
+  (`CasperService.adoptedAnchors()`). The last two should trend to zero after
+  phase 2; if they do not, the phase did not work.
+
+  *Measured on the harness (2026-11-29):* three beacons on a healthy test chain
+  produce **6 bootstrap authentications** (connect plus re-connect) and **0
+  anchor adoptions**. The any-depositor rule is therefore not a cold-start edge
+  case — it is currently the normal authentication path for any beacon the
+  homology proposer set cannot attest. C3 must not close that window before
+  phase 1 lands, or a chain that has not finalized has no authentication at all.
+  `ConsensusPhase0HarnessIT` pins this baseline and carries the phase-1/-2
+  acceptance tests as `@Disabled`.
 
 ## 5. Phase 1 — the election predicate
 

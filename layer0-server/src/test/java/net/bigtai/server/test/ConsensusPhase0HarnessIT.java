@@ -1,0 +1,229 @@
+package net.bigtai.server.test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import net.bigtai.core.Block;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
+import net.bigtai.core.TXReward;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.server.service.RandaoService;
+import net.bigtai.server.service.StakeService;
+import net.bigtai.server.service.base.ServiceBaseCheck;
+
+/**
+ * Phase 0 of {@code plan/l0-consensus-redesign.md}: the harness and the
+ * instrumentation that every consensus phase is gated on.
+ *
+ * <p>Nothing here changes consensus. It provides
+ * <ul>
+ * <li>a digest of the state PoS decisions are derived from, so "the nodes
+ * converged" becomes an assertion instead of an inspection;</li>
+ * <li>proof that re-delivering a confirmed beacon does not move that digest
+ * (the replay path that every transition must survive);</li>
+ * <li>the phase-1 acceptance test for C2, disabled until the seed is
+ * ancestry-bound — enabling it is the definition of done for that phase;</li>
+ * <li>assertions that the C3/C4 escape hatches did not fire on a clean run.</li>
+ * </ul>
+ */
+public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
+
+    private static final Logger log = LoggerFactory.getLogger(ConsensusPhase0HarnessIT.class);
+
+    private static final int CHAIN_LENGTH = 3;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private StakeService stakeService;
+
+    @BeforeEach
+    @Override
+    public void setUp() throws Exception {
+        super.setUp();
+        ghostService.restoreState();
+        casperService.restoreState();
+    }
+
+    private void activateValidators(int count) throws Exception {
+        for (int i = 0; i < count; i++) {
+            PQKey k = PQKey.createNew();
+            store.saveStakeDeposit(new StakeRecord(k.getPubKey(), StakeService.MIN_STAKE, k.getPubKeyHash()));
+            stakeService.activateValidator(k.getPubKey(), 0, store);
+        }
+    }
+
+    /** Confirms a beacon chain of {@code n} beacons from genesis. */
+    private List<Block> buildConfirmedChain(int n) throws Exception {
+        List<Block> chain = new ArrayList<>();
+        Sha256Hash prev = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+        for (int i = 0; i < n; i++) {
+            Block b = makeRewardBlock(prev, prev, prev);
+            assertNotNull(b, "beacon " + i + " must be created");
+            chain.add(b);
+            prev = b.getHash();
+        }
+        blockGraph.updateChain(false);
+        assertEquals(n, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "precondition: chain confirmed");
+        return chain;
+    }
+
+    /**
+     * Digest of the state that proposer election, justification and rewards are
+     * derived from. Two nodes that "converged" must produce the same value.
+     *
+     * <p>Deliberately covers: the confirmed reward tip, the frozen validator
+     * snapshots, the selection seed rows and the stake table. It does not cover
+     * block bodies (those are compared by hash elsewhere).
+     */
+    private String consensusStateDigest() throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+        feed(md, "tip=" + tip.getBlockHash() + ":" + tip.getChainLength());
+        for (String key : new String[] { "fseed", "fsep" }) {
+            byte[] v = store.getPosState("randao", key);
+            feed(md, key + "=" + (v == null ? "null" : hex(v)));
+        }
+        for (long epoch = 0; epoch <= CHAIN_LENGTH + 2; epoch++) {
+            byte[] v = store.getPosState("posvalidators", "validators_" + epoch);
+            feed(md, "validators_" + epoch + "=" + (v == null ? "null" : hex(v)));
+        }
+        List<String> stakes = new ArrayList<>();
+        for (StakeRecord r : store.getAllStakeDeposits()) {
+            stakes.add(hex(r.getPubkey()) + ":" + r.getAmount().longValue() + ":" + r.getActivatedEpoch()
+                    + ":" + (r.isSlashed() ? "S" : "-"));
+        }
+        java.util.Collections.sort(stakes);
+        for (String s : stakes) {
+            feed(md, "stake=" + s);
+        }
+        return hex(md.digest());
+    }
+
+    private static void feed(MessageDigest md, String s) {
+        md.update(s.getBytes(StandardCharsets.UTF_8));
+        md.update((byte) '\n');
+    }
+
+    private static String hex(byte[] b) {
+        return net.bigtai.core.Utils.HEX.encode(b);
+    }
+
+    /**
+     * Re-delivering a confirmed beacon (gossip duplicate, queue replay after
+     * archival, a peer re-announcing it) must leave consensus state byte
+     * identical. This is the invariant every transition in phase 3 has to
+     * preserve, and it already fails for stake top-ups (C6) — hence the disabled
+     * acceptance test below rather than a stake block here.
+     */
+    @Test
+    public void redeliveryOfAConfirmedBeaconDoesNotMoveConsensusState() throws Exception {
+        activateValidators(3);
+        List<Block> chain = buildConfirmedChain(CHAIN_LENGTH);
+        String before = consensusStateDigest();
+
+        Block last = chain.get(chain.size() - 1);
+        int reDeliveries = 0;
+        for (int i = 0; i < 3; i++) {
+            blockSaveService.saveBlock(last, store);
+            blockGraph.updateChain(false);
+            reDeliveries++;
+        }
+
+        String after = consensusStateDigest();
+        log.info("state digest before={} after {} re-deliveries={} (bootstrapAccepts={} adoptedAnchors={})",
+                before, reDeliveries, after, ServiceBaseCheck.bootstrapAcceptances(),
+                net.bigtai.server.service.CasperService.adoptedAnchors());
+        assertEquals(before, after,
+                "re-delivering a confirmed beacon must not change confirmed consensus state");
+    }
+
+    /**
+     * C4 escape hatch: on a chain that finalizes from its own votes, a peer's
+     * advertised finalized anchor must never be adopted. This one holds today.
+     *
+     * <p>The C3 counter deliberately is NOT asserted to zero here: running this
+     * harness showed the "any historical depositor" rule is how a non-attested
+     * beacon is authenticated at all (6 acceptances for 3 beacons — the connect
+     * and the re-connect both authenticate). See
+     * {@link #cleanRunDoesNotAuthenticateByBootstrapAlone} for the phase-2
+     * acceptance test, and plan/l0-consensus-redesign.md §6 for why closing this
+     * window without phase 1 would halt a chain that has not finalized yet.
+     */
+    @Test
+    public void cleanRunDoesNotAdoptPeerAnchors() throws Exception {
+        activateValidators(3);
+        long anchorBefore = net.bigtai.server.service.CasperService.adoptedAnchors();
+        long bootstrapBefore = ServiceBaseCheck.bootstrapAcceptances();
+
+        buildConfirmedChain(CHAIN_LENGTH);
+
+        assertEquals(anchorBefore, net.bigtai.server.service.CasperService.adoptedAnchors(),
+                "a normally-finalizing chain must not adopt a peer-advertised finalized anchor");
+        log.info("phase-0 baseline: bootstrap authentications for {} beacons = {}", CHAIN_LENGTH,
+                ServiceBaseCheck.bootstrapAcceptances() - bootstrapBefore);
+    }
+
+    /**
+     * Phase-2 acceptance test for C3 (plan/l0-consensus-redesign.md §6).
+     *
+     * <p>After the phase ends the any-depositor window, a beacon must be
+     * authenticated by the elected proposer under the ancestry snapshot. Today
+     * every non-attested beacon goes through the deposit loop, so this fails;
+     * enabling it is the definition of done for that phase.
+     */
+    @Test
+    @Disabled("C3 (phase 2): bootstrap authentication is still the normal path")
+    public void cleanRunDoesNotAuthenticateByBootstrapAlone() throws Exception {
+        activateValidators(3);
+        long before = ServiceBaseCheck.bootstrapAcceptances();
+        buildConfirmedChain(CHAIN_LENGTH);
+        assertEquals(before, ServiceBaseCheck.bootstrapAcceptances(),
+                "C3: a healthy chain must authenticate proposers by election, not by any-depositor fallback");
+    }
+
+    /**
+     * Phase-1 acceptance test for C2 (see plan/l0-consensus-redesign.md §5).
+     *
+     * <p>The proposer seed must be a function of the beacon's own ancestry, so
+     * rewriting this node's local finality rows may not change it. Today
+     * {@code RandaoService.selectionMixForSlot} returns exactly those rows, so
+     * the assertion fails: two honest nodes with different finalized tips elect
+     * different proposers for the same slot.
+     *
+     * <p>Disabled rather than deleted: removing {@code @Disabled} is the
+     * definition of done for the C2 phase.
+     */
+    @Test
+    @Disabled("C2 (phase 1): the seed is still the node-local randao/fseed")
+    public void proposerSeedIsIndependentOfLocalFinality() throws Exception {
+        activateValidators(3);
+        buildConfirmedChain(CHAIN_LENGTH);
+
+        long slot = 2L * networkParameters.getSlotsPerEpoch() + 5;
+        store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
+                Sha256Hash.of("node-A-finalized".getBytes()).getBytes());
+        byte[] onNodeA = RandaoService.selectionMixForSlot(slot,
+                networkParameters.getSlotsPerEpoch(), store);
+
+        store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
+                Sha256Hash.of("node-B-finalized".getBytes()).getBytes());
+        byte[] onNodeB = RandaoService.selectionMixForSlot(slot,
+                networkParameters.getSlotsPerEpoch(), store);
+
+        assertEquals(hex(onNodeA), hex(onNodeB),
+                "C2: the slot's proposer seed must not depend on this node's local finalized tip");
+    }
+}
