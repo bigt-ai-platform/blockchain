@@ -601,7 +601,8 @@ behaviour, and test evidence or an explicit coverage gap.
 
 ### Sixth-pass re-verification of the earlier areas
 
-- **L0 unchanged:** every new branch in `BlockSaveService`, `BlockService`,
+- **L0 unchanged, with one exception (corrected):** every new branch in
+  `BlockSaveService`, `BlockService`,
   `MempoolService`, `ServiceBaseConfirmation` and `ServiceBaseOrder` is gated
   by `store instanceof DurableAdmissionStore`, `orderSettlementChain()` or the
   hardening height. `BlockStoreService.addNonChain` still defaults
@@ -611,6 +612,11 @@ behaviour, and test evidence or an explicit coverage gap.
   active. `ServiceBaseOrder.assertPayoutConservation` keeps the upper-bound
   predicate unless `orderSettlementChain() && hardenedPayout`.
   `MempoolService.verifyPredictionFeeSplit` returns before any work for L0.
+  The exception is `MempoolService.submitTransactions`: its staging/rollback is
+  NOT gated, so it now runs on L0 too. The behaviour change is benign — a
+  partially rejected payload no longer leaves the accepted prefix queued — but
+  "L0 unchanged" was too strong. (Review finding L3,
+  `l0-mempool-payment-consensus-review.md`.)
 - **Order admission and ownership (H1–H6, H12–H14, N1, N2, N7):**
   `submitTransaction`, `submitTransactions`, `batchBlock`, `claimAction`,
   `saveOwnedBatchBlock` and `reSubmitUnsealed` were re-traced. A claim is only
