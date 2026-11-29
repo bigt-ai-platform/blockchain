@@ -504,7 +504,11 @@ builder places into blocks, so they still need approval.
 - **L7** (payment) ECDSA path accepts SIGHASH_NONE/SINGLE (`Script.executeCheckSig`
   TODO); SINGLE beyond outputs signs the constant `0100…` hash.
 - **L8** (payment) `posState("fee")` / `SlotData.feePool` are accumulated at
-  save time (including invalid blocks) and never read.
+  save time (including invalid blocks) and never read by the reward logic.
+  *Correction (2026-11-29):* not dead code — `BlockFeeAccountingTest` asserts the
+  accumulator in three cases, so "delete it" is wrong. The finding is that the
+  value is accumulated but not consumed: either wire it into the epoch pool or
+  stop maintaining it, and remove the test deliberately with that decision.
 - **L9** (consensus) `shouldAdoptBranch` majority denominator includes
   not-yet-activated deposits (`getActiveStakeDeposits(Long.MAX_VALUE)`).
 - **L10** (consensus) Same-slot / same-chainlength tie-breaks prefer the higher
