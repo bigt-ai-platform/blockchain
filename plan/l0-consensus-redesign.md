@@ -19,7 +19,7 @@ nine.
 | Phase 0 | `ConsensusPhase0HarnessIT` (digest, replay invariant, epoch-boundary crossing, escape-hatch counters). Two-node fixture still missing. |
 | C2 | **implemented**, behind `l0.consensusFix.activationEpoch` (default never). Seed = boundary beacon's hash; verifier uses the beacon's ancestry, proposer the confirmed tip's. `StakeService.expectedProposerPubkey` (slashing evidence) still uses the legacy seed until C5. Seed invariant tested; propose-then-verify across two different finality views not yet proven. |
 | C7 | **partially implemented**: the freeze is derived from the epoch's own active set (not the node's current epoch), written under `validators_<epoch>_<crossingBeacon>`, and deleted from the reorg unwind. The READ path still uses the legacy epoch row, so a losing branch's set can still be read until that lands. |
-| C8 | not started. |
+| C8 | **implemented**, same gate: the rewarded voter set is keyed by the beacon parent's CHAIN epoch (what `AttestationData.targetEpoch` carries) instead of the wall-clock slot epoch, in both the proposer and the verifier. Tested at the decision level (`RewardVoterEpochTest`); not yet proven end to end because the harness produces no real attestations. |
 
 ## 1. Why this is one change, not nine
 

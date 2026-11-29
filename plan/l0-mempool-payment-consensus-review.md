@@ -96,9 +96,12 @@ locally built double-spend fixtures the P1/P3 tests need (they fail with
 strategy and, because it changes what this node is willing to build, the
 operator's activation decision.
 
-Note for running L0 integration tests: pass `-am`. With `-pl layer0-server` alone, Maven
-resolves `bigt-ai-servercore` from the local repository, so the test silently runs
-against the last installed servercore jar instead of the working tree.
+Note for running L0 integration tests: pass `-am` **and** `clean`. With
+`-pl layer0-server` alone, Maven resolves `bigt-ai-servercore` from the local
+repository, so the test silently runs against the last installed jar. Even with
+`-am`, an incremental build can leave a test class compiled with
+"Unresolved compilation problems" and every test in the class then fails with
+`java.lang.Error` while the compile step reports success.
 
 ## Consensus
 

@@ -1766,7 +1766,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						throw new InvalidTransactionException("Epoch reward beacon carries no SlotData");
 					return SolidityState.getFailState();
 				}
-				long rewardEpoch = networkParameters.getEpochForSlot(rsd.getSlot()) - 2;
+				// C8: mirror the proposer exactly — the voter set is keyed by the
+				// CHAIN epoch attestations carry, not the slot epoch.
+				long rewardEpoch = net.bigtai.server.service.SlotService.rewardVoterEpoch(block, store,
+						networkParameters.getSlotsPerEpoch());
 				java.util.List<net.bigtai.core.StakeRecord> rewardValidators = validatorsForEpoch(
 						rewardEpoch, store);
 				java.util.Set<String> rewardVoters = net.bigtai.server.service.CasperService

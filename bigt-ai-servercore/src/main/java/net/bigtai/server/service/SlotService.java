@@ -382,6 +382,68 @@ public class SlotService {
         return selectProposerForSlot(slot, selectionValidators(slot, store, slotsPerEpoch()), mix);
     }
 
+    /**
+     * C8: the epoch whose attesters are rewarded by a beacon.
+     *
+     * <p>Attestations carry a CHAIN epoch ({@code AttestationData.targetEpoch} is
+     * {@code currentChainEpoch}), but the reward code compared against the
+     * beacon's SLOT epoch ({@code getEpochForSlot(slot) - 2}). With wall-clock
+     * slots those differ by orders of magnitude, so the voter set was always
+     * empty and the fee pool was silently burned.
+     *
+     * <p>Chain domain (gated): the reward chainlength of the block's parent is a
+     * chain fact every node computes identically. Slot domain (legacy): the
+     * beacon's own slot epoch.
+     */
+    public static long rewardVoterEpoch(long slot, long parentChainlength, long slotsPerEpoch,
+            boolean chainDomain) {
+        if (slotsPerEpoch <= 0) {
+            return -2;
+        }
+        return chainDomain ? parentChainlength / slotsPerEpoch - 2 : slot / slotsPerEpoch - 2;
+    }
+
+    /**
+     * {@link #rewardVoterEpoch} for a concrete block: resolves the domain from
+     * the C8 gate (keyed on the slot epoch, so proposer and verifier flip on the
+     * same beacon) and the parent chainlength from chain state.
+     */
+    public static long rewardVoterEpoch(Block block, BlockStoreInterface store, long slotsPerEpoch) {
+        if (block == null) {
+            return -2;
+        }
+        long slot = -1;
+        try {
+            net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.of(block);
+            if (sd != null) {
+                slot = sd.getSlot();
+            }
+        } catch (java.io.IOException e) {
+            return -2;
+        }
+        if (slot < 0) {
+            return -2;
+        }
+        long slotEpoch = slotsPerEpoch > 0 ? slot / slotsPerEpoch : -1;
+        if (!L0ConsensusFixGate.activeEpoch(slotEpoch)) {
+            return rewardVoterEpoch(slot, 0, slotsPerEpoch, false);
+        }
+        long parentChainlength = -1;
+        try {
+            net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                    .parseChecked(block.getTransactions().get(0).getData());
+            parentChainlength = store.getRewardChainLength(ri.getPrevRewardHash());
+        } catch (Exception e) {
+            parentChainlength = -1;
+        }
+        if (parentChainlength < 0) {
+            // Parent row unreadable: keep the legacy domain rather than split on
+            // a half-known input.
+            return rewardVoterEpoch(slot, 0, slotsPerEpoch, false);
+        }
+        return rewardVoterEpoch(slot, parentChainlength, slotsPerEpoch, true);
+    }
+
     /** The confirmed reward tip block, or null when it cannot be read. */
     private Block confirmedTip(BlockStoreInterface store) {
         try {
@@ -916,9 +978,12 @@ public class SlotService {
                 // rewarded epoch (two epochs back — fully confirmed, matching the
                 // snapshot lag), so the outputs are a deterministic
                 // function of chain state.
+                // C8: the voter set is keyed by CHAIN epoch (what attestations
+                // carry), not by the beacon's wall-clock slot epoch.
+                long voterEpoch = rewardVoterEpoch(beaconBlock, store, slotsPerEpoch());
                 for (Transaction rewardTx : epochRewardService.buildEpochRewardTransactions(
                         epochFeePool, selectionValidators(slot, store, slotsPerEpoch()),
-                        CasperService.votersForEpoch(epoch - 2, store, slotsPerEpoch()))) {
+                        CasperService.votersForEpoch(voterEpoch, store, slotsPerEpoch()))) {
                     beaconBlock.addTransaction(rewardTx);
                 }
                 log.info("Epoch reward pool of {} embedded in proposer beacon at slot {}", epochFeePool, slot);
