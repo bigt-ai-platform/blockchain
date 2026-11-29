@@ -140,6 +140,17 @@ plan, open questions): `plan/l0-consensus-redesign.md`. Not implemented.
   and filter active deposits to confirmed stake blocks. Activation-gated.
 - Tests: `PoSTest`, `StakeIT`, `RewardServiceTest` call `confirmDo` directly,
   which hides the gap. Missing: a test that only drives `updateChain()`.
+- **Correction (2026-11-29, re-checked in the tree):** the "never reverted" half
+  is wrong. `BlockStoreService`'s unconfirm path already reverts chain-derived
+  state per unconfirmed block — `StakeService.revertStakeBlock`,
+  `revertSlashingBlock`, `revertExitBlock`, `resetReferencedWithdrawables` and
+  `CasperService.revertInactivityLeak`. What actually remains for C1 is narrower:
+  (a) transitions are applied at CONNECT and on save (`notifyChainDerived`), not
+  at confirm, so state is live before the block is confirmed;
+  (b) `getActiveStakeDeposits` filters `activated_epoch/slashed/exiting` but not
+  "the deposit's block is confirmed", so an unconfirmed STAKE deposit counts as
+  active; (c) no test exercises the revert path at all. The dead `confirmDo`
+  observation still stands.
 
 ### C2 — Proposer election seed is node-local finality
 

@@ -324,7 +324,19 @@ the correct behaviour is to stay unfinalized and keep syncing — not to adopt.
 
 ## 7. Phase 3 — state transitions move to confirm
 
-### C1: the vehicle
+### C1: the vehicle (rescoped after re-reading the tree)
+
+The revert half already exists: the unconfirm path in `BlockStoreService`
+reverts STAKE, SLASHING and EXIT per block (`revertStakeBlock`,
+`revertSlashingBlock`, `revertExitBlock`), resets referenced withdrawable epochs
+and reverts the inactivity leak. What is missing is therefore not "an undo
+mechanism" but:
+
+1. `getActiveStakeDeposits` does not require the deposit's block to be
+   CONFIRMED, so an unconfirmed stake is already active (consensus-visible);
+2. application happens at connect/save rather than at confirm, so state is live
+   before confirmation — tolerable only while (1) holds;
+3. no test drives the revert path, so nobody knows whether it works.
 
 Move the dead `confirmDo`/`unconfirmDo` bodies onto the live path:
 
