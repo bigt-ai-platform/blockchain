@@ -3251,6 +3251,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
  			// Liveness: filtering must never empty the validator set, or the chain
  			// has no proposer at all. Cold start (every deposit still unconfirmed)
  			// and a reorg that unconfirms the last depositor both land here.
+ 			net.bigtai.server.service.base.L0ConsensusFixGate.noteConfirmedStakeFallback();
  			list = queryActiveStakeDeposits(currentEpoch, false);
  		}
  		return list;

@@ -338,8 +338,9 @@ mechanism" but:
    (genesis/bootstrap), and falls back to the unfiltered set if filtering would
    empty the validator set (liveness). Tested in both directions by
    `unconfirmedStakeIsNotActiveButAGenesisDepositIs`. Not yet covered: a genuine
-   confirmed STAKE block (the harness deposits carry no block hash), and the
-   liveness fallback has no counter yet;
+   confirmed STAKE block (the harness deposits carry no block hash). The
+   liveness fallback is counted by `L0ConsensusFixGate.confirmedStakeFallback()`
+   and tested (`confirmedStakeFilterFallsBackRatherThanEmptyingTheValidatorSet`);
 2. application happens at connect/save rather than at confirm, so state is live
    before confirmation — tolerable only while (1) holds;
 3. ~~no test drives the revert path~~ — **done for EXIT**

@@ -733,4 +733,33 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         }
         return false;
     }
+
+    /**
+     * C1 liveness escape, made observable: when the confirmed-stake filter would
+     * leave NO validators, the unfiltered set is used and the fallback is counted.
+     * A chain with no proposer does not recover; a quiet bypass does.
+     */
+    @Test
+    public void confirmedStakeFilterFallsBackRatherThanEmptyingTheValidatorSet() throws Exception {
+        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
+        try {
+            PQKey only = PQKey.createNew();
+            StakeRecord pending = new StakeRecord(only.getPubKey(), StakeService.MIN_STAKE,
+                    only.getPubKeyHash());
+            pending.setBlockHash(Sha256Hash.of("pending-stake-block".getBytes()));
+            pending.setTxHash(Sha256Hash.of("pending-stake-tx".getBytes()));
+            pending.setActivatedEpoch(0);
+            store.saveStakeDeposit(pending);
+
+            long before = L0ConsensusFixGate.confirmedStakeFallback();
+            List<StakeRecord> active = store.getActiveStakeDeposits(0);
+
+            assertTrue(hasDeposit(active, only),
+                    "liveness: the unfiltered set is used when filtering would empty the validator set");
+            assertEquals(before + 1, L0ConsensusFixGate.confirmedStakeFallback(),
+                    "the fallback must be counted, so a live mesh can see it happening");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
+        }
+    }
 }

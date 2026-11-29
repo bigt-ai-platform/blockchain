@@ -93,6 +93,26 @@ public final class L0ConsensusFixGate {
 		return readLong(EPOCH_PROPERTY, EPOCH_ENV);
 	}
 
+	private static final java.util.concurrent.atomic.AtomicLong CONFIRMED_STAKE_FALLBACK =
+			new java.util.concurrent.atomic.AtomicLong();
+
+	/**
+	 * C1: times the confirmed-stake filter had to fall back to the unfiltered
+	 * active set because filtering left no validators at all. Like the C3
+	 * bootstrap counter, this should only be non-zero while a chain's deposits are
+	 * still unconfirmed (cold start, or a reorg that unconfirmed the last
+	 * depositor) — a healthy mesh keeps it at zero, so a non-zero value is the
+	 * signal that the filter is being bypassed.
+	 */
+	public static long confirmedStakeFallback() {
+		return CONFIRMED_STAKE_FALLBACK.get();
+	}
+
+	/** Package-visible so the store can record a fallback without exposing a setter. */
+	public static void noteConfirmedStakeFallback() {
+		CONFIRMED_STAKE_FALLBACK.incrementAndGet();
+	}
+
 	/** True when the election fixes apply to slot epoch {@code epoch}. */
 	public static boolean activeEpoch(long epoch) {
 		long activation = activationEpoch();
