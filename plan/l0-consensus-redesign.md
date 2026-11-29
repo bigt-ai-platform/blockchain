@@ -12,6 +12,92 @@ height agreed by the whole mesh before it is deployed. The existing
 mechanism; this note assumes it stays opt-in per phase, not one flag for all
 nine.
 
+## 0c. Decisions: C5 / C6 semantics, C4 evidence source
+
+Recorded 2026-11-29. These follow from §0a: a verdict is a function of the
+block's ancestry, never of what this node has applied or heard.
+
+### C5 — deterministic slashing
+
+**Decision.**
+
+- **Order**: the FIRST confirmed SLASHING block for a given `(validator,
+  evidenceHash)` applies, ordered by `(chainlength, blockHash)`. Any later
+  container of the same evidence is a deterministic no-op on every node. A
+  second, *different* evidence for the same validator is a separate slash and is
+  governed by the correlation window, evaluated at that block's parent.
+- **Mint key**: the whistleblower/refund mint is keyed by
+  `(validator, evidenceHash)` — never by the container block. Two containers of
+  the same evidence must not mint twice, and the same evidence must mint the same
+  tx hash on every node.
+- **Penalty inputs**: slash count in the correlation window and the slashing
+  epoch come from confirmed state at the slashing block's **parent**
+  chainlength (the ledger in `posslash` supplies "was slashed as of L").
+- **Reporter**: the whistleblower is the block's proposer only if the evidence
+  travels in a block whose proposer is elected for that block; otherwise the
+  deterministic tiebreak is the lowest `evidenceHash`. A node's local
+  `slashingReported` set may not influence who is paid.
+
+**Why**: "first applied wins" today means "first received", which differs per
+node; and a mint keyed by the container turns one offence into N payouts and N
+distinct UTXOs.
+
+**Forbids**: any slashing decision that reads `slashingReported`, current
+withdrawable epochs, or the live slash count.
+
+**Acceptance test**: two nodes fed the same two competing SLASHING blocks in
+opposite orders end with the same mint tx hash, the same reporter, and the same
+stake rows.
+
+### C6 — bonds are a set, not a scalar
+
+**Decision.** A bond is one row per bonded output, keyed by
+`(blockhash, txhash, index)`, carrying `(validator, amount, activatedEpoch)`.
+A top-up ADDS a row; it never rewrites the identity of the original deposit.
+Consumption is by exact output: the spend guard asks whether *that output* is
+bonded, and confiscation burns every bond of the validator and computes the
+refund as `sum(bonds) − penalty`. `applyStakeBlock` is idempotent per block
+hash, so re-applying an older block after a newer one cannot double-add.
+
+**Why**: the current row is keyed by `(blockhash, txhash)` and a top-up
+overwrites those columns, which silently unbonds the original deposit — the
+guard then finds nothing to refuse — and makes idempotency compare the
+overwritten value.
+
+**Migration**: additive table (`stake_bonds`) populated from the existing
+`stake_deposits` rows at activation; the old columns stay readable so rollback
+is possible. No destructive ALTER on `stake_deposits`.
+
+**Acceptance test**: deposit A, top up B, spend A (must be refused), slash
+(both A and B burn, refund = A+B−penalty), re-apply A after B (no second row, no
+double amount).
+
+### C4 — anchor evidence
+
+**Decision.** A node adopts a peer-advertised finalized anchor only when it has
+evidence, in this order:
+
+1. **on-chain**: ≥ 2/3 of the active stake at that epoch has attested the target
+   checkpoint (the tally `processVote` already computes). This is the normal
+   path and needs no peer.
+2. **peer quorum**: otherwise ≥ 2/3 of the *configured requesters* report the
+   same `(epoch, blockHash)`, with at least 3 responders. One peer's claim is
+   never sufficient; the highest-claiming peer set is no longer used.
+
+Never adopt above the node's own justified checkpoint. If neither source
+produces evidence, the node stays **unfinalized** and keeps syncing — being
+behind is recoverable, adopting a minority branch is not.
+
+**Why**: `adoptFinalizedAnchor` validates the hash against the node's own
+chain-derived boundary but takes the EPOCH from the peer, and
+`getBestPeerFinalizedCheckpoint` returns the single highest claim. That lets one
+peer finalize this node onto a minority fork, which then refuses the majority
+chain forever.
+
+**Acceptance test**: (a) one peer claiming a high anchor → refused; (b) 3 of 4
+requesters agreeing, hash matching the local boundary → adopted; (c) 2 of 4 →
+refused; (d) any anchor above the local justified checkpoint → refused.
+
 ## 0b. Build note (corrects b816b7fc8)
 
 `mvn -B clean install -DskipTests` over the whole repository succeeds
