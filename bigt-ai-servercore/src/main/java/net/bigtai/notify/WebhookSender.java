@@ -14,7 +14,7 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 
 /**
- * Delivers one signed callback.
+ * Delivers one callback, signed when {@code notify.require-signature=true}.
  *
  * <p>Deliberately does NOT reuse {@code OkHttp3Util}: that client installs a
  * trust-all {@code X509TrustManager} and a permissive hostname verifier, which
@@ -59,15 +59,18 @@ public class WebhookSender {
             ssrf.validate(callbackUrl);
             long timestamp = Instant.now().getEpochSecond();
             String signature = signer.signatureHeader(secret, timestamp, body);
-            Request request = new Request.Builder()
+            Request.Builder builder = new Request.Builder()
                     .url(callbackUrl)
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json")
                     .header("User-Agent", props.getUserAgent())
                     .header("X-Bigtangle-Event-Id", eventId)
                     .header("X-Bigtangle-Delivery-Attempt", String.valueOf(attempt))
-                    .header("X-Bigtangle-Chain", chain == null ? "" : chain)
-                    .header("X-Bigtangle-Signature", signature)
+                    .header("X-Bigtangle-Chain", chain == null ? "" : chain);
+            if (signature != null) {
+                builder.header("X-Bigtangle-Signature", signature);
+            }
+            Request request = builder
                     .post(RequestBody.create(JSON, body))
                     .build();
             try (Response response = client.newCall(request).execute()) {

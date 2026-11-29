@@ -41,6 +41,7 @@ notify:
   # REQUIRED. Startup fails fast when blank. Use a long random value from a
   # secret manager; rotate by rotating the value and re-registering clients.
   hmac-master-key: ${NOTIFY_HMAC_KEY:}
+  require-signature: ${NOTIFY_REQUIRE_SIGNATURE:false}
   allow-http-callbacks: ${NOTIFY_ALLOW_HTTP:false}
   allow-private-networks: ${NOTIFY_ALLOW_PRIVATE:false}
   create-tables: ${NOTIFY_CREATE_TABLES:true}

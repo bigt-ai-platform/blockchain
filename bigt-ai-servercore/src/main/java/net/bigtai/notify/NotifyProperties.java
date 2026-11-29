@@ -30,9 +30,17 @@ public class NotifyProperties {
     /**
      * Master key used to derive each subscription's webhook secret:
      * {@code secret = HMAC-SHA256(masterKey, subscriptionId)}. Required when
-     * enabled; no per-subscription secret is stored in the database.
+     * {@link #requireSignature} is true; ignored otherwise.
      */
     private String hmacMasterKey = "";
+
+    /**
+     * Require HMAC-SHA256 callback signatures. Default false: the receiver is
+     * expected to verify the payment against the chain itself. When true,
+     * {@link #hmacMasterKey} is required and every node of the chain must use
+     * the same value.
+     */
+    private boolean requireSignature = false;
 
     /** Allow plain-HTTP callback URLs. Off by default: callbacks carry payment data. */
     private boolean allowHttpCallbacks = false;
@@ -141,6 +149,14 @@ public class NotifyProperties {
 
     public void setHmacMasterKey(String hmacMasterKey) {
         this.hmacMasterKey = hmacMasterKey;
+    }
+
+    public boolean isRequireSignature() {
+        return requireSignature;
+    }
+
+    public void setRequireSignature(boolean requireSignature) {
+        this.requireSignature = requireSignature;
     }
 
     public boolean isAllowHttpCallbacks() {

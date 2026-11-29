@@ -36,7 +36,12 @@ public class NotificationAutoConfiguration {
 
     @Bean
     public WebhookSigner webhookSigner(NotifyProperties props) {
-        return new WebhookSigner(props.getHmacMasterKey());
+        if (props.isRequireSignature()
+                && (props.getHmacMasterKey() == null || props.getHmacMasterKey().isBlank())) {
+            throw new IllegalArgumentException(
+                    "notify.hmac-master-key is required when notify.require-signature=true");
+        }
+        return new WebhookSigner(props.getHmacMasterKey(), props.isRequireSignature());
     }
 
     @Bean

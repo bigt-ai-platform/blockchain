@@ -2,6 +2,7 @@ package net.bigtai.notify;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -38,8 +39,30 @@ public class WebhookSignerTest {
     }
 
     @Test
-    public void refusesBlankMasterKey() {
-        assertThrows(IllegalArgumentException.class, () -> new WebhookSigner(""));
-        assertThrows(IllegalArgumentException.class, () -> new WebhookSigner(null));
+    public void blankMasterKeyDisablesSigning() {
+        WebhookSigner signer = new WebhookSigner("");
+        assertFalse(signer.isEnabled());
+        assertNull(signer.deriveSecret("sub_test"));
+        assertNull(signer.signatureHeader("secret", 1234567890L, BODY));
+
+        WebhookSigner nullKey = new WebhookSigner(null);
+        assertFalse(nullKey.isEnabled());
+        assertNull(nullKey.deriveSecret("sub_test"));
+    }
+
+    @Test
+    public void explicitUnsignedModeIgnoresConfiguredKey() {
+        WebhookSigner signer = new WebhookSigner("master", false);
+        assertFalse(signer.isEnabled());
+        assertNull(signer.deriveSecret("sub_test"));
+        assertNull(signer.signatureHeader("secret", 1234567890L, BODY));
+    }
+
+    @Test
+    public void requireSignatureRejectsBlankMasterKey() {
+        NotifyProperties props = new NotifyProperties();
+        props.setRequireSignature(true);
+        assertThrows(IllegalArgumentException.class,
+                () -> new NotificationAutoConfiguration().webhookSigner(props));
     }
 }

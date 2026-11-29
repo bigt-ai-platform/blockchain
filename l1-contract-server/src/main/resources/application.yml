@@ -65,6 +65,7 @@ notify:
   chain: ${NOTIFY_CHAIN:CONTRACT}
   net: ${NOTIFY_NET:${server.net:Mainnet}}
   hmac-master-key: ${NOTIFY_HMAC_KEY:}
+  require-signature: ${NOTIFY_REQUIRE_SIGNATURE:false}
   allow-http-callbacks: ${NOTIFY_ALLOW_HTTP:false}
   allow-private-networks: ${NOTIFY_ALLOW_PRIVATE:false}
   create-tables: ${NOTIFY_CREATE_TABLES:true}

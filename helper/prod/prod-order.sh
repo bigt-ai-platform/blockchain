@@ -203,6 +203,8 @@
 #   NOTIFY_ENABLED (default false — run the payment notifier inside the ORDER
 #     server instead of a standalone notify-worker; requires NOTIFY_HMAC_KEY),
 #   NOTIFY_HMAC_KEY / NOTIFY_HMAC_KEY_FILE  shared HMAC master key (>= 32 chars)
+#   NOTIFY_REQUIRE_SIGNATURE (default false — unsigned callbacks; the receiver
+#     verifies the payment itself. true requires NOTIFY_HMAC_KEY and signs),
 #     for every ORDER node; subscriptions live in the shared DB,
 #   NOTIFY_CHAIN (default ORDER — payload label),
 #   NOTIFY_NODES (CSV of node indices/advertised labels that run the
@@ -358,6 +360,7 @@ BRIDGE_ISSUANCE_PRIKEY="${BRIDGE_ISSUANCE_PRIKEY:-}"
 NOTIFY_ENABLED="${NOTIFY_ENABLED:-}"
 NOTIFY_CHAIN="${NOTIFY_CHAIN:-ORDER}"
 NOTIFY_NODES="${NOTIFY_NODES:-0}"
+NOTIFY_REQUIRE_SIGNATURE="${NOTIFY_REQUIRE_SIGNATURE:-false}"
 NOTIFY_HMAC_KEY="${NOTIFY_HMAC_KEY:-}"
 NOTIFY_HMAC_KEY_FILE="${NOTIFY_HMAC_KEY_FILE:-}"
 NOTIFY_ALLOW_HTTP="${NOTIFY_ALLOW_HTTP:-false}"
@@ -1118,9 +1121,11 @@ start_one() { # $1=host-index
         notify_key="$(tr -d '\n' < "$NOTIFY_HMAC_KEY_FILE")"
     fi
     if [ "$notify_enabled" = "true" ] && [ "$notify_on_node" = true ]; then
-        [ "${#notify_key}" -ge 32 ] \
-            || die "${host} (${adv}): NOTIFY_ENABLED=true requires NOTIFY_HMAC_KEY (>=32 chars) or NOTIFY_HMAC_KEY_FILE"
-        notify_env="-e NOTIFY_ENABLED=true -e NOTIFY_MODE=embedded -e NOTIFY_NET='${SERVER_NET}' -e NOTIFY_CHAIN='${notify_chain}' -e NOTIFY_HMAC_KEY='${notify_key}' -e NOTIFY_ALLOW_HTTP='${NOTIFY_ALLOW_HTTP}' -e NOTIFY_ALLOW_PRIVATE='${NOTIFY_ALLOW_PRIVATE}'"
+        if [ "$NOTIFY_REQUIRE_SIGNATURE" = "true" ]; then
+            [ "${#notify_key}" -ge 32 ] \
+                || die "${host} (${adv}): NOTIFY_REQUIRE_SIGNATURE=true requires NOTIFY_HMAC_KEY (>=32 chars) or NOTIFY_HMAC_KEY_FILE"
+        fi
+        notify_env="-e NOTIFY_ENABLED=true -e NOTIFY_MODE=embedded -e NOTIFY_NET='${SERVER_NET}' -e NOTIFY_REQUIRE_SIGNATURE='${NOTIFY_REQUIRE_SIGNATURE}' -e NOTIFY_CHAIN='${notify_chain}' -e NOTIFY_HMAC_KEY='${notify_key}' -e NOTIFY_ALLOW_HTTP='${NOTIFY_ALLOW_HTTP}' -e NOTIFY_ALLOW_PRIVATE='${NOTIFY_ALLOW_PRIVATE}'"
         log "${host} (${adv}): embedded notifier enabled (chain ${notify_chain}; /notify/* on this node)"
     else
         notify_env="-e NOTIFY_ENABLED=false"

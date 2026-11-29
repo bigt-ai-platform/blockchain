@@ -162,7 +162,11 @@ public class NotificationRegistrationService {
                     txHash == null ? "-" : txHash);
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("subscriptionId", id);
-            response.put("secret", signer.deriveSecret(id));
+            String secret = signer.deriveSecret(id);
+            if (secret != null) {
+                response.put("secret", secret);
+            }
+            response.put("signatureRequired", signer.isEnabled());
             response.put("event", event);
             response.put("finality", SUPPORTED_FINALITY);
             response.put("chain", props.getChain());

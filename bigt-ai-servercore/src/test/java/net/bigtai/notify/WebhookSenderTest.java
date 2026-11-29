@@ -2,6 +2,7 @@ package net.bigtai.notify;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
@@ -63,6 +64,28 @@ public class WebhookSenderTest {
         assertEquals("evt_1", receivedEventId.get());
         long timestamp = timestampOf(receivedSignature.get());
         assertTrue(WebhookSigner.verify(secret, receivedSignature.get(), timestamp, payload, 300, timestamp));
+    }
+
+    @Test
+    public void deliversUnsignedPayloadWhenSigningDisabled() throws Exception {
+        AtomicReference<String> receivedBody = new AtomicReference<>();
+        AtomicReference<String> receivedSignature = new AtomicReference<>();
+        server.createContext("/unsigned", exchange -> {
+            receivedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            receivedSignature.set(exchange.getRequestHeaders().getFirst("X-Bigtangle-Signature"));
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+
+        WebhookSigner signer = new WebhookSigner("");
+        WebhookSender sender = new WebhookSender(props(), new SsrfGuard(true, true), signer);
+        byte[] payload = "{\"hello\":\"world\"}".getBytes(StandardCharsets.UTF_8);
+
+        WebhookSender.Result result = sender.send(baseUrl + "/unsigned", null, "evt_u", "L0", 1, payload);
+
+        assertTrue(result.delivered());
+        assertEquals("{\"hello\":\"world\"}", receivedBody.get());
+        assertNull(receivedSignature.get(), "unsigned mode must not emit a signature header");
     }
 
     @Test

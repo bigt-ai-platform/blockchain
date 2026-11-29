@@ -12,12 +12,14 @@ that cannot enable the embedded beans; it scans only `net.bigtai.notify` and
 reads one chain DB.
 
 - Chain placement: one notifier per chain database. Embedded mode runs it in
-  every node of that chain (all nodes must share the same HMAC master key); the
+  the designated node(s) of that chain (`NOTIFY_NODES`, default node 0); the
   legacy standalone mode runs one worker per chain DB.
 - Trigger: Casper **finalized** checkpoint only. `CONFIRMED` (revertible) is
   deliberately not supported.
-- Delivery: at-least-once, HMAC-SHA256 signed, retried with backoff, disabled
-  after repeated failures.
+- Delivery: at-least-once, retried with backoff, disabled after repeated
+  failures. HMAC-SHA256 signatures are **opt-in** (`NOTIFY_REQUIRE_SIGNATURE=true`);
+  the default is unsigned because the receiver verifies the payment itself
+  against a node before crediting.
 
 ---
 
@@ -131,6 +133,7 @@ Response (HTTP 200):
 {
   "subscriptionId": "sub_...",
   "secret": "whsec_...",
+  "signatureRequired": false,
   "event": "payment.finalized",
   "finality": "FINALIZED",
   "chain": "L0",
@@ -138,10 +141,12 @@ Response (HTTP 200):
 }
 ```
 
-`secret` is returned **once** and is not retrievable later. Store it in the
-merchant's secret manager. It is derived as
+`secret` is only present when signatures are enabled (`signatureRequired=true`).
+It is returned **once** and is not retrievable later. Store it in the merchant's
+secret manager. It is derived as
 `HMAC-SHA256(masterKey, subscriptionId)`, so the server holds no per-subscription
-secret at rest.
+secret at rest. When `signatureRequired=false`, the callback carries no
+signature header and the receiver must verify the payment against a node.
 
 ### Signing the registration request
 
@@ -272,23 +277,25 @@ Public, no subscription data:
 
 ```text
 X-Bigt-ai-Event-Id: evt_01J...              (stable across retries; dedupe key)
-X-Bigt-ai-Signature: t=1761500000,v1=<hex>  (HMAC-SHA256)
+X-Bigt-ai-Signature: t=1761500000,v1=<hex>  (only when signatures are required)
 X-Bigt-ai-Delivery-Attempt: 1
 X-Bigt-ai-Chain: L0
 User-Agent: bigtangle-notifier/1.0
 Content-Type: application/json
 ```
 
-`v1 = HMAC-SHA256(secret, "<t>." + rawRequestBody)`, where the HMAC key is the
-UTF-8 bytes of the `secret` string returned at registration.
+When `signatureRequired=true`, `v1 = HMAC-SHA256(secret, "<t>." + rawRequestBody)`,
+where the HMAC key is the UTF-8 bytes of the `secret` string returned at
+registration. When it is false (the default), the signature header is absent.
 
 ### Receiver requirements
 
 1. Read the **raw** body bytes before JSON parsing.
-2. Parse `t` from the signature header and reject if
-   `|now - t| > 300` seconds.
-3. Recompute the HMAC and compare in constant time
-   (`MessageDigest.isEqual`, `crypto.timingSafeEqual`).
+2. **Always** verify the transaction/block (or the finalized checkpoint) against
+   a node before crediting. The callback is a hint, not proof.
+3. If `signatureRequired=true`, parse `t` from the signature header and reject
+   if `|now - t| > 300` seconds; recompute the HMAC and compare in constant
+   time (`MessageDigest.isEqual`, `crypto.timingSafeEqual`).
 4. Deduplicate on `eventId` (or `(txHash, event)`); delivery is at-least-once
    and can duplicate after a crash.
 5. Respond `2xx` only after durably accepting the event. Any other status is
@@ -359,7 +366,7 @@ credit.
 | Threat | Mitigation | Residual risk |
 |---|---|---|
 | **SSRF** from a user-supplied callback URL into the private network (Postgres, admin/metrics, cloud metadata) | HTTPS only; reject credentials/fragments; reject localhost/mDNS/`.internal`/metadata names; resolve and reject loopback, private, link-local, CGNAT, multicast, ULA, documentation and 6to4 addresses; re-check at connect time via OkHttp `Dns` (DNS rebinding); redirects disabled; connect/read/call timeouts | The resolver logic must stay correct; keep the operator's egress firewall as defense in depth |
-| **Forged callback** | HMAC-SHA256 over `t + "." + rawBody`, per-subscription secret derived from a master key, constant-time comparison on the receiver | Secret leakage; rotate the master key (clients re-register) |
+| **Forged callback** | When `require-signature=true`: HMAC-SHA256 over `t + "." + rawBody`, per-subscription secret derived from a master key, constant-time comparison on the receiver. When false (default): the receiver verifies the transaction/block against a node before crediting | Secret leakage when enabled; a receiver that skips chain verification is spoofable |
 | **Replay** | `t=` timestamp window + `eventId` idempotency on the receiver; nonce replay protection on registration | Receiver must actually enforce both |
 | **Watching someone else's address** | Registration signed by the address key; server derives the address from the pubkey and rejects a mismatch | `txHash` subscriptions need no key (public after broadcast) and are rate-limited |
 | **Callback URL abuse / DDoS on a third party** | Per-IP registration limit, per-subscription caps, per-host concurrency, global delivery pool | An attacker who controls an address can still point it at their own host |
@@ -410,11 +417,12 @@ deployment script:
 | ORDER | `prod-order.sh` | `NOTIFY_ENABLED=true`, `NOTIFY_CHAIN=ORDER` |
 | SOCIAL | `prod-social.sh` | `NOTIFY_ENABLED=true`, `NOTIFY_CHAIN=SOCIAL` |
 
-`NOTIFY_HMAC_KEY` (or `NOTIFY_HMAC_KEY_FILE`) is required and must be identical
-on every node of that chain: subscriptions live in the shared chain DB and any
-node may deliver them. The scripts inherit the enabled flag and key from a live
-container on a rolling restart; a reset needs the key exported (or in the
-file).
+`NOTIFY_REQUIRE_SIGNATURE` defaults to `false`: callbacks are unsigned and the
+receiver verifies the payment against a node itself. Set it to `true` only when
+you also set `NOTIFY_HMAC_KEY` (or `NOTIFY_HMAC_KEY_FILE`, >= 32 chars); the key
+must then be identical on every node that runs the notifier. The scripts inherit
+the enabled flag, signature mode and key from a live container on a rolling
+restart; a reset needs them exported (or in the file).
 
 `NOTIFY_NODES` selects the designated node(s) that run the embedded notifier
 (default `0`: the first node). Subscriptions are **local DB rows, not chain
@@ -424,7 +432,7 @@ validator would create independent, non-replicated subscription stores.
 
 ```bash
 export NOTIFY_ENABLED=true
-export NOTIFY_HMAC_KEY_FILE=~/.secrets/notify-hmac
+# optional: export NOTIFY_REQUIRE_SIGNATURE=true NOTIFY_HMAC_KEY_FILE=~/.secrets/notify-hmac
 IMAGE_TAG=<version> helper/prod/prod.sh up
 IMAGE_TAG=<version> helper/prod/prod-order.sh up
 ```
@@ -470,7 +478,8 @@ validator key and serves no chain RPC.
 | `DB_HOSTNAME`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD` | `localhost:5432/layer0` | Point at the chain DB |
 | `NOTIFY_CHAIN` | `L0` | `L0` or `PAYMENT` (payload label) |
 | `SERVER_NET` | `Mainnet` | `Test` selects test address headers |
-| `NOTIFY_HMAC_KEY` | — | **Required**, long random secret from a secret manager |
+| `NOTIFY_REQUIRE_SIGNATURE` | `false` | Require HMAC signatures; receivers otherwise verify the payment against a node |
+| `NOTIFY_HMAC_KEY` | — | Required only when `NOTIFY_REQUIRE_SIGNATURE=true`; long random secret from a secret manager |
 | `NOTIFY_ALLOW_HTTP` | `false` | Development only |
 | `NOTIFY_ALLOW_PRIVATE` | `false` | Development only; never on a validator host |
 | `NOTIFY_CREATE_TABLES` | `true` | Set `false` after the DBA pre-creates tables |
@@ -516,19 +525,20 @@ without TLS and rate limiting at the edge.
 
 ### Process placement
 
-- One worker per chain database.
-- Prefer a host/namespace that is **not** the validator, with a read replica if
-  available. The worker opens no inbound chain ports and needs no consensus
-  keys.
-- The worker never needs `POS_VALIDATOR_KEY`, `anchor.priKeyHex`, or any
+- One notifier per chain database (`NOTIFY_NODES`), embedded in the designated
+  node or run as the legacy standalone worker.
+- Embedded mode adds the scanner and outbound HTTPS to that node's JVM; keep
+  `NOTIFY_ALLOW_PRIVATE=false` and the node's egress firewall in place.
+- The notifier never needs `POS_VALIDATOR_KEY`, `anchor.priKeyHex`, or any
   issuance key.
 
-### Master key rotation
+### Master key rotation (signature mode only)
 
+When `NOTIFY_REQUIRE_SIGNATURE=true`,
 `secret = HMAC-SHA256(NOTIFY_HMAC_KEY, subscriptionId)`. Rotating the master key
 changes every existing subscription's secret. Notify merchants, rotate with
 overlap, and have them re-register (or add a key-version/dual-signing scheme
-before rotating in production).
+before rotating in production). Unsigned mode has no master key to rotate.
 
 ### Monitoring
 

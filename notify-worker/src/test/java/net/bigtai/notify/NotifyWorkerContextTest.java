@@ -18,6 +18,7 @@ import org.springframework.boot.test.context.SpringBootTest;
         "spring.datasource.password=",
         "notify.enabled=true",
         "notify.hmac-master-key=worker-test-master-key",
+        "notify.require-signature=true",
         "notify.create-tables=true",
         "notify.poll-interval-ms=60000",
         "notify.net=Test",

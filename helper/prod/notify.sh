@@ -14,17 +14,20 @@
 #   helper/prod/notify.sh status
 #   helper/prod/notify.sh down
 #
-# The worker only reads the chain DB and POSTs HMAC-signed callbacks to the
-# URLs registered with POST /notify/register. It serves no chain RPC and is not
-# on the validator request path.
+# The worker only reads the chain DB and POSTs callbacks to the URLs registered
+# with POST /notify/register. It serves no chain RPC and is not on the validator
+# request path.
 #
 # Env:
 #   NOTIFY_TAG            required for `up`: image tag to run, e.g.
 #                         bigt-ai-notify-worker-main-0.6.120. Do not use
 #                         `-latest` on Mainnet; pin the version tag.
 #   NOTIFY_IMAGE          default ghcr.io/bigt-ai-platform/blockchain
-#   NOTIFY_HMAC_KEY       required: master key the per-subscription secrets are
-#                         derived from (>= 32 chars, from the secret manager)
+#   NOTIFY_REQUIRE_SIGNATURE  default false: callbacks are unsigned and the
+#                         receiver verifies the payment itself. Set true to
+#                         require HMAC-SHA256 signatures.
+#   NOTIFY_HMAC_KEY       master key for per-subscription signatures; required
+#                         only when NOTIFY_REQUIRE_SIGNATURE=true (>= 32 chars)
 #   NOTIFY_HMAC_KEY_FILE  read NOTIFY_HMAC_KEY from this file instead
 #   NOTIFY_HOSTS          default: unique hosts from L0_HOSTS
 #   NOTIFY_CONTAINER      default notify-worker
@@ -58,6 +61,7 @@ NOTIFY_PORT="${NOTIFY_PORT:-8092}"
 NOTIFY_DB_PORT="${NOTIFY_DB_PORT:-${DB_PORT:-5441}}"
 NOTIFY_DB_NAME="${NOTIFY_DB_NAME:-layer0}"
 NOTIFY_CHAIN="${NOTIFY_CHAIN:-L0}"
+NOTIFY_REQUIRE_SIGNATURE="${NOTIFY_REQUIRE_SIGNATURE:-false}"
 NOTIFY_ALLOW_HTTP="${NOTIFY_ALLOW_HTTP:-false}"
 NOTIFY_ALLOW_PRIVATE="${NOTIFY_ALLOW_PRIVATE:-false}"
 NOTIFY_JAVA_OPTS="${NOTIFY_JAVA_OPTS:--Xmx512m}"
@@ -116,8 +120,10 @@ require_hmac_key() {
         [ -f "$NOTIFY_HMAC_KEY_FILE" ] || die "NOTIFY_HMAC_KEY_FILE not found: $NOTIFY_HMAC_KEY_FILE"
         NOTIFY_HMAC_KEY="$(tr -d '\n' < "$NOTIFY_HMAC_KEY_FILE")"
     fi
-    [ -n "${NOTIFY_HMAC_KEY:-}" ] || die "NOTIFY_HMAC_KEY (or NOTIFY_HMAC_KEY_FILE) is required"
-    [ "${#NOTIFY_HMAC_KEY}" -ge 32 ] || die "NOTIFY_HMAC_KEY must be at least 32 characters"
+    if [ "$NOTIFY_REQUIRE_SIGNATURE" = "true" ]; then
+        [ -n "${NOTIFY_HMAC_KEY:-}" ] || die "NOTIFY_REQUIRE_SIGNATURE=true requires NOTIFY_HMAC_KEY (or NOTIFY_HMAC_KEY_FILE)"
+        [ "${#NOTIFY_HMAC_KEY}" -ge 32 ] || die "NOTIFY_HMAC_KEY must be at least 32 characters"
+    fi
 }
 
 write_env_file() { # $1=local path
@@ -132,6 +138,7 @@ NOTIFY_ENABLED=true
 NOTIFY_CHAIN=${NOTIFY_CHAIN}
 NOTIFY_PORT=${NOTIFY_PORT}
 NOTIFY_HMAC_KEY=${NOTIFY_HMAC_KEY}
+NOTIFY_REQUIRE_SIGNATURE=${NOTIFY_REQUIRE_SIGNATURE}
 NOTIFY_ALLOW_HTTP=${NOTIFY_ALLOW_HTTP}
 NOTIFY_ALLOW_PRIVATE=${NOTIFY_ALLOW_PRIVATE}
 SERVER_NET=${SERVER_NET}
