@@ -566,6 +566,44 @@ public class SlotService {
         store.deletePosState("posvalidators", "validators_" + epoch);
     }
 
+    /**
+     * C7: the snapshot frozen by the beacon that confirmed {@code epoch}'s
+     * boundary, falling back to the legacy epoch row when that branch's row is
+     * absent (nodes that have not written it yet, or a pre-activation chain).
+     */
+    public static List<StakeRecord> getValidatorSnapshot(long epoch, Sha256Hash boundary,
+            BlockStoreInterface store) {
+        if (epoch < 0 || boundary == null) {
+            return getValidatorSnapshot(epoch, store);
+        }
+        try {
+            byte[] raw = store.getPosState("posvalidators", boundarySnapshotKey(epoch, boundary));
+            if (raw != null) {
+                return decodeSnapshot(raw);
+            }
+        } catch (Exception e) {
+            // fall through to the epoch row
+        }
+        return getValidatorSnapshot(epoch, store);
+    }
+
+    private static List<StakeRecord> decodeSnapshot(byte[] raw) {
+        String t = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+        List<StakeRecord> list = new java.util.ArrayList<>();
+        if (t.isEmpty()) {
+            return list;
+        }
+        for (String part : t.split(";")) {
+            int idx = part.indexOf(':');
+            if (idx <= 0) {
+                continue;
+            }
+            list.add(new StakeRecord(Utils.HEX.decode(part.substring(0, idx)),
+                    java.math.BigInteger.valueOf(Long.parseLong(part.substring(idx + 1))), null));
+        }
+        return list;
+    }
+
     /** The immutable active-validator snapshot for {@code epoch}, or null if not yet written. */
     public static List<StakeRecord> getValidatorSnapshot(long epoch, BlockStoreInterface store) {
         try {

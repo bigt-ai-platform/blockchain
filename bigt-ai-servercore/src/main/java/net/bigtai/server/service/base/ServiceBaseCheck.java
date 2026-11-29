@@ -1009,7 +1009,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// never the node's live local set — the expected proposer must be a
 			// fixed chain fact.
 			long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
-			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, store);
+			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, sd.getSlot(), block, store);
 			if (active.isEmpty()) {
 				logBootstrapFailure(block.getHash(), sd.getSlot(), "no validator snapshot for epoch " + laggedEpoch);
 				return false;
@@ -1021,7 +1021,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// nodes — honest beacons get rejected and the mesh forks.
 				// Authenticate against any locally-registered key instead;
 				// slot-election enforcement resumes once snapshots exist.
-				boolean ok = bootstrapProposerOk(store, sd);
+				boolean ok = bootstrapProposerOk(store, sd, laggedEpoch);
 				if (!ok) {
 					logBootstrapFailure(block.getHash(), sd.getSlot(),
 							"proposer signature matches no local deposit");
@@ -1141,7 +1141,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// Use the SNAPSHOTTED active validator set from two epochs earlier,
 			// never the node's live set.
 			long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
-			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, store);
+			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, sd.getSlot(), block, store);
 			if (active.isEmpty()) {
 				logBootstrapFailure(block.getHash(), sd.getSlot(), "no validator snapshot for epoch " + laggedEpoch);
 				return false;
@@ -1149,7 +1149,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (bootstrapWindow(store, laggedEpoch)) {
 				// Pre-snapshot bootstrap: authenticate against any locally-known
 				// deposit key — see bootstrapProposerOk.
-				boolean ok = bootstrapProposerOk(store, sd);
+				boolean ok = bootstrapProposerOk(store, sd, laggedEpoch);
 				if (!ok) {
 					logBootstrapFailure(block.getHash(), sd.getSlot(),
 							"proposer signature/attestations match no local deposit");
@@ -1249,8 +1249,24 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * the immutable snapshot written at the epoch boundary, or (bootstrap / a node
 	 * that has not crossed the boundary) the live active set.
 	 */
-	private List<StakeRecord> validatorsForEpoch(long sourceEpoch, BlockStoreInterface store) {
-		List<StakeRecord> snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, store);
+	/**
+	 * C7: read the snapshot frozen by the boundary beacon on {@code block}'s
+	 * ancestry, so a node that has not reorged yet cannot hand a stale losing
+	 * branch's set to the election. Falls back to the epoch row when that branch
+	 * has no keyed row.
+	 */
+	private List<StakeRecord> validatorsForEpoch(long sourceEpoch, long slot, Block block,
+			BlockStoreInterface store) {
+		List<StakeRecord> snap = null;
+		if (block != null && net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(
+				networkParameters.getEpochForSlot(slot))) {
+			Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForAncestry(block, slot,
+					networkParameters.getSlotsPerEpoch(), store);
+			snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, boundary, store);
+		}
+		if (snap == null) {
+			snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, store);
+		}
 		// An empty snapshot is treated as missing (matching
 		// SlotService.selectionValidators): an empty frozen set would make every
 		// beacon of the epoch unproposable — an unrecoverable halt.
@@ -1400,8 +1416,35 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * window ends and strict election takes over.
 	 */
 	private boolean bootstrapProposerOk(BlockStoreInterface store, net.bigtai.core.SlotData sd) {
+		return bootstrapProposerOk(store, sd, -1L);
+	}
+
+	/**
+	 * C3: the bootstrap window authenticates against the ACTIVE set at
+	 * {@code sourceEpoch} when the election epoch is active, not against every
+	 * deposit ever made. The old set included slashed and exiting keys, so a
+	 * slashed staker could publish a beacon every honest node accepted.
+	 *
+	 * <p>If the epoch's active set is EMPTY (cold start, before the first
+	 * snapshot, or a chain whose validators are all still in their activation
+	 * delay) the historical any-deposit set is used and
+	 * {@link #bootstrapActiveSetEmpty()} counts it: refusing here would leave the
+	 * chain with no authentication at all.
+	 */
+	private boolean bootstrapProposerOk(BlockStoreInterface store, net.bigtai.core.SlotData sd,
+			long sourceEpoch) {
 		try {
-			for (net.bigtai.core.StakeRecord dep : store.getAllStakeDeposits()) {
+			java.util.List<net.bigtai.core.StakeRecord> eligible;
+			if (sourceEpoch >= 0 && L0ConsensusFixGate.activeEpoch(sourceEpoch)) {
+				eligible = store.getActiveStakeDeposits(sourceEpoch);
+				if (eligible == null || eligible.isEmpty()) {
+					eligible = store.getAllStakeDeposits();
+					BOOTSTRAP_ACTIVE_SET_EMPTY.incrementAndGet();
+				}
+			} else {
+				eligible = store.getAllStakeDeposits();
+			}
+			for (net.bigtai.core.StakeRecord dep : eligible) {
 				if (dep == null || dep.getPubkey() == null || dep.isRefundLock()) {
 					continue;
 				}
@@ -1429,6 +1472,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	/** Beacons authenticated by the "any historical depositor" bootstrap rule. */
 	public static long bootstrapAcceptances() {
 		return BOOTSTRAP_ACCEPTANCES.get();
+	}
+
+	private static final java.util.concurrent.atomic.AtomicLong BOOTSTRAP_ACTIVE_SET_EMPTY =
+			new java.util.concurrent.atomic.AtomicLong();
+
+	/**
+	 * C3: times the bootstrap window had to fall back to "any deposit" because
+	 * the epoch's active set was empty. Should only be non-zero during cold start.
+	 */
+	public static long bootstrapActiveSetEmpty() {
+		return BOOTSTRAP_ACTIVE_SET_EMPTY.get();
 	}
 
 	/**
@@ -1812,7 +1866,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				long rewardEpoch = net.bigtai.server.service.SlotService.rewardVoterEpoch(block, store,
 						networkParameters.getSlotsPerEpoch());
 				java.util.List<net.bigtai.core.StakeRecord> rewardValidators = validatorsForEpoch(
-						rewardEpoch, store);
+						rewardEpoch, rsd.getSlot(), block, store);
 				java.util.Set<String> rewardVoters = net.bigtai.server.service.CasperService
 						.votersForEpoch(rewardEpoch, store, networkParameters.getSlotsPerEpoch());
 				java.util.Map<String, java.math.BigInteger> expectedSplit = net.bigtai.server.service.EpochRewardService

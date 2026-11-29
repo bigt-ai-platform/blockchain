@@ -83,15 +83,25 @@ public class RandaoService {
      */
     public static byte[] seedForAncestry(net.bigtai.core.Block ancestryAnchor, long slot, long slotsPerEpoch,
             BlockStoreInterface store) {
-        long boundaryEpoch = boundaryEpochForSlot(slot, slotsPerEpoch);
-        if (boundaryEpoch < 0 || ancestryAnchor == null || store == null) {
-            return selectionMixForSlot(slot, slotsPerEpoch, store);
-        }
-        Sha256Hash boundary = boundaryHashAtEpoch(ancestryAnchor, boundaryEpoch, slotsPerEpoch, store);
+        Sha256Hash boundary = boundaryHashForAncestry(ancestryAnchor, slot, slotsPerEpoch, store);
         if (boundary == null) {
             return selectionMixForSlot(slot, slotsPerEpoch, store);
         }
         return boundary.getBytes();
+    }
+
+    /**
+     * The boundary beacon for {@code slot} on {@code ancestryAnchor}'s ancestry,
+     * or null when the walk cannot reach it (the caller then falls back to the
+     * legacy seed/snapshot).
+     */
+    public static Sha256Hash boundaryHashForAncestry(net.bigtai.core.Block ancestryAnchor, long slot,
+            long slotsPerEpoch, BlockStoreInterface store) {
+        long boundaryEpoch = boundaryEpochForSlot(slot, slotsPerEpoch);
+        if (boundaryEpoch < 0 || ancestryAnchor == null || store == null) {
+            return null;
+        }
+        return boundaryHashAtEpoch(ancestryAnchor, boundaryEpoch, slotsPerEpoch, store);
     }
 
     /**

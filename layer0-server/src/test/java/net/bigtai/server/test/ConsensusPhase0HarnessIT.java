@@ -60,6 +60,10 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         super.setUp();
         ghostService.restoreState();
         casperService.restoreState();
+        // Each test starts a fresh chain, so the slot sequence must restart with
+        // it: RewardService keeps the last slot across tests and a slot that runs
+        // far ahead of the chainlength is exactly what the C3 horizon refuses.
+        rewardService.resetSlots();
     }
 
     private List<PQKey> activateValidators(int count) throws Exception {
@@ -70,6 +74,13 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             stakeService.activateValidator(k.getPubKey(), 0, store);
             keys.add(k);
         }
+        // The harness proposer must be a real validator: since C3 the bootstrap
+        // window only accepts keys in the ACTIVE set, and RewardService signs
+        // every beacon with TEST_PROPOSER.
+        PQKey testProposer = net.bigtai.server.test.RewardService.TEST_PROPOSER;
+        store.saveStakeDeposit(new StakeRecord(testProposer.getPubKey(), StakeService.MIN_STAKE,
+                testProposer.getPubKeyHash()));
+        stakeService.activateValidator(testProposer.getPubKey(), 0, store);
         return keys;
     }
 
@@ -492,5 +503,56 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         } finally {
             System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
+    }
+
+    /**
+     * C3: once the election epoch is active, the bootstrap window may only
+     * authenticate keys in the ACTIVE set of the source epoch. It used to accept
+     * any deposit ever made, including slashed and still-inactive ones.
+     */
+    @Test
+    public void bootstrapAuthenticationUsesTheActiveSetOnceGated() throws Exception {
+        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
+        try {
+            List<PQKey> activeKeys = activateValidators(2);
+            // A deposit that is NOT active for the source epoch.
+            PQKey inactive = PQKey.createNew();
+            store.saveStakeDeposit(new StakeRecord(inactive.getPubKey(), StakeService.MIN_STAKE,
+                    inactive.getPubKeyHash()));
+            store.updateStakeActivation(inactive.getPubKey(), 99);
+
+            long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+            long slot = 2 * slotsPerEpoch; // slot epoch 2 -> source (lagged) epoch 0
+            Block parent = UtilGeneseBlock.createGenesis(networkParameters);
+
+            ServiceBaseCheck checker = new ServiceBaseCheck(serverConfiguration, networkParameters,
+                    cacheBlockService, jsonmapper);
+            // No snapshot for epoch 0 and no fsep: the bootstrap window is open,
+            // which is exactly the state the attack relies on.
+            assertTrue(store.getPosState("posvalidators", "validators_0") == null,
+                    "precondition: no epoch-0 snapshot, so the bootstrap window is open");
+
+            assertFalse(checker.verifyProposerSignature(beaconSignedBy(parent, slot, inactive), store),
+                    "C3: an inactive deposit must not authenticate a beacon through the bootstrap window");
+            assertTrue(checker.verifyProposerSignature(beaconSignedBy(parent, slot, activeKeys.get(0)), store),
+                    "an active validator must still authenticate (the window is not closed outright)");
+        } finally {
+            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
+        }
+    }
+
+    /** Minimal beacon carrying only SlotData signed by {@code signer}. */
+    private Block beaconSignedBy(Block parent, long slot, PQKey signer) throws Exception {
+        Block beacon = Block.createBlock(networkParameters, parent, parent);
+        beacon.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        beacon.setHeight(parent.getHeight() + 1);
+        net.bigtai.core.SlotData sd = new net.bigtai.core.SlotData(slot,
+                networkParameters.getEpochForSlot(slot), 0, parent.getHash());
+        sd.setAttestations(new ArrayList<>());
+        sd.setAttestationRoot(net.bigtai.server.service.CasperService.computeAttestationRoot(sd.getAttestations()));
+        sd.setProposerSignature(signer.sign(sd.getMessageHash()).serialize());
+        beacon.addTransaction(net.bigtai.core.SlotDataCodec.toTransaction(networkParameters, sd));
+        beacon.invalidateTransactionHashes();
+        return beacon;
     }
 }
