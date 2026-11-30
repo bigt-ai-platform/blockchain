@@ -1548,7 +1548,33 @@ public class StakeService {
             if (validators == null || validators.isEmpty()) {
                 return null; // fail closed: no snapshot, no authentication
             }
-            byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(confirmedTipBlock(store), slot,
+            // H-5 (phase-2 review): the seed must come from the block that
+            // CARRIES the evidence (its own ancestry), not this node's current
+            // confirmed tip. A tip-derived seed made the authenticated proposer
+            // depend on local sync/reorg progress, so two nodes could accept
+            // different (or reject each other's) evidence for the same offence.
+            //
+            // A SLASHING/STAKE container is not a beacon and carries no slot:
+            // its own hash is mutable while the evidence transaction is being
+            // added. Resolve the seed from its chain parent in that case, so
+            // the seed names the container's chain position, not its bytes.
+            net.bigtai.core.Block seedAnchor = container;
+            if (seedAnchor != null && !hasSlotData(seedAnchor)) {
+                Block parent = null;
+                try {
+                    parent = seedAnchor.getPrevBlockHash() != null
+                            ? store.get(seedAnchor.getPrevBlockHash()) : null;
+                } catch (Exception ignore) {
+                    parent = null;
+                }
+                if (parent != null) {
+                    seedAnchor = parent;
+                }
+            }
+            if (seedAnchor == null) {
+                seedAnchor = confirmedTipBlock(store);
+            }
+            byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(seedAnchor, slot,
                     slotsPerEpoch, store);
             long idx = SlotService.selectProposerForSlot(slot, validators, mix);
             if (idx < 0 || idx >= validators.size()) {
@@ -1602,6 +1628,15 @@ public class StakeService {
             }
         }
         return SlotService.getValidatorSnapshot(epoch - 2, store);
+    }
+
+    /** True when the block carries (and can be keyed by) a signed SlotData. */
+    private static boolean hasSlotData(Block block) {
+        try {
+            return net.bigtai.core.SlotDataCodec.of(block) != null;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static byte[] sha256(byte[] in) {

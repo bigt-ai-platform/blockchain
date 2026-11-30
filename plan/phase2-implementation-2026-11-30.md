@@ -22,7 +22,7 @@ Baseline verification (before any Phase 2 change):
 | H-2 | Initial sync takes the chain lock; reconcile releases it | pending |
 | H-3 | `multiplyExact` + upper bound on peer epoch | pending |
 | H-4 | Conflict cache keyed by outpoint + claiming block; current head only | pending |
-| H-5 | Evidence seed from the block carrying the evidence | pending |
+| H-5 | Evidence seed from the block carrying the evidence | **done** |
 | H-6 | Restore EXIT/slash pre-images on revert | pending |
 | H-7 | Bond release is a chain fact | pending |
 | H-8 | Finality uses the checkpoint's chain stake set | pending |
@@ -69,3 +69,45 @@ evidence path. Deriving the boundary row from chain state is deterministic, but
 persisting it from a read made those call sites mutate election state, so a
 read-only/replaying store (or a verifier on another store) wrote a row it did
 not own. Only `snapshotValidatorsForEpoch` (the confirm-time writer) writes now.
+
+## H-5 — evidence seed from the block that carries the evidence
+
+Commit: `fix(l0): H-5 derive the evidence election seed from its container`
+
+RED (base `d58f32d9d`, test added first):
+
+```
+mvn -q -pl bigt-ai-servercore -Dtest=EvidenceSeedFromContainerTest \
+    -Dsurefire.failIfNoSpecifiedTests=false test
+[ERROR] EvidenceSeedFromContainerTest.evidenceSeedComesFromTheContainerNotTheLocalTip
+  the evidence proposer must follow the container's ancestry seed
+  ==> array contents differ at index [0], expected: <2> but was: <1>
+Tests run: 1, Failures: 1, Errors: 0
+```
+
+The fixture gives the container and the local confirmed tip different epoch-0
+boundary beacons (hence different `RandaoService` seeds) and a slot where the
+two seeds elect different validators.
+
+GREEN: `StakeService.expectedProposerPubkeyForEvidence` now calls
+`seedForAncestry(container, ...)` (falling back to the local tip only when the
+container is null), so the authenticated proposer is a function of the block
+that carries the evidence, not of local sync/reorg progress. A non-beacon
+container (SLASHING/STAKE) has no SlotData and its bytes change while the
+evidence transaction is added, so the seed anchor is that container's chain
+parent; this keeps the live proposal-equivocation path (`PoSTest`) identical.
+
+```
+mvn -q -pl bigt-ai-servercore -Dtest=EvidenceSeedFromContainerTest \
+    -Dsurefire.failIfNoSpecifiedTests=false test
+exit=0 (1 test, 0 failures)
+```
+
+Post-change suites:
+
+| Command | Result |
+|---|---|
+| `mvn -q clean -DskipTests install` | BUILD SUCCESS |
+| `mvn -pl bigt-ai-servercore test` | 412 tests, 0 failures |
+| layer0 targeted set | 109 tests, 0 failures, 3 skipped |
+| `helper/check-layer-deps.sh` | OK |
