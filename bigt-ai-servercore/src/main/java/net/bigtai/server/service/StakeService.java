@@ -1131,6 +1131,21 @@ public class StakeService {
                 || bondedOut.getValue().getValue().compareTo(MIN_STAKE) < 0) {
             return false;
         }
+        // The block-derived guard covers the window BEFORE the STAKE block is
+        // confirmed (no bond row exists yet). Once it is confirmed, the bond
+        // rows are authoritative: a withdrawal deletes them and frees the
+        // output, so a confirmed block without a bond row is released, not
+        // guarded.
+        net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(blockHash);
+        if (evaluation != null && evaluation.isConfirmed()) {
+            return false;
+        }
+        // A reverted deposit keeps its row but deactivates it: the bond was
+        // released, so the output must be spendable again.
+        net.bigtai.core.StakeRecord owner = store.getStakeDepositByOutput(blockHash, txHash);
+        if (owner != null && owner.getActivatedEpoch() < 0) {
+            return false;
+        }
         net.bigtai.core.UTXO bondedUtxo = store.getTransactionOutput(blockHash, txHash, index);
         return bondedUtxo == null || bondedUtxo.getSpenderBlockHash() == null
                 || net.bigtai.core.Sha256Hash.ZERO_HASH.equals(bondedUtxo.getSpenderBlockHash());
