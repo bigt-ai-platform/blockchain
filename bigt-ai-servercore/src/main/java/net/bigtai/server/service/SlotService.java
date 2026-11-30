@@ -919,6 +919,12 @@ public class SlotService {
      * Derives a boundary snapshot from the boundary beacon's chain position.
      * Returns null when the beacon, its reward info, or the active set cannot
      * be read — the caller must then fall back to the shared row (bootstrap).
+     *
+     * <p>H-12 (phase-2 review): this is a READ path. It must never persist the
+     * derived set: a verification/evidence read (or a replay on a store that is
+     * not the election writer) would otherwise mutate the node's election state
+     * as a side effect. Only the confirm-time writer
+     * ({@link #snapshotValidatorsForEpoch}) saves a snapshot.
      */
     private static List<StakeRecord> deriveBoundarySnapshot(long epoch, Sha256Hash boundary,
             BlockStoreInterface store, long slotsPerEpoch) {
@@ -943,12 +949,7 @@ public class SlotService {
             if (active == null || active.isEmpty()) {
                 return null;
             }
-            byte[] encoded = encodeValidatorSnapshot(active);
-            try {
-                store.savePosState("posvalidators", boundarySnapshotKey(epoch, boundary), encoded);
-            } catch (Exception ignored) {
-                // A read-only/replayed store can still answer from the derived list.
-            }
+            // Deliberately no savePosState here: see this method's javadoc (H-12).
             return active;
         } catch (Exception e) {
             return null;
