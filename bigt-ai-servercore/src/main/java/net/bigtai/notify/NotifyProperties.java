@@ -7,8 +7,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *
  * <p>Disabled by default: every notifier bean is guarded by
  * {@code notify.enabled=true} so the chain servers never open outbound HTTP
- * unless an operator explicitly turns this on. The standalone worker sets it in
- * its own {@code application.yml}.
+ * unless an operator explicitly turns this on. The chain servers set it in
+ * their own {@code application.yml}.
  *
  * <p>See {@code docs/payment-notifications.md} for the security model.
  */
@@ -18,7 +18,7 @@ public class NotifyProperties {
     /** Master switch. Off in every chain server unless explicitly enabled. */
     private boolean enabled = false;
 
-    /** {@code worker} (standalone) or {@code embedded} (inside a chain server). */
+    /** Deployment mode label; the supported value is {@code embedded}. */
     private String mode = "worker";
 
     /** Chain label reported in the callback payload (L0, PAYMENT, ...). */

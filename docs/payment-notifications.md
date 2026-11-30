@@ -7,16 +7,11 @@ It is built into `bigt-ai-servercore` and, in the production mesh, runs
 **embedded in each L0/L1 chain server**. It is gated by `notify.enabled`
 (default `false`) and serves `/notify/*` on the node's normal API port. It does
 not run consensus, does not serve chain RPC, and does not sit on the validator's
-request path. The standalone `notify-worker` module (and `helper/prod/notify.sh`) was removed
-on 2026-11-30, so only the embedded mode below is supported; the historical
-standalone sections are kept as a decision record.
+request path. It is the only supported notifier: the standalone
+`notify-worker` module and `helper/prod/notify.sh` were removed on 2026-11-30.
 
-Historical note: the removed module scanned only `net.bigtai.notify` and read
-one chain DB.
-
-- Chain placement: one notifier per chain database. Embedded mode runs it in
-  the designated node(s) of that chain (`NOTIFY_NODES`, default node 0); the
-  legacy standalone mode runs one worker per chain DB.
+- Chain placement: one notifier per chain database, run in the designated
+  node(s) of that chain (`NOTIFY_NODES`, default node 0).
 - Trigger: Casper **finalized** checkpoint only. `CONFIRMED` (revertible) is
   deliberately not supported.
 - Delivery: at-least-once, retried with backoff, disabled after repeated
@@ -82,7 +77,7 @@ NotificationScanner ── outputs JOIN blocks ──► notification_delivery (
                                           signed HTTPS callback + retries
 ```
 
-Registration, list and delete are served by the worker on `/notify/*`. The
+Registration, list and delete are served by the notifier on `/notify/*`. The
 chain's `/{reqCmd}` dispatcher is untouched: no new `ReqCmd` value and no
 widening of the consensus RPC surface.
 
@@ -90,9 +85,9 @@ widening of the consensus RPC surface.
 
 ## 2. Registration API
 
-The worker listens on `NOTIFY_PORT` (default `8092`). Put it behind TLS; callback
-URLs themselves must be `https` unless `notify.allow-http-callbacks=true` (local
-development only).
+The notifier serves these on the node's normal API port. Bind it behind TLS;
+callback URLs themselves must be `https` unless `notify.allow-http-callbacks=true`
+(local development only).
 
 ### `POST /notify/register`
 
@@ -354,7 +349,7 @@ if (Math.abs(Date.now() / 1000 - t) > 300 ||
 - A subscription is deactivated after `notify.deactivate-after-failures`
   consecutive failed attempts (default 20).
 - Rows stuck in `DELIVERING` for `notify.stale-delivery-ms` (default 120s) are
-  requeued (worker crash recovery).
+  requeued (dispatcher crash recovery).
 
 ---
 
@@ -374,7 +369,7 @@ credit.
 | **Watching someone else's address** | Registration signed by the address key; server derives the address from the pubkey and rejects a mismatch | `txHash` subscriptions need no key (public after broadcast) and are rate-limited |
 | **Callback URL abuse / DDoS on a third party** | Per-IP registration limit, per-subscription caps, per-host concurrency, global delivery pool | An attacker who controls an address can still point it at their own host |
 | **Retry storm** | Exponential backoff + jitter, terminal state, auto-deactivate, bounded queue, stale requeue | A receiver that always returns `5xx` gets bounded retries until deactivation |
-| **TLS downgrade / MITM** | Dedicated OkHttp client with the default trust store; **never** reused `OkHttp3Util` (it installs a trust-all trust manager) | The worker's own `/notify` endpoint must be behind TLS |
+| **TLS downgrade / MITM** | Dedicated OkHttp client with the default trust store; **never** reused `OkHttp3Util` (it installs a trust-all trust manager) | The notifier's `/notify` endpoint must be behind TLS |
 | **Resource exhaustion on the validator** | Separate process; bounded DB pool, bounded delivery pool, short timeouts, `scan-batch-size` | Same-host deployment shares CPU/memory with the node |
 | **Data leakage in logs** | Secrets/signatures never logged; callback URLs are not logged (host only in error paths); addresses masked in registration logs | Log aggregation access control |
 | **Wrong finality** | Only `blocks.chainlength <=` the persisted Casper finalized checkpoint; fail-closed when no checkpoint exists | Finality assumes >2/3 honest stake |
@@ -398,10 +393,10 @@ credit.
   the supplied pubkey. A P2SH/multisig merchant address cannot be proven that
   way; use a `txHash` subscription for it (or add a multisig-aware proof).
 - **Per-IP limits behind a proxy.** `remoteAddr` is the proxy address, so all
-  merchants share one bucket. Put the worker behind a trusted proxy that
+  merchants share one bucket. Put the notifier behind a trusted proxy that
   enforces its own per-client limits, or add a trusted `X-Forwarded-For` mode
   before exposing it directly.
-- **Point the worker at a full (non-pruned) node / replica.** The scanner reads
+- **Point the notifier at a full (non-pruned) node / replica.** The scanner reads
   `outputs` for the subscription's lifetime; a pruned node may have removed the
   rows for older `includeHistory=true` subscriptions.
 
@@ -446,38 +441,15 @@ creates `notification_*` on first start (set `NOTIFY_CREATE_TABLES=false` after
 the DBA pre-creates them). Keep `NOTIFY_ALLOW_PRIVATE=false` on validators.
 
 Trade-off: embedded mode adds the scanner/dispatcher and outbound HTTPS to the
-validator JVM. It is off by default and only starts when `NOTIFY_ENABLED=true`;
-the standalone worker remains the isolation option.
-
-### Standalone fallback (legacy)
-
-CI still builds the worker from the same Maven reactor:
-
-```
-ghcr.io/bigt-ai-platform/blockchain:bigt-ai-notify-worker-<branch>-<version>
-ghcr.io/bigt-ai-platform/blockchain:bigt-ai-notify-worker-<branch>-latest
-```
-
-Use it only for a chain that cannot enable the embedded beans:
-
-```bash
-NOTIFY_TAG=bigt-ai-notify-worker-main-0.6.120 \
-NOTIFY_HMAC_KEY_FILE=~/.secrets/notify-hmac \
-helper/prod/notify.sh up        # one worker per host, --network host
-helper/prod/notify.sh status
-helper/prod/notify.sh down
-```
-
-It connects to the host's loopback postgres (`NOTIFY_DB_PORT`, default `5441`,
-the instance `prod.sh` creates) and reads `NOTIFY_DB_NAME` (default `layer0`).
-`NOTIFY_TAG` must be pinned; `-latest` is warned about. The worker needs no
-validator key and serves no chain RPC.
+node's JVM. It is off by default and only starts when `NOTIFY_ENABLED=true`. If
+a chain needs isolation, run it on a dedicated non-validator node
+(`NOTIFY_NODES`) that points at that chain's DB; there is no separate worker
+image.
 
 ### Env
 
 | Variable | Default | Notes |
 |---|---|---|
-| `NOTIFY_PORT` | `8092` | HTTP API port |
 | `DB_HOSTNAME`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD` | `localhost:5432/layer0` | Point at the chain DB |
 | `NOTIFY_CHAIN` | `L0` | `L0` or `PAYMENT` (payload label) |
 | `SERVER_NET` | `Mainnet` | `Test` selects test address headers |
@@ -498,7 +470,8 @@ validator key and serves no chain RPC.
 
 ### Database permissions
 
-Run with a dedicated role. The worker only needs:
+The embedded notifier uses the node's own DB role. To run it with least
+privilege, a dedicated role only needs:
 
 ```sql
 CREATE ROLE notify_worker LOGIN PASSWORD '...';
@@ -515,7 +488,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO notify_worker;
 ```
 
-For production, pre-create the tables (run the worker once with
+For production, pre-create the tables (start the node once with
 `NOTIFY_CREATE_TABLES=true`, then set it to `false`) and remove `CREATE` from the
 role.
 
@@ -523,13 +496,13 @@ role.
 
 Allow outbound `443` to the internet; deny RFC1918, loopback, link-local,
 CGNAT and IPv6 ULA. The application enforces this too, but the network policy is
-the backstop. Do not expose the worker's `/notify` port to the public internet
-without TLS and rate limiting at the edge.
+the backstop. Do not expose the node's `/notify` endpoints to the public
+internet without TLS and rate limiting at the edge.
 
 ### Process placement
 
 - One notifier per chain database (`NOTIFY_NODES`), embedded in the designated
-  node or run as the legacy standalone worker.
+  node.
 - Embedded mode adds the scanner and outbound HTTPS to that node's JVM; keep
   `NOTIFY_ALLOW_PRIVATE=false` and the node's egress firewall in place.
 - The notifier never needs `POS_VALIDATOR_KEY`, `anchor.priKeyHex`, or any
@@ -568,12 +541,10 @@ LIMIT 20;
 ```bash
 mvn -pl bigt-ai-servercore -am -Dtest='net.bigtai.notify.*Test' \
   -Dsurefire.failIfNoSpecifiedTests=false test
-mvn -pl notify-worker -am -Dtest='net.bigtai.notify.NotifyWorkerContextTest' \
-  -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
 The suite covers the HMAC vector, tamper/stale rejection, SSRF address ranges
 and URL policy, signed registration + address ownership, idempotent enqueue and
 exclusive claim, cursor pagination, finalized-only filtering, coinbase
-exclusion, nonce replay, finality checkpoint selection, and worker context
-startup with an in-memory PostgreSQL-mode database.
+exclusion, nonce replay, and finality checkpoint selection, against an
+in-memory PostgreSQL-mode database.

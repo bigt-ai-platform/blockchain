@@ -130,8 +130,8 @@ Base params:
             ▲ wrapped issuance (L0→L1, peg-in)     ▲ L1 burn + anchor
             │
    ┌────────┴────────────────────────────────────────────────┐
-   │ L1-ordermatch (chainId "ordermatch") · L1-evm "EVM" ·     │
-   │ L1-social "SOCIAL" · L1-payment "PAYMENT" · L1-contract   │
+   │ L1-ordermatch (chainId "ordermatch") · L1-social "SOCIAL" │
+   │ L1-payment "PAYMENT" · L1-contract "contract"             │
    │ own genesis · own DB · own PoS validator set              │
    │ genesisMintsBIG = false — bc only via vault peg-in        │
    └───────────────────────────────────────────────────────────┘
