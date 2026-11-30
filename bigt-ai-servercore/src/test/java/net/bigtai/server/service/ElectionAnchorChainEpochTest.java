@@ -127,9 +127,28 @@ class ElectionAnchorChainEpochTest {
         SlotData sd = new SlotData(slot, slot / spe, discriminator, parent.getHash());
         sd.setAttestations(new ArrayList<>());
         sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
-        sd.setProposerSignature(signer.sign(sd.getMessageHash()).serialize());
         b.addTransaction(SlotDataCodec.toTransaction(params, sd));
+        signSlotData(b, sd, signer);
         return b;
+    }
+
+    /** C-9: sign the SlotData tx in {@code b} over the whole-beacon commitment. */
+    private void signSlotData(Block b, SlotData sd, PQKey signer) throws Exception {
+        Transaction slotTx = null;
+        for (Transaction t : b.getTransactions()) {
+            if (SlotDataCodec.isSlotData(t.getDataClassName())) {
+                slotTx = t;
+                break;
+            }
+        }
+        sd.setProposerSignature(new byte[0]);
+        slotTx.setData(SlotDataCodec.encodeCompact(sd));
+        slotTx.resetHash();
+        b.invalidateTransactionHashes();
+        sd.setProposerSignature(signer.sign(net.bigtai.core.BeaconCommitment.compute(b, sd)).serialize());
+        slotTx.setData(SlotDataCodec.encodeCompact(sd));
+        slotTx.resetHash();
+        b.invalidateTransactionHashes();
     }
 
     private Block beacon(Block parent, long slot, long chainlength, int discriminator) throws Exception {

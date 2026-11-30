@@ -200,12 +200,12 @@ public class PoSTest extends AbstractIntegrationTest {
         Sha256Hash target = Sha256Hash.of("ckpt0".getBytes());
         AttestationData att = signedVoteFor(v1, slot, base.getEpoch(), epoch, base.getBlockHash(), target);
 
+        Block prev = UtilGeneseBlock.createGenesis(networkParameters);
         net.bigtai.core.SlotData sd = new net.bigtai.core.SlotData(slot, epoch, 0,
-                Sha256Hash.of("parent".getBytes()));
+                prev.getHash());
         sd.setAttestations(List.of(att));
         sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(att)));
 
-        Block prev = UtilGeneseBlock.createGenesis(networkParameters);
         Block b = Block.createBlock(networkParameters, prev, prev);
         b.setBlockType(BlockType.BLOCKTYPE_BEACON);
         Transaction rtx = new Transaction(networkParameters);
@@ -1388,9 +1388,9 @@ public class PoSTest extends AbstractIntegrationTest {
         rtx.setData(ri.toByteArray());
         b.addTransaction(rtx);
         net.bigtai.core.SlotData sd = new net.bigtai.core.SlotData(slot, slot / 32, 0, parentHash);
-        sd.setProposerSignature(signer.sign(sd.getMessageHash()).serialize());
         Transaction slotTx = slotDataTx(sd);
         b.addTransaction(slotTx);
+        signSlotData(b, sd, signer);
         return b;
     }
 
@@ -1452,23 +1452,37 @@ public class PoSTest extends AbstractIntegrationTest {
         if (proposer == null) {
             return false;
         }
-        net.bigtai.core.SlotData sd1 = new net.bigtai.core.SlotData(slot, slot / 32, 0,
-                Sha256Hash.of("directA".getBytes()));
-        sd1.setProposerSignature(proposer.sign(sd1.getMessageHash()).serialize());
-        net.bigtai.core.SlotData sd2 = new net.bigtai.core.SlotData(slot, slot / 32, 0,
-                Sha256Hash.of("directB".getBytes()));
-        sd2.setProposerSignature(proposer.sign(sd2.getMessageHash()).serialize());
+        Block beacon1 = equivocationBeacon(head, slot, Sha256Hash.of("directA".getBytes()), proposer);
+        Block beacon2 = equivocationBeacon(head, slot, Sha256Hash.of("directB".getBytes()), proposer);
 
         Transaction tx = new Transaction(networkParameters);
         tx.setDataClassName(StakeService.SLASHING_DATA_CLASS);
         java.util.Map<String, Object> data = new java.util.HashMap<>();
         data.put("proposal", Boolean.TRUE);
-        data.put("slotData1", sd1);
-        data.put("slotData2", sd2);
+        data.put("beacon1", StakeService.evidenceBeaconHex(beacon1));
+        data.put("beacon2", StakeService.evidenceBeaconHex(beacon2));
         tx.setData(Json.jsonmapper().writeValueAsBytes(data));
         b.addTransaction(tx);
         stakeService.applySlashingBlock(b, store);
         return true;
+    }
+
+    /** A beacon block carrying a SlotData signed over the C-9 commitment. */
+    private Block equivocationBeacon(Block parent, long slot, Sha256Hash slotParent, PQKey signer)
+            throws Exception {
+        Block b = Block.createBlock(networkParameters, parent, parent);
+        b.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        RewardInfo ri = new RewardInfo();
+        ri.setChainlength(Math.max(0L, store.getRewardChainLength(parent.getHash())));
+        ri.setPrevRewardHash(parent.getHash());
+        ri.setBlocks(new java.util.HashSet<>());
+        Transaction rtx = new Transaction(networkParameters);
+        rtx.setData(ri.toByteArray());
+        b.addTransaction(rtx);
+        net.bigtai.core.SlotData sd = new net.bigtai.core.SlotData(slot, slot / 32, 0, slotParent);
+        b.addTransaction(slotDataTx(sd));
+        signSlotData(b, sd, signer);
+        return b;
     }
 
     private void seedValidatorWithBeaconParent() throws Exception {
@@ -1518,24 +1532,21 @@ public class PoSTest extends AbstractIntegrationTest {
 
         long slot = electedSlot(64L);
         PQKey proposer = electedKey(slot);
-        net.bigtai.core.SlotData sd1 = new net.bigtai.core.SlotData(slot, slot / 32, 0,
-                Sha256Hash.of("parentA".getBytes()));
-        sd1.setProposerSignature(proposer.sign(sd1.getMessageHash()).serialize());
-        net.bigtai.core.SlotData sd2 = new net.bigtai.core.SlotData(slot, slot / 32, 0,
-                Sha256Hash.of("parentB".getBytes()));
-        sd2.setProposerSignature(proposer.sign(sd2.getMessageHash()).serialize());
+        Block head = store.get(store.getMaxConfirmedReward().getBlockHash());
+        Block b1 = equivocationBeacon(head, slot, Sha256Hash.of("parentA".getBytes()), proposer);
+        Block b2 = equivocationBeacon(head, slot, Sha256Hash.of("parentB".getBytes()), proposer);
 
-        assertTrue(StakeService.isProposalEquivocation(sd1, sd2, proposer.getPubKey()),
-                "two different signed SlotDatas for one slot are equivocation");
+        assertTrue(StakeService.isProposalEquivocation(b1, b2, proposer.getPubKey()),
+                "two different signed beacons for one slot are equivocation");
 
-        net.bigtai.core.SlotData sdOtherSlot = new net.bigtai.core.SlotData(slot + 1,
-                (slot + 1) / 32, 0, Sha256Hash.of("parentA".getBytes()));
-        sdOtherSlot.setProposerSignature(proposer.sign(sdOtherSlot.getMessageHash()).serialize());
-        assertFalse(StakeService.isProposalEquivocation(sd1, sdOtherSlot, proposer.getPubKey()),
+        Block bOtherSlot = equivocationBeacon(head, slot + 1, Sha256Hash.of("parentA".getBytes()), proposer);
+        assertFalse(StakeService.isProposalEquivocation(b1, bOtherSlot, proposer.getPubKey()),
                 "different slots are not equivocation");
-        assertFalse(StakeService.isProposalEquivocation(sd1, sd1, proposer.getPubKey()),
+        assertFalse(StakeService.isProposalEquivocation(b1, b1, proposer.getPubKey()),
                 "identical content is not equivocation");
-        assertFalse(StakeService.isProposalEquivocation(sd1, sd2, PQKey.createNew().getPubKey()),
+        Block bOtherKey = equivocationBeacon(head, slot, Sha256Hash.of("parentB".getBytes()),
+                PQKey.createNew());
+        assertFalse(StakeService.isProposalEquivocation(b1, bOtherKey, proposer.getPubKey()),
                 "signatures under another key prove nothing");
 
         // Apply the consensus container directly: the live submit path saves a

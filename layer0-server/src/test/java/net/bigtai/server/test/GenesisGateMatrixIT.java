@@ -217,7 +217,6 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
                 SlotData sd = new SlotData(vote.getSlot(), epoch, 0, tip.getHash());
                 sd.setAttestations(List.of(vote));
                 sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(vote)));
-                sd.setProposerSignature(GENESIS_VALIDATOR.sign(sd.getMessageHash()).serialize());
                 tip = beacon(tip, vote.getSlot(), ++chainlength, sd);
             }
             casperService.ensureCheckpoint(epoch, checkpoint.getHash());
@@ -423,6 +422,7 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
         b.addTransaction(rtx);
         if (sd != null) {
             b.addTransaction(SlotDataCodec.toTransaction(networkParameters, sd));
+            signSlotData(b, sd, GENESIS_VALIDATOR);
         }
         store.put(b);
         store.insertReward(b.getHash(), parent.getHash(), chainlength);
@@ -435,7 +435,7 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
         SlotData sd = new SlotData(slot, networkParameters.getEpochForSlot(slot), 0, beaconHash);
         sd.setAttestations(new ArrayList<>());
         sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
-        sd.setProposerSignature(signer.sign(sd.getMessageHash()).serialize());
+        // Signed by beacon(...) over the assembled block (C-9 commitment).
         return sd;
     }
 
@@ -452,8 +452,8 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
         SlotData sd = new SlotData(slot, networkParameters.getEpochForSlot(slot), 0, parent.getHash());
         sd.setAttestations(new ArrayList<>());
         sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
-        sd.setProposerSignature(signer.sign(sd.getMessageHash()).serialize());
         b.addTransaction(SlotDataCodec.toTransaction(networkParameters, sd));
+        signSlotData(b, sd, signer);
         return b;
     }
 

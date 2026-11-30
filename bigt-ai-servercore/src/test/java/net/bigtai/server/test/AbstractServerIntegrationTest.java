@@ -295,6 +295,37 @@ public abstract class AbstractServerIntegrationTest {
 		return net.bigtai.core.SlotDataCodec.toTransaction(networkParameters, sd);
 	}
 
+	/**
+	 * C-9: signs the SlotData already carried by {@code beacon} over the
+	 * whole-beacon commitment, then rewrites the transaction bytes. The SlotData
+	 * tx must be in the block (the commitment's header/merkle root covers it).
+	 */
+	protected void signSlotData(Block beacon, net.bigtai.core.SlotData sd, PQKey signer) throws IOException {
+		if (sd.getAttestations() != null) {
+			for (net.bigtai.core.AttestationData a : sd.getAttestations()) {
+				net.bigtai.core.ValidatorPubkeyIndex.register(a.getValidatorPubkey());
+			}
+		}
+		Transaction slotTx = null;
+		for (Transaction t : beacon.getTransactions()) {
+			if (net.bigtai.core.SlotDataCodec.isSlotData(t.getDataClassName())) {
+				slotTx = t;
+				break;
+			}
+		}
+		if (slotTx == null) {
+			throw new IllegalStateException("beacon carries no SlotData transaction");
+		}
+		// The commitment rebuilds the SlotData tx from these fields with the
+		// signature zeroed, so it can be evaluated before the signature exists.
+		sd.setProposerSignature(new byte[0]);
+		net.bigtai.core.Sha256Hash commitment = net.bigtai.core.BeaconCommitment.compute(beacon, sd);
+		sd.setProposerSignature(signer.sign(commitment).serialize());
+		slotTx.setData(net.bigtai.core.SlotDataCodec.encodeCompact(sd));
+		slotTx.resetHash();
+		beacon.invalidateTransactionHashes();
+	}
+
 	/** Delivers a vote to fork choice the way peers do: embedded in an observed beacon. */
 	protected void observeVote(net.bigtai.core.AttestationData att) throws IOException {
 		Block genesis = UtilGeneseBlock.createGenesis(networkParameters);

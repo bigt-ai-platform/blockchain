@@ -838,12 +838,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			@SuppressWarnings("unchecked")
 			Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
 			if (Boolean.TRUE.equals(data.get("proposal"))) {
-				// Proposal equivocation: two different signed SlotDatas, same
-				// slot, both authentic under the elected proposer's key.
-				net.bigtai.core.SlotData sd1 = Json.jsonmapper().convertValue(data.get("slotData1"),
-						net.bigtai.core.SlotData.class);
-				net.bigtai.core.SlotData sd2 = Json.jsonmapper().convertValue(data.get("slotData2"),
-						net.bigtai.core.SlotData.class);
+				// Proposal equivocation: two different signed BEACONS for the
+				// same slot, both authentic under the elected proposer's key.
+				// C-9: the signature covers the whole-beacon commitment, so the
+				// two full beacons are the evidence.
+				net.bigtai.core.Block b1 = net.bigtai.server.service.StakeService
+						.parseEvidenceBeacon(data.get("beacon1"), networkParameters);
+				net.bigtai.core.Block b2 = net.bigtai.server.service.StakeService
+						.parseEvidenceBeacon(data.get("beacon2"), networkParameters);
+				net.bigtai.core.SlotData sd1 = net.bigtai.server.service.StakeService.slotDataOfBeacon(b1);
+				net.bigtai.core.SlotData sd2 = net.bigtai.server.service.StakeService.slotDataOfBeacon(b2);
 				if (sd1 == null || sd2 == null || sd1.getSlot() != sd2.getSlot()) {
 					throw new BlockStoreException("SLASHING proposal proof malformed");
 				}
@@ -862,7 +866,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							.expectedProposerPubkeyForEvidence(block, sd1.getSlot(), store,
 									networkParameters.getSlotsPerEpoch());
 					if (proposer == null || !net.bigtai.server.service.StakeService
-							.isProposalEquivocation(sd1, sd2, proposer)) {
+							.isProposalEquivocation(b1, b2, proposer)) {
 						throw new BlockStoreException("SLASHING proposal proof is not an authenticated equivocation");
 					}
 				}
@@ -1098,7 +1102,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			long expectedIdx = net.bigtai.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
 			if (expectedIdx >= 0 && expectedIdx < active.size()
-					&& verifySlotDataSignature(active.get((int) expectedIdx).getPubkey(), sd)) {
+					&& verifySlotDataSignature(active.get((int) expectedIdx).getPubkey(), block, sd)) {
 				return true;
 			}
 			return false;
@@ -1153,11 +1157,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		return FUTURE_SLOTS_REFUSED.get();
 	}
 
-	private boolean verifySlotDataSignature(byte[] pubkey, net.bigtai.core.SlotData sd) {
+	private boolean verifySlotDataSignature(byte[] pubkey, Block block, net.bigtai.core.SlotData sd) {
 		try {
 			PQKey signer = PQKey.fromPublicOnly(pubkey);
 			return PQScriptUtils.verifyPQ(signer.getPublicKeyBytes(), sd.getProposerSignature(),
-					sd.getMessageHash());
+					net.bigtai.core.BeaconCommitment.compute(block, sd));
 		} catch (Exception e) {
 			return false;
 		}
@@ -1186,6 +1190,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 			if (sd == null) {
+				return false;
+			}
+			// C-9: the SlotData must name this block's trunk parent and the
+			// header time must sit inside the declared slot's window.
+			if (!beaconSlotBindingValid(block, sd, store)) {
 				return false;
 			}
 			// Slot sanity is CHAIN-DERIVED: the declared epoch must equal slot/32
@@ -1241,7 +1250,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return false;
 			}
 			byte[] proposerPubkey = active.get((int) expectedIdx).getPubkey();
-			return verifySlotDataSignature(proposerPubkey, sd) && verifyEmbeddedAttestations(sd);
+			return verifySlotDataSignature(proposerPubkey, block, sd) && verifyEmbeddedAttestations(sd);
 		} catch (Exception e) {
 			return false;
 		}
@@ -1311,6 +1320,98 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		} catch (Exception e) {
 			return -1;
 		}
+	}
+
+	/**
+	 * C-9: the SlotData must name the beacon's own trunk parent. The parent hash
+	 * is inside the signed commitment too, but an explicit check keeps the
+	 * declaration and the header from diverging (and rejects a beacon re-parented
+	 * onto a different DAG tip).
+	 */
+	private boolean beaconParentHashValid(Block block) {
+		try {
+			net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.of(block);
+			if (sd == null) {
+				return false; // every beacon must carry SlotData
+			}
+			return sd.getParentHash() != null && sd.getParentHash().equals(block.getPrevBlockHash());
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	/**
+	 * C-9: bound the header time to the declared slot's window.
+	 *
+	 * <p>
+	 * The chain has no absolute genesis slot anchor (the genesis block carries
+	 * no SlotData), so the window is anchored on the reward parent's signed
+	 * slot/time — the only anchor every node shares. With {@code d} slots
+	 * declared since the parent, the header time may not run ahead of the
+	 * parent's time by more than {@code d} slot intervals plus the bounded clock
+	 * skew, and may not be older than the parent by more than that skew. A
+	 * beacon for a future slot is still DEFERRED by C-1 before this check; this
+	 * one rejects a time that is inconsistent with the declared slot.
+	 *
+	 * <p>
+	 * The first beacon after genesis (or after a legacy beacon without SlotData)
+	 * has no signed slot anchor to compare against and is only bounded by the
+	 * block timestamp rules; every beacon from the first SlotData on is bounded.
+	 * Missing parent state returns true — dependency solidity defers it.
+	 */
+	private boolean beaconTimeWindowValid(Block block, net.bigtai.core.SlotData sd,
+			BlockStoreInterface store) {
+		try {
+			Block parent = rewardParentBlock(block, store);
+			if (parent == null) {
+				return true; // missing dependency is decided by solidity states
+			}
+			net.bigtai.core.SlotData parentSd = net.bigtai.core.SlotDataCodec.of(parent);
+			if (parentSd == null) {
+				return true; // no signed slot timeline yet (genesis/legacy)
+			}
+			long slots = sd.getSlot() - parentSd.getSlot();
+			if (slots <= 0) {
+				return false; // slot sequence also rejects this
+			}
+			long periodMs = net.bigtai.server.service.SlotService.configuredSlotIntervalMs();
+			long skewMs = net.bigtai.server.service.SlotService.configuredMaxClockSkewMs();
+			long parentMs = parent.getTimeSeconds() * 1000L;
+			long timeMs = block.getTimeSeconds() * 1000L;
+			java.math.BigInteger upper = java.math.BigInteger.valueOf(parentMs)
+					.add(java.math.BigInteger.valueOf(slots).multiply(java.math.BigInteger.valueOf(periodMs)))
+					.add(java.math.BigInteger.valueOf(skewMs));
+			java.math.BigInteger lower = java.math.BigInteger.valueOf(parentMs)
+					.subtract(java.math.BigInteger.valueOf(skewMs));
+			java.math.BigInteger t = java.math.BigInteger.valueOf(timeMs);
+			return t.compareTo(lower) >= 0 && t.compareTo(upper) <= 0;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	/** The beacon's reward parent (the block named by RewardInfo.prevRewardHash), or null. */
+	private Block rewardParentBlock(Block block, BlockStoreInterface store) {
+		try {
+			net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+					.parseChecked(block.getTransactions().get(0).getData());
+			if (ri == null || ri.getPrevRewardHash() == null) {
+				return null;
+			}
+			return store.get(ri.getPrevRewardHash());
+		} catch (Exception e) {
+			return null;
+		}
+	}
+
+	/**
+	 * C-9: the SlotData parent and the header time must agree with the block and
+	 * its declared slot. These are chain facts (not node-local state), so the
+	 * caller can reject unconditionally instead of deferring.
+	 */
+	private boolean beaconSlotBindingValid(Block block, net.bigtai.core.SlotData sd,
+			BlockStoreInterface store) {
+		return beaconParentHashValid(block) && beaconTimeWindowValid(block, sd, store);
 	}
 
 	/**
@@ -1527,7 +1628,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (dep == null || dep.getPubkey() == null || dep.isRefundLock()) {
 					continue;
 				}
-				if (verifySlotDataSignature(dep.getPubkey(), sd)) {
+				if (verifySlotDataSignature(dep.getPubkey(), block, sd)) {
 					boolean ok = verifyEmbeddedAttestations(sd);
 					if (ok) {
 						// Phase-0 instrumentation (plan/l0-consensus-redesign.md):
@@ -1778,6 +1879,20 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (throwExceptions)
 				throw new BlockStoreException("Beacon does not advance the slot sequence");
 			return SolidityState.getFailState();
+		}
+
+		// C-9: the SlotData parent hash and the header time are chain facts
+		// bound to the declared slot. A mismatch is INVALID on every node — do
+		// not let the authentic-author reorg leniency defer it.
+		try {
+			net.bigtai.core.SlotData __bind = net.bigtai.core.SlotDataCodec.of(block);
+			if (__bind != null && !beaconSlotBindingValid(block, __bind, store)) {
+				if (throwExceptions)
+					throw new BlockStoreException("Beacon SlotData does not match its parent or slot window");
+				return SolidityState.getFailState();
+			}
+		} catch (java.io.IOException e) {
+			// malformed SlotData is decided by the integrity check below
 		}
 
 		// SlotData integrity for every beacon carrying SlotData: slot sanity,

@@ -180,6 +180,16 @@ public class SlotService {
         return slotAt(System.currentTimeMillis() + CONFIGURED_MAX_CLOCK_SKEW_MS);
     }
 
+    /** The configured slot-tick interval in ms (static mirror for consensus checks). */
+    public static long configuredSlotIntervalMs() {
+        return CONFIGURED_SLOT_INTERVAL_MS;
+    }
+
+    /** The configured bounded clock skew in ms (static mirror for consensus checks). */
+    public static long configuredMaxClockSkewMs() {
+        return CONFIGURED_MAX_CLOCK_SKEW_MS;
+    }
+
     /**
      * Fraction of the slot window a beacon proposal may consume before the
      * expensive full reference collection (addAllUnconfirmedBlocks) is skipped.
@@ -1436,17 +1446,24 @@ public class SlotService {
             // can recompute the exact expected payout deterministically.
             slotData.setFeePool(epochFeePool.longValue());
         }
-        if (proposerKey != null) {
-            // The proposer signs the slot data so the declared slot and fee
-            // pool are authenticated, not self-declared.
-            slotData.setProposerSignature(proposerKey.sign(slotData.getMessageHash()).serialize());
-        }
-
         // Commit the slot data on-chain so validators can scope minting to
-        // epoch-start beacons.
+        // epoch-start beacons. Added BEFORE signing so the commitment's header
+        // (merkle root) covers this transaction with the signature zeroed.
         Transaction slotTx = net.bigtai.core.SlotDataCodec.toTransaction(networkParameters,
                 slotData);
         beaconBlock.addTransaction(slotTx);
+
+        if (proposerKey != null) {
+            // C-9: the proposer signs the whole-beacon commitment (header with
+            // this signature zeroed + RewardInfo), not only the SlotData
+            // message hash: the block time and the referenced block set are
+            // authenticated too.
+            slotData.setProposerSignature(proposerKey
+                    .sign(net.bigtai.core.BeaconCommitment.compute(beaconBlock, slotData)).serialize());
+            slotTx.setData(net.bigtai.core.SlotDataCodec.encodeCompact(slotData));
+            slotTx.resetHash();
+            beaconBlock.invalidateTransactionHashes();
+        }
 
         blockSaveService.saveBlock(beaconBlock, store);
 

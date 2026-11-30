@@ -172,10 +172,11 @@ public class SideBranchBeaconValidationIT extends AbstractIntegrationTest {
         }
         sd.setAttestations(votes);
         sd.setAttestationRoot(net.bigtai.server.service.CasperService.computeAttestationRoot(votes));
-        // Re-sign over the NEW message hash (the attestations are part of it).
-        sd.setProposerSignature(net.bigtai.server.test.RewardService.TEST_PROPOSER
-                .sign(sd.getMessageHash()).serialize());
-        return rebuildWithSlotData(template, sd);
+        // Sign over the NEW commitment (attestations and the rebuilt block are
+        // part of it).
+        Block head = rebuildWithSlotData(template, sd);
+        signSlotData(head, sd, net.bigtai.server.test.RewardService.TEST_PROPOSER);
+        return head;
     }
 
     /**
@@ -196,8 +197,8 @@ public class SideBranchBeaconValidationIT extends AbstractIntegrationTest {
         long reusedSlot = parentSd.getSlot();
         sd.setSlot(reusedSlot);
         sd.setEpoch(networkParameters.getEpochForSlot(reusedSlot));
-        sd.setProposerSignature(signer.sign(sd.getMessageHash()).serialize());
         Block invalid = rebuildWithSlotData(template, sd);
+        signSlotData(invalid, sd, signer);
         assertEquals(reusedSlot, slotDataOf(invalid).getSlot(),
                 "precondition: the invalid beacon reuses its parent's slot");
         return invalid;

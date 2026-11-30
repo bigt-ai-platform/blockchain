@@ -27,9 +27,11 @@ public class SlotData {
     public SlotData() {}
 
     /**
-     * Canonical hash over every committed field except the proposer signature.
-     * The proposer signs this hash, so slot, epoch, proposer index, fee pool
-     * and attestation root cannot be altered without invalidating the signature.
+     * Canonical hash over every committed SlotData field except the proposer
+     * signature. It is NOT the signed message since C-9: the proposer signs
+     * {@link BeaconCommitment} (the whole beacon). This hash is kept for
+     * compatibility and for state that is keyed by the SlotData alone
+     * (attestation-integrity memoization, logs).
      */
     public Sha256Hash getMessageHash() {
         try {
@@ -77,6 +79,28 @@ public class SlotData {
 
     public Sha256Hash getAttestationRoot() { return attestationRoot; }
     public void setAttestationRoot(Sha256Hash attestationRoot) { this.attestationRoot = attestationRoot; }
+
+    /**
+     * Copy of this SlotData with an EMPTY proposer signature. The beacon
+     * commitment (C-9) is computed over the beacon header with the SlotData
+     * signature zeroed, so producers and verifiers must agree byte-for-byte on
+     * this canonical form. Every other field (including the attestation list
+     * order) is preserved.
+     */
+    public SlotData copyWithoutProposerSignature() {
+        SlotData c = new SlotData();
+        c.slot = slot;
+        c.epoch = epoch;
+        c.proposerIndex = proposerIndex;
+        c.parentHash = parentHash;
+        c.dagStateRoot = dagStateRoot;
+        c.attestationRoots = attestationRoots == null ? null : attestationRoots.clone();
+        c.feePool = feePool;
+        c.attestationRoot = attestationRoot;
+        c.attestations = attestations;
+        c.proposerSignature = new byte[0];
+        return c;
+    }
 
     public List<AttestationData> getAttestations() { return attestations; }
     public void setAttestations(List<AttestationData> attestations) { this.attestations = attestations; }

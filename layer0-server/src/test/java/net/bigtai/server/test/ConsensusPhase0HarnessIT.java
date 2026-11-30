@@ -437,8 +437,8 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
                 networkParameters.getEpochForSlot(slot), 0, trunk.getHash());
         sd.setAttestations(new ArrayList<>());
         sd.setAttestationRoot(net.bigtai.server.service.CasperService.computeAttestationRoot(sd.getAttestations()));
-        sd.setProposerSignature(signer.sign(sd.getMessageHash()).serialize());
         beacon.addTransaction(net.bigtai.core.SlotDataCodec.toTransaction(networkParameters, sd));
+        signSlotData(beacon, sd, signer);
         beacon.invalidateTransactionHashes();
         return beacon;
     }
@@ -616,8 +616,8 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
                 networkParameters.getEpochForSlot(slot), 0, parent.getHash());
         sd.setAttestations(new ArrayList<>());
         sd.setAttestationRoot(net.bigtai.server.service.CasperService.computeAttestationRoot(sd.getAttestations()));
-        sd.setProposerSignature(signer.sign(sd.getMessageHash()).serialize());
         beacon.addTransaction(net.bigtai.core.SlotDataCodec.toTransaction(networkParameters, sd));
+        signSlotData(beacon, sd, signer);
         beacon.invalidateTransactionHashes();
         return beacon;
     }

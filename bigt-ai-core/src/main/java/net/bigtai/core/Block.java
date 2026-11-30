@@ -269,10 +269,14 @@ public class Block extends Message {
 		}
 
 		// fall back to manual write
+		writeHeaderFields(stream, getMerkleRoot());
+	}
+
+	private void writeHeaderFields(OutputStream stream, Sha256Hash merkleRootToWrite) throws IOException {
 		Utils.uint32ToByteStreamLE(version, stream);
 		stream.write(prevBlockHash.getReversedBytes());
 		stream.write(prevBranchBlockHash.getReversedBytes());
-		stream.write(getMerkleRoot().getReversedBytes());
+		stream.write(merkleRootToWrite.getReversedBytes());
 		Utils.int64ToByteStreamLE(time, stream);
 		Utils.int64ToByteStreamLE(lastMiningRewardBlock, stream);
 		{
@@ -286,6 +290,23 @@ public class Block extends Message {
 		if (version > NetworkParameters.BLOCK_VERSION_GENESIS) {
 			writeNullableBytes(stream, proposerKeyBundle);
 			writeNullableBytes(stream, proposerSignatureBundle);
+		}
+	}
+
+	/**
+	 * Hash of this block's HEADER as if its merkle root were
+	 * {@code merkleRootOverride}. Never uses the cached header bytes and never
+	 * mutates this block, so a caller can hash a header whose transaction set
+	 * differs from the cached one (C-9 beacon commitment: the SlotData proposer
+	 * signature is zeroed before hashing).
+	 */
+	public Sha256Hash calculateHeaderHash(Sha256Hash merkleRootOverride) {
+		try {
+			ByteArrayOutputStream bos = new UnsafeByteArrayOutputStream(NetworkParameters.HEADER_SIZE);
+			writeHeaderFields(bos, merkleRootOverride);
+			return Sha256Hash.wrapReversed(Sha256Hash.hashTwice(bos.toByteArray()));
+		} catch (IOException e) {
+			throw new RuntimeException(e); // Cannot happen.
 		}
 	}
 
@@ -515,79 +536,40 @@ public class Block extends Message {
 	}
 
 	private Sha256Hash calculateMerkleRoot() {
-		List<byte[]> tree = buildMerkleTree();
-		if (tree.isEmpty())
-			return Sha256Hash.ZERO_HASH;
-		return Sha256Hash.wrap(tree.get(tree.size() - 1));
-	}
-
-	private List<byte[]> buildMerkleTree() {
-		// The Merkle root is based on a tree of hashes calculated from the
-		// transactions:
-		//
-		// root
-		// / \
-		// A B
-		// / \ / \
-		// t1 t2 t3 t4
-		//
-		// The tree is represented as a list: t1,t2,t3,t4,A,B,root where each
-		// entry is a hash.
-		//
-		// The hashing algorithm is double SHA-256. The leaves are a hash of the
-		// serialized contents of the transaction.
-		// The interior nodes are hashes of the concenation of the two child
-		// hashes.
-		//
-		// This structure allows the creation of proof that a transaction was
-		// included into a block without having to
-		// provide the full block contents. Instead, you can provide only a
-		// Merkle branch. For example to prove tx2 was
-		// in a block you can just provide tx2, the hash(tx1) and B. Now the
-		// other party has everything they need to
-		// derive the root, which can be checked against the block header. These
-		// proofs aren't used right now but
-		// will be helpful later when we want to download partial block
-		// contents.
-		//
-		// Note that if the number of transactions is not even the last tx is
-		// repeated to make it so (see
-		// tx3 above). A tree with 5 transactions would look like this:
-		//
-		// root
-		// / \
-		// 1 5
-		// / \ / \
-		// 2 3 4 4
-		// / \ / \ / \
-		// t1 t2 t3 t4 t5 t5
-		ArrayList<byte[]> tree = new ArrayList<>();
 		if (transactions == null)
 			transactions = new ArrayList<>();
-		// Start by adding all the hashes of the transactions as leaves of the
-		// tree.
+		List<Sha256Hash> leaves = new ArrayList<>(transactions.size());
 		for (Transaction t : transactions) {
-			tree.add(t.getHash().getBytes());
+			leaves.add(t.getHash());
+		}
+		return merkleRootOf(leaves);
+	}
+
+	/**
+	 * The block's merkle root over an explicit list of leaf hashes, using the
+	 * same duplicated-last tree as {@link #calculateMerkleRoot()}. Exposed so a
+	 * caller can recompute the root with one leaf substituted (C-9: the SlotData
+	 * transaction hashed with the proposer signature zeroed).
+	 */
+	public static Sha256Hash merkleRootOf(List<Sha256Hash> leaves) {
+		if (leaves == null || leaves.isEmpty())
+			return Sha256Hash.ZERO_HASH;
+		ArrayList<byte[]> tree = new ArrayList<>();
+		for (Sha256Hash leaf : leaves) {
+			tree.add(leaf.getBytes());
 		}
 		int levelOffset = 0; // Offset in the list where the currently processed
 								// level starts.
-		// Step through each level, stopping when we reach the root (levelSize
-		// == 1).
-		for (int levelSize = transactions.size(); levelSize > 1; levelSize = (levelSize + 1) / 2) {
-			// For each pair of nodes on that level:
+		for (int levelSize = leaves.size(); levelSize > 1; levelSize = (levelSize + 1) / 2) {
 			for (int left = 0; left < levelSize; left += 2) {
-				// The right hand node can be the same as the left hand, in the
-				// case where we don't have enough
-				// transactions.
 				int right = Math.min(left + 1, levelSize - 1);
 				byte[] leftBytes = Utils.reverseBytes(tree.get(levelOffset + left));
 				byte[] rightBytes = Utils.reverseBytes(tree.get(levelOffset + right));
 				tree.add(Utils.reverseBytes(hashTwice(leftBytes, 0, 32, rightBytes, 0, 32)));
 			}
-			// Move to the next level.
 			levelOffset += levelSize;
 		}
-		return tree;
+		return Sha256Hash.wrap(tree.get(tree.size() - 1));
 	}
 
 	/**

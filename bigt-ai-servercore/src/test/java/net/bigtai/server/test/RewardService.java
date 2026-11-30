@@ -242,7 +242,7 @@ public class RewardService {
 		// Mining reward removed — epoch-based via EpochRewardService
 		// miningTx removed; epoch-based rewards
 		tx.setData(currRewardInfo.toByteArray());
-		block.addTransaction(slotDataTx(prevRewardBlock, r1, store));
+		addSignedSlotData(block, prevRewardBlock, r1, store);
 
 		blockServiceCreate.adjustHeightRequiredBlocks(block, store);
 		log.debug("prepare Reward time {} ms.", watch.elapsed(TimeUnit.MILLISECONDS));
@@ -260,7 +260,12 @@ public class RewardService {
 	}
 
 	/** Signed SlotData for the slot after the previous beacon's, like SlotService.proposeBeaconBlock. */
-	Transaction slotDataTx(Block prevRewardBlock, Block trunk, BlockStoreInterface store)
+	/**
+	 * Adds SlotData to {@code block} for the slot after the previous beacon's
+	 * and signs the C-9 whole-beacon commitment. The transaction must be added
+	 * before signing so the commitment's header/merkle root covers it.
+	 */
+	public void addSignedSlotData(Block block, Block prevRewardBlock, Block trunk, BlockStoreInterface store)
 			throws BlockStoreException {
 		try {
 			ensureTestProposer(store);
@@ -270,8 +275,13 @@ public class RewardService {
 			SlotData sd = new SlotData(slot, networkParameters.getEpochForSlot(slot), 0, trunk.getHash());
 			sd.setAttestations(new ArrayList<>());
 			sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
-			sd.setProposerSignature(TEST_PROPOSER.sign(sd.getMessageHash()).serialize());
-			return SlotDataCodec.toTransaction(networkParameters, sd);
+			Transaction slotTx = SlotDataCodec.toTransaction(networkParameters, sd);
+			block.addTransaction(slotTx);
+			sd.setProposerSignature(TEST_PROPOSER
+					.sign(net.bigtai.core.BeaconCommitment.compute(block, sd)).serialize());
+			slotTx.setData(SlotDataCodec.encodeCompact(sd));
+			slotTx.resetHash();
+			block.invalidateTransactionHashes();
 		} catch (java.io.IOException e) {
 			throw new BlockStoreException(e);
 		}

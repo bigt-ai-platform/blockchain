@@ -134,7 +134,7 @@ public class ReorgFinalityGuardIT extends AbstractIntegrationTest {
         tx.setData(currRewardInfo.toByteArray());
         // Every beacon must carry a signed SlotData; keep the legacy DAG
         // height while satisfying the proposer-authentication rule.
-        block.addTransaction(rewardService.slotDataTx(prevRewardBlock, r1, store));
+        rewardService.addSignedSlotData(block, prevRewardBlock, r1, store);
         blockSaveService.saveBlock(block, store);
         blockGraph.updateChain(false);
         return block;

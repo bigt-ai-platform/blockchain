@@ -1634,13 +1634,19 @@ public class StakeService {
     }
 
     /** Proposal-equivocation variant of {@link #evidenceHash(AttestationData, AttestationData, String)}. */
-    public static Sha256Hash evidenceHash(net.bigtai.core.SlotData s1, net.bigtai.core.SlotData s2,
-            String reporterHex) {
-        if (s1 == null || s2 == null) {
+    public static Sha256Hash evidenceHash(Block b1, Block b2, String reporterHex) {
+        net.bigtai.core.SlotData sd1 = slotDataOfBeacon(b1);
+        net.bigtai.core.SlotData sd2 = slotDataOfBeacon(b2);
+        if (sd1 == null || sd2 == null) {
             return null;
         }
-        return pairEvidenceHash("proposal", s1.getMessageHash(), s1.getProposerSignature(),
-                s2.getMessageHash(), s2.getProposerSignature(), reporterHex);
+        try {
+            return pairEvidenceHash("proposal",
+                    net.bigtai.core.BeaconCommitment.compute(b1, sd1), sd1.getProposerSignature(),
+                    net.bigtai.core.BeaconCommitment.compute(b2, sd2), sd2.getProposerSignature(), reporterHex);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private static Sha256Hash pairEvidenceHash(String kind, Sha256Hash m1, byte[] s1, Sha256Hash m2, byte[] s2,
@@ -1688,23 +1694,42 @@ public class StakeService {
     /**
      * The evidence identity carried by a slashing block's proof transaction, or
      * null when the payload is not a well-formed proof.
+     *
+     * <p>Proposal equivocation is identified by the two signed BEACON
+     * commitments (C-9), so the proof carries the two full beacons and this
+     * method needs the network parameters to deserialize them.
      */
-    public static Sha256Hash evidenceHashOf(Map<String, Object> data, BlockStoreInterface store) {
+    public static Sha256Hash evidenceHashOf(Map<String, Object> data, NetworkParameters params) {
         if (data == null) {
             return null;
         }
         String reporterHex = data.get("reporter") instanceof String ? (String) data.get("reporter") : null;
         try {
             if (Boolean.TRUE.equals(data.get("proposal"))) {
-                net.bigtai.core.SlotData s1 = Json.jsonmapper().convertValue(data.get("slotData1"),
-                        net.bigtai.core.SlotData.class);
-                net.bigtai.core.SlotData s2 = Json.jsonmapper().convertValue(data.get("slotData2"),
-                        net.bigtai.core.SlotData.class);
-                return evidenceHash(s1, s2, reporterHex);
+                Block b1 = parseEvidenceBeacon(data.get("beacon1"), params);
+                Block b2 = parseEvidenceBeacon(data.get("beacon2"), params);
+                return evidenceHash(b1, b2, reporterHex);
             }
             AttestationData a1 = Json.jsonmapper().convertValue(data.get("attestation1"), AttestationData.class);
             AttestationData a2 = Json.jsonmapper().convertValue(data.get("attestation2"), AttestationData.class);
             return evidenceHash(a1, a2, reporterHex);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Hex encoding of a beacon carried inside proposal-equivocation evidence. */
+    public static String evidenceBeaconHex(Block beacon) {
+        return Utils.HEX.encode(beacon.unsafeBitcoinSerialize());
+    }
+
+    /** Decodes a beacon carried inside proposal-equivocation evidence, or null. */
+    public static Block parseEvidenceBeacon(Object hex, NetworkParameters params) {
+        if (!(hex instanceof String) || params == null) {
+            return null;
+        }
+        try {
+            return params.getDefaultSerializer().makeBlock(Utils.HEX.decode((String) hex));
         } catch (Exception e) {
             return null;
         }
@@ -1723,7 +1748,7 @@ public class StakeService {
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
-            return evidenceHashOf(data, store);
+            return evidenceHashOf(data, block.getParams());
         } catch (Exception e) {
             return null;
         }
@@ -1749,13 +1774,18 @@ public class StakeService {
 
     /**
      * Proposal equivocation (slashable, like Ethereum's proposer slashing): two
-     * DIFFERENT signed SlotDatas for the SAME slot, both authentic under the
-     * elected proposer's key. The signature covers every SlotData field, so the
-     * evidence is self-authenticating and cannot be framed onto an honest key.
+     * DIFFERENT signed beacons for the SAME slot, both authentic under the
+     * elected proposer's key. The signature covers the whole-beacon commitment
+     * (C-9), so the evidence carries the two full beacons and cannot be framed
+     * onto an honest key.
      */
-    public static boolean isProposalEquivocation(net.bigtai.core.SlotData sd1,
-            net.bigtai.core.SlotData sd2, byte[] proposerPubkey) {
-        if (sd1 == null || sd2 == null || proposerPubkey == null) {
+    public static boolean isProposalEquivocation(Block b1, Block b2, byte[] proposerPubkey) {
+        if (b1 == null || b2 == null || proposerPubkey == null) {
+            return false;
+        }
+        net.bigtai.core.SlotData sd1 = slotDataOfBeacon(b1);
+        net.bigtai.core.SlotData sd2 = slotDataOfBeacon(b2);
+        if (sd1 == null || sd2 == null) {
             return false;
         }
         if (sd1.getSlot() != sd2.getSlot()) {
@@ -1764,11 +1794,19 @@ public class StakeService {
         if (sd1.getProposerSignature() == null || sd2.getProposerSignature() == null) {
             return false;
         }
-        if (sd1.getMessageHash().equals(sd2.getMessageHash())) {
-            return false; // identical content — not an equivocation
+        Sha256Hash c1;
+        Sha256Hash c2;
+        try {
+            c1 = net.bigtai.core.BeaconCommitment.compute(b1, sd1);
+            c2 = net.bigtai.core.BeaconCommitment.compute(b2, sd2);
+        } catch (RuntimeException e) {
+            return false;
         }
-        return PQScriptUtils.verifyPQ(proposerPubkey, sd1.getProposerSignature(), sd1.getMessageHash())
-                && PQScriptUtils.verifyPQ(proposerPubkey, sd2.getProposerSignature(), sd2.getMessageHash());
+        if (c1.equals(c2)) {
+            return false; // identical proposal — not an equivocation
+        }
+        return PQScriptUtils.verifyPQ(proposerPubkey, sd1.getProposerSignature(), c1)
+                && PQScriptUtils.verifyPQ(proposerPubkey, sd2.getProposerSignature(), c2);
     }
 
     /**
@@ -1790,7 +1828,8 @@ public class StakeService {
             }
             byte[] proposer = expectedProposerPubkey(sd.getSlot(), store, networkParameters.getSlotsPerEpoch());
             if (proposer == null
-                    || !PQScriptUtils.verifyPQ(proposer, sd.getProposerSignature(), sd.getMessageHash())) {
+                    || !PQScriptUtils.verifyPQ(proposer, sd.getProposerSignature(),
+                            net.bigtai.core.BeaconCommitment.compute(block, sd))) {
                 return; // not signed by the elected proposer — ignore
             }
             String key = "slotsight_" + sd.getSlot();
@@ -1811,7 +1850,7 @@ public class StakeService {
                 Block prior = store.get(Sha256Hash.wrap(Utils.HEX.decode(h)));
                 net.bigtai.core.SlotData priorSd = slotDataOfBeacon(prior);
                 if (priorSd != null) {
-                    submitProposalSlashing(priorSd, sd, store);
+                    submitProposalSlashing(prior, block, store);
                 }
             }
             if (!known && count < MAX_SLOT_SIGHTINGS) {
@@ -1825,17 +1864,19 @@ public class StakeService {
 
     /**
      * Proposes a PROPOSAL-equivocation slashing as a consensus BLOCKTYPE_SLASHING
-     * block carrying the two conflicting signed SlotDatas. Verified locally first
+     * block carrying the two conflicting signed beacons. Verified locally first
      * (no evidence spam), then validated/applied by every node (see
      * applySlashingBlock).
      */
-    public void submitProposalSlashing(net.bigtai.core.SlotData sd1, net.bigtai.core.SlotData sd2,
+    public void submitProposalSlashing(Block b1, Block b2,
             BlockStoreInterface store) throws Exception {
+        net.bigtai.core.SlotData sd1 = slotDataOfBeacon(b1);
+        net.bigtai.core.SlotData sd2 = slotDataOfBeacon(b2);
         if (sd1 == null || sd2 == null || sd1.getSlot() != sd2.getSlot()) {
             return;
         }
         byte[] proposer = expectedProposerPubkey(sd1.getSlot(), store, networkParameters.getSlotsPerEpoch());
-        if (proposer == null || !isProposalEquivocation(sd1, sd2, proposer)) {
+        if (proposer == null || !isProposalEquivocation(b1, b2, proposer)) {
             return;
         }
         StakeRecord stake = store.getStakeDeposit(proposer);
@@ -1851,8 +1892,8 @@ public class StakeService {
         tx.setDataClassName(SLASHING_DATA_CLASS);
         Map<String, Object> data = new HashMap<>();
         data.put("proposal", Boolean.TRUE);
-        data.put("slotData1", sd1);
-        data.put("slotData2", sd2);
+        data.put("beacon1", evidenceBeaconHex(b1));
+        data.put("beacon2", evidenceBeaconHex(b2));
         byte[] reporter = localReporterPubkey();
         if (reporter != null) {
             data.put("reporter", Utils.HEX.encode(reporter));
@@ -1948,7 +1989,7 @@ public class StakeService {
         // same evidence is a deterministic no-op on every node — not "first
         // received wins". The candidate is still recorded so a revert can promote
         // the next container in (chainlength, hash) order.
-        Sha256Hash evidence = stateTransitionActive(block, store) ? evidenceHashOf(data, store) : null;
+        Sha256Hash evidence = stateTransitionActive(block, store) ? evidenceHashOf(data, block.getParams()) : null;
         if (evidence != null) {
             String evidenceHex = Utils.HEX.encode(evidence.getBytes());
             store.savePosState(SLASH_EVIDENCE_SERVICE,
@@ -1990,18 +2031,17 @@ public class StakeService {
             }
         }
         if (Boolean.TRUE.equals(data.get("proposal"))) {
-            // Proposal equivocation: two different signed SlotDatas, same slot,
+            // Proposal equivocation: two different signed beacons, same slot,
             // by the elected proposer — verified here by every node.
-            net.bigtai.core.SlotData sd1 = Json.jsonmapper().convertValue(data.get("slotData1"),
-                    net.bigtai.core.SlotData.class);
-            net.bigtai.core.SlotData sd2 = Json.jsonmapper().convertValue(data.get("slotData2"),
-                    net.bigtai.core.SlotData.class);
-            if (sd1 == null || sd2 == null) {
+            Block b1 = parseEvidenceBeacon(data.get("beacon1"), networkParameters);
+            Block b2 = parseEvidenceBeacon(data.get("beacon2"), networkParameters);
+            net.bigtai.core.SlotData sd1 = slotDataOfBeacon(b1);
+            if (sd1 == null || slotDataOfBeacon(b2) == null) {
                 return;
             }
             byte[] proposer = expectedProposerPubkeyForEvidence(block, sd1.getSlot(), store,
                     networkParameters.getSlotsPerEpoch());
-            if (proposer == null || !isProposalEquivocation(sd1, sd2, proposer)) {
+            if (proposer == null || !isProposalEquivocation(b1, b2, proposer)) {
                 return; // forged / unauthenticated proposal proof — ignore
             }
             StakeRecord stake = store.getStakeDeposit(proposer);
@@ -2081,7 +2121,7 @@ public class StakeService {
             return false;
         }
         boolean bondModel = stateTransitionActive(block, store);
-        Sha256Hash evidence = bondModel ? evidenceHashOf(data, store) : null;
+        Sha256Hash evidence = bondModel ? evidenceHashOf(data, block.getParams()) : null;
         String evidenceHex = evidence == null ? null : Utils.HEX.encode(evidence.getBytes());
         if (evidence != null) {
             if (dropCandidates) {
@@ -2182,7 +2222,7 @@ public class StakeService {
     /** True when {@code block} is the container that applied its evidence (C5). */
     private boolean isAppliedContainer(Block block, Map<String, Object> data, BlockStoreInterface store)
             throws Exception {
-        Sha256Hash evidence = evidenceHashOf(data, store);
+        Sha256Hash evidence = evidenceHashOf(data, block.getParams());
         if (evidence == null) {
             return true; // no identity: legacy semantics, the container owns its own apply
         }
@@ -2320,9 +2360,9 @@ public class StakeService {
                         AttestationData.class);
                 return att1 != null ? att1.getValidatorPubkey() : null;
             }
-            if (data.get("slotData1") != null) {
-                net.bigtai.core.SlotData sd1 = Json.jsonmapper().convertValue(data.get("slotData1"),
-                        net.bigtai.core.SlotData.class);
+            if (data.get("beacon1") != null) {
+                Block b1 = parseEvidenceBeacon(data.get("beacon1"), networkParameters);
+                net.bigtai.core.SlotData sd1 = slotDataOfBeacon(b1);
                 // Must be the SAME resolver the proof check and the apply use
                 // (C9: snapshot, fail-closed), or the confirm/revert half would
                 // address a different validator than the one that was slashed.
@@ -2485,7 +2525,7 @@ public class StakeService {
             return;
         }
         boolean bondModel = stateTransitionActive(block, store);
-        Sha256Hash evidence = bondModel ? evidenceHashOf(data, store) : null;
+        Sha256Hash evidence = bondModel ? evidenceHashOf(data, block.getParams()) : null;
         if (!undoAppliedContainer(block, store, true)) {
             return;
         }

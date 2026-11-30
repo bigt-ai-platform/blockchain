@@ -71,17 +71,33 @@ public class SlashingEvidenceIdentityTest {
     }
 
     @Test
-    public void proposalEquivocationUsesTheSameOrderIndependentRule() {
+    public void proposalEquivocationUsesTheSameOrderIndependentRule() throws Exception {
         SlotData s1 = new SlotData(11, 4, 0, Sha256Hash.of("parent".getBytes()));
         s1.setFeePool(1);
         s1.setProposerSignature(Sha256Hash.of("psig-1".getBytes()).getBytes());
         SlotData s2 = new SlotData(11, 4, 0, Sha256Hash.of("parent".getBytes()));
         s2.setFeePool(2);
         s2.setProposerSignature(Sha256Hash.of("psig-2".getBytes()).getBytes());
+        net.bigtai.core.Block b1 = beacon(s1);
+        net.bigtai.core.Block b2 = beacon(s2);
 
-        assertEquals(StakeService.evidenceHash(s1, s2, "rep"),
-                StakeService.evidenceHash(s2, s1, "rep"));
-        assertNotEquals(StakeService.evidenceHash(s1, s2, "rep"),
-                StakeService.evidenceHash(s1, s2, "other-rep"));
+        assertEquals(StakeService.evidenceHash(b1, b2, "rep"),
+                StakeService.evidenceHash(b2, b1, "rep"));
+        assertNotEquals(StakeService.evidenceHash(b1, b2, "rep"),
+                StakeService.evidenceHash(b1, b2, "other-rep"));
+    }
+
+    /** Minimal beacon carrying RewardInfo + the given SlotData (C-9 commitment needs both). */
+    private static net.bigtai.core.Block beacon(SlotData sd) throws Exception {
+        net.bigtai.params.NetworkParameters params = net.bigtai.params.TestParams.get();
+        net.bigtai.core.Block b = net.bigtai.core.Block.setBlock7(params, Sha256Hash.ZERO_HASH,
+                Sha256Hash.ZERO_HASH, net.bigtai.core.BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo(Sha256Hash.ZERO_HASH,
+                new java.util.HashSet<>(), 0L);
+        net.bigtai.core.Transaction rtx = new net.bigtai.core.Transaction(params);
+        rtx.setData(ri.toByteArray());
+        b.addTransaction(rtx);
+        b.addTransaction(net.bigtai.core.SlotDataCodec.toTransaction(params, sd));
+        return b;
     }
 }
