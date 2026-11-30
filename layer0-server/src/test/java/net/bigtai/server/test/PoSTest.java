@@ -750,6 +750,55 @@ public class PoSTest extends AbstractIntegrationTest {
     }
 
     @Test
+    public void testSeedSlashMintsNoPenaltyOrRewardWhenNothingWasSeized() throws Exception {
+        // H-10: a genesis/config seed has no bonded UTXO (blockHash == null).
+        // confiscateBond seizes nothing, so the penalty and the whistleblower
+        // reward must be zero: minting them creates value out of nothing.
+        StakeRecord seed = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
+                validatorKey.getPubKeyHash());
+        store.saveStakeDeposit(seed);
+        stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
+
+        AttestationData att1 = new AttestationData();
+        att1.setSlot(5);
+        att1.setBeaconBlockHash(Sha256Hash.of("seedheadA".getBytes()));
+        att1.setValidatorPubkey(validatorKey.getPubKey());
+        signAttestation(validatorKey, att1);
+
+        AttestationData att2 = new AttestationData();
+        att2.setSlot(5);
+        att2.setBeaconBlockHash(Sha256Hash.of("seedheadB".getBytes()));
+        att2.setValidatorPubkey(validatorKey.getPubKey());
+        signAttestation(validatorKey, att2);
+
+        makeRewardBlock();
+        mcmcService.update(store);
+        blockGraph.confirmDo(store);
+        TXReward maxReward = store.getMaxConfirmedReward();
+        Block head = store.get(maxReward.getBlockHash());
+        Block slashBlock = Block.createBlock(networkParameters, head, head);
+        slashBlock.setBlockType(BlockType.BLOCKTYPE_SLASHING);
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName(StakeService.SLASHING_DATA_CLASS);
+        Map<String, Object> data = new java.util.HashMap<>();
+        data.put("attestation1", att1);
+        data.put("attestation2", att2);
+        data.put("reporter", Utils.HEX.encode(validatorKey.getPubKey()));
+        tx.setData(Json.jsonmapper().writeValueAsBytes(data));
+        slashBlock.addTransaction(tx);
+
+        stakeService.applySlashingBlock(slashBlock, store);
+
+        assertTrue(store.getStakeDeposit(validatorKey.getPubKey()).isSlashed());
+        Sha256Hash mintHash = stakeService.slashingMintTxHash(slashBlock, store);
+        assertNull(store.getTransactionOutput(slashBlock.getHash(), mintHash,
+                StakeService.SLASHING_REFUND_OUTPUT_INDEX),
+                "nothing was seized, so there is no refund to mint");
+        assertNull(store.getTransactionOutput(slashBlock.getHash(), mintHash, 2L),
+                "nothing was seized, so there is no whistleblower reward to mint");
+    }
+
+    @Test
     public void testSoloValidatorSlashBurnsWholeBond() throws Exception {
         // Correlation penalty: a validator that IS the entire active set is, by
         // definition, 100% of the correlated slashed stake (3 x 1 = 3, capped at

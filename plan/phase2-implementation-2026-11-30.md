@@ -27,7 +27,7 @@ Baseline verification (before any Phase 2 change):
 | H-7 | Bond release is a chain fact | pending |
 | H-8 | Finality uses the checkpoint's chain stake set | pending |
 | H-9 | One checkpoint lock + counted hash unchanged | pending |
-| H-10 | Seed slash penalty/reward zero when nothing was seized | pending |
+| H-10 | Seed slash penalty/reward zero when nothing was seized | **done** |
 | H-11 | Eligibility on the anchor chain epoch; bootstrap closes one way | pending |
 | H-12 | Never save a snapshot derived while reading | **done** |
 | H-13 | M-13 RANDAO design note | not implemented (design note only) |
@@ -241,3 +241,28 @@ GREEN:
 unhashable EXIT block and calls `applyExitConfirmed` directly; the pre-image
 recorder therefore treats a hash failure as "no pre-image" (debug log) and
 never fails the transition. The live path always has a persisted block.
+
+## H-10 — seed slash penalty and reward are zero when nothing was seized
+
+Commit: `fix(l0): H-10 bound the slash penalty and reward by the value seized`
+
+RED (base `d58f32d9d`, test added first):
+
+```
+mvn -q -pl layer0-server -am -Dtest='PoSTest#testSeedSlashMintsNoPenaltyOrRewardWhenNothingWasSeized' ... test
+nothing was seized, so there is no whistleblower reward to mint
+==> expected: <null> but was: <UTXO [value=[1000000000:bc], ...]>  (1 test, 1 failure)
+```
+
+A genesis/config seed has no bonded UTXO (`blockHash == null`), so
+`confiscateBond` burns nothing — but the slash still computed a penalty and
+minted the reporter's 1/32 share out of thin air.
+
+GREEN:
+
+- `confiscateBond` now returns the value actually seized (sum of the bond
+  outputs burned; zero for a seed, a missing output or a failed burn).
+- The slash penalty is zero when nothing was seized, and is capped at the seized
+  value; refund and reporter mints use that bounded penalty.
+
+`PoSTest#testSeedSlashMintsNoPenaltyOrRewardWhenNothingWasSeized` = 1/1.

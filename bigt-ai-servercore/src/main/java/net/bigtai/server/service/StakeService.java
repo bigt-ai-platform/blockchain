@@ -2097,11 +2097,18 @@ public class StakeService {
             if (stake == null || stake.isSlashed()) {
                 return;
             }
-            BigInteger penalty = slashingPenalty(stake, block, store);
+            // H-10: the penalty is bounded by the value actually seized. A
+            // genesis/config seed has no bonded UTXO, so nothing is taken and
+            // no penalty/refund/reporter value may be minted.
+            BigInteger seized = confiscateBond(proposer, stake, block, store);
+            BigInteger penalty = seized.signum() <= 0 ? BigInteger.ZERO
+                    : slashingPenalty(stake, block, store);
+            if (penalty.compareTo(seized) > 0) {
+                penalty = seized;
+            }
             recordLifecyclePreimage(block, stake, store);
             store.updateStakeSlashing(proposer, -1L);
             recordSlashAt(proposer, slashLedgerPosition(block, store), store);
-            confiscateBond(proposer, stake, block, store);
             mintSlashingRefund(block, proposer, stake, penalty, store);
             mintWhistleblowerReward(block, data, penalty, store);
             markEvidenceApplied(block, evidence, store);
@@ -2127,11 +2134,15 @@ public class StakeService {
         if (stake == null || stake.isSlashed()) {
             return;
         }
-        BigInteger penalty = slashingPenalty(stake, block, store);
+        BigInteger seized = confiscateBond(pubkey, stake, block, store);
+        BigInteger penalty = seized.signum() <= 0 ? BigInteger.ZERO
+                : slashingPenalty(stake, block, store);
+        if (penalty.compareTo(seized) > 0) {
+            penalty = seized;
+        }
         recordLifecyclePreimage(block, stake, store);
         store.updateStakeSlashing(pubkey, -1L);
         recordSlashAt(pubkey, slashLedgerPosition(block, store), store);
-        confiscateBond(pubkey, stake, block, store);
         mintSlashingRefund(block, pubkey, stake, penalty, store);
         mintWhistleblowerReward(block, data, penalty, store);
         markEvidenceApplied(block, evidence, store);
@@ -2634,9 +2645,12 @@ public class StakeService {
     /**
      * Marks the bonded deposit output as spent (burned/confiscated).
      * Consensus-driven.
+     *
+     * @return the value actually seized (H-10: zero when there is no bonded
+     *         output to burn, e.g. a genesis/config seed)
      */
-    public void confiscateBond(byte[] pubkey, StakeRecord stake, BlockStoreInterface store) throws Exception {
-        confiscateBond(pubkey, stake, null, store);
+    public BigInteger confiscateBond(byte[] pubkey, StakeRecord stake, BlockStoreInterface store) throws Exception {
+        return confiscateBond(pubkey, stake, null, store);
     }
 
     /**
@@ -2645,8 +2659,9 @@ public class StakeService {
      * identity is the earliest bond, so burning only that one would leave every
      * later top-up output spendable after a slash.
      */
-    public void confiscateBond(byte[] pubkey, StakeRecord stake, Block slashingBlock, BlockStoreInterface store)
+    public BigInteger confiscateBond(byte[] pubkey, StakeRecord stake, Block slashingBlock, BlockStoreInterface store)
             throws Exception {
+        BigInteger seized = BigInteger.ZERO;
         if (slashingBlock != null && stateTransitionActive(slashingBlock, store)) {
             List<net.bigtai.core.StakeBond> bonds = store.getStakeBonds(pubkey);
             if (!bonds.isEmpty()) {
@@ -2654,34 +2669,39 @@ public class StakeService {
                     try {
                         store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
                                 bond.getOutputIndex(), true, Sha256Hash.ZERO_HASH);
+                        seized = seized.add(bond.getAmount() == null ? BigInteger.ZERO : bond.getAmount());
                     } catch (Exception e) {
                         log.warn("Could not confiscate bond {} of pubkey={}: {}", bond,
                                 Utils.HEX.encode(pubkey), e.getMessage());
                     }
                 }
-                log.info("Confiscated {} bonded output(s) for pubkey={}", bonds.size(), Utils.HEX.encode(pubkey));
-                return;
+                if (seized.signum() > 0) {
+                    log.info("Confiscated {} bonded output(s) for pubkey={}", bonds.size(),
+                            Utils.HEX.encode(pubkey));
+                }
+                return seized;
             }
         }
         if (stake.getBlockHash() == null) {
-            return; // legacy locally-seeded deposit without a chain block
+            return BigInteger.ZERO; // genesis/config seed: no bonded value to seize
         }
         Sha256Hash txHash = stake.getTxHash();
         if (txHash == null) {
             Block block = store.get(stake.getBlockHash());
-            if (block != null && !block.getTransactions().isEmpty()) {
-                txHash = block.getTransactions().get(0).getHash();
-            } else {
-                return;
+            if (block == null || block.getTransactions().isEmpty()) {
+                return BigInteger.ZERO;
             }
+            txHash = block.getTransactions().get(0).getHash();
         }
         try {
             store.updateTransactionOutputSpent(stake.getBlockHash(), txHash, 0, true, Sha256Hash.ZERO_HASH);
+            seized = stake.getAmount() == null ? BigInteger.ZERO : stake.getAmount();
             log.info("Confiscated bonded stake output for pubkey={}", Utils.HEX.encode(pubkey));
         } catch (Exception e) {
             log.warn("Could not confiscate bonded output for pubkey={}: {}",
                     Utils.HEX.encode(pubkey), e.getMessage());
         }
+        return seized;
     }
 
     /**
