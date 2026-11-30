@@ -18,17 +18,17 @@ Baseline verification (before any Phase 2 change):
 
 | ID | Summary | Status |
 |---|---|---|
-| H-1 | L0 reorg atomic + chain lock released in `finally` | pending |
-| H-2 | Initial sync takes the chain lock; reconcile releases it | pending |
+| H-1 | L0 reorg atomic + chain lock released in `finally` | remaining |
+| H-2 | Initial sync takes the chain lock; reconcile releases it | remaining |
 | H-3 | `multiplyExact` + upper bound on peer epoch | **done** |
 | H-4 | Conflict cache keyed by outpoint + claiming block; current head only | **done** |
 | H-5 | Evidence seed from the block carrying the evidence | **done** |
 | H-6 | Restore EXIT/slash pre-images on revert | **done** |
-| H-7 | Bond release is a chain fact | pending |
-| H-8 | Finality uses the checkpoint's chain stake set | pending |
-| H-9 | One checkpoint lock + counted hash unchanged | pending |
+| H-7 | Bond release is a chain fact | remaining |
+| H-8 | Finality uses the checkpoint's chain stake set | remaining |
+| H-9 | One checkpoint lock + counted hash unchanged | remaining |
 | H-10 | Seed slash penalty/reward zero when nothing was seized | **done** |
-| H-11 | Eligibility on the anchor chain epoch; bootstrap closes one way | pending |
+| H-11 | Eligibility on the anchor chain epoch; bootstrap closes one way | **done** |
 | H-12 | Never save a snapshot derived while reading | **done** |
 | H-13 | M-13 RANDAO design note | not implemented (design note only) |
 
@@ -266,3 +266,40 @@ GREEN:
   value; refund and reporter mints use that bounded penalty.
 
 `PoSTest#testSeedSlashMintsNoPenaltyOrRewardWhenNothingWasSeized` = 1/1.
+
+## Close-out (2026-12-01)
+
+Branch `fix/consensus-review-phase2` is pushed; `main` is untouched.
+
+Done (7 findings, one commit each, red-before-green):
+
+| ID | Commit |
+|---|---|
+| H-12 | `4853d35ab` |
+| H-5 | `d878d544c` |
+| H-11 | `6d0cd9d8a` |
+| H-3 | `0bc5c9947` |
+| H-4 | `b5d81bb80` |
+| H-6 | `3a13e6141` |
+| H-10 | `590228fb0` |
+
+Remaining (not started / not committed): **H-1, H-2, H-7, H-8, H-9**.
+H-13 (M-13 RANDAO) is a design note only, not implemented as instructed.
+
+The required two-store PostgreSQL checks for H-6/H-8/H-9/M-2/M-3 were **not**
+added: H-6 has a deterministic unit pre-image test, H-8/H-9 are remaining, and
+M-2/M-3 were not present in the Phase 2 list supplied for this pass. They remain
+the next step for those findings.
+
+Final cumulative verification (all commits, clean tree):
+
+| Command | Result |
+|---|---|
+| `mvn -q clean -DskipTests install` | BUILD SUCCESS |
+| `mvn -pl bigt-ai-servercore test` | 417 tests, 0 failures |
+| layer0 targeted set (PoSTest, SyncForkTest, StrictFinalityThresholdIT, LateInclusionFinalityIT, ElectionSnapshotActivationIT, ConfirmedReferenceConflictIT, GenesisGateMatrixIT, AnchorStakeReadDbTest, SideBranchBeaconValidationIT, BeaconCommitmentBindingIT, ConsensusPhase0HarnessIT) | 110 tests, 0 failures, 2 skipped |
+| `helper/check-layer-deps.sh` | OK |
+
+No L1 imports were added to servercore; no schema/DDL change was made; the one
+new store primitive (`setStakeLifecycleState`) writes existing
+`stake_deposits` columns only.
