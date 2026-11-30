@@ -775,6 +775,14 @@ public interface BlockStoreInterface {
 	/** Clears the voluntary-exit flag (reorg revert). */
 	void clearStakeExit(byte[] pubkey) throws BlockStoreException;
 
+	/**
+	 * H-6: restore the full lifecycle triple from a block's pre-image. Used by
+	 * the reorg revert of a duplicate EXIT/SLASHING container: clearing only one
+	 * flag loses the earlier container's state.
+	 */
+	void setStakeLifecycleState(byte[] pubkey, boolean slashed, boolean exiting, long withdrawableEpoch)
+			throws BlockStoreException;
+
 	void releaseStakeDeposit(byte[] pubkey) throws BlockStoreException;
 
 	/** Removes the stake record entirely (withdrawal): the bonded output becomes spendable. */

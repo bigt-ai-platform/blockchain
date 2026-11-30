@@ -3795,6 +3795,21 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public void setStakeLifecycleState(byte[] pubkey, boolean slashed, boolean exiting, long withdrawableEpoch)
+			throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"UPDATE stake_deposits SET slashed = ?, exiting = ?, withdrawable_epoch = ? WHERE pubkey = ?")) {
+			s.setBoolean(1, slashed);
+			s.setBoolean(2, exiting);
+			s.setLong(3, withdrawableEpoch);
+			s.setBytes(4, pubkey);
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public List<StakeRecord> getAllStakeDeposits() throws BlockStoreException {
 		List<StakeRecord> list = new ArrayList<>();
 		try (PreparedStatement s = getConnection()

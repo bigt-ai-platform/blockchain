@@ -1264,7 +1264,6 @@ public class StakeService {
      * apply time makes "exited as of the anchor" a chain fact.
      */
     public static final String EXIT_LEDGER_SERVICE = "posexit";
-
     /** Record the EARLIEST chainlength at which {@code pubkey} requested exit. */
     public static void recordExitAt(byte[] pubkey, long chainlength, BlockStoreInterface store) {
         if (pubkey == null || chainlength < 0) {
@@ -2099,6 +2098,7 @@ public class StakeService {
                 return;
             }
             BigInteger penalty = slashingPenalty(stake, block, store);
+            recordLifecyclePreimage(block, stake, store);
             store.updateStakeSlashing(proposer, -1L);
             recordSlashAt(proposer, slashLedgerPosition(block, store), store);
             confiscateBond(proposer, stake, block, store);
@@ -2128,6 +2128,7 @@ public class StakeService {
             return;
         }
         BigInteger penalty = slashingPenalty(stake, block, store);
+        recordLifecyclePreimage(block, stake, store);
         store.updateStakeSlashing(pubkey, -1L);
         recordSlashAt(pubkey, slashLedgerPosition(block, store), store);
         confiscateBond(pubkey, stake, block, store);
@@ -2217,6 +2218,10 @@ public class StakeService {
             }
         }
         store.clearStakeSlashing(pubkey);
+        // H-6: restore the pre-container lifecycle (a prior EXIT's exiting /
+        // withdrawable state included). A promotion re-applies any other
+        // still-confirmed slash immediately after this.
+        restoreLifecyclePreimage(block, pubkey, store);
         if (evidence != null) {
             store.deletePosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex);
             // The ledger position goes with the slash, or a later EXIT would be
@@ -2462,6 +2467,7 @@ public class StakeService {
         if (stake == null) {
             return;
         }
+        recordLifecyclePreimage(block, stake, store);
         store.updateStakeSlashing(pubkey, chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
         // The slashing block confirmed: its refund/reporter mints ride the
         // normal confirm lifecycle (restored even after a prior revert), and
@@ -3163,6 +3169,58 @@ public class StakeService {
         throw new IllegalStateException("Cannot derive chain epoch: parent is not a beacon or genesis");
     }
 
+    /** H-6: pre-image of a STAKE/EXIT lifecycle container, keyed by block hash. */
+    public static final String STAKE_PREIMAGE_SERVICE = "pospreimg";
+
+    /** Record the validator's lifecycle BEFORE this container changes it. */
+    private static void recordLifecyclePreimage(Block block, StakeRecord stake, BlockStoreInterface store) {
+        if (block == null || stake == null || stake.getPubkey() == null) {
+            return;
+        }
+        try {
+            String key = Utils.HEX.encode(block.getHash().getBytes());
+            if (store.getPosState(STAKE_PREIMAGE_SERVICE, key) != null) {
+                return; // first application owns the pre-image
+            }
+            String value = stake.isSlashed() + "|" + stake.isExiting() + "|" + stake.getWithdrawableEpoch();
+            store.savePosState(STAKE_PREIMAGE_SERVICE, key,
+                    value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            // A bare test/legacy container may not be hashable yet; the live
+            // path always has a persisted block. Never fail the transition for
+            // a missing pre-image.
+            log.debug("Could not record stake pre-image: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Restore the lifecycle recorded by {@code block}, if any. Returns false when
+     * this block has no pre-image (legacy row / already reverted).
+     */
+    private static boolean restoreLifecyclePreimage(Block block, byte[] pubkey, BlockStoreInterface store) {
+        if (block == null || pubkey == null) {
+            return false;
+        }
+        try {
+            String key = Utils.HEX.encode(block.getHash().getBytes());
+            byte[] raw = store.getPosState(STAKE_PREIMAGE_SERVICE, key);
+            if (raw == null) {
+                return false;
+            }
+            String[] parts = new String(raw, java.nio.charset.StandardCharsets.UTF_8).split("\\|", -1);
+            if (parts.length != 3) {
+                return false;
+            }
+            store.setStakeLifecycleState(pubkey, Boolean.parseBoolean(parts[0]),
+                    Boolean.parseBoolean(parts[1]), Long.parseLong(parts[2]));
+            store.deletePosState(STAKE_PREIMAGE_SERVICE, key);
+            return true;
+        } catch (Exception e) {
+            log.debug("Could not restore stake pre-image: {}", e.getMessage());
+            return false;
+        }
+    }
+
     /**
      * Consensus application of a BLOCKTYPE_EXIT block: marks the validator as
      * voluntarily exiting with a withdrawable epoch. It is NOT slashed — it
@@ -3187,6 +3245,7 @@ public class StakeService {
         if (stake == null || stake.isSlashed()) {
             return;
         }
+        recordLifecyclePreimage(block, stake, store);
         store.updateStakeExit(pubkey, -1L);
         // Record the chain position, never the node-local flag, so the
         // ancestry-derived election set can answer "exited as of the anchor".
@@ -3220,6 +3279,7 @@ public class StakeService {
         if (stake == null) {
             return;
         }
+        recordLifecyclePreimage(block, stake, store);
         // Always (re)derived from the confirming beacon (see
         // applySlashingConfirmed): a stale epoch from an unconfirmed beacon must
         // be overwritten on the next confirmation, never frozen.
@@ -3246,9 +3306,12 @@ public class StakeService {
         byte[] pubkey = Utils.HEX.decode(pubkeyHex);
         StakeRecord stake = store.getStakeDeposit(pubkey);
         if (stake != null) {
-            // Fully clear the exit flag so the record can re-validate its own
-            // EXIT block after the unconfirm (updateStakeExit only ever sets it).
-            store.clearStakeExit(pubkey);
+            // H-6: restore the state from BEFORE this EXIT (a duplicate EXIT
+            // must not wipe the earlier one's exiting/withdrawable values).
+            // Fall back to the legacy clear only when no pre-image exists.
+            if (!restoreLifecyclePreimage(block, pubkey, store)) {
+                store.clearStakeExit(pubkey);
+            }
         }
         // Drop the chain-position row too: otherwise the ancestry view would keep
         // excluding a validator whose EXIT the chain no longer contains.

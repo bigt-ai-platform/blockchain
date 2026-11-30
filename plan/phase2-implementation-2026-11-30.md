@@ -23,7 +23,7 @@ Baseline verification (before any Phase 2 change):
 | H-3 | `multiplyExact` + upper bound on peer epoch | **done** |
 | H-4 | Conflict cache keyed by outpoint + claiming block; current head only | **done** |
 | H-5 | Evidence seed from the block carrying the evidence | **done** |
-| H-6 | Restore EXIT/slash pre-images on revert | pending |
+| H-6 | Restore EXIT/slash pre-images on revert | **done** |
 | H-7 | Bond release is a chain fact | pending |
 | H-8 | Finality uses the checkpoint's chain stake set | pending |
 | H-9 | One checkpoint lock + counted hash unchanged | pending |
@@ -204,3 +204,40 @@ matched the signed whole-beacon commitment. The test now re-signs the SlotData
 with the same test proposer after editing the references (it never weakens the
 invariants: the beacon still names the loser, must connect, and the loser must
 stay unconfirmed). Layer0 targeted set: 109 tests, 0 failures, 2 skipped.
+
+## H-6 — restore EXIT/slash pre-images on revert
+
+Commit: `fix(l0): H-6 restore the lifecycle pre-image when a container is reverted`
+
+RED (base `d58f32d9d`, test added first):
+
+```
+mvn -q -pl bigt-ai-servercore -Dtest=ExitPreimageRevertTest test
+[ERROR] unconfirmingADuplicateExitRestoresThePriorExitState
+  H-6: the first EXIT still stands, so exiting must stay true
+  ==> expected: <true> but was: <false>   (1 test, 1 failure)
+```
+
+Fixture: EXIT #1 confirmed at epoch 5 (exiting=true, withdrawable=5+delay),
+then a duplicate EXIT confirmed at epoch 7, then the duplicate is reorged away.
+The old `revertExitBlock` always called `clearStakeExit`, wiping the first
+EXIT's state.
+
+GREEN:
+
+- `applyExitBlock`/`applyExitConfirmed`/`applySlashingBlock`/
+  `applySlashingConfirmed` record `slashed|exiting|withdrawable` in
+  `pospreimg/<blockHash>` BEFORE the first change from that container.
+- `revertExitBlock` restores that pre-image (falling back to the legacy clear
+  only when none exists); `undoAppliedContainer` does the same for a slash, so
+  a prior EXIT's withdrawable epoch survives, and a promotion re-applies any
+  still-confirmed slash afterwards.
+- New store primitive `setStakeLifecycleState(pubkey, slashed, exiting,
+  withdrawable)` (no DDL; existing `stake_deposits` columns).
+
+`ExitPreimageRevertTest` = 1 test, 0 failures.
+
+`PoSTest.testExitWithdrawableOverwritesOnReconfirmation` builds a bare,
+unhashable EXIT block and calls `applyExitConfirmed` directly; the pre-image
+recorder therefore treats a hash failure as "no pre-image" (debug log) and
+never fails the transition. The live path always has a persisted block.
