@@ -150,29 +150,31 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			ThreadLocal.withInitial(HashMap::new);
 
 	// Single-slot hand-off of the proposal sweep's conflict resolutions to the
-	// paired beacon connect. Keyed by head-hash tokens, the connect misses
-	// whenever the confirmed head moved between propose and connect (every
-	// slot on a healthy chain), forcing a full 300-900ms UTXO re-resolution.
+	// paired beacon connect. H-4: it is keyed by the confirmed-head token, so a
+	// sweep gathered under one head can never answer a connect under a different
+	// one (that reused stale "no conflict" verdicts).
 	// Volatile single slot: only one proposal runs at a time per node.
 	private static volatile Map<String, Long> latestSweepConflicts = Map.of();
+	private static volatile String latestSweepToken;
 
 	/**
 	 * Proposal side: hand the sweep's conflict resolutions to the paired
-	 * beacon connect regardless of confirmed-head movement.
+	 * beacon connect for the SAME confirmed head.
 	 */
-	public static void publishLatestSweep(Map<String, Long> resolutions) {
-		if (resolutions == null) {
+	public static void publishLatestSweep(String token, Map<String, Long> resolutions) {
+		if (resolutions == null || token == null) {
 			return;
 		}
+		latestSweepToken = token;
 		latestSweepConflicts = new HashMap<>(resolutions);
 	}
 
 	/**
 	 * Connect side: consume the latest proposal sweep's conflict resolutions
-	 * (never null).
+	 * only when it was built for the same confirmed head.
 	 */
-	public static Map<String, Long> loadLatestSweep() {
-		return latestSweepConflicts;
+	public static Map<String, Long> loadLatestSweep(String token) {
+		return token != null && token.equals(latestSweepToken) ? latestSweepConflicts : Map.of();
 	}
 
 	/**
@@ -1205,15 +1207,20 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		Map<String, Long> cache = conflictCache.get();
 		long collectStart = System.currentTimeMillis();
 		Set<TransactionOutPoint> outpoints = new HashSet<>();
-		Map<TransactionOutPoint, BlockWrap> firstClaimant = new HashMap<>();
+		// H-4: one entry per (outpoint, CLAIMING BLOCK). Keying by the outpoint
+		// alone let a second block in the same cycle reuse the first claimant's
+		// "no conflict" verdict and double-spend.
+		Map<String, TransactionOutPoint> outpointByKey = new HashMap<>();
+		Map<String, BlockWrap> claimantByKey = new HashMap<>();
 		for (BlockWrap bw : blocks) {
 			for (ConflictCandidate c : bw.toConflictCandidates()) {
 				if (c.getConflictPoint().getType() == ConflictPoint.ConflictType.TXOUT) {
 					TransactionOutPoint op = c.getConflictPoint().getConnectedOutpoint();
-					String key = "TXOUT:" + op.getBlockHash() + ":" + op.getTxHash() + ":" + op.getIndex();
+					String key = txoutCacheKey(op, bw.getBlockHash());
 					if (!cache.containsKey(key)) {
 						outpoints.add(op);
-						firstClaimant.putIfAbsent(op, bw);
+						outpointByKey.putIfAbsent(key, op);
+						claimantByKey.putIfAbsent(key, bw);
 					}
 				}
 			}
@@ -1244,54 +1251,59 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				}
 			}
 		}
-		for (Map.Entry<TransactionOutPoint, OutputSpentStatus> e : utxos.entrySet()) {
-			TransactionOutPoint op = e.getKey();
-			String key = "TXOUT:" + op.getBlockHash() + ":" + op.getTxHash() + ":" + op.getIndex();
+		int fallbackCount = 0;
+		for (Map.Entry<String, TransactionOutPoint> e : outpointByKey.entrySet()) {
+			String key = e.getKey();
 			if (cache.containsKey(key)) {
 				continue;
 			}
-			BlockWrap claimant = firstClaimant.get(op);
-			long verdict = claimant == null ? NoConflict
-					: spentByOther(claimant, e.getValue(), spenderWraps, checkChainlength);
-			// P1: the outpoint's creating block may be parked even though the
-			// outpoint itself is unspent (the spender then has no conflict row to
-			// see). One extra row read per unresolved outpoint, only while the
-			// gate is active.
-			if (verdict == NoConflict && claimant != null && creatingBlockParked(claimant, op, store)) {
-				verdict = ConflictWithParkedSource;
+			TransactionOutPoint op = e.getValue();
+			BlockWrap claimant = claimantByKey.get(key);
+			OutputSpentStatus u = utxos.get(op);
+			long verdict;
+			if (u == null) {
+				// Outpoints with no outputs row: replicate checkUTXOSpent's fallback
+				// (load the creating block and solidify it). Only reached for outputs
+				// whose creating block is not yet saved.
+				verdict = NoConflict;
+				if (claimant != null) {
+					for (ConflictCandidate c : claimant.toConflictCandidates()) {
+						if (c.getConflictPoint().getType() == ConflictPoint.ConflictType.TXOUT
+								&& op.equals(c.getConflictPoint().getConnectedOutpoint())) {
+							verdict = checkUTXOSpent(c, checkChainlength, store);
+							fallbackCount++;
+							break;
+						}
+					}
+				}
+			} else {
+				verdict = claimant == null ? NoConflict
+						: spentByOther(claimant, u, spenderWraps, checkChainlength);
+				// P1: the outpoint's creating block may be parked even though the
+				// outpoint itself is unspent (the spender then has no conflict row to
+				// see). One extra row read per unresolved outpoint, only while the
+				// gate is active.
+				if (verdict == NoConflict && claimant != null && creatingBlockParked(claimant, op, store)) {
+					verdict = ConflictWithParkedSource;
+				}
 			}
 			cache.put(key, verdict);
 		}
 		long fillMs = System.currentTimeMillis() - fillStart;
-		long fallbackStart = System.currentTimeMillis();
-		int fallbackCount = 0;
-		// Outpoints with no outputs row: replicate checkUTXOSpent's fallback
-		// (load the creating block and solidify it). Only reached for outputs
-		// whose creating block is not yet saved.
-		for (TransactionOutPoint op : outpoints) {
-			String key = "TXOUT:" + op.getBlockHash() + ":" + op.getTxHash() + ":" + op.getIndex();
-			if (cache.containsKey(key)) {
-				continue;
-			}
-			BlockWrap claimant = firstClaimant.get(op);
-			if (claimant == null) {
-				cache.put(key, NoConflict);
-				continue;
-			}
-			for (ConflictCandidate c : claimant.toConflictCandidates()) {
-				if (c.getConflictPoint().getType() == ConflictPoint.ConflictType.TXOUT
-						&& op.equals(c.getConflictPoint().getConnectedOutpoint())) {
-					cache.put(key, checkUTXOSpent(c, checkChainlength, store));
-					fallbackCount++;
-					break;
-				}
-			}
-		}
-		long fallbackMs = System.currentTimeMillis() - fallbackStart;
 		if (outpoints.size() >= 1000) {
-			logger.info("prefetch: newOutpoints={} collect={}ms db={}ms fill={}ms fallback={}ms ({} rows)",
-					outpoints.size(), collectMs, dbMs, fillMs, fallbackMs, fallbackCount);
+			logger.info("prefetch: newOutpoints={} collect={}ms db={}ms fill={}ms fallback={}",
+					outpoints.size(), collectMs, dbMs, fillMs, fallbackCount);
 		}
+	}
+
+	/**
+	 * H-4: identity of one conflict resolution. The outpoint alone is shared by
+	 * every block that claims it, so it is not a cache identity: the claimant
+	 * decides whether the spend is ours (no conflict) or someone else's.
+	 */
+	private static String txoutCacheKey(TransactionOutPoint op, Sha256Hash claimantBlock) {
+		return "TXOUT:" + (claimantBlock == null ? "-" : claimantBlock) + ":"
+				+ op.getBlockHash() + ":" + op.getTxHash() + ":" + op.getIndex();
 	}
 
 	/**
@@ -1415,7 +1427,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		switch (c.getConflictPoint().getType()) {
 		case TXOUT:
 			TransactionOutPoint op = c.getConflictPoint().getConnectedOutpoint();
-			String key = "TXOUT:" + op.getBlockHash() + ":" + op.getTxHash() + ":" + op.getIndex();
+			String key = txoutCacheKey(op, c.getBlock().getBlockHash());
 			Long cached = cache.get(key);
 			if (cached != null) return cached;
 			long txoutResult = checkUTXOSpent(c, checkChainlength, store);
@@ -1596,7 +1608,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 			for (ConflictCandidate c : group) {
 				long idx = c.getConflictPoint().getConnectedOutpoint().getIndex();
-				String cacheKey = "TXOUT:" + blockHash + ":" + txHash + ":" + idx;
+				String cacheKey = txoutCacheKey(c.getConflictPoint().getConnectedOutpoint(),
+						c.getBlock().getBlockHash());
 				UTXO utxo = utxos.get(idx);
 				if (utxo == null) {
 					cache.put(cacheKey, -10L);
@@ -1620,7 +1633,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		for (Map.Entry<String, List<ConflictCandidate>> entry : txCandidatesByKey.entrySet()) {
 			for (ConflictCandidate c : entry.getValue()) {
 				TransactionOutPoint op = c.getConflictPoint().getConnectedOutpoint();
-				String cacheKey = "TXOUT:" + op.getBlockHash() + ":" + op.getTxHash() + ":" + op.getIndex();
+				String cacheKey = txoutCacheKey(op, c.getBlock().getBlockHash());
 				Long m = cache.get(cacheKey);
 				try {
 					if (m != null && hasConflictDependency(m, false)) return true;

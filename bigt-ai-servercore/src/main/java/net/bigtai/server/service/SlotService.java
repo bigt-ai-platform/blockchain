@@ -1382,7 +1382,7 @@ public class SlotService {
             // confirmed head moved (multi-validator meshes), which misses the
             // token-keyed cache above and forces a full 300-900ms re-scan.
             net.bigtai.server.service.base.ServiceBaseConfirmation
-                    .publishLatestSweep(net.bigtai.server.service.base.ServiceBaseConfirmation
+                    .publishLatestSweep(conflictCacheToken, net.bigtai.server.service.base.ServiceBaseConfirmation
                             .snapshotConflictCache());
             if (epochStart) {
                 java.util.Set<Sha256Hash> prevRewarded = previousEpochRewarded(prevRewardHash, store);

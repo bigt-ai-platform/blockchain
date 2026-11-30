@@ -489,13 +489,13 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		TXReward confirmed = cacheBlockService.getMaxConfirmedReward(store);
 		String conflictCacheToken = confirmed.getBlockHash() + ":" + confirmed.getChainLength();
 		// Base state from the token-keyed cache, then overlay the proposal
-		// sweep's resolutions (head-independent hand-off): on a healthy chain
-		// the head moves between propose and connect, so the token-keyed cache
-		// misses every slot and a full UTXO re-resolution dominated beacon
-		// connect (300-900ms).
+		// sweep's resolutions only when they were gathered under the SAME
+		// confirmed head (H-4). Reusing them across a head movement would let a
+		// stale "no conflict" verdict answer a spend whose outpoint was already
+		// claimed.
 		loadConflictCache(conflictCacheToken);
 		net.bigtai.server.service.base.ServiceBaseConfirmation.mergeConflictCache(
-				net.bigtai.server.service.base.ServiceBaseConfirmation.loadLatestSweep());
+				net.bigtai.server.service.base.ServiceBaseConfirmation.loadLatestSweep(conflictCacheToken));
 
 		// Find conflicts in the dependency set.
 		// Bounded per cycle: parse/confirm at most MAX_PER_CYCLE

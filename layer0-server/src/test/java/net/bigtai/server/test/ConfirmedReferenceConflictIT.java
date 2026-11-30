@@ -15,11 +15,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.bigtai.core.Address;
+import net.bigtai.core.BeaconCommitment;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.SlotData;
+import net.bigtai.core.SlotDataCodec;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.Transaction;
@@ -230,6 +233,7 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         refs.add(innocent.getHash());
         ri.setBlocks(refs);
         beacon.getTransactions().get(0).setData(ri.toByteArray());
+        resignBeacon(beacon);
 
         // 5. Deliver it through the production gossip path (save + updateChain),
         //    which reaches connectRewardBlock → verifyRewardChainConfirmReferenced.
@@ -313,6 +317,7 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         RewardInfo parkRefs = new RewardInfo().parseChecked(parkBeacon.getTransactions().get(0).getData());
         parkRefs.setBlocks(refsOf(loser.getHash(), innocent.getHash()));
         parkBeacon.getTransactions().get(0).setData(parkRefs.toByteArray());
+        resignBeacon(parkBeacon);
         ServiceBaseConfirmation.clearConflictCache();
         cacheBlockService.evictAllTransactionOutputs();
         blockSaveService.saveBlock(parkBeacon, store);
@@ -381,6 +386,7 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
         ri.setBlocks(refsOf(garbage.getHash()));
         beacon.getTransactions().get(0).setData(ri.toByteArray());
+        resignBeacon(beacon);
 
         ServiceBaseConfirmation.clearConflictCache();
         cacheBlockService.evictAllTransactionOutputs();
@@ -425,6 +431,7 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
         ri.setBlocks(refsOf(unsigned.getHash()));
         beacon.getTransactions().get(0).setData(ri.toByteArray());
+        resignBeacon(beacon);
 
         ServiceBaseConfirmation.clearConflictCache();
         cacheBlockService.evictAllTransactionOutputs();
@@ -446,5 +453,32 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         Set<Sha256Hash> refs = new HashSet<>();
         java.util.Collections.addAll(refs, hashes);
         return refs;
+    }
+
+    /**
+     * H-4 follow-up: the fixture replaces the beacon's referenced set after
+     * {@code createMiningRewardBlock} signed it. The proposer signature covers
+     * the whole-beacon commitment, so the test must re-sign after the edit.
+     * (Before H-4 the sweep pre-parked the conflicting loser, and the generated
+     * set already matched the replaced one, hiding this.)
+     */
+    private static void resignBeacon(Block beacon) throws Exception {
+        SlotData sd = null;
+        Transaction slotTx = null;
+        for (Transaction tx : beacon.getTransactions()) {
+            if (SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+                sd = SlotDataCodec.decode(tx);
+                slotTx = tx;
+                break;
+            }
+        }
+        if (sd == null || slotTx == null) {
+            return;
+        }
+        sd.setProposerSignature(RewardService.TEST_PROPOSER
+                .sign(BeaconCommitment.compute(beacon, sd)).serialize());
+        slotTx.setData(SlotDataCodec.encodeCompact(sd));
+        slotTx.resetHash();
+        beacon.invalidateTransactionHashes();
     }
 }

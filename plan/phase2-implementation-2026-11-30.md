@@ -166,3 +166,41 @@ GREEN:
   chain epoch before touching the epoch arithmetic.
 
 `PeerEpochBoundTest` + `FinalizedAnchorQuorumTest` = 7 tests, 0 failures.
+
+## H-4 — conflict cache keyed by outpoint + claimant, current head only
+
+Commit: `fix(l0): H-4 key conflict results by claimant and current head`
+
+RED (base `d58f32d9d`, test added first):
+
+```
+mvn -q -pl bigt-ai-servercore -Dtest=ConflictCacheClaimantTest test
+[ERROR] aSecondClaimantIsNotServedTheFirstClaimantsVerdict
+  the second claimant must see the first block's conflicting spend
+  ==> expected: <7> but was: <-10>   (1 test, 1 failure)
+```
+
+The fixture has one outpoint already spent by block A and a second block B
+claiming it in the same cycle. With the outpoint-only key, B read A's
+"NoConflict" verdict.
+
+GREEN:
+
+- `txoutCacheKey(outpoint, claimingBlock)`: every lookup and prefetch entry
+  names the claimant, so a second claimant is resolved on its own.
+- The prefetch resolves each (outpoint, claimant) pair with that claimant
+  (including the parked-source check), not the first claimant's verdict.
+- The head-independent `latestSweep` hand-off is gone: the sweep publishes its
+  map under the confirmed-head token and the connect consumes it only when the
+  token still matches. A moved head misses the cache instead of reusing a stale
+  "no conflict".
+
+`ConflictCacheClaimantTest` = 1 test, 0 failures.
+
+Fixture follow-up: with the cache fixed, `ConfirmedReferenceConflictIT`'s sweep
+now parks the double-spend loser *before* `createMiningRewardBlock` builds the
+beacon, so the fixture's later replacement of the referenced set no longer
+matched the signed whole-beacon commitment. The test now re-signs the SlotData
+with the same test proposer after editing the references (it never weakens the
+invariants: the beacon still names the loser, must connect, and the loser must
+stay unconfirmed). Layer0 targeted set: 109 tests, 0 failures, 2 skipped.
