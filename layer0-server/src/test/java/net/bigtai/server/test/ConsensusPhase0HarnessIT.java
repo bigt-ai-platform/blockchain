@@ -484,6 +484,25 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     }
 
     /**
+     * C-6: a bonded output is guarded from the moment its STAKE block exists,
+     * before any bond row or stake application.
+     */
+    @Test
+    public void aStakeBlockOutputIsGuardedBeforeTheBondRowExists() throws Exception {
+        List<Block> chain = buildConfirmedChain(3);
+        PQKey validator = PQKey.createNew();
+        Block stake = stakeBlock(chain.get(chain.size() - 1), validator,
+                StakeService.MIN_STAKE.longValue());
+        store.put(stake);
+        Sha256Hash txHash = stake.getTransactions().get(0).getHash();
+        assertNull(store.getStakeBondByOutput(stake.getHash(), txHash, 0),
+                "precondition: no bond row has been applied");
+        assertTrue(StakeService.isGuardedBondOutput(stake.getHash(), txHash, 0, store,
+                networkParameters.getSlotsPerEpoch()),
+                "C-6: the STAKE output is guarded from the block itself");
+    }
+
+    /**
      * C-7: the SlotData transaction is data-only. An output on it is invalid in
      * both the formal and the full reward check.
      */

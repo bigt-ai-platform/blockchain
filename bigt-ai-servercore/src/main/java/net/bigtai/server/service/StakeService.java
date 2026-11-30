@@ -560,6 +560,14 @@ public class StakeService {
         // (blockhash, txhash, outputindex): a replay, a reorg re-apply and the
         // bond-set seeding all converge on one row.
         boolean bondModel = stateTransitionActive(block, store);
+        // C-6: a bond output that is already spent by a real block (a replayed
+        // withdrawal or a consumed output) must not be applied again.
+        net.bigtai.core.UTXO bondedBefore = store.getTransactionOutput(block.getHash(), tx.getHash(),
+                outputIndex);
+        if (bondedBefore != null && bondedBefore.getSpenderBlockHash() != null
+                && !net.bigtai.core.Sha256Hash.ZERO_HASH.equals(bondedBefore.getSpenderBlockHash())) {
+            return;
+        }
         boolean newBond = store.getStakeBondByOutput(block.getHash(), tx.getHash(), outputIndex) == null;
         store.saveStakeBond(new net.bigtai.core.StakeBond(block.getHash(), tx.getHash(), outputIndex,
                 pubkey, amount.getValue(), depositActivationEpoch(block, store)));
@@ -1097,10 +1105,35 @@ public class StakeService {
     public static boolean isGuardedBondOutput(Sha256Hash blockHash, Sha256Hash txHash, long index,
             BlockStoreInterface store, long slotsPerEpoch) throws net.bigtai.exception.BlockStoreException {
         net.bigtai.core.StakeBond bond = store.getStakeBondByOutput(blockHash, txHash, index);
-        if (bond == null) {
+        if (bond != null) {
+            return store.getStakeDeposit(bond.getPubkey()) != null;
+        }
+        // C-6: the bond exists as soon as the STAKE block exists, even before the
+        // bond row is written (confirm-time application). Derive it from the
+        // block: a BIG output >= MIN_STAKE of a STAKE block is guarded until it
+        // is genuinely spent (a withdrawal deletes the stake and frees it).
+        Block stakeBlock = store.get(blockHash);
+        if (stakeBlock == null || stakeBlock.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
             return false;
         }
-        return store.getStakeDeposit(bond.getPubkey()) != null;
+        Transaction stakeTx = null;
+        for (Transaction t : stakeBlock.getTransactions()) {
+            if (t.getHash().equals(txHash)) {
+                stakeTx = t;
+                break;
+            }
+        }
+        if (stakeTx == null || index < 0 || index >= stakeTx.getOutputs().size()) {
+            return false;
+        }
+        net.bigtai.core.TransactionOutput bondedOut = stakeTx.getOutput((int) index);
+        if (!bondedOut.getValue().isBIG()
+                || bondedOut.getValue().getValue().compareTo(MIN_STAKE) < 0) {
+            return false;
+        }
+        net.bigtai.core.UTXO bondedUtxo = store.getTransactionOutput(blockHash, txHash, index);
+        return bondedUtxo == null || bondedUtxo.getSpenderBlockHash() == null
+                || net.bigtai.core.Sha256Hash.ZERO_HASH.equals(bondedUtxo.getSpenderBlockHash());
     }
 
     /**
@@ -2069,6 +2102,14 @@ public class StakeService {
             List<net.bigtai.core.StakeBond> bonds = bondModel ? store.getStakeBonds(pubkey) : List.of();
             if (!bonds.isEmpty()) {
                 for (net.bigtai.core.StakeBond bond : bonds) {
+                    // C-6: only un-spend what the slash itself spent (ZERO_HASH);
+                    // a genuinely spent output must stay spent.
+                    net.bigtai.core.UTXO spent = store.getTransactionOutput(bond.getBlockHash(),
+                            bond.getTxHash(), bond.getOutputIndex());
+                    if (spent == null || spent.getSpenderBlockHash() == null
+                            || !net.bigtai.core.Sha256Hash.ZERO_HASH.equals(spent.getSpenderBlockHash())) {
+                        continue;
+                    }
                     store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
                             bond.getOutputIndex(), false, null);
                 }
