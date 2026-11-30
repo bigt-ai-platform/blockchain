@@ -1188,15 +1188,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					prevBeaconSlot(block, store), networkParameters.getSlotsPerEpoch())) {
 				return false;
 			}
-			// C3: a slot far beyond the chain this beacon descends from. Checked
-			// before election so a +N-epoch beacon is refused whatever it signed.
-			long parentChainlength = parentRewardChainlength(block, store);
-			if (!net.bigtai.server.service.SlotService.slotWithinChainHorizon(sd.getSlot(), parentChainlength,
-					networkParameters.getSlotsPerEpoch(),
-					net.bigtai.server.service.SlotService.MAX_SLOT_AHEAD_EPOCHS)) {
-				FUTURE_SLOTS_REFUSED.incrementAndGet();
-				return false;
-			}
+			// C-1: a slot's plausibility is a WALL-CLOCK fact, not a function of
+			// this node's reward chainlength. The future-slot bound is enforced in
+			// checkFullRewardSolidity, where an ahead slot is DEFERRED (retried)
+			// instead of rejected: a lagging node's small chainlength must not make
+			// an honest current-wall-clock beacon permanently invalid.
 			// Use the SNAPSHOTTED active validator set from two epochs earlier,
 			// never the node's live set.
 			long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
@@ -1749,6 +1745,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			} else {
 				return SolidityState.getFailState();
 			}
+		}
+
+		// C-1: a beacon for a slot beyond the skewed wall clock is deferred, not
+		// rejected: this node may still be behind, or its clock behind the
+		// proposer's by up to the bounded skew. The slot sequence check stays.
+		try {
+			net.bigtai.core.SlotData __sd = net.bigtai.core.SlotDataCodec.of(block);
+			if (__sd != null && __sd.getSlot() > net.bigtai.server.service.SlotService.slotUpperBound()) {
+				FUTURE_SLOTS_REFUSED.incrementAndGet();
+				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+			}
+		} catch (java.io.IOException e) {
+			// A malformed SlotData is decided by the integrity check below.
 		}
 
 		// SlotData integrity for every beacon carrying SlotData: slot sanity,

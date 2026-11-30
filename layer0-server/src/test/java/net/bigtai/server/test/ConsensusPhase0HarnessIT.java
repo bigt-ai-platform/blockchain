@@ -453,52 +453,34 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     }
 
     /**
-     * C3: a beacon claiming a slot far beyond the chain it descends from is
-     * refused, while a beacon within the horizon is not. Chain-derived, so no
-     * node's clock can move the verdict.
+     * C-1: slot plausibility is a WALL-CLOCK fact. A beacon for the current
+     * slot must pass even when this node's reward chainlength is small, and a
+     * slot beyond the skewed wall clock is deferred (retried), not rejected.
      */
     @Test
-    public void slotFarBeyondTheChainHorizonIsRefused() throws Exception {
-        try {
-            List<PQKey> validators = activateValidators(3);
-            long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
-            List<Block> chain = buildConfirmedChain((int) (2 * slotsPerEpoch + 2));
-            Block trunk = chain.get(chain.size() - 1);
-            store.savePosState("randao", RandaoService.FINALIZED_SELECTION_EPOCH_KEY,
-                    "1".getBytes(StandardCharsets.UTF_8));
+    public void currentWallClockSlotPassesAndAFutureSlotIsDeferred() throws Exception {
+        List<PQKey> validators = activateValidators(3);
+        List<Block> chain = buildConfirmedChain(3);
+        Block trunk = chain.get(chain.size() - 1);
 
-            long parentChainlength = store.getRewardChainLength(trunk.getHash());
-            assertTrue(parentChainlength >= 0, "precondition: the parent chainlength is known");
+        ServiceBaseCheck checker = new ServiceBaseCheck(serverConfiguration, networkParameters,
+                cacheBlockService, jsonmapper);
 
-            long normalSlot = 2 * slotsPerEpoch + 5;
-            List<StakeRecord> snapshot = SlotService.getValidatorSnapshot(0, store);
-            long idx = SlotService.selectProposerForSlot(normalSlot, snapshot,
-                    RandaoService.seedForAncestry(trunk, normalSlot, slotsPerEpoch, store));
-            PQKey elected = keyFor(validators, snapshot.get((int) idx));
-            store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY, trunk.getHash().getBytes());
+        long currentSlot = (System.currentTimeMillis() - 1532896109000L) / SlotService.SLOT_DURATION_MS;
+        long before = ServiceBaseCheck.futureSlotRefusals();
+        Block current = beaconWithSlotData(trunk, currentSlot, validators.get(0));
+        assertTrue(checker.verifyBeaconSlotData(current, store),
+                "C-1: a beacon at the current wall-clock slot must pass");
+        assertEquals(before, ServiceBaseCheck.futureSlotRefusals(),
+                "C-1: accepting the current slot must not count a future-slot refusal");
 
-            ServiceBaseCheck checker = new ServiceBaseCheck(serverConfiguration, networkParameters,
-                    cacheBlockService, jsonmapper);
-
-            Block normal = beaconWithSlotData(trunk, normalSlot, elected);
-            assertTrue(checker.verifyBeaconSlotData(normal, store),
-                    "a beacon inside the horizon must pass the slot-data predicate");
-
-            // The attack: a slot three epochs beyond the chain it descends from.
-            long farSlot = parentChainlength + 3 * slotsPerEpoch;
-            long farIdx = SlotService.selectProposerForSlot(farSlot, snapshot,
-                    RandaoService.seedForAncestry(trunk, farSlot, slotsPerEpoch, store));
-            PQKey farSigner = farIdx >= 0 && farIdx < snapshot.size()
-                    ? keyFor(validators, snapshot.get((int) farIdx)) : elected;
-            long before = ServiceBaseCheck.futureSlotRefusals();
-            Block far = beaconWithSlotData(trunk, farSlot, farSigner);
-
-            assertFalse(checker.verifyBeaconSlotData(far, store),
-                    "C3: a slot beyond the chain horizon must be refused");
-            assertEquals(before + 1, ServiceBaseCheck.futureSlotRefusals(),
-                    "the refusal must be counted, so the guard is observable on a live mesh");
-        } finally {
-        }
+        long farSlot = currentSlot + 10_000L;
+        Block far = beaconWithSlotData(trunk, farSlot, validators.get(0));
+        assertEquals(net.bigtai.server.data.SolidityState.State.MissingCalculation,
+                checker.checkSolidity(far, false, store).getState(),
+                "C-1: a slot beyond the skewed wall clock must be deferred, not rejected");
+        assertEquals(before + 1, ServiceBaseCheck.futureSlotRefusals(),
+                "C-1: the deferral must be observable");
     }
 
     /**

@@ -157,6 +157,30 @@ public class SlotService {
     private long slotIntervalMs = SLOT_DURATION_MS;
 
     /**
+     * Node-global copy of the configured clock parameters, for static consensus
+     * checks ({@code ServiceBaseCheck}) that do not hold this bean. One chain per
+     * JVM in production; tests that build SlotService directly keep the defaults.
+     */
+    private static volatile long CONFIGURED_SLOT_INTERVAL_MS = SLOT_DURATION_MS;
+    private static volatile long CONFIGURED_MAX_CLOCK_SKEW_MS = SLOT_DURATION_MS;
+
+    @jakarta.annotation.PostConstruct
+    void publishClockConfiguration() {
+        CONFIGURED_SLOT_INTERVAL_MS = slotIntervalMs > 0 ? slotIntervalMs : SLOT_DURATION_MS;
+        CONFIGURED_MAX_CLOCK_SKEW_MS = maxClockSkewMs() > 0 ? maxClockSkewMs() : CONFIGURED_SLOT_INTERVAL_MS;
+    }
+
+    /** The wall-clock slot at {@code timeMs} using the configured interval. */
+    public static long slotAt(long timeMs) {
+        return (timeMs - 1532896109000L) / CONFIGURED_SLOT_INTERVAL_MS;
+    }
+
+    /** The highest slot this node can accept now, including the bounded clock skew. */
+    public static long slotUpperBound() {
+        return slotAt(System.currentTimeMillis() + CONFIGURED_MAX_CLOCK_SKEW_MS);
+    }
+
+    /**
      * Fraction of the slot window a beacon proposal may consume before the
      * expensive full reference collection (addAllUnconfirmedBlocks) is skipped.
      * Under submit load a slow DB can push a proposal past its window; a late
