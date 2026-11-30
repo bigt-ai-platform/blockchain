@@ -484,6 +484,32 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     }
 
     /**
+     * C-7: the SlotData transaction is data-only. An output on it is invalid in
+     * both the formal and the full reward check.
+     */
+    @Test
+    public void aBeaconWhoseSlotDataCarriesAnOutputIsInvalid() throws Exception {
+        List<PQKey> validators = activateValidators(3);
+        List<Block> chain = buildConfirmedChain(3);
+        Block trunk = chain.get(chain.size() - 1);
+        long slot = (System.currentTimeMillis() - 1532896109000L) / SlotService.SLOT_DURATION_MS;
+
+        Block bad = beaconWithSlotData(trunk, slot, validators.get(0));
+        Transaction slotTx = bad.getTransactions().get(bad.getTransactions().size() - 1);
+        assertTrue(net.bigtai.core.SlotDataCodec.isSlotData(slotTx.getDataClassName()),
+                "precondition: the last tx carries the SlotData");
+        slotTx.addOutput(net.bigtai.core.Coin.valueOf(1,
+                net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID), validators.get(0));
+        bad.invalidateTransactionHashes();
+
+        ServiceBaseCheck checker = new ServiceBaseCheck(serverConfiguration, networkParameters,
+                cacheBlockService, jsonmapper);
+        assertEquals(net.bigtai.server.data.SolidityState.State.Invalid,
+                checker.checkFormalRewardSolidity(bad, false).getState(),
+                "C-7: a SlotData transaction with an output must fail the formal check");
+    }
+
+    /**
      * C-2: the reward chainlength is parent + 1. A beacon that claims a higher
      * height is invalid and must never move the confirmed head.
      */

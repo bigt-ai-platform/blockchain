@@ -1696,6 +1696,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		for (int i = 1; i < transactions.size(); i++) {
 			Transaction rewardTx = transactions.get(i);
 			if (net.bigtai.core.SlotDataCodec.isSlotData(rewardTx.getDataClassName())) {
+				// C-7: the SlotData carrier is data-only.
+				if (!rewardTx.getInputs().isEmpty() || !rewardTx.getOutputs().isEmpty()) {
+					if (throwExceptions)
+						throw new IncorrectTransactionCountException();
+					return SolidityState.getFailState();
+				}
 				continue;
 			}
 			if (!rewardTx.getInputs().isEmpty() || rewardTx.getData() != null || rewardTx.getOutputs().isEmpty()) {
@@ -2826,10 +2832,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 
 		// Reward-output transactions (epoch reward block) must be coinbase-like:
-		// no inputs, no data, only freshly minted outputs. The SlotData tx is exempt.
+		// no inputs, no data, only freshly minted outputs. The SlotData tx is
+		// data-only (C-7).
 		for (int i = 1; i < transactions.size(); i++) {
 			Transaction rewardTx = transactions.get(i);
 			if (net.bigtai.core.SlotDataCodec.isSlotData(rewardTx.getDataClassName())) {
+				if (!rewardTx.getInputs().isEmpty() || !rewardTx.getOutputs().isEmpty()) {
+					if (throwExceptions)
+						throw new IncorrectTransactionCountException();
+					return SolidityState.getFailState();
+				}
 				continue;
 			}
 			if (!rewardTx.getInputs().isEmpty() || rewardTx.getData() != null || rewardTx.getOutputs().isEmpty()) {
