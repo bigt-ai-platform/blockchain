@@ -1,0 +1,367 @@
+package net.bigtai.server.service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
+import net.bigtai.server.service.base.L0ConsensusFixGate;
+import net.bigtai.store.BlockStoreInterface;
+
+/**
+ * Fourth-review finding 2: a deferred leak epoch must not be applied after a
+ * newer leak and must not be recomputed against a stake table that moved after
+ * its boundary.
+ *
+ * <p>Two nodes confirm the same chain:
+ * <ul>
+ *   <li>reference — applies leak 11, then leak 12, then a top-up;</li>
+ *   <li>deferred — applies leak 11, defers 12 (finality not derivable yet),
+ *       applies the top-up, then applies 12 when its boundary is confirmed.</li>
+ * </ul>
+ *
+ * The recorded per-epoch basis makes the deferred application equal to the
+ * in-order one; the old code recomputed from the post-top-up amount and
+ * truncated against a different base.
+ */
+class LeakDeferralOrderTest {
+
+    private static final long FINALIZED_EPOCH = 4;
+    private static final long FIRST_LEAK_EPOCH = 11;
+    private static final long DEFERRED_EPOCH = 12;
+    private static final BigInteger PRE = BigInteger.valueOf(1_000_000);
+    private static final BigInteger TOP_UP = BigInteger.valueOf(5_000);
+
+    private NetworkParameters params;
+    private long slots;
+    private PQKey validator;
+    private StakeService stakeService;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        System.setProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY, "0");
+        params = TestParams.get();
+        slots = params.getSlotsPerEpoch();
+        validator = PQKey.createNew();
+        stakeService = new StakeService();
+        set(stakeService, "networkParameters", params);
+    }
+
+    @AfterEach
+    void tearDown() {
+        System.clearProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY);
+    }
+
+    @Test
+    void aDeferredEpochAppliedAfterATopUpEqualsAnInOrderApplication() throws Exception {
+        ChainStore reference = new ChainStore();
+        CasperService referenceCasper = newCasper(reference, true);
+        referenceCasper.applyInactivityLeak(FIRST_LEAK_EPOCH, reference.blockAt(FIRST_LEAK_EPOCH + 1),
+                reference.proxy());
+        referenceCasper.applyInactivityLeak(DEFERRED_EPOCH, reference.blockAt(DEFERRED_EPOCH + 1),
+                reference.proxy());
+        reference.topUp(TOP_UP);
+
+        // Deferred node: leak 11 applies, then epoch 12 is deferred because this
+        // boundary does not cross into epoch 12. Its basis is captured BEFORE
+        // the top-up.
+        ChainStore deferred = new ChainStore();
+        CasperService deferredCasper = newCasper(deferred, true);
+        deferredCasper.applyInactivityLeak(FIRST_LEAK_EPOCH, deferred.blockAt(FIRST_LEAK_EPOCH + 1),
+                deferred.proxy());
+        deferredCasper.applyInactivityLeak(DEFERRED_EPOCH, deferred.blockAt(DEFERRED_EPOCH),
+                deferred.proxy());
+        assertNotNull(deferred.pos.get(CasperService.LEAK_SERVICE + "/pending_" + DEFERRED_EPOCH),
+                "with no derivable finality the epoch is deferred");
+
+        deferred.topUp(TOP_UP);
+        // The finality evaluation persists the checkpoint the chain already
+        // reached; the live confirm stream then applies the batch boundary and
+        // drains the pending marker at the same chain position.
+        deferred.persistCheckpoint(FINALIZED_EPOCH);
+        Block boundary = deferred.blockAt(DEFERRED_EPOCH + 1);
+        net.bigtai.server.core.BlockWrap wrap = new net.bigtai.server.core.BlockWrap(boundary,
+                deferred.evaluation(boundary), params);
+        PosTransitionService.applyConfirmed(stakeService, deferredCasper, List.of(wrap),
+                DEFERRED_EPOCH + 1, slots, -1L, boundary, deferred.proxy());
+
+        assertEquals(reference.amount(), deferred.amount(),
+                "a deferred epoch must equal an in-order application even across a top-up");
+        assertNotNull(deferred.pos.get(CasperService.LEAK_SERVICE + "/applied_epoch_" + DEFERRED_EPOCH));
+    }
+
+    @Test
+    void consecutiveDeferredEpochsDrainInAscendingOrder() throws Exception {
+        ChainStore reference = new ChainStore();
+        CasperService referenceCasper = newCasper(reference, true);
+        referenceCasper.applyInactivityLeak(FIRST_LEAK_EPOCH, reference.blockAt(FIRST_LEAK_EPOCH + 1),
+                reference.proxy());
+        referenceCasper.applyInactivityLeak(DEFERRED_EPOCH, reference.blockAt(DEFERRED_EPOCH + 1),
+                reference.proxy());
+
+        ChainStore deferred = new ChainStore();
+        CasperService deferredCasper = newCasper(deferred, false);
+        deferredCasper.applyInactivityLeak(FIRST_LEAK_EPOCH, deferred.blockAt(FIRST_LEAK_EPOCH + 1),
+                deferred.proxy());
+        deferredCasper.applyInactivityLeak(DEFERRED_EPOCH, deferred.blockAt(DEFERRED_EPOCH + 1),
+                deferred.proxy());
+        assertNotNull(deferred.pos.get(CasperService.LEAK_SERVICE + "/pending_" + FIRST_LEAK_EPOCH));
+        assertNotNull(deferred.pos.get(CasperService.LEAK_SERVICE + "/pending_" + DEFERRED_EPOCH));
+
+        deferred.persistCheckpoint(FINALIZED_EPOCH);
+        deferredCasper.retryPendingInactivityLeaks(deferred.proxy());
+
+        assertEquals(reference.amount(), deferred.amount(),
+                "consecutive deferred epochs must compound in ascending order, not against the raw basis");
+    }
+
+    @Test
+    void aDeferredEpochAppliedAfterASlashEqualsAnInOrderApplication() throws Exception {
+        ChainStore reference = new ChainStore();
+        CasperService referenceCasper = newCasper(reference, true);
+        referenceCasper.applyInactivityLeak(DEFERRED_EPOCH, reference.blockAt(DEFERRED_EPOCH + 1),
+                reference.proxy());
+        reference.slash(BigInteger.valueOf(1_000));
+
+        ChainStore deferred = new ChainStore();
+        CasperService deferredCasper = newCasper(deferred, false);
+        deferredCasper.applyInactivityLeak(DEFERRED_EPOCH, deferred.blockAt(DEFERRED_EPOCH + 1),
+                deferred.proxy());
+        assertNotNull(deferred.pos.get(CasperService.LEAK_SERVICE + "/pending_" + DEFERRED_EPOCH));
+        deferred.slash(BigInteger.valueOf(1_000));
+        deferred.persistCheckpoint(FINALIZED_EPOCH);
+        deferredCasper.retryPendingInactivityLeaks(deferred.proxy());
+
+        assertEquals(reference.amount(), deferred.amount(),
+                "a slash between the boundary and the retry must survive as a delta, not be overwritten");
+    }
+
+    @Test
+    void pendingIsNotPrunedBeforeItIsApplied() throws Exception {
+        ChainStore store = new ChainStore();
+        CasperService casper = newCasper(store, false);
+        long epoch = DEFERRED_EPOCH;
+        Block boundary = store.blockAt(epoch + 1);
+        casper.applyInactivityLeak(epoch, boundary, store.proxy());
+        assertNotNull(store.pos.get(CasperService.LEAK_SERVICE + "/pending_" + epoch));
+
+        // Simulate the epoch tick's prune sweep far beyond the epoch. A pending
+        // marker is the only proof that an application is still owed; it must
+        // survive, or the leak is skipped forever.
+        SlotService slotService = new SlotService();
+        Method prune = SlotService.class.getDeclaredMethod(
+                "pruneLeakKeys", BlockStoreInterface.class, long.class);
+        prune.setAccessible(true);
+        prune.invoke(slotService, store.proxy(), epoch + 100);
+
+        assertNotNull(store.pos.get(CasperService.LEAK_SERVICE + "/pending_" + epoch),
+                "pending must never be pruned while it is still owed");
+        assertNotNull(store.pos.get(CasperService.LEAK_SERVICE + "/"
+                        + CasperService.leakBasisKey(epoch, store.blockAt(epoch + 1))),
+                "the deferred epoch's boundary-keyed basis must survive with its pending marker");
+
+        store.persistCheckpoint(FINALIZED_EPOCH);
+        casper.retryPendingInactivityLeaks(store.proxy());
+        assertTrue(store.amount().compareTo(PRE) < 0, "the survived marker lets the retry apply");
+    }
+
+    private CasperService newCasper(ChainStore store, boolean persistFinality) throws Exception {
+        CasperService casper = new CasperService();
+        set(casper, "networkParameters", params);
+        // Persist only chain facts; the in-memory checkpoint map is left empty
+        // (a fresh/replaying store).
+        store.persistCheckpoint(0);
+        if (persistFinality) {
+            store.persistCheckpoint(FINALIZED_EPOCH);
+        }
+        return casper;
+    }
+
+    private static void set(Object target, String name, Object value) throws Exception {
+        Field f = target.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+
+    private final class ChainStore implements java.lang.reflect.InvocationHandler {
+        final List<StakeRecord> deposits = new ArrayList<>();
+        final Map<String, byte[]> pos = new HashMap<>();
+        final Map<Sha256Hash, Block> blocks = new HashMap<>();
+        final Map<Long, Block> byEpoch = new HashMap<>();
+        final Map<Sha256Hash, net.bigtai.core.BlockEvaluation> evaluations = new HashMap<>();
+        final Block genesis;
+
+        ChainStore() {
+            try {
+                genesis = UtilGeneseBlock.createGenesis(params);
+                StakeRecord deposit = new StakeRecord(validator.getPubKey(), PRE, null);
+                deposit.setActivatedEpoch(0);
+                deposits.add(deposit);
+                put(genesis);
+                Block prev = genesis;
+                for (long e = 1; e <= 13; e++) {
+                    Block b = beacon(prev, e * slots);
+                    put(b);
+                    byEpoch.put(e, b);
+                    prev = b;
+                }
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        Block blockAt(long epoch) {
+            return epoch == 0 ? genesis : byEpoch.get(epoch);
+        }
+
+        void persistCheckpoint(long epoch) {
+            Block b = blockAt(epoch);
+            pos.put("casper/ckpt_" + epoch,
+                    (b.getHash().toString() + ",true,true")
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+
+        Block beacon(Block prev, long chainlength) throws Exception {
+            Block b = Block.createBlock(params, prev, prev);
+            b.setBlockType(BlockType.BLOCKTYPE_BEACON);
+            Transaction rtx = new Transaction(params);
+            RewardInfo ri = new RewardInfo();
+            ri.setChainlength(chainlength);
+            ri.setPrevRewardHash(prev.getHash());
+            ri.setBlocks(new HashSet<>());
+            rtx.setData(ri.toByteArray());
+            b.addTransaction(rtx);
+            net.bigtai.core.BlockEvaluation evaluation = net.bigtai.core.BlockEvaluation.build(
+                    b.getHash(), 0, 0, 0, 0, 0, true);
+            evaluation.setChainlength(chainlength);
+            evaluations.put(b.getHash(), evaluation);
+            return b;
+        }
+
+        void put(Block block) {
+            blocks.put(block.getHash(), block);
+            evaluations.computeIfAbsent(block.getHash(), h -> net.bigtai.core.BlockEvaluation.build(
+                    h, 0, 0, 0, 0, 0, true));
+        }
+
+        net.bigtai.core.BlockEvaluation evaluation(Block block) {
+            return evaluations.get(block.getHash());
+        }
+
+        void topUp(BigInteger amount) {
+            deposits.get(0).setAmount(deposits.get(0).getAmount().add(amount));
+        }
+
+        void slash(BigInteger amount) {
+            deposits.get(0).setAmount(deposits.get(0).getAmount().subtract(amount));
+        }
+
+        BigInteger amount() {
+            return deposits.get(0).getAmount();
+        }
+
+        BlockStoreInterface proxy() {
+            return (BlockStoreInterface) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] { BlockStoreInterface.class }, this);
+        }
+
+        @Override
+        public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] arguments) {
+            switch (method.getName()) {
+                case "getActiveStakeDeposits":
+                    return new ArrayList<>(deposits);
+                case "getStakeDeposit":
+                    for (StakeRecord d : deposits) {
+                        if (java.util.Arrays.equals(d.getPubkey(), (byte[]) arguments[0])) {
+                            return d;
+                        }
+                    }
+                    return null;
+                case "updateStakeDepositAmount":
+                    for (StakeRecord d : deposits) {
+                        if (java.util.Arrays.equals(d.getPubkey(), (byte[]) arguments[0])) {
+                            d.setAmount(BigInteger.valueOf((Long) arguments[1]));
+                            return null;
+                        }
+                    }
+                    return null;
+                case "getPosState":
+                    return pos.get(arguments[0] + "/" + arguments[1]);
+                case "savePosState":
+                    pos.put(arguments[0] + "/" + arguments[1], (byte[]) arguments[2]);
+                    return null;
+                case "deletePosState":
+                    pos.remove(arguments[0] + "/" + arguments[1]);
+                    return null;
+                case "getPosStateKeysByServicePrefix": {
+                    String prefix = arguments[0] + "/" + arguments[1];
+                    java.util.Set<String> out = new java.util.HashSet<>();
+                    for (String key : pos.keySet()) {
+                        if (key.startsWith(prefix)) {
+                            out.add(key.substring((arguments[0] + "/").length()));
+                        }
+                    }
+                    return out;
+                }
+                case "getPosStateByServicePrefix": {
+                    String prefix = arguments[0] + "/" + arguments[1];
+                    Map<String, byte[]> out = new HashMap<>();
+                    for (Map.Entry<String, byte[]> e : pos.entrySet()) {
+                        if (e.getKey().startsWith(prefix)) {
+                            out.put(e.getKey().substring((arguments[0] + "/").length()), e.getValue());
+                        }
+                    }
+                    return out;
+                }
+                case "getPosStateByService": {
+                    String prefix = arguments[0] + "/";
+                    Map<String, byte[]> out = new HashMap<>();
+                    for (Map.Entry<String, byte[]> e : pos.entrySet()) {
+                        if (e.getKey().startsWith(prefix)) {
+                            out.put(e.getKey().substring(prefix.length()), e.getValue());
+                        }
+                    }
+                    return out;
+                }
+                case "getBlockEvaluationsByhashs":
+                    return evaluations.get(arguments[0]);
+                case "get":
+                    return blocks.get(arguments[0]);
+                case "getRewardConfirmed":
+                    return false;
+                case "getMaxConfirmedReward":
+                    return null;
+                case "toString":
+                    return "ChainStore";
+                case "hashCode":
+                    return System.identityHashCode(proxy);
+                case "equals":
+                    return proxy == arguments[0];
+                default:
+                    throw new UnsupportedOperationException(method.getName());
+            }
+        }
+    }
+}

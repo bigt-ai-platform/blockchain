@@ -349,7 +349,53 @@ public class SlotService {
      */
     public static List<StakeRecord> selectionValidators(long slot, BlockStoreInterface store, long slotsPerEpoch)
             throws Exception {
-        List<StakeRecord> validators = getValidatorSnapshot(slot / slotsPerEpoch - 2, store);
+        return selectionValidators(slot, (Block) null, store, slotsPerEpoch);
+    }
+
+    /**
+     * K6 (2026-11-29 review): boundary-aware selection. When the election
+     * snapshot gate is active, both the proposer (building on its confirmed tip)
+     * and the verifier (walking the beacon's own ancestry) resolve the SAME
+     * boundary beacon with {@link RandaoService#boundaryHashForSnapshot} and read
+     * the same {@code validators_<epoch>_<beacon>} row. The shared legacy row is
+     * only a fallback.
+     */
+    public static List<StakeRecord> selectionValidators(long slot, Block ancestryAnchor,
+            BlockStoreInterface store, long slotsPerEpoch) throws Exception {
+        return selectionValidators(slot, () -> ancestryAnchor, store, slotsPerEpoch);
+    }
+
+    /**
+     * Sixth-review finding 5: the ancestry anchor is resolved LAZILY, only when
+     * the election-snapshot gate is configured. Call sites used to compute
+     * {@code confirmedTipBlock(store)} eagerly, which issues
+     * {@code getMaxConfirmedReward()} on every proposal/validation even with G2
+     * unset — re-introducing the hot-path query the report had just removed.
+     */
+    public static List<StakeRecord> selectionValidators(long slot,
+            java.util.function.Supplier<Block> ancestryAnchor, BlockStoreInterface store,
+            long slotsPerEpoch) throws Exception {
+        long sourceEpoch = slot / slotsPerEpoch - 2;
+        List<StakeRecord> validators = null;
+        if (L0ConsensusFixGate.electionSnapshotEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE) {
+            Block resolved = ancestryAnchor != null ? ancestryAnchor.get() : null;
+            if (resolved != null) {
+                // Resolve the boundary first and decide on the CONSUMER chain epoch,
+                // never on this node's current tip: at the activation boundary the
+                // confirmed tip is still activation - 1 while the beacon being
+                // validated already belongs to activation. A tip-derived decision
+                // would make the first beacon of the new epoch use the legacy row
+                // while its proposer used the chain row.
+                Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForSnapshot(resolved,
+                        slot, slotsPerEpoch, store);
+                if (chainDomainBoundary(boundary, store, slotsPerEpoch)) {
+                    validators = getValidatorSnapshot(sourceEpoch, boundary, store, slotsPerEpoch);
+                }
+            }
+        }
+        if (validators == null) {
+            validators = getValidatorSnapshot(sourceEpoch, store);
+        }
         // An EMPTY snapshot is treated as missing: freezing an empty set would
         // select no proposer for every slot of the epoch — and since snapshots
         // are only written by confirming beacons, the chain could never recover.
@@ -374,12 +420,21 @@ public class SlotService {
         // beacon's own prevRewardHash, so the two agree on the same ancestry; a
         // node whose finalized tip differs no longer elects a different
         // proposer.
-        byte[] mix = L0ConsensusFixGate.activeEpoch(
-                net.bigtai.server.service.RandaoService.boundaryEpochForSlot(slot, slotsPerEpoch()))
-                        ? net.bigtai.server.service.RandaoService.seedForAncestry(confirmedTip(store), slot,
-                                slotsPerEpoch(), store)
-                        : randaoService.getSelectionMix(slot, store);
-        return selectProposerForSlot(slot, selectionValidators(slot, store, slotsPerEpoch()), mix);
+        boolean chainSeed = L0ConsensusFixGate.activeEpoch(
+                net.bigtai.server.service.RandaoService.boundaryEpochForSlot(slot, slotsPerEpoch()));
+        Block[] confirmedTip = new Block[1];
+        java.util.function.Supplier<Block> tip = () -> {
+            if (confirmedTip[0] == null) {
+                confirmedTip[0] = confirmedTip(store);
+            }
+            return confirmedTip[0];
+        };
+        byte[] mix = chainSeed
+                ? net.bigtai.server.service.RandaoService.seedForAncestry(tip.get(), slot,
+                        slotsPerEpoch(), store)
+                : randaoService.getSelectionMix(slot, store);
+        return selectProposerForSlot(slot, selectionValidators(slot, tip, store, slotsPerEpoch()),
+                mix);
     }
 
     /**
@@ -470,6 +525,15 @@ public class SlotService {
         return slot <= parentChainlength + maxEpochs * slotsPerEpoch;
     }
 
+    /**
+     * The confirmed reward tip block, for callers that must feed the SAME
+     * ancestry anchor into {@link #selectionValidators(long, Block, BlockStoreInterface, long)}
+     * that {@link #selectProposer(long, BlockStoreInterface)} uses.
+     */
+    public Block confirmedTipBlock(BlockStoreInterface store) {
+        return confirmedTip(store);
+    }
+
     /** The confirmed reward tip block, or null when it cannot be read. */
     private Block confirmedTip(BlockStoreInterface store) {
         try {
@@ -492,9 +556,83 @@ public class SlotService {
         snapshotValidatorsForEpoch(epoch, null, store, slotsPerEpoch);
     }
 
-    /** pos_state key of the boundary-keyed snapshot (C7). */
+    /**
+     * pos_state key of the boundary-keyed snapshot (C7).
+     *
+     * <p>
+     * When the election-snapshot gate is CONFIGURED the key carries a
+     * {@code _chain} domain suffix. The suffix means "this row was derived from
+     * the boundary beacon's CHAIN epoch". Without it, a row written before the
+     * activation epoch (with the legacy wall-clock derivation) would still be
+     * preferred by a reader that has already crossed the activation boundary —
+     * exactly the K4 hole the activation-time follow-up review found. The
+     * suffix makes the old and new derivations disjoint, so a G2 reader never
+     * consumes a pre-activation row.
+     */
     public static String boundarySnapshotKey(long epoch, Sha256Hash boundaryBeacon) {
+        return legacyBoundarySnapshotKey(epoch, boundaryBeacon)
+                + (L0ConsensusFixGate.electionSnapshotEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE ? "_chain" : "");
+    }
+
+    /** The pre-G2 key, retained so a gated unwind can drop an old row too. */
+    private static String legacyBoundarySnapshotKey(long epoch, Sha256Hash boundaryBeacon) {
         return "validators_" + epoch + "_" + boundaryBeacon;
+    }
+
+    /**
+     * True when boundary snapshots are derived from the boundary beacon's CHAIN
+     * epoch: the gate is configured, not merely active for this particular
+     * boundary. A boundary at {@code activation - 1} is written BEFORE the
+     * activation epoch but is the FIRST row a G2 reader consumes, so it must
+     * already use the chain domain.
+     */
+    static boolean chainScopedSnapshot(Long boundaryChainEpoch) {
+        // A boundary at chain epoch E writes the set consumed at E + 1, so the
+        // GATE decision is on the CONSUMER epoch. This makes the boundary at
+        // activation - 1 chain-derived (it feeds the first G2 epoch) while the
+        // boundary at activation - 2 keeps the legacy derivation, preserving
+        // pre-activation replay byte-for-byte.
+        return boundaryChainEpoch != null
+                && L0ConsensusFixGate.electionSnapshotActive(boundaryChainEpoch + 1);
+    }
+
+    /**
+     * The chain epoch that consumes a snapshot written by {@code boundary}, or
+     * -1 when the beacon/reward info cannot be read. The writer keys the set for
+     * the epoch AFTER its own chain position, so this is the epoch the reader
+     * must compare with the G2 activation.
+     */
+    static long boundaryConsumerChainEpoch(Sha256Hash boundary, BlockStoreInterface store, long slotsPerEpoch) {
+        if (boundary == null || store == null || slotsPerEpoch <= 0) {
+            return -1L;
+        }
+        try {
+            Block beacon = store.get(boundary);
+            if (beacon == null || beacon.getTransactions() == null || beacon.getTransactions().isEmpty()) {
+                return -1L;
+            }
+            RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+            return ri == null ? -1L : ri.getChainlength() / slotsPerEpoch + 1;
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
+    /** True when the snapshot written by {@code boundary} is consumed by a G2-active epoch. */
+    public static boolean chainDomainBoundary(Sha256Hash boundary, BlockStoreInterface store, long slotsPerEpoch) {
+        long consumer = boundaryConsumerChainEpoch(boundary, store, slotsPerEpoch);
+        return consumer >= 0 && L0ConsensusFixGate.electionSnapshotActive(consumer);
+    }
+
+    private static byte[] encodeValidatorSnapshot(List<StakeRecord> active) {
+        StringBuilder sb = new StringBuilder();
+        for (StakeRecord v : active) {
+            if (sb.length() > 0) {
+                sb.append(';');
+            }
+            sb.append(Utils.HEX.encode(v.getPubkey())).append(':').append(v.getAmount().longValue());
+        }
+        return sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
 
     /**
@@ -506,13 +644,63 @@ public class SlotService {
      * this node has reached" — the old input made two nodes at different
      * confirmation heights freeze different sets for the same epoch.
      *
-     * <p>The legacy {@code validators_<epoch>} row is still written (readers that
-     * have no ancestry yet use it); the boundary-keyed row is the one the
-     * ancestry-bound read path will prefer.
+     * <p>The legacy {@code validators_<epoch>} row is refreshed from chain state
+     * on every G2 write (it is a bootstrap/evidence fallback, and a losing
+     * sibling's row must be replaced by the winner's); the boundary-keyed row is
+     * the one the ancestry-bound read path prefers.
      */
     public static void snapshotValidatorsForEpoch(long epoch, Sha256Hash boundaryBeacon,
             BlockStoreInterface store, long slotsPerEpoch) throws BlockStoreException {
+        snapshotValidatorsForEpoch(epoch, boundaryBeacon, store, slotsPerEpoch, null);
+    }
+
+    /**
+     * F-04 variant: {@code boundaryChainEpoch} is the boundary beacon's CHAIN
+     * epoch (its reward chainlength / slotsPerEpoch), not a wall-clock slot
+     * epoch. Once the election-snapshot gate is CONFIGURED, the active set is
+     * queried with that chain epoch so a deposit still inside its activation
+     * delay cannot be frozen into the election. The snapshot KEY stays in the
+     * caller's wall domain (so existing readers keep finding the row), but the
+     * boundary-keyed row carries a {@code _chain} domain suffix.
+     *
+     * <p>
+     * K6 follow-up (second review): the boundary row is ALWAYS derived from
+     * chain state on the writer's branch, never copied from the shared
+     * {@code validators_<epoch>} row. The shared row is written once, so after a
+     * reorg it can still hold the losing branch's set; copying it into the
+     * winner's boundary key froze that stale set into the winner's election.
+     * The boundary row is also OVERWRITTEN, because a losing sibling may already
+     * have written the same key from a different stake table.
+     */
+    public static void snapshotValidatorsForEpoch(long epoch, Sha256Hash boundaryBeacon,
+            BlockStoreInterface store, long slotsPerEpoch, Long boundaryChainEpoch) throws BlockStoreException {
         if (epoch < 0) {
+            return;
+        }
+        // K4 follow-up: use the chain domain whenever the gate is CONFIGURED,
+        // not only when the boundary chain epoch has already reached the
+        // activation. A boundary beacon at activation - 1 is the FIRST row a
+        // G2 reader consumes; deriving it with the legacy wall epoch would
+        // bypass the activation delay exactly once per activation.
+        if (chainScopedSnapshot(boundaryChainEpoch)) {
+            List<StakeRecord> active = store.getActiveStakeDeposits(boundaryChainEpoch);
+            // Never freeze an EMPTY set: with no fallback the epoch two epochs
+            // later would have no proposer for any slot, no beacons would
+            // confirm, no new snapshot would be written — an unrecoverable halt.
+            if (active.isEmpty()) {
+                return;
+            }
+            byte[] encoded = encodeValidatorSnapshot(active);
+            if (boundaryBeacon != null) {
+                store.savePosState("posvalidators", boundarySnapshotKey(epoch, boundaryBeacon), encoded);
+            }
+            // The shared row is a bootstrap/evidence fallback. It must describe
+            // THIS branch (the one being confirmed), not whatever losing sibling
+            // happened to write first: a G2 unwind deliberately keeps the shared
+            // row, so "write once" left it stale for the evidence path. The
+            // winner's writer refreshes it from chain state (second-review K6
+            // residual).
+            store.savePosState("posvalidators", "validators_" + epoch, encoded);
             return;
         }
         // Activation-delay aware: only validators whose activation epoch has been
@@ -524,25 +712,21 @@ public class SlotService {
         byte[] encoded = null;
         if (store.getPosState("posvalidators", "validators_" + epoch) == null) {
             List<StakeRecord> active = store.getActiveStakeDeposits(selectEpoch);
-            // Never freeze an EMPTY set: with no fallback the epoch two epochs
-            // later would have no proposer for any slot, no beacons would
-            // confirm, no new snapshot would be written — an unrecoverable halt.
             if (active.isEmpty()) {
                 return;
             }
-            StringBuilder sb = new StringBuilder();
-            for (StakeRecord v : active) {
-                if (sb.length() > 0) {
-                    sb.append(';');
-                }
-                sb.append(Utils.HEX.encode(v.getPubkey())).append(':').append(v.getAmount().longValue());
-            }
-            encoded = sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            encoded = encodeValidatorSnapshot(active);
             store.savePosState("posvalidators", "validators_" + epoch, encoded);
         } else {
             encoded = store.getPosState("posvalidators", "validators_" + epoch);
         }
-        if (gated && boundaryBeacon != null && encoded != null) {
+        // Only the pre-G2 key may be written from the legacy wall-domain
+        // derivation. If the gate is configured but this caller did not supply a
+        // boundary chain epoch, leave the boundary row to the reader's lazy
+        // chain-derived repair instead of mislabelling a wall-domain set as
+        // _chain.
+        if (gated && boundaryBeacon != null && encoded != null
+                && L0ConsensusFixGate.electionSnapshotEpoch() == L0ConsensusFixGate.NEVER_ACTIVATE) {
             String key = boundarySnapshotKey(epoch, boundaryBeacon);
             if (store.getPosState("posvalidators", key) == null) {
                 store.savePosState("posvalidators", key, encoded);
@@ -557,13 +741,46 @@ public class SlotService {
      */
     public static void deleteValidatorSnapshot(long epoch, Sha256Hash boundaryBeacon, BlockStoreInterface store)
             throws BlockStoreException {
-        if (epoch < 0 || !L0ConsensusFixGate.activeEpoch(epoch)) {
+        deleteValidatorSnapshot(epoch, boundaryBeacon, null, store);
+    }
+
+    /**
+     * K6 (2026-11-29 review): under the election-snapshot gate only the LOSING
+     * branch's boundary-keyed row is removed. The shared
+     * {@code validators_<epoch>} row is NOT deleted: it may have been written by
+     * the winning branch (or predate the gate), and the proposer/verifier read
+     * path prefers the winning branch's boundary-keyed row anyway. Deleting the
+     * shared row on a sibling unwind was the C7 property inversion the review
+     * flagged.
+     */
+    public static void deleteValidatorSnapshot(long epoch, Sha256Hash boundaryBeacon, Long boundaryChainEpoch,
+            BlockStoreInterface store) throws BlockStoreException {
+        // Match the WRITER's domain decision: the boundary at chain epoch E is
+        // keyed when its CONSUMER (E + 1) is G2-active. A pre-activation unwind
+        // therefore keeps the legacy behaviour (drop the shared row); a G2
+        // unwind drops only this branch's keyed row and keeps the shared row.
+        // A missing chain epoch while G2 is configured is treated as keyed —
+        // never delete the shared row on an ambiguous unwind.
+        boolean keyed = boundaryChainEpoch != null
+                ? chainScopedSnapshot(boundaryChainEpoch)
+                : L0ConsensusFixGate.electionSnapshotEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE;
+        if (epoch < 0 || (!keyed && !L0ConsensusFixGate.activeEpoch(epoch))) {
             return;
         }
         if (boundaryBeacon != null) {
-            store.deletePosState("posvalidators", boundarySnapshotKey(epoch, boundaryBeacon));
+            if (keyed) {
+                store.deletePosState("posvalidators", boundarySnapshotKey(epoch, boundaryBeacon));
+                // Drop the pre-G2 row as well. It is unreadable once the
+                // consumer is G2-active (the reader only asks for _chain), so
+                // this prevents a stale sibling row lingering.
+                store.deletePosState("posvalidators", legacyBoundarySnapshotKey(epoch, boundaryBeacon));
+            } else {
+                store.deletePosState("posvalidators", legacyBoundarySnapshotKey(epoch, boundaryBeacon));
+            }
         }
-        store.deletePosState("posvalidators", "validators_" + epoch);
+        if (!keyed) {
+            store.deletePosState("posvalidators", "validators_" + epoch);
+        }
     }
 
     /**
@@ -573,6 +790,23 @@ public class SlotService {
      */
     public static List<StakeRecord> getValidatorSnapshot(long epoch, Sha256Hash boundary,
             BlockStoreInterface store) {
+        return getValidatorSnapshot(epoch, boundary, store, SLOTS_PER_EPOCH_DEFAULT);
+    }
+
+    /**
+     * C7 + K6 follow-up: boundary-aware read.
+     *
+     * <p>
+     * Once the election-snapshot gate is configured the reader only trusts the
+     * {@code _chain} boundary row. If that row is missing (the boundary was
+     * confirmed before the gate was configured, or its writer has not run yet),
+     * the set is derived from the boundary beacon's OWN reward chainlength —
+     * the same chain epoch the writer would have used. It is never taken from
+     * the shared {@code validators_<epoch>} row, whose derivation domain is
+     * ambiguous and which may still hold a losing branch's set.
+     */
+    public static List<StakeRecord> getValidatorSnapshot(long epoch, Sha256Hash boundary,
+            BlockStoreInterface store, long slotsPerEpoch) {
         if (epoch < 0 || boundary == null) {
             return getValidatorSnapshot(epoch, store);
         }
@@ -581,10 +815,52 @@ public class SlotService {
             if (raw != null) {
                 return decodeSnapshot(raw);
             }
+            if (L0ConsensusFixGate.electionSnapshotEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE) {
+                List<StakeRecord> derived = deriveBoundarySnapshot(epoch, boundary, store, slotsPerEpoch);
+                if (derived != null) {
+                    return derived;
+                }
+            }
         } catch (Exception e) {
             // fall through to the epoch row
         }
         return getValidatorSnapshot(epoch, store);
+    }
+
+    /**
+     * Derives a boundary snapshot from the boundary beacon's chain position.
+     * Returns null when the beacon, its reward info, or the active set cannot
+     * be read — the caller must then fall back to the shared row (bootstrap).
+     */
+    private static List<StakeRecord> deriveBoundarySnapshot(long epoch, Sha256Hash boundary,
+            BlockStoreInterface store, long slotsPerEpoch) {
+        if (slotsPerEpoch <= 0) {
+            return null;
+        }
+        try {
+            Block beacon = store.get(boundary);
+            if (beacon == null || beacon.getTransactions() == null || beacon.getTransactions().isEmpty()) {
+                return null;
+            }
+            RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+            if (ri == null) {
+                return null;
+            }
+            long boundaryChainEpoch = ri.getChainlength() / slotsPerEpoch;
+            List<StakeRecord> active = store.getActiveStakeDeposits(boundaryChainEpoch);
+            if (active == null || active.isEmpty()) {
+                return null;
+            }
+            byte[] encoded = encodeValidatorSnapshot(active);
+            try {
+                store.savePosState("posvalidators", boundarySnapshotKey(epoch, boundary), encoded);
+            } catch (Exception ignored) {
+                // A read-only/replayed store can still answer from the derived list.
+            }
+            return active;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static List<StakeRecord> decodeSnapshot(byte[] raw) {
@@ -820,8 +1096,16 @@ public class SlotService {
 
         // The proposer index refers to the SELECTION SNAPSHOT list — looking it
         // up in the live set would pick the wrong validator (or fail) whenever
-        // the two differ.
-        List<StakeRecord> validators = selectionValidators(slot, store, slotsPerEpoch());
+        // the two differ. Resolve the ancestry anchor lazily from the confirmed
+        // tip already fetched above; with G2 unset this must not issue another
+        // getMaxConfirmedReward() query (sixth-review finding 5).
+        List<StakeRecord> validators = selectionValidators(slot, () -> {
+            try {
+                return tipReward != null ? store.get(tipReward.getBlockHash()) : null;
+            } catch (Exception e) {
+                return null;
+            }
+        }, store, slotsPerEpoch());
         StakeRecord proposer = validators.get((int) proposerIdx);
 
         // ONE fork-choice snapshot for the whole proposal: the GHOST root, its
@@ -1046,7 +1330,8 @@ public class SlotService {
                 // carry), not by the beacon's wall-clock slot epoch.
                 long voterEpoch = rewardVoterEpoch(beaconBlock, store, slotsPerEpoch());
                 for (Transaction rewardTx : epochRewardService.buildEpochRewardTransactions(
-                        epochFeePool, selectionValidators(slot, store, slotsPerEpoch()),
+                        epochFeePool,
+                        selectionValidators(slot, () -> confirmedTip(store), store, slotsPerEpoch()),
                         CasperService.votersForEpoch(voterEpoch, store, slotsPerEpoch()))) {
                     beaconBlock.addTransaction(rewardTx);
                 }
@@ -1097,7 +1382,7 @@ public class SlotService {
     }
 
     public void processEpoch(long epoch, BlockStoreInterface store) throws Exception {
-        casperService.finalizeCheckpoint(epoch, store);
+        reevaluateFinality(epoch, store);
 
         // Withdrawals are NOT processed here: bond release must happen at the
         // same chain position on every node, so it is driven by the confirm
@@ -1108,6 +1393,17 @@ public class SlotService {
         prunePosState(store);
 
         log.info("Epoch {} ({}) processed: finality updated", epoch, networkParameters.getChainId());
+    }
+
+    /**
+     * Re-evaluates finality for an already-completed epoch without re-running
+     * the prune sweep. Used by the F-11 retry loop: a vote included after its
+     * epoch's first tick must still be able to justify it. Idempotent and
+     * monotonic ({@code finalizeCheckpoint} never lowers a checkpoint), so the
+     * extra evaluations are safe.
+     */
+    public void reevaluateFinality(long epoch, BlockStoreInterface store) throws Exception {
+        casperService.finalizeCheckpoint(epoch, store);
     }
 
     /**
@@ -1156,6 +1452,13 @@ public class SlotService {
         pruneSlotKeys(store, "chainlen", "cl_", chainFloor);
         // casper: per-epoch checkpoints below the floor (genesis is retained).
         pruneEpochKeys(store, "casper", "ckpt_", chainFloor);
+        // withdraw: the recorded per-epoch release set (F-02) is a CHAIN epoch
+        // key and is only read by the confirm batch at/above finality.
+        pruneEpochKeys(store, net.bigtai.server.service.StakeService.WITHDRAW_SERVICE, "rel_", chainFloor);
+        // leak: the inactivity-leak application/owner/delta rows are CHAIN epoch
+        // keys. Once the epoch is below the finality floor it can no longer be
+        // reorged, so the revert record is dead weight.
+        pruneLeakKeys(store, chainFloor);
         // attestation: full signed attestations persisted per slot (chain-read).
         pruneAttestationKeys(store);
     }
@@ -1202,16 +1505,96 @@ public class SlotService {
     private void pruneEpochKeys(BlockStoreInterface store, String service, String prefix, long floor)
             throws Exception {
         for (String key : store.getPosStateKeysByServicePrefix(service, prefix)) {
-            if (!key.startsWith(prefix)) {
-                continue;
+            Long epoch = epochFromKey(prefix, key);
+            if (epoch != null && epoch < floor) {
+                store.deletePosState(service, key);
             }
-            try {
-                long epoch = Long.parseLong(key.substring(prefix.length()));
-                if (epoch < floor) {
-                    store.deletePosState(service, key);
+        }
+    }
+
+    /**
+     * Leading numeric epoch of an epoch-scoped pos_state key, or null when the
+     * key does not start with {@code prefix + digits}.
+     *
+     * <p>
+     * Boundary snapshots are {@code validators_<epoch>_<beacon>} (and
+     * {@code ..._chain} under G2), so the old "parse the whole suffix" rule left
+     * every one of them forever. Parsing the leading digits prunes both the
+     * shared and the boundary-keyed shapes with one rule.
+     */
+    static Long epochFromKey(String prefix, String key) {
+        if (prefix == null || key == null || !key.startsWith(prefix)) {
+            return null;
+        }
+        int end = prefix.length();
+        while (end < key.length() && Character.isDigit(key.charAt(end))) {
+            end++;
+        }
+        if (end == prefix.length()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(key.substring(prefix.length(), end));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Prunes the inactivity-leak side tables. {@code applied_epoch_<e>},
+     * {@code delta_<e>_<pubkey>}, {@code base_<e>} and {@code done_<e>_<pubkey>}
+     * carry the epoch in the key; {@code owner_<beacon>} carries it in the value
+     * (the epoch the beacon applied). A row is dropped only when its epoch is
+     * below the finality floor, i.e. it can never be reverted by a reorg again.
+     *
+     * <p>Fourth-review finding 2: {@code pending_<e>} is NEVER pruned. It is the
+     * only record that an application is still owed; deleting it once finality
+     * advanced past the epoch would silently skip the leak forever. The basis
+     * snapshot for an epoch with a pending marker is likewise retained, because a
+     * later retry must compute the same delta as the boundary-time application.
+     */
+    private void pruneLeakKeys(BlockStoreInterface store, long chainFloor) throws Exception {
+        for (String key : store.getPosStateKeysByServicePrefix(CasperService.LEAK_SERVICE, "")) {
+            Long epoch = epochFromKey("applied_epoch_", key);
+            if (epoch == null) {
+                epoch = epochFromKey("delta_", key);
+            }
+            if (epoch == null) {
+                epoch = epochFromKey("done_", key);
+            }
+            if (epoch == null) {
+                epoch = epochFromKey("fstate_", key);
+            }
+            if (epoch == null) {
+                epoch = epochFromKey("cover_", key);
+            }
+            if (epoch == null) {
+                epoch = epochFromKey("base_", key);
+                if (epoch != null
+                        && store.getPosState(CasperService.LEAK_SERVICE, "pending_" + epoch) != null) {
+                    continue; // still owed: its basis must survive until it applies
                 }
-            } catch (NumberFormatException ignored) {
-                // non-numeric key — leave it
+            }
+            if (epoch == null) {
+                epoch = epochFromKey("baseupto_", key);
+                if (epoch != null
+                        && store.getPosState(CasperService.LEAK_SERVICE, "pending_" + epoch) != null) {
+                    continue;
+                }
+            }
+            // `pending_` is deliberately NOT parsed here: never prune it.
+            if (epoch == null && key.startsWith("owner_")) {
+                byte[] value = store.getPosState(CasperService.LEAK_SERVICE, key);
+                if (value != null) {
+                    try {
+                        epoch = Long.parseLong(new String(value, java.nio.charset.StandardCharsets.UTF_8).trim());
+                    } catch (NumberFormatException ignored) {
+                        epoch = null;
+                    }
+                }
+            }
+            if (epoch != null && epoch < chainFloor) {
+                store.deletePosState(CasperService.LEAK_SERVICE, key);
             }
         }
     }

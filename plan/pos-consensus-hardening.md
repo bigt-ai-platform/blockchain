@@ -1,5 +1,21 @@
 # PoS Consensus Hardening Plan
 
+> **2026-11-29 review annotation.** Some "implemented" claims below do not match
+> the tree. See `plan/l0-consensus-review-2026-11-29.md` (W1 matrix):
+> the 2/3 threshold is non-strict (F-01), the inactivity leak has no live
+> caller (F-03), and churn/exit queue are per-call, not per-epoch (F-02).
+> Treat this plan as history, not as a status report.
+>
+> **Fix status (2026-11-29, second review).** Strict finality (F-01), per-epoch
+> withdrawals (F-02), the election-snapshot epoch domain and snapshot-key split
+> (F-04/F-06) and the peer-independent bootstrap window (F-05) are implemented
+> behind new default-off epoch gates. The leak (F-03/F-07) is wired under
+> `inactivityLeakEpoch` with the delta-based revert, but is **weight-only**: it
+> does not reduce the bonded output value. See "Implementation status" and
+> "Second review" in `plan/l0-consensus-review-2026-11-29.md`. The same
+> document's **Sixth review** records the canonical leak anchor/basis, the
+> equivocator drain, the ungated K8 bound and the lazy election anchor.
+
 Fix all identified deviations from Ethereum Gasper (Casper-FFG + LMD-GHOST) and
 the concrete consensus bugs. Source of truth for Ethereum semantics:
 ethereum.org Gasper / rewards-and-penalties docs and the consensus-specs.

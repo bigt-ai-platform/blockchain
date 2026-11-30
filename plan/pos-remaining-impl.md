@@ -1,5 +1,21 @@
 # PoS Hardening — Implementation Plan & Status
 
+> **2026-11-29 review correction.** The status table below is not all
+> implemented. The inactivity leak is not on the live confirm path (F-03); the
+> selection snapshot passes a wall-clock epoch into a chain-epoch active-set
+> query, bypassing the activation delay (F-04); and `processWithdrawals` applies
+> the churn cap per call rather than per epoch, so batch shape changes the store
+> (F-02). See `plan/l0-consensus-review-2026-11-29.md`.
+>
+> **Fix status (2026-11-29, second review).** F-01/F-02/F-04/F-05/F-06 are
+> fixed behind new default-off gates (`strictFinalityEpoch`,
+> `withdrawEpochEpoch`, `electionSnapshotEpoch`, `bootstrapWindowEpoch`).
+> F-03/F-07 are wired under `inactivityLeakEpoch` with the delta-based revert,
+> but the leak is **weight-only** (bonded output value is not reduced). See the
+> review's "Implementation status" and "Second review"; the **Sixth review**
+> records the canonical leak anchor/basis, equivocator drain, ungated K8 and
+> lazy election anchor.
+
 Status of the Ethereum-Gasper parity work, keyed to the findings in
 `plan/pos-consensus-hardening.md`. All consensus changes are `[BREAKING]`
 (fork-gated behind an activation epoch).

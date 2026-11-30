@@ -15,6 +15,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -42,6 +43,7 @@ import net.bigtai.server.service.SlashingService;
 import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.server.service.StoreService;
+import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.utils.Json;
 
 public class PoSTest extends AbstractIntegrationTest {
@@ -404,9 +406,13 @@ public class PoSTest extends AbstractIntegrationTest {
         long slot = slotService.getCurrentSlot();
         AttestationData att = new AttestationData();
         att.setSlot(slot);
-        att.setEpoch(slot / 32);
+        att.setEpoch(slot / networkParameters.getSlotsPerEpoch());
         att.setSourceEpoch(0);
-        att.setTargetEpoch(slot / 32);
+        // F-08: targetEpoch is a CHAIN epoch (what ValidatorDutyService signs);
+        // the far-future guard is chain-domain. `epoch` above stays the wall
+        // slot epoch the consistency check requires.
+        att.setTargetEpoch(SlotService.currentChainEpoch(store,
+                networkParameters.getSlotsPerEpoch()));
         att.setBeaconBlockHash(Sha256Hash.of("beacon1".getBytes()));
         att.setValidatorPubkey(validatorKey.getPubKey());
         signAttestation(validatorKey, att);
@@ -483,11 +489,18 @@ public class PoSTest extends AbstractIntegrationTest {
 
             // A valid attestation for the CURRENT slot must be accepted, not
             // rejected as far-future.
+            //
+            // F-08 (2026-11-29 review): targetEpoch is a CHAIN epoch (that is
+            // what ValidatorDutyService signs), so the far-future guard compares
+            // it against the chain epoch. The wall slot epoch remains the
+            // attestation's own `epoch` field above.
+            long chainTarget = SlotService.currentChainEpoch(store,
+                    networkParameters.getSlotsPerEpoch());
             AttestationData att = new AttestationData();
             att.setSlot(slot);
             att.setEpoch(epoch);
             att.setSourceEpoch(0);
-            att.setTargetEpoch(epoch);
+            att.setTargetEpoch(chainTarget);
             att.setBeaconBlockHash(Sha256Hash.of("beacon-short-slot".getBytes()));
             att.setValidatorPubkey(validatorKey.getPubKey());
             signAttestation(validatorKey, att);
@@ -510,7 +523,7 @@ public class PoSTest extends AbstractIntegrationTest {
             farFuture.setSlot(slot);
             farFuture.setEpoch(epoch);
             farFuture.setSourceEpoch(0);
-            farFuture.setTargetEpoch(epoch + 1000);
+            farFuture.setTargetEpoch(chainTarget + 1000);
             farFuture.setBeaconBlockHash(Sha256Hash.of("beacon-far-future".getBytes()));
             farFuture.setValidatorPubkey(validatorKey.getPubKey());
             signAttestation(validatorKey, farFuture);
@@ -1297,6 +1310,12 @@ public class PoSTest extends AbstractIntegrationTest {
                 "finality resumes after a skipped epoch");
     }
 
+    @AfterEach
+    public void clearConsensusGates() {
+        System.clearProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY);
+        System.clearProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY);
+    }
+
     @Test
     public void testRejectsMalformedVotes() throws Exception {
         registerValidator();
@@ -1653,6 +1672,8 @@ public class PoSTest extends AbstractIntegrationTest {
 
     @Test
     public void testInactivityLeakRestoresFinality() throws Exception {
+        // K3/K7: the leak is now behind the never-default G4 activation gate.
+        System.setProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY, "0");
         // REAL inactivity leak: when finality is stalled past the threshold,
         // validators that stopped voting have their ACTUAL bonded balance
         // reduced quadratically at the epoch boundary (chain-read voter set),
@@ -1708,9 +1729,14 @@ public class PoSTest extends AbstractIntegrationTest {
         // Descends from V so the confirmed tip is deterministic.
         Block b = Block.createBlock(networkParameters, v, v);
         b.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        // The leak's finality is derived from this beacon's reward ancestry, so
+        // it must sit ABOVE the epoch boundary it confirms (chainlength
+        // epoch*slots). A synthetic chainlength of 3 cannot anchor epoch
+        // `epoch` and the leak is (correctly) deferred.
+        long boundaryChainlength = (epoch + 1) * slotsPerEpoch;
         Transaction rtx = new Transaction(networkParameters);
         RewardInfo ri = new RewardInfo();
-        ri.setChainlength(3);
+        ri.setChainlength(boundaryChainlength);
         ri.setPrevRewardHash(v.getHash());
         ri.setBlocks(new java.util.HashSet<>());
         rtx.setData(ri.toByteArray());
@@ -1725,7 +1751,7 @@ public class PoSTest extends AbstractIntegrationTest {
         Transaction slotTx = slotDataTx(sd);
         b.addTransaction(slotTx);
         store.put(b);
-        store.insertReward(b.getHash(), v.getHash(), 3);
+        store.insertReward(b.getHash(), v.getHash(), boundaryChainlength);
         store.updateRewardConfirmed(b.getHash(), true);
 
         assertEquals(2, CasperService.votersForEpoch(epoch, store, networkParameters.getSlotsPerEpoch()).size(),

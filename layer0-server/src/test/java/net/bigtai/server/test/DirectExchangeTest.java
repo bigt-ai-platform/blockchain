@@ -19,6 +19,9 @@ import java.util.Random;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+
+import net.bigtai.server.config.ScheduleConfiguration;
 
 import net.bigtai.core.Address;
 import net.bigtai.core.Block;
@@ -51,6 +54,9 @@ import net.bigtai.wallet.Wallet;
 public class DirectExchangeTest extends AbstractIntegrationTest {
 
 	private static final Logger log = LoggerFactory.getLogger(DirectExchangeTest.class);
+
+	@Autowired
+	private ScheduleConfiguration scheduleConfiguration;
 
 	@Test
 	public void testBatchBlock() throws Exception {
@@ -100,7 +106,17 @@ public class DirectExchangeTest extends AbstractIntegrationTest {
 		block.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
 		block.addTransaction(transaction);
 		block.addTransaction(wallet.feeTransaction(null));
-		OkHttp3Util.post(contextRoot + ReqCmd.batchBlock.name(), block.bitcoinSerialize());
+		// M8: /batchBlock feeds exactly one consumer. This test drains the
+		// in-memory mempool (drainMempoolAndCreateBlock), so select the micro
+		// batcher for the wire post only; the L0 test context ships with both
+		// consumers off, which would queue a row instead.
+		boolean microBatchActive = scheduleConfiguration.isMicroBatch_active();
+		scheduleConfiguration.setMicroBatch_active(true);
+		try {
+			OkHttp3Util.post(contextRoot + ReqCmd.batchBlock.name(), block.bitcoinSerialize());
+		} finally {
+			scheduleConfiguration.setMicroBatch_active(microBatchActive);
+		}
 
 		Block predecessor2 = tipsService.getValidatedBlockPair(store).getLeft().getBlock();
 		Block savedBlock = drainMempoolAndCreateBlock(predecessor2, predecessor2);

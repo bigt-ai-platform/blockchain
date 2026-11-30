@@ -1,6 +1,7 @@
 package net.bigtai.server.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -276,8 +277,17 @@ public class AnchorRoundTripTest extends AbstractIntegrationTest {
         crosstangleBlock.addTransaction(anchorTx);
 
         OkHttp3Util.post(contextRoot + ReqCmd.batchBlock.name(), crosstangleBlock.bitcoinSerialize());
-        int batched = blockSaveService.batchBlocksFromMempool();
-        assertTrue(batched >= 1, "the anchor tx must be batched via the typed mempool queue");
+        // M8 routes /batchBlock to exactly ONE consumer. Drain whichever one the
+        // shared test context has active — the row batcher is the L0 default, the
+        // micro batcher is only on when a test selects it.
+        if (scheduleConfiguration.isMicroBatch_active()) {
+            assertTrue(blockSaveService.batchBlocksFromMempool() >= 1,
+                    "the anchor tx must be batched via the typed mempool queue");
+        } else {
+            assertFalse(store.getBatchBlockList().isEmpty(),
+                    "the anchor tx must be queued as a typed batch row");
+            blockSaveService.batchBlocks();
+        }
 
         AnchorRecord saved = store.getAnchorByChainIdAndHeight("L1", 1);
         assertNotNull(saved, "the anchor must be recorded on L0 after the wire path");
@@ -310,9 +320,14 @@ public class AnchorRoundTripTest extends AbstractIntegrationTest {
         OkHttp3Util.post(contextRoot + ReqCmd.batchBlock.name(), crosstangleBlock.bitcoinSerialize());
         // The batch path may reject synchronously (throw) or quarantine the bad
         // block asynchronously; both are fail-closed. The security invariant is
-        // that the invalid anchor is never recorded.
+        // that the invalid anchor is never recorded. Drain through whichever
+        // consumer /batchBlock queued to (M8: exactly one).
         try {
-            blockSaveService.batchBlocksFromMempool();
+            if (scheduleConfiguration.isMicroBatch_active()) {
+                blockSaveService.batchBlocksFromMempool();
+            } else {
+                blockSaveService.batchBlocks();
+            }
         } catch (Exception expected) {
             // fail-closed rejection
         }

@@ -29,6 +29,7 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -621,7 +622,6 @@ public class CasperService {
      * yet reached the boundary (the genesis checkpoint is the root of trust).
      */
     public Sha256Hash epochBoundaryHash(long epoch, BlockStoreInterface store) {
-        long boundaryChainlength = epoch * networkParameters.getSlotsPerEpoch();
         try {
             // CONSISTENCY: derive the boundary from the SAME confirmed tip the
             // target epoch is computed from (SlotService.currentChainEpoch reads
@@ -634,7 +634,27 @@ public class CasperService {
             if (tip == null) {
                 return null;
             }
-            if (tip.getChainLength() <= boundaryChainlength) {
+            return epochBoundaryHash(epoch, tip.getBlockHash(), tip.getChainLength(), store);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Chain-anchored variant: derive the boundary from an EXPLICIT reward-chain
+     * tip instead of this node's current confirmed head. The inactivity leak
+     * uses it to evaluate finality as of the confirming boundary beacon, so two
+     * nodes that confirm the same beacon derive the same checkpoint even when
+     * their local tips differ.
+     */
+    private Sha256Hash epochBoundaryHash(long epoch, Sha256Hash tipHash, long tipChainlength,
+            BlockStoreInterface store) {
+        long boundaryChainlength = epoch * networkParameters.getSlotsPerEpoch();
+        try {
+            if (tipHash == null) {
+                return null;
+            }
+            if (tipChainlength <= boundaryChainlength) {
                 // The chain has not yet reached this epoch's boundary: the
                 // highest confirmed position is the current floor, but for the
                 // target epoch the boundary is the confirmed beacon at exactly
@@ -646,7 +666,7 @@ public class CasperService {
                 // transient checkpoint is returned and no finality is attempted.
                 return null;
             }
-            Sha256Hash cursor = tip.getBlockHash();
+            Sha256Hash cursor = tipHash;
             java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
             while (cursor != null && visited.add(cursor)) {
                 Block b = store.get(cursor);
@@ -974,14 +994,27 @@ public class CasperService {
                     vkey, att.getSlot(), att.getEpoch());
             return;
         }
-        // The wall epoch uses the bounded clock-skew upper bound: a node whose
-        // clock is behind by up to maxClockSkewMs must not reject attestations
-        // for the REAL current epoch as "far future".
-        long wallEpoch = SlotService.epochAt(System.currentTimeMillis() + maxClockSkewMs(), slotIntervalMs,
-                networkParameters.getSlotsPerEpoch());
-        if (att.getTargetEpoch() > wallEpoch + 1) {
-            log.warn("Rejecting far-future attestation from pubkey={} slot={} (wall epoch {})",
-                    vkey, att.getSlot(), wallEpoch);
+        // F-08 (2026-11-29 review): compare the target against the CHAIN epoch,
+        // never the wall clock. `AttestationData.targetEpoch` is a chain epoch
+        // (`ValidatorDutyService` writes `currentChainEpoch`), while the wall
+        // epoch is millions of epochs higher — the old comparison could never
+        // fire, so a validator could persist arbitrary future target epochs in
+        // `casper/evotes_<pubkey>`. The bound is deliberately generous (the
+        // inactivity window): a node whose chain epoch lags the signer's must
+        // still accept and store a legitimate vote, while a +1000 bogus target
+        // is rejected.
+        //
+        // K8 (sixth review): the chain-domain bound and the persisted
+        // `evotes_` ceiling are NODE-LOCAL hardening, not a consensus change, so
+        // they must not wait for the G5 bootstrap-window activation. Leaving
+        // them gated made the shipped default looser than HEAD: an active
+        // validator could persist an unbounded future target epoch. The bound is
+        // deliberately generous (the inactivity/attestation window), so a
+        // receiver that legitimately lags the signer still accepts live votes.
+        long chainEpoch = SlotService.currentChainEpoch(store, networkParameters.getSlotsPerEpoch());
+        if (isFarFutureTarget(att.getTargetEpoch(), chainEpoch)) {
+            log.warn("Rejecting far-future attestation from pubkey={} slot={} targetEpoch={} chainEpoch={}",
+                    vkey, att.getSlot(), att.getTargetEpoch(), chainEpoch);
             return;
         }
 
@@ -1080,7 +1113,7 @@ public class CasperService {
         if (att.getBeaconBlockHash() != null) {
             store.savePosState("casper", "beacon_" + vkey, att.getBeaconBlockHash().getBytes());
         }
-        persistEpochVotes(vkey, store);
+        persistEpochVotes(vkey, chainEpoch, store);
         persistFullAttestation(att, store);
 
         // Kafka is the reliable vote transport (the gossip HTTP path proved
@@ -1093,17 +1126,29 @@ public class CasperService {
         }
     }
 
-    /** Persists the validator's per-epoch vote window (epochs below the finality floor are dropped). */
-    private void persistEpochVotes(String vkey, BlockStoreInterface store) {
+    /**
+     * Persists the validator's per-epoch vote window (epochs below the finality
+     * floor and above the chain-epoch bound are dropped).
+     *
+     * <p>K8 (sixth review): the upper bound is unconditional. It used to be
+     * applied only after G5 activation, which left the shipped default able to
+     * persist unbounded future targets in {@code casper/evotes_<pubkey>} (and in
+     * the in-memory maps). The bound is chain-derived
+     * ({@code currentChainEpoch + FAR_FUTURE_TARGET_SLACK_EPOCHS}), not
+     * wall-clock, and is wide enough that a receiver lagging by the whole
+     * inactivity/attestation window still retains a peer's live vote.
+     */
+    void persistEpochVotes(String vkey, long currentChainEpoch, BlockStoreInterface store) {
         try {
             Checkpoint fin = getLastFinalizedCheckpoint(store);
             long floor = fin != null ? fin.epoch - 1 : 0;
+            long ceiling = currentChainEpoch + FAR_FUTURE_TARGET_SLACK_EPOCHS;
             ConcurrentHashMap<Long, Sha256Hash> tgts = epochVoteTargets.get(vkey);
             ConcurrentHashMap<Long, Sha256Hash> srcs = epochVoteSources.get(vkey);
             StringBuilder sb = new StringBuilder();
             if (tgts != null) {
                 for (Map.Entry<Long, Sha256Hash> en : tgts.entrySet()) {
-                    if (en.getKey() < floor) {
+                    if (en.getKey() < floor || en.getKey() > ceiling) {
                         continue;
                     }
                     Sha256Hash src = srcs != null ? srcs.get(en.getKey()) : null;
@@ -1138,11 +1183,15 @@ public class CasperService {
      */
     private void pruneStaleEpochVotes(long currentEpoch, BlockStoreInterface store) {
         long floor = currentEpoch - INACTIVITY_WINDOW_EPOCHS - 1;
+        // K8 (sixth review): bound the in-memory maps ABOVE too. The receive
+        // path now rejects a far-future target, but an entry admitted before this
+        // node caught up (or restored from an older build) must not live forever.
+        long ceiling = currentEpoch + FAR_FUTURE_TARGET_SLACK_EPOCHS;
         for (ConcurrentHashMap<Long, Sha256Hash> m : epochVoteTargets.values()) {
-            m.keySet().removeIf(e -> e < floor);
+            m.keySet().removeIf(e -> e < floor || e > ceiling);
         }
         for (ConcurrentHashMap<Long, Sha256Hash> m : epochVoteSources.values()) {
-            m.keySet().removeIf(e -> e < floor);
+            m.keySet().removeIf(e -> e < floor || e > ceiling);
         }
         pruneEquivocationState(floor, store);
     }
@@ -1529,8 +1578,59 @@ public class CasperService {
      * view, so every node that applied the same chain derives the identical
      * threshold and cannot disagree on justification.
      */
-    private BigInteger justificationThreshold(BigInteger totalStake) {
-        return totalStake.multiply(BigInteger.valueOf(2)).divide(BigInteger.valueOf(3));
+    private static final BigInteger TWO = BigInteger.valueOf(2);
+    private static final BigInteger THREE = BigInteger.valueOf(3);
+
+    /**
+     * The strict Casper rule is {@code voted * 3 > total * 2} — MORE than two
+     * thirds. The legacy rule is {@code voted >= floor(2T/3)}, which accepts
+     * exactly 2/3 and rounds the bar down for most totals; it is preserved
+     * verbatim until {@link L0ConsensusFixGate#strictFinalityActive(long)} is
+     * enabled for the epoch, so a replay of pre-activation history produces the
+     * same checkpoints.
+     */
+    static boolean isSupermajority(BigInteger votedStake, BigInteger totalStake, boolean strict) {
+        if (votedStake == null || totalStake == null || totalStake.signum() <= 0) {
+            return false;
+        }
+        if (strict) {
+            return votedStake.multiply(THREE).compareTo(totalStake.multiply(TWO)) > 0;
+        }
+        return votedStake.compareTo(totalStake.multiply(TWO).divide(THREE)) >= 0;
+    }
+
+    /**
+     * How far ahead of this node's chain epoch an attestation target may be
+     * before it is treated as malformed. Chain epochs advance with confirmed
+     * reward chainlength, so a lagging receiver can legitimately see votes a few
+     * epochs ahead; the leak window is the widest span any live checkpoint can
+     * still consume, which makes it a safe, chain-derived bound. Using the
+     * attestation lookback means a receiver up to ten chain epochs behind still
+     * accepts (and stores) a vote it will be able to evaluate after catching up.
+     */
+    static final long FAR_FUTURE_TARGET_SLACK_EPOCHS =
+            Math.max(INACTIVITY_WINDOW_EPOCHS, ATTESTATION_LOOKBACK_EPOCHS);
+
+    /**
+     * True when {@code targetEpoch} is beyond any epoch this chain can reach.
+     *
+     * <p>K8 (sixth review): this is node-local hardening and is enforced
+     * UNCONDITIONALLY, not as part of the G5 bootstrap-window activation.
+     * {@code FAR_FUTURE_TARGET_SLACK_EPOCHS} is at least the inactivity/
+     * attestation window, so a node that legitimately lags the signer by that
+     * whole span still accepts and stores the vote; only an absurd target (e.g.
+     * chain epoch + 1000) is rejected. Gating it on G5 made the shipped default
+     * looser than HEAD and left the {@code evotes_} row unbounded.
+     */
+    static boolean isFarFutureTarget(long targetEpoch, long chainEpoch) {
+        return chainEpoch >= 0
+                && targetEpoch > chainEpoch + FAR_FUTURE_TARGET_SLACK_EPOCHS;
+    }
+
+    /** The stake a checkpoint must reach at least (display + logging). */
+    private BigInteger justificationThreshold(BigInteger totalStake, boolean strict) {
+        BigInteger floor = totalStake.multiply(TWO).divide(THREE);
+        return strict ? floor.add(BigInteger.ONE) : floor;
     }
 
     /**
@@ -1581,33 +1681,136 @@ public class CasperService {
     }
 
     /**
-     * REAL inactivity leak: when finality is stalled past the threshold, each
-     * active validator that did NOT attest the just-ended epoch has its ACTUAL
-     * bonded balance reduced quadratically (stake.amount * 64 / (64 + delay^2)),
+     * Inactivity leak: when finality is stalled past the threshold, each active
+     * validator that did NOT attest the just-ended epoch has its recorded
+     * consensus stake reduced quadratically (stake.amount * 64 / (64 + delay^2)),
      * applied deterministically at the epoch boundary (the first beacon of the
-     * following epoch confirms). This is a real balance bleed — not a virtual
-     * denominator drain — so leaked validators' weight, rewards and withdrawn
-     * bond all shrink. Reorg-aware: the reductions are keyed to the boundary
-     * beacon and reverted by {@link #revertInactivityLeak} on unconfirm.
+     * following epoch confirms). Reorg-aware: the reductions are keyed to the
+     * boundary beacon/epoch and reverted by {@link #revertInactivityLeak} on
+     * unconfirm.
+     *
+     * <p>
+     * <b>Value semantics (2026-11-29 second review).</b> This leak is
+     * <i>weight-only</i>: it reduces the recorded stake that selection, votes
+     * and rewards read, but it does NOT burn or reduce the bonded UTXO. A
+     * leaked validator therefore still withdraws its original bonded output at
+     * exit. Making the leak value-real (burn the bonded outputs and mint the
+     * reduced value) is a separate economic change and is deliberately NOT
+     * claimed here; G4 must not be enabled until that decision is made. This
+     * keeps the current, already-shipped semantics honest instead of promising a
+     * payout reduction the code does not perform.
      *
      * <p>The voter set is the deterministic chain-read set.
      */
     public void applyInactivityLeak(long epoch, Block boundaryBeacon, BlockStoreInterface store) {
-        if (boundaryBeacon == null) {
+        if (boundaryBeacon == null || !L0ConsensusFixGate.inactivityLeakActive(epoch)) {
             return;
         }
+        // Sixth-review finding 1: the leak must be anchored to the epoch's
+        // CANONICAL crossing beacon, never to "whichever beacon this confirm
+        // batch happened to contain". A beacon at the start of the following
+        // epoch and one at its end both map to the same leak epoch but see
+        // different attestation sets; anchoring at the canonical boundary makes
+        // the included view (and therefore the delay and the leaked amount) a
+        // pure function of the chain. Every caller is normalized here, including
+        // the pending-drain retry, so a deferred epoch cannot be re-anchored to a
+        // later block.
+        Block anchor = canonicalLeakBoundary(epoch, boundaryBeacon, store);
+        if (anchor != null) {
+            boundaryBeacon = anchor;
+        }
         try {
-            // Idempotent: this boundary beacon has already applied its leak.
-            String appliedKey = "applied_" + boundaryBeacon.getHashAsString();
+            // Record ownership for EVERY beacon that confirms this epoch BEFORE
+            // the applied check: a revert must be able to tell whether another
+            // still-confirmed beacon of the same epoch owns the application
+            // (second-review K3 residual). The first beacon still does the work;
+            // later siblings only add an alias.
+            String ownerKey = "owner_" + boundaryBeacon.getHashAsString();
+            store.savePosState(LEAK_SERVICE, ownerKey,
+                    String.valueOf(epoch).getBytes(StandardCharsets.UTF_8));
+            // Idempotent PER EPOCH, not per confirming beacon: several beacons of
+            // the same chain epoch can be confirmed in different batch shapes, and
+            // the leak must still apply exactly once.
+            String appliedKey = "applied_epoch_" + epoch;
             if (store.getPosState(LEAK_SERVICE, appliedKey) != null) {
+                store.deletePosState(LEAK_SERVICE, "pending_" + epoch);
+                deleteLeakBasis(epoch, boundaryBeacon, store);
                 return;
             }
-            Set<String> voters = votersForEpoch(epoch, store, networkParameters.getSlotsPerEpoch());
-            Checkpoint fin = getLastFinalizedCheckpoint(store);
-            long delay = fin != null ? epoch - fin.epoch : 0;
             long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+            // Per-epoch basis snapshot (fourth-review finding 2). The leak delta
+            // must be a function of the stake as of THIS epoch boundary, not of
+            // whatever the mutable aggregate happens to look like when a deferred
+            // epoch is finally applied. Capture the basis before any deferral, so
+            // a retry computes the same delta even after intervening top-ups or
+            // slashes, and apply it as a DELTA to the current amount (never as an
+            // absolute value) so those intervening transitions survive.
+            List<StakeRecord> active = store.getActiveStakeDeposits(epoch);
+            if (active == null) {
+                active = new ArrayList<>();
+            }
+            Map<String, BigInteger> basis = readLeakBasis(epoch, boundaryBeacon, store);
+            Block basisAnchor = boundaryBeacon;
+            if (basis == null) {
+                // A deferred application recorded its basis under the beacon it
+                // saw at deferral time, which may precede the canonical crossing
+                // beacon resolved on retry. Reuse that snapshot only when it is
+                // still on the winning ancestry; a losing sibling's snapshot is
+                // discarded and recomputed from this branch.
+                Block pendingAnchor = pendingLeakAnchor(epoch, store);
+                if (pendingAnchor != null
+                        && !pendingAnchor.getHash().equals(boundaryBeacon.getHash())
+                        && onBoundaryAncestry(boundaryBeacon, pendingAnchor.getHash(), store)) {
+                    basis = readLeakBasis(epoch, pendingAnchor, store);
+                    if (basis != null) {
+                        basisAnchor = pendingAnchor;
+                    }
+                }
+            }
+            if (basis == null) {
+                basis = new HashMap<>();
+                for (StakeRecord v : active) {
+                    basis.put(Utils.HEX.encode(v.getPubkey()), v.getAmount());
+                }
+                persistLeakBasis(epoch, boundaryBeacon, basis, store);
+            } else {
+                // A prior leak epoch may have been applied AFTER this basis was
+                // captured (consecutive deferred epochs). The basis then still
+                // contains that prior leak's weight; subtract its recorded delta
+                // so this epoch is computed on the same post-prior-leak amount a
+                // live, in-order node used.
+                applyLaterLeakDeltasToBasis(epoch, basisAnchor, basis, store);
+            }
+            // Deterministic chain view: the shipped leak read
+            // getLastFinalizedCheckpoint(), i.e. the per-process checkpoint map
+            // advanced by the slot tick. A tick that was one or two epochs behind
+            // (or a fresh store replaying history) therefore computed a DIFFERENT
+            // delay than its peers, and applied_epoch_ froze that divergence.
+            // Evaluate finality from the CONFIRMING BEACON'S ancestry instead:
+            // every node that confirms the same beacon derives the same delay.
+            Map<String, AttestationData> included = includedAttestationsFrom(
+                    boundaryBeacon.getHash(), store, slotsPerEpoch);
+            LeakFinality finality = leakFinality(epoch, boundaryBeacon, included, store);
+            if (finality == null) {
+                // Finality is not yet a chain fact at this beacon (a boundary we
+                // cannot derive, or a store that has not replayed far enough).
+                // DEFER: do not write applied_epoch_, or the epoch could never be
+                // re-evaluated once finality becomes known. A later confirm batch
+                // retries through the pending drain. The basis is preserved so the
+                // later application is identical to one made at the boundary.
+                store.savePosState(LEAK_SERVICE, "pending_" + epoch,
+                        boundaryBeacon.getHash().getBytes());
+                log.debug("Inactivity leak for epoch {} deferred: finality is not a chain fact yet", epoch);
+                return;
+            }
+            Set<String> voters = votersForEpoch(epoch, included,
+                    chainEquivocators(included).get(epoch));
+            long delay = epoch - finality.finalizedEpoch;
             if (delay <= inactivityPenaltyThresholdEpochs(slotsPerEpoch)) {
                 store.savePosState(LEAK_SERVICE, appliedKey, new byte[] { 1 });
+                store.deletePosState(LEAK_SERVICE, "pending_" + epoch);
+                deleteLeakBasis(epoch, boundaryBeacon, store);
+                deleteLeakBasis(epoch, basisAnchor, store);
                 return; // no leak while finality is healthy
             }
             // Normalize the delay to canonical 32-slot epochs so the quadratic
@@ -1615,78 +1818,990 @@ public class CasperService {
             // delay^2 would drain 4× faster per wall-minute at 8-slot epochs).
             long delayCanonical = delay * slotsPerEpoch / CANONICAL_SLOTS_PER_EPOCH;
             long div = INACTIVITY_LEAK_DIVISOR + delayCanonical * delayCanonical;
-            for (StakeRecord v : store.getActiveStakeDeposits(epoch)) {
-                if (voters.contains(Utils.HEX.encode(v.getPubkey()))) {
+            // Iterate the EPOCH-BOUNDARY set (basis), not the current active set:
+            // a validator slashed or exited after the boundary must still receive
+            // that epoch's leak, applied as a delta to its current row, exactly as
+            // a node that applied the leak at the boundary would have done.
+            for (Map.Entry<String, BigInteger> entry : basis.entrySet()) {
+                String pubkeyHex = entry.getKey();
+                if (voters.contains(pubkeyHex)) {
                     continue;
                 }
-                // Record the pre-leak balance for reorg revert, then reduce it.
-                store.savePosState(LEAK_SERVICE,
-                        "pre_" + boundaryBeacon.getHashAsString() + "_" + Utils.HEX.encode(v.getPubkey()),
-                        v.getAmount().toByteArray());
-                BigInteger reduced = v.getAmount()
+                BigInteger pre = entry.getValue();
+                if (pre == null || pre.signum() <= 0) {
+                    continue;
+                }
+                byte[] pubkey;
+                try {
+                    pubkey = Utils.HEX.decode(pubkeyHex);
+                } catch (Exception ignore) {
+                    continue;
+                }
+                StakeRecord v = store.getStakeDeposit(pubkey);
+                if (v == null) {
+                    continue; // withdrawn: the row (and the weight) is already gone
+                }
+                String deltaKey = "delta_" + epoch + "_" + pubkeyHex;
+                String doneKey = "done_" + epoch + "_" + pubkeyHex;
+                byte[] previous = store.getPosState(LEAK_SERVICE, deltaKey);
+                if (previous != null) {
+                    // A retry after a crash between the intent record and the
+                    // amount update. Recover exactly once; see
+                    // recoverLeakRow for why an ambiguous current value is left
+                    // alone rather than guessed.
+                    recoverLeakRow(v, previous, doneKey, store);
+                    continue;
+                }
+                BigInteger reduced = pre
                         .multiply(BigInteger.valueOf(INACTIVITY_LEAK_DIVISOR))
                         .divide(BigInteger.valueOf(div));
-                if (reduced.compareTo(v.getAmount()) >= 0) {
+                BigInteger delta = pre.subtract(reduced);
+                if (delta.signum() <= 0) {
                     continue; // no reduction — nothing to record
                 }
-                store.updateStakeDepositAmount(v.getPubkey(), reduced.longValue(),
+                // Subtract the boundary-basis delta from the CURRENT amount, so a
+                // top-up or slash applied after the boundary survives and the
+                // final value equals an in-order application (finding 2).
+                BigInteger current = v.getAmount();
+                BigInteger newAmount = current.subtract(delta);
+                if (newAmount.signum() < 0) {
+                    newAmount = BigInteger.ZERO;
+                }
+                // The amount actually deducted can be SMALLER than the nominal
+                // delta when the current row is below it (a deferred leak whose
+                // basis predates an intervening slash). Record that applied
+                // reduction, not the nominal delta: the revert credits exactly
+                // what was taken, so it cannot mint weight the in-order node
+                // never held (seventh-review K7 residual).
+                BigInteger applied = current.subtract(newAmount);
+                // Record the EXACT PRE/REDUCED/APPLIED before touching the
+                // amount, never the absolute pre-value alone. A top-up or a slash
+                // that lands between apply and revert must survive the revert;
+                // adding the applied reduction back preserves both.
+                store.savePosState(LEAK_SERVICE, deltaKey,
+                        encodeLeakRecord(pre, newAmount, applied));
+                store.updateStakeDepositAmount(v.getPubkey(), newAmount.longValue(),
                         v.getBlockHash(), v.getTxHash(), v.getActivatedEpoch());
-                log.info("Inactivity leak: epoch={} reduced stake of {} {} -> {}",
-                        epoch, Utils.HEX.encode(v.getPubkey()), v.getAmount(), reduced);
+                store.savePosState(LEAK_SERVICE, doneKey, new byte[] { 1 });
+                log.info("Inactivity leak: epoch={} reduced stake of {} {} -> {} (applied {})",
+                        epoch, pubkeyHex, current, newAmount, applied);
             }
             store.savePosState(LEAK_SERVICE, appliedKey, new byte[] { 1 });
+            store.deletePosState(LEAK_SERVICE, "pending_" + epoch);
+            deleteLeakBasis(epoch, boundaryBeacon, store);
+            deleteLeakBasis(epoch, basisAnchor, store);
         } catch (Exception e) {
             log.debug("Inactivity leak application failed for epoch {} beacon {}: {}",
                     epoch, boundaryBeacon.getHashAsString(), e.getMessage());
         }
     }
 
+    /** Boundary-keyed pre-leak basis, so sibling boundaries cannot clobber each other. */
+    static String leakBasisKey(long epoch, Block boundary) {
+        return "base_" + epoch + "_" + boundary.getHashAsString();
+    }
+
+    /** Boundary-keyed "leaks already applied when the basis was captured" marker. */
+    static String leakBasisUptoKey(long epoch, Block boundary) {
+        return "baseupto_" + epoch + "_" + boundary.getHashAsString();
+    }
+
+    /** Deletes one boundary's basis pair (and is a no-op for a null boundary). */
+    private static void deleteLeakBasis(long epoch, Block boundary, BlockStoreInterface store)
+            throws Exception {
+        if (boundary == null) {
+            return;
+        }
+        store.deletePosState(LEAK_SERVICE, leakBasisKey(epoch, boundary));
+        store.deletePosState(LEAK_SERVICE, leakBasisUptoKey(epoch, boundary));
+    }
+
+    /** The beacon recorded for a deferred epoch, or null when none is pending. */
+    private Block pendingLeakAnchor(long epoch, BlockStoreInterface store) {
+        try {
+            byte[] raw = store.getPosState(LEAK_SERVICE, "pending_" + epoch);
+            if (raw == null || raw.length == 0) {
+                return null;
+            }
+            return store.get(Sha256Hash.wrap(raw));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Reads the per-boundary pre-leak basis snapshot, or null when none is recorded. */
+    private Map<String, BigInteger> readLeakBasis(long epoch, Block boundary, BlockStoreInterface store)
+            throws Exception {
+        byte[] raw = store.getPosState(LEAK_SERVICE, leakBasisKey(epoch, boundary));
+        if (raw == null || raw.length == 0) {
+            return null;
+        }
+        Map<String, BigInteger> out = new HashMap<>();
+        for (String part : new String(raw, StandardCharsets.UTF_8).split(";")) {
+            int eq = part.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            try {
+                out.put(part.substring(0, eq), new BigInteger(part.substring(eq + 1)));
+            } catch (NumberFormatException ignore) {
+                // skip malformed entry
+            }
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    /**
+     * Persists the stake amount of every active validator as of the epoch
+     * boundary. Sorted by pubkey so the row is byte-identical on every node
+     * (the map iteration order of a {@link HashMap} is not an ordering).
+     *
+     * <p>Also records {@code baseupto_<epoch>}: the highest leak epoch already
+     * applied when the basis was captured. A later application subtracts only
+     * the deltas recorded ABOVE that mark, so a prior leak applied after the
+     * capture is not counted twice and a prior leak already reflected in the
+     * basis is not subtracted again.
+     */
+    private void persistLeakBasis(long epoch, Block boundary, Map<String, BigInteger> basis,
+            BlockStoreInterface store) {
+        try {
+            List<String> keys = new ArrayList<>(basis.keySet());
+            java.util.Collections.sort(keys);
+            StringBuilder sb = new StringBuilder();
+            for (String key : keys) {
+                sb.append(key).append('=').append(basis.get(key)).append(';');
+            }
+            store.savePosState(LEAK_SERVICE, leakBasisKey(epoch, boundary),
+                    sb.toString().getBytes(StandardCharsets.UTF_8));
+            try {
+                long upto = highestAppliedLeakBelow(epoch, store);
+                store.savePosState(LEAK_SERVICE, leakBasisUptoKey(epoch, boundary),
+                        String.valueOf(upto).getBytes(StandardCharsets.UTF_8));
+            } catch (Exception unsupported) {
+                // A store that cannot enumerate keys leaves baseupto_ absent:
+                // the adjustment is skipped, exactly the legacy behaviour.
+            }
+        } catch (Exception e) {
+            log.debug("Failed to persist inactivity-leak basis for epoch {}", epoch, e);
+        }
+    }
+
+    /**
+     * Subtracts the deltas of leak epochs in {@code (baseupto_<epoch>, epoch)}
+     * that have since been applied, turning a captured basis into the
+     * post-prior-leak amount. The range is exactly the set of leaks that were
+     * still outstanding when the basis was written.
+     */
+    private void applyLaterLeakDeltasToBasis(long epoch, Block boundary, Map<String, BigInteger> basis,
+            BlockStoreInterface store) {
+        try {
+            byte[] raw = store.getPosState(LEAK_SERVICE, leakBasisUptoKey(epoch, boundary));
+            if (raw == null) {
+                return; // legacy basis: assume it already reflects prior leaks
+            }
+            long from = Long.parseLong(new String(raw, StandardCharsets.UTF_8).trim());
+            for (long e = from + 1; e < epoch; e++) {
+                if (store.getPosState(LEAK_SERVICE, "applied_epoch_" + e) == null) {
+                    continue;
+                }
+                for (Map.Entry<String, BigInteger> entry : basis.entrySet()) {
+                    byte[] deltaRaw = store.getPosState(LEAK_SERVICE,
+                            "delta_" + e + "_" + entry.getKey());
+                    if (deltaRaw == null) {
+                        continue;
+                    }
+                    BigInteger[] record = decodeLeakRecord(deltaRaw);
+                    if (record != null && record[2].signum() > 0) {
+                        entry.setValue(entry.getValue().subtract(record[2]));
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Could not adjust the leak basis for epoch {}: {}", epoch, e.getMessage());
+        }
+    }
+
+    /** Highest {@code applied_epoch_<e>} below {@code epoch}, or -1. */
+    private static long highestAppliedLeakBelow(long epoch, BlockStoreInterface store) throws Exception {
+        long best = -1;
+        for (String key : store.getPosStateKeysByServicePrefix(LEAK_SERVICE, "applied_epoch_")) {
+            if (!key.startsWith("applied_epoch_")) {
+                continue;
+            }
+            try {
+                long e = Long.parseLong(key.substring("applied_epoch_".length()));
+                if (e < epoch && e > best) {
+                    best = e;
+                }
+            } catch (NumberFormatException ignore) {
+                // skip malformed key
+            }
+        }
+        return best;
+    }
+
+    /** Chain-anchored finality state used only by the inactivity leak. */
+    private static final class LeakFinality {
+        final long finalizedEpoch;
+        final boolean justified;
+        final boolean finalized;
+        final Sha256Hash blockHash;
+
+        LeakFinality(long finalizedEpoch, boolean justified, boolean finalized, Sha256Hash blockHash) {
+            this.finalizedEpoch = finalizedEpoch;
+            this.justified = justified;
+            this.finalized = finalized;
+            this.blockHash = blockHash;
+        }
+    }
+
+    /**
+     * The canonical boundary beacon for {@code leakEpoch}'s application: the
+     * FIRST reward-chain beacon at/below the boundary chainlength
+     * {@code (leakEpoch + 1) * slotsPerEpoch}, derived from {@code reference}'s
+     * ancestry.
+     *
+     * <p>Sixth-review finding 1: a leak epoch used to be evaluated at an
+     * arbitrary beacon of the following epoch chosen by the confirm batch (and
+     * even by {@code HashSet} order), so a late vote embedded after the crossing
+     * beacon changed one node's delay but not another's. Walking back to the
+     * canonical crossing beacon makes the included-attestation view, the FFG
+     * replay and the applied amount identical on every node that confirms the
+     * same chain. When the reference has not crossed the boundary yet (or its
+     * reward row is unreadable), the reference is returned so the caller can
+     * still defer rather than guess.
+     */
+    Block canonicalLeakBoundary(long leakEpoch, Block reference, BlockStoreInterface store) {
+        if (reference == null || store == null || networkParameters == null) {
+            return reference;
+        }
+        long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+        if (slotsPerEpoch <= 0) {
+            return reference;
+        }
+        long referenceChainlength = chainlengthOfBlock(reference, store);
+        if (referenceChainlength < 0) {
+            return reference;
+        }
+        Sha256Hash hash = epochBoundaryHash(leakEpoch + 1, reference.getHash(),
+                referenceChainlength, store);
+        if (hash == null) {
+            return reference;
+        }
+        try {
+            Block canonical = store.get(hash);
+            return canonical != null ? canonical : reference;
+        } catch (Exception e) {
+            return reference;
+        }
+    }
+
+    /**
+     * The inactivity leak's finality as of {@code boundaryBeacon}'s reward
+     * ancestry, or {@code null} when it cannot be derived yet.
+     *
+     * <p>This is deliberately NOT {@link #getLastFinalizedCheckpoint(BlockStoreInterface)}:
+     * that map is per-process and advances on the slot tick, so a node whose
+     * tick is one or two epochs behind (or a fresh store replaying history)
+     * would compute a different delay for the same chain and freeze it in
+     * {@code applied_epoch_}. Finality is a deterministic function of the
+     * confirmed reward chain, so this method replays the FFG rules against the
+     * chain view rooted at the confirming beacon. It is persisted as
+     * {@code leak/fstate_<epoch>} so replay is incremental and a later batch
+     * reaches the same answer instead of re-deriving node-local state.
+     */
+    private LeakFinality leakFinality(long epoch, Block boundaryBeacon,
+            Map<String, AttestationData> included, BlockStoreInterface store) {
+        if (epoch < 0 || boundaryBeacon == null || store == null) {
+            return null;
+        }
+        try {
+            long boundaryChainlength = chainlengthOfBlock(boundaryBeacon, store);
+            if (boundaryChainlength < 0) {
+                return null;
+            }
+            if (epoch == 0) {
+                Sha256Hash genesis = epochBoundaryHash(0, boundaryBeacon.getHash(), boundaryChainlength, store);
+                if (genesis == null) {
+                    return null;
+                }
+                LeakFinality state = new LeakFinality(0, true, true, genesis);
+                persistLeakFinality(0, state, store);
+                return state;
+            }
+            // Fast path: the previous boundary's chain-anchored state. Validated
+            // against THIS beacon's ancestry so a reorg cannot reuse a dead
+            // branch's state.
+            LeakFinality state = readLeakFinality(epoch - 1, boundaryBeacon, store);
+            long startEpoch;
+            if (state != null) {
+                startEpoch = epoch - 1;
+            } else {
+                // First evaluation after activation: seed from the highest
+                // PERSISTED finalized checkpoint that is on this beacon's
+                // ancestry. A persisted checkpoint is a chain fact, not
+                // node-local tick progress (fourth-review finding 1); the
+                // remaining epochs inside the vote window are re-derived.
+                Checkpoint finalized = highestFinalizedAncestor(epoch - 1, boundaryBeacon, store);
+                Checkpoint justified = highestJustifiedAncestor(epoch - 1, boundaryBeacon, store);
+                long seedEpoch = finalized != null ? finalized.epoch : 0;
+                long seedFinalizedEpoch = seedEpoch;
+                // Without an incremental chain-anchored state, only epochs inside
+                // the vote lookback can be re-derived from votes. A store with no
+                // persisted checkpoint (or one far behind the boundary) must
+                // DEFER rather than assume finality never advanced and leak the
+                // whole history. A node replaying with G4 already active has
+                // fstate_<epoch-1> and never takes this branch. A fresh store
+                // that later persists the checkpoint retries the deferred epoch
+                // (leak/pending_<epoch>) and then derives the SAME answer as its
+                // peers — the deferral is transient, never a frozen split.
+                if (epoch - seedEpoch > ATTESTATION_LOOKBACK_EPOCHS) {
+                    return null;
+                }
+                if (justified != null && justified.epoch > seedEpoch) {
+                    seedEpoch = justified.epoch;
+                }
+                Sha256Hash seedHash = epochBoundaryHash(seedEpoch, boundaryBeacon.getHash(),
+                        boundaryChainlength, store);
+                if (seedHash == null) {
+                    return null;
+                }
+                state = new LeakFinality(seedFinalizedEpoch, true, seedEpoch == seedFinalizedEpoch,
+                        seedHash);
+                startEpoch = seedEpoch;
+            }
+            Map<Long, Set<String>> equivocators = chainEquivocators(included);
+            for (long e = startEpoch + 1; e <= epoch; e++) {
+                LeakFinality next = evaluateLeakEpoch(e, boundaryBeacon, boundaryChainlength, state,
+                        included, equivocators, store);
+                if (next == null) {
+                    return null;
+                }
+                state = next;
+                persistLeakFinality(e, state, store);
+            }
+            return state;
+        } catch (Exception e) {
+            log.debug("Anchored inactivity-leak finality failed for epoch {}: {}", epoch, e.getMessage());
+            return null;
+        }
+    }
+
+    private LeakFinality evaluateLeakEpoch(long epoch, Block boundaryBeacon, long boundaryChainlength,
+            LeakFinality previous, Map<String, AttestationData> included,
+            Map<Long, Set<String>> equivocators, BlockStoreInterface store) throws Exception {
+        Sha256Hash target = epochBoundaryHash(epoch, boundaryBeacon.getHash(), boundaryChainlength, store);
+        if (target == null) {
+            return null;
+        }
+        List<StakeRecord> active = store.getActiveStakeDeposits(epoch);
+        if (active == null) {
+            active = new ArrayList<>();
+        }
+        Map<String, BigInteger> stakeByPubkey = new HashMap<>();
+        BigInteger total = BigInteger.ZERO;
+        for (StakeRecord v : active) {
+            BigInteger weight = StakeService.effectiveBalance(v);
+            stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), weight);
+            total = total.add(weight);
+        }
+        Set<String> excluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
+        BigInteger voted = BigInteger.ZERO;
+        BigInteger link = BigInteger.ZERO;
+        for (AttestationData att : included.values()) {
+            if (att == null || att.getTargetEpoch() != epoch) {
+                continue;
+            }
+            if (att.getTargetCheckpoint() == null || !att.getTargetCheckpoint().equals(target)) {
+                continue;
+            }
+            String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
+            if (excluded.contains(pubkeyHex)) {
+                continue; // chain-visible equivocation never certifies
+            }
+            Sha256Hash source = att.getSourceCheckpoint();
+            if (source == null) {
+                continue;
+            }
+            BigInteger weight = stakeByPubkey.getOrDefault(pubkeyHex, BigInteger.ZERO);
+            if (weight.signum() <= 0) {
+                continue;
+            }
+            if (descendsFrom(target, source, store)) {
+                voted = voted.add(weight);
+            }
+            if (previous.blockHash != null && previous.blockHash.equals(source)) {
+                link = link.add(weight);
+            }
+        }
+        boolean strict = L0ConsensusFixGate.strictFinalityActive(epoch);
+        boolean justified = total.signum() > 0 && isSupermajority(voted, total, strict);
+        boolean finalized = false;
+        long finalizedEpoch = previous.finalizedEpoch;
+        if (justified) {
+            if (previous.finalized) {
+                finalized = true;
+                finalizedEpoch = epoch;
+            } else if (previous.justified && previous.blockHash != null
+                    && isSupermajority(link, total, strict)) {
+                // Consecutive-epoch link: finalizes the parent and the target.
+                finalized = true;
+                finalizedEpoch = epoch;
+            }
+        }
+        return new LeakFinality(finalizedEpoch, justified, finalized, target);
+    }
+
+    /**
+     * Highest FINALIZED checkpoint at/below {@code maxEpoch} on the beacon's
+     * ancestry, read from the PERSISTED {@code ckpt_} rows.
+     *
+     * <p>Fourth-review finding 1: this used to iterate the in-memory
+     * {@code checkpoints} map, which is advanced by the slot tick. A node whose
+     * tick lagged (or a replaying store with an empty map) therefore seeded the
+     * leak at genesis while a peer seeded at a recent finalized epoch, and the
+     * two derived different delays. The persisted rows are a chain fact: every
+     * node that evaluated finality for that chain holds the same row, so the
+     * seed no longer depends on local tick progress.
+     */
+    private Checkpoint highestFinalizedAncestor(long maxEpoch, Block boundaryBeacon,
+            BlockStoreInterface store) {
+        return highestPersistedCheckpoint(maxEpoch, true, boundaryBeacon, store);
+    }
+
+    /** Highest JUSTIFIED checkpoint at/below {@code maxEpoch} on the beacon's ancestry (persisted). */
+    private Checkpoint highestJustifiedAncestor(long maxEpoch, Block boundaryBeacon,
+            BlockStoreInterface store) {
+        return highestPersistedCheckpoint(maxEpoch, false, boundaryBeacon, store);
+    }
+
+    /**
+     * Highest persisted checkpoint at/below {@code maxEpoch} on the beacon's
+     * ancestry. {@code finalizedOnly} selects the FINALIZED set; otherwise the
+     * JUSTIFIED set (which includes finalized checkpoints, as everywhere else).
+     *
+     * <p>Falls back to the finalized selection anchor ({@code randao/fseed} +
+     * {@code randao/fsep}) when no {@code ckpt_} row exists yet. That anchor is
+     * written by {@link #persistFinalizedSelectionSeed} for every finalized
+     * checkpoint, so it is the same chain fact in a second location.
+     */
+    private Checkpoint highestPersistedCheckpoint(long maxEpoch, boolean finalizedOnly,
+            Block boundaryBeacon, BlockStoreInterface store) {
+        if (store == null) {
+            return null;
+        }
+        Checkpoint best = null;
+        try {
+            for (Map.Entry<String, byte[]> e : store.getPosStateByService("casper").entrySet()) {
+                String key = e.getKey();
+                if (!key.startsWith("ckpt_")) {
+                    continue;
+                }
+                long epoch;
+                try {
+                    epoch = Long.parseLong(key.substring(5));
+                } catch (NumberFormatException ignore) {
+                    continue;
+                }
+                if (epoch > maxEpoch) {
+                    continue;
+                }
+                String[] parts = new String(e.getValue(), StandardCharsets.UTF_8).split(",");
+                if (parts.length < 3) {
+                    continue;
+                }
+                boolean justified = Boolean.parseBoolean(parts[1]);
+                boolean finalized = Boolean.parseBoolean(parts[2]);
+                if (finalizedOnly ? !finalized : (!justified && !finalized)) {
+                    continue;
+                }
+                Sha256Hash hash;
+                try {
+                    hash = Sha256Hash.wrap(Utils.HEX.decode(parts[0]));
+                } catch (Exception ignore) {
+                    continue;
+                }
+                if (epoch != 0 && !onBoundaryAncestry(boundaryBeacon, hash, store)) {
+                    continue;
+                }
+                if (best == null || epoch > best.epoch) {
+                    best = new Checkpoint(hash, epoch);
+                }
+            }
+            if (best == null && finalizedOnly) {
+                best = persistedFinalizedSelectionAnchor(maxEpoch, boundaryBeacon, store);
+            }
+        } catch (Exception e) {
+            log.debug("Persisted checkpoint seed read failed at epoch {}: {}", maxEpoch, e.getMessage());
+        }
+        return best;
+    }
+
+    /** The finalized selection anchor as a checkpoint, when it is at/below {@code maxEpoch}. */
+    private Checkpoint persistedFinalizedSelectionAnchor(long maxEpoch, Block boundaryBeacon,
+            BlockStoreInterface store) {
+        try {
+            byte[] epochRaw = store.getPosState("randao", RandaoService.FINALIZED_SELECTION_EPOCH_KEY);
+            byte[] seedRaw = store.getPosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY);
+            if (epochRaw == null || seedRaw == null || seedRaw.length == 0) {
+                return null;
+            }
+            long epoch = Long.parseLong(new String(epochRaw, StandardCharsets.UTF_8).trim());
+            if (epoch < 0 || epoch > maxEpoch) {
+                return null;
+            }
+            Sha256Hash hash = new Sha256Hash(seedRaw);
+            if (epoch != 0 && !onBoundaryAncestry(boundaryBeacon, hash, store)) {
+                return null;
+            }
+            Checkpoint cp = new Checkpoint(hash, epoch);
+            cp.justified = true;
+            cp.finalized = true;
+            return cp;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+
+    private boolean onBoundaryAncestry(Block boundaryBeacon, Sha256Hash hash, BlockStoreInterface store) {
+        if (hash == null) {
+            return false;
+        }
+        try {
+            return descendsFrom(boundaryBeacon.getHash(), hash, store);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void persistLeakFinality(long epoch, LeakFinality state, BlockStoreInterface store) {
+        try {
+            String value = (state.blockHash == null ? "" : state.blockHash.toString())
+                    + ":" + state.justified + ":" + state.finalized + ":" + state.finalizedEpoch;
+            store.savePosState(LEAK_SERVICE, "fstate_" + epoch,
+                    value.getBytes(StandardCharsets.UTF_8));
+            store.savePosState(LEAK_SERVICE, "cover_" + epoch, new byte[] { 1 });
+        } catch (Exception e) {
+            log.debug("Failed to persist chain-anchored leak finality for epoch {}", epoch, e);
+        }
+    }
+
+    private LeakFinality readLeakFinality(long epoch, Block boundaryBeacon, BlockStoreInterface store) {
+        if (epoch < 0) {
+            return null;
+        }
+        try {
+            byte[] raw = store.getPosState(LEAK_SERVICE, "fstate_" + epoch);
+            if (raw == null || raw.length == 0) {
+                return null;
+            }
+            String[] parts = new String(raw, StandardCharsets.UTF_8).split(":", -1);
+            if (parts.length != 4) {
+                return null;
+            }
+            Sha256Hash hash = parts[0].isEmpty() ? null : Sha256Hash.wrap(Utils.HEX.decode(parts[0]));
+            long boundaryChainlength = chainlengthOfBlock(boundaryBeacon, store);
+            if (boundaryChainlength < 0) {
+                return null;
+            }
+            Sha256Hash expected = epochBoundaryHash(epoch, boundaryBeacon.getHash(),
+                    boundaryChainlength, store);
+            if (expected == null || !expected.equals(hash)) {
+                return null; // reorged / stale key: re-derive from THIS ancestry
+            }
+            return new LeakFinality(Long.parseLong(parts[3]), Boolean.parseBoolean(parts[1]),
+                    Boolean.parseBoolean(parts[2]), hash);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private long chainlengthOfBlock(Block block, BlockStoreInterface store) {
+        if (block == null) {
+            return -1;
+        }
+        long cl = rewardChainlengthOf(block.getHash(), store);
+        if (cl >= 0) {
+            return cl;
+        }
+        try {
+            net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
+            return evaluation != null ? evaluation.getChainlength() : -1;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** Chain-visible equivocators: two distinct non-zero targets for one epoch. */
+    static Map<Long, Set<String>> chainEquivocators(Map<String, AttestationData> included) {
+        Map<Long, Map<String, Set<Sha256Hash>>> seen = new HashMap<>();
+        for (AttestationData att : included.values()) {
+            if (att == null || att.getTargetCheckpoint() == null) {
+                continue;
+            }
+            seen.computeIfAbsent(att.getTargetEpoch(), k -> new HashMap<>())
+                    .computeIfAbsent(Utils.HEX.encode(att.getValidatorPubkey()), k -> new HashSet<>())
+                    .add(att.getTargetCheckpoint());
+        }
+        Map<Long, Set<String>> out = new HashMap<>();
+        for (Map.Entry<Long, Map<String, Set<Sha256Hash>>> epoch : seen.entrySet()) {
+            Set<String> excluded = new HashSet<>();
+            for (Map.Entry<String, Set<Sha256Hash>> validator : epoch.getValue().entrySet()) {
+                if (validator.getValue().size() > 1) {
+                    excluded.add(validator.getKey());
+                }
+            }
+            if (!excluded.isEmpty()) {
+                out.put(epoch.getKey(), excluded);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The chain-read inclusion set rooted at an EXPLICIT tip, for the
+     * inactivity leak. Unlike {@link #collectIncludedAttestations} it does not
+     * feed the process-wide equivocation registry: the leak's finality must be a
+     * pure function of the confirming beacon's ancestry, not of votes this node
+     * happened to receive out of band.
+     */
+    static Map<String, AttestationData> includedAttestationsFrom(Sha256Hash tipHash, BlockStoreInterface store,
+            long slotsPerEpoch) {
+        Map<String, AttestationData> latest = new HashMap<>();
+        if (tipHash == null) {
+            return latest;
+        }
+        try {
+            Sha256Hash cursor = tipHash;
+            Set<Sha256Hash> visited = new HashSet<>();
+            int count = 0;
+            long limit = (long) ATTESTATION_LOOKBACK_EPOCHS * Math.max(1, slotsPerEpoch);
+            while (cursor != null && visited.add(cursor) && count < limit) {
+                count++;
+                Block b = store.get(cursor);
+                if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    break;
+                }
+                for (AttestationData att : embeddedAttestationsOf(b)) {
+                    String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch();
+                    AttestationData existing = latest.get(key);
+                    if (existing == null || att.getSlot() > existing.getSlot()) {
+                        latest.put(key, att);
+                    }
+                }
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(b.getTransactions().get(0).getData());
+                cursor = ri != null ? ri.getPrevRewardHash() : null;
+            }
+        } catch (Exception e) {
+            log.debug("Failed to collect anchored attestations from {}", tipHash, e);
+        }
+        return latest;
+    }
+
+    /**
+     * Retries leak epochs that were deferred because finality was not yet a
+     * chain fact. The LIVE confirm path drains them through
+     * {@code PosTransitionService.drainPendingLeaks}, merged into the
+     * chainlength-ordered stream; this standalone entry point is retained for
+     * tests and any external caller and keeps the same ordering guarantee.
+     * Idempotent, so a record whose epoch has since become derivable is applied
+     * exactly once.
+     *
+     * <p>Fourth-review finding 2: drain in ASCENDING epoch order. The leak is a
+     * cumulative reduction, so applying a deferred epoch after a newer one would
+     * truncate against a different base than a node that applied in epoch order.
+     * The live path merges these retries into the chainlength-ordered confirm
+     * stream ({@code PosTransitionService}); this standalone entry point keeps
+     * the same ordering guarantee for any other caller.
+     */
+    public void retryPendingInactivityLeaks(BlockStoreInterface store) {
+        if (store == null
+                || L0ConsensusFixGate.inactivityLeakEpoch() == L0ConsensusFixGate.NEVER_ACTIVATE) {
+            // Gate-off (the shipped default): do not add a pos_state query to the
+            // confirm hot path for a feature that cannot be active.
+            return;
+        }
+        try {
+            Map<String, byte[]> pending = store.getPosStateByServicePrefix(LEAK_SERVICE, "pending_");
+            List<Long> epochs = new ArrayList<>();
+            for (String key : pending.keySet()) {
+                try {
+                    epochs.add(Long.parseLong(key.substring("pending_".length())));
+                } catch (NumberFormatException ignore) {
+                    // skip malformed keys
+                }
+            }
+            java.util.Collections.sort(epochs);
+            for (long epoch : epochs) {
+                if (!L0ConsensusFixGate.inactivityLeakActive(epoch)) {
+                    continue;
+                }
+                byte[] value = pending.get("pending_" + epoch);
+                if (value == null) {
+                    continue;
+                }
+                Sha256Hash hash;
+                try {
+                    hash = Sha256Hash.wrap(value);
+                } catch (Exception ignore) {
+                    continue;
+                }
+                Block boundary = store.get(hash);
+                if (boundary != null) {
+                    applyInactivityLeak(epoch, boundary, store);
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Retrying pending inactivity leaks failed: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Encodes {@code v2:pre:reduced:applied}. The last field is the reduction
+     * actually deducted (which can be below the nominal delta when the row was
+     * clamped at zero), so a revert credits exactly what was taken.
+     */
+    private static byte[] encodeLeakRecord(BigInteger pre, BigInteger reduced, BigInteger applied) {
+        return ("v2:" + pre + ":" + reduced + ":" + applied).getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Decoded {@code v2:pre:reduced:applied}, or null for a legacy delta record. */
+    private static BigInteger[] decodeLeakRecord(byte[] raw) {
+        if (raw == null) {
+            return null;
+        }
+        String text;
+        try {
+            text = new String(raw, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        }
+        if (!text.startsWith("v2:")) {
+            return null;
+        }
+        String[] parts = text.split(":", -1);
+        if (parts.length != 4) {
+            return null;
+        }
+        try {
+            return new BigInteger[] { new BigInteger(parts[1]), new BigInteger(parts[2]),
+                    new BigInteger(parts[3]) };
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Completes a leak row whose intent was recorded but whose amount update may
+     * not have committed. The amount itself is the witness:
+     * <ul>
+     *   <li>{@code reduced} — the update landed; write the done marker.</li>
+     *   <li>{@code pre} — the update did not land; apply it now.</li>
+     *   <li>anything else — a concurrent top-up/slash made the row ambiguous.
+     *       Preserve the current value and do NOT mark it done: the revert then
+     *       skips it instead of adding a delta that may never have been
+     *       deducted (value conservation beats applying a weight-only leak).</li>
+     * </ul>
+     */
+    private static void recoverLeakRow(StakeRecord v, byte[] previous, String doneKey,
+            BlockStoreInterface store) throws Exception {
+        BigInteger[] record = decodeLeakRecord(previous);
+        if (record == null) {
+            // Legacy delta-only record: the old build completed its update in
+            // the same call, so it is treated as applied and skipped.
+            return;
+        }
+        if (store.getPosState(LEAK_SERVICE, doneKey) != null) {
+            return;
+        }
+        BigInteger current = v.getAmount();
+        if (current.equals(record[1])) {
+            store.savePosState(LEAK_SERVICE, doneKey, new byte[] { 1 });
+            return;
+        }
+        // The pre-update amount is reduced + applied. That is more robust than
+        // comparing with the boundary basis `pre`: a deferred leak may have
+        // started from a smaller row after an intervening slash (the clamp
+        // case), while `record[1] + record[2]` still names exactly the amount
+        // this intent was written against.
+        if (current.equals(record[1].add(record[2])) || current.equals(record[0])) {
+            store.updateStakeDepositAmount(v.getPubkey(), record[1].longValue(),
+                    v.getBlockHash(), v.getTxHash(), v.getActivatedEpoch());
+            store.savePosState(LEAK_SERVICE, doneKey, new byte[] { 1 });
+        }
+    }
+
     /**
      * Reverts the inactivity leak applied by a boundary beacon that was
-     * unconfirmed: restores each leaked validator's pre-leak balance. Idempotent
-     * — a beacon that never applied a leak has nothing to revert.
+     * unconfirmed. Each leaked validator's recorded DELTA is added back, so a
+     * concurrent top-up survives and a later slash stays in force. Idempotent —
+     * a beacon that never owned an application has nothing to revert.
+     *
+     * <p>Reverts only when NO confirmed beacon of the same chain epoch remains
+     * (second-review K3 residual): a sibling beacon that also confirmed the
+     * epoch still needs the leak applied, and deleting {@code applied_epoch_}
+     * would make it unrecoverable because siblings are idempotent no-ops.
      */
     public void revertInactivityLeak(Block boundaryBeacon, BlockStoreInterface store) {
         if (boundaryBeacon == null) {
             return;
         }
         try {
-            String appliedKey = "applied_" + boundaryBeacon.getHashAsString();
-            if (store.getPosState(LEAK_SERVICE, appliedKey) == null) {
+            String ownerKey = "owner_" + boundaryBeacon.getHashAsString();
+            byte[] owner = store.getPosState(LEAK_SERVICE, ownerKey);
+            if (owner == null) {
                 return;
             }
-            String prefix = "pre_" + boundaryBeacon.getHashAsString() + "_";
-            // Prefix-scoped read: only THIS boundary beacon's pre-leak rows are
-            // loaded, not the whole leak namespace (every other boundary's
-            // records stay untouched on disk).
+            long epoch = Long.parseLong(new String(owner, StandardCharsets.UTF_8).trim());
+            if (anotherConfirmedOwner(epoch, boundaryBeacon.getHashAsString(), store)) {
+                // This beacon is unconfirmed, but a sibling that confirmed the
+                // same epoch is still on the winning branch: keep the leak and
+                // drop only this alias.
+                store.deletePosState(LEAK_SERVICE, ownerKey);
+                log.info("Reorg: keeping inactivity leak for epoch {} (another confirmed beacon owns it)",
+                        epoch);
+                return;
+            }
+            String appliedKey = "applied_epoch_" + epoch;
+            // Capture the deferred anchor BEFORE deleting pending_<epoch> below;
+            // otherwise the lookup reads the row this method just removed and the
+            // pending basis is never deleted (seventh-review finding 2).
+            Block pendingAnchor = pendingLeakAnchor(epoch, store);
+            String prefix = "delta_" + epoch + "_";
+            // Prefix-scoped read: only THIS epoch's deltas are loaded, not the
+            // whole leak namespace (every other epoch's records stay untouched).
             for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(LEAK_SERVICE, prefix).entrySet()) {
-                byte[] pubkey = Utils.HEX.decode(e.getKey().substring(prefix.length()));
-                BigInteger pre = new BigInteger(e.getValue());
+                String pubkeyHex = e.getKey().substring(prefix.length());
+                byte[] pubkey = Utils.HEX.decode(pubkeyHex);
+                BigInteger[] record = decodeLeakRecord(e.getValue());
+                BigInteger applied;
+                if (record != null) {
+                    applied = record[2];
+                    if (store.getPosState(LEAK_SERVICE, "done_" + epoch + "_" + pubkeyHex) == null
+                            && !leakUpdateLanded(store, pubkey, record)) {
+                        // The intent was written but the reduction never landed
+                        // (or the row is ambiguous). Do not credit a reduction
+                        // that was not deducted.
+                        store.deletePosState(LEAK_SERVICE, e.getKey());
+                        store.deletePosState(LEAK_SERVICE, "done_" + epoch + "_" + pubkeyHex);
+                        continue;
+                    }
+                } else {
+                    // Legacy delta-only record: the old build completed its
+                    // update in the same call.
+                    applied = new BigInteger(e.getValue());
+                }
                 StakeRecord v = store.getStakeDeposit(pubkey);
                 if (v != null) {
-                    store.updateStakeDepositAmount(pubkey, pre.longValue(),
+                    // Add the leak back to the CURRENT amount: never overwrite it
+                    // with an absolute value (review K7).
+                    BigInteger restored = v.getAmount().add(applied);
+                    store.updateStakeDepositAmount(pubkey, restored.longValue(),
                             v.getBlockHash(), v.getTxHash(), v.getActivatedEpoch());
                 }
                 store.deletePosState(LEAK_SERVICE, e.getKey());
+                store.deletePosState(LEAK_SERVICE, "done_" + epoch + "_" + pubkeyHex);
             }
             store.deletePosState(LEAK_SERVICE, appliedKey);
-            log.info("Reorg: reverted inactivity leak for beacon {}",
-                    boundaryBeacon.getHashAsString());
+            store.deletePosState(LEAK_SERVICE, ownerKey);
+            store.deletePosState(LEAK_SERVICE, "pending_" + epoch);
+            // Sixth-review finding 2: the basis is boundary-keyed, so a losing
+            // sibling can no longer clobber the winner's pre-leak amounts, and
+            // the boundary that actually applied can drop its own basis on
+            // revert. The legacy epoch-only keys are cleared too so an upgraded
+            // store does not keep a misleading row.
+            Block canonical = canonicalLeakBoundary(epoch, boundaryBeacon, store);
+            if (canonical != null) {
+                deleteLeakBasis(epoch, canonical, store);
+            }
+            if (pendingAnchor != null && !pendingAnchor.getHash().equals(boundaryBeacon.getHash())) {
+                deleteLeakBasis(epoch, pendingAnchor, store);
+            }
+            deleteLeakBasis(epoch, boundaryBeacon, store);
+            store.deletePosState(LEAK_SERVICE, "base_" + epoch);
+            store.deletePosState(LEAK_SERVICE, "baseupto_" + epoch);
+            log.info("Reorg: reverted inactivity leak for epoch {} (beacon {})",
+                    epoch, boundaryBeacon.getHashAsString());
         } catch (Exception e) {
             log.debug("Inactivity leak revert failed for beacon {}: {}",
                     boundaryBeacon.getHashAsString(), e.getMessage());
         }
     }
 
+    /** True when another CONFIRMED beacon also recorded ownership of {@code epoch}. */
+    private static boolean anotherConfirmedOwner(long epoch, String currentHash, BlockStoreInterface store)
+            throws Exception {
+        for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(LEAK_SERVICE, "owner_").entrySet()) {
+            String hash = e.getKey().substring("owner_".length());
+            if (hash.equals(currentHash)) {
+                continue; // the beacon being unconfirmed
+            }
+            try {
+                long ownerEpoch = Long.parseLong(new String(e.getValue(), StandardCharsets.UTF_8).trim());
+                if (ownerEpoch != epoch) {
+                    continue;
+                }
+                net.bigtai.core.BlockEvaluation evaluation = store
+                        .getBlockEvaluationsByhashs(Sha256Hash.wrap(hash));
+                if (evaluation != null && evaluation.isConfirmed()) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+                // Malformed/unreadable owner row: it cannot prove the epoch is
+                // still confirmed, so keep scanning.
+            }
+        }
+        return false;
+    }
+
+    /** True when a v2 leak row's reduction is present on the current record. */
+    private static boolean leakUpdateLanded(BlockStoreInterface store, byte[] pubkey, BigInteger[] record)
+            throws Exception {
+        StakeRecord current = store.getStakeDeposit(pubkey);
+        return current != null && current.getAmount().equals(record[1]);
+    }
+
     /** Pubkeys (hex) that attested the given target epoch, from on-chain embedded
      *  attestations — the basis for per-attestation rewards.
      */
     public static Set<String> votersForEpoch(long epoch, BlockStoreInterface store, long slotsPerEpoch) {
+        return votersForEpoch(epoch, includedAttestations(store, slotsPerEpoch));
+    }
+
+    /**
+     * Voter set over an explicit chain view. The inactivity leak uses the view
+     * anchored at the confirming beacon, so its voter set does not depend on the
+     * node's current tip.
+     */
+    static Set<String> votersForEpoch(long epoch, Map<String, AttestationData> included) {
+        return votersForEpoch(epoch, included, null);
+    }
+
+    /**
+     * Voter set over an explicit chain view, minus validators whose conflicting
+     * target votes make them equivocators for this epoch.
+     *
+     * <p>Sixth-review finding 3: finality already refuses to count a target
+     * equivocator, but the leak's "online" set only checked
+     * {@code targetEpoch == epoch}. The equivocator was therefore counted as
+     * online and paid no inactivity penalty — exactly the actor the leak must
+     * drain when it is stalling finality. Excluding it here makes the leak
+     * penalty consistent with the finality count.
+     */
+    static Set<String> votersForEpoch(long epoch, Map<String, AttestationData> included,
+            Set<String> excludedEquivocators) {
         Set<String> voters = new HashSet<>();
-        for (AttestationData att : includedAttestations(store, slotsPerEpoch).values()) {
-            if (att.getTargetEpoch() == epoch) {
-                voters.add(Utils.HEX.encode(att.getValidatorPubkey()));
+        for (AttestationData att : included.values()) {
+            if (att.getTargetEpoch() != epoch) {
+                continue;
             }
+            String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
+            if (excludedEquivocators != null && excludedEquivocators.contains(pubkeyHex)) {
+                continue;
+            }
+            voters.add(pubkeyHex);
         }
         return voters;
     }
@@ -1756,11 +2871,16 @@ public class CasperService {
                     excludedEquivocators.size(), epoch);
         }
 
+        // F-01: MORE than 2/3 once the strict rule is active for this epoch.
+        // The gate is evaluated on the CHECKPOINT's chain epoch, so every node
+        // decides a given epoch the same way regardless of its local tip.
+        boolean strictFinality = L0ConsensusFixGate.strictFinalityActive(epoch);
+
         BigInteger totalStake = leakedTotalStake(store, epoch);
         if (totalStake.compareTo(BigInteger.ZERO) <= 0) {
             return;
         }
-        BigInteger twoThirds = justificationThreshold(totalStake);
+        BigInteger twoThirds = justificationThreshold(totalStake, strictFinality);
 
         if (!target.justified) {
             // Store-aware source: a justified checkpoint this node no longer
@@ -1772,7 +2892,7 @@ public class CasperService {
                 // pending votes. Counting is per (validator, target-epoch):
                 // later votes in newer epochs never erase this epoch's votes.
                 BigInteger votedStake = votedStakeFor(target, null, store, included);
-                if (votedStake.compareTo(twoThirds) >= 0
+                if (isSupermajority(votedStake, totalStake, strictFinality)
                         && canSwitchJustification(target, justifySource, store)) {
                     target.justified = true;
                     log.info("Checkpoint justified: epoch={}, block={}, votedStake={}/{}",
@@ -1801,7 +2921,7 @@ public class CasperService {
         }
         if (target.justified && parent != null && parent.justified && !parent.finalized) {
             BigInteger link = votedStakeFor(target, parent.blockHash, store, included);
-            if (link.compareTo(twoThirds) >= 0) {
+            if (isSupermajority(link, totalStake, strictFinality)) {
                 parent.finalized = true;
                 log.info("Checkpoint FINALIZED via consecutive-epoch link: epoch={}, block={}",
                         parent.epoch, parent.blockHash);
@@ -1939,6 +3059,11 @@ public class CasperService {
     private static final Object INCLUDED_CACHE_LOCK = new Object();
     private static volatile Sha256Hash includedCacheTip;
     private static volatile long includedCacheLookback;
+    // F-09 (review K12): the memo is also scoped to the STORE it was computed
+    // from. Two Spring contexts sharing one JVM (or two chains in a test) can
+    // both sit on the same tip hash — genesis especially — and the old cache
+    // would then answer one store's walk from the other's chain data.
+    private static volatile BlockStoreInterface includedCacheStore;
     private static volatile Map<String, AttestationData> includedCache = java.util.Collections.emptyMap();
 
     /**
@@ -1957,13 +3082,15 @@ public class CasperService {
             return new HashMap<>();
         }
         Map<String, AttestationData> cached = includedCache;
-        if (tip.equals(includedCacheTip) && includedCacheLookback == slotsPerEpoch && cached != null) {
+        if (store == includedCacheStore && tip.equals(includedCacheTip)
+                && includedCacheLookback == slotsPerEpoch && cached != null) {
             return cached;
         }
         Map<String, AttestationData> fresh = collectIncludedAttestations(store, slotsPerEpoch);
         synchronized (INCLUDED_CACHE_LOCK) {
             includedCacheTip = tip;
             includedCacheLookback = slotsPerEpoch;
+            includedCacheStore = store;
             includedCache = fresh;
         }
         return fresh;

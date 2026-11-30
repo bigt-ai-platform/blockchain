@@ -1,5 +1,22 @@
 # L0 consensus redesign: C1–C9
 
+> **2026-11-29 review annotation.** The status line below ("not activated")
+> contradicts the deployment table three lines later (`A/B/C = 0`). The review
+> record is `plan/l0-consensus-review-2026-11-29.md`; it also records that the
+> live-path claims for the selection snapshot and withdrawal churn are not
+> correct (F-02/F-04/F-06).
+>
+> **Fix status (2026-11-29, second review).** F-02 and F-04 are fixed behind
+> `withdrawEpochEpoch` / `electionSnapshotEpoch`; C3b's single-peer hint is
+> removed from the consensus predicate behind `bootstrapWindowEpoch`. F-06 is
+> fixed: the writer chain-derives and overwrites the boundary row (never copies
+> the shared row) and the key carries a `_chain` domain suffix. The leak
+> (F-03/F-07) is wired under `inactivityLeakEpoch`, with the delta-based revert;
+> it is **weight-only** (bonded output value unchanged). See the review's
+> "Implementation status" and "Second review"; the **Sixth review** records the
+> canonical leak anchor/basis, equivocator drain, ungated K8 and lazy election
+> anchor.
+
 Status: **implemented behind activation, not activated.** Phase 0 (harness), C2,
 C7, C8, C3's slot horizon/active-set bootstrap, C4's peer-quorum anchor and C9's
 EXIT half were already in the tree. The former "blocked" set — C6, C1b, C5,

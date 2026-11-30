@@ -1,5 +1,18 @@
 # L0 mempool, payment transaction and consensus review
 
+> **2026-11-29 review annotation.** C1 is stale (the live confirm/unwind path is
+> now `ServiceVerifyReward` → `PosTransitionService`). C3b remains open (a
+> single peer's finalized hint controls the bootstrap window). See
+> `plan/l0-consensus-review-2026-11-29.md` for the current verdicts.
+>
+> **Fix status (2026-11-29, second review).** C3b is addressed behind the
+> default-off `bootstrapWindowEpoch` gate (chain-derived finality lag, no peer
+> value). F-02 and F-04 are fixed behind their own gates. C7/F-06 is fixed: the
+> boundary snapshot is chain-derived on the writer's branch and overwritten,
+> with a `_chain` key domain so a pre-activation row cannot be preferred.
+> The **Sixth review** additionally records the canonical leak anchor/basis,
+> equivocator drain, ungated K8 bound and lazy election anchor.
+
 Scope: the L0 (`layer0-server` + shared `bigt-ai-servercore`) paths that the
 order/prediction review (`order-prediction-review.md`) did not cover:
 

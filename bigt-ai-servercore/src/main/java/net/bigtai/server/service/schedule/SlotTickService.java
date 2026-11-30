@@ -1,5 +1,7 @@
 package net.bigtai.server.service.schedule;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -27,6 +29,54 @@ public class SlotTickService {
     private static final int FAILURE_BACKOFF_LIMIT = 5;
     /** Backoff: skip this many ticks after repeated failures. */
     private static final long FAILURE_BACKOFF_TICKS = 10;
+
+    /**
+     * F-11: how many completed epochs are re-evaluated on each new chain epoch
+     * (behind the strict-finality gate) so a vote included after its epoch's
+     * first tick can still justify it.
+     *
+     * <p>
+     * This MUST match the window {@code CasperService.finalizeCheckpoint} counts
+     * attestations over ({@link net.bigtai.server.service.CasperService#ATTESTATION_LOOKBACK_EPOCHS}).
+     * A shorter retry window cannot reach a vote included at the far end of the
+     * lookback, which is the defect F-11 describes. Re-evaluation is cheap: it
+     * skips pruning and the inclusion walk is memoized per confirmed tip.
+     */
+    static final long FINALITY_RETRY_EPOCHS =
+            net.bigtai.server.service.CasperService.ATTESTATION_LOOKBACK_EPOCHS;
+
+    /**
+     * The older epochs re-evaluated when the chain reaches {@code chainEpoch}:
+     * the just-completed epoch is processed directly, so these are the
+     * {@link #FINALITY_RETRY_EPOCHS} epochs before it (newest first, never
+     * negative).
+     */
+    static List<Long> finalityRetryEpochs(long chainEpoch) {
+        List<Long> epochs = new ArrayList<>();
+        for (long e = chainEpoch - 2; e >= 0 && e >= chainEpoch - 1 - FINALITY_RETRY_EPOCHS; e--) {
+            epochs.add(e);
+        }
+        return epochs;
+    }
+
+    /**
+     * Finality step of {@link #epochTick}, extracted so the retry path can be
+     * exercised without a live scheduler/store. The just-completed epoch is
+     * evaluated once; under G1 the previous lookback window is re-evaluated
+     * (finality-only) so a late vote still justifies its epoch.
+     */
+    void evaluateFinalityForTick(SlotService slotService, long chainEpoch,
+            net.bigtai.store.BlockStoreInterface store) throws Exception {
+        if (chainEpoch <= 0) {
+            return;
+        }
+        slotService.processEpoch(chainEpoch - 1, store);
+        if (net.bigtai.server.service.base.L0ConsensusFixGate.strictFinalityActive(chainEpoch - 1)) {
+            for (long e : finalityRetryEpochs(chainEpoch)) {
+                slotService.reevaluateFinality(e, store);
+            }
+        }
+    }
 
     /**
      * Failure backoff gate. Returns false while skipping ticks; the counter is
@@ -210,9 +260,12 @@ public class SlotTickService {
                     // attestations are complete. Evaluating the current
                     // epoch (which has no votes yet at its first tick) would
                     // never justify anything — finality would never advance.
-                    if (chainEpoch > 0) {
-                        slotService.processEpoch(chainEpoch - 1, store);
-                    }
+                    // F-11 (2026-11-29 review): attestations may be INCLUDED
+                    // after the tick that evaluated their epoch (late block
+                    // confirmation / a delayed confirm batch). Re-evaluate the
+                    // core lookback window under the strict-finality gate so a
+                    // late vote can still justify its epoch.
+                    evaluateFinalityForTick(slotService, chainEpoch, store);
                     lastProcessedEpoch = chainEpoch;
                 }
                 epochConsecutiveFailures.set(0);

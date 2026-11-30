@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
 /**
  * C1b: the PoS state transitions are applied at CONFIRM and reverted at
@@ -58,62 +59,42 @@ public final class PosTransitionService {
     public static void applyConfirmed(StakeService stakeService, Collection<net.bigtai.server.core.BlockWrap> blocks,
             long chainEpoch, long slotsPerEpoch, long withdrawalEpochLimit,
             net.bigtai.core.Block confirmingBeacon, BlockStoreInterface store) {
+        applyConfirmed(stakeService, null, blocks, chainEpoch, slotsPerEpoch, withdrawalEpochLimit,
+                confirmingBeacon, store);
+    }
+
+    /**
+     * K3 (2026-11-29 review): the live confirm path also applies the inactivity
+     * leak, at the epoch boundary, under its own activation gate. The legacy
+     * {@code BlockStoreService.confirmDo} vehicle is unreachable in production,
+     * so without this the leak never ran.
+     */
+    public static void applyConfirmed(StakeService stakeService, CasperService casperService,
+            Collection<net.bigtai.server.core.BlockWrap> blocks,
+            long chainEpoch, long slotsPerEpoch, long withdrawalEpochLimit,
+            net.bigtai.core.Block confirmingBeacon, BlockStoreInterface store) {
         if (stakeService == null || blocks == null) {
             return;
         }
         applyWithdrawals(stakeService, chainEpoch, withdrawalEpochLimit, store);
-        if (blocks.isEmpty()) {
-            return;
-        }
-        // C6: before the first gated transition, derive the bond set from the
-        // STAKE blocks this node never replayed. Idempotent and marked in
-        // pos_state, so it runs at most once per activation epoch.
-        try {
-            stakeService.ensureBondSetSeeded(store);
-        } catch (Exception e) {
-            log.warn("Bond-set seeding failed (will retry): {}", e.getMessage());
-        }
-        for (Block block : ordered(blocks, store, false)) {
-            if (!appliesAt(stakeService, block, slotsPerEpoch, store)) {
-                continue;
-            }
-            String key = key(block);
+        if (!blocks.isEmpty()) {
+            // C6: before the first gated transition, derive the bond set from the
+            // STAKE blocks this node never replayed. Idempotent and marked in
+            // pos_state, so it runs at most once per activation epoch.
             try {
-                if (store.getPosState(SERVICE, key) != null) {
-                    continue; // already applied — idempotent per block hash
-                }
-                switch (block.getBlockType()) {
-                    case BLOCKTYPE_STAKE:
-                        stakeService.applyStakeBlock(block, store);
-                        break;
-                    case BLOCKTYPE_SLASHING:
-                        stakeService.applySlashingBlock(block, store);
-                        stakeService.applySlashingConfirmed(block, chainEpoch, store);
-                        break;
-                    case BLOCKTYPE_EXIT:
-                        stakeService.applyExitBlock(block, store);
-                        stakeService.applyExitConfirmed(block, chainEpoch, store);
-                        break;
-                    default:
-                        continue;
-                }
-                byte[] kind = block.getBlockType().name().getBytes(StandardCharsets.UTF_8);
-                store.savePosState(SERVICE, key, kind);
-                if (confirmingBeacon != null) {
-                    // Indexed by the CONFIRMING BEACON as well: the unwind set only
-                    // contains reward-chain blocks, so a referenced STAKE/SLASHING/
-                    // EXIT block is unconfirmed by traversal and would never be
-                    // found from the set alone.
-                    store.savePosState(SERVICE, beaconKey(confirmingBeacon, block), kind);
-                }
-                net.bigtai.server.service.base.L0ConsensusFixGate.notePosTransitionApplied();
+                stakeService.ensureBondSetSeeded(store);
             } catch (Exception e) {
-                // One inapplicable block must not abort the whole confirmation;
-                // a genuinely broken store still fails at the enclosing commit.
-                log.warn("Skipping confirm-time PoS transition for {}: {}",
-                        block.getHashAsString(), e.getMessage());
+                log.warn("Bond-set seeding failed (will retry): {}", e.getMessage());
             }
         }
+        // Fourth-review finding 2: leaks (including deferred epochs) and
+        // transitions are applied in ONE chainlength-ordered stream. A bulk
+        // confirm and N single confirms therefore apply the same operations in
+        // the same global order, and a deferred leak is drained at its historical
+        // position — before every transition that comes after its boundary —
+        // instead of in a HashMap's iteration order.
+        applyChainOrderedTransitions(casperService, stakeService, blocks, chainEpoch, slotsPerEpoch,
+                confirmingBeacon, store);
     }
 
     /**
@@ -123,8 +104,30 @@ public final class PosTransitionService {
      */
     public static void applyUnconfirmed(StakeService stakeService,
             Collection<net.bigtai.server.core.BlockWrap> blocks, long slotsPerEpoch, BlockStoreInterface store) {
+        applyUnconfirmed(stakeService, null, blocks, slotsPerEpoch, store);
+    }
+
+    /**
+     * Unconfirm variant that also reverts the inactivity leak applied by an
+     * unconfirmed boundary beacon (K3/K7).
+     */
+    public static void applyUnconfirmed(StakeService stakeService, CasperService casperService,
+            Collection<net.bigtai.server.core.BlockWrap> blocks, long slotsPerEpoch, BlockStoreInterface store) {
         if (stakeService == null || blocks == null || blocks.isEmpty()) {
             return;
+        }
+        if (casperService != null) {
+            for (Block block : ordered(blocks, store, true)) {
+                if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+                    continue;
+                }
+                try {
+                    casperService.revertInactivityLeak(block, store);
+                } catch (Exception e) {
+                    log.warn("Skipping unconfirm-time inactivity-leak revert for {}: {}",
+                            block.getHashAsString(), e.getMessage());
+                }
+            }
         }
         // Descending chainlength, and BOTH sources:
         //  - blocks in the unwind set that applied a transition themselves;
@@ -230,10 +233,234 @@ public final class PosTransitionService {
             return;
         }
         try {
-            stakeService.processWithdrawals(epoch, store);
+            if (net.bigtai.server.service.base.L0ConsensusFixGate.withdrawalEpochActive(epoch)) {
+                // Deterministic per-epoch catch-up: the release epoch is the
+                // caller's safe epoch, but every epoch since the persisted
+                // cursor is processed in order. Two nodes whose local finality
+                // heights differ therefore still record the same per-epoch
+                // release sets (second-review K2 residual).
+                stakeService.processWithdrawalsThrough(epoch, store);
+            } else {
+                // Gate-off path: preserve the legacy per-call churn cap byte for
+                // byte (no cursor, no catch-up).
+                stakeService.processWithdrawals(epoch, store);
+            }
         } catch (Exception e) {
             // Idempotent: re-executed by the next confirm batch.
             log.warn("Withdrawal processing failed at chain epoch {}: {}", epoch, e.getMessage());
+        }
+    }
+
+    /**
+     * Fourth-review finding 2: one chainlength-ordered stream containing the
+     * deferred leak drain, this batch's boundary leaks, and this batch's
+     * STAKE/SLASHING/EXIT transitions.
+     *
+     * <p>A bulk confirm and N single confirms then apply the same operations in
+     * the same global order: a leak is a cumulative reduction on the mutable
+     * stake aggregate, so its position relative to an intervening top-up or slash
+     * is what makes the result deterministic. Deferred epochs are drained at
+     * their historical chainlength (from the boundary that first needed them),
+     * never after newer leaks and never in a {@link java.util.HashMap}'s order.
+     *
+     * <p>At an identical chainlength a transition is applied before the leak, so
+     * a stake block confirmed at the same position is part of the boundary's
+     * basis regardless of whether the two arrived in one batch or two.
+     */
+    private static void applyChainOrderedTransitions(CasperService casperService, StakeService stakeService,
+            Collection<net.bigtai.server.core.BlockWrap> blocks, long chainEpoch, long slotsPerEpoch,
+            Block confirmingBeacon, BlockStoreInterface store) {
+        boolean leakConfigured = casperService != null && slotsPerEpoch > 0
+                && net.bigtai.server.service.base.L0ConsensusFixGate.inactivityLeakEpoch()
+                        != net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE;
+        java.util.List<PosOperation> ops = new java.util.ArrayList<>();
+        // One canonical leak per epoch, not "the first beacon this batch
+        // happened to contain" (sixth-review finding 1). A batch with beacons at
+        // the start and end of an epoch must pick the earliest position, and two
+        // nodes with different batch shapes must still pick the same anchor.
+        java.util.Map<Long, PosOperation> leakByEpoch = new java.util.HashMap<>();
+
+        if (blocks != null) {
+            for (net.bigtai.server.core.BlockWrap wrap : blocks) {
+                Block block = wrap != null ? wrap.getBlock() : null;
+                if (block == null) {
+                    continue;
+                }
+                long chainlength = chainlengthOf(block, store);
+                if (leakConfigured && block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                        && chainlength > 0) {
+                    long leakEpoch = chainlength / slotsPerEpoch - 1;
+                    if (leakEpoch >= 0
+                            && net.bigtai.server.service.base.L0ConsensusFixGate
+                                    .inactivityLeakActive(leakEpoch)) {
+                        Block anchor = casperService.canonicalLeakBoundary(leakEpoch, block, store);
+                        if (anchor == null) {
+                            anchor = block;
+                        }
+                        long anchorChainlength = chainlengthOf(anchor, store);
+                        if (anchorChainlength < 0) {
+                            anchorChainlength = chainlength;
+                        }
+                        PosOperation previous = leakByEpoch.get(leakEpoch);
+                        if (previous == null || anchorChainlength < previous.chainlength
+                                || (anchorChainlength == previous.chainlength
+                                        && anchor.getHash().toString()
+                                                .compareTo(previous.block.getHash().toString()) < 0)) {
+                            leakByEpoch.put(leakEpoch,
+                                    new PosOperation(anchorChainlength, anchor, leakEpoch));
+                        }
+                    }
+                }
+                if (block.getBlockType() == BlockType.BLOCKTYPE_STAKE
+                        || block.getBlockType() == BlockType.BLOCKTYPE_SLASHING
+                        || block.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
+                    ops.add(new PosOperation(chainlength, block, -1L));
+                }
+            }
+        }
+
+        if (leakConfigured) {
+            ops.addAll(leakByEpoch.values());
+            drainPendingLeaks(casperService, store, slotsPerEpoch, leakByEpoch.keySet(), ops);
+        }
+
+        ops.sort(java.util.Comparator
+                .comparingLong((PosOperation op) -> op.chainlength)
+                // Transition (leakEpoch < 0) before a leak at the same position.
+                .thenComparingInt(op -> op.leakEpoch >= 0 ? 1 : 0)
+                .thenComparing(op -> op.block.getHash().toString()));
+
+        for (PosOperation op : ops) {
+            if (op.leakEpoch >= 0) {
+                try {
+                    casperService.applyInactivityLeak(op.leakEpoch, op.block, store);
+                } catch (Exception e) {
+                    // Idempotent: the next confirm batch retries the same epoch.
+                    log.warn("Skipping confirm-time inactivity leak for epoch {}: {}",
+                            op.leakEpoch, e.getMessage());
+                }
+                continue;
+            }
+            applyTransition(stakeService, op.block, chainEpoch, slotsPerEpoch, confirmingBeacon, store);
+        }
+    }
+
+    /**
+     * Adds a {@code pending_<epoch>} row to the ordered stream, unless this
+     * batch already supplied a boundary for the same epoch (the fresh boundary is
+     * the authoritative one). Ascending order comes from the chainlength sort.
+     */
+    private static void drainPendingLeaks(CasperService casperService, BlockStoreInterface store,
+            long slotsPerEpoch, java.util.Set<Long> alreadyScheduled, java.util.List<PosOperation> ops) {
+        try {
+            Map<String, byte[]> pending = store.getPosStateByServicePrefix(
+                    CasperService.LEAK_SERVICE, "pending_");
+            for (Map.Entry<String, byte[]> e : pending.entrySet()) {
+                long epoch;
+                try {
+                    epoch = Long.parseLong(e.getKey().substring("pending_".length()));
+                } catch (NumberFormatException ignore) {
+                    continue;
+                }
+                if (alreadyScheduled.contains(epoch)
+                        || !net.bigtai.server.service.base.L0ConsensusFixGate
+                                .inactivityLeakActive(epoch)) {
+                    continue;
+                }
+                Block beacon;
+                try {
+                    beacon = store.get(net.bigtai.core.Sha256Hash.wrap(e.getValue()));
+                } catch (Exception ignore) {
+                    beacon = null;
+                }
+                if (beacon == null) {
+                    continue;
+                }
+                // A pending row written by an older build may name a non-canonical
+                // beacon. Normalize before computing its stream position so the
+                // retry lands at the same chainlength as the boundary-time
+                // application.
+                Block anchor = casperService.canonicalLeakBoundary(epoch, beacon, store);
+                if (anchor != null) {
+                    beacon = anchor;
+                }
+                long chainlength = chainlengthOf(beacon, store);
+                if (chainlength <= 0) {
+                    // The boundary's evaluation row is gone; place the retry at
+                    // the epoch's canonical boundary position instead of dropping
+                    // it (pending rows are never pruned).
+                    chainlength = (epoch + 1) * slotsPerEpoch;
+                }
+                ops.add(new PosOperation(chainlength, beacon, epoch));
+            }
+        } catch (Exception e) {
+            log.warn("Could not read pending inactivity leaks: {}", e.getMessage());
+        }
+    }
+
+    /** One transition block: idempotent per block hash, indexed by the confirming beacon. */
+    private static void applyTransition(StakeService stakeService, Block block, long chainEpoch,
+            long slotsPerEpoch, Block confirmingBeacon, BlockStoreInterface store) {
+        if (!appliesAt(stakeService, block, slotsPerEpoch, store)) {
+            return;
+        }
+        String key = key(block);
+        try {
+            if (store.getPosState(SERVICE, key) != null) {
+                return; // already applied — idempotent per block hash
+            }
+            switch (block.getBlockType()) {
+                case BLOCKTYPE_STAKE:
+                    stakeService.applyStakeBlock(block, store);
+                    break;
+                case BLOCKTYPE_SLASHING:
+                    stakeService.applySlashingBlock(block, store);
+                    stakeService.applySlashingConfirmed(block, chainEpoch, store);
+                    break;
+                case BLOCKTYPE_EXIT:
+                    stakeService.applyExitBlock(block, store);
+                    stakeService.applyExitConfirmed(block, chainEpoch, store);
+                    break;
+                default:
+                    return;
+            }
+            byte[] kind = block.getBlockType().name().getBytes(StandardCharsets.UTF_8);
+            store.savePosState(SERVICE, key, kind);
+            if (confirmingBeacon != null) {
+                // Indexed by the CONFIRMING BEACON as well: the unwind set only
+                // contains reward-chain blocks, so a referenced STAKE/SLASHING/
+                // EXIT block is unconfirmed by traversal and would never be found
+                // from the set alone.
+                store.savePosState(SERVICE, beaconKey(confirmingBeacon, block), kind);
+            }
+            net.bigtai.server.service.base.L0ConsensusFixGate.notePosTransitionApplied();
+        } catch (Exception e) {
+            // One inapplicable block must not abort the whole confirmation; a
+            // genuinely broken store still fails at the enclosing commit.
+            log.warn("Skipping confirm-time PoS transition for {}: {}", block.getHashAsString(),
+                    e.getMessage());
+        }
+    }
+
+    /** A leak retry or a transition block at one chain position. */
+    private static final class PosOperation {
+        final long chainlength;
+        final Block block;
+        final long leakEpoch; // >= 0 for a leak, -1 for a transition
+
+        PosOperation(long chainlength, Block block, long leakEpoch) {
+            this.chainlength = chainlength;
+            this.block = block;
+            this.leakEpoch = leakEpoch;
+        }
+    }
+
+    private static long chainlengthOf(Block block, BlockStoreInterface store) {
+        try {
+            net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
+            return evaluation != null ? evaluation.getChainlength() : -1L;
+        } catch (Exception e) {
+            return -1L;
         }
     }
 

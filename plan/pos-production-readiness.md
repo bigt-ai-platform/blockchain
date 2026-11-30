@@ -1,5 +1,21 @@
 # PoS Production Readiness — Plan
 
+> **2026-11-29 review correction.** "Safety work is done" and the Phase-3 leak
+> claim are not supported by the tree. The leak is dead code on the live path
+> (F-03), the finality threshold accepts exactly 2/3 (F-01), and the election
+> snapshot bypasses the activation delay (F-04). See
+> `plan/l0-consensus-review-2026-11-29.md`. The production-readiness checklist
+> below should not be treated as a sign-off.
+>
+> **Fix status (2026-11-29, second review).** F-01, F-02, F-04, F-05 and F-06
+> are implemented behind default-off epoch gates and tested. F-03/F-07 are wired
+> under `inactivityLeakEpoch` with the delta-based revert, but the leak is
+> **weight-only** (bonded output value is not reduced), so the economic-model
+> line below stays **not done** until a value-real leak is designed. See the
+> review's "Implementation status" and "Second review"; the **Sixth review**
+> records the canonical leak anchor/basis, equivocator drain, ungated K8 and
+> lazy election anchor.
+
 Companion to `pos-consensus-hardening.md` / `pos-remaining-impl.md`. The consensus
 *safety* work is done; this plan closes the gap to a production cutover.
 

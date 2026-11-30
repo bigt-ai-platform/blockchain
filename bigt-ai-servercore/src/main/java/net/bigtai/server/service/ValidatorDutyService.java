@@ -438,8 +438,10 @@ public class ValidatorDutyService {
         BlockStoreInterface store = null;
         try {
             store = storeService.getStore();
+            final BlockStoreInterface snapshotStore = store;
             long slot = slotService.getCurrentSlot();
-            List<StakeRecord> validators = SlotService.selectionValidators(slot, store,
+            List<StakeRecord> validators = SlotService.selectionValidators(slot,
+                    () -> slotService.confirmedTipBlock(snapshotStore), store,
                     networkParameters.getSlotsPerEpoch());
             long proposerIdx = slotService.selectProposer(slot, store);
             if (!(proposerIdx >= 0 && proposerIdx < validators.size())) {
@@ -518,7 +520,9 @@ public class ValidatorDutyService {
             // back), the same list beacon validation recomputes it from — looking
             // it up in the live set would misidentify the proposer whenever the
             // two differ (activation/exit/top-up within the lookback window).
-            List<StakeRecord> validators = SlotService.selectionValidators(slot, store,
+            final BlockStoreInterface snapshotStore = store;
+            List<StakeRecord> validators = SlotService.selectionValidators(slot,
+                    () -> slotService.confirmedTipBlock(snapshotStore), store,
                     networkParameters.getSlotsPerEpoch());
             long proposerIdx = slotService.selectProposer(slot, store);
             if (proposerIdx >= 0 && proposerIdx < validators.size()) {

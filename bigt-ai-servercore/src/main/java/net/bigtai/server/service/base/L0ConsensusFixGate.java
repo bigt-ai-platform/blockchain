@@ -81,6 +81,69 @@ public final class L0ConsensusFixGate {
 	/** Environment variable equivalent of {@link #SLASH_LEDGER_EPOCH_PROPERTY}. */
 	public static final String SLASH_LEDGER_EPOCH_ENV = "L0_CONSENSUS_FIX_SLASH_LEDGER_EPOCH";
 
+	/**
+	 * Strict-finality activation (2026-11-29 review F-01): Casper requires MORE
+	 * than 2/3 of the active stake, but the deployed comparison is
+	 * {@code voted >= floor(2T/3)}. With three equal validators two votes
+	 * finalize (exactly 2/3), and integer division rounds the bar down for most
+	 * totals. Enabling this epoch switches both the justification test and the
+	 * consecutive-epoch link to {@code voted * 3 > total * 2}. Default: never,
+	 * so replay of pre-activation history stays byte-identical.
+	 */
+	public static final String STRICT_FINALITY_EPOCH_PROPERTY = "l0.consensusFix.strictFinalityEpoch";
+
+	/** Environment variable equivalent of {@link #STRICT_FINALITY_EPOCH_PROPERTY}. */
+	public static final String STRICT_FINALITY_EPOCH_ENV = "L0_CONSENSUS_FIX_STRICT_FINALITY_EPOCH";
+
+	/**
+	 * Election-snapshot activation (review F-04): the frozen {@code validators_}
+	 * set must be derived from the boundary beacon's CHAIN epoch, not from the
+	 * beacon's wall-clock slot epoch. The wall epoch (hundreds of thousands) is
+	 * far above every chain epoch, so {@code activated_epoch <= ?} admitted every
+	 * deposit and the activation delay was bypassed. Default: never.
+	 */
+	public static final String ELECTION_SNAPSHOT_EPOCH_PROPERTY = "l0.consensusFix.electionSnapshotEpoch";
+
+	/** Environment variable equivalent of {@link #ELECTION_SNAPSHOT_EPOCH_PROPERTY}. */
+	public static final String ELECTION_SNAPSHOT_EPOCH_ENV = "L0_CONSENSUS_FIX_ELECTION_SNAPSHOT_EPOCH";
+
+	/**
+	 * Per-epoch withdrawal release activation (review F-02): bond release must be
+	 * a pure function of the chain epoch, not "up to churnLimit records per
+	 * confirmation batch". Enabling this epoch records the deterministic release
+	 * set for {@code e} under {@code withdraw/rel_<e>} and replays exactly that
+	 * set on every later call, so one bulk confirm and N single confirms release
+	 * the same stake. Default: never.
+	 */
+	public static final String WITHDRAWAL_EPOCH_PROPERTY = "l0.consensusFix.withdrawEpochEpoch";
+
+	/** Environment variable equivalent of {@link #WITHDRAWAL_EPOCH_PROPERTY}. */
+	public static final String WITHDRAWAL_EPOCH_ENV = "L0_CONSENSUS_FIX_WITHDRAW_EPOCH_EPOCH";
+
+	/**
+	 * Inactivity-leak activation (review F-03/F-07). The leak currently has no
+	 * live caller; wiring it changes already-active state transitions, and the
+	 * revert must first become bond-aware (it must subtract the leak delta, never
+	 * overwrite the aggregate with an absolute pre-value). This gate reserves the
+	 * epoch for that coordinated activation. Default: never.
+	 */
+	public static final String INACTIVITY_LEAK_EPOCH_PROPERTY = "l0.consensusFix.inactivityLeakEpoch";
+
+	/** Environment variable equivalent of {@link #INACTIVITY_LEAK_EPOCH_PROPERTY}. */
+	public static final String INACTIVITY_LEAK_EPOCH_ENV = "L0_CONSENSUS_FIX_INACTIVITY_LEAK_EPOCH";
+
+	/**
+	 * Bootstrap-election-window activation (review F-05): once a node's own
+	 * finality is within a bounded number of chain epochs of its confirmed tip,
+	 * strict finalized-seeded election is enforced without consulting any peer's
+	 * advertised finalized chainlength. A single peer can therefore no longer hold
+	 * the lenient window open. Default: never.
+	 */
+	public static final String BOOTSTRAP_WINDOW_EPOCH_PROPERTY = "l0.consensusFix.bootstrapWindowEpoch";
+
+	/** Environment variable equivalent of {@link #BOOTSTRAP_WINDOW_EPOCH_PROPERTY}. */
+	public static final String BOOTSTRAP_WINDOW_EPOCH_ENV = "L0_CONSENSUS_FIX_BOOTSTRAP_WINDOW_EPOCH";
+
 	/** Never activate (the default): legacy behaviour, no consensus change. */
 	public static final long NEVER_ACTIVATE = -1L;
 
@@ -186,6 +249,61 @@ public final class L0ConsensusFixGate {
 	/** True when a slash at {@code chainEpoch} records its real position. */
 	public static boolean slashLedgerActive(long chainEpoch) {
 		long activation = slashLedgerEpoch();
+		return activation != NEVER_ACTIVATE && chainEpoch >= activation;
+	}
+
+	/** Configured strict-finality activation epoch, or {@link #NEVER_ACTIVATE}. */
+	public static long strictFinalityEpoch() {
+		return readLong(STRICT_FINALITY_EPOCH_PROPERTY, STRICT_FINALITY_EPOCH_ENV);
+	}
+
+	/** True when strict ({@code > 2/3}) finality applies at {@code chainEpoch}. */
+	public static boolean strictFinalityActive(long chainEpoch) {
+		long activation = strictFinalityEpoch();
+		return activation != NEVER_ACTIVATE && chainEpoch >= activation;
+	}
+
+	/** Configured election-snapshot activation epoch, or {@link #NEVER_ACTIVATE}. */
+	public static long electionSnapshotEpoch() {
+		return readLong(ELECTION_SNAPSHOT_EPOCH_PROPERTY, ELECTION_SNAPSHOT_EPOCH_ENV);
+	}
+
+	/** True when the election snapshot uses the boundary CHAIN epoch at {@code chainEpoch}. */
+	public static boolean electionSnapshotActive(long chainEpoch) {
+		long activation = electionSnapshotEpoch();
+		return activation != NEVER_ACTIVATE && chainEpoch >= activation;
+	}
+
+	/** Configured per-epoch withdrawal activation epoch, or {@link #NEVER_ACTIVATE}. */
+	public static long withdrawalEpoch() {
+		return readLong(WITHDRAWAL_EPOCH_PROPERTY, WITHDRAWAL_EPOCH_ENV);
+	}
+
+	/** True when withdrawals are released once per {@code chainEpoch}. */
+	public static boolean withdrawalEpochActive(long chainEpoch) {
+		long activation = withdrawalEpoch();
+		return activation != NEVER_ACTIVATE && chainEpoch >= activation;
+	}
+
+	/** Configured inactivity-leak activation epoch, or {@link #NEVER_ACTIVATE}. */
+	public static long inactivityLeakEpoch() {
+		return readLong(INACTIVITY_LEAK_EPOCH_PROPERTY, INACTIVITY_LEAK_EPOCH_ENV);
+	}
+
+	/** True when the inactivity leak applies at {@code chainEpoch}. */
+	public static boolean inactivityLeakActive(long chainEpoch) {
+		long activation = inactivityLeakEpoch();
+		return activation != NEVER_ACTIVATE && chainEpoch >= activation;
+	}
+
+	/** Configured bootstrap-window activation epoch, or {@link #NEVER_ACTIVATE}. */
+	public static long bootstrapWindowEpoch() {
+		return readLong(BOOTSTRAP_WINDOW_EPOCH_PROPERTY, BOOTSTRAP_WINDOW_EPOCH_ENV);
+	}
+
+	/** True when the peer-hint-free bootstrap predicate applies at {@code chainEpoch}. */
+	public static boolean bootstrapWindowActive(long chainEpoch) {
+		long activation = bootstrapWindowEpoch();
 		return activation != NEVER_ACTIVATE && chainEpoch >= activation;
 	}
 

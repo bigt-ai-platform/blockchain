@@ -38,6 +38,22 @@ public class SlotServicePosStatePruneTest {
         assertTrue(staleValidators > CHAIN_EPOCH, "chain-epoch floor can never reach a wall-clock key");
     }
 
+    /**
+     * Second-review item 4: boundary snapshots are
+     * {@code validators_<epoch>_<beacon>} (and {@code ..._chain}), so the old
+     * whole-suffix parse never pruned them. The epoch is the leading digits.
+     */
+    @Test
+    public void boundaryAndLeakKeysExposeTheirLeadingEpoch() {
+        assertEquals(123L, SlotService.epochFromKey("validators_", "validators_123_abc"));
+        assertEquals(123L, SlotService.epochFromKey("validators_", "validators_123_abc_chain"));
+        assertEquals(45L, SlotService.epochFromKey("ckpt_", "ckpt_45"));
+        assertEquals(7L, SlotService.epochFromKey("applied_epoch_", "applied_epoch_7"));
+        assertEquals(9L, SlotService.epochFromKey("delta_", "delta_9_pubkey"));
+        assertEquals(null, SlotService.epochFromKey("validators_", "validators__abc"));
+        assertEquals(null, SlotService.epochFromKey("validators_", "other_1"));
+    }
+
     @Test
     public void wallClockSlotKeysMapToTheWallEpochFloor() {
         long wallFloor = SlotService.pruneFloor(WALL_EPOCH, 10);

@@ -88,6 +88,42 @@ public class StakeService {
     }
 
     /**
+     * pos_state service holding the recorded per-epoch withdrawal release set
+     * (review F-02). Keys are {@code rel_<chainEpoch>}; values are
+     * {@code pubkey:amount;...} in release order.
+     */
+    public static final String WITHDRAW_SERVICE = "withdraw";
+
+    /**
+     * Cursor of the last chain epoch whose release tranche was processed. The
+     * confirm path advances it one epoch at a time, so a node whose local
+     * finality jumps from {@code L} to {@code L+2} still processes {@code L+1}
+     * before {@code L+2} (second-review K2 residual).
+     */
+    static final String WITHDRAW_CURSOR_KEY = "cursor";
+
+    /**
+     * The deterministic release set for one chain epoch: withdrawable records
+     * ordered by {@code (withdrawableEpoch, pubkey)}, capped at
+     * {@code churnLimit}. A pure function of the stake table and the epoch, so
+     * every node derives the same set regardless of how confirmations were
+     * batched.
+     */
+    public static List<StakeRecord> deterministicWithdrawalSet(List<StakeRecord> allDeposits, long epoch, long churn) {
+        if (allDeposits == null || churn <= 0) {
+            return java.util.Collections.emptyList();
+        }
+        return allDeposits.stream()
+                .filter(s -> s != null && s.getPubkey() != null)
+                .filter(s -> s.getWithdrawableEpoch() >= 0 && s.getWithdrawableEpoch() <= epoch)
+                .sorted(java.util.Comparator
+                        .comparingLong((StakeRecord s) -> s.getWithdrawableEpoch())
+                        .thenComparing(s -> Utils.HEX.encode(s.getPubkey())))
+                .limit(churn)
+                .collect(java.util.stream.Collectors.toList());
+    }
+
+    /**
      * Graded slash: the bond penalty is {@link #slashingPenalty} (1/16 floor,
      * correlation-scaled up to the whole bond); 1/32 of the PENALTY goes to the
      * whistleblower who proposed the proof, the rest is burned and the
@@ -857,7 +893,14 @@ public class StakeService {
 
     public static byte[] expectedProposerPubkey(long slot, BlockStoreInterface store, long slotsPerEpoch)
             throws Exception {
-        List<StakeRecord> validators = SlotService.selectionValidators(slot, store, slotsPerEpoch);
+        Block[] confirmedTip = new Block[1];
+        java.util.function.Supplier<Block> tip = () -> {
+            if (confirmedTip[0] == null) {
+                confirmedTip[0] = confirmedTipBlock(store);
+            }
+            return confirmedTip[0];
+        };
+        List<StakeRecord> validators = SlotService.selectionValidators(slot, tip, store, slotsPerEpoch);
         if (validators.isEmpty()) {
             return null;
         }
@@ -868,7 +911,7 @@ public class StakeService {
             // names. The boundary epoch of `slot` is in the past, so walking back
             // from the current confirmed tip reaches the same boundary every node
             // holds — unlike the legacy randao/fseed row, which is node-local.
-            mix = net.bigtai.server.service.RandaoService.seedForAncestry(confirmedTipBlock(store), slot,
+            mix = net.bigtai.server.service.RandaoService.seedForAncestry(tip.get(), slot,
                     slotsPerEpoch, store);
         } else {
             mix = net.bigtai.server.service.RandaoService.selectionMixForSlot(slot, slotsPerEpoch, store);
@@ -906,7 +949,7 @@ public class StakeService {
         }
         long epoch = slotsPerEpoch > 0 ? slot / slotsPerEpoch : -1;
         try {
-            List<StakeRecord> validators = SlotService.getValidatorSnapshot(epoch - 2, store);
+            List<StakeRecord> validators = evidenceSnapshot(container, epoch, slot, store, slotsPerEpoch);
             if (validators == null || validators.isEmpty()) {
                 return null; // fail closed: no snapshot, no authentication
             }
@@ -928,10 +971,42 @@ public class StakeService {
      * not reject, or a node that has not frozen the snapshot (or pruned it)
      * permanently disagrees with one that has.
      */
-    public static boolean hasEvidenceSnapshot(long slot, BlockStoreInterface store, long slotsPerEpoch) {
+    public static boolean hasEvidenceSnapshot(Block container, long slot, BlockStoreInterface store,
+            long slotsPerEpoch) {
         long epoch = slotsPerEpoch > 0 ? slot / slotsPerEpoch : -1;
-        List<StakeRecord> validators = SlotService.getValidatorSnapshot(epoch - 2, store);
+        List<StakeRecord> validators = evidenceSnapshot(container, epoch, slot, store, slotsPerEpoch);
         return validators != null && !validators.isEmpty();
+    }
+
+    /**
+     * The snapshot the evidence proposer must be derived from: the SAME
+     * boundary-keyed row the election read path uses when G2 is configured.
+     * Reading the shared {@code validators_<epoch>} row directly made slashing
+     * evidence depend on a row that a G2 unwind deliberately leaves untouched;
+     * a node that saw the losing sibling first could therefore authenticate a
+     * different proposer than one that never saw it (second-review K6 residual).
+     */
+    private static List<StakeRecord> evidenceSnapshot(Block container, long epoch, long slot,
+            BlockStoreInterface store, long slotsPerEpoch) {
+        if (net.bigtai.server.service.base.L0ConsensusFixGate.electionSnapshotEpoch()
+                != net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE
+                && container != null) {
+            try {
+                Sha256Hash boundary = net.bigtai.server.service.RandaoService
+                        .boundaryHashForSnapshot(container, slot, slotsPerEpoch, store);
+                if (boundary != null && SlotService.chainDomainBoundary(boundary, store, slotsPerEpoch)) {
+                    List<StakeRecord> keyed = SlotService.getValidatorSnapshot(epoch - 2, boundary, store,
+                            slotsPerEpoch);
+                    if (keyed != null && !keyed.isEmpty()) {
+                        return keyed;
+                    }
+                }
+            } catch (Exception e) {
+                // Fall through to the shared row: a cold bootstrap node must
+                // still be able to authenticate.
+            }
+        }
+        return SlotService.getValidatorSnapshot(epoch - 2, store);
     }
 
     private static byte[] sha256(byte[] in) {
@@ -2539,15 +2614,18 @@ public class StakeService {
         // validator-set churn). Withdrawable deposits are processed in a
         // deterministic order (withdrawable epoch, then pubkey).
         long churn = churnLimit(allDeposits.size());
-        List<StakeRecord> withdrawable = allDeposits.stream()
-                .filter(s -> s.getWithdrawableEpoch() >= 0 && s.getWithdrawableEpoch() <= currentEpoch)
-                .sorted(java.util.Comparator
-                        .comparingLong((StakeRecord s) -> s.getWithdrawableEpoch())
-                        .thenComparing(s -> Utils.HEX.encode(s.getPubkey())))
-                .collect(java.util.stream.Collectors.toList());
+        boolean epochScoped = net.bigtai.server.service.base.L0ConsensusFixGate
+                .withdrawalEpochActive(currentEpoch);
+        List<StakeRecord> withdrawable = epochScoped
+                ? recordedWithdrawalSet(currentEpoch, allDeposits, churn, store)
+                : deterministicWithdrawalSet(allDeposits, currentEpoch, churn);
+        // The recorded set is authoritative: a replay must not be re-capped by a
+        // churn value that shrank as rows were deleted (which would leave part
+        // of the epoch's set unreleased on one node but not another).
+        long cap = epochScoped ? Long.MAX_VALUE : churn;
         int released = 0;
         for (StakeRecord stake : withdrawable) {
-            if (released >= churn) {
+            if (released >= cap) {
                 break;
             }
             // The bonded output is freed: deleting the record makes it
@@ -2594,5 +2672,156 @@ public class StakeService {
                 }
             }
         }
+    }
+
+    /**
+     * Drives the per-epoch release queue on the LIVE confirm path.
+     *
+     * <p>The release epoch must not be the node's local finality height: two
+     * nodes confirming the same blocks at different finality positions would
+     * record different {@code rel_<epoch>} markers, and a node that jumped from
+     * finality {@code L} to {@code L+2} would never process {@code L+1} at all
+     * (second-review K2 residual). Every epoch between the recorded cursor and
+     * the caller's safe epoch is therefore processed in order. Each tranche is
+     * still a pure function of {@code (epoch, stake table)}, so a node that
+     * catches up in one call and one that advanced every epoch release the same
+     * set.
+     *
+     * <p>The cursor is written only AFTER the epoch's tranche (whose
+     * {@code rel_<epoch>} marker is written before its deletes), so a crash
+     * mid-epoch replays that epoch idempotently instead of skipping it.
+     *
+     * @param safeEpoch the highest epoch this node may release (the minimum of
+     *                  the confirming beacon's chain epoch and local finality)
+     */
+    public void processWithdrawalsThrough(long safeEpoch, BlockStoreInterface store) throws Exception {
+        long activation = net.bigtai.server.service.base.L0ConsensusFixGate.withdrawalEpoch();
+        if (activation == net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE
+                || safeEpoch < activation) {
+            return;
+        }
+        long cursor = withdrawalCursor(store);
+        long from = cursor < 0 ? activation : cursor + 1;
+        if (from > safeEpoch) {
+            return;
+        }
+        for (long epoch = from; epoch <= safeEpoch; epoch++) {
+            if (!net.bigtai.server.service.base.L0ConsensusFixGate.withdrawalEpochActive(epoch)) {
+                continue;
+            }
+            processWithdrawals(epoch, store);
+            store.savePosState(WITHDRAW_SERVICE, WITHDRAW_CURSOR_KEY,
+                    Long.toString(epoch).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * The last chain epoch whose tranche was processed, or {@code -1} when this
+     * store has never released. A store upgraded from the first fix has only
+     * {@code rel_<epoch>} rows: the highest marker is the cursor, so an upgrade
+     * does not replay (and re-release) history.
+     */
+    private long withdrawalCursor(BlockStoreInterface store) throws Exception {
+        byte[] raw = store.getPosState(WITHDRAW_SERVICE, WITHDRAW_CURSOR_KEY);
+        if (raw != null) {
+            try {
+                return Long.parseLong(new String(raw, java.nio.charset.StandardCharsets.UTF_8).trim());
+            } catch (NumberFormatException e) {
+                return -1L;
+            }
+        }
+        long highest = -1L;
+        for (String key : store.getPosStateKeysByServicePrefix(WITHDRAW_SERVICE, "rel_")) {
+            try {
+                highest = Math.max(highest, Long.parseLong(key.substring("rel_".length())));
+            } catch (NumberFormatException ignored) {
+                // not a release marker
+            }
+        }
+        return highest;
+    }
+
+    /**
+     * Per-epoch release set (review F-02).
+     *
+     * <p>
+     * On the first call for chain epoch {@code epoch} the deterministic set is
+     * recorded under {@code withdraw/rel_<epoch>} BEFORE any row is deleted;
+     * every later call replays exactly that set instead of computing a fresh
+     * churn tranche. Without this, one bulk confirmation released one tranche
+     * while N single confirmations at the same epoch released up to N — a
+     * replay-convergence split between nodes.
+     *
+     * <p>
+     * Replay matches a recorded row by pubkey, amount, the deposit BLOCK and
+     * its still-current withdrawable epoch. A record already deleted contributes
+     * nothing (so a second call releases 0). A re-deposit with the same key and
+     * the same amount must NOT be removed by a stale marker: its
+     * {@code withdrawableEpoch} is in the future (or its deposit block differs),
+     * so it is skipped. The pre-block-hash marker format written by an earlier
+     * build is still accepted, with the same epoch/amount guard. A crash after
+     * recording can only delay the deletes, never over-release.
+     */
+    private List<StakeRecord> recordedWithdrawalSet(long epoch, List<StakeRecord> allDeposits, long churn,
+            BlockStoreInterface store) throws Exception {
+        String key = "rel_" + epoch;
+        Map<String, StakeRecord> current = new HashMap<>();
+        for (StakeRecord s : allDeposits) {
+            if (s != null && s.getPubkey() != null) {
+                current.put(Utils.HEX.encode(s.getPubkey()), s);
+            }
+        }
+        byte[] raw = store.getPosState(WITHDRAW_SERVICE, key);
+        if (raw == null) {
+            List<StakeRecord> chosen = deterministicWithdrawalSet(allDeposits, epoch, churn);
+            StringBuilder sb = new StringBuilder();
+            for (StakeRecord s : chosen) {
+                if (sb.length() > 0) {
+                    sb.append(';');
+                }
+                sb.append(Utils.HEX.encode(s.getPubkey())).append(':').append(s.getAmount())
+                        .append(':')
+                        .append(s.getBlockHash() != null ? Utils.HEX.encode(s.getBlockHash().getBytes()) : "-");
+            }
+            store.savePosState(WITHDRAW_SERVICE, key,
+                    sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return chosen;
+        }
+        List<StakeRecord> replay = new java.util.ArrayList<>();
+        String text = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+        if (!text.isEmpty()) {
+            for (String part : text.split(";")) {
+                String[] fields = part.split(":", -1);
+                if (fields.length < 2 || fields[0].isEmpty()) {
+                    continue;
+                }
+                StakeRecord row = current.get(fields[0]);
+                BigInteger amount;
+                try {
+                    amount = new BigInteger(fields[1]);
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                if (row == null || !amount.equals(row.getAmount())) {
+                    continue;
+                }
+                // Only rows that are actually withdrawable at THIS epoch may be
+                // released. This is the guard that keeps a same-key/same-amount
+                // re-deposit (with a future withdrawable epoch) alive.
+                if (row.getWithdrawableEpoch() < 0 || row.getWithdrawableEpoch() > epoch) {
+                    continue;
+                }
+                // New markers pin the deposit block as well. A missing third
+                // field is an old marker: fall back to pubkey+amount+epoch.
+                if (fields.length >= 3 && !"-".equals(fields[2]) && !fields[2].isEmpty()) {
+                    if (row.getBlockHash() == null
+                            || !fields[2].equals(Utils.HEX.encode(row.getBlockHash().getBytes()))) {
+                        continue;
+                    }
+                }
+                replay.add(row);
+            }
+        }
+        return replay;
     }
 }

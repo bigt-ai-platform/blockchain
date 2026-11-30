@@ -864,7 +864,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					// depend on whether this node has frozen that epoch yet.
 					if (net.bigtai.server.service.StakeService.stateTransitionActiveEpoch(block, store,
 							networkParameters.getSlotsPerEpoch())
-							&& !net.bigtai.server.service.StakeService.hasEvidenceSnapshot(sd1.getSlot(), store,
+							&& !net.bigtai.server.service.StakeService.hasEvidenceSnapshot(block, sd1.getSlot(), store,
 									networkParameters.getSlotsPerEpoch())) {
 						return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
 					}
@@ -1312,11 +1312,32 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	private List<StakeRecord> validatorsForEpoch(long sourceEpoch, long slot, Block block,
 			BlockStoreInterface store) {
 		List<StakeRecord> snap = null;
-		if (block != null && net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(
-				networkParameters.getEpochForSlot(slot))) {
-			Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForAncestry(block, slot,
-					networkParameters.getSlotsPerEpoch(), store);
-			snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, boundary, store);
+		if (block != null) {
+			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+			if (net.bigtai.server.service.base.L0ConsensusFixGate.electionSnapshotEpoch()
+					!= net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
+				// K6: resolve the SAME boundary beacon the snapshot writer used
+				// (sourceEpoch + 1). The G2 decision is made on the CONSUMER
+				// chain epoch, not this node's current tip: at the activation
+				// boundary the tip is still activation - 1 while the beacon
+				// being verified already belongs to activation.
+				Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForSnapshot(block,
+						slot, slotsPerEpoch, store);
+				if (net.bigtai.server.service.SlotService.chainDomainBoundary(boundary, store, slotsPerEpoch)) {
+					snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, boundary, store,
+							slotsPerEpoch);
+				}
+				// Pre-activation (or unresolved boundary): leave snap null so
+				// the verifier uses the same shared row as the legacy path.
+			} else if (net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(
+					networkParameters.getEpochForSlot(slot))) {
+				Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForAncestry(block, slot,
+						slotsPerEpoch, store);
+				if (boundary != null) {
+					snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, boundary, store,
+							slotsPerEpoch);
+				}
+			}
 		}
 		if (snap == null) {
 			snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, store);
@@ -1389,6 +1410,26 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (epoch <= 0) {
 			return false;
 		}
+		// F-05 (2026-11-29 review): once the bootstrap-window gate is active,
+		// convergence is decided from THIS node's own chain state only — the
+		// finalized epoch must be within a bounded number of chain epochs of the
+		// confirmed tip. The legacy path below consults
+		// `getPeerFinalizedChainLength`, which is the MAXIMUM of whatever
+		// requesters advertise, so one peer could hold the lenient election
+		// window open forever. A chain-derived lag bound cannot be moved by a
+		// peer, while a node replaying history (finality parked far behind its
+		// tip) still stays in the window and keeps syncing.
+		// Check the gate BEFORE reading the chain epoch: currentChainEpoch issues
+		// a real getMaxConfirmedReward() query, and this predicate runs for every
+		// validated beacon. With the gate unset (the shipped default) the hot path
+		// must stay cost-identical to the legacy path, not merely behaviour-identical.
+		if (L0ConsensusFixGate.bootstrapWindowEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE) {
+			long chainEpoch = net.bigtai.server.service.SlotService.currentChainEpoch(store,
+					networkParameters.getSlotsPerEpoch());
+			if (L0ConsensusFixGate.bootstrapWindowActive(chainEpoch)) {
+				return finalizedSeedConvergedOnChain(epoch, chainEpoch, BOOTSTRAP_FINALITY_LAG_EPOCHS);
+			}
+		}
 		// Finality must have CONVERGED with the mesh, not merely exist. The seed
 		// selectionMixForSlot returns is THIS node's latest finalized checkpoint
 		// hash; while the node is still replaying history its finalized
@@ -1424,6 +1465,23 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			peerFinalized = -1;
 		}
 		return finalizedSeedConverged(epoch, localFinalized, peerFinalized);
+	}
+
+	/**
+	 * F-05: chain-derived convergence. The strict election rule may be enforced
+	 * once this node's finalized checkpoint is recent relative to its own
+	 * confirmed tip, expressed in CHAIN epochs. {@code maxLagEpochs} absorbs a
+	 * healthy finality lag (Casper finalizes ~2 epochs behind) and a short stall;
+	 * a node replaying history has a finalized epoch far below its tip and stays
+	 * in the bootstrap window.
+	 */
+	static final long BOOTSTRAP_FINALITY_LAG_EPOCHS = 4;
+
+	static boolean finalizedSeedConvergedOnChain(long fsep, long chainEpoch, long maxLagEpochs) {
+		if (fsep <= 0 || chainEpoch < 0) {
+			return false;
+		}
+		return chainEpoch - fsep <= Math.max(0, maxLagEpochs);
 	}
 
 	/**

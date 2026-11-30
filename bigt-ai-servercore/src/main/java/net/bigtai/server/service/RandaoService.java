@@ -105,6 +105,30 @@ public class RandaoService {
     }
 
     /**
+     * K6 (2026-11-29 review): the beacons that WRITE the election snapshot use
+     * the key convention {@code validators_<beaconSlotEpoch - 1>}. The snapshot
+     * consumed by a slot in epoch {@code E} is therefore written by a beacon in
+     * epoch {@code E - 1}, i.e. one epoch LATER than
+     * {@link #boundaryEpochForSlot}. The old reader resolved the
+     * {@code E - 2} boundary, which could never name that writer, so every
+     * boundary-keyed row was unreachable and both sides silently used the shared
+     * legacy row.
+     *
+     * <p>
+     * This resolves the newest beacon at or below {@code sourceEpoch + 1} on the
+     * SAME ancestry the verifier walks, so the proposer and verifier load the
+     * identical row.
+     */
+    public static Sha256Hash boundaryHashForSnapshot(net.bigtai.core.Block ancestryAnchor, long slot,
+            long slotsPerEpoch, BlockStoreInterface store) {
+        long sourceEpoch = boundaryEpochForSlot(slot, slotsPerEpoch);
+        if (sourceEpoch < 0 || ancestryAnchor == null || store == null) {
+            return null;
+        }
+        return boundaryHashAtEpoch(ancestryAnchor, sourceEpoch + 1, slotsPerEpoch, store);
+    }
+
+    /**
      * The newest beacon on {@code anchor}'s reward ancestry whose slot epoch is
      * at or below {@code boundaryEpoch}; null when the walk cannot get there.
      */

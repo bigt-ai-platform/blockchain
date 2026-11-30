@@ -466,6 +466,76 @@ to implement the L0 command or move the wallet to the ticker endpoint.
 
 ---
 
+## Consensus findings — accepted risks and sixth-review fixes
+
+Review: `plan/l0-consensus-review-2026-11-29.md`. The accepted risks (K9, K10,
+K12, the weight-only leak and the G4 enablement decision) are documented so the
+decision is explicit; K8 was fixed in the sixth review and is recorded here for
+continuity.
+
+- **K9 / F-10 — fork-choice supermajority counts validators, finality counts
+  stake.** `GhostService.shouldAdoptBranch` / `supermajority` count distinct
+  validators while `CasperService` certifies with effective stake. A coalition
+  with more than half the validators but less than 2/3 of the stake can steer
+  branch adoption; it cannot finalize, so this is a liveness/convergence-quality
+  risk, not a safety break. Changing it is a fork-choice rule change and needs
+  its own activation epoch and convergence fixture.
+- **K10 / F-08 — target equivocation is excluded but not slashed.**
+  `SlashingService` keeps the same-target-epoch and surround forms disabled
+  because honest transient boundary targets legitimately differ; a validator
+  that signs two targets for one epoch is dropped from fork choice and every
+  vote sum (`CasperService.noteVoteTarget`) but pays no penalty, so one free
+  stall per epoch is possible. Re-enabling the form safely needs stable
+  past-boundary targets plus an activation gate. Accepted until then.
+- **K8 — far-future receive filtering and the persistence ceiling are
+  NODE-LOCAL and ungated (fixed in the sixth review pass).** `processVote`
+  compares `targetEpoch` with the CHAIN epoch and rejects a target more than
+  `FAR_FUTURE_TARGET_SLACK_EPOCHS` ahead; `persistEpochVotes` applies the same
+  chain-domain ceiling unconditionally, and `pruneStaleEpochVotes` drops
+  in-memory entries above it. The bound is deliberately wide (the inactivity /
+  attestation window), so a node that legitimately lags the signer still
+  accepts live votes. `FarFutureTargetDomainTest` proves the bound and the
+  bounded `casper/evotes_<pubkey>` row with G5 unset, and `PoSTest` no longer
+  enables G5 to exercise the rejection.
+- **K12 residual — process-wide equivocation registries.** The included-
+  attestation memo is store-scoped, but `CasperService`'s equivocation
+  registries are still JVM-static. Two Spring contexts in one JVM can share
+  them; production runs one context per JVM, and tests MUST call
+  `resetEquivocationState()` between scenarios. `TwoContextConvergenceIT` is
+  still absent, so the two-context convergence claim is unproven. Accepted for
+  this release.
+- **K3/K7 residual — the inactivity leak is weight-only.** Under G4 the leak
+  reduces the recorded `stake_deposits.amount` (consensus weight, selection and
+  rewards) but does NOT burn or reduce the bonded UTXO, so a leaked validator
+  still withdraws the original bonded output. The method contract and the
+  review note now say so explicitly. A value-real leak (burn the bonded outputs
+  and mint the reduced value, reorg-aware) is required before G4 is enabled in
+  production; do not treat the leak as an exit-payout reduction until then.
+  The leak's finality delay is derived from the CANONICAL crossing beacon's
+  reward ancestry (`leak/fstate_<epoch>`); the bootstrap seed is read from the
+  PERSISTED `casper/ckpt_<epoch>` rows (with `randao/fseed`+`fsep` as a second
+  persisted anchor), never from the in-memory checkpoint map. A store with no
+  persisted finality DEFERS (`leak/pending_<epoch>`, boundary-keyed basis
+  retained) and converges through the retry once the checkpoint is persisted
+  — it never freezes a guessed delay. Deferred epochs are drained in ascending
+  order inside the chainlength-ordered confirm stream, each from its recorded
+  `leak/base_<epoch>_<boundary>` snapshot, so an intervening top-up or slash
+  does not change the result and a losing sibling cannot clobber the winner's
+  basis; `leak/pending_<epoch>` is never pruned. Target equivocators are
+  excluded from the leak's online set, so they are drained like finality
+  already excludes them. A leak row whose current amount is below the nominal
+  delta records the **applied** reduction (which may be smaller, down to the
+  clamped zero), so a revert can never credit more weight than was deducted.
+  See the fourth-, fifth-, sixth- and seventh-review sections of
+  `plan/l0-consensus-review-2026-11-29.md`; the gate matrix there is the
+  activation/rollback contract.
+- **K5 residual — the election hot path is lazy; the vote path reads the chain
+  epoch once for K8.** `SlotService.selectionValidators` resolves the ancestry
+  anchor only when G2 is configured, so proposer/validation call sites no
+  longer issue `getMaxConfirmedReward()` with the gate off. `processVote`
+  reads the chain epoch once to enforce K8 and passes it to
+  `persistEpochVotes`, so the vote path does not query it twice.
+
 ## References
 
 - Code: `bigt-ai-servercore/.../store/BlockStoreService.java` (`updateChain`,

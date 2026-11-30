@@ -633,6 +633,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			// epoch. Gated per block, so a replay of pre-activation history still
 			// takes the legacy connect-time path byte for byte.
 			net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeServiceOrNull(),
+					casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null,
 					allApprovedNewBlocks, chainlength / networkParameters.getSlotsPerEpoch(),
 					networkParameters.getSlotsPerEpoch(), finalizedChainEpoch(store), newChainlengthBlock, store);
 		} finally {
@@ -725,8 +726,18 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				continue;
 			}
 			long boundaryEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 1;
+			Long boundaryChainEpoch = null;
 			try {
-				net.bigtai.server.service.SlotService.deleteValidatorSnapshot(boundaryEpoch, blk.getHash(), store);
+				RewardInfo ri = new RewardInfo().parseChecked(blk.getTransactions().get(0).getData());
+				if (ri != null && networkParameters.getSlotsPerEpoch() > 0) {
+					boundaryChainEpoch = ri.getChainlength() / networkParameters.getSlotsPerEpoch();
+				}
+			} catch (Exception e) {
+				boundaryChainEpoch = null;
+			}
+			try {
+				net.bigtai.server.service.SlotService.deleteValidatorSnapshot(boundaryEpoch, blk.getHash(),
+						boundaryChainEpoch, store);
 			} catch (Exception e) {
 				logger.debug("Could not delete validator snapshot for {}: {}", blk.getHashAsString(), e.getMessage());
 			}
@@ -777,11 +788,19 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			}
 			if (sd != null) {
 				long boundaryEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 1;
+				// F-04: the boundary beacon's reward chainlength is the CHAIN
+				// position of the crossing (the same source
+				// SlotService.currentChainEpoch uses). Passing it lets the
+				// snapshot derive its active set from chain state instead of
+				// treating a wall-clock slot epoch as a chain epoch.
+				long boundaryChainEpoch = networkParameters.getSlotsPerEpoch() > 0
+						? beaconChainlength / networkParameters.getSlotsPerEpoch()
+						: -1L;
 				// C7: key the frozen set by the beacon that confirmed the
 				// boundary crossing, so a reorg can delete exactly this branch's
 				// snapshot instead of leaving a losing branch's set in force.
 				slotService.snapshotValidatorsForEpoch(boundaryEpoch, blk.getHash(), store,
-						networkParameters.getSlotsPerEpoch());
+						networkParameters.getSlotsPerEpoch(), boundaryChainEpoch);
 				POS_STATE_SNAPSHOTS.incrementAndGet();
 			} else if (beaconChainlength > 0) {
 				// Every non-genesis beacon MUST carry signed SlotData
@@ -1507,6 +1526,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// branch, in reverse chainlength order. Without this the live unwind path
 		// removed blocks but left their stake/slash/exit state applied.
 		net.bigtai.server.service.PosTransitionService.applyUnconfirmed(stakeServiceOrNull(),
+				casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null,
 				blocksToRemoveBlocks, networkParameters.getSlotsPerEpoch(), store);
 		// Dropped by reorg: mark transactions as DROPPED and put them back into
 		// the mempool so they retry on the winner chain. Status writes use the
