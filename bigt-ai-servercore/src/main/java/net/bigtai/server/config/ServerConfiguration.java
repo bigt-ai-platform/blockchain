@@ -158,41 +158,6 @@ public class ServerConfiguration {
         return singleProposer;
     }
 
-    /**
-     * Chain epoch from which the correlation-penalty slashing schedule (and the
-     * refund lock that enforces the forced exit) applies. CONSENSUS PARAMETER:
-     * it must be identical on every node of a chain.
-     *
-     * <p>
-     * Default 0 is correct for a chain at genesis. An ALREADY-RUNNING L0 must
-     * set this above its current tip before upgrading, otherwise replaying a
-     * historical SLASHING block re-scores it under the new schedule and the
-     * nodes diverge.
-     */
-    @Value("${pos.correlationSlashingActivationEpoch:0}")
-    private long correlationSlashingActivationEpoch;
-
-    public long getCorrelationSlashingActivationEpoch() {
-        return correlationSlashingActivationEpoch;
-    }
-
-    public void setCorrelationSlashingActivationEpoch(long epoch) {
-        this.correlationSlashingActivationEpoch = epoch;
-    }
-
-    /**
-     * Prints the consensus parameters that must be IDENTICAL on every node of a
-     * chain, so an operator can diff the effective values across nodes instead
-     * of inferring them from config files.
-     */
-    @PostConstruct
-    public void logConsensusParameters() {
-        logger.info("POS: correlation-slashing activation epoch = {} (0 = active from genesis; an "
-                + "already-running L0 must set pos.correlationSlashingActivationEpoch strictly ABOVE "
-                + "its current chain epoch, identically on every node, before upgrading)",
-                correlationSlashingActivationEpoch);
-    }
-
     /** Base URL for this server's API endpoints */
     private String serverurl;
 
@@ -232,13 +197,9 @@ public class ServerConfiguration {
      * {@code SyncBlockService.getMaxPeerFinalizedChainLength()} during
      * init/readiness probing.
      *
-     * <p>Used by proposer-election bootstrap: while this node's CONFIRMED tip is
-     * below the peers' finalized checkpoint the node has not caught up, so its
-     * locally finalized selection seed is NOT the mesh's seed (finality has not
-     * converged) and strict finalized-seeded election would reject every honest
-     * foreign beacon while replaying history. {@code ServiceBaseCheck
-     * .finalizedSelectionSeedIsChainFact} keeps the bootstrap window open until
-     * the local tip reaches this value.
+     * <p>Used to decide whether this node has caught up with the mesh's
+     * finality; proposer-election bootstrap no longer consults it (the
+     * bootstrap window is a pure function of the beacon's ancestry).
      */
     private volatile long peerFinalizedChainLength = -1;
 

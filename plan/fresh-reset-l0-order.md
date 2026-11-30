@@ -1,5 +1,12 @@
 # Fresh L0 + ORDER reset with consensus gates active from genesis
 
+> **Superseded in part (2026-11-30):** the activation gates were **removed**
+> rather than set to epoch 0. `L0ConsensusFixGate`, `TokenCreationFixGate` and
+> every `L0_CONSENSUS_FIX_*` / `L1_TOKEN_CREATION_FIX_*` value below no longer
+> exist; the fixes apply at every epoch. Sections §3/§3.1 remain useful as the
+> decision record for the gate matrix (including the strict-finality topology
+> caveat, which is now an accepted operational risk).
+
 Status: **plan — not executed.** This document is the decision record for
 re-cutting L0 and the `ordermatch` ORDER chain from genesis so the gated
 consensus fixes can ship **active at epoch 0** instead of behind default-off

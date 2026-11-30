@@ -166,49 +166,17 @@ blocker:
 grep -i "SECURITY:" node-0-server.log && echo "UNSAFE: fix warnings above" || echo "OK: no security warnings"
 ```
 
-### 6.1 Slashing-schedule activation (consensus parameter)
+### 6.1 Slashing schedule (no activation parameter)
 
 The correlation-penalty slashing schedule (bond/16 floor → whole bond for a
-coordinated set) and its refund lock are gated by
-`pos.correlationSlashingActivationEpoch`, which **must be identical on every
-node**. Replaying a historical `SLASHING` block under a lower activation epoch
-than the one in force when it was applied re-scores that block and the nodes
-diverge.
+coordinated set) and its refund lock are **unconditional** since the L0/ORDER
+genesis re-cut. `pos.correlationSlashingActivationEpoch` no longer exists, so
+there is nothing to set per node and no historical re-scoring to guard against
+— the chain must start from the new genesis.
 
-#### Empty history (verified): keep the default `0`
-
-If a chain has **no confirmed `SLASHING` block in its entire history**, `0` is
-correct and preferred: it is the code default, so every node — including a
-cold-start bootstrap that never receives the flag — agrees without extra
-configuration. Prove it on every node of the chain (read-only):
-
-```sql
-SELECT count(*) FROM blocks
- WHERE confirmed = true AND blocktype = 'BLOCKTYPE_SLASHING';
-SELECT count(*) FROM stake_deposits WHERE slashed = true;
-```
-
-Both must be `0` on every node. `helper/prod/forkcheck.sh` also prints the
-per-node slashing count for L0. Re-check immediately before the roll: a
-slashing confirmed by the OLD image between the check and the deploy becomes
-history that a later cold rebuild would re-score under the new schedule. Note
-the whistleblower divisor is not gated by this parameter (only the penalty and
-the refund lock are), so an empty history is what makes `0` replay-safe.
-
-Checked 2026-11-17: L0 (3/3 nodes), ORDER (3/3) and SOCIAL (3/3) all had
-confirmed slashing count `0` and no slashed deposits, so all three keep `0`.
-
-#### Non-empty history: activate above the tip
-
-```bash
-# current chain epoch = chainlength / SLOTS_PER_EPOCH
-curl -X POST http://127.0.0.1:8081/getChainNumber -H 'Content-Type: application/json' -d '{}'
-# set the SAME value on every node, strictly ABOVE the current epoch:
-#   --pos.correlationSlashingActivationEpoch=<currentEpoch+1>
-```
-
-Verify convergence afterwards with the `getValidators` and finality checks
-above, and confirm each node logged the same effective value.
+Verification after the cut: each node must report the same slashing count and
+the same `getValidators` set (see the checks above); a node on the old image or
+the old DB will diverge and must not be started.
 
 ## 7. Post-cutover audit
 

@@ -30,7 +30,6 @@ import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.config.ServerConfiguration;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.server.service.base.ServiceBaseCheck;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -55,13 +54,10 @@ class ElectionAnchorChainEpochTest {
 
     @AfterEach
     void tearDown() {
-        System.clearProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY);
     }
 
     @Test
     void nodesAtDifferentTipsChooseTheSameFallbackValidatorForTheSameBeacon() throws Exception {
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, "0");
 
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block parent = beacon(genesis, 3 * spe, 3 * spe, 11);
@@ -98,8 +94,6 @@ class ElectionAnchorChainEpochTest {
      */
     @Test
     void emptySetBootstrapAuthenticatesFromAncestryNotTheLocalDepositTable() throws Exception {
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, "0");
-        System.setProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY, "0");
 
         PQKey signer = PQKey.createNew();
         net.bigtai.core.ValidatorPubkeyIndex.register(signer.getPubKey());

@@ -24,7 +24,6 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.server.service.AttestationSigner;
 import net.bigtai.server.service.CasperService;
 import net.bigtai.server.service.StakeService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -50,12 +49,10 @@ public class StrictFinalityThresholdIT extends AbstractIntegrationTest {
 
     @AfterEach
     public void tearDown() {
-        System.clearProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY);
     }
 
     @Test
     public void exactlyTwoOfThreeDoesNotJustifyUnderStrictFinality() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY, "0");
         List<PQKey> validators = validators(3);
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
         long epoch = base.getEpoch() + 1;
@@ -83,7 +80,6 @@ public class StrictFinalityThresholdIT extends AbstractIntegrationTest {
      */
     @Test
     public void threeOfFiveDoesNotFinalizeUnderStrictFinality() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY, "0");
         List<PQKey> validators = validators(5);
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
         long epoch = base.getEpoch() + 1;
@@ -104,7 +100,6 @@ public class StrictFinalityThresholdIT extends AbstractIntegrationTest {
 
     @Test
     public void twoOfTwoJustifiesUnderStrictFinality() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY, "0");
         List<PQKey> validators = validators(2);
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
         long epoch = base.getEpoch() + 1;

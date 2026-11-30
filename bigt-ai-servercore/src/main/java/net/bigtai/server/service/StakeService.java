@@ -558,20 +558,11 @@ public class StakeService {
         // C6: the bonded OUTPUT is the unit of bond identity, so it is recorded
         // before anything touches the aggregate. The insert is idempotent on
         // (blockhash, txhash, outputindex): a replay, a reorg re-apply and the
-        // activation seeding all converge on one row.
-        //
-        // Nothing is written when no activation is configured, so the default L0
-        // path is unchanged. Once one is configured, pre-activation blocks are
-        // shadow-written here (reads only count bonds whose block is confirmed)
-        // and history before configuration is covered by ensureBondSetSeeded.
+        // bond-set seeding all converge on one row.
         boolean bondModel = stateTransitionActive(block, store);
-        boolean newBond = false;
-        if (net.bigtai.server.service.base.L0ConsensusFixGate.stateTransitionEpoch()
-                != net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
-            newBond = store.getStakeBondByOutput(block.getHash(), tx.getHash(), outputIndex) == null;
-            store.saveStakeBond(new net.bigtai.core.StakeBond(block.getHash(), tx.getHash(), outputIndex,
-                    pubkey, amount.getValue(), depositActivationEpoch(block, store)));
-        }
+        boolean newBond = store.getStakeBondByOutput(block.getHash(), tx.getHash(), outputIndex) == null;
+        store.saveStakeBond(new net.bigtai.core.StakeBond(block.getHash(), tx.getHash(), outputIndex,
+                pubkey, amount.getValue(), depositActivationEpoch(block, store)));
 
         // Activation delay: the deposit only becomes active (selectable/weighted)
         // MAX_SEED_LOOKAHEAD + 1 epochs after it is registered, so a new deposit
@@ -910,24 +901,19 @@ public class StakeService {
             new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
-     * C6 activation seeding: an already-running node did not replay history, so
-     * its bond set is empty for every deposit that predates the activation.
+     * C6 seeding: a node that did not replay history has an empty bond set for
+     * every deposit already in the table.
      *
      * <p>
-     * The aggregate must equal {@code sum(bonds)} from the activation on, so the
-     * history is re-derived from the STAKE blocks themselves — not from
-     * {@code stake_deposits}, whose identity a top-up may already have
-     * overwritten. Inserts are idempotent, so a restart mid-scan simply redoes
-     * the page; the marker is written only after a complete pass, per activation
-     * epoch.
+     * The aggregate must equal {@code sum(bonds)}, so the history is re-derived
+     * from the STAKE blocks themselves — not from {@code stake_deposits}, whose
+     * identity a top-up may already have overwritten. Inserts are idempotent, so
+     * a restart mid-scan simply redoes the page; the marker is written only
+     * after a complete pass.
      */
     public void ensureBondSetSeeded(BlockStoreInterface store) throws Exception {
-        long activation = net.bigtai.server.service.base.L0ConsensusFixGate.stateTransitionEpoch();
-        if (activation == net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
-            return;
-        }
         byte[] done = store.getPosState(BOND_SET_SERVICE, BOND_SET_SEEDED_KEY);
-        if (done != null && Long.parseLong(new String(done, java.nio.charset.StandardCharsets.UTF_8).trim()) >= activation) {
+        if (done != null) {
             return;
         }
         // A mutex, NOT a once-only latch: the marker above is the authority, and
@@ -957,9 +943,8 @@ public class StakeService {
                 }
             }
             store.savePosState(BOND_SET_SERVICE, BOND_SET_SEEDED_KEY,
-                    String.valueOf(activation).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            log.info("C6: seeded the bond set from {} STAKE block(s) before activation epoch {}",
-                    seeded, activation);
+                    "1".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            log.info("C6: seeded the bond set from {} STAKE block(s)", seeded);
         } finally {
             BOND_SET_SEED_ATTEMPTED.set(false);
         }
@@ -967,9 +952,9 @@ public class StakeService {
 
     /**
      * Inserts the bond row of one historical STAKE block WITHOUT touching the
-     * aggregate. Only LEGACY blocks are seeded: a gated block's bond is written by
-     * its own confirm-time apply, and pre-inserting it here would make that apply
-     * see {@code newBond == false} and never add its amount.
+     * aggregate. A block confirmed by the live path already has its bond written
+     * by its own apply, and pre-inserting it here would make that apply see
+     * {@code newBond == false} and never add its amount.
      */
     private void seedStakeBondsFromBlock(Block block, BlockStoreInterface store) throws Exception {
         if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
@@ -1032,14 +1017,10 @@ public class StakeService {
 
     /** Static form for callers that already hold the network parameters. */
     public static boolean stateTransitionActiveEpoch(Block block, BlockStoreInterface store, long slotsPerEpoch) {
-        // Zero cost when no activation is configured: the default L0 path must not
-        // pay a parent lookup per block for a gate that can never open.
-        if (net.bigtai.server.service.base.L0ConsensusFixGate.stateTransitionEpoch()
-                == net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
-            return false;
-        }
-        return net.bigtai.server.service.base.L0ConsensusFixGate
-                .stateTransitionActive(evaluationEpoch(block, store, slotsPerEpoch));
+        // The bond-set/confirm-time model applies at every epoch. Evaluating the
+        // epoch keeps the call chain honest for callers that log it.
+        evaluationEpoch(block, store, slotsPerEpoch);
+        return true;
     }
 
     /**
@@ -1109,32 +1090,14 @@ public class StakeService {
      * C6 spend guard, shared by block validation and mempool admission.
      *
      * <p>
-     * An outpoint is guarded by the bond rule only when (a) a bond row names it,
-     * (b) that bond's STAKE block is itself at/after the gate-B activation — a
-     * function of the referenced block, so every node that can validate the
-     * spend reaches the same verdict, and pre-activation outputs keep the legacy
-     * rule — and (c) the validator still has a stake record (a processed
-     * withdrawal deletes it, which is what frees the bond).
+     * An outpoint is guarded by the bond rule when (a) a bond row names it and
+     * (b) the validator still has a stake record (a processed withdrawal deletes
+     * it, which is what frees the bond).
      */
     public static boolean isGuardedBondOutput(Sha256Hash blockHash, Sha256Hash txHash, long index,
             BlockStoreInterface store, long slotsPerEpoch) throws net.bigtai.exception.BlockStoreException {
-        long activation = net.bigtai.server.service.base.L0ConsensusFixGate.stateTransitionEpoch();
-        if (activation == net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
-            return false;
-        }
         net.bigtai.core.StakeBond bond = store.getStakeBondByOutput(blockHash, txHash, index);
         if (bond == null) {
-            return false;
-        }
-        // Derive the STAKE block's chain epoch from the row instead of reading the
-        // block: `activated_epoch` is exactly `depositEpoch + lookahead + 1`, so
-        // the inverse is exact — and it works when the block's BYTES have been
-        // pruned. Loading the block would make an old bond silently spendable
-        // after pruning. A validator with no record has withdrawn: the bond is
-        // released and spendable.
-        long depositEpoch = bond.getActivatedEpoch() <= 0 ? 0L
-                : bond.getActivatedEpoch() - MAX_SEED_LOOKAHEAD - 1;
-        if (depositEpoch < activation) {
             return false;
         }
         return store.getStakeDeposit(bond.getPubkey()) != null;
@@ -1495,18 +1458,11 @@ public class StakeService {
         if (validators.isEmpty()) {
             return null;
         }
-        byte[] mix;
-        if (net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(
-                slotsPerEpoch > 0 ? slot / slotsPerEpoch : -1)) {
-            // C2: slashing evidence must name the proposer the SAME election
-            // names. The boundary epoch of `slot` is in the past, so walking back
-            // from the current confirmed tip reaches the same boundary every node
-            // holds — unlike the legacy randao/fseed row, which is node-local.
-            mix = net.bigtai.server.service.RandaoService.seedForAncestry(tip.get(), slot,
-                    slotsPerEpoch, store);
-        } else {
-            mix = net.bigtai.server.service.RandaoService.selectionMixForSlot(slot, slotsPerEpoch, store);
-        }
+        // C2: slashing evidence must name the proposer the SAME election names.
+        // The boundary epoch of `slot` is in the past, so walking back from the
+        // current confirmed tip reaches the same boundary every node holds.
+        byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(tip.get(), slot,
+                slotsPerEpoch, store);
         long idx = SlotService.selectProposerForSlot(slot, validators, mix);
         if (idx < 0 || idx >= validators.size()) {
             return null;
@@ -1571,32 +1527,30 @@ public class StakeService {
 
     /**
      * The snapshot the evidence proposer must be derived from: the SAME
-     * boundary-keyed row the election read path uses when G2 is configured.
-     * Reading the shared {@code validators_<epoch>} row directly made slashing
-     * evidence depend on a row that a G2 unwind deliberately leaves untouched;
-     * a node that saw the losing sibling first could therefore authenticate a
-     * different proposer than one that never saw it (second-review K6 residual).
+     * boundary-keyed row the election read path uses. Reading the shared
+     * {@code validators_<epoch>} row directly made slashing evidence depend on a
+     * row that a reorg unwind deliberately leaves untouched; a node that saw the
+     * losing sibling first could therefore authenticate a different proposer
+     * than one that never saw it (second-review K6 residual).
      */
     private static List<StakeRecord> evidenceSnapshot(Block container, long epoch, long slot,
             BlockStoreInterface store, long slotsPerEpoch) {
-        if (net.bigtai.server.service.base.L0ConsensusFixGate.electionSnapshotEpoch()
-                != net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE
-                && container != null) {
+        if (container != null) {
             try {
                 Sha256Hash boundary = net.bigtai.server.service.RandaoService
                         .boundaryHashForSnapshot(container, slot, slotsPerEpoch, store);
                 if (boundary != null && SlotService.chainDomainBoundary(boundary, store, slotsPerEpoch)) {
                     List<StakeRecord> keyed = SlotService.getValidatorSnapshot(epoch - 2, boundary, store,
                             slotsPerEpoch);
-                    // N3 (2026-11-30 review): with G2 active an empty/absent
-                    // boundary set is a chain fact, not a reason to read the
-                    // shared `validators_<epoch>` row. The shared row is
-                    // node-local and can hold a losing branch's set.
+                    // N3 (2026-11-30 review): an empty/absent boundary set is a
+                    // chain fact, not a reason to read the shared
+                    // `validators_<epoch>` row. The shared row is node-local and
+                    // can hold a losing branch's set.
                     return keyed != null ? keyed : new java.util.ArrayList<>();
                 }
             } catch (Exception e) {
                 // Fall through to the shared row only when no chain boundary
-                // could be resolved at all (pre-activation / cold bootstrap).
+                // could be resolved at all (cold bootstrap).
             }
         }
         return SlotService.getValidatorSnapshot(epoch - 2, store);
@@ -1996,7 +1950,7 @@ public class StakeService {
                 appliedBytes = null;
             }
             if (appliedBytes != null) {
-                net.bigtai.server.service.base.L0ConsensusFixGate.noteDuplicateSlashSkipped();
+                net.bigtai.server.service.base.ConsensusFixMetrics.noteDuplicateSlashSkipped();
                 log.info("SLASHING block {} carries evidence {} already applied — deterministic no-op",
                         block.getHashAsString(), evidenceHex);
                 return;
@@ -2061,23 +2015,9 @@ public class StakeService {
                 block.getHashAsString(), Utils.HEX.encode(pubkey));
     }
 
-    /**
-     * Position written to the slash ledger. Under gate B it is the slashing
-     * block's real chain position. Below it the legacy expression is kept on
-     * purpose: it yields {@code -1} for a SLASHING block (so no ledger row is
-     * written), and gate A's EXIT check treats "no row" as fail-closed. Fixing
-     * that for already-activated gate A would change EXIT validity on a running
-     * mesh, so it is only corrected together with gate B.
-     */
+    /** Position written to the slash ledger: the slashing block's real chain position. */
     private long slashLedgerPosition(Block block, BlockStoreInterface store) {
-        long position = chainPositionOf(block, store);
-        long slots = networkParameters.getSlotsPerEpoch();
-        long epoch = slots > 0 ? position / slots : 0L;
-        if (stateTransitionActive(block, store)
-                || net.bigtai.server.service.base.L0ConsensusFixGate.slashLedgerActive(epoch)) {
-            return position;
-        }
-        return evaluationChainlength(block, store);
+        return chainPositionOf(block, store);
     }
 
     @SuppressWarnings("unchecked")
@@ -2614,9 +2554,9 @@ public class StakeService {
      * epoch above its current tip before upgrading.
      */
     public boolean isCorrelationSlashingActive(long epoch) {
-        long activation = serverConfiguration == null ? 0L
-                : serverConfiguration.getCorrelationSlashingActivationEpoch();
-        return epoch >= activation;
+        // Unconditional since the genesis re-cut: an already-running L0 must
+        // still be cut from a fresh genesis rather than replayed.
+        return true;
     }
 
     /**
@@ -3219,15 +3159,11 @@ public class StakeService {
         // validator-set churn). Withdrawable deposits are processed in a
         // deterministic order (withdrawable epoch, then pubkey).
         long churn = churnLimit(allDeposits.size());
-        boolean epochScoped = net.bigtai.server.service.base.L0ConsensusFixGate
-                .withdrawalEpochActive(currentEpoch);
-        List<StakeRecord> withdrawable = epochScoped
-                ? recordedWithdrawalSet(currentEpoch, allDeposits, churn, store)
-                : deterministicWithdrawalSet(allDeposits, currentEpoch, churn);
+        List<StakeRecord> withdrawable = recordedWithdrawalSet(currentEpoch, allDeposits, churn, store);
         // The recorded set is authoritative: a replay must not be re-capped by a
         // churn value that shrank as rows were deleted (which would leave part
         // of the epoch's set unreleased on one node but not another).
-        long cap = epochScoped ? Long.MAX_VALUE : churn;
+        long cap = Long.MAX_VALUE;
         int released = 0;
         for (StakeRecord stake : withdrawable) {
             if (released >= cap) {
@@ -3237,12 +3173,9 @@ public class StakeService {
             // spendable again (the bond spend check no longer sees it).
             ValidatorPubkeyStore.remember(stake.getPubkey(), store);
             store.deleteStakeDeposit(stake.getPubkey());
-            if (net.bigtai.server.service.base.L0ConsensusFixGate.stateTransitionEpoch()
-                    != net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
-                // C6: the bond set goes with the record. A re-deposit by the same
-                // key must start a fresh set, not inherit withdrawn outputs.
-                store.deleteStakeBondsByPubkey(stake.getPubkey());
-            }
+            // C6: the bond set goes with the record. A re-deposit by the same key
+            // must start a fresh set, not inherit withdrawn outputs.
+            store.deleteStakeBondsByPubkey(stake.getPubkey());
             released++;
             log.info("Stake withdrawal processed: pubkey={}, amount={}",
                     Utils.HEX.encode(stake.getPubkey()), stake.getAmount());
@@ -3310,20 +3243,15 @@ public class StakeService {
      *                  the confirming beacon's chain epoch and local finality)
      */
     public void processWithdrawalsThrough(long safeEpoch, BlockStoreInterface store) throws Exception {
-        long activation = net.bigtai.server.service.base.L0ConsensusFixGate.withdrawalEpoch();
-        if (activation == net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE
-                || safeEpoch < activation) {
+        if (safeEpoch < 0) {
             return;
         }
         long cursor = withdrawalCursor(store);
-        long from = cursor < 0 ? activation : cursor + 1;
+        long from = cursor < 0 ? 0L : cursor + 1;
         if (from > safeEpoch) {
             return;
         }
         for (long epoch = from; epoch <= safeEpoch; epoch++) {
-            if (!net.bigtai.server.service.base.L0ConsensusFixGate.withdrawalEpochActive(epoch)) {
-                continue;
-            }
             processWithdrawals(epoch, store);
             store.savePosState(WITHDRAW_SERVICE, WITHDRAW_CURSOR_KEY,
                     Long.toString(epoch).getBytes(java.nio.charset.StandardCharsets.UTF_8));

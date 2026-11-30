@@ -62,7 +62,7 @@ public class SlotTickService {
     /**
      * Finality step of {@link #epochTick}, extracted so the retry path can be
      * exercised without a live scheduler/store. The just-completed epoch is
-     * evaluated once; under G1 the previous lookback window is re-evaluated
+     * evaluated once, then the previous lookback window is re-evaluated
      * (finality-only) so a late vote still justifies its epoch.
      */
     void evaluateFinalityForTick(SlotService slotService, long chainEpoch,
@@ -71,10 +71,8 @@ public class SlotTickService {
             return;
         }
         slotService.processEpoch(chainEpoch - 1, store);
-        if (net.bigtai.server.service.base.L0ConsensusFixGate.strictFinalityActive(chainEpoch - 1)) {
-            for (long e : finalityRetryEpochs(chainEpoch)) {
-                slotService.reevaluateFinality(e, store);
-            }
+        for (long e : finalityRetryEpochs(chainEpoch)) {
+            slotService.reevaluateFinality(e, store);
         }
     }
 
@@ -236,22 +234,11 @@ public class SlotTickService {
                     if (finEpoch < chainEpoch - 2 && casper != null) {
                         net.bigtai.server.service.SyncBlockService sync =
                                 syncBlockServiceProvider.getIfAvailable();
-                        if (net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(chainEpoch)) {
-                            // C4: a QUORUM of peers, never the single highest claim.
-                            net.bigtai.server.service.SyncBlockService.AnchorVote quorum =
-                                    sync == null ? null : sync.getFinalizedCheckpointQuorum();
-                            if (quorum != null && quorum.epoch() > finEpoch) {
-                                casper.adoptFinalizedAnchor(quorum.epoch(), quorum.hash(), store);
-                            }
-                        } else {
-                            net.bigtai.response.GetTXRewardResponse peer =
-                                    sync == null ? null : sync.getBestPeerFinalizedCheckpoint();
-                            if (peer != null && peer.getFinalizedEpoch() != null
-                                    && peer.getFinalizedEpoch() > finEpoch
-                                    && peer.getFinalizedBlockHash() != null) {
-                                casper.adoptFinalizedAnchor(peer.getFinalizedEpoch(),
-                                        net.bigtai.core.Sha256Hash.wrap(peer.getFinalizedBlockHash()), store);
-                            }
+                        // C4: a QUORUM of peers, never the single highest claim.
+                        net.bigtai.server.service.SyncBlockService.AnchorVote quorum =
+                                sync == null ? null : sync.getFinalizedCheckpointQuorum();
+                        if (quorum != null && quorum.epoch() > finEpoch) {
+                            casper.adoptFinalizedAnchor(quorum.epoch(), quorum.hash(), store);
                         }
                     }
                 }

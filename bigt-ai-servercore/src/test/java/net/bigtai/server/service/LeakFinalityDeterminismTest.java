@@ -29,7 +29,6 @@ import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -64,7 +63,6 @@ class LeakFinalityDeterminismTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        System.setProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY, "0");
         params = TestParams.get();
         slots = params.getSlotsPerEpoch();
         v1 = PQKey.createNew();
@@ -76,7 +74,6 @@ class LeakFinalityDeterminismTest {
 
     @AfterEach
     void tearDown() {
-        System.clearProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY);
     }
 
     @Test

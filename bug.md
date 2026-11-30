@@ -537,6 +537,15 @@ continuity.
   longer issue `getMaxConfirmedReward()` with the gate off. `processVote`
   reads the chain epoch once to enforce K8 and passes it to
   `persistEpochVotes`, so the vote path does not query it twice.
+- **Activation gates removed (2026-11-30).** The fresh L0/ORDER re-cut made
+  every gated consensus fix unconditional: election, C6/C1b/C5/C9, L9/L10,
+  G1 strict finality, G2 election snapshots, G3 per-epoch withdrawals, G4
+  inactivity leak, G5 bootstrap window, the P1–P5 height fixes and L1 P7.
+  `L0ConsensusFixGate`/`TokenCreationFixGate` and all `L0_CONSENSUS_FIX_*` /
+  `L1_TOKEN_CREATION_FIX_*` configuration are deleted. The N2 topology caveat
+  below is therefore a documented operational risk, not a switch: a host
+  outage on the 5-validator/2-host mesh halts finality until the topology
+  changes.
 - **N2 — strict finality stays off on the 5-validator/2-host topology.** The
   default mesh puts eu1/eu4 on s1001 and eu2/eu3/eu5 on s2001; losing s1001
   leaves 3/5 votes, which is below the strict `>2/3` bar. Enabling G1 there

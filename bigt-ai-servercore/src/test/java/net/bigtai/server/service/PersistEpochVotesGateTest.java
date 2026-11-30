@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.params.TestParams;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -35,7 +34,6 @@ class PersistEpochVotesGateTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        System.clearProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY);
         casper = new CasperService();
         set(casper, "networkParameters", TestParams.get());
         store = new FakeStore();
@@ -50,7 +48,6 @@ class PersistEpochVotesGateTest {
 
     @Test
     void ceilingIsAppliedWithTheGateOff() throws Exception {
-        assertFalse(L0ConsensusFixGate.bootstrapWindowActive(CHAIN_EPOCH), "G5 is off");
         persist();
         String row = new String(store.saved, java.nio.charset.StandardCharsets.UTF_8);
         assertFalse(row.contains("1000:"),
@@ -62,7 +59,6 @@ class PersistEpochVotesGateTest {
 
     @Test
     void ceilingRemainsAppliedWhenTheGateIsConfigured() throws Exception {
-        System.setProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY, "0");
         persist();
         String row = new String(store.saved, java.nio.charset.StandardCharsets.UTF_8);
         assertFalse(row.contains("1000:"));

@@ -66,8 +66,8 @@ public class RandaoService {
     private static final int MAX_BOUNDARY_WALK = 4 * 256;
 
     /**
-     * C2 (behind {@link net.bigtai.server.service.base.L0ConsensusFixGate}): the
-     * election seed for {@code slot} derived from the beacon's OWN ancestry.
+     * C2: the election seed for {@code slot} derived from the beacon's OWN
+     * ancestry.
      *
      * <p>The boundary is the last beacon at or below epoch
      * {@code slot/SLOTS_PER_EPOCH - 2} reached by walking
@@ -78,8 +78,7 @@ public class RandaoService {
      *
      * <p>Falls back to the legacy {@link #selectionMixForSlot} seed when the walk
      * cannot reach the boundary (cold start, pruned ancestry, boundary epoch
-     * &lt; 0). Falling back keeps a node syncing instead of forking; it is also
-     * why this must be activated together with C7 (boundary-keyed snapshots).
+     * &lt; 0). Falling back keeps a node syncing instead of forking.
      */
     public static byte[] seedForAncestry(net.bigtai.core.Block ancestryAnchor, long slot, long slotsPerEpoch,
             BlockStoreInterface store) {

@@ -37,7 +37,6 @@ import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.StakeService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 
 /**
  * Two-node convergence for the confirm-time PoS transitions.
@@ -112,7 +111,6 @@ public class TwoNodeConvergenceDbTest {
 
     @AfterEach
     public void tearDown() throws Exception {
-        System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
         if (storeX != null) {
             storeX.close();
         }
@@ -128,7 +126,6 @@ public class TwoNodeConvergenceDbTest {
      */
     @Test
     public void twoSchemasConvergeUnderDifferentApplicationOrders() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
 
         // ---- The shared block set. Built once: both nodes see the same bytes.
         Block genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);

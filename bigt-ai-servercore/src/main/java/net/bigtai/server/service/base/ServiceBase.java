@@ -674,12 +674,12 @@ public abstract class ServiceBase {
 			// If already set, nothing to do here... (read only the small
 			// evaluation row — avoids re-reading + decompressing the whole block)
 			BlockEvaluation storedEval = blockStore.getBlockEvaluationsByhashs(block.getHash());
-			// P5 (height-gated): this copy VALIDATED but the stored copy was marked
-			// INVALID. The block hash does not commit memo/dataSignature/PQ
-			// bundles, so a relay can flip them and keep the hash; the first
-			// stored copy must not be permanent. Only the solid < 0 case pays the
-			// write — the normal first-solidify path does not.
-			if (storedEval != null && storedEval.getSolid() < 0 && L0ConsensusFixGate.active(block)) {
+			// P5: this copy VALIDATED but the stored copy was marked INVALID. The
+			// block hash does not commit memo/dataSignature/PQ bundles, so a relay
+			// can flip them and keep the hash; the first stored copy must not be
+			// permanent. Only the solid < 0 case pays the write — the normal
+			// first-solidify path does not.
+			if (storedEval != null && storedEval.getSolid() < 0) {
 				blockStore.replaceStoredBlockBytes(block);
 				// The cached block is the old (invalid) copy; drop it so readers
 				// see the bytes that were just validated.
@@ -796,18 +796,14 @@ public abstract class ServiceBase {
 					Block prev = store.get(b.getPrevBlockHash());
 					Block prevBranch = store.get(b.getPrevBranchBlockHash());
 					if (prev != null && prevBranch != null && allInputsExist(b, store)) {
-						if (L0ConsensusFixGate.active(b)) {
-							// P4 fix: MissingPredecessor is decided BEFORE the
-							// conservation and signature checks, so forcing Success
-							// here declared an unvalidated block valid. Re-run the
-							// real check on the main store, as the sequential path
-							// does; a block whose input is created earlier in the
-							// same batch is then validated instead of assumed.
-							st = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
-									jsonmapper).checkSolidity(b, false, store, false);
-						} else {
-							st = SolidityState.getSuccessState();
-						}
+						// P4 fix: MissingPredecessor is decided BEFORE the
+						// conservation and signature checks, so forcing Success
+						// here declared an unvalidated block valid. Re-run the real
+						// check on the main store, as the sequential path does; a
+						// block whose input is created earlier in the same batch is
+						// then validated instead of assumed.
+						st = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
+								jsonmapper).checkSolidity(b, false, store, false);
 					}
 				}
 				solidifyBlock(b, st, false, store);
@@ -834,16 +830,12 @@ public abstract class ServiceBase {
 				&& s.get(block.getPrevBlockHash()) != null
 				&& s.get(block.getPrevBranchBlockHash()) != null
 				&& allInputsExist(block, s)) {
-			// P4 parity: the forced Success is only correct while the fix is
-			// inactive. With the fix active the block must be re-checked on the
-			// MAIN (transactional) store, which may see a predecessor written
-			// earlier in this batch. Returning Success here bypassed that
-			// re-check entirely — this evaluator runs before the main-thread
-			// branch that contains the gated `checkSolidity`.
-			if (L0ConsensusFixGate.active(block)) {
-				return st;
-			}
-			return SolidityState.getSuccessState();
+			// P4 parity: the block must be re-checked on the MAIN
+			// (transactional) store, which may see a predecessor written earlier
+			// in this batch. Returning Success here would bypass that re-check
+			// entirely — this evaluator runs before the main-thread branch that
+			// calls checkSolidity.
+			return st;
 		}
 		return st;
 	}

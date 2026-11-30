@@ -24,7 +24,6 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.server.service.AttestationSigner;
 import net.bigtai.server.service.CasperService;
 import net.bigtai.server.service.StakeService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -48,12 +47,10 @@ public class LateInclusionFinalityIT extends AbstractIntegrationTest {
     public void setUp() throws Exception {
         super.setUp();
         store = storeService.getStore();
-        System.setProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY, "0");
     }
 
     @AfterEach
     public void tearDown() {
-        System.clearProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY);
     }
 
     @Test

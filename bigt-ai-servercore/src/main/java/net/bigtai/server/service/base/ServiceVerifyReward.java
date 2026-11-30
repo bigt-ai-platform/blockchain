@@ -518,10 +518,9 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		for (Sha256Hash hash : settlementReferences) {
 			BlockWrap blockWrap = getBlockWrap(hash, store);
 			if (blockWrap != null
-					&& L0ConsensusFixGate.active(newChainlengthBlock)
 					&& blockWrap.getBlockEvaluation() != null
 					&& blockWrap.getBlockEvaluation().getSolid() < 0) {
-				// P2 fix (activation-gated): solidifyBlocks() just re-marked this
+				// P2 fix: solidifyBlocks() just re-marked this
 				// reference Invalid — typically a block rehabilitateInvalidBlocks()
 				// put back to solid=0 without re-checking it (gossip can carry a
 				// TRANSFER with a garbage signature that spends a victim's
@@ -533,15 +532,14 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				continue;
 			}
 			if (blockWrap != null
-					&& L0ConsensusFixGate.active(newChainlengthBlock)
 					&& !new net.bigtai.server.service.base.ServiceBaseCheck(serverConfiguration,
 							networkParameters, cacheBlockService, jsonmapper)
 							.transactionSignaturesValid(blockWrap.getBlock(), store)) {
 				// N1/M4b: a batch save takes the producer shortcut and is
 				// remembered as validated, so the confirmation sweep normally
-				// never runs the script check. The height gate re-checks the
-				// signatures here, where it can still prevent the output from
-				// being marked spent by a forged transfer.
+				// never runs the script check. Re-check the signatures here,
+				// where it can still prevent the output from being marked spent
+				// by a forged transfer.
 				logger.warn("beacon {}: referenced block {} has an invalid transaction signature "
 						+ "and will not be confirmed", newChainlengthBlock.getHash(), hash);
 				continue;
@@ -579,41 +577,35 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// block may reference blocks already confirmed by the first.
 		t = System.currentTimeMillis();
 		if (hasSpentInputs(allApprovedNewBlocks, true, store)) {
-			if (L0ConsensusFixGate.active(newChainlengthBlock)) {
-				// P3 fix (activation-gated): drop exactly the references the gate
-				// flagged as spending an output that is already spent by a
-				// DIFFERENT, confirmed block. The legacy predicate below removed
-				// every block with a positive chainlength instead — i.e. the
-				// beacon itself and the already-confirmed references — and then
-				// confirmed the conflicting loser in their place, reassigning
-				// outputs.spenderblockhash to the double spend.
-				//
-				// Confirmed re-references are legitimate ("the second reward
-				// block may reference blocks already confirmed by the first") and
-				// are never flagged: spentByOther answers NoConflict when the
-				// claimant created the output it spends. The beacon is never
-				// dropped either — removing it from its own reference set made a
-				// firing gate a silent no-op for every other reference.
-				Set<BlockWrap> flagged = new HashSet<>();
-				for (BlockWrap bw : allApprovedNewBlocks) {
-					if (bw.getBlockHash().equals(newChainlengthBlock.getHash())) {
-						continue;
-					}
-					if (hasSpentInputs(java.util.Collections.singleton(bw), true, store)) {
-						flagged.add(bw);
-					}
+			// P3 fix: drop exactly the references flagged as spending an output
+			// that is already spent by a DIFFERENT, confirmed block. Do not
+			// remove every block with a positive chainlength — that drops the
+			// beacon itself and the already-confirmed references and then
+			// confirms the conflicting loser in their place, reassigning
+			// outputs.spenderblockhash to the double spend.
+			//
+			// Confirmed re-references are legitimate ("the second reward block
+			// may reference blocks already confirmed by the first") and are
+			// never flagged: spentByOther answers NoConflict when the claimant
+			// created the output it spends. The beacon is never dropped either —
+			// removing it from its own reference set would make the check a
+			// silent no-op for every other reference.
+			Set<BlockWrap> flagged = new HashSet<>();
+			for (BlockWrap bw : allApprovedNewBlocks) {
+				if (bw.getBlockHash().equals(newChainlengthBlock.getHash())) {
+					continue;
 				}
-				if (!flagged.isEmpty()) {
-					logger.warn("beacon {}: {} referenced block(s) spend an output already spent by a "
-									+ "confirmed block; they are not confirmed: {}", newChainlengthBlock.getHash(),
-							flagged.size(), flagged.stream().map(BlockWrap::getBlockHash).collect(Collectors.toList()));
+				if (hasSpentInputs(java.util.Collections.singleton(bw), true, store)) {
+					flagged.add(bw);
 				}
-				allApprovedNewBlocks.removeAll(flagged);
-				if (allApprovedNewBlocks.size() <= 1) return;
-			} else {
-				allApprovedNewBlocks.removeIf(bw -> bw.getBlockEvaluation().getChainlength() > 0);
-				if (allApprovedNewBlocks.size() <= 1) return;
 			}
+			if (!flagged.isEmpty()) {
+				logger.warn("beacon {}: {} referenced block(s) spend an output already spent by a "
+								+ "confirmed block; they are not confirmed: {}", newChainlengthBlock.getHash(),
+						flagged.size(), flagged.stream().map(BlockWrap::getBlockHash).collect(Collectors.toList()));
+			}
+			allApprovedNewBlocks.removeAll(flagged);
+			if (allApprovedNewBlocks.size() <= 1) return;
 		}
 		perfConflictMs = System.currentTimeMillis() - t;
 		// If any conflicts exist between the current set of
@@ -644,8 +636,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			confirmBlocksSorted(store, chainlength, allApprovedNewBlocks, new HashSet<>());
 			// C1b: apply the PoS transitions of the blocks this beacon just
 			// confirmed, in chainlength order, at the confirming beacon's chain
-			// epoch. Gated per block, so a replay of pre-activation history still
-			// takes the legacy connect-time path byte for byte.
+			// epoch.
 			net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeServiceOrNull(),
 					casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null,
 					allApprovedNewBlocks, chainlength / networkParameters.getSlotsPerEpoch(),

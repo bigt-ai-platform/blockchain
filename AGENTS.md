@@ -16,23 +16,20 @@ startup, or deployment must be treated as high risk. Prefer an L1-only or
 extension-based change. If a requirement cannot be met without affecting L0,
 stop and confirm with the user before implementing it.
 
-### Activation policy: epoch-0 is allowed on a fresh chain
+### Consensus fixes are unconditional
 
-The L0 consensus fixes are epoch-gated (`L0_CONSENSUS_FIX_*_EPOCH` in
-`L0ConsensusFixGate`). The gates exist so that replaying pre-reset history
-stays byte-identical — they are not a permanent freeze. When L0 and ORDER are
-re-cut from genesis (`plan/fresh-reset-l0-order.md`), that replay constraint no
-longer applies:
+The L0 consensus fixes (election, state transitions, fork choice, election
+snapshots, per-epoch withdrawals, bootstrap window, inactivity leak, strict
+finality, P1–P5 and L1 P7) **no longer have activation epochs or heights**.
+They were removed when L0 and ORDER were re-cut from genesis
+(`plan/fresh-reset-l0-order.md`); the old `L0_CONSENSUS_FIX_*` /
+`L1_TOKEN_CREATION_FIX_*` configuration is gone.
 
-- A gated fix **may ship active at epoch 0**, and a new fix may be
-  unconditional, provided the whole mesh starts from the same genesis.
-- A gate at `0` must be correct from the genesis block: no legacy-path
-  fallback, and tests must cover genesis activation.
-- Every node must carry the same gate values and the same image; a mixed mesh
-  forks.
-- Flipping a gate default on an **existing** chain, or activating a gate at a
-  non-zero epoch during a rolling rollout, still needs explicit user
-  confirmation.
+- A consensus change must be correct from the genesis block: there is no
+  legacy-path fallback to hide behind.
+- Every node must run the same image. A mixed mesh forks.
+- Changing a consensus rule on an **existing** chain still needs explicit user
+  confirmation and a new genesis (or a new, explicitly-designed mechanism).
 
 The ownership, store and extension rules below are unchanged.
 

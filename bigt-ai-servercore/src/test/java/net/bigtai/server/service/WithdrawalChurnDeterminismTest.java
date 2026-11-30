@@ -12,12 +12,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Utils;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -27,11 +25,6 @@ import net.bigtai.store.BlockStoreInterface;
  * epoch, recorded once and replayed exactly.
  */
 class WithdrawalChurnDeterminismTest {
-
-    @AfterEach
-    void clearGate() {
-        System.clearProperty(L0ConsensusFixGate.WITHDRAWAL_EPOCH_PROPERTY);
-    }
 
     @Test
     void releaseSetIsOrderedByWithdrawableEpochThenPubkey() {
@@ -58,7 +51,6 @@ class WithdrawalChurnDeterminismTest {
 
     @Test
     void recordedSetMakesReplayIdempotentAndPinsTheEpoch() throws Exception {
-        System.setProperty(L0ConsensusFixGate.WITHDRAWAL_EPOCH_PROPERTY, "0");
         FakeStore store = new FakeStore();
         StakeRecord a = record(0x01, 5, 100);
         StakeRecord b = record(0x02, 5, 200);
@@ -86,26 +78,7 @@ class WithdrawalChurnDeterminismTest {
     }
 
     @Test
-    void gateOffKeepsTheLegacyPerCallTrancheBehaviour() throws Exception {
-        System.clearProperty(L0ConsensusFixGate.WITHDRAWAL_EPOCH_PROPERTY);
-        FakeStore store = new FakeStore();
-        for (int i = 1; i <= 8; i++) {
-            store.deposits.add(record(i, 1, 100));
-        }
-        StakeService stake = new StakeService();
-        // churnLimit(8) = 4: the legacy path releases one tranche per CALL.
-        stake.processWithdrawals(10, store.proxy());
-        assertEquals(4, store.deposits.size());
-        stake.processWithdrawals(10, store.proxy());
-        assertEquals(0, store.deposits.size(),
-                "legacy gate-off behaviour releases another tranche on the second call");
-        assertNull(store.pos.get(StakeService.WITHDRAW_SERVICE + "/rel_10"),
-                "the per-epoch marker is only written under G3");
-    }
-
-    @Test
     void replayNeverDeletesASameAmountReDepositWhoseWithdrawableEpochIsInTheFuture() throws Exception {
-        System.setProperty(L0ConsensusFixGate.WITHDRAWAL_EPOCH_PROPERTY, "0");
         FakeStore store = new FakeStore();
         store.deposits.add(record(0x01, 5, 100));
         StakeService stake = new StakeService();
@@ -123,7 +96,6 @@ class WithdrawalChurnDeterminismTest {
 
     @Test
     void replayNeverDeletesAReDepositWithADifferentAmount() throws Exception {
-        System.setProperty(L0ConsensusFixGate.WITHDRAWAL_EPOCH_PROPERTY, "0");
         FakeStore store = new FakeStore();
         StakeRecord original = record(0x01, 5, 100);
         store.deposits.add(original);
@@ -173,6 +145,8 @@ class WithdrawalChurnDeterminismTest {
             switch (method.getName()) {
                 case "getAllStakeDeposits":
                     return new ArrayList<>(deposits);
+                case "deleteStakeBondsByPubkey":
+                    return null;
                 case "deleteStakeDeposit":
                     deposits.removeIf(d -> java.util.Arrays.equals(d.getPubkey(), (byte[]) arguments[0]));
                     return null;

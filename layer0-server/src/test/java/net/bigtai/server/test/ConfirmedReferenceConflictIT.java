@@ -29,7 +29,6 @@ import net.bigtai.core.UTXO;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.service.StakeService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.server.service.base.ServiceBaseCheck;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.script.Script;
@@ -76,15 +75,10 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
     @org.springframework.beans.factory.annotation.Autowired
     private StakeService stakeService;
 
-    private String previousActivation;
-
     @Override
     @BeforeEach
     public void setUp() throws Exception {
         super.setUp();
-        // Activate the gated fixes (activation height 0) for this test only.
-        previousActivation = System.getProperty(L0ConsensusFixGate.PROPERTY);
-        System.setProperty(L0ConsensusFixGate.PROPERTY, "0");
         ghostService.restoreState();
         casperService.restoreState();
         // Mirror a live validator set so beacon proposal/authentication and the
@@ -95,13 +89,6 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
             store.saveStakeDeposit(new StakeRecord(k.getPubKey(), StakeService.MIN_STAKE, k.getPubKeyHash()));
             stakeService.activateValidator(k.getPubKey(), 0, store);
         }
-    }
-
-    @org.junit.jupiter.api.AfterEach
-    public void restoreActivation() {
-        // Never leak the activation switch into the next test in this JVM
-        // (sibling ITs run in the same fork and would otherwise inherit it).
-        System.clearProperty(L0ConsensusFixGate.PROPERTY);
     }
 
     /** Confirms a beacon chain of {@code n} beacons from genesis. */

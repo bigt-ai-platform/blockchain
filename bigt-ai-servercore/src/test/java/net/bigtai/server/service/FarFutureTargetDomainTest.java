@@ -13,7 +13,6 @@ import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.params.TestParams;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -32,12 +31,10 @@ class FarFutureTargetDomainTest {
 
     @AfterEach
     void clearGates() {
-        System.clearProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY);
     }
 
     @Test
     void absurdFutureTargetsAreRejectedWithTheGateOff() {
-        assertFalse(L0ConsensusFixGate.bootstrapWindowActive(10), "G5 is off in this test");
         assertTrue(CasperService.isFarFutureTarget(1_000, 10));
         assertTrue(CasperService.isFarFutureTarget(10 + CasperService.FAR_FUTURE_TARGET_SLACK_EPOCHS + 1, 10));
     }

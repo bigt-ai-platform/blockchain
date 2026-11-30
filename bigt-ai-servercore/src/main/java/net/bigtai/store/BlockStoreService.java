@@ -1769,12 +1769,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 * branches' common position, not every deposit this node can see now.
 	 *
 	 * <p>
+	 * The denominator is the active set at the split point's epoch:
 	 * {@code getActiveStakeDeposits()} passes {@code Long.MAX_VALUE}, so a
-	 * deposit whose activation epoch is still in the future counts in the
-	 * denominator and raises the bar the winning branch must clear. Gated on the
-	 * fork-choice activation; below it the legacy count is preserved. Uses the
-	 * SHORTER of the two tips as the position bound — a deterministic function of
-	 * the two branches both sides hold, rather than of the local tip.
+	 * deposit whose activation epoch is still in the future would count and
+	 * raise the bar the winning branch must clear. Uses the SHORTER of the two
+	 * tips as the position bound — a deterministic function of the two branches
+	 * both sides hold, rather than of the local tip.
 	 */
 	private long forkChoiceDenominator(BlockStoreInterface store, Sha256Hash a, Sha256Hash b) {
 		try {
@@ -1783,10 +1783,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			long bLen = store.getRewardChainLength(b);
 			long position = Math.max(0L, Math.min(aLen < 0 ? 0L : aLen, bLen < 0 ? 0L : bLen));
 			long epoch = slotsPerEpoch > 0 ? position / slotsPerEpoch : 0L;
-			if (net.bigtai.server.service.base.L0ConsensusFixGate.forkChoiceActive(epoch)) {
-				return store.getActiveStakeDeposits(epoch).size();
-			}
-			return store.getActiveStakeDeposits().size();
+			return store.getActiveStakeDeposits(epoch).size();
 		} catch (Exception e) {
 			log.debug("fork-choice denominator failed: {}", e.getMessage());
 			try {
@@ -1959,10 +1956,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 *             PoS state transitions run in
 	 *             {@code ServiceVerifyReward.verifyRewardChainConfirmReferenced}
 	 *             and {@code ServiceVerifyReward.unconfirmBlocks} via
-	 *             {@code PosTransitionService}. Do not add logic here, and if this
-	 *             path is ever revived it must honour
-	 *             {@code L0ConsensusFixGate.stateTransitionEpoch} or it will
-	 *             double-apply every STAKE/SLASHING/EXIT transition.
+	 *             {@code PosTransitionService}. Do not add logic here: the live
+	 *             path already applies every STAKE/SLASHING/EXIT transition, so
+	 *             adding it here would double-apply them.
 	 */
 	@Deprecated
 	public void updateUnConfirmedDo(BlockStoreInterface blockStore) throws BlockStoreException {

@@ -30,10 +30,9 @@ import java.util.Map;
  * this is where the transitions are invoked.
  *
  * <p>
- * Every transition is (a) gated on the BLOCK's own chain epoch so a replay of
- * pre-activation history takes the legacy path byte for byte, and (b) recorded
- * in {@code pos_state} under the block hash, so applying twice is a no-op and an
- * unwind reverts exactly what confirmation applied.
+ * Every transition is (a) applied at the BLOCK's own chain epoch and (b)
+ * recorded in {@code pos_state} under the block hash, so applying twice is a
+ * no-op and an unwind reverts exactly what confirmation applied.
  */
 public final class PosTransitionService {
 
@@ -54,7 +53,7 @@ public final class PosTransitionService {
      * @param chainEpoch    the CONFIRMING beacon's chain epoch; the slashing/exit
      *                      withdrawable epoch is derived from it, so it is a chain
      *                      fact and not the submitter's choice
-     * @param slotsPerEpoch epoch length, for the per-block gate evaluation
+     * @param slotsPerEpoch epoch length, for per-block epoch derivation
      */
     public static void applyConfirmed(StakeService stakeService, Collection<net.bigtai.server.core.BlockWrap> blocks,
             long chainEpoch, long slotsPerEpoch, long withdrawalEpochLimit,
@@ -65,9 +64,8 @@ public final class PosTransitionService {
 
     /**
      * K3 (2026-11-29 review): the live confirm path also applies the inactivity
-     * leak, at the epoch boundary, under its own activation gate. The legacy
-     * {@code BlockStoreService.confirmDo} vehicle is unreachable in production,
-     * so without this the leak never ran.
+     * leak at the epoch boundary. The legacy {@code BlockStoreService.confirmDo}
+     * vehicle is unreachable in production, so without this the leak never ran.
      */
     public static void applyConfirmed(StakeService stakeService, CasperService casperService,
             Collection<net.bigtai.server.core.BlockWrap> blocks,
@@ -79,9 +77,8 @@ public final class PosTransitionService {
         applyWithdrawals(stakeService, chainEpoch, withdrawalEpochLimit, store);
         // Finding 3: this method is called ONLY for blocks the confirming beacon
         // actually confirmed. Record each STAKE block's confirming reward
-        // position here, BEFORE (and independently of) gate B, so the ancestry
-        // reader has a positive confirmation fact even in a matrix where G2 is
-        // active and B is not. It is never written from a mere connect.
+        // position here so the ancestry reader has a positive confirmation fact.
+        // It is never written from a mere connect.
         long confirmingPosition = confirmingBeacon != null ? chainlengthOf(confirmingBeacon, store) : -1L;
         for (net.bigtai.server.core.BlockWrap wrap : blocks) {
             Block confirmed = wrap != null ? wrap.getBlock() : null;
@@ -94,9 +91,9 @@ public final class PosTransitionService {
             StakeService.recordStakeConfirmation(confirmed, confirmingBeacon, position, store);
         }
         if (!blocks.isEmpty()) {
-            // C6: before the first gated transition, derive the bond set from the
+            // C6: before applying transitions, derive the bond set from the
             // STAKE blocks this node never replayed. Idempotent and marked in
-            // pos_state, so it runs at most once per activation epoch.
+            // pos_state, so it runs at most once.
             try {
                 stakeService.ensureBondSetSeeded(store);
             } catch (Exception e) {
@@ -195,7 +192,7 @@ public final class PosTransitionService {
                             block.getHashAsString(), e.getMessage());
                 }
             }
-            if (!appliesAt(stakeService, block, slotsPerEpoch, store)) {
+            if (!appliesAt(block)) {
                 continue;
             }
             String key = key(block);
@@ -222,7 +219,7 @@ public final class PosTransitionService {
                         continue;
                 }
                 store.deletePosState(SERVICE, key);
-                net.bigtai.server.service.base.L0ConsensusFixGate.notePosTransitionReverted();
+                net.bigtai.server.service.base.ConsensusFixMetrics.notePosTransitionReverted();
             } catch (Exception e) {
                 // Keep the marker: the next unwind retries the revert rather than
                 // leaving state applied on a branch that is already gone.
@@ -247,7 +244,7 @@ public final class PosTransitionService {
      * <p>
      * `processWithdrawals` was only reachable from the dead `confirmDo` (plus an
      * HTTP endpoint), so a slashed or exited validator's bond was never
-     * released on any node. It is wired here for gate-B epochs only.
+     * released on any node. It is wired here on the confirm path.
      *
      * <p>
      * Bounded by the FINALIZED epoch: a withdrawal deletes the stake row and its
@@ -259,8 +256,7 @@ public final class PosTransitionService {
      */
     private static void applyWithdrawals(StakeService stakeService, long chainEpoch, long withdrawalEpochLimit,
             BlockStoreInterface store) {
-        if (withdrawalEpochLimit < 0 || !net.bigtai.server.service.base.L0ConsensusFixGate
-                .stateTransitionActive(withdrawalEpochLimit)) {
+        if (withdrawalEpochLimit < 0) {
             return;
         }
         long epoch = Math.min(chainEpoch, withdrawalEpochLimit);
@@ -268,18 +264,12 @@ public final class PosTransitionService {
             return;
         }
         try {
-            if (net.bigtai.server.service.base.L0ConsensusFixGate.withdrawalEpochActive(epoch)) {
-                // Deterministic per-epoch catch-up: the release epoch is the
-                // caller's safe epoch, but every epoch since the persisted
-                // cursor is processed in order. Two nodes whose local finality
-                // heights differ therefore still record the same per-epoch
-                // release sets (second-review K2 residual).
-                stakeService.processWithdrawalsThrough(epoch, store);
-            } else {
-                // Gate-off path: preserve the legacy per-call churn cap byte for
-                // byte (no cursor, no catch-up).
-                stakeService.processWithdrawals(epoch, store);
-            }
+            // Deterministic per-epoch catch-up: the release epoch is the
+            // caller's safe epoch, but every epoch since the persisted cursor is
+            // processed in order. Two nodes whose local finality heights differ
+            // therefore still record the same per-epoch release sets
+            // (second-review K2 residual).
+            stakeService.processWithdrawalsThrough(epoch, store);
         } catch (Exception e) {
             // Idempotent: re-executed by the next confirm batch.
             log.warn("Withdrawal processing failed at chain epoch {}: {}", epoch, e.getMessage());
@@ -305,9 +295,7 @@ public final class PosTransitionService {
     private static void applyChainOrderedTransitions(CasperService casperService, StakeService stakeService,
             Collection<net.bigtai.server.core.BlockWrap> blocks, long chainEpoch, long slotsPerEpoch,
             Block confirmingBeacon, BlockStoreInterface store) {
-        boolean leakConfigured = casperService != null && slotsPerEpoch > 0
-                && net.bigtai.server.service.base.L0ConsensusFixGate.inactivityLeakEpoch()
-                        != net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE;
+        boolean leakConfigured = casperService != null && slotsPerEpoch > 0;
         java.util.List<PosOperation> ops = new java.util.ArrayList<>();
         // One canonical leak per epoch, not "the first beacon this batch
         // happened to contain" (sixth-review finding 1). A batch with beacons at
@@ -325,9 +313,7 @@ public final class PosTransitionService {
                 if (leakConfigured && block.getBlockType() == BlockType.BLOCKTYPE_BEACON
                         && chainlength > 0) {
                     long leakEpoch = chainlength / slotsPerEpoch - 1;
-                    if (leakEpoch >= 0
-                            && net.bigtai.server.service.base.L0ConsensusFixGate
-                                    .inactivityLeakActive(leakEpoch)) {
+                    if (leakEpoch >= 0) {
                         Block anchor = casperService.canonicalLeakBoundary(leakEpoch, block, store);
                         if (anchor == null) {
                             anchor = block;
@@ -397,9 +383,7 @@ public final class PosTransitionService {
                 } catch (NumberFormatException ignore) {
                     continue;
                 }
-                if (alreadyScheduled.contains(epoch)
-                        || !net.bigtai.server.service.base.L0ConsensusFixGate
-                                .inactivityLeakActive(epoch)) {
+                if (alreadyScheduled.contains(epoch)) {
                     continue;
                 }
                 Block beacon;
@@ -436,7 +420,7 @@ public final class PosTransitionService {
     /** One transition block: idempotent per block hash, indexed by the confirming beacon. */
     private static void applyTransition(StakeService stakeService, Block block, long chainEpoch,
             long slotsPerEpoch, Block confirmingBeacon, BlockStoreInterface store) {
-        if (!appliesAt(stakeService, block, slotsPerEpoch, store)) {
+        if (!appliesAt(block)) {
             return;
         }
         String key = key(block);
@@ -476,7 +460,7 @@ public final class PosTransitionService {
                 // from the set alone.
                 store.savePosState(SERVICE, beaconKey(confirmingBeacon, block), kind);
             }
-            net.bigtai.server.service.base.L0ConsensusFixGate.notePosTransitionApplied();
+            net.bigtai.server.service.base.ConsensusFixMetrics.notePosTransitionApplied();
         } catch (Exception e) {
             // One inapplicable block must not abort the whole confirmation; a
             // genuinely broken store still fails at the enclosing commit.
@@ -507,16 +491,11 @@ public final class PosTransitionService {
         }
     }
 
-    /** True when this block's own epoch is inside the state-transition activation. */
-    private static boolean appliesAt(StakeService stakeService, Block block, long slotsPerEpoch,
-            BlockStoreInterface store) {
+    /** True for a block type that carries a confirm-time PoS transition. */
+    private static boolean appliesAt(Block block) {
         BlockType type = block.getBlockType();
-        if (type != BlockType.BLOCKTYPE_STAKE && type != BlockType.BLOCKTYPE_SLASHING
-                && type != BlockType.BLOCKTYPE_EXIT) {
-            return false;
-        }
-        return net.bigtai.server.service.base.L0ConsensusFixGate.stateTransitionActive(
-                StakeService.evaluationEpoch(block, store, slotsPerEpoch));
+        return type == BlockType.BLOCKTYPE_STAKE || type == BlockType.BLOCKTYPE_SLASHING
+                || type == BlockType.BLOCKTYPE_EXIT;
     }
 
     /** Chainlength order (ascending for apply, descending for unwind), hash as tiebreak. */

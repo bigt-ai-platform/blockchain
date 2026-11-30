@@ -624,8 +624,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	/**
-	 * The reward chainlength that binds a block's activation-gated rules when it
-	 * is already known locally; -1 means "not known yet" so handlers must defer
+	 * The reward chainlength that binds a block's rules when it is already known
+	 * locally; -1 means "not known yet" so handlers must defer
 	 * the height-dependent decision instead of guessing from DAG height.
 	 */
 	private long authoritativeChainlength(Block block, BlockStoreInterface store) {
@@ -777,8 +777,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// already applied a later slash must not reject a historical EXIT the
 				// mesh confirmed; the slash ledger makes that answerable.
 				boolean slashed = dep.isSlashed();
-				if (slashed && net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(
-						networkParameters.getEpochForSlot(slotOfBlock(parent)))) {
+				if (slashed) {
 					long evalChainlength = net.bigtai.server.service.StakeService.evaluationChainlength(block, store);
 					// Fail closed for a slash recorded before the ledger existed.
 					// Finding 3: only a slash confirmed on THIS parent's branch
@@ -1006,8 +1005,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (sd == null) {
 				return false;
 			}
-			// 2026-11-30 review finding 1: pass the beacon so the gate-on
-			// predicate reads the beacon's ancestor chain (genesis seeds and the
+			// 2026-11-30 review finding 1: pass the beacon so the predicate
+			// reads the beacon's ancestor chain (genesis seeds and the
 			// ancestry-derived set). Passing null made the defer path see only
 			// genesis seeds even when the parent's active set was non-empty.
 			return bootstrapProposerOk(store, sd, -1L, block);
@@ -1079,19 +1078,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 				return ok;
 			}
-			// Selection seed, matching RandaoService.getSelectionMix: the shared
-			// FINALIZED checkpoint hash (independent of the local tip fork), else
-			// the deterministic epoch seed.
-			// C2: with the gate active the seed comes from the beacon's OWN
-			// ancestry (the last beacon at or below epoch slot/32 - 2), so a node
-			// whose finalized tip differs still elects the same proposer.
-			byte[] mix = L0ConsensusFixGate.activeEpoch(
-					net.bigtai.server.service.RandaoService.boundaryEpochForSlot(sd.getSlot(),
-							networkParameters.getSlotsPerEpoch()))
-									? net.bigtai.server.service.RandaoService.seedForAncestry(block, sd.getSlot(),
-											networkParameters.getSlotsPerEpoch(), store)
-					: net.bigtai.server.service.RandaoService.selectionMixForSlot(
-							sd.getSlot(), networkParameters.getSlotsPerEpoch(), store);
+			// Selection seed, matching RandaoService.getSelectionMix. C2: the seed
+			// comes from the beacon's OWN ancestry (the last beacon at or below
+			// epoch slot/32 - 2), so a node whose finalized tip differs still
+			// elects the same proposer.
+			byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(block, sd.getSlot(),
+					networkParameters.getSlotsPerEpoch(), store);
 			long expectedIdx = net.bigtai.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
 			if (expectedIdx >= 0 && expectedIdx < active.size()
@@ -1198,14 +1190,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			// C3: a slot far beyond the chain this beacon descends from. Checked
 			// before election so a +N-epoch beacon is refused whatever it signed.
-			if (L0ConsensusFixGate.activeEpoch(sd.getSlot() / Math.max(1L, networkParameters.getSlotsPerEpoch()))) {
-				long parentChainlength = parentRewardChainlength(block, store);
-				if (!net.bigtai.server.service.SlotService.slotWithinChainHorizon(sd.getSlot(), parentChainlength,
-						networkParameters.getSlotsPerEpoch(),
-						net.bigtai.server.service.SlotService.MAX_SLOT_AHEAD_EPOCHS)) {
-					FUTURE_SLOTS_REFUSED.incrementAndGet();
-					return false;
-				}
+			long parentChainlength = parentRewardChainlength(block, store);
+			if (!net.bigtai.server.service.SlotService.slotWithinChainHorizon(sd.getSlot(), parentChainlength,
+					networkParameters.getSlotsPerEpoch(),
+					net.bigtai.server.service.SlotService.MAX_SLOT_AHEAD_EPOCHS)) {
+				FUTURE_SLOTS_REFUSED.incrementAndGet();
+				return false;
 			}
 			// Use the SNAPSHOTTED active validator set from two epochs earlier,
 			// never the node's live set.
@@ -1233,16 +1223,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 				return ok;
 			}
-			// C2: with the gate active the seed comes from the beacon's OWN
-			// ancestry (the last beacon at or below epoch slot/32 - 2), so a node
-			// whose finalized tip differs still elects the same proposer.
-			byte[] mix = L0ConsensusFixGate.activeEpoch(
-					net.bigtai.server.service.RandaoService.boundaryEpochForSlot(sd.getSlot(),
-							networkParameters.getSlotsPerEpoch()))
-									? net.bigtai.server.service.RandaoService.seedForAncestry(block, sd.getSlot(),
-											networkParameters.getSlotsPerEpoch(), store)
-					: net.bigtai.server.service.RandaoService.selectionMixForSlot(
-							sd.getSlot(), networkParameters.getSlotsPerEpoch(), store);
+			// C2: the seed comes from the beacon's OWN ancestry (the last beacon
+			// at or below epoch slot/32 - 2), so a node whose finalized tip
+			// differs still elects the same proposer.
+			byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(block, sd.getSlot(),
+					networkParameters.getSlotsPerEpoch(), store);
 			long expectedIdx = net.bigtai.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
 			if (expectedIdx < 0 || expectedIdx >= active.size()) {
@@ -1329,47 +1314,25 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	/**
 	 * C7: read the snapshot frozen by the boundary beacon on {@code block}'s
 	 * ancestry, so a node that has not reorged yet cannot hand a stale losing
-	 * branch's set to the election. Falls back to the epoch row when that branch
-	 * has no keyed row.
+	 * branch's set to the election.
 	 */
 	private List<StakeRecord> validatorsForEpoch(long sourceEpoch, long slot, Block block,
 			BlockStoreInterface store) {
 		List<StakeRecord> snap = null;
 		if (block != null) {
 			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
-			if (net.bigtai.server.service.base.L0ConsensusFixGate.electionSnapshotEpoch()
-					!= net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
-				// K6: resolve the SAME boundary beacon the snapshot writer used
-				// (sourceEpoch + 1). The G2 decision is made on the CONSUMER
-				// chain epoch, not this node's current tip: at the activation
-				// boundary the tip is still activation - 1 while the beacon
-				// being verified already belongs to activation.
-				Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForSnapshot(block,
-						slot, slotsPerEpoch, store);
-				if (net.bigtai.server.service.SlotService.chainDomainBoundary(boundary, store, slotsPerEpoch)) {
-					snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, boundary, store,
-							slotsPerEpoch);
-				}
-				// Pre-activation (or unresolved boundary): leave snap null so
-				// the verifier uses the same shared row as the legacy path.
-			} else if (net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(
-					networkParameters.getEpochForSlot(slot))) {
-				Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForAncestry(block, slot,
-						slotsPerEpoch, store);
-				if (boundary != null) {
-					snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, boundary, store,
-							slotsPerEpoch);
-				}
+			// K6: resolve the SAME boundary beacon the snapshot writer used
+			// (sourceEpoch + 1). The decision is made on the CONSUMER chain
+			// epoch, not this node's current tip.
+			Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForSnapshot(block,
+					slot, slotsPerEpoch, store);
+			if (net.bigtai.server.service.SlotService.chainDomainBoundary(boundary, store, slotsPerEpoch)) {
+				snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, boundary, store,
+						slotsPerEpoch);
 			}
 		}
-		if (snap == null
-				&& !net.bigtai.server.service.base.L0ConsensusFixGate.electionSnapshotActive(
-						Math.max(0L, sourceEpoch))) {
-			// N3: under G2 the shared `validators_<epoch>` row is not a
-			// fallback for an active epoch. Pre-activation epochs keep it so a
-			// historical replay is byte-identical.
-			snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, store);
-		}
+		// N3: the shared `validators_<epoch>` row is never a fallback: the
+		// election set is a chain fact.
 		// An empty snapshot is treated as missing (matching
 		// SlotService.selectionValidators): an empty frozen set would make every
 		// beacon of the epoch unproposable — an unrecoverable halt.
@@ -1377,26 +1340,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return snap;
 		}
 		try {
-			// N4: the bootstrap set is the anchor's chain view. Under G2 it is
-			// the beacon's PARENT chain epoch and only deposits whose STAKE block
-			// is on that ancestry (no local confirmation flags, no unconfirmed
-			// fallback). Gate-off keeps the legacy tip-derived read.
-			if (net.bigtai.server.service.base.L0ConsensusFixGate.electionSnapshotEpoch()
-					!= net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
-				if (block == null) {
-					return new java.util.ArrayList<>();
-				}
-				// The beacon being verified is not necessarily persisted yet;
-				// anchor on its stored reward parent exactly as the snapshot
-				// reader and the proposer do.
-				Block anchor = net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store);
-				long fallbackEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
-						networkParameters.getSlotsPerEpoch());
-				return net.bigtai.server.service.SlotService.activeStakeDepositsAtAnchor(fallbackEpoch,
-						anchor, store);
+			// N4: the bootstrap set is the anchor's chain view. It is the
+			// beacon's PARENT chain epoch and only deposits whose STAKE block is
+			// on that ancestry (no local confirmation flags, no unconfirmed
+			// fallback).
+			if (block == null) {
+				return new java.util.ArrayList<>();
 			}
-			return store.getActiveStakeDeposits(net.bigtai.server.service.SlotService.currentChainEpoch(store,
-					networkParameters.getSlotsPerEpoch()));
+			// The beacon being verified is not necessarily persisted yet;
+			// anchor on its stored reward parent exactly as the snapshot
+			// reader and the proposer do.
+			Block anchor = net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store);
+			long fallbackEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
+					networkParameters.getSlotsPerEpoch());
+			return net.bigtai.server.service.SlotService.activeStakeDepositsAtAnchor(fallbackEpoch,
+					anchor, store);
 		} catch (Exception e) {
 			return new java.util.ArrayList<>();
 		}
@@ -1423,39 +1381,23 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * identically on the prod observer node.
 	 */
 	boolean bootstrapWindow(BlockStoreInterface store, long sourceEpoch, long slot, Block block) {
-		// Gate check BEFORE any chain read: with the shipped default (-1) this
-		// predicate must stay as cheap as the legacy path it replaced.
-		if (L0ConsensusFixGate.bootstrapWindowEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE) {
-			long chainEpoch = block != null
-					? net.bigtai.server.service.SlotService.parentChainEpoch(block, store,
-							networkParameters.getSlotsPerEpoch())
-					: net.bigtai.server.service.SlotService.currentChainEpoch(store,
-							networkParameters.getSlotsPerEpoch());
-			if (L0ConsensusFixGate.bootstrapWindowActive(chainEpoch)) {
-				return !bootstrapWindowClosedOnAncestry(store, sourceEpoch, slot, block, chainEpoch);
-			}
-		}
-		// Legacy path, byte-identical to the pre-gate behaviour: the shared epoch
-		// row and this node's scalar finality marker.
-		java.util.List<StakeRecord> snap = net.bigtai.server.service.SlotService
-				.getValidatorSnapshot(sourceEpoch, store);
-		if (snap == null || snap.isEmpty()) {
-			return true;
-		}
-		return !finalizedSelectionSeedIsChainFact(store);
+		long chainEpoch = block != null
+				? net.bigtai.server.service.SlotService.parentChainEpoch(block, store,
+						networkParameters.getSlotsPerEpoch())
+				: net.bigtai.server.service.SlotService.currentChainEpoch(store,
+						networkParameters.getSlotsPerEpoch());
+		return !bootstrapWindowClosedOnAncestry(store, sourceEpoch, slot, block, chainEpoch);
 	}
 
 	/**
-	 * Genesis bootstrap: with G5 active the strict election may still run when no
-	 * active validator exists yet (an empty stake table at genesis). The beacon
-	 * is authenticated against the ancestry-derived set and, only when that is
+	 * Genesis bootstrap: the strict election may still run when no active
+	 * validator exists yet (an empty stake table at genesis). The beacon is
+	 * authenticated against the ancestry-derived set and, only when that is
 	 * empty, against validators seeded at genesis, so the first beacon can
-	 * confirm the very STAKE blocks that create the active set. Gate-off keeps
-	 * the legacy hard rejection.
+	 * confirm the very STAKE blocks that create the active set.
 	 */
 	private boolean emptySetBootstrapAllowed(BlockStoreInterface store, long sourceEpoch, long slot, Block block) {
-		return L0ConsensusFixGate.bootstrapWindowEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE
-				&& bootstrapWindow(store, sourceEpoch, slot, block);
+		return bootstrapWindow(store, sourceEpoch, slot, block);
 	}
 
 	/**
@@ -1464,9 +1406,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * that ancestry:
 	 *
 	 * <ul>
-	 * <li>the snapshot must exist on the beacon's own boundary (with G2 active
-	 * the reader never falls back to this node's shared
-	 * {@code validators_<epoch>} row);</li>
+	 * <li>the snapshot must exist on the beacon's own boundary (the reader never
+	 * falls back to this node's shared {@code validators_<epoch>} row);</li>
 	 * <li>the finalized epoch is derived from the embedded attestations on that
 	 * ancestry ({@link net.bigtai.server.service.CasperService#finalizedEpochOnAncestry}), not from a
 	 * local {@code ckpt_} row or {@code randao/fsep}.</li>
@@ -1500,64 +1441,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	/**
-	 * Legacy gate-off predicate: true once {@code randao/fsep} names a checkpoint
-	 * beyond the genesis one. Fail-closed on any unreadable/absent/non-positive
-	 * value. This stays on the local marker and the peer hint on purpose: the
-	 * shipped default must remain byte-identical.
-	 */
-	private boolean finalizedSelectionSeedIsChainFact(BlockStoreInterface store) {
-		long epoch;
-		try {
-			byte[] fsep = store.getPosState("randao",
-					net.bigtai.server.service.RandaoService.FINALIZED_SELECTION_EPOCH_KEY);
-			if (fsep == null || fsep.length == 0) {
-				return false;
-			}
-			epoch = Long.parseLong(new String(fsep, java.nio.charset.StandardCharsets.UTF_8).trim());
-		} catch (Exception e) {
-			return false;
-		}
-		if (epoch <= 0) {
-			return false;
-		}
-		// Finality must have CONVERGED with the mesh, not merely exist. The seed
-		// selectionMixForSlot returns is THIS node's latest finalized checkpoint
-		// hash; while the node is still replaying history its finalized
-		// checkpoint is behind the peers', so the seed differs from the mesh's
-		// and the locally elected proposer never matches the beacons actually
-		// produced at those heights. Strict election then rejects every honest
-		// foreign beacon and the node freezes at its tip forever (eu2 stuck at
-		// cl 39000: next beacon deferred as "MissingCalculation" on a dependency
-		// that was in fact the solid confirmed tip). Keep the bootstrap window
-		// open (deposit authentication) until this node's confirmed tip reaches
-		// the peers' finalized checkpoint, exactly like a node that has not
-		// finalized at all. The same-chainlength gate bounds any fork this
-		// leniency could admit.
-		// Compare the node's OWN FINALIZED chainlength — not its confirmed tip —
-		// against the peers': the confirmed tip can be at the head while finality
-		// is still frozen far behind (a node replaying history does not consume
-		// the attestations that advance finality until it is caught up), and it is
-		// the finalized checkpoint that the election seed is taken from.
-		long localFinalized = -1;
-		long peerFinalized = -1;
-		try {
-			peerFinalized = serverConfiguration.getPeerFinalizedChainLength();
-			if (peerFinalized > 0) {
-				byte[] seed = store.getPosState("randao",
-						net.bigtai.server.service.RandaoService.FINALIZED_SELECTION_SEED_KEY);
-				if (seed != null && seed.length > 0) {
-					localFinalized = store.getRewardChainLength(net.bigtai.core.Sha256Hash.wrap(seed));
-				}
-			}
-		} catch (Exception e) {
-			// Fall through to the pre-existing behaviour on any lookup failure:
-			// treat finality as converged.
-			peerFinalized = -1;
-		}
-		return finalizedSeedConverged(epoch, localFinalized, peerFinalized);
-	}
-
-	/**
 	 * F-05: chain-derived convergence. The strict election rule may be enforced
 	 * once this node's finalized checkpoint is recent relative to its own
 	 * confirmed tip, expressed in CHAIN epochs. {@code maxLagEpochs} absorbs a
@@ -1572,33 +1455,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return false;
 		}
 		return chainEpoch - fsep <= Math.max(0, maxLagEpochs);
-	}
-
-	/**
-	 * Decision core for {@link #finalizedSelectionSeedIsChainFact}: the
-	 * finalized-seeded election may only be enforced once the node's finality has
-	 * CONVERGED with the mesh.
-	 *
-	 * @param fsep                finalized selection epoch ({@code randao/fsep});
-	 *                            {@code <=0} means "no finalized seed yet"
-	 * @param localFinalized      chainlength of this node's finalized checkpoint
-	 *                            (the block whose hash IS the election seed)
-	 * @param peerFinalized       peers' advertised finalized chainlength, or
-	 *                            {@code <=0} when unknown (then convergence cannot
-	 *                            be disproved and the seed is trusted)
-	 * @return true when strict finalized-seeded election may be enforced
-	 */
-	static boolean finalizedSeedConverged(long fsep, long localFinalized, long peerFinalized) {
-		if (fsep <= 0) {
-			return false;
-		}
-		if (peerFinalized > 0 && localFinalized < peerFinalized) {
-			// Still replaying history: this node's finalized checkpoint (and thus
-			// its selection seed) is behind the mesh's, so its elected proposer
-			// cannot match the beacons produced at these heights.
-			return false;
-		}
-		return true;
 	}
 
 	/**
@@ -1633,42 +1489,32 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			long sourceEpoch, Block block) {
 		try {
 			java.util.List<net.bigtai.core.StakeRecord> eligible;
-			if (L0ConsensusFixGate.bootstrapWindowEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE) {
-				// N4 (2026-11-30 review): under the gate the empty-set/genesis
-				// authentication is a chain fact. The eligible set is the
-				// beacon's ancestry-derived active set (the same helper the
-				// election fallback uses); if that is empty, only validators
-				// SEEDED AT GENESIS (a record with no STAKE block) may author the
-				// beacon. It never reads getActiveStakeDeposits' unconfirmed
-				// fallback or the unfiltered getAllStakeDeposits set (which
-				// includes slashed keys and deposits this node merely gossiped).
-				Block anchor = block != null
-						? net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store)
-						: null;
-				long eligibilityEpoch = sourceEpoch;
-				if (anchor != null && eligibilityEpoch < 0) {
-					// Slots in the first two epochs have no lagged source epoch.
-					// Authenticate against the active set at the beacon's own
-					// chain position, the same anchor the election fallback used.
-					eligibilityEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
-							networkParameters.getSlotsPerEpoch());
-				}
-				eligible = anchor != null
-						? net.bigtai.server.service.SlotService.activeStakeDepositsAtAnchor(eligibilityEpoch,
-								anchor, store)
-						: new java.util.ArrayList<>();
-				if (eligible == null || eligible.isEmpty()) {
-					eligible = genesisSeedDeposits(store);
-					BOOTSTRAP_ACTIVE_SET_EMPTY.incrementAndGet();
-				}
-			} else if (sourceEpoch >= 0 && L0ConsensusFixGate.activeEpoch(sourceEpoch)) {
-				eligible = store.getActiveStakeDeposits(sourceEpoch);
-				if (eligible == null || eligible.isEmpty()) {
-					eligible = store.getAllStakeDeposits();
-					BOOTSTRAP_ACTIVE_SET_EMPTY.incrementAndGet();
-				}
-			} else {
-				eligible = store.getAllStakeDeposits();
+			// N4 (2026-11-30 review): the empty-set/genesis authentication is a
+			// chain fact. The eligible set is the beacon's ancestry-derived
+			// active set (the same helper the election fallback uses); if that
+			// is empty, only validators SEEDED AT GENESIS (a record with no
+			// STAKE block) may author the beacon. It never reads
+			// getActiveStakeDeposits' unconfirmed fallback or the unfiltered
+			// getAllStakeDeposits set (which includes slashed keys and deposits
+			// this node merely gossiped).
+			Block anchor = block != null
+					? net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store)
+					: null;
+			long eligibilityEpoch = sourceEpoch;
+			if (anchor != null && eligibilityEpoch < 0) {
+				// Slots in the first two epochs have no lagged source epoch.
+				// Authenticate against the active set at the beacon's own
+				// chain position, the same anchor the election fallback used.
+				eligibilityEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
+						networkParameters.getSlotsPerEpoch());
+			}
+			eligible = anchor != null
+					? net.bigtai.server.service.SlotService.activeStakeDepositsAtAnchor(eligibilityEpoch,
+							anchor, store)
+					: new java.util.ArrayList<>();
+			if (eligible == null || eligible.isEmpty()) {
+				eligible = genesisSeedDeposits(store);
+				BOOTSTRAP_ACTIVE_SET_EMPTY.incrementAndGet();
 			}
 			for (net.bigtai.core.StakeRecord dep : eligible) {
 				if (dep == null || dep.getPubkey() == null || dep.isRefundLock()) {
@@ -2293,25 +2139,24 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// Check all token issuance transaction outputs are actually of the
 		// given token or fee.
 		//
-		// P7 (gated per L1 chain): tx 0 is the issuance coinbase and may only
+		// P7: tx 0 is the issuance coinbase and may only
 		// mint the ISSUED token. getOutputSum() adds outputs of every token, so a
 		// tx 0 of (X-Y issued + Y BIG) satisfied `amount == X` and minted Y BIG.
 		// A later coinbase would mint outside the supply check entirely. BIG in a
 		// later, NON-coinbase transaction stays legal: that is the fee change,
 		// and per-token conservation for spending transactions is enforced by the
 		// normal transaction checks.
-		boolean p7 = net.bigtai.server.service.base.TokenCreationFixGate.active(block);
 		java.util.List<Transaction> issuanceTxs = block.getTransactions();
 		for (int txIndex = 0; txIndex < issuanceTxs.size(); txIndex++) {
 			Transaction tx1 = issuanceTxs.get(txIndex);
-			if (p7 && txIndex > 0 && tx1.isCoinBase()) {
+			if (txIndex > 0 && tx1.isCoinBase()) {
 				if (throwExceptions)
 					throw new InvalidTransactionException(
 							"TOKEN_CREATION: only tx 0 may be a coinbase");
 				return SolidityState.getFailState();
 			}
 			for (TransactionOutput out : tx1.getOutputs()) {
-				if (p7 && txIndex == 0
+				if (txIndex == 0
 						&& !out.getValue().getTokenHex().equals(currentToken.getToken().getTokenid())) {
 					if (throwExceptions)
 						throw new InvalidTokenOutputException();
@@ -2709,7 +2554,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 */
 	/**
 	 * N1/M4b (2026-11-30 review): transaction-signature-only check for a
-	 * referenced block at CONFIRM time, behind the P1–P5 height gate.
+	 * referenced block at CONFIRM time.
 	 *
 	 * <p>Batch saves take the producer shortcut in
 	 * {@link #checkFullTransactionalSolidity} and are memorized as validated, so
@@ -3044,19 +2889,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 
 		// Check all token issuance transaction outputs are actually of the
-		// given token. P7 (gated per L1 chain): tx 0 mints only the issued token
+		// given token. P7: tx 0 mints only the issued token
 		// and only tx 0 is a coinbase — see checkFullTokenSolidity.
-		boolean p7 = net.bigtai.server.service.base.TokenCreationFixGate.active(block);
 		java.util.List<Transaction> issuanceTxs = block.getTransactions();
 		for (int txIndex = 0; txIndex < issuanceTxs.size(); txIndex++) {
 			Transaction tx1 = issuanceTxs.get(txIndex);
-			if (p7 && txIndex > 0 && tx1.isCoinBase()) {
+			if (txIndex > 0 && tx1.isCoinBase()) {
 				if (throwExceptions)
 					throw new BlockStoreException("TOKEN_CREATION: only tx 0 may be a coinbase");
 				return SolidityState.getFailState();
 			}
 			for (TransactionOutput out : tx1.getOutputs()) {
-				if (p7 && txIndex == 0
+				if (txIndex == 0
 						&& !out.getValue().getTokenHex().equals(currentToken.getToken().getTokenid())) {
 					if (throwExceptions)
 						throw new InvalidTokenOutputException();

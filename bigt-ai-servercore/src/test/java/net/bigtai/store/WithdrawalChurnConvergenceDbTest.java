@@ -23,7 +23,6 @@ import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.StakeService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 
 /**
  * K2/F-02: the central convergence proof for per-epoch withdrawals. Two
@@ -89,8 +88,6 @@ public class WithdrawalChurnConvergenceDbTest {
 
     @AfterEach
     public void tearDown() throws Exception {
-        System.clearProperty(L0ConsensusFixGate.WITHDRAWAL_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
         if (storeX != null) {
             storeX.close();
         }
@@ -101,8 +98,6 @@ public class WithdrawalChurnConvergenceDbTest {
 
     @Test
     public void oneBulkConfirmAndNConfirmationsProduceTheSameStore() throws Exception {
-        System.setProperty(L0ConsensusFixGate.WITHDRAWAL_EPOCH_PROPERTY, String.valueOf(EPOCH));
-        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
         long slotsPerEpoch = params.getSlotsPerEpoch();
 
         // Drive the LIVE confirm vehicle (PosTransitionService.applyConfirmed),
@@ -129,8 +124,6 @@ public class WithdrawalChurnConvergenceDbTest {
 
     @Test
     public void aFinalityJumpProcessesEveryIntermediateEpoch() throws Exception {
-        System.setProperty(L0ConsensusFixGate.WITHDRAWAL_EPOCH_PROPERTY, "10");
-        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
 
         // Node X advances its local finality one epoch at a time; node Y jumps
         // straight to 12. The release epoch is derived from the confirming
@@ -174,7 +167,7 @@ public class WithdrawalChurnConvergenceDbTest {
     private StakeRecord record(int i) {
         StakeRecord r = new StakeRecord(new byte[] { (byte) i }, BigInteger.valueOf(100), null);
         r.setActivatedEpoch(-1); // this test exercises release, not deposit activation
-        r.setWithdrawableEpoch(1);
+        r.setWithdrawableEpoch(EPOCH);
         return r;
     }
 

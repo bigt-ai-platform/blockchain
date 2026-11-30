@@ -33,7 +33,6 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.CasperService;
 import net.bigtai.server.service.StakeService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 
 /**
  * Review finding (4th pass, High) against a real PostgreSQL store: the leak's
@@ -69,7 +68,6 @@ public class LeakFinalityDeterminismDbTest {
 
     @BeforeEach
     public void setUp() throws Exception {
-        System.setProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY, "0");
         params = TestParams.get();
         slots = params.getSlotsPerEpoch();
         v1 = PQKey.createNew();
@@ -79,7 +77,6 @@ public class LeakFinalityDeterminismDbTest {
 
     @AfterEach
     public void tearDown() {
-        System.clearProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY);
         for (PostgreSQLFullBlockStore store : stores) {
             try {
                 store.close();

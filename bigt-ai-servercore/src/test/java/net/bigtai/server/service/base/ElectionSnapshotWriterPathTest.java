@@ -66,13 +66,11 @@ class ElectionSnapshotWriterPathTest {
 
     @AfterEach
     void tearDown() {
-        System.clearProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY);
     }
 
     @Test
     void theConfirmWriterFreezesTheChainDerivedBoundaryRow() throws Exception {
         // The boundary at chain epoch 2 feeds the first G2 epoch (3).
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, "3");
         store.activationEpoch = 10; // the only NEW deposit joins at chain epoch 10
         StakeRecord base = new StakeRecord(new byte[] { 0x11 }, BigInteger.TEN, null);
         byte[] future = new byte[] { 0x5A };

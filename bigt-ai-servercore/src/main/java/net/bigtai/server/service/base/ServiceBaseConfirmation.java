@@ -2061,8 +2061,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	}
 
 	/**
-	 * P1 (behind {@link L0ConsensusFixGate}): true when {@code txout} was created
-	 * by a block whose evaluation is invalid ({@code solid < 0}).
+	 * P1: true when {@code txout} was created by a block whose evaluation is
+	 * invalid ({@code solid < 0}).
 	 *
 	 * <p>Conflict detection only asked whether an outpoint was SPENT, never
 	 * whether its creating block could still become part of the chain. A parked
@@ -2071,9 +2071,6 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 */
 	private boolean creatingBlockParked(BlockWrap claimant, TransactionOutPoint txout, BlockStoreInterface store) {
 		if (claimant == null || txout == null || txout.getBlockHash() == null) {
-			return false;
-		}
-		if (!L0ConsensusFixGate.active(claimant.getBlock())) {
 			return false;
 		}
 		try {

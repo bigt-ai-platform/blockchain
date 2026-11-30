@@ -43,7 +43,6 @@ import net.bigtai.server.service.SlashingService;
 import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.server.service.StoreService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.utils.Json;
 
 public class PoSTest extends AbstractIntegrationTest {
@@ -721,6 +720,8 @@ public class PoSTest extends AbstractIntegrationTest {
         signAttestation(validatorKey, att2);
 
         stakeService.submitSlashing(att1, att2, store);
+        // C1b/C5: the slash is applied when a beacon confirms the container.
+        makeRewardBlock();
 
         StakeRecord slashed = store.getStakeDeposit(validatorKey.getPubKey());
         assertTrue(slashed.isSlashed(),
@@ -805,40 +806,6 @@ public class PoSTest extends AbstractIntegrationTest {
                 "the withdrawal releases the refund lock, making the UTXO spendable");
     }
 
-    @Test
-    public void testLegacySlashBeforeActivationIsUnchanged() throws Exception {
-        // A slashing block that PRECEDES the activation epoch (i.e. history
-        // replayed on an upgraded node) must behave exactly like the old code:
-        // the 1/16 floor is burned, the refund is minted, and NO refund lock is
-        // created -- so refunds the chain already made spendable are not frozen.
-        long previous = serverConfiguration.getCorrelationSlashingActivationEpoch();
-        serverConfiguration.setCorrelationSlashingActivationEpoch(Long.MAX_VALUE);
-        try {
-            StakeRecord seeded = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
-                    validatorKey.getPubKeyHash());
-            seeded.setBlockHash(Sha256Hash.of("stakeblock".getBytes()));
-            seeded.setTxHash(Sha256Hash.of("staketx".getBytes()));
-            store.saveStakeDeposit(seeded);
-            stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
-
-            Block slashBlock = buildSlashBlockFor(validatorKey);
-            stakeService.applySlashingBlock(slashBlock, store);
-
-            Sha256Hash mintHash = slashBlock.getTransactions().get(0).getHash();
-            UTXO refund = store.getTransactionOutput(slashBlock.getHash(), mintHash,
-                    StakeService.SLASHING_REFUND_OUTPUT_INDEX);
-            assertNotNull(refund, "the legacy path still mints the refund");
-            BigInteger floor = StakeService.MIN_STAKE
-                    .divide(BigInteger.valueOf(StakeService.SLASH_PENALTY_DIVISOR));
-            assertEquals(StakeService.MIN_STAKE.subtract(floor), refund.getValue().getValue(),
-                    "the legacy path burns exactly the 1/16 floor, even for a solo validator");
-            assertNull(store.getStakeDeposit(mintHash.getBytes()),
-                    "no refund lock is created before the activation epoch");
-        } finally {
-            serverConfiguration.setCorrelationSlashingActivationEpoch(previous);
-        }
-    }
-
     /** A consensus SLASHING block (double vote) for {@code key}, parented on the confirmed head. */
     private Block buildSlashBlockFor(PQKey key) throws Exception {
         makeRewardBlock();
@@ -882,6 +849,8 @@ public class PoSTest extends AbstractIntegrationTest {
         byte[] msg = StakeService.buildExitMessage(validatorKey.getPubKey(), nonce);
         byte[] sig = validatorKey.sign(Sha256Hash.of(msg)).serialize();
         stakeService.submitExit(validatorKey.getPubKey(), sig, store);
+        // C1b: the exit is applied when a beacon confirms it, not at save.
+        makeRewardBlock();
 
         StakeRecord exiting = store.getStakeDeposit(validatorKey.getPubKey());
         assertNotNull(exiting);
@@ -1312,8 +1281,6 @@ public class PoSTest extends AbstractIntegrationTest {
 
     @AfterEach
     public void clearConsensusGates() {
-        System.clearProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY);
     }
 
     @Test
@@ -1460,6 +1427,8 @@ public class PoSTest extends AbstractIntegrationTest {
                 "signatures under another key prove nothing");
 
         stakeService.submitProposalSlashing(sd1, sd2, store);
+        // C1b/C5: the slash is applied when a beacon confirms the container.
+        makeRewardBlock();
         StakeRecord slashed = store.getStakeDeposit(validatorKey.getPubKey());
         assertTrue(slashed.isSlashed(),
                 "validator must be slashed via the consensus proposal-equivocation block");
@@ -1480,6 +1449,8 @@ public class PoSTest extends AbstractIntegrationTest {
         Block b2 = makeSignedBeacon(genesis, genesis.getHash(), 1, slot, Sha256Hash.of("pB".getBytes()));
         store.put(b2);
         stakeService.checkSlotSightingForEquivocation(b2, store);
+        // C1b/C5: the slash applies at confirm, not at sighting.
+        makeRewardBlock();
         assertTrue(store.getStakeDeposit(validatorKey.getPubKey()).isSlashed(),
                 "a second, different beacon for the same slot must slash the proposer");
     }
@@ -1673,7 +1644,6 @@ public class PoSTest extends AbstractIntegrationTest {
     @Test
     public void testInactivityLeakRestoresFinality() throws Exception {
         // K3/K7: the leak is now behind the never-default G4 activation gate.
-        System.setProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY, "0");
         // REAL inactivity leak: when finality is stalled past the threshold,
         // validators that stopped voting have their ACTUAL bonded balance
         // reduced quadratically at the epoch boundary (chain-read voter set),

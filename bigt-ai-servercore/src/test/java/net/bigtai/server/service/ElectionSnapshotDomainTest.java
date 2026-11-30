@@ -7,56 +7,33 @@ import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.StakeRecord;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
  * F-04 (2026-11-29 review): the frozen {@code validators_} set was derived with
  * a WALL-CLOCK slot epoch while {@code activated_epoch} is a CHAIN epoch, so
  * {@code activated_epoch <= ?} admitted every deposit and the activation delay
- * was bypassed. Under the new gate the boundary beacon's chain epoch is used.
+ * was bypassed. Every snapshot now uses the boundary beacon's chain epoch.
  */
 class ElectionSnapshotDomainTest {
 
-    @AfterEach
-    void clearGates() {
-        System.clearProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
-    }
-
     @Test
-    void gatedSnapshotQueriesTheChainEpochDomain() throws Exception {
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, "0");
+    void snapshotQueriesTheChainEpochDomain() throws Exception {
         RecordingStore store = new RecordingStore();
         // Legacy KEY domain (wall epoch 1000), chain-domain active-set query 7.
         SlotService.snapshotValidatorsForEpoch(1000L, null, store.proxy(), 32, 7L);
         assertEquals(7L, store.queriedEpoch, "the active set must use the boundary CHAIN epoch");
     }
 
-    @Test
-    void ungatedSnapshotKeepsTheLegacyWallEpoch() throws Exception {
-        // Gate A active, new snapshot gate unset: reproduce the deployed
-        // behaviour exactly (wall epoch passed to getActiveStakeDeposits).
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
-        RecordingStore store = new RecordingStore();
-        SlotService.snapshotValidatorsForEpoch(1000L, null, store.proxy(), 32, 7L);
-        assertEquals(1000L, store.queriedEpoch);
-    }
-
     /**
-     * K4 follow-up: the boundary beacon at {@code activation - 1} is the FIRST
-     * row a G2 reader consumes, even though the gate is not active for that
-     * boundary epoch. It must still be derived in the chain domain; otherwise
-     * the wall epoch leaks the activation delay into the first G2 epoch.
+     * K4 follow-up: every boundary row is derived in the chain domain, so the
+     * wall epoch can never leak the activation delay into the election.
      */
     @Test
-    void gateConfiguredAtAFutureEpochUsesTheChainDomainForThePriorBoundary() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0"); // Gate A active
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, "10"); // G2 at A=10
+    void everyBoundaryUsesTheChainDomain() throws Exception {
         RecordingStore store = new RecordingStore();
         // Wall epoch 1000, boundary chain epoch 9 (activation - 1).
         SlotService.snapshotValidatorsForEpoch(1000L, null, store.proxy(), 32, 9L);
@@ -66,7 +43,6 @@ class ElectionSnapshotDomainTest {
 
     @Test
     void emptyActiveSetIsNeverFrozen() throws Exception {
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, "0");
         RecordingStore store = new RecordingStore();
         store.active = List.of();
         SlotService.snapshotValidatorsForEpoch(1000L, null, store.proxy(), 32, 7L);
@@ -75,16 +51,19 @@ class ElectionSnapshotDomainTest {
     }
 
     /**
-     * Sixth-review finding 5: with G2 unset, the ancestry anchor must not be
-     * resolved at all, so the selection/validation hot path does not pay a
-     * {@code getMaxConfirmedReward()} query it cannot use.
+     * The election set is a chain fact: selection always resolves the beacon's
+     * ancestry anchor (the boundary-keyed snapshot read depends on it).
      */
     @Test
-    void ungatedSelectionDoesNotResolveTheAncestryAnchor() throws Exception {
+    void selectionResolvesTheAncestryAnchor() throws Exception {
         RecordingStore store = new RecordingStore();
+        boolean[] resolved = { false };
         SlotService.selectionValidators(64L, () -> {
-            throw new AssertionError("gate-off selection resolved the ancestry anchor");
+            resolved[0] = true;
+            return null;
         }, store.proxy(), 32);
+        org.junit.jupiter.api.Assertions.assertTrue(resolved[0],
+                "selection must resolve the ancestry anchor");
     }
 
     private static final class RecordingStore implements java.lang.reflect.InvocationHandler {

@@ -34,7 +34,6 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 
 /**
  * N4 (2026-11-30 review), against a REAL PostgreSQL store: the empty-snapshot
@@ -88,7 +87,6 @@ public class AnchorStakeReadDbTest {
 
     @AfterEach
     public void tearDown() throws Exception {
-        System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         System.clearProperty(net.bigtai.store.GenesisValidatorSeeds.PROPERTY);
         if (storeX != null) {
             storeX.close();
@@ -100,7 +98,6 @@ public class AnchorStakeReadDbTest {
 
     @Test
     public void anchorReadIgnoresEachNodesConfirmationProgress() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
 
         Block genesis = UtilGeneseBlock.createGenesis(params);
         PQKey first = PQKey.createNew();
@@ -139,7 +136,6 @@ public class AnchorStakeReadDbTest {
 
     @Test
     public void anchorReadHasNoUnconfirmedFallback() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
 
         Block genesis = UtilGeneseBlock.createGenesis(params);
         PQKey onBranch = PQKey.createNew();
@@ -170,8 +166,6 @@ public class AnchorStakeReadDbTest {
 
     @Test
     public void selectionFallbackUsesTheAnchorSetOnBothNodes() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, "0");
 
         Block genesis = UtilGeneseBlock.createGenesis(params);
         PQKey first = PQKey.createNew();
@@ -212,7 +206,6 @@ public class AnchorStakeReadDbTest {
      */
     @Test
     public void branchLedgersDoNotLeakOntoTheAnchor() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
 
         Block genesis = UtilGeneseBlock.createGenesis(params);
         PQKey first = PQKey.createNew();
@@ -254,7 +247,6 @@ public class AnchorStakeReadDbTest {
      */
     @Test
     public void aReStakedSeedKeepsItsGenesisIdentityOffTheConfirmationBranch() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
         java.math.BigInteger seedAmount = java.math.BigInteger.valueOf(100);
         java.math.BigInteger realAmount = java.math.BigInteger.valueOf(200);
         PQKey seed = PQKey.createNew();

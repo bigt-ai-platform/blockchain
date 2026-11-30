@@ -31,7 +31,7 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.server.service.RandaoService;
 import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
+import net.bigtai.server.service.base.ConsensusFixMetrics;
 import net.bigtai.server.service.base.ServiceBaseCheck;
 
 /**
@@ -330,7 +330,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void boundarySnapshotIsKeyedByTheCrossingBeaconAndReverted() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
         try {
             activateValidators(3);
             long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
@@ -366,7 +365,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
                     SlotService.boundarySnapshotKey(0, crossing.getHash())),
                     "C7: unconfirming the boundary beacon must revert the keyed row");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
     }
 
@@ -382,7 +380,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void sameBeaconIsAcceptedUnderTwoDifferentFinalizedTips() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
         try {
             List<PQKey> validators = activateValidators(3);
             long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
@@ -423,7 +420,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             assertTrue(refused == null || !checker.verifyProposerSignature(refused, store),
                     "the election must be enforced here: a non-elected signer must be refused");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
     }
 
@@ -468,7 +464,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void slotFarBeyondTheChainHorizonIsRefused() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
         try {
             List<PQKey> validators = activateValidators(3);
             long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
@@ -508,7 +503,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             assertEquals(before + 1, ServiceBaseCheck.futureSlotRefusals(),
                     "the refusal must be counted, so the guard is observable on a live mesh");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
     }
 
@@ -519,7 +513,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void bootstrapAuthenticationUsesTheActiveSetOnceGated() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
         try {
             List<PQKey> activeKeys = activateValidators(2);
             // A deposit that is NOT active for the source epoch.
@@ -544,7 +537,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             assertTrue(checker.verifyProposerSignature(beaconSignedBy(parent, slot, activeKeys.get(0)), store),
                     "an active validator must still authenticate (the window is not closed outright)");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
     }
 
@@ -571,7 +563,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void slashingEvidenceProposerUsesTheAncestrySeed() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
         try {
             activateValidators(3);
             long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
@@ -594,7 +585,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             assertEquals(hex(expected), hex(StakeService.expectedProposerPubkey(slot, store, slotsPerEpoch)),
                     "C2: the evidence proposer must not depend on this node's finalized tip");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
     }
 
@@ -606,7 +596,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void exitIsEvaluatedAgainstItsParentNotTheLocalTip() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
         try {
             List<PQKey> validators = activateValidators(2);
             List<Block> chain = buildConfirmedChain(6);
@@ -628,12 +617,10 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
                     checker.checkSolidity(exit, false, store, false).getState(),
                     "C9: an exit whose parent predates the slash must be valid");
 
-            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
             assertNotEquals(net.bigtai.server.data.SolidityState.State.Success,
                     checker.checkSolidity(exit, false, store, false).getState(),
                     "legacy behaviour (gate off) rejects the same exit — that is the defect");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
     }
 
@@ -701,7 +688,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void unconfirmedStakeIsNotActiveButAGenesisDepositIs() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
         try {
             activateValidators(1);
             assertTrue(!store.getActiveStakeDeposits(0).isEmpty(),
@@ -719,11 +705,9 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
                     "C1: an unconfirmed stake must not be in the active set");
 
             // The same deposit IS active with the gate off — that is the defect.
-            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
             assertTrue(hasDeposit(store.getActiveStakeDeposits(0), unconfirmed),
                     "legacy behaviour counts the unconfirmed stake as active");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
     }
 
@@ -743,7 +727,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void aTopUpAddsABondInsteadOfUnbondingTheOriginalDeposit() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
         try {
             List<Block> chain = buildConfirmedChain(2);
             PQKey validator = PQKey.createNew();
@@ -775,10 +758,8 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             Sha256Hash depositTx = deposit.getTransactions().get(0).getHash();
             assertTrue(StakeService.isGuardedBondOutput(deposit.getHash(), depositTx, 0, store, slots),
                     "the original deposit output must be guarded after a top-up");
-            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "100000");
             assertFalse(StakeService.isGuardedBondOutput(deposit.getHash(), depositTx, 0, store, slots),
                     "below the activation the legacy rule applies to that output");
-            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
 
             StakeRecord afterTopUp = store.getStakeDeposit(validator.getPubKey());
             assertEquals(0, afterTopUp.getAmount().compareTo(StakeService.MIN_STAKE.multiply(BigInteger.TWO)),
@@ -813,7 +794,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             assertFalse(StakeService.isGuardedBondOutput(deposit.getHash(), depositTx, 0, store, slots),
                     "a released bond must not stay guarded");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
         }
     }
 
@@ -840,7 +820,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
                 store.getBlockEvaluationsByhashs(stake.getHash()), networkParameters);
         try {
             // One epoch above the block's own: still the legacy path.
-            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, String.valueOf(epoch + 1));
             net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeService, List.of(wrap), epoch,
                     slots, -1L, null, store);
             assertEquals(0, store.getStakeBonds(validator.getPubKey()).size(),
@@ -848,7 +827,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             assertNull(store.getStakeDeposit(validator.getPubKey()));
 
             // At the block's own epoch the vehicle applies it.
-            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, String.valueOf(epoch));
             net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeService, List.of(wrap), epoch,
                     slots, -1L, null, store);
             assertEquals(1, store.getStakeBonds(validator.getPubKey()).size(),
@@ -869,7 +847,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             assertEquals(0, store.getStakeBonds(validator.getPubKey()).size());
             assertTrue(store.getStakeDeposit(validator.getPubKey()).getActivatedEpoch() < 0);
         } finally {
-            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
         }
     }
 
@@ -880,7 +857,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void bondReleaseRunsOnTheLiveConfirmPathAndRespectsTheFinalityBound() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
         try {
             List<Block> chain = buildConfirmedChain(2);
             long slots = networkParameters.getSlotsPerEpoch();
@@ -910,7 +886,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
                     stake.getTransactions().get(0).getHash(), 0, store, slots),
                     "a released bond is spendable again");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
         }
     }
 
@@ -935,7 +910,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void duplicateSlashingContainersApplyOnceAndRevertExactly() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
         try {
             List<Block> chain = buildConfirmedChain(2);
             PQKey validator = PQKey.createNew();
@@ -953,10 +927,10 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             stakeService.applySlashingBlock(first, store);
             assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(), "first container applies");
 
-            long dupBefore = L0ConsensusFixGate.duplicateSlashSkipped();
+            long dupBefore = ConsensusFixMetrics.duplicateSlashSkipped();
             confirmStored(second, 6);
             stakeService.applySlashingBlock(second, store);
-            assertEquals(dupBefore + 1, L0ConsensusFixGate.duplicateSlashSkipped(),
+            assertEquals(dupBefore + 1, ConsensusFixMetrics.duplicateSlashSkipped(),
                     "the second container of the same evidence is a deterministic no-op");
 
             // A DIFFERENT offence against the already-slashed validator is also a
@@ -992,7 +966,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             assertFalse(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
                     "with no confirmed container left, the slash is reverted");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
         }
     }
 
@@ -1007,7 +980,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void revertingTheAppliedContainerPromotesAConfirmedDifferentOffence() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
         try {
             List<Block> chain = buildConfirmedChain(2);
             PQKey validator = PQKey.createNew();
@@ -1043,7 +1015,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             assertFalse(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
                     "with no confirmed offence left, the validator is un-slashed");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
         }
     }
 
@@ -1079,7 +1050,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
                     net.bigtai.core.Utils.HEX.encode(legacy.getPubKey()));
             assertNull(before, "precondition: no ledger row is written without the gate");
 
-            System.setProperty(L0ConsensusFixGate.SLASH_LEDGER_EPOCH_PROPERTY, "0");
             stakeService.applySlashingBlock(slash, store);
 
             byte[] row = store.getPosState(StakeService.SLASH_LEDGER_SERVICE,
@@ -1092,7 +1062,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             assertFalse(StakeService.isSlashedAsOf(recorded.getPubKey(), parentChainlength - 1, store),
                     "a slash does not apply before its own position");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.SLASH_LEDGER_EPOCH_PROPERTY);
         }
     }
 
@@ -1103,7 +1072,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void aBetterEvidenceContainerTakesOverTheWorseOneAlreadyApplied() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
         try {
             List<Block> chain = buildConfirmedChain(2);
             PQKey validator = PQKey.createNew();
@@ -1143,7 +1111,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
                     "the retained worse container is promoted on revert");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
         }
     }
 
@@ -1200,12 +1167,9 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         long slots = networkParameters.getSlotsPerEpoch();
         long blockEpoch = parentChainlength / slots;
         try {
-            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, String.valueOf(blockEpoch + 1));
             assertFalse(StakeService.stateTransitionActiveEpoch(stake, store, slots));
-            System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, String.valueOf(blockEpoch));
             assertTrue(StakeService.stateTransitionActiveEpoch(stake, store, slots));
         } finally {
-            System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
         }
     }
 
@@ -1248,7 +1212,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      */
     @Test
     public void confirmedStakeFilterFallsBackRatherThanEmptyingTheValidatorSet() throws Exception {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
         try {
             PQKey only = PQKey.createNew();
             StakeRecord pending = new StakeRecord(only.getPubKey(), StakeService.MIN_STAKE,
@@ -1258,15 +1221,14 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             pending.setActivatedEpoch(0);
             store.saveStakeDeposit(pending);
 
-            long before = L0ConsensusFixGate.confirmedStakeFallback();
+            long before = ConsensusFixMetrics.confirmedStakeFallback();
             List<StakeRecord> active = store.getActiveStakeDeposits(0);
 
             assertTrue(hasDeposit(active, only),
                     "liveness: the unfiltered set is used when filtering would empty the validator set");
-            assertEquals(before + 1, L0ConsensusFixGate.confirmedStakeFallback(),
+            assertEquals(before + 1, ConsensusFixMetrics.confirmedStakeFallback(),
                     "the fallback must be counted, so a live mesh can see it happening");
         } finally {
-            System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         }
     }
 }

@@ -28,7 +28,6 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -47,15 +46,12 @@ class ElectionSnapshotReadPathTest {
 
     @BeforeEach
     void setUp() {
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, "0");
         params = TestParams.get();
         spe = params.getSlotsPerEpoch();
     }
 
     @AfterEach
     void tearDown() {
-        System.clearProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
     }
 
     @Test
@@ -104,29 +100,6 @@ class ElectionSnapshotReadPathTest {
                 "the winning branch's row survives");
         assertNotNull(store.pos.get("posvalidators/validators_" + snapshotEpoch),
                 "the shared legacy row survives a sibling unwind");
-    }
-
-    /**
-     * K4 second-review residual: the reader chooses the snapshot domain from the
-     * CONSUMER chain epoch (boundary + 1), not from its own current tip. The
-     * boundary at {@code activation - 1} feeds the first G2 epoch and must be
-     * read in the chain domain; the one before it must stay legacy.
-     */
-    @Test
-    void readerUsesTheConsumerEpochToChooseTheDomain() throws Exception {
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, "10");
-        FakeStore store = new FakeStore(params);
-        Block genesis = UtilGeneseBlock.createGenesis(params);
-        Block firstG2Boundary = beacon(genesis, 9 * spe, 9 * spe, 21);
-        Block lastLegacyBoundary = beacon(genesis, 8 * spe, 8 * spe, 22);
-        store.put(genesis);
-        store.put(firstG2Boundary);
-        store.put(lastLegacyBoundary);
-
-        assertTrue(SlotService.chainDomainBoundary(firstG2Boundary.getHash(), store.proxy(), spe),
-                "boundary at activation - 1 feeds chain epoch activation");
-        assertFalse(SlotService.chainDomainBoundary(lastLegacyBoundary.getHash(), store.proxy(), spe),
-                "boundary at activation - 2 still feeds a pre-activation epoch");
     }
 
     /**
@@ -200,7 +173,6 @@ class ElectionSnapshotReadPathTest {
      */
     @Test
     void evidenceProposerUsesTheBoundaryRowNotTheStaleSharedRow() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
         FakeStore nodeA = new FakeStore(params);
         FakeStore nodeB = new FakeStore(params);
         nodeA.active.clear();

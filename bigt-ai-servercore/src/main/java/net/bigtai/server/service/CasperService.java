@@ -29,7 +29,6 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.params.NetworkParameters;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -855,13 +854,11 @@ public class CasperService {
         // C4: never finalize beyond what this node itself justified. A peer's
         // claim may not outrun local evidence, which is what let one peer push a
         // node onto a minority branch that then refused the majority chain.
-        if (net.bigtai.server.service.base.L0ConsensusFixGate.activeEpoch(epoch)) {
-            Checkpoint justified = getJustifiedCheckpoint(store);
-            if (justified != null && justified.epoch > 0 && epoch > justified.epoch) {
-                log.warn("anchor adoption refused: epoch {} is above the locally justified {}",
-                        epoch, justified.epoch);
-                return false;
-            }
+        Checkpoint justified = getJustifiedCheckpoint(store);
+        if (justified != null && justified.epoch > 0 && epoch > justified.epoch) {
+            log.warn("anchor adoption refused: epoch {} is above the locally justified {}",
+                    epoch, justified.epoch);
+            return false;
         }
         Checkpoint boundary = ensureCheckpoint(epoch, store);
         if (boundary == null || boundary.blockHash == null || !boundary.blockHash.equals(blockHash)) {
@@ -1595,20 +1592,14 @@ public class CasperService {
 
     /**
      * The strict Casper rule is {@code voted * 3 > total * 2} — MORE than two
-     * thirds. The legacy rule is {@code voted >= floor(2T/3)}, which accepts
-     * exactly 2/3 and rounds the bar down for most totals; it is preserved
-     * verbatim until {@link L0ConsensusFixGate#strictFinalityActive(long)} is
-     * enabled for the epoch, so a replay of pre-activation history produces the
-     * same checkpoints.
+     * thirds. The old {@code voted >= floor(2T/3)} comparison accepted exactly
+     * 2/3 and rounded the bar down for most totals; it is gone.
      */
-    static boolean isSupermajority(BigInteger votedStake, BigInteger totalStake, boolean strict) {
+    static boolean isSupermajority(BigInteger votedStake, BigInteger totalStake) {
         if (votedStake == null || totalStake == null || totalStake.signum() <= 0) {
             return false;
         }
-        if (strict) {
-            return votedStake.multiply(THREE).compareTo(totalStake.multiply(TWO)) > 0;
-        }
-        return votedStake.compareTo(totalStake.multiply(TWO).divide(THREE)) >= 0;
+        return votedStake.multiply(THREE).compareTo(totalStake.multiply(TWO)) > 0;
     }
 
     /**
@@ -1701,10 +1692,9 @@ public class CasperService {
         BigInteger parentVotes = votesForCheckpoint(epoch - 1, parent, null, included, parentExcluded,
                 stakeByPubkey, store);
         BigInteger link = votesForCheckpoint(epoch, target, parent, included, excluded, stakeByPubkey, store);
-        boolean strict = L0ConsensusFixGate.strictFinalityActive(epoch);
-        return isSupermajority(targetVotes, total, strict)
-                && isSupermajority(parentVotes, total, strict)
-                && isSupermajority(link, total, strict);
+        return isSupermajority(targetVotes, total)
+                && isSupermajority(parentVotes, total)
+                && isSupermajority(link, total);
     }
 
     /**
@@ -1772,9 +1762,8 @@ public class CasperService {
     }
 
     /** The stake a checkpoint must reach at least (display + logging). */
-    private BigInteger justificationThreshold(BigInteger totalStake, boolean strict) {
-        BigInteger floor = totalStake.multiply(TWO).divide(THREE);
-        return strict ? floor.add(BigInteger.ONE) : floor;
+    private BigInteger justificationThreshold(BigInteger totalStake) {
+        return totalStake.multiply(TWO).divide(THREE).add(BigInteger.ONE);
     }
 
     /**
@@ -1840,14 +1829,13 @@ public class CasperService {
      * leaked validator therefore still withdraws its original bonded output at
      * exit. Making the leak value-real (burn the bonded outputs and mint the
      * reduced value) is a separate economic change and is deliberately NOT
-     * claimed here; G4 must not be enabled until that decision is made. This
-     * keeps the current, already-shipped semantics honest instead of promising a
-     * payout reduction the code does not perform.
+     * claimed here; the fresh-reset decision accepts this gap and documents it
+     * in {@code bug.md}.
      *
      * <p>The voter set is the deterministic chain-read set.
      */
     public void applyInactivityLeak(long epoch, Block boundaryBeacon, BlockStoreInterface store) {
-        if (boundaryBeacon == null || !L0ConsensusFixGate.inactivityLeakActive(epoch)) {
+        if (boundaryBeacon == null) {
             return;
         }
         // Sixth-review finding 1: the leak must be anchored to the epoch's
@@ -2378,8 +2366,7 @@ public class CasperService {
                 link = link.add(weight);
             }
         }
-        boolean strict = L0ConsensusFixGate.strictFinalityActive(epoch);
-        boolean justified = total.signum() > 0 && isSupermajority(voted, total, strict);
+        boolean justified = total.signum() > 0 && isSupermajority(voted, total);
         boolean finalized = false;
         long finalizedEpoch = previous.finalizedEpoch;
         if (justified) {
@@ -2387,7 +2374,7 @@ public class CasperService {
                 finalized = true;
                 finalizedEpoch = epoch;
             } else if (previous.justified && previous.blockHash != null
-                    && isSupermajority(link, total, strict)) {
+                    && isSupermajority(link, total)) {
                 // Consecutive-epoch link: finalizes the parent and the target.
                 finalized = true;
                 finalizedEpoch = epoch;
@@ -2661,10 +2648,7 @@ public class CasperService {
      * the same ordering guarantee for any other caller.
      */
     public void retryPendingInactivityLeaks(BlockStoreInterface store) {
-        if (store == null
-                || L0ConsensusFixGate.inactivityLeakEpoch() == L0ConsensusFixGate.NEVER_ACTIVATE) {
-            // Gate-off (the shipped default): do not add a pos_state query to the
-            // confirm hot path for a feature that cannot be active.
+        if (store == null) {
             return;
         }
         try {
@@ -2679,9 +2663,6 @@ public class CasperService {
             }
             java.util.Collections.sort(epochs);
             for (long epoch : epochs) {
-                if (!L0ConsensusFixGate.inactivityLeakActive(epoch)) {
-                    continue;
-                }
                 byte[] value = pending.get("pending_" + epoch);
                 if (value == null) {
                     continue;
@@ -3015,16 +2996,13 @@ public class CasperService {
                     excludedEquivocators.size(), epoch);
         }
 
-        // F-01: MORE than 2/3 once the strict rule is active for this epoch.
-        // The gate is evaluated on the CHECKPOINT's chain epoch, so every node
-        // decides a given epoch the same way regardless of its local tip.
-        boolean strictFinality = L0ConsensusFixGate.strictFinalityActive(epoch);
-
+        // F-01: MORE than 2/3, evaluated on the CHECKPOINT's chain epoch, so
+        // every node decides a given epoch the same way regardless of local tip.
         BigInteger totalStake = leakedTotalStake(store, epoch);
         if (totalStake.compareTo(BigInteger.ZERO) <= 0) {
             return;
         }
-        BigInteger twoThirds = justificationThreshold(totalStake, strictFinality);
+        BigInteger twoThirds = justificationThreshold(totalStake);
 
         if (!target.justified) {
             // Store-aware source: a justified checkpoint this node no longer
@@ -3036,7 +3014,7 @@ public class CasperService {
                 // pending votes. Counting is per (validator, target-epoch):
                 // later votes in newer epochs never erase this epoch's votes.
                 BigInteger votedStake = votedStakeFor(target, null, store, included);
-                if (isSupermajority(votedStake, totalStake, strictFinality)
+                if (isSupermajority(votedStake, totalStake)
                         && canSwitchJustification(target, justifySource, store)) {
                     target.justified = true;
                     log.info("Checkpoint justified: epoch={}, block={}, votedStake={}/{}",
@@ -3065,7 +3043,7 @@ public class CasperService {
         }
         if (target.justified && parent != null && parent.justified && !parent.finalized) {
             BigInteger link = votedStakeFor(target, parent.blockHash, store, included);
-            if (isSupermajority(link, totalStake, strictFinality)) {
+            if (isSupermajority(link, totalStake)) {
                 parent.finalized = true;
                 log.info("Checkpoint FINALIZED via consecutive-epoch link: epoch={}, block={}",
                         parent.epoch, parent.blockHash);

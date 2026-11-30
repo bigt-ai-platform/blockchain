@@ -15,7 +15,6 @@ import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Utils;
 import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -40,7 +39,6 @@ public class ElectionSnapshotActivationIT extends AbstractIntegrationTest {
         // Gate A is live (0) in the deployed mesh. The ELECTION-SNAPSHOT gate is
         // only configured for the activation under test below, so the first
         // boundary row a G2 reader consumes is the one at activation - 1.
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
         pubkey = new byte[32];
         for (int i = 0; i < pubkey.length; i++) {
             pubkey[i] = (byte) (0xA0 + i);
@@ -49,8 +47,6 @@ public class ElectionSnapshotActivationIT extends AbstractIntegrationTest {
 
     @AfterEach
     public void tearDown() throws Exception {
-        System.clearProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
         if (store != null && pubkey != null) {
             store.releaseStakeDeposit(pubkey);
         }
@@ -65,7 +61,6 @@ public class ElectionSnapshotActivationIT extends AbstractIntegrationTest {
         // activation epoch. The boundary at activated - 1 is written before the
         // activation epoch but is the first row the G2 reader consumes; the old
         // code derived it with the wall epoch and admitted this deposit.
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, Long.toString(activated));
         StakeRecord deposit = new StakeRecord(pubkey, StakeService.MIN_STAKE, pubkey);
         deposit.setActivatedEpoch(activated);
         store.saveStakeDeposit(deposit);

@@ -208,90 +208,84 @@ public class SyncForkTest extends AbstractIntegrationTest {
      */
     @Test
     public void reorgThroughTheSyncPathRevertsAStakeAppliedAtConfirm() throws Exception {
-        System.setProperty(net.bigtai.server.service.base.L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
-        try {
-            // ---- Node A: canonical chain of 6 beacons, attested by two validators.
-            List<Block> chainA = new ArrayList<>();
-            Block aHead = buildChain(6, chainA);
-            attestTo(aHead.getHash(), validators.get(0));
-            attestTo(aHead.getHash(), validators.get(1));
-            List<byte[]> remoteA = serializeChain(chainA);
+        // ---- Node A: canonical chain of 6 beacons, attested by two validators.
+        List<Block> chainA = new ArrayList<>();
+        Block aHead = buildChain(6, chainA);
+        attestTo(aHead.getHash(), validators.get(0));
+        attestTo(aHead.getHash(), validators.get(1));
+        List<byte[]> remoteA = serializeChain(chainA);
 
-            // ---- Node B: diverged, and holds a real validated STAKE block.
-            resetStore();
-            PQKey staker = PQKey.createNew();
-            Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
-            UTXO funded = new UTXO();
-            funded.setHash(genesis.getTransactions().get(0).getHash());
-            funded.setIndex(2_100_000_000L);
-            funded.setValue(new net.bigtai.core.Coin(
-                    StakeService.MIN_STAKE.add(java.math.BigInteger.valueOf(100_000)),
-                    net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID));
-            funded.setCoinbase(true);
-            funded.setScript(net.bigtai.script.ScriptBuilder.createOutputScript(staker));
-            funded.setAddress(net.bigtai.core.Address
-                    .fromHash160(networkParameters, Utils.sha256hash160(staker.getPubKey())).toBase58());
-            funded.setBlockHash(genesis.getHash());
-            funded.setTokenid(net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID_STRING);
-            funded.setConfirmed(true);
-            funded.setSpent(false);
-            store.addUnspentTransactionOutput(new ArrayList<>(List.of(funded)));
+        // ---- Node B: diverged, and holds a real validated STAKE block.
+        resetStore();
+        PQKey staker = PQKey.createNew();
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        UTXO funded = new UTXO();
+        funded.setHash(genesis.getTransactions().get(0).getHash());
+        funded.setIndex(2_100_000_000L);
+        funded.setValue(new net.bigtai.core.Coin(
+                StakeService.MIN_STAKE.add(java.math.BigInteger.valueOf(100_000)),
+                net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID));
+        funded.setCoinbase(true);
+        funded.setScript(net.bigtai.script.ScriptBuilder.createOutputScript(staker));
+        funded.setAddress(net.bigtai.core.Address
+                .fromHash160(networkParameters, Utils.sha256hash160(staker.getPubKey())).toBase58());
+        funded.setBlockHash(genesis.getHash());
+        funded.setTokenid(net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID_STRING);
+        funded.setConfirmed(true);
+        funded.setSpent(false);
+        store.addUnspentTransactionOutput(new ArrayList<>(List.of(funded)));
 
-            // The exact production path: builds, signs and saves a STAKE block.
-            stakeService.processDeposit(funded, staker.getPubKey(), staker, store);
-            // The freshly saved block is not confirmed yet, so it is found by its
-            // parent (the confirmed tip), not by the confirmed-only seeding query.
-            Block stake = null;
-            for (Sha256Hash child : store.getBlocksByPrevHash(
-                    cacheBlockService.getMaxConfirmedReward(store).getBlockHash())) {
-                Block candidate = store.get(child);
-                if (candidate != null && candidate.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
-                    stake = candidate;
-                }
+        // The exact production path: builds, signs and saves a STAKE block.
+        stakeService.processDeposit(funded, staker.getPubKey(), staker, store);
+        // The freshly saved block is not confirmed yet, so it is found by its
+        // parent (the confirmed tip), not by the confirmed-only seeding query.
+        Block stake = null;
+        for (Sha256Hash child : store.getBlocksByPrevHash(
+                cacheBlockService.getMaxConfirmedReward(store).getBlockHash())) {
+            Block candidate = store.get(child);
+            if (candidate != null && candidate.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
+                stake = candidate;
             }
-            assertNotNull(stake, "precondition: a genuine signed STAKE block was saved");
-
-            // B builds its own shorter chain; a beacon of it must reference and so
-            // CONFIRM the stake block.
-            awaitNextSecond();
-            List<Block> chainB = new ArrayList<>();
-            Block bHead = buildChain(3, chainB);
-            assertTrue(getBlockEvaluation(stake.getHash(), store).isConfirmed(),
-                    "precondition: a beacon of B's chain confirmed the STAKE block");
-
-            StakeRecord applied = store.getStakeDeposit(staker.getPubKey());
-            assertNotNull(applied, "C1b: the deposit must be applied at CONFIRM, not at save");
-            assertTrue(applied.getActivatedEpoch() >= 0);
-            assertEquals(1, store.getStakeBondsByBlock(stake.getHash()).size(),
-                    "C6: the confirm-time apply must record the bond");
-
-            // ---- Sync A's longer, GHOST-winning chain.
-            for (byte[] data : remoteA) {
-                blockGraph.addFromSync(networkParameters.getDefaultSerializer().makeBlock(data), true, store);
-            }
-            syncBlockService.connectingOrphans(store);
-            syncBlockService.requestMissingReferenced(store);
-            blockGraph.processChainConnected(store, false, false);
-            blockGraph.updateChain(false);
-
-            // ---- The reorg must have unwound B, and with it the stake.
-            assertEquals(aHead.getHash(), cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
-                    "node B must adopt A's head");
-            assertFalse(getBlockEvaluation(bHead.getHash(), store).isConfirmed(), "B's head must be un-confirmed");
-            assertFalse(getBlockEvaluation(stake.getHash(), store).isConfirmed(),
-                    "the referenced stake block must be un-confirmed by the unwind");
-
-            StakeRecord after = store.getStakeDeposit(staker.getPubKey());
-            assertNotNull(after, "the deposit row is deactivated, not deleted");
-            assertTrue(after.getActivatedEpoch() < 0,
-                    "C1b: the live unwind must revert the stake applied at confirm "
-                            + "(activatedEpoch=" + after.getActivatedEpoch() + ")");
-            assertEquals(0, store.getStakeBondsByBlock(stake.getHash()).size(),
-                    "C6: the bond must be removed with the reverted deposit");
-        } finally {
-            System.clearProperty(
-                    net.bigtai.server.service.base.L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
         }
+        assertNotNull(stake, "precondition: a genuine signed STAKE block was saved");
+
+        // B builds its own shorter chain; a beacon of it must reference and so
+        // CONFIRM the stake block.
+        awaitNextSecond();
+        List<Block> chainB = new ArrayList<>();
+        Block bHead = buildChain(3, chainB);
+        assertTrue(getBlockEvaluation(stake.getHash(), store).isConfirmed(),
+                "precondition: a beacon of B's chain confirmed the STAKE block");
+
+        StakeRecord applied = store.getStakeDeposit(staker.getPubKey());
+        assertNotNull(applied, "C1b: the deposit must be applied at CONFIRM, not at save");
+        assertTrue(applied.getActivatedEpoch() >= 0);
+        assertEquals(1, store.getStakeBondsByBlock(stake.getHash()).size(),
+                "C6: the confirm-time apply must record the bond");
+
+        // ---- Sync A's longer, GHOST-winning chain.
+        for (byte[] data : remoteA) {
+            blockGraph.addFromSync(networkParameters.getDefaultSerializer().makeBlock(data), true, store);
+        }
+        syncBlockService.connectingOrphans(store);
+        syncBlockService.requestMissingReferenced(store);
+        blockGraph.processChainConnected(store, false, false);
+        blockGraph.updateChain(false);
+
+        // ---- The reorg must have unwound B, and with it the stake.
+        assertEquals(aHead.getHash(), cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
+                "node B must adopt A's head");
+        assertFalse(getBlockEvaluation(bHead.getHash(), store).isConfirmed(), "B's head must be un-confirmed");
+        assertFalse(getBlockEvaluation(stake.getHash(), store).isConfirmed(),
+                "the referenced stake block must be un-confirmed by the unwind");
+
+        StakeRecord after = store.getStakeDeposit(staker.getPubKey());
+        assertNotNull(after, "the deposit row is deactivated, not deleted");
+        assertTrue(after.getActivatedEpoch() < 0,
+                "C1b: the live unwind must revert the stake applied at confirm "
+                        + "(activatedEpoch=" + after.getActivatedEpoch() + ")");
+        assertEquals(0, store.getStakeBondsByBlock(stake.getHash()).size(),
+                "C6: the bond must be removed with the reverted deposit");
     }
 
     /**

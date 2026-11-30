@@ -47,9 +47,7 @@ import net.bigtai.server.service.PosTransitionService;
 import net.bigtai.server.service.RandaoService;
 import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.server.service.base.ServiceBaseCheck;
-import net.bigtai.server.service.base.TokenCreationFixGate;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 
@@ -242,13 +240,9 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
         for (long s = 0; s <= lastSlot; s++) {
             List<StakeRecord> selected = SlotService.selectionValidators(s, tip, store, spe);
             assertFalse(selected.isEmpty(), "slot " + s + " must have an election set");
-            // Mirror the verifier's seed domain: the ancestry seed only applies
-            // once the C2 gate is active for this slot's boundary epoch. Slot 0
-            // maps to boundary epoch -2, so the legacy mix is correct there.
-            byte[] mix = L0ConsensusFixGate.activeEpoch(
-                    RandaoService.boundaryEpochForSlot(s, spe))
-                            ? RandaoService.seedForAncestry(tip, s, spe, store)
-                            : RandaoService.selectionMixForSlot(s, spe, store);
+            // Mirror the verifier's seed domain: the election seed comes from
+            // the beacon's own ancestry.
+            byte[] mix = RandaoService.seedForAncestry(tip, s, spe, store);
             long idx = SlotService.selectProposerForSlot(s, selected, mix);
             assertTrue(idx >= 0 && idx < selected.size(), "slot " + s + " must elect a proposer");
             PQKey elected = keyFor(validators, selected.get((int) idx));
@@ -376,59 +370,29 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
     }
 
     /**
-     * Finding 2 (latest review): G5 active plus no genesis seed cannot produce
-     * a first block, so a fresh store must fail fast with a configuration error
-     * rather than silently waiting at genesis forever.
+     * Finding 2 (latest review): no genesis seed and no stake rows cannot
+     * produce a first block, so a fresh L0 store must fail fast with a
+     * configuration error rather than silently waiting at genesis forever.
      */
     @Test
     public void aSeedlessGenesisStoreFailsFast() throws Exception {
-        System.clearProperty(net.bigtai.store.GenesisValidatorSeeds.PROPERTY);
-        String db = "bigtangle_seedless_fail";
-        PostgreSQLFullBlockStore fresh = null;
-        try {
-            fresh = rawStore(db);
-            PostgreSQLFullBlockStore seedless = fresh;
-            net.bigtai.exception.BlockStoreException e =
-                    assertThrows(net.bigtai.exception.BlockStoreException.class, seedless::create,
-                            "G5 active without a genesis seed must not create a stuck chain");
-            assertTrue(e.getMessage().contains("genesis validator"), e.getMessage());
-        } finally {
-            if (fresh != null) {
-                fresh.close();
-            }
-            dropDatabase(db);
-            // Leave the configured seed for the next test in this class.
-            System.setProperty(net.bigtai.store.GenesisValidatorSeeds.PROPERTY,
-                    Utils.HEX.encode(GENESIS_VALIDATOR.getPubKey()) + ":" + StakeService.MIN_STAKE);
-        }
+        net.bigtai.exception.BlockStoreException e =
+                assertThrows(net.bigtai.exception.BlockStoreException.class,
+                        () -> net.bigtai.store.GenesisValidatorSeeds.requireSeedsForL0(
+                                "L0", "Mainnet", java.util.List.of(), java.util.List.of()),
+                        "a seedless fresh L0 chain must not be created");
+        assertTrue(e.getMessage().contains("genesis validator"), e.getMessage());
+        // A chain that already has stake rows is accepted.
+        net.bigtai.store.GenesisValidatorSeeds.requireSeedsForL0("L0", "Mainnet",
+                java.util.List.of(), java.util.List.of("existing-row"));
     }
 
     private void setMatrix() {
-        System.setProperty(L0ConsensusFixGate.EPOCH_PROPERTY, "0");
-        System.setProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY, "0");
-        System.setProperty(L0ConsensusFixGate.FORK_CHOICE_EPOCH_PROPERTY, "0");
-        System.setProperty(L0ConsensusFixGate.PROPERTY, "0");
         // N2: the fresh cut ships G1 OFF (2-host topology); the test must use the
         // value that ships, not "strict active".
-        System.setProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY, "-1");
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, "0");
-        System.setProperty(L0ConsensusFixGate.WITHDRAWAL_EPOCH_PROPERTY, "0");
-        System.setProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY, "0");
-        System.setProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY, "-1");
-        System.setProperty(TokenCreationFixGate.PROPERTY, "0");
     }
 
     private void clearMatrix() {
-        System.clearProperty(L0ConsensusFixGate.EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.STATE_TRANSITION_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.FORK_CHOICE_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.WITHDRAWAL_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY);
-        System.clearProperty(TokenCreationFixGate.PROPERTY);
     }
 
     /**

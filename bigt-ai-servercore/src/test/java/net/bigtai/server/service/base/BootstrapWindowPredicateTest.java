@@ -52,8 +52,6 @@ class BootstrapWindowPredicateTest {
 
     @AfterEach
     void clearGate() {
-        System.clearProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY);
-        System.clearProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY);
     }
 
     @Test
@@ -67,24 +65,6 @@ class BootstrapWindowPredicateTest {
         assertFalse(ServiceBaseCheck.finalizedSeedConvergedOnChain(-1, 10, 4));
     }
 
-    @Test
-    void legacyPeerPredicateIsUnchangedWhenTheGateIsOff() {
-        assertFalse(L0ConsensusFixGate.bootstrapWindowActive(0));
-        assertFalse(ServiceBaseCheck.finalizedSeedConverged(0, 100, -1));
-        // A peer claim above the local finalized position keeps the old window
-        // open — this is exactly the behaviour the gate replaces.
-        assertFalse(ServiceBaseCheck.finalizedSeedConverged(5, 100, 200));
-        assertTrue(ServiceBaseCheck.finalizedSeedConverged(5, 200, 100));
-        assertTrue(ServiceBaseCheck.finalizedSeedConverged(5, 100, -1));
-    }
-
-    @Test
-    void gateActivatesAtItsEpoch() {
-        System.setProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY, "12");
-        assertFalse(L0ConsensusFixGate.bootstrapWindowActive(11));
-        assertTrue(L0ConsensusFixGate.bootstrapWindowActive(12));
-    }
-
     /**
      * Second-review finding: the pure helper was tested, but nothing drove the
      * live predicate with G5 active and a hostile peer claim. A regression that
@@ -92,8 +72,7 @@ class BootstrapWindowPredicateTest {
      * would have passed every existing test.
      */
     @Test
-    void activeGateIgnoresAnEnormousPeerFinalizedChainlength() throws Exception {
-        System.setProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY, "0");
+    void bootstrapWindowIgnoresAnEnormousPeerFinalizedChainlength() throws Exception {
         NetworkParameters params = TestParams.get();
         ServerConfiguration config = mock(ServerConfiguration.class);
         when(config.getPeerFinalizedChainLength()).thenReturn(Long.MAX_VALUE);
@@ -117,8 +96,6 @@ class BootstrapWindowPredicateTest {
      */
     @Test
     void differentFsepAndDifferentSnapshotRowsStillReachTheSameVerdict() throws Exception {
-        System.setProperty(L0ConsensusFixGate.BOOTSTRAP_WINDOW_EPOCH_PROPERTY, "0");
-        System.setProperty(L0ConsensusFixGate.ELECTION_SNAPSHOT_EPOCH_PROPERTY, "0");
         NetworkParameters params = TestParams.get();
         long spe = params.getSlotsPerEpoch();
         ServiceBaseCheck check = new ServiceBaseCheck(mock(ServerConfiguration.class), params, null, null);

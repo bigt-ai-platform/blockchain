@@ -234,6 +234,40 @@ public final class GenesisValidatorSeeds {
 		return inserted;
 	}
 
+	/**
+	 * Fail-fast configuration check for a fresh L0 store: with the bootstrap
+	 * election unconditional, a chain that starts with no configured seed and no
+	 * stake rows has no elected proposer for its first beacon and can never leave
+	 * genesis. L1 chains bootstrap from their genesis outputs, and unit-test
+	 * stores ({@code Test} net) are exempt so they can start from an empty stake
+	 * table.
+	 */
+	public static void requireForFreshL0(net.bigtai.params.NetworkParameters params,
+			java.util.Collection<?> existingStakeRows) throws BlockStoreException {
+		if (params == null) {
+			return;
+		}
+		requireSeedsForL0(params.getChainId(), params.getId(), configured(), existingStakeRows);
+	}
+
+	/** Seam for {@link #requireForFreshL0} so the rule can be tested directly. */
+	public static void requireSeedsForL0(String chainId, String netId, List<Seed> seeds,
+			java.util.Collection<?> existingStakeRows) throws BlockStoreException {
+		if (!"L0".equals(chainId)
+				|| net.bigtai.params.NetworkParameters.ID_UNITTESTNET.equals(netId)) {
+			return;
+		}
+		if (seeds != null && !seeds.isEmpty()) {
+			return;
+		}
+		if (existingStakeRows != null && !existingStakeRows.isEmpty()) {
+			return;
+		}
+		throw new BlockStoreException("L0 genesis validators are not configured: "
+				+ PROPERTY + "/" + ENV
+				+ " is empty and the chain has no stake rows; set the same genesis validator list on every node");
+	}
+
 	/** True when this store has never confirmed a block beyond genesis. */
 	private static boolean isGenesisOnly(BlockStoreInterface store) throws BlockStoreException {
 		try {

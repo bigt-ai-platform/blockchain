@@ -27,7 +27,6 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.CasperService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 
 /**
  * K7/F-07 against a real PostgreSQL store: apply a leak, top up, slash, then
@@ -87,12 +86,10 @@ public class LeakTopUpSlashDbTest {
         finalized.setAccessible(true);
         finalized.setBoolean(fin, true);
         checkpoints.put(0L, fin);
-        System.setProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY, "0");
     }
 
     @AfterEach
     public void tearDown() throws Exception {
-        System.clearProperty(L0ConsensusFixGate.INACTIVITY_LEAK_EPOCH_PROPERTY);
         if (store != null) {
             store.close();
         }

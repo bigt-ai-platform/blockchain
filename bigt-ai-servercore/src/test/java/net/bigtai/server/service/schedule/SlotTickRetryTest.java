@@ -15,13 +15,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.CasperService;
 import net.bigtai.server.service.SlotService;
-import net.bigtai.server.service.base.L0ConsensusFixGate;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -32,14 +30,8 @@ import net.bigtai.store.BlockStoreInterface;
  */
 class SlotTickRetryTest {
 
-    @AfterEach
-    void clearGate() {
-        System.clearProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY);
-    }
-
     @Test
     void theTickRetriesTheLookbackWindowAndSkipsPruningForRetries() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY, "0");
         RecordingSlotService slot = new RecordingSlotService();
         new SlotTickService().evaluateFinalityForTick(slot, 15, null);
 
@@ -53,14 +45,6 @@ class SlotTickRetryTest {
                 "an epoch 11 ticks back, inside the 10-epoch vote lookback, is retried");
     }
 
-    @Test
-    void withoutTheGateOnlyTheCompletedEpochIsEvaluated() throws Exception {
-        RecordingSlotService slot = new RecordingSlotService();
-        new SlotTickService().evaluateFinalityForTick(slot, 15, null);
-        assertEquals(List.of(14L), slot.processed);
-        assertTrue(slot.reevaluated.isEmpty(), "gate-off must reproduce the legacy single evaluation");
-    }
-
     /**
      * Second-review F-11 residual: drive the REAL SlotService processEpoch /
      * reevaluateFinality / prune path (not an override) and assert the retry
@@ -68,7 +52,6 @@ class SlotTickRetryTest {
      */
     @Test
     void theRealSlotServiceRetriesEveryLookbackEpochThroughFinalizeCheckpoint() throws Exception {
-        System.setProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY, "0");
         CasperService casper = mock(CasperService.class);
         when(casper.getLastFinalizedCheckpoint(any())).thenReturn(null);
         BlockStoreInterface store = mock(BlockStoreInterface.class);

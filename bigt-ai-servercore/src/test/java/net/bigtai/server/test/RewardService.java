@@ -277,7 +277,16 @@ public class RewardService {
 		}
 	}
 
-	/** Registers the test proposer; active only when the chain has no other validator. */
+	/**
+	 * Registers the test beacon signer as a genesis-seeded identity (active from
+	 * epoch 0).
+	 *
+	 * <p>The bootstrap election authenticates a beacon only against the active
+	 * set on its ancestry, so the signer must be a declared seed — exactly what
+	 * {@code L0_GENESIS_VALIDATORS} does in production. The old helper kept it
+	 * inactive while other validators existed because the legacy gate-off
+	 * bootstrap accepted any known deposit.
+	 */
 	public void ensureTestProposer(BlockStoreInterface store) throws BlockStoreException {
 		byte[] pub = TEST_PROPOSER.getPubKey();
 		StakeRecord existing = store.getStakeDeposit(pub);
@@ -285,8 +294,7 @@ public class RewardService {
 			store.saveStakeDeposit(new StakeRecord(pub, StakeService.MIN_STAKE, TEST_PROPOSER.getPubKeyHash()));
 			existing = store.getStakeDeposit(pub);
 		}
-		if (existing.getActivatedEpoch() < 0 && store.getActiveStakeDeposits(
-				SlotService.currentChainEpoch(store, networkParameters.getSlotsPerEpoch())).isEmpty()) {
+		if (existing.getActivatedEpoch() < 0) {
 			store.updateStakeActivation(pub, 0);
 		}
 	}

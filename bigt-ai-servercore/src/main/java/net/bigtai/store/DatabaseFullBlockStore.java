@@ -3257,7 +3257,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			s.setLong(5, bond.getAmount().longValue());
 			s.setLong(6, bond.getActivatedEpoch());
 			if (s.executeUpdate() > 0) {
-				net.bigtai.server.service.base.L0ConsensusFixGate.noteBondRowWritten();
+				net.bigtai.server.service.base.ConsensusFixMetrics.noteBondRowWritten();
 			}
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
@@ -3326,7 +3326,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			s.setBytes(1, blockHash.getBytes());
 			int removed = s.executeUpdate();
 			for (int i = 0; i < removed; i++) {
-				net.bigtai.server.service.base.L0ConsensusFixGate.noteBondRowReverted();
+				net.bigtai.server.service.base.ConsensusFixMetrics.noteBondRowReverted();
 			}
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
@@ -3404,14 +3404,13 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
  		// Without this, a stake that may still be reverted — unconfirmed, or
  		// parked by a conflict — already counts toward proposer selection,
  		// quorum and rewards, so the "active set" is not a chain fact.
- 		boolean requireConfirmed = net.bigtai.server.service.base.L0ConsensusFixGate
- 				.activeEpoch(currentEpoch);
+ 		boolean requireConfirmed = true;
  		List<StakeRecord> list = queryActiveStakeDeposits(currentEpoch, requireConfirmed);
  		if (requireConfirmed && list.isEmpty()) {
  			// Liveness: filtering must never empty the validator set, or the chain
  			// has no proposer at all. Cold start (every deposit still unconfirmed)
  			// and a reorg that unconfirms the last depositor both land here.
- 			net.bigtai.server.service.base.L0ConsensusFixGate.noteConfirmedStakeFallback();
+ 			net.bigtai.server.service.base.ConsensusFixMetrics.noteConfirmedStakeFallback();
  			list = queryActiveStakeDeposits(currentEpoch, false);
  		}
  		return list;

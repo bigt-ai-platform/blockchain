@@ -819,20 +819,14 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 				log.info("Seeded {} genesis validator(s) from {} (digest {})", seeded,
 						GenesisValidatorSeeds.PROPERTY, GenesisValidatorSeeds.configuredDigest());
 			}
-			// Finding 2 (latest review): the staging matrix turns G5 on from
-			// genesis. A fresh chain with no seed and no stake has no elected
-			// proposer for its first beacon, and the first beacon is what
-			// confirms the first STAKE blocks. Fail at startup with an explicit
-			// configuration error instead of producing a meshed chain that can
-			// never leave genesis.
-			if (GenesisValidatorSeeds.configured().isEmpty()
-					&& net.bigtai.server.service.base.L0ConsensusFixGate
-							.bootstrapWindowEpoch() != net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE
-					&& getAllStakeDeposits().isEmpty()) {
-				throw new BlockStoreException("L0 bootstrap window is active but "
-						+ GenesisValidatorSeeds.PROPERTY + "/" + GenesisValidatorSeeds.ENV
-						+ " is empty and the chain has no stake rows; set the same genesis validator list on every node");
-			}
+			// Finding 2 (latest review): a fresh L0 chain with no seed and no
+			// stake has no elected proposer for its first beacon, and the first
+			// beacon is what confirms the first STAKE blocks. Fail at startup
+			// with an explicit configuration error instead of producing a meshed
+			// chain that can never leave genesis. L1 chains bootstrap from their
+			// genesis outputs instead, so the guard is L0-only; unit-test stores
+			// (Test net) are exempt so they can start from an empty stake table.
+			GenesisValidatorSeeds.requireForFreshL0(params, getAllStakeDeposits());
 
 		} catch (VerificationException e) {
 			throw new RuntimeException(e); // Cannot happen.
