@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -20,10 +21,9 @@ import net.bigtai.params.TestParams;
 import net.bigtai.server.service.base.ServiceVerifyReward;
 
 /**
- * The branch-adoption transaction contract: only the ORDER settlement chain
- * owns a batch around a reconcile reorg, and an explicit failed reconnect must
- * abort it instead of committing the old branch's unwind. L0 keeps its
- * historical transaction boundary (the previous shared wrapper changed it).
+ * The branch-adoption transaction contract: every chain (L0 and ORDER) owns a
+ * batch around a reconcile reorg and an explicit failed reconnect aborts it
+ * instead of committing the old branch's unwind.
  */
 class BlockStoreServiceBranchAdoptionTest {
 
@@ -105,16 +105,58 @@ class BlockStoreServiceBranchAdoptionTest {
     }
 
     @Test
-    void l0AdoptionDoesNotOwnOrAbortATransaction() throws Exception {
+    void l0AdoptionOwnsABatchAndAbortsWhenTheReconnectFails() throws Exception {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.isDatabaseBatchWrite()).thenReturn(false);
         ServiceVerifyReward.ReorgOutcome outcome = new ServiceVerifyReward.ReorgOutcome(
                 Sha256Hash.ZERO_HASH, ServiceVerifyReward.ReorgStatus.RECONNECT_FAILED);
+        ServiceVerifyReward verifier = verifier(outcome);
+
+        assertThrows(BlockStoreService.ReorgAbortedException.class,
+                () -> BlockStoreService.adoptBranchInOwnedBatch(store, new TestParams(),
+                        verifier, null, List.of()));
+
+        // H-1: the L0 unwind must not be committed when the winner cannot
+        // reconnect — a failed reconnect leaves the old head and its rows.
+        verify(store).beginDatabaseBatchWrite();
+        verify(store).abortDatabaseBatchWrite();
+        verify(store, never()).commitDatabaseBatchWrite();
+        // The reconnect walk must not commit part-way through the owned batch.
+        verify(verifier).handleNewBestChainAttempt(any(), any(), any(), eq(true));
+    }
+
+    @Test
+    void l0ConnectEnclosingBatchReceivesTheFailureForItsOwnerToAbort() throws Exception {
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.isDatabaseBatchWrite()).thenReturn(true);
+        ServiceVerifyReward.ReorgOutcome outcome = new ServiceVerifyReward.ReorgOutcome(
+                Sha256Hash.ZERO_HASH, ServiceVerifyReward.ReorgStatus.RECONNECT_FAILED);
+
+        assertThrows(BlockStoreService.ReorgAbortedException.class,
+                () -> BlockStoreService.adoptBranchInOwnedBatch(store, new TestParams(),
+                        verifier(outcome), null, List.of()));
+
+        verify(store, never()).beginDatabaseBatchWrite();
+        verify(store, never()).commitDatabaseBatchWrite();
+        verify(store, never()).abortDatabaseBatchWrite();
+    }
+
+    @Test
+    void l0AdoptionCommitsAndSettlesAfterCommit() throws Exception {
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.isDatabaseBatchWrite()).thenReturn(false);
+        java.util.concurrent.atomic.AtomicBoolean settled =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        ServiceVerifyReward.ReorgOutcome outcome = new ServiceVerifyReward.ReorgOutcome(
+                null, ServiceVerifyReward.ReorgStatus.ADOPTED, () -> settled.set(true));
 
         ServiceVerifyReward.ReorgOutcome returned = BlockStoreService.adoptBranchInOwnedBatch(store,
                 new TestParams(), verifier(outcome), null, List.of());
 
-        assertEquals(outcome, returned, "L0 keeps the outcome without changing its transaction boundary");
-        verify(store, never()).beginDatabaseBatchWrite();
+        assertEquals(outcome, returned);
+        verify(store).beginDatabaseBatchWrite();
+        verify(store).commitDatabaseBatchWrite();
         verify(store, never()).abortDatabaseBatchWrite();
+        assertTrue(settled.get(), "mempool re-admission happens only after the commit");
     }
 }

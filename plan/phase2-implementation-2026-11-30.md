@@ -267,6 +267,56 @@ GREEN:
 
 `PoSTest#testSeedSlashMintsNoPenaltyOrRewardWhenNothingWasSeized` = 1/1.
 
+## H-1 — the L0 reorg is atomic and the chain lock is released in a `finally`
+
+Commit: `fix(l0): H-1 make the L0 reorg atomic and release the chain lock in a finally`
+
+RED (base `d58f32d9d`, test added first, production reverted):
+
+```
+mvn -q -pl bigt-ai-servercore \
+    -Dtest='BlockStoreServiceBranchAdoptionTest#l0AdoptionOwnsABatchAndAbortsWhenTheReconnectFails,L0ReorgAtomicDbTest' \
+    -Dsurefire.failIfNoSpecifiedTests=false test
+[ERROR] BlockStoreServiceBranchAdoptionTest.l0AdoptionOwnsABatchAndAbortsWhenTheReconnectFails
+  Expected net.bigtai.store.BlockStoreService.ReorgAbortedException to be thrown, but nothing was thrown.
+[ERROR] L0ReorgAtomicDbTest.aFailedReconnectLeavesTheOldHeadAndItsRowsUnchanged
+  Expected net.bigtai.store.BlockStoreService.ReorgAbortedException to be thrown, but nothing was thrown.
+Tests run: 2, Failures: 2
+```
+
+The base `adoptBranchInOwnedBatch` returned the RECONNECT_FAILED outcome for a
+non-ORDER chain without owning a batch, and the reconnect walk ran with
+`atomicReconnect=false` (it committed partial progress). The caller
+(`saveChainConnected`) then committed the old branch's unwind.
+
+GREEN:
+
+- `adoptBranchInOwnedBatch` now owns a batch for every chain and always runs the
+  reconnect atomically; a reconnect failure throws `ReorgAbortedException`, so
+  an owned batch aborts (and an enclosing owner aborts its own batch).
+- `updateChainConnected`/`updateConfirmed` release the `chain` lock in a
+  `finally` through `runWithChainLock`/`releaseChainLock`; only the driver that
+  actually acquired the row releases it, and a failure inside the pass (even an
+  `Error`) cannot leave the lock behind for `LockTime`.
+- `L0ReorgAtomicDbTest` (real PostgreSQL, non-ORDER `TestParams`): the verifier
+  performs the unwind's writes and reports a reconnect failure; the store
+  rolls them back. The old checkpoint row, the applied-transition marker, the
+  head block and the confirmed tip pointer are all unchanged.
+
+```
+BlockStoreServiceBranchAdoptionTest,ChainLockReleaseTest,L0ReorgAtomicDbTest
+Tests run: 11, Failures: 0, Errors: 0  (7 + 3 + 1)
+```
+
+Post-change suites:
+
+| Command | Result |
+|---|---|
+| `mvn -q clean -DskipTests install` | BUILD SUCCESS |
+| `mvn -pl bigt-ai-servercore test` | 423 tests, 0 failures |
+| layer0 targeted set | 110 tests, 0 failures, 2 skipped |
+| `helper/check-layer-deps.sh` | OK |
+
 ## Close-out (2026-12-01)
 
 Branch `fix/consensus-review-phase2` is pushed; `main` is untouched.

@@ -217,20 +217,22 @@ public class BlockStoreService {
 	/**
 	 * Adopt a reconciled branch with the production transaction contract.
 	 *
-	 * <p>Only the ORDER settlement chain needs the atomic wrapper: its unwind
-	 * clears order spends and trade/ticker rows in a way that must not survive a
-	 * failed reconnect. L0 keeps its historical (unowned) transaction boundary;
-	 * the caller's enclosing transaction, if any, remains the owner. A failed
-	 * reconnect is reported explicitly through
-	 * {@link ServiceVerifyReward.ReorgOutcome#reconnectFailed()} and aborts an
-	 * owned batch instead of committing the old branch's unwind.</p>
+	 * <p>Every chain gets the atomic wrapper. A reorg first unwinds the old
+	 * branch (resetting chainlength rows and unconfirming blocks) and only then
+	 * reconnects the winner; if that reconnect fails part-way, the unwind and
+	 * the partial reconnect must not become durable. On L0 that is the
+	 * {@code NodeWedgeReorgIT} collapse (the confirmed chain falls to ~0 and the
+	 * node cannot catch up); on ORDER the unwind additionally clears order
+	 * spends and trade/ticker rows. A failed reconnect is therefore reported
+	 * through {@link ServiceVerifyReward.ReorgOutcome#reconnectFailed()} and
+	 * aborts the owned batch (or is rethrown for an enclosing owner to abort)
+	 * instead of committing the old branch's unwind. When no enclosing batch
+	 * exists this call owns one, so the old head and every row the attempt
+	 * touched stay unchanged.</p>
 	 */
 	public static ServiceVerifyReward.ReorgOutcome adoptBranchInOwnedBatch(BlockStoreInterface store,
 			NetworkParameters params, ServiceVerifyReward verifier, Block candidate,
 			List<BlockStoreInterface> prewarmWorkerStores) throws BlockStoreException, VerificationException {
-		if (params == null || !params.orderSettlementChain()) {
-			return verifier.handleNewBestChainAttempt(candidate, store, prewarmWorkerStores, false);
-		}
 		ServiceVerifyReward.ReorgOutcome[] outcome = new ServiceVerifyReward.ReorgOutcome[1];
 		boolean ownsBatch = !store.isDatabaseBatchWrite();
 		try {
@@ -503,29 +505,72 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			updateConfirmedTimeBoxed();
 	}
 
+	/**
+	 * Acquire the persisted chain lock ({@code lockobject} row). Returns true
+	 * only when THIS call inserted the row (or replaced a stale one), i.e. when
+	 * this call owns the lock and is the only one allowed to release it.
+	 */
+	static boolean acquireChainLock(BlockStoreInterface store, String lockId, long lockTimeMs)
+			throws BlockStoreException {
+		LockObject lock = store.selectLockobject(lockId);
+		if (lock == null) {
+			try {
+				store.insertLockobject(new LockObject(lockId, System.currentTimeMillis()));
+				return true;
+			} catch (Exception e) {
+				// Another driver inserted it first — that driver owns it.
+				return false;
+			}
+		}
+		if (lock.getLocktime() < System.currentTimeMillis() - lockTimeMs) {
+			store.deleteLockobject(lockId);
+			store.insertLockobject(new LockObject(lockId, System.currentTimeMillis()));
+			return true;
+		}
+		return false;
+	}
+
+	static void releaseChainLock(BlockStoreInterface store, String lockId) {
+		if (store == null) {
+			return;
+		}
+		try {
+			store.deleteLockobject(lockId);
+		} catch (Exception e) {
+			log.warn("chain lock release failed: {}", e.getMessage());
+		}
+	}
+
+	/**
+	 * Run {@code action} while holding the persisted chain lock and ALWAYS
+	 * release it, including on an Error or a failure inside the action. Without
+	 * the finally, one failed connect pass left the lock row behind for
+	 * {@code LockTime} (16+ minutes) while the connect queue grew.
+	 */
+	static void runWithChainLock(BlockStoreInterface store, String lockId, long lockTimeMs,
+			BlockStoreAction action) throws BlockStoreException {
+		if (!acquireChainLock(store, lockId, lockTimeMs)) {
+			return;
+		}
+		try {
+			action.run();
+		} catch (BlockStoreException e) {
+			throw e;
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new BlockStoreException(e);
+		} finally {
+			releaseChainLock(store, lockId);
+		}
+	}
+
 	public void updateChainConnected() throws BlockStoreException {
 		String LOCKID = "chain";
 		int LockTime = 1000000;
 		BlockStoreInterface store = storeService.getStore();
 		try {
-			// log.info("create Reward started");
-			LockObject lock = store.selectLockobject(LOCKID);
-			boolean canrun = false;
-			if (lock == null) {
-				try {
-					store.insertLockobject(new LockObject(LOCKID, System.currentTimeMillis()));
-					canrun = true;
-				} catch (Exception e) {
-					// ignore
-				}
-			} else {
-				if (lock.getLocktime() < System.currentTimeMillis() - LockTime) {
-					store.deleteLockobject(LOCKID);
-					store.insertLockobject(new LockObject(LOCKID, System.currentTimeMillis()));
-					canrun = true;
-				}
-			}
-			if (canrun) {
+			runWithChainLock(store, LOCKID, LockTime, () -> {
 				Stopwatch watch = Stopwatch.createStarted();
 				// PoS mode — updateUnConfirmedDo (which scans and updates
 				// every unconfirmed block) is skipped because block
@@ -544,18 +589,15 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// predecessor was still unsolid are otherwise invisible to both
 				// re-delivery and the reference sweep, so they never confirm.
 				maybeRecheckDeferredBlocks(store);
-				store.deleteLockobject(LOCKID);
 				if (watch.elapsed(TimeUnit.MILLISECONDS) > 1000) {
 					log.info("updateChain time {} ms.", watch.elapsed(TimeUnit.MILLISECONDS));
 				}
 				watch.stop();
-			}
-		} catch (Exception e) {
-			store.deleteLockobject(LOCKID);
-			throw e;
+			});
 		} finally {
-			if (store != null)
+			if (store != null) {
 				store.close();
+			}
 		}
 
 	}
@@ -2491,28 +2533,15 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		String LOCKID = "chain";
 		int LockTime = 1000000;
 		BlockStoreInterface store = storeService.getStore();
+		boolean acquired = false;
 		try {
-			// log.info("create Reward started");
 			LockObject lock = store.selectLockobject(LOCKID);
-			boolean canrun = false;
-			if (lock == null) {
-				try {
-					store.insertLockobject(new LockObject(LOCKID, System.currentTimeMillis()));
-					canrun = true;
-				} catch (Exception e) {
-					// ignore
-				}
-			} else {
-				if (lock.getLocktime() < System.currentTimeMillis() - LockTime) {
-					store.deleteLockobject(LOCKID);
-					store.insertLockobject(new LockObject(LOCKID, System.currentTimeMillis()));
-					canrun = true;
-				} else {
-					if (lock.getLocktime() < System.currentTimeMillis() - 2000)
-						log.info("updateConfirmed running start = {}", Utils.dateTimeFormat(lock.getLocktime()));
-				}
+			if (lock != null && lock.getLocktime() >= System.currentTimeMillis() - LockTime
+					&& lock.getLocktime() < System.currentTimeMillis() - 2000) {
+				log.info("updateConfirmed running start = {}", Utils.dateTimeFormat(lock.getLocktime()));
 			}
-			if (canrun) {
+			acquired = acquireChainLock(store, LOCKID, LockTime);
+			if (acquired) {
 				Stopwatch watch = Stopwatch.createStarted();
 				confirmDo(store);
 				if (watch.elapsed(TimeUnit.MILLISECONDS) > 1000) {
@@ -2522,17 +2551,18 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				if (watch.elapsed(TimeUnit.MILLISECONDS) > 1000) {
 					log.info("cleanUp time {} ms.", watch.elapsed(TimeUnit.MILLISECONDS));
 				}
-
-				store.deleteLockobject(LOCKID);
 				watch.stop();
 			}
 		} catch (Exception e) {
-			store.deleteLockobject(LOCKID);
 			log.info(" ", e);
 			throw e;
 		} finally {
-			if (store != null)
+			if (acquired) {
+				releaseChainLock(store, LOCKID);
+			}
+			if (store != null) {
 				store.close();
+			}
 		}
 	}
 
