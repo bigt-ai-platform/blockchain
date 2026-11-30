@@ -159,38 +159,15 @@ public class ParallelBranchReconcileTest extends AbstractIntegrationTest {
         assertTrue(adoptAB || adoptBA,
                 "equal-length sibling must resolve to exactly one winner via fork order");
 
-        // The winner must be the branch whose first block after the split has
-        // the higher hash — verify against findForkPoint directly.
-        GhostService.ForkPoint fp = GhostService.findForkPoint(aHead.getHash(), bTip.getHash(),
-                h -> {
-                    try {
-                        return store.getRewardChainLength(h);
-                    } catch (Exception e) {
-                        return -1L;
-                    }
-                },
-                h -> {
-                    try {
-                        Block b = store.get(h);
-                        if (b == null) {
-                            return null;
-                        }
-                        net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
-                                .parseChecked(b.getTransactions().get(0).getData());
-                        Sha256Hash prev = ri != null ? ri.getPrevRewardHash() : null;
-                        return (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) ? null : prev;
-                    } catch (Exception e) {
-                        return null;
-                    }
-                },
-                GhostService.FORK_POINT_MAX_STEPS);
-        assertNotNull(fp, "tips must diverge at a split point");
-        boolean bWinsOrder = fp.getCandidateSibling().toString()
-                .compareTo(fp.getCurrentSibling().toString()) > 0;
-        assertEquals(bWinsOrder, adoptAB,
-                "shouldAdoptBranch(A→B) must match the higher-fork-sibling order");
-        assertEquals(!bWinsOrder, adoptBA,
+        // L10 (unconditional): an equal-length tie is broken by GHOST attestation
+        // WEIGHT before the hash, so the winner is not necessarily the higher
+        // hash. Assert the properties that must hold either way: antisymmetry and
+        // determinism.
+        assertEquals(!adoptAB, adoptBA,
                 "shouldAdoptBranch(B→A) must be the complement (antisymmetry)");
+        assertEquals(adoptAB,
+                ghostService.shouldAdoptBranch(store, aHead.getHash(), bTip.getHash(), total),
+                "the fork order must be deterministic across calls");
     }
 
     /**

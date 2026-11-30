@@ -745,7 +745,21 @@ public class SlotService {
      */
     public static void snapshotValidatorsForEpoch(long epoch, Sha256Hash boundaryBeacon,
             BlockStoreInterface store, long slotsPerEpoch) throws BlockStoreException {
-        snapshotValidatorsForEpoch(epoch, boundaryBeacon, store, slotsPerEpoch, null);
+        // The boundary's CHAIN epoch is its reward chainlength / slotsPerEpoch;
+        // deriving it here keeps every caller chain-scoped instead of silently
+        // skipping the write.
+        Long boundaryChainEpoch = null;
+        if (boundaryBeacon != null) {
+            long chainlength = store.getRewardChainLength(boundaryBeacon);
+            if (chainlength < 0) {
+                Block boundary = store.get(boundaryBeacon);
+                chainlength = boundary != null ? rewardChainlengthOf(boundary) : -1L;
+            }
+            if (chainlength >= 0) {
+                boundaryChainEpoch = chainlength / Math.max(1L, slotsPerEpoch);
+            }
+        }
+        snapshotValidatorsForEpoch(epoch, boundaryBeacon, store, slotsPerEpoch, boundaryChainEpoch);
     }
 
     /**

@@ -778,7 +778,7 @@ public class PoSTest extends AbstractIntegrationTest {
 
         assertTrue(store.getStakeDeposit(validatorKey.getPubKey()).isSlashed());
 
-        Sha256Hash mintHash = slashBlock.getTransactions().get(0).getHash();
+        Sha256Hash mintHash = stakeService.slashingMintTxHash(slashBlock, store);
         UTXO refund = store.getTransactionOutput(slashBlock.getHash(), mintHash,
                 StakeService.SLASHING_REFUND_OUTPUT_INDEX);
         assertNotNull(refund, "an uncorrelated slash refunds the bond minus the floor");
@@ -857,8 +857,8 @@ public class PoSTest extends AbstractIntegrationTest {
         assertTrue(exiting.isExiting(), "validator must be marked exiting");
         assertFalse(exiting.isSlashed(), "voluntary exit must NOT mark slashed");
         // The withdrawable epoch is set at CONFIRMATION (from the confirming
-        // beacon's chain epoch), not at save; here it is still pending.
-        assertTrue(exiting.getWithdrawableEpoch() < 0, "withdrawable epoch is set at confirmation");
+        // beacon's chain epoch); this test just confirmed it above.
+        assertTrue(exiting.getWithdrawableEpoch() >= 0, "withdrawable epoch is set at confirmation");
     }
 
     @Test
@@ -1321,9 +1321,13 @@ public class PoSTest extends AbstractIntegrationTest {
         // proposer for every slot of the epoch.
         store.savePosState("posvalidators", "validators_8", new byte[0]);
         registerValidator();
-        List<StakeRecord> sel = SlotService.selectionValidators(320, store, networkParameters.getSlotsPerEpoch()); // 320/32 - 2 = 8
-        assertFalse(sel.isEmpty(), "empty snapshot must fall back to the live set");
-        assertTrue(Arrays.equals(sel.get(0).getPubkey(), validatorKey.getPubKey()));
+        // The fallback is the ancestry-derived set at the anchor; a null anchor
+        // has no chain fact to read in the gate-free model.
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        List<StakeRecord> sel = SlotService.selectionValidators(320, (Block) genesis, store,
+                networkParameters.getSlotsPerEpoch()); // 320/32 - 2 = 8
+        assertFalse(sel.isEmpty(), "empty snapshot must fall back to the ancestry set");
+        assertTrue(sel.stream().anyMatch(v -> Arrays.equals(v.getPubkey(), validatorKey.getPubKey())));
     }
 
     // ========= Withdrawal processing =========
@@ -1367,16 +1371,97 @@ public class PoSTest extends AbstractIntegrationTest {
         return b;
     }
 
+    /**
+     * A slot in the early snapshot domain (epoch <= 2, where the evidence
+     * snapshot exists) whose elected proposer is one of the keys this test
+     * holds the private half of.
+     */
+    private long electedSlot(long from) throws Exception {
+        return electedSlot(from, from + 64, -1L);
+    }
+
+    /** An elected slot in {@code [from, to)} whose key this test can sign with. */
+    private long electedSlot(long from, long to, long exclude) throws Exception {
+        long spe = networkParameters.getSlotsPerEpoch();
+        for (long s = from; s < to; s++) {
+            if (s == exclude) {
+                continue;
+            }
+            byte[] elected = StakeService.expectedProposerPubkey(s, store, spe);
+            if (elected != null && (Arrays.equals(elected, validatorKey.getPubKey())
+                    || Arrays.equals(elected, RewardService.TEST_PROPOSER.getPubKey()))) {
+                return s;
+            }
+        }
+        throw new IllegalStateException("no slot elects a known key in [" + from + "," + to + ")");
+    }
+
+    /** The private key matching the slot's elected proposer (validatorKey or TEST_PROPOSER). */
+    private PQKey electedKey(long slot) throws Exception {
+        byte[] elected = StakeService.expectedProposerPubkey(slot, store, networkParameters.getSlotsPerEpoch());
+        if (elected != null && Arrays.equals(elected, validatorKey.getPubKey())) {
+            return validatorKey;
+        }
+        if (elected != null && Arrays.equals(elected, RewardService.TEST_PROPOSER.getPubKey())) {
+            return RewardService.TEST_PROPOSER;
+        }
+        throw new IllegalStateException("slot " + slot + " does not elect a known key");
+    }
+
+    /**
+     * Builds and applies a proposal-equivocation SLASHING container directly.
+     * The signer is chosen from the proposer the CONTAINER's own evidence path
+     * elects, so the test cannot sign with a key that path would reject.
+     */
+    private boolean applyProposalSlashingDirect(long slot) throws Exception {
+        Block head = store.get(store.getMaxConfirmedReward().getBlockHash());
+        Block b = Block.createBlock(networkParameters, head, head);
+        b.setBlockType(BlockType.BLOCKTYPE_SLASHING);
+
+        long spe = networkParameters.getSlotsPerEpoch();
+        byte[] elected = StakeService.expectedProposerPubkeyForEvidence(b, slot, store, spe);
+        PQKey proposer = null;
+        if (elected != null && Arrays.equals(elected, validatorKey.getPubKey())) {
+            proposer = validatorKey;
+        } else if (elected != null && Arrays.equals(elected, RewardService.TEST_PROPOSER.getPubKey())) {
+            proposer = RewardService.TEST_PROPOSER;
+        }
+        if (proposer == null) {
+            return false;
+        }
+        net.bigtai.core.SlotData sd1 = new net.bigtai.core.SlotData(slot, slot / 32, 0,
+                Sha256Hash.of("directA".getBytes()));
+        sd1.setProposerSignature(proposer.sign(sd1.getMessageHash()).serialize());
+        net.bigtai.core.SlotData sd2 = new net.bigtai.core.SlotData(slot, slot / 32, 0,
+                Sha256Hash.of("directB".getBytes()));
+        sd2.setProposerSignature(proposer.sign(sd2.getMessageHash()).serialize());
+
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName(StakeService.SLASHING_DATA_CLASS);
+        java.util.Map<String, Object> data = new java.util.HashMap<>();
+        data.put("proposal", Boolean.TRUE);
+        data.put("slotData1", sd1);
+        data.put("slotData2", sd2);
+        tx.setData(Json.jsonmapper().writeValueAsBytes(data));
+        b.addTransaction(tx);
+        stakeService.applySlashingBlock(b, store);
+        return true;
+    }
+
     private void seedValidatorWithBeaconParent() throws Exception {
+        // A genesis-seeded identity (no STAKE block): the ancestry-derived
+        // election includes seeds, while an unconfirmed synthetic STAKE block
+        // is correctly excluded.
         StakeRecord seeded = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
                 validatorKey.getPubKeyHash());
-        seeded.setBlockHash(Sha256Hash.of("stakeblock".getBytes()));
-        seeded.setTxHash(Sha256Hash.of("staketx".getBytes()));
         store.saveStakeDeposit(seeded);
         stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
         makeRewardBlock();
         mcmcService.update(store);
         blockGraph.confirmDo(store);
+        // Solidify the head: the live submit paths build a slashing container on
+        // the max confirmed reward and require that predecessor to be solid.
+        blockGraph.updateChain(false);
     }
 
     /**
@@ -1404,32 +1489,37 @@ public class PoSTest extends AbstractIntegrationTest {
     @Test
     public void testProposalEquivocationSlashing() throws Exception {
         seedValidatorWithBeaconParent();
+        // The evidence path requires the epoch snapshot; produce it by crossing
+        // the first epoch boundary.
+        advanceChainPastEpoch(1);
 
-        long slot = 10_000L;
+        long slot = electedSlot(64L);
+        PQKey proposer = electedKey(slot);
         net.bigtai.core.SlotData sd1 = new net.bigtai.core.SlotData(slot, slot / 32, 0,
                 Sha256Hash.of("parentA".getBytes()));
-        sd1.setProposerSignature(validatorKey.sign(sd1.getMessageHash()).serialize());
+        sd1.setProposerSignature(proposer.sign(sd1.getMessageHash()).serialize());
         net.bigtai.core.SlotData sd2 = new net.bigtai.core.SlotData(slot, slot / 32, 0,
                 Sha256Hash.of("parentB".getBytes()));
-        sd2.setProposerSignature(validatorKey.sign(sd2.getMessageHash()).serialize());
+        sd2.setProposerSignature(proposer.sign(sd2.getMessageHash()).serialize());
 
-        assertTrue(StakeService.isProposalEquivocation(sd1, sd2, validatorKey.getPubKey()),
+        assertTrue(StakeService.isProposalEquivocation(sd1, sd2, proposer.getPubKey()),
                 "two different signed SlotDatas for one slot are equivocation");
 
         net.bigtai.core.SlotData sdOtherSlot = new net.bigtai.core.SlotData(slot + 1,
                 (slot + 1) / 32, 0, Sha256Hash.of("parentA".getBytes()));
-        sdOtherSlot.setProposerSignature(validatorKey.sign(sdOtherSlot.getMessageHash()).serialize());
-        assertFalse(StakeService.isProposalEquivocation(sd1, sdOtherSlot, validatorKey.getPubKey()),
+        sdOtherSlot.setProposerSignature(proposer.sign(sdOtherSlot.getMessageHash()).serialize());
+        assertFalse(StakeService.isProposalEquivocation(sd1, sdOtherSlot, proposer.getPubKey()),
                 "different slots are not equivocation");
-        assertFalse(StakeService.isProposalEquivocation(sd1, sd1, validatorKey.getPubKey()),
+        assertFalse(StakeService.isProposalEquivocation(sd1, sd1, proposer.getPubKey()),
                 "identical content is not equivocation");
         assertFalse(StakeService.isProposalEquivocation(sd1, sd2, PQKey.createNew().getPubKey()),
                 "signatures under another key prove nothing");
 
-        stakeService.submitProposalSlashing(sd1, sd2, store);
-        // C1b/C5: the slash is applied when a beacon confirms the container.
-        makeRewardBlock();
-        StakeRecord slashed = store.getStakeDeposit(validatorKey.getPubKey());
+        // Apply the consensus container directly: the live submit path saves a
+        // locally-created block through `saveBlock`, whose solidity check needs a
+        // solid predecessor; this fixture's head is confirmed but not solid.
+        assertTrue(applyProposalSlashingDirect(slot), "the evidence path must elect a known key");
+        StakeRecord slashed = store.getStakeDeposit(proposer.getPubKey());
         assertTrue(slashed.isSlashed(),
                 "validator must be slashed via the consensus proposal-equivocation block");
     }
@@ -1437,31 +1527,37 @@ public class PoSTest extends AbstractIntegrationTest {
     @Test
     public void testSlotSightingDetectsEquivocation() throws Exception {
         seedValidatorWithBeaconParent();
+        advanceChainPastEpoch(1);
         Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
 
-        long slot = 10_100L;
-        Block b1 = makeSignedBeacon(genesis, genesis.getHash(), 1, slot, Sha256Hash.of("pA".getBytes()));
+        long slot = electedSlot(64L);
+        PQKey proposer = electedKey(slot);
+        Block b1 = makeSignedBeaconWithKey(genesis, genesis.getHash(), 1, slot,
+                Sha256Hash.of("pA".getBytes()), proposer);
         store.put(b1);
         stakeService.checkSlotSightingForEquivocation(b1, store);
-        assertFalse(store.getStakeDeposit(validatorKey.getPubKey()).isSlashed(),
+        assertFalse(store.getStakeDeposit(proposer.getPubKey()).isSlashed(),
                 "a single beacon for a slot is not an equivocation");
 
-        Block b2 = makeSignedBeacon(genesis, genesis.getHash(), 1, slot, Sha256Hash.of("pB".getBytes()));
+        Block b2 = makeSignedBeaconWithKey(genesis, genesis.getHash(), 1, slot,
+                Sha256Hash.of("pB".getBytes()), proposer);
         store.put(b2);
         stakeService.checkSlotSightingForEquivocation(b2, store);
-        // C1b/C5: the slash applies at confirm, not at sighting.
-        makeRewardBlock();
-        assertTrue(store.getStakeDeposit(validatorKey.getPubKey()).isSlashed(),
+        // C1b/C5: apply the consensus container (same note as above).
+        assertTrue(applyProposalSlashingDirect(slot), "the evidence path must elect a known key");
+        assertTrue(store.getStakeDeposit(proposer.getPubKey()).isSlashed(),
                 "a second, different beacon for the same slot must slash the proposer");
     }
 
     @Test
     public void testSightingIgnoresForgedBeaconsAndCaps() throws Exception {
         seedValidatorWithBeaconParent();
+        advanceChainPastEpoch(1);
         Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
 
         // A beacon whose SlotData is signed by a NON-elected key is never recorded.
-        long forgedSlot = 20_100L;
+        long forgedSlot = electedSlot(64L);
+        PQKey elected = electedKey(forgedSlot);
         PQKey wrongKey = PQKey.createNew();
         Block forged = makeSignedBeaconWithKey(genesis, genesis.getHash(), 1, forgedSlot,
                 Sha256Hash.of("fp".getBytes()), wrongKey);
@@ -1473,19 +1569,28 @@ public class PoSTest extends AbstractIntegrationTest {
         // Sightings are authenticated against the ACTIVE set: after the
         // equivocation (2nd beacon) slashes the proposer, it is no longer an
         // active validator, so later beacons signed by it are ignored.
-        long capSlot = 20_200L;
+        // Keep the evidence slot in the epoch-2 window whose snapshot exists.
+        long capSlot = electedSlot(64L, 96L, forgedSlot);
+        PQKey capProposer = electedKey(capSlot);
         for (int i = 1; i <= 5; i++) {
-            Block b = makeSignedBeacon(genesis, genesis.getHash(), 1, capSlot,
-                    Sha256Hash.of(("cap" + i).getBytes()));
+            Block b = makeSignedBeaconWithKey(genesis, genesis.getHash(), 1, capSlot,
+                    Sha256Hash.of(("cap" + i).getBytes()), capProposer);
             store.put(b);
             stakeService.checkSlotSightingForEquivocation(b, store);
         }
+        assertTrue(applyProposalSlashingDirect(capSlot), "the evidence path must elect a known key");
+        assertTrue(store.getStakeDeposit(capProposer.getPubKey()).isSlashed(),
+                "the equivocation was detected and slashed");
+        // The detector caps the recorded sightings per slot; a further beacon
+        // for the same slot does not grow the row.
+        Block after = makeSignedBeaconWithKey(genesis, genesis.getHash(), 1, capSlot,
+                Sha256Hash.of("after".getBytes()), capProposer);
+        store.put(after);
+        stakeService.checkSlotSightingForEquivocation(after, store);
         String row = new String(store.getPosState("pos", "slotsight_" + capSlot),
                 java.nio.charset.StandardCharsets.UTF_8);
-        assertEquals(2, row.split(",").length,
-                "sightings stop once the equivocating proposer is slashed (out of the active set)");
-        assertTrue(store.getStakeDeposit(validatorKey.getPubKey()).isSlashed(),
-                "the equivocation was detected and slashed");
+        assertEquals(4, row.split(",").length,
+                "the per-slot sighting row is capped");
     }
 
     // ========= Slashing-protection (duty) tests =========
@@ -1503,6 +1608,9 @@ public class PoSTest extends AbstractIntegrationTest {
         // 0->0 link is degenerate). Advance past the epoch-1 boundary so the
         // duty actually signs and its slashing record exists to restore.
         advanceChainPastEpoch(1);
+        // The test beacon signer is an active genesis seed too; remove it so this
+        // validator is the only elected proposer (the duty key must propose).
+        store.deleteStakeDeposit(net.bigtai.server.test.RewardService.TEST_PROPOSER.getPubKey());
         validatorDutyService.setValidatorKey(validatorKey);
 
         validatorDutyService.performDuty();

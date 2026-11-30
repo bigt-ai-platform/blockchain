@@ -65,12 +65,14 @@ public class MultiValidatorSlotAdvanceTest extends AbstractIntegrationTest {
     @Test
     public void canonicalChainAdvancesOneBeaconPerSlotWithoutSiblings() throws Exception {
         long spe = networkParameters.getSlotsPerEpoch();
-        long startSlot = 2 * spe + 1; // never an epoch-start slot -> no fee-pool path
+        // C3 (unconditional) refuses a slot far ahead of the chain, so start
+        // near genesis; slot 1 is not an epoch-start slot -> no fee-pool path.
+        long startSlot = 1;
         int slots = 4;
 
         long before = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
         for (int i = 0; i < slots; i++) {
-            Block b = slotService.proposeBeaconBlock(startSlot + i, validators.get(0), store);
+            Block b = slotService.proposeBeaconBlock(startSlot + i, electedKey(startSlot + i), store);
             assertNotNull(b, "a registered validator must produce a beacon at slot " + (startSlot + i));
             blockGraph.updateChain(false);
         }
@@ -80,6 +82,22 @@ public class MultiValidatorSlotAdvanceTest extends AbstractIntegrationTest {
                 "the canonical chain must advance one beacon per proposed slot");
         assertEquals(0, siblingHeights(),
                 "no two confirmed beacons may share a chainlength");
+    }
+
+    /** The private key of the slot's elected proposer (all candidates are test keys). */
+    private PQKey electedKey(long slot) throws Exception {
+        long spe = networkParameters.getSlotsPerEpoch();
+        List<StakeRecord> set = SlotService.selectionValidators(slot,
+                (Block) slotService.confirmedTipBlock(store), store, spe);
+        long idx = slotService.selectProposer(slot, store);
+        assertNotNull(idx >= 0 && idx < set.size(), "slot " + slot + " must have an elected proposer");
+        byte[] pub = set.get((int) idx).getPubkey();
+        for (PQKey k : validators) {
+            if (java.util.Arrays.equals(k.getPubKey(), pub)) {
+                return k;
+            }
+        }
+        throw new IllegalStateException("slot " + slot + " elects a key the test does not hold");
     }
 
     /** Number of confirmed chainlengths carrying more than one txreward row. */

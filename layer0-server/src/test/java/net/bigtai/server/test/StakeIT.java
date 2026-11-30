@@ -280,6 +280,10 @@ public class StakeIT extends AbstractIntegrationTest {
         store = storeService.getStore();
         stakeService.processDeposit(open.get(0), validatorKey.getPubKey(), validatorKey, store);
 
+        // C1b: the aggregate/bond is applied when a beacon CONFIRMS the STAKE
+        // block, not at save.
+        makeRewardBlock();
+
         // A STAKE block must have been persisted with the deposit.
         List<UTXO> spentAfter = store.getOpenTransactionOutputs(addr);
         StakeRecord saved = store.getStakeDeposit(validatorKey.getPubKey());

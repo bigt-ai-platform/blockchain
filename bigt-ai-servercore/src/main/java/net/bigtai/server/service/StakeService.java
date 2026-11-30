@@ -2857,7 +2857,12 @@ public class StakeService {
      * chain already used; keeping it for historical blocks keeps their replay
      * byte-identical.
      */
-    private Sha256Hash slashingMintTxHash(Block block, BlockStoreInterface store) {
+    /**
+     * Deterministic tx hash of the synthetic refund/reporter mint for
+     * {@code block}. Branch-independent: it is derived from the evidence hash,
+     * not from the block's own tx list, so every node mints the same row.
+     */
+    public Sha256Hash slashingMintTxHash(Block block, BlockStoreInterface store) {
         if (stateTransitionActive(block, store)) {
             Sha256Hash evidence = evidenceHashOfBlock(block, store);
             if (evidence != null) {

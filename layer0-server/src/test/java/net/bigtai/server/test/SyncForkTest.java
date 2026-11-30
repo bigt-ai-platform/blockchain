@@ -480,8 +480,11 @@ public class SyncForkTest extends AbstractIntegrationTest {
                 anchor.getHash(), target.getHash());
         AttestationData v1 = signedVote(validators.get(1), slot, 1, targetEpoch,
                 anchor.getHash(), target.getHash());
-        // Vote beacon V carries the supermajority votes for T (2 of 3).
-        confirmedBeacon(target, target.getHash(), 3L, slot, List.of(v0, v1));
+        AttestationData v2 = signedVote(validators.get(2), slot, 1, targetEpoch,
+                anchor.getHash(), target.getHash());
+        // Vote beacon V carries the supermajority votes for T (3 of 3; strict
+        // finality requires MORE than 2/3, so 2 of 3 would not justify).
+        confirmedBeacon(target, target.getHash(), 3L, slot, List.of(v0, v1, v2));
 
         assertFalse(casperService.isCheckpointJustified(1),
                 "precondition: the source checkpoint must NOT be locally justified");
