@@ -316,9 +316,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	private SolidityState checkFullTransactionalSolidity(Block block, long height, boolean throwExceptions,
 			BlockStoreInterface store, boolean batch) throws BlockStoreException {
 
-		// Batch blocks from mempool: transactions are already validated,
-		// skip the expensive solidity check entirely.
+		// C-5 (partial): batch blocks still take the producer shortcut for the
+		// expensive UTXO/script pass (intra-batch ordering needs it), but they
+		// are structurally validated and a coinbase outside TOKEN_CREATION tx 0
+		// is rejected before the shortcut.
 		if (batch) {
+			checCoinbaseTransactionalSolidity(block, store);
+			for (Transaction tx : block.getTransactions()) {
+				if (tx.isCoinBase() && !(block.getBlockType() == BlockType.BLOCKTYPE_TOKEN_CREATION
+						&& block.getTransactions().get(0) == tx)) {
+					if (throwExceptions)
+						throw new InvalidTransactionException("coinbase is not allowed");
+					return SolidityState.getFailState();
+				}
+			}
+			block.verifyTransactions();
 			return SolidityState.getSuccessState();
 		}
 
@@ -2590,7 +2602,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		List<net.bigtai.core.TransactionOutPoint> inputs = new ArrayList<>();
 		for (Transaction tx : block.getTransactions()) {
 			if (tx.isCoinBase()) {
-				continue;
+				// C-5: the only coinbase that may be confirmed is the issuance tx 0
+				// of a TOKEN_CREATION block; a coinbase anywhere else is minted value.
+				if (block.getBlockType() == BlockType.BLOCKTYPE_TOKEN_CREATION
+						&& block.getTransactions().get(0) == tx) {
+					continue;
+				}
+				return false;
 			}
 			for (TransactionInput in : tx.getInputs()) {
 				inputs.add(in.getOutpoint());

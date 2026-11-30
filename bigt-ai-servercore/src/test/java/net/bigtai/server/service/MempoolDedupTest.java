@@ -571,4 +571,17 @@ public class MempoolDedupTest {
         setMempoolField(mempool, "storeService", storeService);
         return mempool;
     }
+
+    /** C-5: a coinbase transaction must never enter the mempool. */
+    @Test
+    void coinbaseTransactionsAreRejectedAtAdmission() {
+        MempoolService mempool = new MempoolService();
+        Transaction tx = new Transaction(TestParams.get());
+        tx.addInput(Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, -1,
+                new Script(new byte[] { 0x51 }));
+        assertTrue(tx.isCoinBase(), "precondition: the transaction is a coinbase");
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> mempool.submitTransaction(tx));
+        assertTrue(e.getMessage().contains("coinbase"), e.getMessage());
+    }
 }

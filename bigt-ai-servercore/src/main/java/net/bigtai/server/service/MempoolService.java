@@ -386,7 +386,18 @@ public class MempoolService {
     public record DurableAdmission(List<Transaction> transactions, List<ReservedInput> inputs) {
     }
 
+    /**
+     * C-5: a coinbase transaction mints value; it is only valid as the issuance
+     * transaction of a TOKEN_CREATION block, never as a free mempool payment.
+     */
+    private static void rejectCoinbase(Transaction tx) {
+        if (tx != null && tx.isCoinBase()) {
+            throw new IllegalArgumentException("coinbase transactions are not accepted in the mempool");
+        }
+    }
+
     public void submitTransaction(Transaction tx) {
+        rejectCoinbase(tx);
         checkTransactionSize(tx);
         checkCapacity();
         // checkAndAdd returns false for a duplicate resubmission (already seen
@@ -560,6 +571,9 @@ public class MempoolService {
      * lifecycle; each tx is still fully verified and conflict-checked.
      */
     public void submitTransactions(List<Transaction> txs, BlockStoreInterface store) {
+        for (Transaction tx : txs) {
+            rejectCoinbase(tx);
+        }
         // ATOMIC ADMISSION: a mid-payload failure (MempoolFull, single
         // conflicting item, ...) previously left the earlier half admitted
         // while clients discarded the WHOLE flush — orphaning spend-pending
