@@ -138,3 +138,31 @@ Two changes:
 
 GREEN: `BootstrapWindowPredicateTest` + `ElectionAnchorChainEpochTest` = 6
 tests, 0 failures.
+
+## H-3 — exact epoch arithmetic and an upper bound on peer epochs
+
+Commit: `fix(l0): H-3 bound the peer epoch and multiply the boundary exactly`
+
+RED (base `d58f32d9d`, test added first):
+
+```
+mvn -q -pl bigt-ai-servercore -Dtest=PeerEpochBoundTest test
+PeerEpochBoundTest.anOverflowingEpochHasNoBoundary
+  2^59 * slotsPerEpoch must not overflow into epoch 0's boundary
+  expected: <null> but was: <dd201635...>
+PeerEpochBoundTest.aPeerCannotAdoptAnAnchorFarBeyondThisNodesChain
+  an anchor epoch of 2^59 must be rejected ==> expected: <false> but was: <true>
+(2 tests, 2 failures)
+```
+
+Epoch 2^59 multiplied by 32 wraps to 0, so the boundary walk returned genesis
+and a peer advertising `(2^59, genesisHash)` could pin epoch 2^59 as finalized.
+
+GREEN:
+
+- `CasperService.epochBoundaryHash` uses `Math.multiplyExact`; overflow has no
+  boundary (`null`).
+- `adoptFinalizedAnchor` rejects any advertised epoch above this node's own
+  chain epoch before touching the epoch arithmetic.
+
+`PeerEpochBoundTest` + `FinalizedAnchorQuorumTest` = 7 tests, 0 failures.

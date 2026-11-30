@@ -659,7 +659,15 @@ public class CasperService {
      */
     static Sha256Hash epochBoundaryHash(long epoch, Sha256Hash tipHash, long tipChainlength,
             long slotsPerEpoch, BlockStoreInterface store) {
-        long boundaryChainlength = epoch * slotsPerEpoch;
+        // H-3: an exact multiplication. 2^59 * 32 wraps to 0, which made the
+        // boundary walk fall through to genesis, so a peer advertising epoch
+        // 2^59 could "finalize" the genesis hash at that epoch.
+        long boundaryChainlength;
+        try {
+            boundaryChainlength = Math.multiplyExact(epoch, slotsPerEpoch);
+        } catch (ArithmeticException overflow) {
+            return null;
+        }
         try {
             if (tipHash == null) {
                 return null;
@@ -845,6 +853,21 @@ public class CasperService {
      */
     public synchronized boolean adoptFinalizedAnchor(long epoch, Sha256Hash blockHash, BlockStoreInterface store) {
         if (epoch <= 0 || blockHash == null) {
+            return false;
+        }
+        // H-3 (phase-2 review): an epoch accepted from peers is bounded by this
+        // node's own chain epoch. A peer claim cannot name a future epoch, and
+        // bounding before ensureCheckpoint keeps a hostile value away from the
+        // epoch arithmetic entirely.
+        try {
+            long chainEpoch = net.bigtai.server.service.SlotService.currentChainEpoch(store,
+                    networkParameters.getSlotsPerEpoch());
+            if (chainEpoch >= 0 && epoch > chainEpoch) {
+                log.warn("anchor adoption refused: advertised epoch {} is beyond this node's chain epoch {}",
+                        epoch, chainEpoch);
+                return false;
+            }
+        } catch (Exception e) {
             return false;
         }
         Checkpoint best = getLastFinalizedCheckpoint(store);
