@@ -66,6 +66,20 @@ class BootstrapWindowPredicateTest {
     }
 
     /**
+     * H-11 (phase-2 review): the bootstrap window may only CLOSE, never open
+     * again because this node's chain epoch moved backwards. The old symmetric
+     * {@code chainEpoch - fsep <= lag} test also accepted a finalized epoch that
+     * is AHEAD of this node's anchor (negative difference), so a reorg or a
+     * stale/foreign marker could close the window on a branch that has not
+     * reached that finality.
+     */
+    @Test
+    void aFinalizedEpochAheadOfTheAnchorDoesNotCloseTheWindow() {
+        assertFalse(ServiceBaseCheck.finalizedSeedConvergedOnChain(10, 3, 4),
+                "finality ahead of this branch's chain epoch must keep the window open");
+    }
+
+    /**
      * Second-review finding: the pure helper was tested, but nothing drove the
      * live predicate with G5 active and a hostile peer claim. A regression that
      * moved the gate check below the peer read (or dropped the early return)

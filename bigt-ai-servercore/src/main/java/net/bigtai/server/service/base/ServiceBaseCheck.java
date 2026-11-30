@@ -1562,6 +1562,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (fsep <= 0 || chainEpoch < 0) {
 			return false;
 		}
+		// H-11: one-way closure. Finality AHEAD of this branch (a reorged,
+		// stale or foreign marker) is not convergence: the negative difference
+		// used to satisfy the lag test and closed the window on a branch that
+		// had not reached that finality.
+		if (fsep > chainEpoch) {
+			return false;
+		}
 		return chainEpoch - fsep <= Math.max(0, maxLagEpochs);
 	}
 
@@ -1608,14 +1615,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			Block anchor = block != null
 					? net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store)
 					: null;
-			long eligibilityEpoch = sourceEpoch;
-			if (anchor != null && eligibilityEpoch < 0) {
-				// Slots in the first two epochs have no lagged source epoch.
-				// Authenticate against the active set at the beacon's own
-				// chain position, the same anchor the election fallback used.
-				eligibilityEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
-						networkParameters.getSlotsPerEpoch());
-			}
+			// H-11 (phase-2 review): eligibility is the ANCHOR'S chain epoch,
+			// not the lagged election epoch. The election epoch is a slot-domain
+			// lag and a deposit's activated_epoch is a chain epoch; mixing them
+			// admits a validator before its activation delay.
+			long eligibilityEpoch = anchor != null
+					? net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
+							networkParameters.getSlotsPerEpoch())
+					: sourceEpoch;
 			eligible = anchor != null
 					? net.bigtai.server.service.SlotService.activeStakeDepositsAtAnchor(eligibilityEpoch,
 							anchor, store)

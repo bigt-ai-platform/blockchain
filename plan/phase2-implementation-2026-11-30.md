@@ -20,8 +20,8 @@ Baseline verification (before any Phase 2 change):
 |---|---|---|
 | H-1 | L0 reorg atomic + chain lock released in `finally` | pending |
 | H-2 | Initial sync takes the chain lock; reconcile releases it | pending |
-| H-3 | `multiplyExact` + upper bound on peer epoch | pending |
-| H-4 | Conflict cache keyed by outpoint + claiming block; current head only | pending |
+| H-3 | `multiplyExact` + upper bound on peer epoch | **done** |
+| H-4 | Conflict cache keyed by outpoint + claiming block; current head only | **done** |
 | H-5 | Evidence seed from the block carrying the evidence | **done** |
 | H-6 | Restore EXIT/slash pre-images on revert | pending |
 | H-7 | Bond release is a chain fact | pending |
@@ -109,5 +109,32 @@ Post-change suites:
 |---|---|
 | `mvn -q clean -DskipTests install` | BUILD SUCCESS |
 | `mvn -pl bigt-ai-servercore test` | 412 tests, 0 failures |
-| layer0 targeted set | 109 tests, 0 failures, 3 skipped |
+| layer0 targeted set | 109 tests, 0 failures, 2 skipped |
 | `helper/check-layer-deps.sh` | OK |
+
+## H-11 — eligibility on the anchor chain epoch; bootstrap closes one way
+
+Commit: `fix(l0): H-11 base bootstrap eligibility on the anchor and close one way`
+
+RED (base `d58f32d9d`, test added first):
+
+```
+mvn -q -pl bigt-ai-servercore -Dtest=BootstrapWindowPredicateTest \
+    -Dsurefire.failIfNoSpecifiedTests=false test
+[ERROR] aFinalizedEpochAheadOfTheAnchorDoesNotCloseTheWindow
+  finality ahead of this branch's chain epoch must keep the window open
+  ==> expected: <false> but was: <true>   (4 tests, 1 failure)
+```
+
+Two changes:
+
+1. `finalizedSeedConvergedOnChain` is one-way: `fsep > chainEpoch` no longer
+   satisfies the symmetric lag test, so a reorged/stale/foreign marker cannot
+   close the window on a branch that has not reached that finality.
+2. `bootstrapProposerOk` derives its eligibility epoch from the ANCHOR's chain
+   epoch (`SlotService.chainEpochOfAnchor`) instead of the lagged election
+   epoch; the latter is a slot-domain lag while `activated_epoch` is a chain
+   epoch.
+
+GREEN: `BootstrapWindowPredicateTest` + `ElectionAnchorChainEpochTest` = 6
+tests, 0 failures.
