@@ -7,6 +7,11 @@ keeps running**. No L1 wipe, no L1 redeploy, no consumer-group rotation.
 
 Companion to `prod.md` (deployment) and `golive-plan.md`.
 
+> Re-cutting **both** L0 and the ORDER chain from genesis — and shipping the
+> consensus gates active at epoch 0 — is planned in
+> `plan/fresh-reset-l0-order.md`. This runbook covers the L0-only reset that
+> keeps L1 running.
+
 ---
 
 ## 1. What `prod.sh reset --yes` does (L0 only)

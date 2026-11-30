@@ -383,6 +383,11 @@ P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 # L1 genesis bootstrap: comma-separated validator pubkeys that each receive a
 # small genesis output so a fresh chain can stake its first validators.
 L1_BOOTSTRAP_PUBKEYS="${L1_BOOTSTRAP_PUBKEYS:-}"
+# P7 token-creation fix (plan/l0-mempool-payment-consensus-review.md): ORDER
+# needs this active from genesis on a fresh cut. -1 keeps an existing chain on
+# the legacy rule; set the SAME height on every ORDER node. The container needs
+# the env explicitly (an operator-shell export is invisible to it).
+L1_TOKEN_CREATION_FIX_ACTIVATION_HEIGHT="${L1_TOKEN_CREATION_FIX_ACTIVATION_HEIGHT:--1}"
 # Left empty so a value from the live container can win; start_one falls back
 # to 33000000000 when nothing is set (see the L1 genesis bootstrap block).
 L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-}"
@@ -1137,6 +1142,7 @@ start_one() { # $1=host-index
         "-e SERVER_APIKEY='${server_apikey}'" \
         "-e DB_PASSWORD='${db_pass}'" \
         "-e JAVA_OPTS='${JAVA_OPTS}'" \
+        "-e L1_TOKEN_CREATION_FIX_ACTIVATION_HEIGHT='${L1_TOKEN_CREATION_FIX_ACTIVATION_HEIGHT}'" \
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "${validator_env}" \
         "${bridge_env}" \

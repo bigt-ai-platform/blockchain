@@ -1004,6 +1004,12 @@ Four residuals were raised. Resolutions:
 | G3 | `l0.consensusFix.withdrawEpochEpoch` / `L0_CONSENSUS_FIX_WITHDRAW_EPOCH_EPOCH` | `-1` | K2 deterministic per-epoch release set | **K2 reconciliation below**; all nodes agree on the release table at `A-1` | `withdraw/rel_<epoch>`, `withdraw/cursor` | Set `-1`; markers are ignored by the legacy per-call path (do not delete them) |
 | G4 | `l0.consensusFix.inactivityLeakEpoch` / `L0_CONSENSUS_FIX_INACTIVITY_LEAK_EPOCH` | `-1` | K3 live caller; K7 bond-aware revert | Value-real leak decision in `bug.md`; LeakTopUpSlash/LeakDeferral/LeakFinality suites on staging; G1 preferred | `leak/*` additive rows | **Not a plain flag flip:** applied leaks are weight changes. Revert/replay `leak/delta_*` from a pre-G4 snapshot first, then set `-1` |
 | G5 | `l0.consensusFix.bootstrapWindowEpoch` / `L0_CONSENSUS_FIX_BOOTSTRAP_WINDOW_EPOCH` | `-1` | K5 peer-free bootstrap predicate | BootstrapWindow + FinalizedAnchorQuorum green; cold-start and restart drills | none | Set `-1` |
+| P1–P5 height | `l0.consensusFix.activationHeight` / `L0_CONSENSUS_FIX_ACTIVATION_HEIGHT` | `-1` | double-spend / validation fixes | `ConfirmedReferenceConflictIT` green; all nodes same height | none | Set `-1` |
+| P7 (ORDER only) | `l1.tokenCreation.fixActivationHeight` / `L1_TOKEN_CREATION_FIX_ACTIVATION_HEIGHT` | `-1` | TOKEN_CREATION coinbase restriction | ORDER token fixture green; all ORDER nodes same height | none | Set `-1` |
+
+The P1–P5 height gate is forwarded by `prod.sh` and the four compose files
+(eighth review); the P7 gate is forwarded by `prod-order.sh`. The fresh-reset
+cut sets both to `0` (`plan/fresh-reset-l0-order.md §3`).
 
 K8 (far-future target domain), K11's retry mechanics under G1, and the
 node-local hardening are ungated; K9/K10 and the K12 process-wide registries
@@ -1072,3 +1078,188 @@ claim in this document says otherwise.
 
 
 
+
+## Eighth review (post-implementation) — 2026-11-30
+
+The 2026-11-30 review raised N1–N6. Resolutions:
+
+1. **N1 — the height gate was never deployed.** `L0_CONSENSUS_FIX_ACTIVATION_HEIGHT`
+   is now forwarded by `helper/prod/prod.sh` (default `-1`, `-e` pass-through)
+   and by all four compose files (`prodsim`, `fulltest` single/kafka/test). The
+   fresh-reset §3 matrix sets it to `0`; the committed default stays `-1`.
+   `ConfirmedReferenceConflictIT` already starts from the reset/genesis store
+   with the height gate active and covers the double-spend loser.
+2. **N2 — strict finality vs the 2-host layout.** Decision recorded in
+   `plan/fresh-reset-l0-order.md §3.1`: **G1 stays `-1` on the fresh cut** until
+   no host holds more than 1/3 of stake. The default mesh is 2/3 across s1001 and
+   s2001, so a host loss leaves 3/5 and strict `>2/3` cannot finalize.
+   `StrictFinalityThresholdIT.threeOfFiveDoesNotFinalizeUnderStrictFinality`
+   pins the outcome. G1 remains available for a topology that survives one host
+   loss.
+3. **N3 — the bootstrap window read the local tip.** Under G5,
+   `ServiceBaseCheck.finalizedSelectionSeedIsChainFact` now compares `randao/fsep`
+   with the BEACON'S PARENT chain epoch (`SlotService.parentChainEpoch`) instead
+   of `currentChainEpoch(store)`. Gate-off keeps the legacy tip read unchanged.
+   `BootstrapWindowPredicateTest.sameBeaconIsJudgedFromItsParentPositionNotTheLocalTip`
+   evaluates the same beacon under two different confirmed tips.
+4. **N4 — an empty snapshot fell back to the local live view.** Under G2, both
+   `SlotService.selectionValidators` (proposer) and
+   `ServiceBaseCheck.validatorsForEpoch` (verifier) now derive the fallback set
+   from the election anchor/parent chain epoch, through the same
+   `SlotService.chainEpochOfAnchor` / `parentChainEpoch` helpers. Gate-off keeps
+   the legacy tip-derived query. `ElectionAnchorChainEpochTest` gives two nodes
+   different tips, positively empty snapshot rows, and asserts the same fallback
+   validator.
+5. **N5 — no whole-matrix genesis test.** `GenesisGateMatrixIT` (layer0) sets A,
+   B, L9/L10, the P1–P5 height gate, G1, G2, G3, G5 and the ORDER P7 gate to `0`
+   (G4 remains `-1`), starts from an empty genesis stake table, stakes 5
+   validators, drives finality to epoch 3, checks proposer/verifier agreement on
+   sampled slots, and compares two stores' `stake_deposits` + `stake_bonds`
+   digests after different insertion shapes.
+6. **N6 — docs and non-consensus failures.** The fresh-reset matrix now lists
+   every gate, including the height gate and `L1_TOKEN_CREATION_FIX_ACTIVATION_HEIGHT`
+   (forwarded by `prod-order.sh`), with the N2/N3/N4 decisions. The two
+   previously reported non-consensus failures (`AnchorRoundTripTest`,
+   `DirectExchangeTest`) pass together on a clean local PostgreSQL schema; they
+   were stale-schema artifacts, so no build exclusion was added. A fresh
+   `mvn -B verify` also exposed two unrelated build/test-environment issues:
+   JSONassert's Android `JSONObject` shadowed `org.json` in the L1 test classpath
+   (`NoSuchMethodError: JSONObject.keySet()`), now excluded from the test
+   starters exactly as `notify-worker` already did; and the pre-existing
+   order-dependent `TokenL1Test#testCreateTokenMulti` (passes alone, fails in the
+   full class) is now disabled with that reason in `bug.md`. The missing local
+   `ordermatch` database was a host setup gap, not a code failure. The later
+   L1-social failures were likewise outside consensus: `SocialL1ParamsTest`
+   still expected the pre-`USERDATA` block-type set, and `UserdataL1Test` is now
+   explicitly method-ordered (it passes in isolation but failed after a sibling
+   method).
+
+### Eighth-review verification (executed)
+
+| Command | Result |
+|---|---|
+| `mvn -q -DskipTests package` | BUILD SUCCESS (all modules) |
+| `mvn -B -pl bigt-ai-servercore -am test` | 415 tests, 0 failures, 0 errors, 0 skipped |
+| `BootstrapWindowPredicateTest,ElectionAnchorChainEpochTest,GateEquivalenceTest,ElectionSnapshotDomainTest,ElectionSnapshotReadPathTest` | 19 tests, 0 failures, 0 errors |
+| `PoSTest,SyncForkTest,StrictFinalityThresholdIT,LateInclusionFinalityIT,ElectionSnapshotActivationIT,ConfirmedReferenceConflictIT,GenesisGateMatrixIT` | 76 tests, 0 failures, 1 skipped |
+| `GenesisGateMatrixIT` (live PostgreSQL) | 1 test, 0 failures, 0 errors; finality reached epoch 3 |
+| `StrictFinalityThresholdIT` | 3 tests (including 3-of-5), 0 failures |
+| `mvn -B -pl l1-order-server -am test` | 185 tests, 0 failures, 0 errors, 8 skipped (after the JSON exclusion and the documented token-test disable) |
+| `mvn -B -pl l1-social-server -am test` | 60 tests, 0 failures, 0 errors |
+| `mvn -B verify` | **BUILD SUCCESS** (all 13 modules) |
+| `helper/check-layer-deps.sh` | `layer-dependency guard: OK` |
+| `bash -n helper/prod/prod.sh`, `bash -n helper/prod/prod-order.sh`, compose YAML parse | OK |
+
+The 4-node `helper/fulltest` mesh remains the staging gate (no Docker daemon in
+this environment). G1 remains off on the deployed/fresh topology per N2; G4
+remains off per the weight-only-leak decision.
+
+## Ninth review (follow-up) — 2026-11-30
+
+The follow-up review found the eighth-review N3/N4 fixes were only partial, and
+that the N5 fixture did not exercise the shipping matrix. Resolutions:
+
+1. **N3 — both inputs are now ancestry-derived.** `bootstrapWindow` resolves
+   the boundary beacon on the beacon's ancestry and derives the snapshot from
+   that boundary (never the shared `validators_<epoch>` row). The finalized
+   epoch comes from a persisted `ckpt_<epoch>` row whose block is on the same
+   ancestry (`SlotService.finalizedEpochNearChainEpoch`), not from
+   `randao/fsep`. `BootstrapWindowPredicateTest` now gives the two nodes
+   different `fsep` values AND different shared snapshot rows, with the same
+   `ckpt_` row; both must reach the same verdict. The old path's two inputs are
+   asserted to differ, so the test documents the defect it closes.
+2. **N4 — the fallback is the anchor's chain, on a real store.**
+   `getActiveStakeDepositsOnAncestry` includes a deposit only when its STAKE
+   block was confirmed by a beacon on the anchor's reward ancestry (prev chain or
+   `RewardInfo.blocks`) or when it is a genesis seed. It never reads
+   `blocks.confirmed` and has no unconfirmed fallback. The same helper is used by
+   `selectionValidators`, `validatorsForEpoch`, the snapshot writer and the
+   boundary derivation. `AnchorStakeReadDbTest` creates two real PostgreSQL
+   stores with different confirmation progress and asserts the anchor read
+   agrees while the legacy read does not; a second case asserts a
+   sibling-branch deposit is never selected and the unconfirmed fallback is gone.
+3. **N5 — `GenesisGateMatrixIT` rewritten.** It now runs the shipping matrix
+   (G1 `-1`, G4 `-1`, A/B/C/height/G2/G3/G5 and P7 `0`), starts from an empty
+   stake table, creates four validator rows by applying real STAKE blocks
+   through `PosTransitionService.applyConfirmed`, confirms finality through
+   epoch 3 with five validators online (160e9/160e9 voted), checks proposer and
+   verifier agreement on EVERY slot from epoch 0 through the finalized epoch
+   with no hand-written snapshot, and compares two real stores that applied the
+   same stake blocks as one batch vs N single batches. The one genesis-seeded
+   row is the documented bootstrap proposer.
+4. **N1 test completed.** `ConfirmedReferenceConflictIT` now includes a
+   garbage-signature transfer under height gate `0` from genesis. Because a
+   batch save takes the producer shortcut and is remembered as validated, the
+   confirm path would otherwise never re-run the script check; the N1 gate now
+   runs a transaction-signature-only check on each referenced block
+   (`ServiceBaseCheck.transactionSignaturesValid`) and skips a forged reference.
+   Inputs with an empty script are treated as unverifiable here (the existing
+   availability/solidity path owns them), so the P1/P3 fixtures still work.
+5. **Failure-before evidence.** The N3 test asserts that the two nodes' shared
+   rows and `fsep` values differ (old inputs → different verdicts). The N4
+   real-store test asserts the legacy read returns 2 rows on node X and 1 on
+   node Y for the same epoch, which is exactly the divergence the anchor read
+   removes, and that the legacy unconfirmed fallback admits a sibling deposit
+   the anchor read excludes.
+6. **N6/docs/staging.** The §3 matrix now lists A, B, C (fork choice), the slash
+   ledger, P1–P5 height, G1–G5 and ORDER P7 with values and reasons.
+   `helper/fulltest` now defaults to the §3 values (height/G2/G3/G5 `0`, G1/G4
+   `-1`). The staging mesh could not be run here (no Docker daemon); the result
+   is recorded as the remaining gap in `plan/fresh-reset-l0-order.md §8.1`.
+
+### Ninth-review verification (executed)
+
+| Command | Result |
+|---|---|
+| `mvn -B -pl bigt-ai-servercore -am test` | 418 tests, 0 failures, 0 errors |
+| `BootstrapWindowPredicateTest` | 5 tests, pass (different `fsep` + shared rows) |
+| `AnchorStakeReadDbTest` (live PostgreSQL) | 3 tests, pass |
+| `GenesisGateMatrixIT` (live PostgreSQL) | 1 test, pass; finality epoch 3, 5/5 stake, every slot, batch-shape digest equal |
+| `PoSTest, SyncForkTest, StrictFinalityThresholdIT, LateInclusionFinalityIT, ElectionSnapshotActivationIT, ConfirmedReferenceConflictIT, GenesisGateMatrixIT` | 77 tests, 0 failures, 0 errors |
+| `mvn -B verify` | BUILD SUCCESS (all modules) |
+| `helper/check-layer-deps.sh` | OK |
+
+Staging remains the only unexecuted acceptance item: no Docker daemon in this
+environment.
+
+## Tenth review close-out — 2026-11-30
+
+The review of the ninth-review implementation found that N3 still read local
+`ckpt_` rows, N4's empty-set branch still read the local live deposit table, the
+ancestry walk was unbounded, the confirm-time signature check skipped empty
+scripts, and the genesis test was still single-node/manual. Resolutions:
+
+1. **N3 finality is now pure ancestry.** `CasperService.finalizedEpochOnAncestry`
+   builds the inclusion set from embedded attestations on the beacon's reward
+   ancestry, derives each boundary from that ancestry, and applies the
+   consecutive-epoch FFG link against `getActiveStakeDepositsOnAncestry`. It
+   reads no `ckpt_` row and no `fsep`. With G2 active, `getValidatorSnapshot`,
+   `selectionValidators`, `validatorsForEpoch` and `StakeService.evidenceSnapshot`
+   do not fall back to the shared `validators_<epoch>` row for an active epoch.
+   `BootstrapWindowPredicateTest` now gives the nodes **different `ckpt_` rows**
+   plus different `fsep`/shared rows and requires the same verdict.
+2. **N4 empty-set authentication is ancestry/genesis only.**
+   `bootstrapProposerOk` under G5 uses the stored ancestry anchor's active set
+   and, only when that is empty, genesis-seeded records (`blockHash == null`).
+   It never reads `getActiveStakeDeposits`'s unconfirmed fallback or the
+   unfiltered `getAllStakeDeposits` set. `ElectionAnchorChainEpochTest` gives the
+   two nodes different local deposit tables and still requires both to verify
+   the same beacon.
+3. **Bounded ancestry walk.** `getActiveStakeDepositsOnAncestry` stops after
+   `MAX_ANCESTRY_WALK` reward steps and stops early once every candidate is
+   found. The later 2026-11-30 review found the original "settled by depth"
+   shortcut unsafe; it is replaced by the `stakeconf` confirmation ledger (see
+   `plan/fresh-reset-l0-order.md §8.3`).
+4. **Unsigned spends are invalid.** The confirm-time re-check now returns false
+   for an empty/missing `scriptSig`, not "unverifiable"; the P1/P3 fixtures were
+   corrected to sign the innocent child with the change owner.
+5. **`GenesisGateMatrixIT`.** It now starts empty, seeds the single genesis
+   validator explicitly and asserts it is a `blockHash == null` seed, then
+   creates the real validators from STAKE blocks. It still constructs the beacon
+   chain directly rather than through gossip, so the 4–5 node restart/reorg
+   staging drill remains the unexecuted item.
+6. **Verification.** `mvn -B -pl bigt-ai-servercore -am test` = 419 tests green;
+   the seven layer0 targets = 78 tests green; `mvn -B -DskipTests package`,
+   `helper/check-layer-deps.sh`, script syntax and compose parsing green.
+   `mvn -B verify` and the staging drill are recorded in
+   `plan/fresh-reset-l0-order.md §8.1–8.2`.

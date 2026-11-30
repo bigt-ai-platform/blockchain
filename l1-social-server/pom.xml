@@ -43,6 +43,13 @@
 					<groupId>org.springframework.boot</groupId>
 					<artifactId>spring-boot-starter-logging</artifactId>
 				</exclusion>
+				<!-- JSONassert drags in the Android JSONObject, which shadows
+				     org.json and lacks keySet(). Keep the org.json dependency
+				     inherited from the parent. -->
+				<exclusion>
+					<groupId>com.vaadin.external.google</groupId>
+					<artifactId>android-json</artifactId>
+				</exclusion>
 			</exclusions>
 		</dependency>
 		<dependency>

@@ -753,6 +753,16 @@ public interface BlockStoreInterface {
 	 */
 	List<StakeRecord> getActiveStakeDeposits(long currentEpoch) throws BlockStoreException;
 
+	/**
+	 * N4 (2026-11-30 review): active validators whose STAKE block is an ancestor
+	 * of {@code anchorHash}, or whose record has no block (a genesis deposit
+	 * seeded off-chain). Unlike {@link #getActiveStakeDeposits(long)} this never
+	 * falls back to deposits whose confirmation this node has not observed, so
+	 * the result is a function of the chain the anchor belongs to.
+	 */
+	List<StakeRecord> getActiveStakeDepositsOnAncestry(long currentEpoch, Sha256Hash anchorHash)
+			throws BlockStoreException;
+
 	List<StakeRecord> getAllStakeDeposits() throws BlockStoreException;
 
 	void updateStakeActivation(byte[] pubkey, long epoch) throws BlockStoreException;

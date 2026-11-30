@@ -74,6 +74,34 @@ public class StrictFinalityThresholdIT extends AbstractIntegrationTest {
                 "2 of 3 is exactly 2/3 and must not justify under the strict rule");
     }
 
+    /**
+     * N2 (2026-11-30 review): with the deployed 5-validator, 2-host layout, a
+     * host outage leaves 3 of 5 equal validators. Strict finality requires MORE
+     * than 2/3, so 3/5 is not a certificate. This test documents that outcome;
+     * the fresh-reset gate matrix therefore keeps G1 off until the topology or
+     * validator set changes.
+     */
+    @Test
+    public void threeOfFiveDoesNotFinalizeUnderStrictFinality() throws Exception {
+        System.setProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY, "0");
+        List<PQKey> validators = validators(5);
+        CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
+        long epoch = base.getEpoch() + 1;
+        Block checkpoint = beacon(UtilGeneseBlock.createGenesis(networkParameters), 1, null);
+        Block tip = checkpoint;
+        for (int i = 0; i < 3; i++) {
+            AttestationData v = vote(validators.get(i), epoch, base, checkpoint.getHash());
+            SlotData sd = new SlotData(v.getSlot(), epoch, i, tip.getHash());
+            sd.setAttestations(List.of(v));
+            sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(v)));
+            tip = beacon(tip, 2 + i, sd);
+        }
+        casperService.ensureCheckpoint(epoch, checkpoint.getHash());
+        casperService.finalizeCheckpoint(epoch, store);
+        assertFalse(casperService.isCheckpointJustified(epoch),
+                "3 of 5 is 60%, below the strict 2/3 bar; a host outage cannot finalize");
+    }
+
     @Test
     public void twoOfTwoJustifiesUnderStrictFinality() throws Exception {
         System.setProperty(L0ConsensusFixGate.STRICT_FINALITY_EPOCH_PROPERTY, "0");

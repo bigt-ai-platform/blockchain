@@ -30,7 +30,9 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.server.service.base.L0ConsensusFixGate;
+import net.bigtai.server.service.base.ServiceBaseCheck;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
+import net.bigtai.script.Script;
 import net.bigtai.wallet.FreeStandingTransactionOutput;
 import net.bigtai.wallet.Wallet;
 
@@ -194,6 +196,7 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         // 1. The WRITER: a batch block spending `op`, confirmed by the next
         //    beacon (the sweep references it because `op` is still unspent).
         Transaction winningTx = buildSpendTx(genesisUtxo, genesisOwner);
+        PQKey winnerChangeOwner = lastRecipient;
         Block winner = saveBatchBlockWith(winningTx);
         Block confirmBeacon = makeRewardBlock();
         assertNotNull(confirmBeacon, "the winner's beacon must be created");
@@ -218,7 +221,7 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         //    stays larger than one and the early return is not taken.
         UTXO winnerChange = getUTXO(winningTx.getOutput(0).getOutPointFor(winner.getHash()), store);
         assertNotNull(winnerChange, "precondition: the winner's output is indexed");
-        Transaction innocentTx = buildSpendTx(winnerChange, genesisOwner);
+        Transaction innocentTx = buildSpendTx(winnerChange, winnerChangeOwner);
         Block innocent = saveBatchBlockWith(innocentTx);
         assertFalse(getBlockEvaluation(innocent.getHash(), store).isConfirmed(),
                 "precondition: the innocent block is not confirmed");
@@ -301,6 +304,7 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
 
         // 1. The winner's spend of `op` confirms.
         Transaction winningTx = buildSpendTx(genesisUtxo, owner);
+        PQKey winnerChangeOwner = lastRecipient;
         Block winner = saveBatchBlockWith(winningTx);
         assertNotNull(makeRewardBlock(), "the winner's beacon must be created");
         assertTrue(getBlockEvaluation(winner.getHash(), store).isConfirmed(),
@@ -312,7 +316,7 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         Block loser = saveBatchBlockWith(losingTx);
         UTXO winnerChange = getUTXO(winningTx.getOutput(0).getOutPointFor(winner.getHash()), store);
         assertNotNull(winnerChange, "precondition: the winner's output is indexed");
-        Block innocent = saveBatchBlockWith(buildSpendTx(winnerChange, owner));
+        Block innocent = saveBatchBlockWith(buildSpendTx(winnerChange, winnerChangeOwner));
 
         TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
         BlockWrap headWrap = blockService.getBlockWrap(tip.getBlockHash(), store);
@@ -358,6 +362,97 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
                 childEval.isConfirmed(), childEval.getChainlength(), childEval.getSolid());
         assertFalse(childEval.isConfirmed(),
                 "P1: a spend of a parked double-spend loser's output must not be confirmed");
+    }
+
+    /**
+     * N1 (2026-11-30 review): the P1–P5 height gate at {@code 0} must reject a
+     * transfer with a garbage signature FROM GENESIS. The double-spend cases
+     * above cover the conflict gate; this one covers the validation half of the
+     * same gate (P5), which had no genesis fixture.
+     */
+    @Test
+    public void garbageSignatureTransferIsNotConfirmedUnderTheHeightGate() throws Exception {
+        ServiceBaseConfirmation.clearConflictCache();
+        buildConfirmedChain(CHAIN_LENGTH);
+
+        UTXO genesisUtxo = genesisUtxo();
+        PQKey owner = PQKey.fromMLDSA(genesisKeySeed());
+        TransactionOutPoint op = TransactionOutPoint.fromTransactionOutPoint4(networkParameters, 0,
+                genesisUtxo.getBlockHash(), genesisUtxo.getTxHash());
+
+        Transaction tx = buildSpendTx(genesisUtxo, owner);
+        byte[] program = tx.getInput(0).getScriptSig().getProgram();
+        assertTrue(program.length > 0, "precondition: the spend carries a signature script");
+        program[program.length - 1] ^= 0x5a;
+        tx.getInput(0).setScriptSig(new Script(program));
+        Block garbage = saveBatchBlockWith(tx);
+
+        TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+        BlockWrap headWrap = blockService.getBlockWrap(tip.getBlockHash(), store);
+        Block beacon = rewardService.createMiningRewardBlock(tip.getBlockHash(), headWrap, headWrap, false, store);
+        assertNotNull(beacon, "beacon under test must be created");
+        RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+        ri.setBlocks(refsOf(garbage.getHash()));
+        beacon.getTransactions().get(0).setData(ri.toByteArray());
+
+        ServiceBaseConfirmation.clearConflictCache();
+        cacheBlockService.evictAllTransactionOutputs();
+        blockSaveService.saveBlock(beacon, store);
+        blockGraph.updateChain(false);
+
+        BlockEvaluation garbageEval = getBlockEvaluation(garbage.getHash(), store);
+        UTXO after = getUTXO(op, store);
+        assertAll(
+                () -> assertFalse(garbageEval.isConfirmed(),
+                        "P5: a transfer with an invalid signature must never be confirmed"),
+                () -> assertFalse(after.isSpent(),
+                        "P5: the garbage-signature spend must not consume the confirmed output"),
+                () -> assertTrue(getBlockEvaluation(genesisUtxo.getBlockHash(), store).isConfirmed(),
+                        "the confirmed chain itself must stay intact"));
+    }
+
+    /**
+     * N1/M4c (2026-11-30 review): an EMPTY signature is not a forgery that the
+     * caller's solidity path will catch — the batch-save producer shortcut
+     * remembers the block as validated. Under the height gate the confirm-time
+     * re-check must reject an unsigned spend exactly like a garbage one.
+     */
+    @Test
+    public void unsignedTransferIsNotConfirmedUnderTheHeightGate() throws Exception {
+        ServiceBaseConfirmation.clearConflictCache();
+        buildConfirmedChain(CHAIN_LENGTH);
+
+        UTXO genesisUtxo = genesisUtxo();
+        PQKey owner = PQKey.fromMLDSA(genesisKeySeed());
+        TransactionOutPoint op = TransactionOutPoint.fromTransactionOutPoint4(networkParameters, 0,
+                genesisUtxo.getBlockHash(), genesisUtxo.getTxHash());
+
+        Transaction tx = buildSpendTx(genesisUtxo, owner);
+        tx.getInput(0).setScriptSig(new Script(new byte[0]));
+        Block unsigned = saveBatchBlockWith(tx);
+
+        TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+        BlockWrap headWrap = blockService.getBlockWrap(tip.getBlockHash(), store);
+        Block beacon = rewardService.createMiningRewardBlock(tip.getBlockHash(), headWrap, headWrap, false, store);
+        assertNotNull(beacon, "beacon under test must be created");
+        RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+        ri.setBlocks(refsOf(unsigned.getHash()));
+        beacon.getTransactions().get(0).setData(ri.toByteArray());
+
+        ServiceBaseConfirmation.clearConflictCache();
+        cacheBlockService.evictAllTransactionOutputs();
+        blockSaveService.saveBlock(beacon, store);
+        blockGraph.updateChain(false);
+
+        BlockEvaluation unsignedEval = getBlockEvaluation(unsigned.getHash(), store);
+        UTXO after = getUTXO(op, store);
+        assertAll(
+                () -> assertFalse(unsignedEval.isConfirmed(),
+                        "an unsigned spend must never be confirmed under the height gate"),
+                () -> assertFalse(after.isSpent(),
+                        "an unsigned spend must not consume a confirmed output"),
+                () -> assertTrue(getBlockEvaluation(genesisUtxo.getBlockHash(), store).isConfirmed(),
+                        "the confirmed chain itself must stay intact"));
     }
 
     private static Set<Sha256Hash> refsOf(Sha256Hash... hashes) {

@@ -46,6 +46,9 @@ x-common-server: &common-server
     # node derives the same funded genesis and stake blocks apply cross-node.
     # The /fundAddresses faucet has been removed.
     BIGT_AI_GENESIS_CSV: /genesis/GenesisOutput.csv
+    # Production genesis-validator seeds (finding 1). Same list on every node;
+    # empty keeps the legacy seedless start.
+    L0_GENESIS_VALIDATORS: "${L0_GENESIS_VALIDATORS:-}"
 
 services:
 
@@ -69,6 +72,7 @@ services:
       L0_CONSENSUS_FIX_ACTIVATION_EPOCH: "0"
       L0_CONSENSUS_FIX_STATE_TRANSITION_EPOCH: "0"
       L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH: "0"
+      L0_CONSENSUS_FIX_ACTIVATION_HEIGHT: "${L0_CONSENSUS_FIX_ACTIVATION_HEIGHT:--1}"
       # 2026-11-29 review gates: default -1 (never) on purpose. Override on a
       # staging run only after the review's gate matrix preconditions are met.
       L0_CONSENSUS_FIX_STRICT_FINALITY_EPOCH: "${L0_CONSENSUS_FIX_STRICT_FINALITY_EPOCH:--1}"

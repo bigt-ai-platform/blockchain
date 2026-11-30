@@ -781,8 +781,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						networkParameters.getEpochForSlot(slotOfBlock(parent)))) {
 					long evalChainlength = net.bigtai.server.service.StakeService.evaluationChainlength(block, store);
 					// Fail closed for a slash recorded before the ledger existed.
+					// Finding 3: only a slash confirmed on THIS parent's branch
+					// may reject the EXIT; a slash on a competing fork does not.
 					slashed = !net.bigtai.server.service.StakeService.hasSlashRecord(pubkey, store)
-							|| net.bigtai.server.service.StakeService.isSlashedAsOf(pubkey, evalChainlength, store);
+							|| net.bigtai.server.service.StakeService.isSlashedOnAncestry(pubkey,
+									parent.getHash(), evalChainlength, store);
 				}
 				if (slashed) {
 					throw new BlockStoreException("EXIT request has no active, exit-eligible deposit");
@@ -1003,7 +1006,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (sd == null) {
 				return false;
 			}
-			return bootstrapProposerOk(store, sd);
+			// 2026-11-30 review finding 1: pass the beacon so the gate-on
+			// predicate reads the beacon's ancestor chain (genesis seeds and the
+			// ancestry-derived set). Passing null made the defer path see only
+			// genesis seeds even when the parent's active set was non-empty.
+			return bootstrapProposerOk(store, sd, -1L, block);
 		} catch (Exception e) {
 			return false;
 		}
@@ -1047,17 +1054,25 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
 			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, sd.getSlot(), block, store);
 			if (active.isEmpty()) {
+				if (emptySetBootstrapAllowed(store, laggedEpoch, sd.getSlot(), block)) {
+					boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block);
+					if (!ok) {
+						logBootstrapFailure(block.getHash(), sd.getSlot(),
+								"proposer signature matches no local deposit");
+					}
+					return ok;
+				}
 				logBootstrapFailure(block.getHash(), sd.getSlot(), "no validator snapshot for epoch " + laggedEpoch);
 				return false;
 			}
-			if (bootstrapWindow(store, laggedEpoch)) {
+			if (bootstrapWindow(store, laggedEpoch, sd.getSlot(), block)) {
 				// No chain-derived snapshot yet (epochs before the first
 				// finalized boundary): electing an expected proposer from the
 				// live local deposit view is node-local and diverges across
 				// nodes — honest beacons get rejected and the mesh forks.
 				// Authenticate against any locally-registered key instead;
 				// slot-election enforcement resumes once snapshots exist.
-				boolean ok = bootstrapProposerOk(store, sd, laggedEpoch);
+				boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block);
 				if (!ok) {
 					logBootstrapFailure(block.getHash(), sd.getSlot(),
 							"proposer signature matches no local deposit");
@@ -1197,13 +1212,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
 			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, sd.getSlot(), block, store);
 			if (active.isEmpty()) {
+				if (emptySetBootstrapAllowed(store, laggedEpoch, sd.getSlot(), block)) {
+					boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block);
+					if (!ok) {
+						logBootstrapFailure(block.getHash(), sd.getSlot(),
+								"proposer signature/attestations match no local deposit");
+					}
+					return ok;
+				}
 				logBootstrapFailure(block.getHash(), sd.getSlot(), "no validator snapshot for epoch " + laggedEpoch);
 				return false;
 			}
-			if (bootstrapWindow(store, laggedEpoch)) {
+			if (bootstrapWindow(store, laggedEpoch, sd.getSlot(), block)) {
 				// Pre-snapshot bootstrap: authenticate against any locally-known
 				// deposit key — see bootstrapProposerOk.
-				boolean ok = bootstrapProposerOk(store, sd, laggedEpoch);
+				boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block);
 				if (!ok) {
 					logBootstrapFailure(block.getHash(), sd.getSlot(),
 							"proposer signature/attestations match no local deposit");
@@ -1339,7 +1362,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 		}
-		if (snap == null) {
+		if (snap == null
+				&& !net.bigtai.server.service.base.L0ConsensusFixGate.electionSnapshotActive(
+						Math.max(0L, sourceEpoch))) {
+			// N3: under G2 the shared `validators_<epoch>` row is not a
+			// fallback for an active epoch. Pre-activation epochs keep it so a
+			// historical replay is byte-identical.
 			snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, store);
 		}
 		// An empty snapshot is treated as missing (matching
@@ -1349,11 +1377,26 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return snap;
 		}
 		try {
-			// Activation-delay aware: the live fallback set only includes
-			// validators active as of the current chain epoch.
-			return store.getActiveStakeDeposits(
-					net.bigtai.server.service.SlotService.currentChainEpoch(store,
-							networkParameters.getSlotsPerEpoch()));
+			// N4: the bootstrap set is the anchor's chain view. Under G2 it is
+			// the beacon's PARENT chain epoch and only deposits whose STAKE block
+			// is on that ancestry (no local confirmation flags, no unconfirmed
+			// fallback). Gate-off keeps the legacy tip-derived read.
+			if (net.bigtai.server.service.base.L0ConsensusFixGate.electionSnapshotEpoch()
+					!= net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE) {
+				if (block == null) {
+					return new java.util.ArrayList<>();
+				}
+				// The beacon being verified is not necessarily persisted yet;
+				// anchor on its stored reward parent exactly as the snapshot
+				// reader and the proposer do.
+				Block anchor = net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store);
+				long fallbackEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
+						networkParameters.getSlotsPerEpoch());
+				return net.bigtai.server.service.SlotService.activeStakeDepositsAtAnchor(fallbackEpoch,
+						anchor, store);
+			}
+			return store.getActiveStakeDeposits(net.bigtai.server.service.SlotService.currentChainEpoch(store,
+					networkParameters.getSlotsPerEpoch()));
 		} catch (Exception e) {
 			return new java.util.ArrayList<>();
 		}
@@ -1379,7 +1422,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * ({"@class":"SolidityState","state":"MissingCalculation"}) and reproduced
 	 * identically on the prod observer node.
 	 */
-	private boolean bootstrapWindow(BlockStoreInterface store, long sourceEpoch) {
+	boolean bootstrapWindow(BlockStoreInterface store, long sourceEpoch, long slot, Block block) {
+		// Gate check BEFORE any chain read: with the shipped default (-1) this
+		// predicate must stay as cheap as the legacy path it replaced.
+		if (L0ConsensusFixGate.bootstrapWindowEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE) {
+			long chainEpoch = block != null
+					? net.bigtai.server.service.SlotService.parentChainEpoch(block, store,
+							networkParameters.getSlotsPerEpoch())
+					: net.bigtai.server.service.SlotService.currentChainEpoch(store,
+							networkParameters.getSlotsPerEpoch());
+			if (L0ConsensusFixGate.bootstrapWindowActive(chainEpoch)) {
+				return !bootstrapWindowClosedOnAncestry(store, sourceEpoch, slot, block, chainEpoch);
+			}
+		}
+		// Legacy path, byte-identical to the pre-gate behaviour: the shared epoch
+		// row and this node's scalar finality marker.
 		java.util.List<StakeRecord> snap = net.bigtai.server.service.SlotService
 				.getValidatorSnapshot(sourceEpoch, store);
 		if (snap == null || snap.isEmpty()) {
@@ -1389,11 +1446,64 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	/**
-	 * True once {@code randao/fsep} names a checkpoint beyond the genesis one,
-	 * i.e. the election seed {@link net.bigtai.server.service.RandaoService#selectionMixForSlot}
-	 * reads was produced by real chain finality instead of node-local state.
-	 * Fail-closed: any unreadable / absent / non-positive value keeps the
-	 * bootstrap window open rather than enforcing a seed we cannot trust.
+	 * Genesis bootstrap: with G5 active the strict election may still run when no
+	 * active validator exists yet (an empty stake table at genesis). The beacon
+	 * is authenticated against the ancestry-derived set and, only when that is
+	 * empty, against validators seeded at genesis, so the first beacon can
+	 * confirm the very STAKE blocks that create the active set. Gate-off keeps
+	 * the legacy hard rejection.
+	 */
+	private boolean emptySetBootstrapAllowed(BlockStoreInterface store, long sourceEpoch, long slot, Block block) {
+		return L0ConsensusFixGate.bootstrapWindowEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE
+				&& bootstrapWindow(store, sourceEpoch, slot, block);
+	}
+
+	/**
+	 * N3 (2026-11-30 review): the bootstrap window is a pure function of the
+	 * beacon's ancestry. Both inputs that used to be node-local are derived from
+	 * that ancestry:
+	 *
+	 * <ul>
+	 * <li>the snapshot must exist on the beacon's own boundary (with G2 active
+	 * the reader never falls back to this node's shared
+	 * {@code validators_<epoch>} row);</li>
+	 * <li>the finalized epoch is derived from the embedded attestations on that
+	 * ancestry ({@link net.bigtai.server.service.CasperService#finalizedEpochOnAncestry}), not from a
+	 * local {@code ckpt_} row or {@code randao/fsep}.</li>
+	 * </ul>
+	 *
+	 * Two nodes with different finality markers, different {@code ckpt_} rows,
+	 * different shared snapshot rows, or different confirmed tips therefore
+	 * reach the same verdict for the same beacon.
+	 */
+	private boolean bootstrapWindowClosedOnAncestry(BlockStoreInterface store, long sourceEpoch, long slot,
+			Block block, long chainEpoch) {
+		if (block == null || slot < 0) {
+			return false;
+		}
+		long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+		Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForSnapshot(block, slot,
+				slotsPerEpoch, store);
+		if (boundary == null) {
+			return false;
+		}
+		java.util.List<StakeRecord> snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(
+				sourceEpoch, boundary, store, slotsPerEpoch);
+		if (snap == null || snap.isEmpty()) {
+			return false;
+		}
+		Block anchor = net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store);
+		long finalizedEpoch = net.bigtai.server.service.SlotService.finalizedEpochNearChainEpoch(anchor, store,
+				slotsPerEpoch, chainEpoch, BOOTSTRAP_FINALITY_LAG_EPOCHS);
+		return finalizedEpoch > 0
+				&& finalizedSeedConvergedOnChain(finalizedEpoch, chainEpoch, BOOTSTRAP_FINALITY_LAG_EPOCHS);
+	}
+
+	/**
+	 * Legacy gate-off predicate: true once {@code randao/fsep} names a checkpoint
+	 * beyond the genesis one. Fail-closed on any unreadable/absent/non-positive
+	 * value. This stays on the local marker and the peer hint on purpose: the
+	 * shipped default must remain byte-identical.
 	 */
 	private boolean finalizedSelectionSeedIsChainFact(BlockStoreInterface store) {
 		long epoch;
@@ -1409,26 +1519,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		if (epoch <= 0) {
 			return false;
-		}
-		// F-05 (2026-11-29 review): once the bootstrap-window gate is active,
-		// convergence is decided from THIS node's own chain state only — the
-		// finalized epoch must be within a bounded number of chain epochs of the
-		// confirmed tip. The legacy path below consults
-		// `getPeerFinalizedChainLength`, which is the MAXIMUM of whatever
-		// requesters advertise, so one peer could hold the lenient election
-		// window open forever. A chain-derived lag bound cannot be moved by a
-		// peer, while a node replaying history (finality parked far behind its
-		// tip) still stays in the window and keeps syncing.
-		// Check the gate BEFORE reading the chain epoch: currentChainEpoch issues
-		// a real getMaxConfirmedReward() query, and this predicate runs for every
-		// validated beacon. With the gate unset (the shipped default) the hot path
-		// must stay cost-identical to the legacy path, not merely behaviour-identical.
-		if (L0ConsensusFixGate.bootstrapWindowEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE) {
-			long chainEpoch = net.bigtai.server.service.SlotService.currentChainEpoch(store,
-					networkParameters.getSlotsPerEpoch());
-			if (L0ConsensusFixGate.bootstrapWindowActive(chainEpoch)) {
-				return finalizedSeedConvergedOnChain(epoch, chainEpoch, BOOTSTRAP_FINALITY_LAG_EPOCHS);
-			}
 		}
 		// Finality must have CONVERGED with the mesh, not merely exist. The seed
 		// selectionMixForSlot returns is THIS node's latest finalized checkpoint
@@ -1527,10 +1617,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * {@code ServiceVerifyReward.processConfirmedPosState}) so the bootstrap
 	 * window ends and strict election takes over.
 	 */
-	private boolean bootstrapProposerOk(BlockStoreInterface store, net.bigtai.core.SlotData sd) {
-		return bootstrapProposerOk(store, sd, -1L);
-	}
-
 	/**
 	 * C3: the bootstrap window authenticates against the ACTIVE set at
 	 * {@code sourceEpoch} when the election epoch is active, not against every
@@ -1544,10 +1630,38 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * chain with no authentication at all.
 	 */
 	private boolean bootstrapProposerOk(BlockStoreInterface store, net.bigtai.core.SlotData sd,
-			long sourceEpoch) {
+			long sourceEpoch, Block block) {
 		try {
 			java.util.List<net.bigtai.core.StakeRecord> eligible;
-			if (sourceEpoch >= 0 && L0ConsensusFixGate.activeEpoch(sourceEpoch)) {
+			if (L0ConsensusFixGate.bootstrapWindowEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE) {
+				// N4 (2026-11-30 review): under the gate the empty-set/genesis
+				// authentication is a chain fact. The eligible set is the
+				// beacon's ancestry-derived active set (the same helper the
+				// election fallback uses); if that is empty, only validators
+				// SEEDED AT GENESIS (a record with no STAKE block) may author the
+				// beacon. It never reads getActiveStakeDeposits' unconfirmed
+				// fallback or the unfiltered getAllStakeDeposits set (which
+				// includes slashed keys and deposits this node merely gossiped).
+				Block anchor = block != null
+						? net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store)
+						: null;
+				long eligibilityEpoch = sourceEpoch;
+				if (anchor != null && eligibilityEpoch < 0) {
+					// Slots in the first two epochs have no lagged source epoch.
+					// Authenticate against the active set at the beacon's own
+					// chain position, the same anchor the election fallback used.
+					eligibilityEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
+							networkParameters.getSlotsPerEpoch());
+				}
+				eligible = anchor != null
+						? net.bigtai.server.service.SlotService.activeStakeDepositsAtAnchor(eligibilityEpoch,
+								anchor, store)
+						: new java.util.ArrayList<>();
+				if (eligible == null || eligible.isEmpty()) {
+					eligible = genesisSeedDeposits(store);
+					BOOTSTRAP_ACTIVE_SET_EMPTY.incrementAndGet();
+				}
+			} else if (sourceEpoch >= 0 && L0ConsensusFixGate.activeEpoch(sourceEpoch)) {
 				eligible = store.getActiveStakeDeposits(sourceEpoch);
 				if (eligible == null || eligible.isEmpty()) {
 					eligible = store.getAllStakeDeposits();
@@ -1576,6 +1690,50 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		} catch (Exception e) {
 			return false;
 		}
+	}
+
+	/**
+	 * N4: the validators seeded at genesis. A genesis seed is a stake record
+	 * with no STAKE block to confirm; it is part of the chain's configuration,
+	 * not a block this node happened to gossip. Filtering the full table to
+	 * exactly those rows keeps the bootstrap authentication independent of this
+	 * node's unconfirmed-deposit view.
+	 *
+	 * <p>2026-11-30 review finding 1: a seed that has submitted its first real
+	 * STAKE is no longer a no-block row, but its genesis membership is
+	 * configuration, not the row's current hash. Include every configured seed,
+	 * at its configured amount, so a replaced seed can still authenticate a
+	 * bootstrap beacon on an anchor that predates the re-stake.
+	 */
+	private static java.util.List<net.bigtai.core.StakeRecord> genesisSeedDeposits(BlockStoreInterface store)
+			throws Exception {
+		java.util.List<net.bigtai.core.StakeRecord> seeds = new java.util.ArrayList<>();
+		java.util.Set<String> seen = new java.util.HashSet<>();
+		for (net.bigtai.core.StakeRecord r : store.getAllStakeDeposits()) {
+			if (r != null && r.getBlockHash() == null && !r.isRefundLock()) {
+				seeds.add(r);
+				if (r.getPubkey() != null) {
+					seen.add(net.bigtai.core.Utils.HEX.encode(r.getPubkey()));
+				}
+			}
+		}
+		for (net.bigtai.store.GenesisValidatorSeeds.Seed seed
+				: net.bigtai.store.GenesisValidatorSeeds.configured()) {
+			String key = net.bigtai.core.Utils.HEX.encode(seed.pubkey);
+			if (seen.contains(key)) {
+				continue;
+			}
+			// Only a seed that still has a row is a live bootstrap identity. A
+			// missing row may have been withdrawn or slashed away; do not
+			// resurrect it from configuration.
+			net.bigtai.core.StakeRecord r = store.getStakeDeposit(seed.pubkey);
+			if (r == null) {
+				continue;
+			}
+			r.setAmount(seed.amount);
+			seeds.add(r);
+		}
+		return seeds;
 	}
 
 	private static final java.util.concurrent.atomic.AtomicLong BOOTSTRAP_ACCEPTANCES =
@@ -2549,6 +2707,79 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * @return SolidityState
 	 * @throws BlockStoreException
 	 */
+	/**
+	 * N1/M4b (2026-11-30 review): transaction-signature-only check for a
+	 * referenced block at CONFIRM time, behind the P1–P5 height gate.
+	 *
+	 * <p>Batch saves take the producer shortcut in
+	 * {@link #checkFullTransactionalSolidity} and are memorized as validated, so
+	 * a gossiped TRANSFER with a garbage signature can otherwise be confirmed
+	 * without ever running the script check. This method verifies only the input
+	 * scripts against the UTXOs they name: it deliberately does not re-run the
+	 * conflict/fee/order rules, which are order-sensitive at confirm and are
+	 * handled elsewhere (P1–P3).
+	 *
+	 * <p>Fail-open when an input UTXO is not locally known: that is a
+	 * predecessor/availability problem for the existing gates, not evidence of a
+	 * forged signature.
+	 */
+	public boolean transactionSignaturesValid(Block block, BlockStoreInterface store) {
+		if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+			return true;
+		}
+		List<net.bigtai.core.TransactionOutPoint> inputs = new ArrayList<>();
+		for (Transaction tx : block.getTransactions()) {
+			if (tx.isCoinBase()) {
+				continue;
+			}
+			for (TransactionInput in : tx.getInputs()) {
+				inputs.add(in.getOutpoint());
+			}
+		}
+		if (inputs.isEmpty() || store == null) {
+			return true;
+		}
+		Map<net.bigtai.core.TransactionOutPoint, UTXO> utxos;
+		try {
+			utxos = store.getTransactionOutputs(inputs);
+		} catch (Exception e) {
+			return true;
+		}
+		java.util.Set<VerifyFlag> verifyFlags = networkParameters.getTransactionVerificationFlags();
+		for (Transaction tx : block.getTransactions()) {
+			if (tx.isCoinBase()) {
+				continue;
+			}
+			for (int index = 0; index < tx.getInputs().size(); index++) {
+				TransactionInput in = tx.getInputs().get(index);
+				UTXO prev = utxos == null ? null : utxos.get(in.getOutpoint());
+				if (prev == null || prev.getScript() == null) {
+					continue;
+				}
+				Script scriptSig = in.getScriptSig();
+				if (scriptSig == null || scriptSig.getProgram() == null
+						|| scriptSig.getProgram().length == 0) {
+					// N1/M4c (2026-11-30 review): an unsigned spend is invalid,
+					// not "handled elsewhere". The batch-save producer shortcut
+					// never runs the script check, so an empty scriptSig used to
+					// bypass this confirm-time re-check entirely: a gossiped
+					// transfer with NO signature at all would be confirmed.
+					logger.debug("transaction signature check failed for {} input {}: empty scriptSig",
+							block.getHashAsString(), index);
+					return false;
+				}
+				try {
+					scriptSig.correctlySpends(tx, index, prev.getScript(), verifyFlags);
+				} catch (Exception e) {
+					logger.debug("transaction signature check failed for {} input {}: {}",
+							block.getHashAsString(), index, e.getMessage());
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
 	public SolidityState checkSolidity(Block block, boolean throwExceptions, BlockStoreInterface store)
 			throws BlockStoreException {
 		return checkSolidity(block, throwExceptions, store, true);

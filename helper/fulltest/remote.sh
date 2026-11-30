@@ -370,7 +370,13 @@ echo "L0 genesis wallet pubkey: ${L0_GENESIS_PUBKEY:0:24}... (${#L0_GENESIS_PUBK
 echo "Bridge vault pubkey: ${VAULT_PUBKEY:0:24}... (${#VAULT_PUBKEY} hex)"
 echo "L1 issuance pubkey: ${ISSUANCE_PUBKEY:0:24}... (${#ISSUANCE_PUBKEY} hex)"
 
-L0_POS_ARGS="-Dpos.validatorKey=$L0_VALIDATOR_KEY $POS_ARGS -Dpos.dutyEnabled=true"
+# Finding 1: a fresh chain has no elected proposer for its first beacon, and the
+# first beacon is what confirms the first STAKE blocks. Configure the node's own
+# validator as a genesis seed so the create path can bootstrap it. Override with
+# an explicit <pubkey>:<amountRaw>[,<pubkey>:<amountRaw>] list when the mesh has
+# more than one bootstrap validator.
+L0_GENESIS_VALIDATORS="${L0_GENESIS_VALIDATORS:-${L0_VALIDATOR_PUBKEY}:32000000000}"
+L0_POS_ARGS="-Dpos.validatorKey=$L0_VALIDATOR_KEY $POS_ARGS -Dpos.dutyEnabled=true -Dl0.genesis.validators=$L0_GENESIS_VALIDATORS"
 # Mint the init wallets (genesis/yuan/validator/miner) inside the L0 genesis
 # block — the wallets then start with real, confirmed chain state.
 L0_GENESIS_CSV_ARGS=""

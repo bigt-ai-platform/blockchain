@@ -272,6 +272,131 @@ public class SlotService {
     }
 
     /**
+     * Chain epoch at a block already on the branch (the election anchor itself).
+     *
+     * <p>N3/N4 (2026-11-30 review): a consensus decision must not read this
+     * node's confirmed tip. Two nodes at different tips, or a node replaying
+     * history, must judge the same block the same way. The reward row is the
+     * chain-derived position; the block's own {@link RewardInfo} is the
+     * fallback when the row is not materialised (cold start/genesis).
+     */
+    public static long chainEpochOfAnchor(Block anchor, BlockStoreInterface store, long slotsPerEpoch) {
+        if (anchor != null && store != null && slotsPerEpoch > 0) {
+            try {
+                long chainlength = store.getRewardChainLength(anchor.getHash());
+                if (chainlength >= 0) {
+                    return chainlength / slotsPerEpoch;
+                }
+            } catch (Exception e) {
+                // fall through to the block's own reward data
+            }
+            long declared = rewardChainlengthOf(anchor);
+            if (declared >= 0) {
+                return declared / slotsPerEpoch;
+            }
+        }
+        return currentChainEpoch(store, slotsPerEpoch);
+    }
+
+    /**
+     * Chain epoch of a block's reward parent. Validity of a block is a function
+     * of its parent state, so a verifier must use this rather than its own tip.
+     */
+    public static long parentChainEpoch(Block block, BlockStoreInterface store, long slotsPerEpoch) {
+        if (block == null || store == null || slotsPerEpoch <= 0) {
+            return currentChainEpoch(store, slotsPerEpoch);
+        }
+        Block parent = rewardParent(block, store);
+        if (parent != null) {
+            if (parent.getHeight() == 0) {
+                return 0;
+            }
+            return chainEpochOfAnchor(parent, store, slotsPerEpoch);
+        }
+        return currentChainEpoch(store, slotsPerEpoch);
+    }
+
+    /**
+     * The nearest STORED block on {@code block}'s reward ancestry: its reward
+     * parent, or {@code block} itself when the parent is unavailable. A block
+     * being validated is not necessarily persisted yet, so chain-derived
+     * predicates (finality/snapshots) must anchor on the parent state.
+     */
+    public static Block storedAncestryAnchor(Block block, BlockStoreInterface store) {
+        Block parent = rewardParent(block, store);
+        return parent != null ? parent : block;
+    }
+
+    private static Block rewardParent(Block block, BlockStoreInterface store) {        if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return null;
+        }
+        try {
+            RewardInfo ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+            Sha256Hash prev = ri == null ? null : ri.getPrevRewardHash();
+            return prev == null ? null : store.get(prev);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static long rewardChainlengthOf(Block block) {
+        if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return -1L;
+        }
+        try {
+            RewardInfo ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+            return ri == null ? -1L : ri.getChainlength();
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
+    /**
+     * N4 (2026-11-30 review): the bootstrap election set as a function of the
+     * chain the election anchor descends from.
+     *
+     * <p>An empty snapshot used to fall back to {@code getActiveStakeDeposits},
+     * which filters on this node's {@code blocks.confirmed} flags and then drops
+     * the confirmation filter entirely when that leaves the set empty. At
+     * genesis every snapshot is empty, so that node-local query picked the first
+     * proposers. This read instead includes only deposits whose STAKE block was
+     * confirmed by a beacon on the anchor's reward ancestry — on its prev chain
+     * or in its {@code RewardInfo.blocks} — or whose record is a genesis seed
+     * (no block), with no unconfirmed fallback. Two nodes holding the same anchor
+     * therefore see the same set regardless of their own tips or confirmation
+     * progress.
+     */
+    public static List<StakeRecord> activeStakeDepositsAtAnchor(long epoch, Block anchor,
+            BlockStoreInterface store) throws BlockStoreException {
+        if (anchor == null || store == null) {
+            return new java.util.ArrayList<>();
+        }
+        return store.getActiveStakeDepositsOnAncestry(epoch, anchor.getHash());
+    }
+
+    /**
+     * N3 (2026-11-30 review): the highest FINALIZED checkpoint epoch at or near
+     * {@code chainEpoch} that is a pure function of {@code beacon}'s reward
+     * ancestry.
+     *
+     * <p>This used to read the persisted {@code casper/ckpt_<epoch>} rows, but
+     * those rows are written only when THIS node counted enough votes to
+     * finalize. Two nodes that had seen different attestation subsets therefore
+     * disagreed about the same beacon. Finality is now derived from the
+     * embedded attestations carried by the beacon's own ancestry — see
+     * {@link CasperService#finalizedEpochOnAncestry}. No {@code ckpt_} row and
+     * no {@code randao/fsep} marker is consulted.
+     *
+     * @return the finalized epoch within the lag window, or {@code -1} when
+     *         there is none (the caller must keep the bootstrap window open)
+     */
+    public static long finalizedEpochNearChainEpoch(Block beacon, BlockStoreInterface store,
+            long slotsPerEpoch, long chainEpoch, long maxLagEpochs) {
+        return CasperService.finalizedEpochOnAncestry(beacon, store, slotsPerEpoch, chainEpoch,
+                maxLagEpochs);
+    }
+
+    /**
      * Chain-derived epoch for an absolute wall-clock time (genesis-aligned).
      * Uses the CONFIGURED slot interval ({@code pos.slotIntervalMs}) so it stays
      * consistent with {@link #getCurrentSlot()}: when the interval is shorter
@@ -377,8 +502,9 @@ public class SlotService {
             long slotsPerEpoch) throws Exception {
         long sourceEpoch = slot / slotsPerEpoch - 2;
         List<StakeRecord> validators = null;
+        Block resolved = null;
         if (L0ConsensusFixGate.electionSnapshotEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE) {
-            Block resolved = ancestryAnchor != null ? ancestryAnchor.get() : null;
+            resolved = ancestryAnchor != null ? ancestryAnchor.get() : null;
             if (resolved != null) {
                 // Resolve the boundary first and decide on the CONSUMER chain epoch,
                 // never on this node's current tip: at the activation boundary the
@@ -393,7 +519,12 @@ public class SlotService {
                 }
             }
         }
-        if (validators == null) {
+        if (validators == null
+                && !L0ConsensusFixGate.electionSnapshotActive(Math.max(0L, sourceEpoch))) {
+            // G2-active epochs never read the shared `validators_<epoch>` row
+            // (N3): it is this node's local write and may hold a losing
+            // branch's set. Pre-activation epochs keep the legacy read so a
+            // replay of history is unchanged.
             validators = getValidatorSnapshot(sourceEpoch, store);
         }
         // An EMPTY snapshot is treated as missing: freezing an empty set would
@@ -401,9 +532,20 @@ public class SlotService {
         // are only written by confirming beacons, the chain could never recover.
         if (validators == null || validators.isEmpty()) {
             // Bootstrap fallback: the LIVE set of validators active as of the
-            // current chain epoch (activation-delay aware), so a not-yet-active
-            // deposit can never be selected as proposer.
-            validators = store.getActiveStakeDeposits(currentChainEpoch(store, slotsPerEpoch));
+            // election anchor's CHAIN epoch (activation-delay aware), so a
+            // not-yet-active deposit can never be selected as proposer. Under
+            // G2 the anchor is the block being extended, never this node's own
+            // confirmed tip (N4): two nodes at different tips must fall back to
+            // the same set. Gate-off keeps the legacy tip-derived query.
+            if (L0ConsensusFixGate.electionSnapshotEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE) {
+                long fallbackEpoch = chainEpochOfAnchor(resolved, store, slotsPerEpoch);
+                // Chain-only bootstrap set: no local confirmation flags and no
+                // unconfirmed fallback. With no anchor there is no chain fact to
+                // read, so the caller sees an empty set (bootstrap handles it).
+                validators = activeStakeDepositsAtAnchor(fallbackEpoch, resolved, store);
+            } else {
+                validators = store.getActiveStakeDeposits(currentChainEpoch(store, slotsPerEpoch));
+            }
         }
         return validators;
     }
@@ -683,7 +825,13 @@ public class SlotService {
         // G2 reader consumes; deriving it with the legacy wall epoch would
         // bypass the activation delay exactly once per activation.
         if (chainScopedSnapshot(boundaryChainEpoch)) {
-            List<StakeRecord> active = store.getActiveStakeDeposits(boundaryChainEpoch);
+            // N4: freeze the set from the boundary beacon's own ancestry, never
+            // from this node's confirmed-tip flags (and with no unconfirmed
+            // fallback). A node that has confirmed fewer sibling blocks must not
+            // freeze a smaller set for the same boundary.
+            List<StakeRecord> active = boundaryBeacon != null
+                    ? store.getActiveStakeDepositsOnAncestry(boundaryChainEpoch, boundaryBeacon)
+                    : store.getActiveStakeDeposits(boundaryChainEpoch);
             // Never freeze an EMPTY set: with no fallback the epoch two epochs
             // later would have no proposer for any slot, no beacons would
             // confirm, no new snapshot would be written — an unrecoverable halt.
@@ -807,6 +955,29 @@ public class SlotService {
      */
     public static List<StakeRecord> getValidatorSnapshot(long epoch, Sha256Hash boundary,
             BlockStoreInterface store, long slotsPerEpoch) {
+        boolean gate = L0ConsensusFixGate.electionSnapshotEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE;
+        if (gate) {
+            // N3 (2026-11-30 review): with G2 active the shared
+            // `validators_<epoch>` row is never a fallback. It is a node-local
+            // write with an ambiguous derivation (and can hold a losing
+            // branch's set), so including it made the same beacon's snapshot
+            // depend on this node's local confirmation progress. An absent
+            // boundary or an underivable/empty boundary set is an empty chain
+            // fact; callers fall back to the ancestry-derived live set.
+            if (epoch < 0 || boundary == null) {
+                return new java.util.ArrayList<>();
+            }
+            try {
+                byte[] raw = store.getPosState("posvalidators", boundarySnapshotKey(epoch, boundary));
+                if (raw != null) {
+                    return decodeSnapshot(raw);
+                }
+                List<StakeRecord> derived = deriveBoundarySnapshot(epoch, boundary, store, slotsPerEpoch);
+                return derived != null ? derived : new java.util.ArrayList<>();
+            } catch (Exception e) {
+                return new java.util.ArrayList<>();
+            }
+        }
         if (epoch < 0 || boundary == null) {
             return getValidatorSnapshot(epoch, store);
         }
@@ -814,12 +985,6 @@ public class SlotService {
             byte[] raw = store.getPosState("posvalidators", boundarySnapshotKey(epoch, boundary));
             if (raw != null) {
                 return decodeSnapshot(raw);
-            }
-            if (L0ConsensusFixGate.electionSnapshotEpoch() != L0ConsensusFixGate.NEVER_ACTIVATE) {
-                List<StakeRecord> derived = deriveBoundarySnapshot(epoch, boundary, store, slotsPerEpoch);
-                if (derived != null) {
-                    return derived;
-                }
             }
         } catch (Exception e) {
             // fall through to the epoch row
@@ -847,7 +1012,11 @@ public class SlotService {
                 return null;
             }
             long boundaryChainEpoch = ri.getChainlength() / slotsPerEpoch;
-            List<StakeRecord> active = store.getActiveStakeDeposits(boundaryChainEpoch);
+            // N4: the derived set is the anchor's chain view, not this node's
+            // confirmed-tip view. getActiveStakeDeposits would exclude deposits
+            // whose STAKE block this node has not marked confirmed yet and then
+            // fall back to the unconfirmed rows when the filter empties the set.
+            List<StakeRecord> active = activeStakeDepositsAtAnchor(boundaryChainEpoch, beacon, store);
             if (active == null || active.isEmpty()) {
                 return null;
             }

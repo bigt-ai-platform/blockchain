@@ -258,6 +258,166 @@ public class StakeService {
         return depositEpoch + MAX_SEED_LOOKAHEAD + 1;
     }
 
+    /**
+     * True when {@code record} is a configured genesis bootstrap identity: it
+     * has no STAKE block to confirm but carries the synthetic marker transaction
+     * hash written by {@link net.bigtai.store.GenesisValidatorSeeds}. A legacy
+     * off-chain base deposit has neither.
+     */
+    public static boolean isGenesisSeed(StakeRecord record) {
+        return record != null && record.getBlockHash() == null && record.getTxHash() != null;
+    }
+
+    /**
+     * pos_state service recording that a genesis seed was replaced by its first
+     * real STAKE block. The marker is keyed by that STAKE block hash and holds
+     * the seed amount. It keeps the bootstrap identity's activation at epoch 0
+     * (review finding 1) and lets an unwind restore the seed row exactly.
+     */
+    public static final String SEED_REPLACEMENT_SERVICE = "genseed";
+    private static final String SEED_REPLACEMENT_PUBKEY_PREFIX = "p_";
+
+    /** Remember that {@code stakeBlock} replaced the seed for {@code pubkey}. */
+    public static void recordSeedReplacement(Block stakeBlock, byte[] pubkey, BigInteger seedAmount,
+            BlockStoreInterface store) {
+        if (stakeBlock == null || pubkey == null || seedAmount == null || store == null) {
+            return;
+        }
+        try {
+            byte[] blockValue = seedAmount.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            store.savePosState(SEED_REPLACEMENT_SERVICE, stakeBlock.getHash().toString(), blockValue);
+            // Also key by validator so a top-up that is reverted after the
+            // replacing block is already gone can still restore the seed.
+            store.savePosState(SEED_REPLACEMENT_SERVICE,
+                    SEED_REPLACEMENT_PUBKEY_PREFIX + Utils.HEX.encode(pubkey),
+                    (seedAmount + "|" + stakeBlock.getHash()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.warn("Could not record genesis-seed replacement for {}: {}",
+                    stakeBlock.getHashAsString(), e.getMessage());
+        }
+    }
+
+    /** True when this STAKE block replaced a genesis seed. */
+    public static boolean isSeedReplacement(Sha256Hash stakeBlockHash, BlockStoreInterface store) {
+        if (stakeBlockHash == null || store == null) {
+            return false;
+        }
+        try {
+            return store.getPosState(SEED_REPLACEMENT_SERVICE, stakeBlockHash.toString()) != null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** The seed amount recorded for a replacing STAKE block, or {@code null}. */
+    public static BigInteger seedReplacementAmount(Sha256Hash stakeBlockHash, BlockStoreInterface store) {
+        if (stakeBlockHash == null || store == null) {
+            return null;
+        }
+        try {
+            byte[] value = store.getPosState(SEED_REPLACEMENT_SERVICE, stakeBlockHash.toString());
+            return value == null ? null : parseSeedReplacementAmount(value);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The seed amount recorded for a validator whose seed was replaced, or {@code null}. */
+    public static BigInteger seedReplacementAmountForPubkey(byte[] pubkey, BlockStoreInterface store) {
+        if (pubkey == null || store == null) {
+            return null;
+        }
+        try {
+            byte[] value = store.getPosState(SEED_REPLACEMENT_SERVICE,
+                    SEED_REPLACEMENT_PUBKEY_PREFIX + Utils.HEX.encode(pubkey));
+            return value == null ? null : parseSeedReplacementAmount(value);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static BigInteger parseSeedReplacementAmount(byte[] value) {
+        String text = new String(value, java.nio.charset.StandardCharsets.UTF_8).trim();
+        int sep = text.indexOf('|');
+        if (sep >= 0) {
+            text = text.substring(0, sep);
+        }
+        return new BigInteger(text);
+    }
+
+    private static Sha256Hash seedReplacementBlockForPubkey(byte[] pubkey, BlockStoreInterface store) {
+        if (pubkey == null || store == null) {
+            return null;
+        }
+        try {
+            byte[] value = store.getPosState(SEED_REPLACEMENT_SERVICE,
+                    SEED_REPLACEMENT_PUBKEY_PREFIX + Utils.HEX.encode(pubkey));
+            if (value == null) {
+                return null;
+            }
+            String text = new String(value, java.nio.charset.StandardCharsets.UTF_8).trim();
+            int sep = text.indexOf('|');
+            return sep < 0 ? null : Sha256Hash.wrap(text.substring(sep + 1));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Drop the marker once the replacing STAKE block (or its seed) is gone. */
+    public static void clearSeedReplacement(Sha256Hash stakeBlockHash, BlockStoreInterface store) {
+        clearSeedReplacement(stakeBlockHash, null, store);
+    }
+
+    private static void clearSeedReplacement(Sha256Hash stakeBlockHash, byte[] pubkey,
+            BlockStoreInterface store) {
+        if (store == null) {
+            return;
+        }
+        try {
+            if (stakeBlockHash != null) {
+                store.deletePosState(SEED_REPLACEMENT_SERVICE, stakeBlockHash.toString());
+            }
+            if (pubkey != null) {
+                store.deletePosState(SEED_REPLACEMENT_SERVICE,
+                        SEED_REPLACEMENT_PUBKEY_PREFIX + Utils.HEX.encode(pubkey));
+            }
+        } catch (Exception e) {
+            log.debug("Could not clear genesis-seed replacement {}: {}", stakeBlockHash, e.getMessage());
+        }
+    }
+
+    /**
+     * Restore the configured genesis seed row after its first STAKE block was
+     * reorged away. Returns false when the block was not a seed replacement.
+     */
+    private static boolean restoreSeedReplacement(Block stakeBlock, StakeRecord replaced,
+            BlockStoreInterface store) throws Exception {
+        if (stakeBlock == null || replaced == null) {
+            return false;
+        }
+        byte[] pubkey = replaced.getPubkey();
+        BigInteger seedAmount = seedReplacementAmount(stakeBlock.getHash(), store);
+        Sha256Hash replacingBlock = stakeBlock.getHash();
+        if (seedAmount == null) {
+            seedAmount = seedReplacementAmountForPubkey(pubkey, store);
+            replacingBlock = seedReplacementBlockForPubkey(pubkey, store);
+        }
+        if (seedAmount == null) {
+            return false;
+        }
+        store.updateStakeDepositAmount(pubkey, seedAmount.longValue(), null,
+                net.bigtai.store.GenesisValidatorSeeds.seedMarker(pubkey), 0L);
+        store.clearStakeSlashing(pubkey);
+        store.clearStakeExit(pubkey);
+        clearSeedReplacement(stakeBlock.getHash(), pubkey, store);
+        if (replacingBlock != null) {
+            clearSeedReplacement(replacingBlock, pubkey, store);
+        }
+        log.info("Reorg: restored genesis validator seed for pubkey={} (block {})",
+                Utils.HEX.encode(pubkey), stakeBlock.getHashAsString());
+        return true;
+    }
+
     /** Capped effective balance for a stake amount (bounded influence). */
     public static BigInteger effectiveBalance(BigInteger amount) {
         if (amount == null || amount.signum() <= 0)
@@ -432,7 +592,16 @@ public class StakeService {
             // original deposit, so the original output stays guarded. Re-applying
             // this block is a no-op because the bond row already exists.
             if (newBond) {
-                applyBondToAggregate(pubkey, creds, amount.getValue(), block, tx, activatedEpoch, existing, store);
+                // Finding 1: a seed that re-stakes in epoch >= 1 keeps the
+                // bootstrap activation epoch 0. Using the STAKE block's own
+                // (later) position would remove the validator for
+                // MAX_SEED_LOOKAHEAD+1 epochs and, if every seed did it, leave
+                // the chain with no proposer at all.
+                long seedActivation = isGenesisSeed(existing) ? 0L : activatedEpoch;
+                if (isGenesisSeed(existing)) {
+                    recordSeedReplacement(block, pubkey, existing.getAmount(), store);
+                }
+                applyBondToAggregate(pubkey, creds, amount.getValue(), block, tx, seedActivation, existing, store);
             }
         } else if (existing != null && existing.getBlockHash() != null
                 && existing.getBlockHash().equals(block.getHash())) {
@@ -445,6 +614,20 @@ public class StakeService {
             log.info("Re-applied stake deposit for pubkey={} amount={} block={}",
                     Utils.HEX.encode(pubkey), amount, block.getHashAsString());
         } else if (existing != null) {
+            if (isGenesisSeed(existing)) {
+                // The seed's amount is configuration, not bonded value. The
+                // first real STAKE replaces it (see applyBondToAggregate) and
+                // KEEPS activation 0 (finding 1): a seed re-staking after epoch
+                // 0 must remain a proposer, otherwise a mesh whose only
+                // bootstrap validator re-stakes has no election set at all.
+                recordSeedReplacement(block, pubkey, existing.getAmount(), store);
+                store.updateStakeDepositAmount(pubkey, amount.getValue().longValue(),
+                        block.getHash(), tx.getHash(), 0L);
+                log.info("Genesis validator seed replaced by its first STAKE block: pubkey={} amount={}",
+                        Utils.HEX.encode(pubkey), amount);
+                lockBondedOutput(block, tx, outputIndex, store);
+                return;
+            }
             // Top-up: accumulate onto the existing deposit. The activation epoch
             // is fixed by the FIRST deposit (validator joins then); recomputing
             // it from the top-up block's own chain position would push it into
@@ -498,6 +681,17 @@ public class StakeService {
                     Utils.HEX.encode(pubkey), bondAmount, block.getHashAsString());
             return;
         }
+        if (isGenesisSeed(existing)) {
+            // A configured genesis bootstrap identity carries no bonded output.
+            // The first real STAKE for that key REPLACES it: the seed is an
+            // authentication identity, not phantom voting weight, so its amount
+            // must not be added to the real bond.
+            store.updateStakeDepositAmount(pubkey, bondAmount.longValue(), block.getHash(), tx.getHash(),
+                    activatedEpoch);
+            log.info("Genesis validator seed replaced by its first STAKE block: pubkey={} amount={}",
+                    Utils.HEX.encode(pubkey), bondAmount);
+            return;
+        }
         BigInteger amount = existing.getAmount().add(bondAmount);
         // A released row (activated < 0: its last bond was reverted) re-activates
         // from THIS deposit's position; an active one keeps its activation.
@@ -515,6 +709,198 @@ public class StakeService {
         store.updateStakeDepositAmount(pubkey, amount.longValue(), identityBlock, identityTx, activation);
         log.info("Stake top-up (bond set) for pubkey={}: now {} (block {})",
                 Utils.HEX.encode(pubkey), amount, block.getHashAsString());
+    }
+
+    /**
+     * pos_state service recording the REWARD CHAINLENGTH at which each STAKE
+     * block was confirmed (the chainlength of the beacon whose {@code
+     * RewardInfo.blocks} first referenced it).
+     *
+     * <p>
+     * 2026-11-30 review finding 3: the bounded ancestry walk used to guess
+     * "settled" from a DAG {@code getHeight()} comparison. That counted a STAKE
+     * block that was never confirmed on this branch (an orphan or a rejected
+     * sibling) as an active validator. This ledger is a positive chain fact:
+     * the block was confirmed at a reward position, so the ancestry reader can
+     * include it when its anchor is at or beyond that position without walking
+     * every old beacon.
+     */
+    public static final String STAKE_CONFIRMATION_SERVICE = "stakeconf";
+
+    /**
+     * Record the confirming reward chainlength of {@code stakeBlock} (earliest
+     * wins) together with the beacon that confirmed it.
+     *
+     * <p>Finding 3 (2026-11-30 review): a single position per STAKE block is not
+     * enough. The same block can be confirmed on one branch and not another, so
+     * a reader judging a beacon on a competing fork must not count a
+     * confirmation whose beacon is not an ancestor of that beacon. The key is
+     * therefore {@code <stakeBlockHash>:<confirmingBeaconHash>}; a null
+     * confirming beacon writes the legacy key for old callers.
+     */
+    public static void recordStakeConfirmation(Block stakeBlock, Block confirmingBeacon,
+            long confirmingChainlength, BlockStoreInterface store) {
+        if (stakeBlock == null || confirmingChainlength < 0 || store == null) {
+            return;
+        }
+        try {
+            String key = confirmingBeacon == null
+                    ? stakeBlock.getHash().toString()
+                    : stakeBlock.getHash().toString() + ":" + confirmingBeacon.getHash().toString();
+            byte[] existing = store.getPosState(STAKE_CONFIRMATION_SERVICE, key);
+            if (existing != null) {
+                long prev = Long.parseLong(new String(existing, java.nio.charset.StandardCharsets.UTF_8).trim());
+                if (prev <= confirmingChainlength) {
+                    return;
+                }
+            }
+            store.savePosState(STAKE_CONFIRMATION_SERVICE, key,
+                    Long.toString(confirmingChainlength).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.debug("stake confirmation ledger write failed for {}: {}",
+                    stakeBlock.getHashAsString(), e.getMessage());
+        }
+    }
+
+    /** Legacy single-key variant (used by tests and pre-branch callers). */
+    public static void recordStakeConfirmation(Block stakeBlock, long confirmingChainlength,
+            BlockStoreInterface store) {
+        recordStakeConfirmation(stakeBlock, null, confirmingChainlength, store);
+    }
+
+    /**
+     * Remove a confirmation position. A null beacon removes only the legacy
+     * key; {@link #clearStakeConfirmationsForBeacon} removes the branch keys of
+     * one unconfirmed beacon without touching another branch's confirmation.
+     */
+    public static void clearStakeConfirmation(Sha256Hash stakeBlockHash, BlockStoreInterface store) {
+        if (stakeBlockHash == null || store == null) {
+            return;
+        }
+        try {
+            store.deletePosState(STAKE_CONFIRMATION_SERVICE, stakeBlockHash.toString());
+        } catch (Exception e) {
+            log.debug("stake confirmation ledger delete failed for {}: {}",
+                    stakeBlockHash, e.getMessage());
+        }
+    }
+
+    /** Drop every STAKE-confirmation branch record written by {@code beaconHash}. */
+    public static void clearStakeConfirmationsForBeacon(Sha256Hash beaconHash, BlockStoreInterface store) {
+        if (beaconHash == null || store == null) {
+            return;
+        }
+        try {
+            String suffix = ":" + beaconHash.toString();
+            for (String key : store.getPosStateKeysByServicePrefix(STAKE_CONFIRMATION_SERVICE, "")) {
+                if (key.endsWith(suffix)) {
+                    store.deletePosState(STAKE_CONFIRMATION_SERVICE, key);
+                }
+            }
+        } catch (Exception e) {
+            log.debug("stake confirmation ledger delete failed for beacon {}: {}",
+                    beaconHash, e.getMessage());
+        }
+    }
+
+    /**
+     * True when the STAKE block was confirmed on the branch rooted at
+     * {@code anchorHash}. A branch record is accepted only when its confirming
+     * beacon is an ancestor of the anchor; the legacy single-key row is used
+     * only when no branch record exists at all (an upgraded store).
+     */
+    public static boolean stakeConfirmedOnAncestry(Sha256Hash stakeBlockHash, Sha256Hash anchorHash,
+            long anchorChainlength, BlockStoreInterface store) {
+        if (stakeBlockHash == null || anchorHash == null || store == null) {
+            return false;
+        }
+        try {
+            String prefix = stakeBlockHash.toString() + ":";
+            boolean sawBranchRecord = false;
+            for (Map.Entry<String, byte[]> e : store
+                    .getPosStateByServicePrefix(STAKE_CONFIRMATION_SERVICE, prefix).entrySet()) {
+                sawBranchRecord = true;
+                String beaconHex = e.getKey().substring(prefix.length());
+                if (beaconHex.isEmpty()) {
+                    continue;
+                }
+                long position = parsePosition(e.getValue());
+                if (position < 0 || (anchorChainlength >= 0 && position > anchorChainlength)) {
+                    continue;
+                }
+                Sha256Hash confirmingBeacon;
+                try {
+                    confirmingBeacon = Sha256Hash.wrap(beaconHex);
+                } catch (Exception ignore) {
+                    continue;
+                }
+                if (blockOnAncestry(confirmingBeacon, anchorHash, store)) {
+                    return true;
+                }
+            }
+            if (sawBranchRecord) {
+                return false;
+            }
+            long legacy = stakeConfirmingChainlength(stakeBlockHash, store);
+            return legacy >= 0 && (anchorChainlength < 0 || legacy <= anchorChainlength);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** The earliest confirming reward chainlength of a STAKE block, or {@code -1}. */
+    public static long stakeConfirmingChainlength(Sha256Hash stakeBlockHash, BlockStoreInterface store) {
+        if (stakeBlockHash == null || store == null) {
+            return -1L;
+        }
+        try {
+            byte[] v = store.getPosState(STAKE_CONFIRMATION_SERVICE, stakeBlockHash.toString());
+            if (v == null) {
+                return -1L;
+            }
+            return parsePosition(v);
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
+    /**
+     * True when {@code candidate} is an ancestor of {@code anchor} on the
+     * reward chain. A branch ledger entry is only a chain fact for the anchor
+     * if the confirming beacon really is on that anchor's ancestry.
+     */
+    static boolean blockOnAncestry(Sha256Hash candidate, Sha256Hash anchor, BlockStoreInterface store) {
+        if (candidate == null || anchor == null || store == null) {
+            return false;
+        }
+        if (candidate.equals(anchor)) {
+            return true;
+        }
+        try {
+            // Fast path for old entries: the confirmed reward chain is a single
+            // path, so two confirmed beacons are comparable by chainlength.
+            if (store.getRewardConfirmed(anchor) && store.getRewardConfirmed(candidate)) {
+                long a = store.getRewardChainLength(anchor);
+                long c = store.getRewardChainLength(candidate);
+                if (a >= 0 && c >= 0) {
+                    return c <= a;
+                }
+            }
+        } catch (Exception ignored) {
+            // fall through to the structural walk
+        }
+        return CasperService.descendsFrom(anchor, candidate, store);
+    }
+
+    private static long parsePosition(byte[] value) {
+        if (value == null || value.length == 0) {
+            return -1L;
+        }
+        try {
+            return Long.parseLong(new String(value, java.nio.charset.StandardCharsets.UTF_8).trim());
+        } catch (NumberFormatException e) {
+            return -1L;
+        }
     }
 
     /** pos_state marker: the bond set has been seeded for this activation epoch. */
@@ -858,6 +1244,69 @@ public class StakeService {
         }
     }
 
+    /**
+     * pos_state service holding, per validator, the CHAINLENGTH of its EXIT
+     * block. Slashing already has such a position ledger ({@link
+     * #SLASH_LEDGER_SERVICE}); exit state had only the node-local {@code
+     * stake_deposits.exiting} flag, which made the ancestry-derived election set
+     * depend on how far THIS node had applied blocks. Recording the position at
+     * apply time makes "exited as of the anchor" a chain fact.
+     */
+    public static final String EXIT_LEDGER_SERVICE = "posexit";
+
+    /** Record the EARLIEST chainlength at which {@code pubkey} requested exit. */
+    public static void recordExitAt(byte[] pubkey, long chainlength, BlockStoreInterface store) {
+        if (pubkey == null || chainlength < 0) {
+            return;
+        }
+        try {
+            String key = Utils.HEX.encode(pubkey);
+            byte[] existing = store.getPosState(EXIT_LEDGER_SERVICE, key);
+            if (existing != null) {
+                long prev = Long.parseLong(new String(existing, java.nio.charset.StandardCharsets.UTF_8).trim());
+                if (prev <= chainlength) {
+                    return;
+                }
+            }
+            store.savePosState(EXIT_LEDGER_SERVICE, key,
+                    Long.toString(chainlength).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.debug("exit ledger write failed for {}: {}", Utils.HEX.encode(pubkey), e.getMessage());
+        }
+    }
+
+    /** Remove a withdrawn exit position (the EXIT block was reorged away). */
+    public static void clearExitAt(byte[] pubkey, BlockStoreInterface store) {
+        if (pubkey == null) {
+            return;
+        }
+        try {
+            store.deletePosState(EXIT_LEDGER_SERVICE, Utils.HEX.encode(pubkey));
+        } catch (Exception e) {
+            log.debug("exit ledger delete failed for {}: {}", Utils.HEX.encode(pubkey), e.getMessage());
+        }
+    }
+
+    /**
+     * True when {@code pubkey} had requested exit at or before {@code
+     * chainlength}. A validator with no ledger row has not exited as of any
+     * position.
+     */
+    public static boolean isExitedAsOf(byte[] pubkey, long chainlength, BlockStoreInterface store) {
+        if (pubkey == null || chainlength < 0) {
+            return false;
+        }
+        try {
+            byte[] v = store.getPosState(EXIT_LEDGER_SERVICE, Utils.HEX.encode(pubkey));
+            if (v == null) {
+                return false;
+            }
+            return Long.parseLong(new String(v, java.nio.charset.StandardCharsets.UTF_8).trim()) <= chainlength;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** True when the ledger knows any slash position for {@code pubkey}. */
     public static boolean hasSlashRecord(byte[] pubkey, BlockStoreInterface store) {
         if (pubkey == null) {
@@ -886,6 +1335,148 @@ public class StakeService {
                 return false;
             }
             return Long.parseLong(new String(v, java.nio.charset.StandardCharsets.UTF_8).trim()) <= chainlength;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Branch-keyed confirmation record for a slash: {@code <pubkey>:<beacon>} in
+     * the {@code posslash} service. The legacy per-pubkey row is still written
+     * for the correlation penalty and gate-off replay; this row answers "was
+     * this slash confirmed on the anchor's branch?".
+     */
+    public static void recordSlashConfirmedAt(byte[] pubkey, long chainlength, Block confirmingBeacon,
+            BlockStoreInterface store) {
+        recordBranchPosition(SLASH_LEDGER_SERVICE, pubkey, chainlength, confirmingBeacon, store);
+    }
+
+    /** Branch-keyed confirmation record for an exit, in the {@code posexit} service. */
+    public static void recordExitConfirmedAt(byte[] pubkey, long chainlength, Block confirmingBeacon,
+            BlockStoreInterface store) {
+        recordBranchPosition(EXIT_LEDGER_SERVICE, pubkey, chainlength, confirmingBeacon, store);
+    }
+
+    /** Record the branch position of a slashing block (parses the evidence key). */
+    public void recordSlashConfirmation(Block slashingBlock, Block confirmingBeacon, BlockStoreInterface store) {
+        if (slashingBlock == null || confirmingBeacon == null || slashingBlock.getTransactions().isEmpty()) {
+            return;
+        }
+        Transaction tx = slashingBlock.getTransactions().get(0);
+        if (!SLASHING_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+            return;
+        }
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
+            byte[] pubkey = slashingEvidencePubkey(data, slashingBlock, store);
+            if (pubkey != null) {
+                recordSlashConfirmedAt(pubkey, slashLedgerPosition(slashingBlock, store), confirmingBeacon, store);
+            }
+        } catch (Exception e) {
+            log.debug("Could not record branch slash confirmation for {}: {}",
+                    slashingBlock.getHashAsString(), e.getMessage());
+        }
+    }
+
+    /** Record the branch position of an EXIT block. */
+    public static void recordExitConfirmation(Block exitBlock, Block confirmingBeacon, BlockStoreInterface store) {
+        if (exitBlock == null || confirmingBeacon == null || exitBlock.getTransactions().isEmpty()) {
+            return;
+        }
+        Transaction tx = exitBlock.getTransactions().get(0);
+        if (!EXIT_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+            return;
+        }
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
+            String pubkeyHex = (String) data.get("pubkey");
+            if (pubkeyHex != null) {
+                recordExitConfirmedAt(Utils.HEX.decode(pubkeyHex), chainPositionOf(exitBlock, store),
+                        confirmingBeacon, store);
+            }
+        } catch (Exception e) {
+            log.debug("Could not record branch exit confirmation for {}: {}",
+                    exitBlock.getHashAsString(), e.getMessage());
+        }
+    }
+
+    private static void recordBranchPosition(String service, byte[] pubkey, long position, Block confirmingBeacon,
+            BlockStoreInterface store) {
+        if (pubkey == null || position < 0 || confirmingBeacon == null || store == null) {
+            return;
+        }
+        try {
+            store.savePosState(service, Utils.HEX.encode(pubkey) + ":" + confirmingBeacon.getHash().toString(),
+                    Long.toString(position).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.debug("branch ledger write failed for {}: {}", Utils.HEX.encode(pubkey), e.getMessage());
+        }
+    }
+
+    /** Drop branch-keyed slash/exit records written by an unconfirmed beacon. */
+    public static void clearBranchLedgersForBeacon(Sha256Hash beaconHash, BlockStoreInterface store) {
+        if (beaconHash == null || store == null) {
+            return;
+        }
+        String suffix = ":" + beaconHash.toString();
+        for (String service : new String[] { SLASH_LEDGER_SERVICE, EXIT_LEDGER_SERVICE }) {
+            try {
+                for (String key : store.getPosStateKeysByServicePrefix(service, "")) {
+                    if (key.endsWith(suffix)) {
+                        store.deletePosState(service, key);
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("branch ledger delete failed for {}: {}", service, e.getMessage());
+            }
+        }
+    }
+
+    /** True when this validator was slashed on the branch rooted at the anchor. */
+    public static boolean isSlashedOnAncestry(byte[] pubkey, Sha256Hash anchorHash, long anchorChainlength,
+            BlockStoreInterface store) {
+        return ledgerHasPositionOnAncestry(SLASH_LEDGER_SERVICE, pubkey, anchorHash, anchorChainlength, store,
+                () -> isSlashedAsOf(pubkey, anchorChainlength, store));
+    }
+
+    /** True when this validator had exited on the branch rooted at the anchor. */
+    public static boolean isExitedOnAncestry(byte[] pubkey, Sha256Hash anchorHash, long anchorChainlength,
+            BlockStoreInterface store) {
+        return ledgerHasPositionOnAncestry(EXIT_LEDGER_SERVICE, pubkey, anchorHash, anchorChainlength, store,
+                () -> isExitedAsOf(pubkey, anchorChainlength, store));
+    }
+
+    private static boolean ledgerHasPositionOnAncestry(String service, byte[] pubkey, Sha256Hash anchorHash,
+            long anchorChainlength, BlockStoreInterface store, java.util.function.BooleanSupplier legacy) {
+        if (pubkey == null || anchorHash == null || store == null) {
+            return false;
+        }
+        try {
+            String prefix = Utils.HEX.encode(pubkey) + ":";
+            boolean sawBranchRecord = false;
+            for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(service, prefix).entrySet()) {
+                sawBranchRecord = true;
+                long position = parsePosition(e.getValue());
+                if (position < 0 || (anchorChainlength >= 0 && position > anchorChainlength)) {
+                    continue;
+                }
+                String beaconHex = e.getKey().substring(prefix.length());
+                Sha256Hash confirmingBeacon;
+                try {
+                    confirmingBeacon = Sha256Hash.wrap(beaconHex);
+                } catch (Exception ignore) {
+                    continue;
+                }
+                if (blockOnAncestry(confirmingBeacon, anchorHash, store)) {
+                    return true;
+                }
+            }
+            if (sawBranchRecord) {
+                return false;
+            }
+            return legacy.getAsBoolean();
         } catch (Exception e) {
             return false;
         }
@@ -997,13 +1588,15 @@ public class StakeService {
                 if (boundary != null && SlotService.chainDomainBoundary(boundary, store, slotsPerEpoch)) {
                     List<StakeRecord> keyed = SlotService.getValidatorSnapshot(epoch - 2, boundary, store,
                             slotsPerEpoch);
-                    if (keyed != null && !keyed.isEmpty()) {
-                        return keyed;
-                    }
+                    // N3 (2026-11-30 review): with G2 active an empty/absent
+                    // boundary set is a chain fact, not a reason to read the
+                    // shared `validators_<epoch>` row. The shared row is
+                    // node-local and can hold a losing branch's set.
+                    return keyed != null ? keyed : new java.util.ArrayList<>();
                 }
             } catch (Exception e) {
-                // Fall through to the shared row: a cold bootstrap node must
-                // still be able to authenticate.
+                // Fall through to the shared row only when no chain boundary
+                // could be resolved at all (pre-activation / cold bootstrap).
             }
         }
         return SlotService.getValidatorSnapshot(epoch - 2, store);
@@ -1822,6 +2415,9 @@ public class StakeService {
         }
         List<StakeRecord> affected = store.getStakeDepositsByBlockHash(block.getHash());
         for (StakeRecord stake : affected) {
+            if (restoreSeedReplacement(block, stake, store)) {
+                continue;
+            }
             store.releaseStakeDeposit(stake.getPubkey());
             log.info("Reorg: deactivated stake deposit for pubkey={} (block {})",
                     Utils.HEX.encode(stake.getPubkey()), block.getHashAsString());
@@ -1871,6 +2467,9 @@ public class StakeService {
             }
             List<net.bigtai.core.StakeBond> remaining = store.getStakeBonds(pubkey);
             if (remaining.isEmpty()) {
+                if (restoreSeedReplacement(block, stake, store)) {
+                    continue;
+                }
                 store.updateStakeDepositAmount(pubkey, amount, stake.getBlockHash(), stake.getTxHash(),
                         stake.getActivatedEpoch());
                 store.releaseStakeDeposit(pubkey);
@@ -2513,6 +3112,9 @@ public class StakeService {
             return;
         }
         store.updateStakeExit(pubkey, -1L);
+        // Record the chain position, never the node-local flag, so the
+        // ancestry-derived election set can answer "exited as of the anchor".
+        recordExitAt(pubkey, chainPositionOf(block, store), store);
         log.info("Validator exit applied via consensus block {}: pubkey={} (withdrawable set at confirmation)",
                 block.getHashAsString(), pubkeyHex);
     }
@@ -2572,6 +3174,9 @@ public class StakeService {
             // EXIT block after the unconfirm (updateStakeExit only ever sets it).
             store.clearStakeExit(pubkey);
         }
+        // Drop the chain-position row too: otherwise the ancestry view would keep
+        // excluding a validator whose EXIT the chain no longer contains.
+        clearExitAt(pubkey, store);
         log.info("Reorg: reverted exit for pubkey={} (block {})", pubkeyHex, block.getHashAsString());
     }
 
@@ -2660,6 +3265,16 @@ public class StakeService {
                             net.bigtai.core.BlockEvaluation be = store
                                     .getBlockEvaluationsByhashs(stake.getBlockHash());
                             if (be == null || !be.isConfirmed()) {
+                                // Latest-review finding 1: seed membership is a
+                                // genesis fact. An unconfirmed replacement STAKE
+                                // must fall back to the configured seed, not
+                                // deactivate the only bootstrap proposer.
+                                if (restoreSeedReplacement(stakeBlock, stake, store)) {
+                                    log.info("Restored genesis validator seed after an unconfirmed STAKE: "
+                                            + "pubkey={}, block={}", Utils.HEX.encode(stake.getPubkey()),
+                                            stake.getBlockHash());
+                                    continue;
+                                }
                                 store.releaseStakeDeposit(stake.getPubkey());
                                 log.info("Deactivated stale unconfirmed stake deposit: pubkey={}, block={}",
                                         Utils.HEX.encode(stake.getPubkey()), stake.getBlockHash());

@@ -55,6 +55,10 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [ "$RUN_NETWORK" = true ] && [ -z "${L0_GENESIS_VALIDATORS:-}" ]; then
+    fail "L0_GENESIS_VALIDATORS is empty: set the same <pubkey>:<amountRaw>[, ...] bootstrap list on every node (or run with --no-start against an existing seeded mesh)"
+fi
+
 # ── Start Docker network ──────────────────────────────────────────────────
 if [ "$RUN_NETWORK" = true ]; then
     header "Starting L0 Docker network..."

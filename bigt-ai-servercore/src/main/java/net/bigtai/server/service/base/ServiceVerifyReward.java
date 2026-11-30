@@ -532,6 +532,20 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 						newChainlengthBlock.getHash(), hash);
 				continue;
 			}
+			if (blockWrap != null
+					&& L0ConsensusFixGate.active(newChainlengthBlock)
+					&& !new net.bigtai.server.service.base.ServiceBaseCheck(serverConfiguration,
+							networkParameters, cacheBlockService, jsonmapper)
+							.transactionSignaturesValid(blockWrap.getBlock(), store)) {
+				// N1/M4b: a batch save takes the producer shortcut and is
+				// remembered as validated, so the confirmation sweep normally
+				// never runs the script check. The height gate re-checks the
+				// signatures here, where it can still prevent the output from
+				// being marked spent by a forged transfer.
+				logger.warn("beacon {}: referenced block {} has an invalid transaction signature "
+						+ "and will not be confirmed", newChainlengthBlock.getHash(), hash);
+				continue;
+			}
 			if (blockWrap != null) {
 				allApprovedNewBlocks.add(blockWrap);
 			} else {

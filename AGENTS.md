@@ -10,11 +10,31 @@ This repository runs two chain layers:
 `bigt-ai-servercore` must stay chain-agnostic. See
 `plan/l0-l1-core-separation.md` for the full rationale and history.
 
-**Do not change L0 deployment behaviour.** Any change that touches L0
-consensus, storage, schema, block acceptance, reward selection, startup, or
-deployment must be treated as high risk. Prefer an L1-only or extension-based
-change. If a requirement cannot be met without affecting L0, stop and confirm
-with the user before implementing it.
+**Do not change L0 deployment behaviour on a running chain.** Any change that
+touches L0 consensus, storage, schema, block acceptance, reward selection,
+startup, or deployment must be treated as high risk. Prefer an L1-only or
+extension-based change. If a requirement cannot be met without affecting L0,
+stop and confirm with the user before implementing it.
+
+### Activation policy: epoch-0 is allowed on a fresh chain
+
+The L0 consensus fixes are epoch-gated (`L0_CONSENSUS_FIX_*_EPOCH` in
+`L0ConsensusFixGate`). The gates exist so that replaying pre-reset history
+stays byte-identical — they are not a permanent freeze. When L0 and ORDER are
+re-cut from genesis (`plan/fresh-reset-l0-order.md`), that replay constraint no
+longer applies:
+
+- A gated fix **may ship active at epoch 0**, and a new fix may be
+  unconditional, provided the whole mesh starts from the same genesis.
+- A gate at `0` must be correct from the genesis block: no legacy-path
+  fallback, and tests must cover genesis activation.
+- Every node must carry the same gate values and the same image; a mixed mesh
+  forks.
+- Flipping a gate default on an **existing** chain, or activating a gate at a
+  non-zero epoch during a rolling rollout, still needs explicit user
+  confirmation.
+
+The ownership, store and extension rules below are unchanged.
 
 ## Ownership rules
 

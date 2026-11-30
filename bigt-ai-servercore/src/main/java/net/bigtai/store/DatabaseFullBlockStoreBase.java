@@ -567,6 +567,9 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			} else {
 				log.info("setting table   Exists");
 			}
+			// Finding 4: a node whose configured bootstrap set differs from the
+			// digest committed when this store was created must not start.
+			GenesisValidatorSeeds.verify(this);
 		} catch (Exception e) {
 			log.warn("create table error", e);
 			throw new BlockStoreException(e);
@@ -806,6 +809,30 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			Token bigtangle = Token.genesisToken(params);
 			insertToken(bigtangle.getBlockHash(), bigtangle);
 			updateTokenConfirmed(genesisBlock.getHash(), true);
+
+			// 2026-11-30 review finding 1: a configured genesis-validator list
+			// seeds the bootstrap identities on a brand-new chain. Unset means
+			// no rows and unchanged behaviour. The guard inside seed() refuses a
+			// non-genesis store even if the setting leaks into a running node.
+			int seeded = GenesisValidatorSeeds.seed(this);
+			if (seeded > 0) {
+				log.info("Seeded {} genesis validator(s) from {} (digest {})", seeded,
+						GenesisValidatorSeeds.PROPERTY, GenesisValidatorSeeds.configuredDigest());
+			}
+			// Finding 2 (latest review): the staging matrix turns G5 on from
+			// genesis. A fresh chain with no seed and no stake has no elected
+			// proposer for its first beacon, and the first beacon is what
+			// confirms the first STAKE blocks. Fail at startup with an explicit
+			// configuration error instead of producing a meshed chain that can
+			// never leave genesis.
+			if (GenesisValidatorSeeds.configured().isEmpty()
+					&& net.bigtai.server.service.base.L0ConsensusFixGate
+							.bootstrapWindowEpoch() != net.bigtai.server.service.base.L0ConsensusFixGate.NEVER_ACTIVATE
+					&& getAllStakeDeposits().isEmpty()) {
+				throw new BlockStoreException("L0 bootstrap window is active but "
+						+ GenesisValidatorSeeds.PROPERTY + "/" + GenesisValidatorSeeds.ENV
+						+ " is empty and the chain has no stake rows; set the same genesis validator list on every node");
+			}
 
 		} catch (VerificationException e) {
 			throw new RuntimeException(e); // Cannot happen.

@@ -9,7 +9,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 
+import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.Sha256Hash;
@@ -27,6 +29,7 @@ import net.bigtai.utils.Json;
 import net.bigtai.utils.OkHttp3Util;
 
 
+@TestMethodOrder(MethodOrderer.MethodName.class)
 public class UserdataL1Test extends L1SocialIntegrationTest {
     @Test
     public void testSaveUserData() throws Exception {

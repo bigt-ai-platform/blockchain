@@ -649,7 +649,18 @@ public class CasperService {
      */
     private Sha256Hash epochBoundaryHash(long epoch, Sha256Hash tipHash, long tipChainlength,
             BlockStoreInterface store) {
-        long boundaryChainlength = epoch * networkParameters.getSlotsPerEpoch();
+        return epochBoundaryHash(epoch, tipHash, tipChainlength, networkParameters.getSlotsPerEpoch(), store);
+    }
+
+    /**
+     * Chain-anchored epoch boundary: the first reward-chain block at/below
+     * {@code epoch * slotsPerEpoch}, derived from an EXPLICIT tip. Static and
+     * slot-domain explicit so a verifier can reproduce a proposer's boundary
+     * without reading this node's configured network or confirmed tip (N3).
+     */
+    static Sha256Hash epochBoundaryHash(long epoch, Sha256Hash tipHash, long tipChainlength,
+            long slotsPerEpoch, BlockStoreInterface store) {
+        long boundaryChainlength = epoch * slotsPerEpoch;
         try {
             if (tipHash == null) {
                 return null;
@@ -889,7 +900,8 @@ public class CasperService {
      * anchor far behind the head can never turn this into an unbounded scan or
      * a wrong refusal.
      */
-    public boolean descendsFrom(Sha256Hash startHash, Sha256Hash chainAncestor, BlockStoreInterface store) {
+    public static boolean descendsFrom(Sha256Hash startHash, Sha256Hash chainAncestor,
+            BlockStoreInterface store) {
         if (startHash == null || chainAncestor == null) {
             return false;
         }
@@ -938,7 +950,7 @@ public class CasperService {
     }
 
     /** Reward chainlength of a stored beacon, or -1 for genesis/unparseable. */
-    private long rewardChainlengthOf(Sha256Hash hash, BlockStoreInterface store) {
+    private static long rewardChainlengthOf(Sha256Hash hash, BlockStoreInterface store) {
         try {
             Block b = store.get(hash);
             if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
@@ -1597,6 +1609,138 @@ public class CasperService {
             return votedStake.multiply(THREE).compareTo(totalStake.multiply(TWO)) > 0;
         }
         return votedStake.compareTo(totalStake.multiply(TWO).divide(THREE)) >= 0;
+    }
+
+    /**
+     * N3 (2026-11-30 review): the highest FINALIZED epoch within
+     * {@code [chainEpoch - maxLagEpochs, chainEpoch]} as a pure function of
+     * {@code beacon}'s reward ancestry.
+     *
+     * <p>Earlier versions read this node's persisted {@code casper/ckpt_<epoch>}
+     * rows. Those rows are written only when the node itself counted enough
+     * votes to finalize, so a node that had seen the finalizing attestations and
+     * one that had not disagreed about the same beacon. This helper reads
+     * neither the {@code ckpt_} rows nor {@code randao/fsep}: it takes the
+     * embedded attestations carried by the beacon's own ancestry
+     * ({@link #includedAttestationsFrom}), derives each epoch's boundary from
+     * that same ancestry ({@link #epochBoundaryHash}), and applies the
+     * consecutive-epoch FFG link against the ancestry-derived active set.
+     *
+     * <p>The consecutive-link certificate is deliberately conservative: it only
+     * reports an epoch final when the chain itself carries votes for both the
+     * target and its parent plus a supermajority source link. A missed link
+     * keeps the bootstrap window open for another epoch (liveness-safe) instead
+     * of trusting a node-local marker.
+     *
+     * @return the highest finalized epoch in the window, or {@code -1}
+     */
+    public static long finalizedEpochOnAncestry(Block beacon, BlockStoreInterface store,
+            long slotsPerEpoch, long chainEpoch, long maxLagEpochs) {
+        if (beacon == null || store == null || slotsPerEpoch <= 0 || chainEpoch < 0) {
+            return -1L;
+        }
+        try {
+            long beaconChainlength = chainlengthOfBlock(beacon, store);
+            if (beaconChainlength < 0) {
+                return -1L;
+            }
+            long lowest = Math.max(1L, chainEpoch - Math.max(0L, maxLagEpochs));
+            Map<String, AttestationData> included = includedAttestationsFrom(beacon.getHash(), store,
+                    slotsPerEpoch);
+            if (included.isEmpty()) {
+                return -1L;
+            }
+            Map<Long, Set<String>> equivocators = chainEquivocators(included);
+            long best = -1L;
+            for (long epoch = lowest; epoch <= chainEpoch; epoch++) {
+                if (isEpochFinalizedOnAncestry(epoch, beacon, beaconChainlength, slotsPerEpoch, included,
+                        equivocators, store)) {
+                    best = epoch;
+                }
+            }
+            return best;
+        } catch (Exception e) {
+            log.debug("Ancestry-derived finality failed for beacon {}: {}", beacon.getHashAsString(),
+                    e.getMessage());
+            return -1L;
+        }
+    }
+
+    /**
+     * Consecutive-epoch FFG link on a fixed ancestry: target and parent targets
+     * both justified, plus a supermajority of stake linking parent → target.
+     */
+    private static boolean isEpochFinalizedOnAncestry(long epoch, Block beacon, long beaconChainlength,
+            long slotsPerEpoch, Map<String, AttestationData> included,
+            Map<Long, Set<String>> equivocators, BlockStoreInterface store) throws Exception {
+        Sha256Hash target = epochBoundaryHash(epoch, beacon.getHash(), beaconChainlength, slotsPerEpoch, store);
+        Sha256Hash parent = epochBoundaryHash(epoch - 1, beacon.getHash(), beaconChainlength, slotsPerEpoch,
+                store);
+        if (target == null || parent == null) {
+            return false;
+        }
+        List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, beacon.getHash());
+        if (active == null || active.isEmpty()) {
+            return false;
+        }
+        Map<String, BigInteger> stakeByPubkey = new HashMap<>();
+        BigInteger total = BigInteger.ZERO;
+        for (StakeRecord v : active) {
+            BigInteger weight = StakeService.effectiveBalance(v);
+            stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), weight);
+            total = total.add(weight);
+        }
+        if (total.signum() <= 0) {
+            return false;
+        }
+        Set<String> excluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
+        BigInteger targetVotes = votesForCheckpoint(epoch, target, null, included, excluded, stakeByPubkey,
+                store);
+        Set<String> parentExcluded = equivocators.getOrDefault(epoch - 1,
+                java.util.Collections.emptySet());
+        BigInteger parentVotes = votesForCheckpoint(epoch - 1, parent, null, included, parentExcluded,
+                stakeByPubkey, store);
+        BigInteger link = votesForCheckpoint(epoch, target, parent, included, excluded, stakeByPubkey, store);
+        boolean strict = L0ConsensusFixGate.strictFinalityActive(epoch);
+        return isSupermajority(targetVotes, total, strict)
+                && isSupermajority(parentVotes, total, strict)
+                && isSupermajority(link, total, strict);
+    }
+
+    /**
+     * Vote weight for {@code target} from the ancestry's embedded attestations.
+     * When {@code requiredSource} is non-null only votes linking from that exact
+     * source checkpoint count (the FFG consecutive-epoch link).
+     */
+    private static BigInteger votesForCheckpoint(long targetEpoch, Sha256Hash target, Sha256Hash requiredSource,
+            Map<String, AttestationData> included, Set<String> excluded,
+            Map<String, BigInteger> stakeByPubkey, BlockStoreInterface store) {
+        BigInteger votes = BigInteger.ZERO;
+        for (AttestationData att : included.values()) {
+            if (att == null || att.getTargetEpoch() != targetEpoch || att.getTargetCheckpoint() == null) {
+                continue;
+            }
+            String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
+            if (excluded.contains(pubkeyHex)) {
+                continue; // chain-visible equivocation never certifies
+            }
+            BigInteger weight = stakeByPubkey.getOrDefault(pubkeyHex, BigInteger.ZERO);
+            if (weight.signum() <= 0) {
+                continue;
+            }
+            Sha256Hash source = att.getSourceCheckpoint();
+            if (source == null || !descendsFrom(att.getTargetCheckpoint(), source, store)) {
+                continue;
+            }
+            if (!target.equals(att.getTargetCheckpoint())) {
+                continue;
+            }
+            if (requiredSource != null && !requiredSource.equals(source)) {
+                continue;
+            }
+            votes = votes.add(weight);
+        }
+        return votes;
     }
 
     /**
@@ -2417,7 +2561,7 @@ public class CasperService {
         }
     }
 
-    private long chainlengthOfBlock(Block block, BlockStoreInterface store) {
+    private static long chainlengthOfBlock(Block block, BlockStoreInterface store) {
         if (block == null) {
             return -1;
         }

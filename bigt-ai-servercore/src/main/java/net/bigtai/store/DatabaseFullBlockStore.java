@@ -3417,6 +3417,312 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
  		return list;
  	}
 
+	/**
+	 * N4: active set as of the anchor's chain. A deposit is included when it has
+	 * no block (a genesis seed) or when its STAKE block was confirmed on the
+	 * anchor's branch — either the block is on the walked reward ancestry, or the
+	 * STAKE-confirmation ledger records a confirming reward position at or below
+	 * the anchor's own position.
+	 *
+	 * <p>
+	 * 2026-11-30 review finding 2: activation, slashing and exit are chain facts,
+	 * not this node's mutable columns. The candidate query is UNFILTERED (the
+	 * old query applied {@code activated_epoch}/{@code slashed}/{@code exiting}
+	 * to the whole table), activation is re-derived from the STAKE block's own
+	 * position when the block is on the walk, and slashing/exit are read from
+	 * position ledgers written from the SLASHING/EXIT blocks. Two nodes that hold
+	 * the same anchor therefore see the same set even when their local confirmed
+	 * tip, {@code blocks.confirmed} flags or replayed state differ.
+	 *
+	 * <p>
+	 * 2026-11-30 review finding 3: the walk no longer guesses "settled" from a
+	 * DAG height. A candidate outside the bounded walk is included only when the
+	 * confirmation ledger proves it was confirmed at or before the anchor's
+	 * reward position. An orphaned STAKE block that no beacon ever referenced is
+	 * never included, however deep it sits.
+	 */
+	@Override
+	public List<StakeRecord> getActiveStakeDepositsOnAncestry(long currentEpoch, Sha256Hash anchorHash)
+			throws BlockStoreException {
+		if (anchorHash == null) {
+			return new ArrayList<>();
+		}
+		Block anchor = get(anchorHash);
+		if (anchor == null) {
+			return new ArrayList<>();
+		}
+		long anchorChainlength = anchorChainlength(anchor);
+		List<StakeRecord> candidates = new ArrayList<>();
+		for (StakeRecord r : getAllStakeDeposits()) {
+			if (r != null && !r.isRefundLock()) {
+				candidates.add(r);
+			}
+		}
+		if (candidates.isEmpty()) {
+			return new ArrayList<>();
+		}
+		Set<Sha256Hash> candidateHashes = new HashSet<>();
+		for (StakeRecord r : candidates) {
+			if (r.getBlockHash() != null && !net.bigtai.server.service.StakeService
+					.stakeConfirmedOnAncestry(r.getBlockHash(), anchor.getHash(), anchorChainlength, this)) {
+				// Only blocks the ledger cannot place on THIS anchor's branch
+				// need the walk. A confirmed deposit resolves in O(1), so a
+				// mature chain never walks the full ancestor window for it.
+				candidateHashes.add(r.getBlockHash());
+			}
+		}
+		Set<Sha256Hash> onBranch = new HashSet<>();
+		if (!candidateHashes.isEmpty()) {
+			Block cursor = anchor;
+			int steps = 0;
+			while (cursor != null) {
+				if (steps++ >= MAX_ANCESTRY_WALK) {
+					break;
+				}
+				if (!onBranch.add(cursor.getHash())) {
+					break; // cycle guard (a malformed ancestry must not loop)
+				}
+				net.bigtai.core.RewardInfo ri = rewardInfoOf(cursor);
+				if (ri != null && ri.getBlocks() != null) {
+					onBranch.addAll(ri.getBlocks());
+				}
+				if (onBranch.containsAll(candidateHashes)) {
+					break; // every candidate already located on this branch
+				}
+				Sha256Hash prev = ri != null && ri.getPrevRewardHash() != null
+						? ri.getPrevRewardHash()
+						: cursor.getPrevBlockHash();
+				if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
+					break;
+				}
+				cursor = get(prev);
+			}
+		}
+		List<StakeRecord> list = new ArrayList<>();
+		for (StakeRecord r : candidates) {
+			if (r.getPubkey() == null) {
+				continue;
+			}
+			BigInteger seedFallbackAmount = null;
+			if (r.getBlockHash() != null) {
+				boolean confirmedOnAnchor = bondConfirmedOnAncestry(r, anchor.getHash(), anchorChainlength,
+						onBranch);
+				if (confirmedOnAnchor) {
+					boolean onWalk = onBranch.contains(r.getBlockHash());
+					long activation = onWalk ? activationEpochOfStakeBlock(r.getBlockHash()) : -1L;
+					if (activation < 0) {
+						// Parent not materialised on this node: the row's value was
+						// derived deterministically when the block was applied.
+						activation = r.getActivatedEpoch();
+					}
+					if (activation < 0 || activation > currentEpoch) {
+						continue;
+					}
+				} else {
+					// 2026-11-30 review finding 1: the row points at a STAKE
+					// block that this anchor's branch does not contain (the
+					// anchor predates its confirmation, or it is a sibling that
+					// split off before the re-stake). If the validator is a
+					// configured genesis seed, its membership and amount are a
+					// GENESIS fact and must not vanish with the row's current
+					// block hash. Count it at the configured seed amount.
+					seedFallbackAmount = genesisSeedAmount(r.getPubkey(), this);
+					if (seedFallbackAmount == null) {
+						continue;
+					}
+				}
+			} else if (r.getActivatedEpoch() < 0 || r.getActivatedEpoch() > currentEpoch) {
+				// Genesis seed: no block to derive from, activation comes from the
+				// seeded row. It is still subject to a slash/exit at the anchor.
+				continue;
+			}
+			if (net.bigtai.server.service.StakeService.isSlashedOnAncestry(r.getPubkey(), anchor.getHash(),
+					anchorChainlength, this)) {
+				continue;
+			}
+			if (net.bigtai.server.service.StakeService.isExitedOnAncestry(r.getPubkey(), anchor.getHash(),
+					anchorChainlength, this)) {
+				continue;
+			}
+			// Finding 3: weights must be the bonds confirmed on the anchor's
+			// branch, not this node's combined main-chain aggregate. A replaced
+			// seed whose STAKE is off this branch weighs its genesis amount.
+			r.setAmount(seedFallbackAmount != null ? seedFallbackAmount
+					: branchBondAmount(r, anchor.getHash(), anchorChainlength));
+			list.add(r);
+		}
+		// Deterministic order: the election index is computed over this list, so
+		// every node must hand it to selectProposerForSlot in the same order.
+		list.sort(java.util.Comparator.comparing(r -> net.bigtai.core.Utils.HEX.encode(r.getPubkey())));
+		return list;
+	}
+
+	/** N4: maximum reward-ancestry blocks walked per election/snapshot read. */
+	static final int MAX_ANCESTRY_WALK = 4096;
+
+	/**
+	 * 2026-11-30 review finding 1: true when the validator's row block OR any of
+	 * its bond blocks is a confirmed fact on the anchor's branch (walked ancestry
+	 * or the branch-keyed confirmation ledger). Checking the bonds too means an
+	 * unconfirmed top-up block does not hide an earlier bond that this branch
+	 * already confirmed.
+	 */
+	private boolean bondConfirmedOnAncestry(StakeRecord record, Sha256Hash anchorHash, long anchorChainlength,
+			Set<Sha256Hash> onBranch) throws BlockStoreException {
+		if (record == null || record.getPubkey() == null) {
+			return false;
+		}
+		if (record.getBlockHash() != null
+				&& (onBranch.contains(record.getBlockHash())
+						|| net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(record.getBlockHash(),
+								anchorHash, anchorChainlength, this))) {
+			return true;
+		}
+		List<StakeBond> bonds = getStakeBonds(record.getPubkey());
+		if (bonds != null) {
+			for (StakeBond bond : bonds) {
+				if (bond == null || bond.getBlockHash() == null) {
+					continue;
+				}
+				if (onBranch.contains(bond.getBlockHash())
+						|| net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(),
+								anchorHash, anchorChainlength, this)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 2026-11-30 review finding 1: the genesis seed amount for {@code pubkey}.
+	 * The configured set is identical on every node (its digest is checked at
+	 * startup), so this is a genesis fact and does not depend on whether THIS
+	 * node has applied the replacing STAKE block. The locally recorded
+	 * replacement marker is a deterministic fallback for a store whose
+	 * configuration is unavailable.
+	 */
+	private BigInteger genesisSeedAmount(byte[] pubkey, BlockStoreInterface store) {
+		GenesisValidatorSeeds.Seed seed = GenesisValidatorSeeds.configuredSeed(pubkey);
+		if (seed != null) {
+			return seed.amount;
+		}
+		return net.bigtai.server.service.StakeService.seedReplacementAmountForPubkey(pubkey, store);
+	}
+
+	/** Reward chainlength of an anchor beacon (0 for genesis), or -1 when unknown. */
+	private long anchorChainlength(Block anchor) {
+		if (anchor == null) {
+			return -1L;
+		}
+		if (anchor.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+			return 0L;
+		}
+		net.bigtai.core.RewardInfo ri = rewardInfoOf(anchor);
+		return ri != null ? ri.getChainlength() : -1L;
+	}
+
+	/**
+	 * Bond weight of {@code record} as confirmed on the anchor's branch. A
+	 * genesis seed (or a legacy row without bond rows) keeps its aggregate
+	 * amount; otherwise only bond rows whose STAKE block is confirmed on this
+	 * anchor count. The same validator can therefore weigh differently on two
+	 * competing branches, which is the chain fact the election needs.
+	 */
+	private BigInteger branchBondAmount(StakeRecord record, Sha256Hash anchorHash, long anchorChainlength)
+			throws BlockStoreException {
+		if (record == null || record.getPubkey() == null) {
+			return BigInteger.ZERO;
+		}
+		List<StakeBond> bonds = getStakeBonds(record.getPubkey());
+		if (bonds == null || bonds.isEmpty()) {
+			return record.getAmount() == null ? BigInteger.ZERO : record.getAmount();
+		}
+		BigInteger sum = BigInteger.ZERO;
+		boolean any = false;
+		for (StakeBond bond : bonds) {
+			if (bond == null || bond.getBlockHash() == null) {
+				continue;
+			}
+			if (net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), anchorHash,
+					anchorChainlength, this)) {
+				sum = sum.add(bond.getAmount() == null ? BigInteger.ZERO : bond.getAmount());
+				any = true;
+			}
+		}
+		if (!any) {
+			return record.getAmount() == null ? BigInteger.ZERO : record.getAmount();
+		}
+		return sum;
+	}
+
+	/** True when the ledger proves the STAKE block was confirmed at/before the anchor position. */
+	private boolean confirmedByPosition(Sha256Hash stakeBlockHash, long anchorChainlength) {
+		if (anchorChainlength < 0) {
+			return false;
+		}
+		long confirmedAt = net.bigtai.server.service.StakeService
+				.stakeConfirmingChainlength(stakeBlockHash, this);
+		return confirmedAt >= 0 && confirmedAt <= anchorChainlength;
+	}
+
+	/**
+	 * Activation epoch re-derived from the STAKE block's own parent position, so
+	 * the answer never depends on this node's {@code activated_epoch} column.
+	 * Returns {@code -1} when the parent is unavailable; the caller then falls
+	 * back to the stored row.
+	 */
+	private long activationEpochOfStakeBlock(Sha256Hash stakeBlockHash) {
+		try {
+			Block block = get(stakeBlockHash);
+			if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
+				return -1L;
+			}
+			// Finding 1: the first STAKE for a genesis seed replaces the seed
+			// identity but keeps its epoch-0 activation, even when the STAKE
+			// itself is in a later epoch. Without this a re-staked seed would
+			// disappear from the election set and can halt a seed-only mesh.
+			if (net.bigtai.server.service.StakeService.isSeedReplacement(stakeBlockHash, this)) {
+				return 0L;
+			}
+			Block parent = block.getPrevBlockHash() == null ? null : get(block.getPrevBlockHash());
+			if (parent == null) {
+				return -1L;
+			}
+			long depositEpoch;
+			if (parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+				depositEpoch = 0L;
+			} else if (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+				net.bigtai.core.RewardInfo ri = rewardInfoOf(parent);
+				if (ri == null || ri.getChainlength() < 0) {
+					return -1L;
+				}
+				depositEpoch = params.getSlotsPerEpoch() > 0
+						? ri.getChainlength() / params.getSlotsPerEpoch()
+						: 0L;
+			} else {
+				return -1L;
+			}
+			if (depositEpoch <= 0) {
+				return 0L; // genesis bootstrap window — activate immediately
+			}
+			return depositEpoch + net.bigtai.server.service.StakeService.MAX_SEED_LOOKAHEAD + 1;
+		} catch (Exception e) {
+			return -1L;
+		}
+	}
+
+	private static net.bigtai.core.RewardInfo rewardInfoOf(Block block) {
+		if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+			return null;
+		}
+		try {
+			return new net.bigtai.core.RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+		} catch (Exception e) {
+			return null;
+		}
+	}
+
  	private List<StakeRecord> queryActiveStakeDeposits(long currentEpoch, boolean requireConfirmed)
  			throws BlockStoreException {
  		List<StakeRecord> list = new ArrayList<>();

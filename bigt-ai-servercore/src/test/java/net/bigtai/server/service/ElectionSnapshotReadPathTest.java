@@ -275,6 +275,7 @@ class ElectionSnapshotReadPathTest {
         public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] arguments) {
             switch (method.getName()) {
                 case "getActiveStakeDeposits":
+                case "getActiveStakeDepositsOnAncestry":
                     return new ArrayList<>(active);
                 case "getPosState":
                     return pos.get(arguments[0] + "/" + arguments[1]);

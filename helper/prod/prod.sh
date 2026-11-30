@@ -167,11 +167,23 @@ L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH="${L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH:-0}"
 # gate matrix's preconditions are met on every node at the same chain epoch.
 # They must also be passed into the container; setting them only in the
 # operator's shell would leave the node on the default.
+# Block-height gate for P1–P5 (double-spend / validation fixes). It was missing
+# from this deployment surface, so those fixes could not be enabled anywhere.
+# The fresh-reset cut sets this to 0 explicitly (§3 of
+# plan/fresh-reset-l0-order.md); the committed default stays -1.
+L0_CONSENSUS_FIX_ACTIVATION_HEIGHT="${L0_CONSENSUS_FIX_ACTIVATION_HEIGHT:--1}"
 L0_CONSENSUS_FIX_STRICT_FINALITY_EPOCH="${L0_CONSENSUS_FIX_STRICT_FINALITY_EPOCH:--1}"
 L0_CONSENSUS_FIX_ELECTION_SNAPSHOT_EPOCH="${L0_CONSENSUS_FIX_ELECTION_SNAPSHOT_EPOCH:--1}"
 L0_CONSENSUS_FIX_WITHDRAW_EPOCH_EPOCH="${L0_CONSENSUS_FIX_WITHDRAW_EPOCH_EPOCH:--1}"
 L0_CONSENSUS_FIX_INACTIVITY_LEAK_EPOCH="${L0_CONSENSUS_FIX_INACTIVITY_LEAK_EPOCH:--1}"
 L0_CONSENSUS_FIX_BOOTSTRAP_WINDOW_EPOCH="${L0_CONSENSUS_FIX_BOOTSTRAP_WINDOW_EPOCH:--1}"
+# Genesis bootstrap validators (2026-11-30 review finding 1). A seedless fresh
+# chain has no elected proposer for the first beacon, and the first beacon is
+# what confirms the first STAKE blocks. Format is a comma-separated
+# <pubkeyHex>:<amountRaw> list, identical on every node. EMPTY = disabled, so a
+# running chain that does not configure it is unchanged. The reset deploy must
+# set it (see plan/fresh-reset-l0-order.md §3) before the first start.
+L0_GENESIS_VALIDATORS="${L0_GENESIS_VALIDATORS:-}"
 CONTAINER="${CONTAINER:-l0-server}"
 L0_CONTAINERS="${L0_CONTAINERS:-l0-server,l0-server,l0-server-1,l0-server-1,l0-server-2}"
 # Per-host kafka consumer group suffix (optional CSV parallel to L0_HOSTS).
@@ -982,11 +994,13 @@ start_one() { # $1=host-index
         "-e L0_CONSENSUS_FIX_ACTIVATION_EPOCH='${L0_CONSENSUS_FIX_ACTIVATION_EPOCH}'" \
         "-e L0_CONSENSUS_FIX_STATE_TRANSITION_EPOCH='${L0_CONSENSUS_FIX_STATE_TRANSITION_EPOCH}'" \
         "-e L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH='${L0_CONSENSUS_FIX_FORK_CHOICE_EPOCH}'" \
+        "-e L0_CONSENSUS_FIX_ACTIVATION_HEIGHT='${L0_CONSENSUS_FIX_ACTIVATION_HEIGHT}'" \
         "-e L0_CONSENSUS_FIX_STRICT_FINALITY_EPOCH='${L0_CONSENSUS_FIX_STRICT_FINALITY_EPOCH}'" \
         "-e L0_CONSENSUS_FIX_ELECTION_SNAPSHOT_EPOCH='${L0_CONSENSUS_FIX_ELECTION_SNAPSHOT_EPOCH}'" \
         "-e L0_CONSENSUS_FIX_WITHDRAW_EPOCH_EPOCH='${L0_CONSENSUS_FIX_WITHDRAW_EPOCH_EPOCH}'" \
         "-e L0_CONSENSUS_FIX_INACTIVITY_LEAK_EPOCH='${L0_CONSENSUS_FIX_INACTIVITY_LEAK_EPOCH}'" \
         "-e L0_CONSENSUS_FIX_BOOTSTRAP_WINDOW_EPOCH='${L0_CONSENSUS_FIX_BOOTSTRAP_WINDOW_EPOCH}'" \
+        "-e L0_GENESIS_VALIDATORS='${L0_GENESIS_VALIDATORS}'" \
         "-e JAVA_OPTS='${L0_JAVA_OPTS}'" \
         "${bridge_env}" \
         "${notify_env}" \

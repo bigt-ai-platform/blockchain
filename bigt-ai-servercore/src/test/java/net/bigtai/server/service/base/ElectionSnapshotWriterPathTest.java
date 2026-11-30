@@ -149,7 +149,8 @@ class ElectionSnapshotWriterPathTest {
         @Override
         public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] arguments) {
             switch (method.getName()) {
-                case "getActiveStakeDeposits": {
+                case "getActiveStakeDeposits":
+                case "getActiveStakeDepositsOnAncestry": {
                     long epoch = (Long) arguments[0];
                     List<StakeRecord> out = new ArrayList<>();
                     for (StakeRecord r : active) {

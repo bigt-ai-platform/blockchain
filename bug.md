@@ -103,7 +103,9 @@ Validation: full `layer0-server` suite with all six enabled —
 |---|---|
 | `RewardServiceTest#testReorgMiningRewardShuffle` | Still fails in isolation: `expected: <true> but was: <false>` — GHOST/fork-choice expectation no longer matches the PoS confirmation path. |
 | `ValidatorServiceTest#testSolidityTXDoubleSpend` | Flaky in isolation (1/3 passes). When block 1 is not confirmed before block 2 is added, `getTransactionOutputSpender` records block 2's hash instead of block 1's. Needs deterministic confirmation ordering before the second spend, not an assertion change. |
-| `TokenTest#testCreateDomainToken` | Passes in a class-level run, but enabling it in the full suite coincided with `TokenTest#testCreateTokenMulti` failing (`expected: <true> but was: <false>`) — cross-class shared token/domain state. |
+| `TokenTest#testCreateDomainToken` (now `TokenL1Test#testCreateDomainToken`) | Passes in a class-level run, but enabling it in the full suite coincided with `TokenTest#testCreateTokenMulti` failing (`expected: <true> but was: <false>`) — cross-class shared token/domain state. |
+| `TokenL1Test#testCreateTokenMulti` (2026-11-30 re-check) | Still order-dependent: passes with `-Dtest=TokenL1Test#testCreateTokenMulti`, fails inside the full class at `outputsOfTokenid` being empty. Disabled with the same reason; unrelated to the consensus work. |
+| `UserdataL1Test#testSaveUserData` (2026-11-30 re-check) | Passed alone but returned no user-data row after a sibling method ran. The class now uses deterministic method-name ordering; no production change. |
 
 The remaining 12 skips are plain `@Disabled` with no reason (PoW-era tests and
 platform conversions), unchanged.
@@ -535,6 +537,73 @@ continuity.
   longer issue `getMaxConfirmedReward()` with the gate off. `processVote`
   reads the chain epoch once to enforce K8 and passes it to
   `persistEpochVotes`, so the vote path does not query it twice.
+- **N2 — strict finality stays off on the 5-validator/2-host topology.** The
+  default mesh puts eu1/eu4 on s1001 and eu2/eu3/eu5 on s2001; losing s1001
+  leaves 3/5 votes, which is below the strict `>2/3` bar. Enabling G1 there
+  would turn a host outage into a finality halt (and withdrawals are bounded by
+  finality). The fresh-reset matrix therefore keeps
+  `L0_CONSENSUS_FIX_STRICT_FINALITY_EPOCH=-1` until the mesh has at least four
+  hosting domains with no host holding more than 1/3 of stake (for example 8
+  equal validators on 4 hosts), or the operator explicitly accepts that a host
+  outage halts finality. `StrictFinalityThresholdIT` documents 3-of-5. See
+  `plan/fresh-reset-l0-order.md §3.1`.
+- **N1/N3/N4 — deployment and ancestry-derived election fixes.** The P1–P5 height
+  gate is now forwarded by `prod.sh` and every compose file (default `-1`), and
+  the fresh cut sets it to `0`. Under the height gate the confirm path also runs
+  a transaction-signature-only check on each referenced block, because a batch
+  save takes the producer shortcut and is remembered as validated; a
+  garbage-signature **or empty/unsigned** transfer is therefore skipped instead
+  of being confirmed (`ConfirmedReferenceConflictIT`). Under G5/G2 the bootstrap
+  window derives finality ONLY from the embedded attestations on the beacon's
+  reward ancestry (`CasperService.finalizedEpochOnAncestry`); it no longer reads
+  a local `ckpt_<epoch>` row or `randao/fsep`, and with G2 active the reader
+  never falls back to the shared `validators_<epoch>` row. The empty-snapshot
+  fallback reads only deposits confirmed by a beacon on the anchor's ancestry
+  (`getActiveStakeDepositsOnAncestry`), with no unconfirmed fallback and no
+  `blocks.confirmed` read. That query is now **unfiltered**: activation is
+  re-derived from the STAKE block's parent position, slashing comes from the
+  `posslash` position ledger, and exit from the `posexit` ledger, so the set is
+  a function of block positions rather than this node's
+  `activated_epoch`/`slashed`/`exiting` columns. The bounded walk no longer uses
+  a DAG-height "settled by depth" guess; a candidate outside it is included only
+  when the `stakeconf` ledger proves it was confirmed at or below the anchor's
+  reward position.
+- **Genesis bootstrap requires configured validators (third review, finding 1).**
+  A seedless fresh chain cannot author its first beacon, and the first beacon is
+  what confirms the first STAKE blocks; the only pre-existing block-less stake
+  row was written by a test helper. `L0_GENESIS_VALIDATORS`
+  (`l0.genesis.validators`) now seeds the configured identities on a brand-new
+  database only. A reset that forgets to set it on every node cannot start
+  producing beacons: a fresh store with G5 active and no seed rows now fails
+  fast, and the fulltest scripts refuse to start without the list. Gate-off/
+  running-chain behaviour is unchanged because the default is empty and
+  `seed()` refuses a store that already has stake rows or a confirmed tip. See
+  `plan/fresh-reset-l0-order.md §3` and §8.3–§8.4.
+- **Latest review (2026-11-30): seed re-stake, branch ledgers, configuration.**
+  A genesis seed that submits its first real STAKE in epoch ≥1 now keeps
+  activation epoch 0, so a seed-only mesh keeps a proposer; a reorg of that
+  STAKE restores the seed row from the `genseed` marker. `stakeconf`,
+  `posslash` and `posexit` are branch-keyed by the confirming beacon, and the
+  ancestry reader accepts a record only when that beacon is an ancestor of the
+  anchor; election weights come from the bond rows confirmed on that branch.
+  The genesis seed digest is persisted and checked on startup, and malformed
+  seed entries fail fast. The remaining residual is that the seed set is still
+  configuration (the digest is compared, not committed into the genesis block),
+  so every node must be configured identically before the cut. See
+  `plan/fresh-reset-l0-order.md §8.4`.
+- **A re-staked genesis seed keeps its genesis identity off the confirmation
+  branch.** The replacement row points at the STAKE block, so an anchor that
+  predates that block's confirmation (or a sibling branch) used to filter the
+  validator out entirely. Seed membership and the seed amount are now read from
+  the configured genesis set (or the deterministic `genseed` marker), so such an
+  anchor counts the seed at its genesis amount; the confirming branch still uses
+  the real bond. This removes the node-local verdict the latest review found.
+  `AnchorStakeReadDbTest#aReStakedSeedKeepsItsGenesisIdentityOffTheConfirmationBranch`
+  covers the pre-confirmation and sibling cases with two real stores. The
+  stale/unconfirmed reconciliation now restores the configured seed instead of
+  releasing the replacement row, so a replacement STAKE that never confirms
+  cannot remove the only bootstrap proposer either. See
+  `plan/fresh-reset-l0-order.md §8.6`.
 
 ## References
 

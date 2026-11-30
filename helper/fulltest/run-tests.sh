@@ -10,6 +10,13 @@ log()   { echo -e "${GREEN}[OK]${NC} $1"; }
 fail()  { echo -e "${RED}[FAIL]${NC} $1"; exit 1; }
 info()  { echo -e "${YELLOW}[INFO]${NC} $1"; }
 
+# The staging compose files run the fresh-reset matrix (G5 active from
+# genesis). A seedless fresh chain cannot author its first beacon, so fail here
+# instead of waiting for servers that (correctly) refuse to start.
+if [ -z "${L0_GENESIS_VALIDATORS:-}" ]; then
+    fail "L0_GENESIS_VALIDATORS is empty: set the same <pubkey>:<amountRaw>[, ...] bootstrap list on every node (or use helper/fulltest/remote.sh, which derives it from the node key)"
+fi
+
 # Use Java 25 if available
 if [ -x /home/jcui/.local/java-25/bin/java ]; then
     export JAVA_HOME=/home/jcui/.local/java-25

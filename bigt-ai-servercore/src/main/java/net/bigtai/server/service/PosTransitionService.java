@@ -77,6 +77,22 @@ public final class PosTransitionService {
             return;
         }
         applyWithdrawals(stakeService, chainEpoch, withdrawalEpochLimit, store);
+        // Finding 3: this method is called ONLY for blocks the confirming beacon
+        // actually confirmed. Record each STAKE block's confirming reward
+        // position here, BEFORE (and independently of) gate B, so the ancestry
+        // reader has a positive confirmation fact even in a matrix where G2 is
+        // active and B is not. It is never written from a mere connect.
+        long confirmingPosition = confirmingBeacon != null ? chainlengthOf(confirmingBeacon, store) : -1L;
+        for (net.bigtai.server.core.BlockWrap wrap : blocks) {
+            Block confirmed = wrap != null ? wrap.getBlock() : null;
+            if (confirmed == null || confirmed.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
+                continue;
+            }
+            long position = confirmingPosition >= 0 ? confirmingPosition : chainlengthOf(confirmed, store);
+            // Finding 3: the record names the CONFIRMING beacon, so an ancestry
+            // read can reject a confirmation that lives on a different branch.
+            StakeService.recordStakeConfirmation(confirmed, confirmingBeacon, position, store);
+        }
         if (!blocks.isEmpty()) {
             // C6: before the first gated transition, derive the bond set from the
             // STAKE blocks this node never replayed. Idempotent and marked in
@@ -159,7 +175,26 @@ public final class PosTransitionService {
                         block.getHashAsString(), e.getMessage());
             }
         }
+        // Finding 3: confirmation/exit/slash ledgers are branch-keyed. Dropping
+        // the rows written by the unconfirmed beacon must not erase another
+        // branch's confirmation of the same transition block.
+        for (Block block : ordered(blocks, store, true)) {
+            if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+                StakeService.clearStakeConfirmationsForBeacon(block.getHash(), store);
+                StakeService.clearBranchLedgersForBeacon(block.getHash(), store);
+            }
+        }
         for (Block block : toRevert.keySet()) {
+            if (block.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
+                try {
+                    if (!stillConfirmed(block, store)) {
+                        StakeService.clearStakeConfirmation(block.getHash(), store);
+                    }
+                } catch (Exception e) {
+                    log.debug("Could not clear stake confirmation for {}: {}",
+                            block.getHashAsString(), e.getMessage());
+                }
+            }
             if (!appliesAt(stakeService, block, slotsPerEpoch, store)) {
                 continue;
             }
@@ -412,14 +447,22 @@ public final class PosTransitionService {
             switch (block.getBlockType()) {
                 case BLOCKTYPE_STAKE:
                     stakeService.applyStakeBlock(block, store);
+                    // The confirmation ledger is written by applyConfirmed for
+                    // every confirmed STAKE block, independent of this gate.
                     break;
                 case BLOCKTYPE_SLASHING:
                     stakeService.applySlashingBlock(block, store);
                     stakeService.applySlashingConfirmed(block, chainEpoch, store);
+                    if (confirmingBeacon != null) {
+                        stakeService.recordSlashConfirmation(block, confirmingBeacon, store);
+                    }
                     break;
                 case BLOCKTYPE_EXIT:
                     stakeService.applyExitBlock(block, store);
                     stakeService.applyExitConfirmed(block, chainEpoch, store);
+                    if (confirmingBeacon != null) {
+                        StakeService.recordExitConfirmation(block, confirmingBeacon, store);
+                    }
                     break;
                 default:
                     return;
