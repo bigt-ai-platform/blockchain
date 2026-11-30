@@ -1076,18 +1076,12 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			java.util.List<BlockStoreInterface> prewarmWorkerStores, boolean atomicReconnect)
 			throws BlockStoreException, VerificationException {
 		deferredMempool.clear();
-		// Election-state divergence recovery. While adopting a winning branch,
-		// this node's frozen election state (validators_) may differ from the
-		// winner's, so beacons that are authentic under a local deposit can fail
-		// the strict locally-elected-proposer check. The reorg is the only thing
-		// that can rebuild that state, so relax the check for the duration of the
-		// adoption (probe + unwind + reconnect) instead of deadlocking.
-		ServiceBaseCheck.setReorgElectionLenient(true);
-		try {
-			return handleNewBestChainInternal(newChainHead, store, prewarmWorkerStores, atomicReconnect);
-		} finally {
-			ServiceBaseCheck.setReorgElectionLenient(false);
-		}
+		// C-8: reorg adoption no longer relaxes the elected-proposer check. The
+		// winning branch's beacons must be signed by the proposer elected under
+		// THAT branch's ancestry; an authentic-but-unelected signer is deferred,
+		// never accepted, so a heavier fork cannot be adopted by a staker who was
+		// not elected for its slots.
+		return handleNewBestChainInternal(newChainHead, store, prewarmWorkerStores, atomicReconnect);
 	}
 
 	/**

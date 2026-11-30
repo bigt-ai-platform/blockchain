@@ -125,30 +125,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			java.util.concurrent.ConcurrentHashMap.newKeySet();
 
 	/**
-	 * Reorg-adoption mode. During {@code handleNewBestChain} (probe + reconnect
-	 * walk) this node's frozen election state ({@code validators_}) may have
-	 * diverged from the winning branch's, so the
-	 * locally-derived expected proposer disagrees with the winner's beacons even
-	 * though every one of them is authentic under a registered stake deposit.
-	 * The reorg itself is the ONLY mechanism that rebuilds the election state
-	 * (re-confirm re-freezes the snapshot), so hard-failing —
-	 * or deferring as MissingCalculation — here deadlocks the node forever.
-	 * While this flag is set, an authentic-under-local-deposit beacon is
-	 * accepted despite a local election mismatch; outside reorg adoption the
-	 * strict elected-proposer rule is enforced exactly as before.
-	 */
-	private static final ThreadLocal<Boolean> REORG_ELECTION_LENIENT =
-			ThreadLocal.withInitial(() -> Boolean.FALSE);
-
-	public static void setReorgElectionLenient(boolean lenient) {
-		REORG_ELECTION_LENIENT.set(lenient);
-	}
-
-	public static boolean isReorgElectionLenient() {
-		return REORG_ELECTION_LENIENT.get();
-	}
-
-	/**
 	 * Clears the process-wide verification caches. Test isolation only: the
 	 * caches are keyed by block hash and a deterministic test block can carry a
 	 * stale verdict into the next test method.
@@ -1028,6 +1004,29 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	/**
+	 * True when {@code block}'s SlotData advances the slot sequence along the
+	 * reward chain and agrees with its declared epoch. Kept SEPARATE from
+	 * {@link #verifyBeaconSlotData} so the connect/reorg path can reject a
+	 * slot-sequence violation unconditionally: a lagging node's election state
+	 * may defer the elected-proposer check, but a beacon that does not advance
+	 * past its parent's slot (or whose epoch mismatches its slot) is invalid for
+	 * every node, no matter how far behind its finality is.
+	 */
+	private boolean beaconSlotSequenceValid(Block block, BlockStoreInterface store) {
+		try {
+			net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.of(block);
+			if (sd == null) {
+				// Missing SlotData is decided by verifyBeaconSlotData below.
+				return true;
+			}
+			return net.bigtai.server.service.SlotService.slotSequenceValid(sd.getSlot(), sd.getEpoch(),
+					prevBeaconSlot(block, store), networkParameters.getSlotsPerEpoch());
+		} catch (java.io.IOException e) {
+			return false;
+		}
+	}
+
+	/**
 	 * Verifies the beacon is AUTHENTICATED: the signer must be EXACTLY the
 	 * validator the deterministic proposer selection picks for the declared slot
 	 * (using the finalized selection seed). There is no "any active validator"
@@ -1743,23 +1742,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (throwExceptions)
 				throw new BlockStoreException("Beacon is not signed by a valid proposer");
 			if (beaconAuthenticUnderLocalDeposit(block, store)) {
-				if (isReorgElectionLenient()) {
-					// Reorg adoption: the beacon is authentic under a local
-					// deposit, so accept it and let the reorg rebuild the
-					// diverged election state instead of deferring.
-					logger.info("Reorg election leniency: proposer of beacon {} is a registered "
-							+ "staker but not the locally-elected proposer; accepting during reorg adoption",
-							block.getHash());
-				} else {
-					// The strict expected proposer (validator snapshot + finalized
-					// selection seed) disagrees with this node's node-local
-					// election state, yet the beacon IS signed by a registered
-					// staker. That is a lagging-node artifact, not a forged beacon:
-					// DEFER with a retryable missing state so it connects once the
-					// election state converges, instead of a hard Invalid that the
-					// fork-choice quarantine turns into a permanent wedge.
-					return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
-				}
+				// The strict expected proposer (validator snapshot + ancestry
+				// selection seed) disagrees with this node's election state, yet
+				// the beacon IS signed by a registered staker. C-8: that is NOT
+				// permission to accept it during a reorg — a losing branch would
+				// otherwise be adoptable by a staker who was never elected for
+				// its slots. DEFER (retryable missing state) so the beacon
+				// connects only once the election state converges, and never
+				// let the reorg adopt a non-elected signer.
+				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
 			} else {
 				return SolidityState.getFailState();
 			}
@@ -1776,6 +1767,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 		} catch (java.io.IOException e) {
 			// A malformed SlotData is decided by the integrity check below.
+		}
+
+		// C-8: the slot sequence is a chain fact. An ahead slot is deferred
+		// above (C-1), but a beacon that does not advance past its parent's slot
+		// — or whose declared epoch disagrees with its slot — is invalid on
+		// every node, including during reorg adoption. Reject it before the
+		// authenticity fallback can defer it.
+		if (!beaconSlotSequenceValid(block, store)) {
+			if (throwExceptions)
+				throw new BlockStoreException("Beacon does not advance the slot sequence");
+			return SolidityState.getFailState();
 		}
 
 		// SlotData integrity for every beacon carrying SlotData: slot sanity,
@@ -1796,15 +1798,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (throwExceptions)
 				throw new BlockStoreException("Beacon has invalid SlotData");
 			if (beaconAuthenticUnderLocalDeposit(block, store)) {
-				if (isReorgElectionLenient()) {
-					logger.info("Reorg election leniency: SlotData/attestations of beacon {} verified under "
-							+ "a local deposit; accepting during reorg adoption", block.getHash());
-				} else {
-					// Same lagging-node election drift as the proposer-sig case:
-					// the beacon is authored by a registered staker, so DEFER rather
-					// than hard-reject (and permanently quarantine) a valid beacon.
-					return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
-				}
+				// C-8: same rule as the proposer signature above — authentic
+				// authorship does not authorize a reorg to adopt a beacon that
+				// the winning branch's election did not select. Defer, never
+				// accept under reorg leniency.
+				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
 			} else {
 				return SolidityState.getFailState();
 			}
@@ -2560,6 +2558,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		SolidityState referenceResult = checkRewardReferencedBlocks(block, store);
 		if (referenceResult.notSuccessState()) {
 			return referenceResult;
+		}
+
+		// C-8: the connect/reorg path must run the FULL beacon check, not only
+		// the reward link. Without it a side-branch beacon signed by a staker
+		// who is not the slot's elected proposer (or one that does not advance
+		// the slot sequence) was connected here and became a fork-choice
+		// candidate. `throwExceptions=false` keeps a future-slot/election
+		// deferral distinguishable from an invalid beacon; saveChainConnected
+		// keeps a non-success beacon queued instead of connecting it.
+		if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+			SolidityState beaconState = checkFullRewardSolidity(block, prevTrunkBlock, prevBranchBlock,
+					block.getHeight(), false, store);
+			if (beaconState.notSuccessState()) {
+				return beaconState;
+			}
 		}
 
 		// Solidify referenced blocks

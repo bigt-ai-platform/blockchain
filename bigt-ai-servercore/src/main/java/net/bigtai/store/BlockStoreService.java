@@ -866,6 +866,17 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				log.warn("Block isFailState. remove it from ChainBlockQueue.{}", block);
 				return;
 			}
+			// C-8: a beacon that is not fully successful (e.g. a future-slot
+			// deferral, or a proposer-election deferral on this node) must stay
+			// QUEUED, never connected: connect() would store it and GHOST would
+			// count it in fork choice before the full check passes. An Invalid
+			// state was already dropped above.
+			if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON && solidityState.notSuccessState()) {
+				log.info("Beacon full check not successful ({}), deferring for retry: {}",
+						solidityState, block.getHash());
+				throw new MissingDependencyException(
+						"beacon not solid yet: " + block.getHash() + " " + solidityState);
+			}
 			// Inherit solidity from predecessors if they are not solid
 			// solidityState = serviceBase.getMinPredecessorSolidity(block, false, store);
 
@@ -1010,6 +1021,16 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		}
 		if (crosstangle && solidityState.isFailState()) {
 			throw new VerificationException("CROSSTANGLE block failed consensus validation: "
+					+ solidityState.getState() + " " + block.getHashAsString());
+		}
+		// C-8: a beacon that failed the FULL check must never be stored, even on
+		// an allowUnsolid (sync/gossip/batch) path. MissingPredecessor and
+		// MissingCalculation still defer so sync can deliver ancestors first,
+		// but an Invalid beacon (unelected proposer, bad slot sequence, invalid
+		// embedded attestations) is final and must not become a fork-choice
+		// candidate.
+		if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON && solidityState.isFailState()) {
+			throw new VerificationException("BEACON block failed consensus validation: "
 					+ solidityState.getState() + " " + block.getHashAsString());
 		}
 		if (solidityState.isFailState()) {
