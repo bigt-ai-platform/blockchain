@@ -1138,8 +1138,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// short-circuited and still runs fork choice.
 			if (incomingCl > 0) {
 				try {
-					long gateCl = Math.max(rewardInfo.getChainlength(),
-							store.getRewardChainLength(block.getHash()));
+					// C-2: the gate height is parent + 1, not a max of the
+					// embedded claim and a possibly-collapsed stored row.
+					long parentCl = store.getRewardChainLength(rewardInfo.getPrevRewardHash());
+					long gateCl = parentCl >= 0 ? parentCl + 1 : incomingCl;
 					if (serviceVerifyReward.chainlengthGateRefuses(block, gateCl, store)) {
 						logConnectPhase("refusedSibling", block, cbStart);
 						return null;

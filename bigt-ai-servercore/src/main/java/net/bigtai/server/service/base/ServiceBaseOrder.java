@@ -293,12 +293,12 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 		// Get previous order matching block
 		Sha256Hash prevHash = rewardInfo.getPrevRewardHash();
-		// The same effective beacon height confirmation uses
-		// (max(embedded, stored) on reconnect), so both evaluate policy and
-		// funding at the same height and cannot disagree when a pause/list
-		// update falls between them.
-		long storedChainlength = blockStore.getRewardChainLength(block.getHash());
-		final long beaconChainlength = Math.max(rewardInfo.getChainlength(), storedChainlength);
+		// C-2: the effective beacon height is parent + 1, the same value the
+		// confirm path uses, so policy and funding are evaluated at one height.
+		long parentChainlength = blockStore.getRewardChainLength(rewardInfo.getPrevRewardHash());
+		final long beaconChainlength = parentChainlength >= 0
+				? parentChainlength + 1
+				: rewardInfo.getChainlength();
 		// Settle the same bounded, deterministic set the confirmation settles,
 		// and the same one virtual payout generation used. An order only enters
 		// it when its funding was confirmed by an EARLIER beacon, so a funding

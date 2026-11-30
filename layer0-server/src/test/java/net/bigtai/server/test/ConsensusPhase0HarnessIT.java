@@ -484,6 +484,43 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     }
 
     /**
+     * C-2: the reward chainlength is parent + 1. A beacon that claims a higher
+     * height is invalid and must never move the confirmed head.
+     */
+    @Test
+    public void aBeaconClaimingMoreThanParentPlusOneIsRejected() throws Exception {
+        List<PQKey> validators = activateValidators(3);
+        List<Block> chain = buildConfirmedChain(3);
+        Block trunk = chain.get(chain.size() - 1);
+        long parentChainlength = store.getRewardChainLength(trunk.getHash());
+        assertTrue(parentChainlength > 0, "precondition: the parent has a reward chainlength");
+
+        long slot = (System.currentTimeMillis() - 1532896109000L) / SlotService.SLOT_DURATION_MS;
+        Block bad = beaconWithSlotData(trunk, slot, validators.get(0));
+        net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo().parseChecked(bad.getTransactions().get(0).getData());
+        ri.setChainlength(parentChainlength + 100);
+        bad.getTransactions().get(0).setData(ri.toByteArray());
+        bad.setLastMiningRewardBlock(parentChainlength + 100);
+        bad.invalidateTransactionHashes();
+
+        ServiceBaseCheck checker = new ServiceBaseCheck(serverConfiguration, networkParameters,
+                cacheBlockService, jsonmapper);
+        assertNotEquals(net.bigtai.server.data.SolidityState.State.Success,
+                checker.checkChainSolidity(bad, false, store).getState(),
+                "C-2: a beacon claiming parent + 100 must be invalid");
+
+        long before = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
+        try {
+            blockSaveService.saveBlock(bad, store);
+        } catch (Exception expected) {
+            // Rejected at connect; the head must stay where it was.
+        }
+        blockGraph.updateChain(false);
+        assertEquals(before, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
+                "C-2: the confirmed head must stay at N");
+    }
+
+    /**
      * C3: once the election epoch is active, the bootstrap window may only
      * authenticate keys in the ACTIVE set of the source epoch. It used to accept
      * any deposit ever made, including slashed and still-inactive ones.

@@ -405,16 +405,17 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		Set<Sha256Hash> referrencedBlocks = currRewardInfo.getBlocks();
 		long cutoffHeight = getRewardCutoffHeight(currRewardInfo.getPrevRewardHash(), store);
 
-		// The reward chainlength for this beacon is authoritative from its own
-		// embedded RewardInfo (verified proposer signature + solidity). Reading
-		// the stored txreward row alone is dangerous: a row corrupted low by an
-		// earlier out-of-order solidify (see solidifyReward raise-to-embedded
-		// repair) makes the reconnect confirm the WHOLE winning chain at the
-		// collapsed value, so the head can never advance — the live-lock wedge.
-		// Take the max of the embedded claim and any stored row, never a lower
-		// stored value that would drag the adopted chain backwards.
-		long storedChainlength = store.getRewardChainLength(newChainlengthBlock.getHash());
-		long chainlength = Math.max(currRewardInfo.getChainlength(), storedChainlength);
+		// C-2: the chainlength is the reward parent's chainlength + 1. The parent
+		// row PROVES the value; the embedded claim must have matched it at
+		// connect. Never take a max: a stale/collapsed row must not keep the
+		// adopted chain at an arbitrary height, and an embedded claim must not
+		// raise it above the parent.
+		long parentChainlength = store.getRewardChainLength(currRewardInfo.getPrevRewardHash());
+		if (parentChainlength < 0) {
+			throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+					"reward parent row missing for " + currRewardInfo.getPrevRewardHash());
+		}
+		long chainlength = parentChainlength + 1;
 
 		// Refuse a known-losing same-slot sibling before any confirm work.
 		Sha256Hash slotMarkerToRecord = sameSlotGateEntry(newChainlengthBlock, store);

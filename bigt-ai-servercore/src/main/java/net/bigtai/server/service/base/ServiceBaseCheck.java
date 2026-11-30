@@ -3250,6 +3250,23 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				&& prevRewardBlock.getBlockType() != BlockType.BLOCKTYPE_INITIAL)
 			throw new VerificationException("Previous reward block is not reward block.");
 
+		// C-2: the chainlength is a pure function of the reward parent. The
+		// embedded value is signed, but it still has to match parent + 1; the
+		// old "raise-to-embedded" repair let a beacon claim any height and
+		// permanently collapse/displace the winning chain. If the parent's row
+		// is not available here, DEFER (retry) rather than guessing.
+		long parentChainlength = store.getRewardChainLength(prevRewardHash);
+		if (parentChainlength < 0)
+			return SolidityState.fromPrevReward(prevRewardHash, true);
+		long expectedChainlength = parentChainlength + 1;
+		long declaredChainlength = rewardInfo.getChainlength();
+		if (declaredChainlength != expectedChainlength) {
+			// Return a fail state, not an exception: checkSolidity(throwExceptions
+			// =false) is a predicate, and the connect wrapper turns FailState into
+			// the rejection/throw for the save path.
+			return SolidityState.getFailState();
+		}
+
 		return SolidityState.getSuccessState();
 	}
 
