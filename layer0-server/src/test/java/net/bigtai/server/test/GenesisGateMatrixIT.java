@@ -209,8 +209,11 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
         for (long epoch = base.getEpoch() + 1; epoch <= FINAL_EPOCH; epoch++) {
             Block checkpoint = beacon(tip, epoch * spe, ++chainlength, null);
             tip = checkpoint;
+            // FFG validators vote from the last JUSTIFIED checkpoint (the link
+            // source). Finality itself lags one link under C-3.
+            CasperService.Checkpoint source = casperService.getJustifiedCheckpoint();
             for (PQKey validator : validators) {
-                AttestationData vote = vote(validator, epoch, base, checkpoint.getHash());
+                AttestationData vote = vote(validator, epoch, source, checkpoint.getHash());
                 SlotData sd = new SlotData(vote.getSlot(), epoch, 0, tip.getHash());
                 sd.setAttestations(List.of(vote));
                 sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(vote)));
@@ -223,11 +226,14 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
             slotService.processEpoch(epoch, store);
             assertTrue(casperService.isCheckpointJustified(epoch),
                     "epoch " + epoch + " must justify with all validators online");
-            assertEquals(epoch, casperService.getLastFinalizedCheckpoint().getEpoch(),
-                    "finality must advance to epoch " + epoch);
+            // C-3: the link base->epoch finalizes base; epoch stays justified
+            // until the next epoch links from it.
+            assertEquals(epoch - 1, casperService.getLastFinalizedCheckpoint().getEpoch(),
+                    "C-3: the link " + (epoch - 1) + "->" + epoch + " finalizes " + (epoch - 1));
             base = casperService.getLastFinalizedCheckpoint();
         }
-        assertEquals(FINAL_EPOCH, casperService.getLastFinalizedCheckpoint().getEpoch());
+        assertEquals(FINAL_EPOCH - 1, casperService.getLastFinalizedCheckpoint().getEpoch(),
+                "C-3: the last link finalizes FINAL_EPOCH - 1");
 
         // --- Proposer and verifier agree on EVERY slot ----------------------
         // No snapshot is written by the test. selectionValidators resolves the

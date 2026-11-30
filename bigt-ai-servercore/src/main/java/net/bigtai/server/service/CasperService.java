@@ -1658,16 +1658,17 @@ public class CasperService {
     }
 
     /**
-     * Consecutive-epoch FFG link on a fixed ancestry: target and parent targets
-     * both justified, plus a supermajority of stake linking parent → target.
+     * C-3: {@code epoch} is final on this ancestry only when a supermajority
+     * link from {@code epoch} to {@code epoch + 1} exists. The link finalizes
+     * its SOURCE; the target stays justified.
      */
     private static boolean isEpochFinalizedOnAncestry(long epoch, Block beacon, long beaconChainlength,
             long slotsPerEpoch, Map<String, AttestationData> included,
             Map<Long, Set<String>> equivocators, BlockStoreInterface store) throws Exception {
-        Sha256Hash target = epochBoundaryHash(epoch, beacon.getHash(), beaconChainlength, slotsPerEpoch, store);
-        Sha256Hash parent = epochBoundaryHash(epoch - 1, beacon.getHash(), beaconChainlength, slotsPerEpoch,
+        Sha256Hash source = epochBoundaryHash(epoch, beacon.getHash(), beaconChainlength, slotsPerEpoch, store);
+        Sha256Hash target = epochBoundaryHash(epoch + 1, beacon.getHash(), beaconChainlength, slotsPerEpoch,
                 store);
-        if (target == null || parent == null) {
+        if (source == null || target == null) {
             return false;
         }
         List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, beacon.getHash());
@@ -1684,16 +1685,17 @@ public class CasperService {
         if (total.signum() <= 0) {
             return false;
         }
-        Set<String> excluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
-        BigInteger targetVotes = votesForCheckpoint(epoch, target, null, included, excluded, stakeByPubkey,
-                store);
-        Set<String> parentExcluded = equivocators.getOrDefault(epoch - 1,
+        Set<String> sourceExcluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
+        Set<String> targetExcluded = equivocators.getOrDefault(epoch + 1,
                 java.util.Collections.emptySet());
-        BigInteger parentVotes = votesForCheckpoint(epoch - 1, parent, null, included, parentExcluded,
+        BigInteger sourceVotes = votesForCheckpoint(epoch, source, null, included, sourceExcluded,
                 stakeByPubkey, store);
-        BigInteger link = votesForCheckpoint(epoch, target, parent, included, excluded, stakeByPubkey, store);
-        return isSupermajority(targetVotes, total)
-                && isSupermajority(parentVotes, total)
+        BigInteger targetVotes = votesForCheckpoint(epoch + 1, target, null, included, targetExcluded,
+                stakeByPubkey, store);
+        BigInteger link = votesForCheckpoint(epoch + 1, target, source, included, targetExcluded,
+                stakeByPubkey, store);
+        return isSupermajority(sourceVotes, total)
+                && isSupermajority(targetVotes, total)
                 && isSupermajority(link, total);
     }
 
@@ -2615,7 +2617,8 @@ public class CasperService {
                     break;
                 }
                 for (AttestationData att : embeddedAttestationsOf(b)) {
-                    String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch();
+                    String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
+					+ ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
                     AttestationData existing = latest.get(key);
                     if (existing == null || att.getSlot() > existing.getSlot()) {
                         latest.put(key, att);
@@ -3027,37 +3030,21 @@ public class CasperService {
             }
         }
 
-        // Finalization (Ethereum's rules, adapted):
-        // (a) target justified + parent already finalized → the target finalizes.
-        // (b) target justified + parent justified (not finalized) + a 2/3
-        //     supermajority link parent→target → the PARENT finalizes (and the
-        //     target via (a)). Rule (b) is what lets finality RESUME after an
-        //     epoch that failed to justify: requiring an already-finalized
-        //     direct parent alone would stall finalization forever after a
-        //     single missed justification.
-        if (target.justified && !target.finalized && parent != null && parent.finalized) {
-            target.finalized = true;
-            log.info("Checkpoint FINALIZED: epoch={}, block={}", epoch, target.blockHash);
-            persistCheckpoint(target, store);
-            pruneEpochVotes(target.epoch, store);
-        }
-        if (target.justified && parent != null && parent.justified && !parent.finalized) {
-            BigInteger link = votedStakeFor(target, parent.blockHash, store, included);
-            if (isSupermajority(link, totalStake)) {
-                parent.finalized = true;
-                log.info("Checkpoint FINALIZED via consecutive-epoch link: epoch={}, block={}",
-                        parent.epoch, parent.blockHash);
-                persistCheckpoint(parent, store);
-                pruneEpochVotes(parent.epoch, store);
-                if (!target.finalized) {
-                    target.finalized = true;
-                    log.info("Checkpoint FINALIZED: epoch={}, block={}", epoch, target.blockHash);
-                    persistCheckpoint(target, store);
-                    pruneEpochVotes(target.epoch, store);
-                }
-            }
-        }
-    }
+		// C-3 (Casper FFG): a supermajority link source->target FINALIZES THE
+		// SOURCE and justifies the target. The old code also finalized the
+		// target immediately, one epoch ahead of the certificate. The target
+		// finalizes only when a later link from it is justified.
+		if (target.justified && parent != null && parent.justified && !parent.finalized) {
+			BigInteger link = votedStakeFor(target, parent.blockHash, store, included);
+			if (isSupermajority(link, totalStake)) {
+				parent.finalized = true;
+				log.info("Checkpoint FINALIZED via consecutive-epoch link: epoch={}, block={}",
+						parent.epoch, parent.blockHash);
+				persistCheckpoint(parent, store);
+				pruneEpochVotes(parent.epoch, store);
+			}
+		}
+	}
 
     private void persistCheckpoint(Checkpoint cp, BlockStoreInterface store) {
         String val = cp.blockHash.toString() + "," + cp.justified + "," + cp.finalized;
@@ -3254,7 +3241,8 @@ public class CasperService {
                             att.getValidatorPubkey() == null ? null
                                     : Utils.HEX.encode(att.getValidatorPubkey()),
                             att.getTargetCheckpoint(), store);
-                    String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch();
+                    String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
+					+ ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
                     AttestationData existing = latest.get(key);
                     if (existing == null || att.getSlot() > existing.getSlot()) {
                         latest.put(key, att);
@@ -3340,6 +3328,8 @@ public class CasperService {
             stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), StakeService.effectiveBalance(v));
         }
         BigInteger voted = BigInteger.ZERO;
+        Set<String> chainEq = chainEquivocators(included).getOrDefault(target.epoch,
+        		java.util.Collections.emptySet());
         Map<Sha256Hash, Boolean> countableSource = new HashMap<>();
         for (AttestationData att : included.values()) {
             if (att.getTargetEpoch() != target.epoch) {
@@ -3352,9 +3342,10 @@ public class CasperService {
             // target for this epoch cannot count toward ANY target — counting
             // its latest vote per branch is exactly how the 2026-10-02
             // epoch-2528 race certified both siblings at once.
-            if (isEquivocator(target.epoch, Utils.HEX.encode(att.getValidatorPubkey()), store)) {
-                continue;
-            }
+        String voterHex = Utils.HEX.encode(att.getValidatorPubkey());
+        if (chainEq.contains(voterHex) || isEquivocator(target.epoch, voterHex, store)) {
+        	continue;
+        }
             if (requiredSource != null) {
                 if (!requiredSource.equals(att.getSourceCheckpoint())) {
                     continue;
@@ -3363,6 +3354,11 @@ public class CasperService {
                 Sha256Hash src = att.getSourceCheckpoint();
                 if (src == null) {
                     continue;
+                }
+                // C-3: a justification link must come from a LOWER justified
+                // checkpoint. A self-source (or a future source) proves nothing.
+                if (att.getSourceEpoch() < 0 || att.getSourceEpoch() >= target.epoch) {
+                	continue;
                 }
                 Boolean ok = countableSource.get(src);
                 if (ok == null) {
@@ -3373,7 +3369,7 @@ public class CasperService {
                     continue;
                 }
             }
-            voted = voted.add(stakeByPubkey.getOrDefault(Utils.HEX.encode(att.getValidatorPubkey()), BigInteger.ZERO));
+            voted = voted.add(stakeByPubkey.getOrDefault(voterHex, BigInteger.ZERO));
         }
         return voted;
     }

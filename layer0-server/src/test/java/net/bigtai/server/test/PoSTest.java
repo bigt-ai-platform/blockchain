@@ -573,8 +573,29 @@ public class PoSTest extends AbstractIntegrationTest {
 
         assertTrue(casperService.isCheckpointJustified(1),
                 "checkpoint 1 must be justified with full stake voting");
+        assertFalse(casperService.isCheckpointFinalized(1),
+                "C-3: a link justifies its target; only the SOURCE finalizes");
+
+        // The next epoch justifies from checkpoint 1 and finalizes it.
+        Block c2Beacon = chainBeacon(c1Beacon, 3, 96, List.of());
+        CasperService.Checkpoint cp2 = casperService.ensureCheckpoint(2, c2Beacon.getHash());
+        AttestationData link = new AttestationData();
+        link.setSlot(192);
+        link.setEpoch(3);
+        link.setSourceEpoch(1);
+        link.setTargetEpoch(2);
+        link.setBeaconBlockHash(c2Beacon.getHash());
+        link.setSourceCheckpoint(c1);
+        link.setTargetCheckpoint(cp2.getBlockHash());
+        link.setValidatorPubkey(validatorKey.getPubKey());
+        signAttestation(validatorKey, link);
+        chainBeacon(c2Beacon, 4, 127, List.of(link));
+        casperService.finalizeCheckpoint(2, store);
+
         assertTrue(casperService.isCheckpointFinalized(1),
-                "checkpoint 1 must be finalized when its parent is finalized");
+                "C-3: checkpoint 1 finalizes when checkpoint 2 links from it");
+        assertFalse(casperService.isCheckpointFinalized(2),
+                "C-3: the target of the link stays justified, not finalized");
     }
 
     // ========= Slashing Tests =========
@@ -1251,7 +1272,9 @@ public class PoSTest extends AbstractIntegrationTest {
         Block v1 = chainBeacon(b1, 2, e1 * 32 + 31, List.of(
                 signedVote(e1 * 32, base.getEpoch(), e1, base.getBlockHash(), cp1.getBlockHash())));
         casperService.finalizeCheckpoint(e1, store);
-        assertTrue(casperService.isCheckpointFinalized(e1));
+        assertTrue(casperService.isCheckpointJustified(e1));
+        assertFalse(casperService.isCheckpointFinalized(e1),
+                "C-3: the link base->e1 finalizes base, not e1");
 
         // Epoch e2 NEVER justifies (no votes, no checkpoint). Epoch e3
         // justifies (source = e1), but its parent (epoch e2) is not finalized:
@@ -1275,8 +1298,8 @@ public class PoSTest extends AbstractIntegrationTest {
         assertTrue(casperService.isCheckpointJustified(e4));
         assertTrue(casperService.isCheckpointFinalized(e3),
                 "the consecutive link must finalize the justified parent (recovery)");
-        assertTrue(casperService.isCheckpointFinalized(e4),
-                "finality resumes after a skipped epoch");
+        assertFalse(casperService.isCheckpointFinalized(e4),
+                "C-3: the target of the link stays justified until its own link");
     }
 
     @AfterEach
@@ -1721,7 +1744,8 @@ public class PoSTest extends AbstractIntegrationTest {
         Block tip = chainBeacon(b1, 2, e1 * 32 + 31, e1Votes);
         casperService.finalizeCheckpoint(e1, store);
         assertTrue(casperService.isCheckpointJustified(e1), "all validators voting justifies");
-        assertTrue(casperService.isCheckpointFinalized(e1));
+        assertFalse(casperService.isCheckpointFinalized(e1),
+                "C-3: e1 finalizes only when e2 links from it");
 
         // v3 + v4 go offline: only half the stake votes for e2. This must STALL.
         Block b2 = chainBeacon(tip, 3, e2 * 32, List.of());
@@ -1780,6 +1804,12 @@ public class PoSTest extends AbstractIntegrationTest {
         Block v = chainBeacon(c, 2, 63, List.of(signedVoteFor(v1, 32, source.getEpoch(), 1,
                 source.getBlockHash(), c.getHash())));
         casperService.finalizeCheckpoint(1, store);
+        // C-3: e1 finalizes when e2 links from it.
+        Block c2 = chainBeacon(v, 3, 96, List.of());
+        CasperService.Checkpoint cp2 = casperService.ensureCheckpoint(2, c2.getHash());
+        chainBeacon(c2, 4, 127, List.of(signedVoteFor(v1, 96, 1, 2,
+                c.getHash(), cp2.getBlockHash())));
+        casperService.finalizeCheckpoint(2, store);
         assertTrue(casperService.isCheckpointFinalized(1),
                 "checkpoint 1 must finalize — the leak needs a live finalized anchor");
 
