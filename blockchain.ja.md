@@ -299,7 +299,6 @@ Layer 0はグローバルなセツルメントを提供します。独立したL
 | `layer0-server` | 8081 | `info_l0` | L0フルノード |
 | `l1-order-server` | 8083 | `info_order` | L1注文マッチング |
 | `l1-payment-server` | 8091 | `info_payment` | L1支払い |
-| `l1-nft-server` | 8089 | `info_nft` | L1 NFT |
 
 ### 環境変数
 

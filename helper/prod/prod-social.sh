@@ -105,7 +105,7 @@
 #     ALLOW_KAFKA_PURGE_SKIP=true),
 #   KAFKA_BOOTSTRAP (default the 3 prod mirrors; ignored when RUN_KAFKA=false),
 #   NOTIFY_ENABLED (default false — run the payment notifier inside the SOCIAL
-#     server instead of a standalone notify-worker; requires NOTIFY_HMAC_KEY),
+#     server instead of a separate notifier process; requires NOTIFY_HMAC_KEY),
 #   NOTIFY_HMAC_KEY / NOTIFY_HMAC_KEY_FILE  shared HMAC master key (>= 32 chars),
 #   NOTIFY_REQUIRE_SIGNATURE (default false — unsigned callbacks; the receiver
 #     verifies the payment itself. true requires NOTIFY_HMAC_KEY and signs),
@@ -243,7 +243,7 @@ ANCHOR_L0URLS="${ANCHOR_L0URLS:-https://eu1.bigtangle.org,https://eu2.bigtangle.
 BRIDGE_ISSUANCE_PUBKEY="${BRIDGE_ISSUANCE_PUBKEY:-}"
 BRIDGE_ISSUANCE_PRIKEY="${BRIDGE_ISSUANCE_PRIKEY:-}"
 # ── embedded payment notifier ────────────────────────────────────────────
-# Runs inside the SOCIAL server (no standalone notify-worker). Same contract
+# Runs inside the SOCIAL server (no separate notifier process). Same contract
 # as L0/ORDER: shared HMAC master key, reads this node's DB, serves /notify/*
 # on the API port.
 NOTIFY_ENABLED="${NOTIFY_ENABLED:-}"

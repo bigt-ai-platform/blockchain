@@ -299,7 +299,6 @@ dentro de una arquitectura unificada.
 | `layer0-server` | 8081 | `info_l0` | Nodo completo L0 |
 | `l1-order-server` | 8083 | `info_order` | Emparejamiento de órdenes L1 |
 | `l1-payment-server` | 8091 | `info_payment` | Pago L1 |
-| `l1-nft-server` | 8089 | `info_nft` | NFT L1 |
 
 ### Variables de entorno
 

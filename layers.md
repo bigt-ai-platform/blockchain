@@ -77,7 +77,6 @@ now follows exactly this path (§8).
 | L0 | `layer0-server` | `"L0"` | **true** | minimal settlement: payments, consensus, anchors, PoS | `TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT` |
 | L1-ordermatch | `l1-order-server` | `"ordermatch"` | false | order book / matching, Track B stablecoin, prediction markets, securities | `TRANSFER, BEACON, CROSSTANGLE, TOKEN_CREATION, ORDER_OPEN, ORDER_CANCEL, STAKE, SLASHING, EXIT, STABLECOIN_POLICY, SECURITY_ACTION, SECURITY_CLAIM, CONTRACT_EVENT, CONTRACTEVENT_CANCEL` |
 | L1-social | `l1-social-server` | `"SOCIAL"` | false | social payments | `TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT` |
-| L1-evm | `l1-evm-server` | `"EVM"` | false | EVM smart contracts (built on `l1-order-server`) | `TRANSFER, BEACON, CROSSTANGLE, TOKEN_CREATION, EVM_DEPLOY, EVM_CALL, STAKE, SLASHING, EXIT` |
 | L1-contract | `l1-contract-server` | `"contract"` | false | generic contract events (built on `l1-order-server`) | `TRANSFER, BEACON, CROSSTANGLE, CONTRACT_EVENT, CONTRACTEVENT_CANCEL, STAKE, SLASHING, EXIT` |
 | L1-payment | `l1-payment-server` | `"PAYMENT"` | false | payments | `TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT` |
 
@@ -87,12 +86,6 @@ records and peg-in routing are all keyed on it (§5). `l1-social-server` and
 social defaults have been corrected to `"SOCIAL"` (`CHAIN_ID` env override).
 Two live chains must never share a `chainId`, or a single L0 peg-in would mint
 wrapped tokens on both and L0 could not distinguish their anchors.
-
-`l1-nft-server` is also built by `helper/deploy.sh` but is a lighter node: it
-registers `BLOCKTYPE_NFT`/`BLOCKTYPE_USERDATA` handlers (`Layer1HandlerConfiguration`)
-and has no dedicated params class (no `chainId` override, no
-`genesisMintsBIG()==false`), so it is **not yet a fully-specialised L1** and is
-out of scope for the vault/bridge flow described here.
 
 Every chain also allows `BLOCKTYPE_INITIAL` (the genesis block). `BlockType`
 enum: `bigt-ai-core/.../core/BlockType.java`.
@@ -485,8 +478,7 @@ All 9 remote ITs (`Remote*IT`) pass under this bootstrap.
 | `bigt-ai-servercore` | consensus/validation (`ServiceBaseCheck`, `ServiceBaseConfirmation`, `BlockTypeHandler`), staking (`StakeService`), duty (`ValidatorDutyService`), slots, sync, L0 params, base dispatcher |
 | `bigt-ai-bridge` | anchors (`AnchorService`, `LayerAnchor`), vault & peg (`BridgeService`), `L1CrosstangleHandler`, scheduled watchers (`AnchorPostService`, `AnchorWatcherService`, `PegInWatcherService`, `PegOutRetryService`) |
 | `layer0-server` | L0 runnable node (`DispatcherController`, `L0AnchorHandler`) |
-| `l1-*-server` | L1 runnable nodes (order / social / evm / contract / payment / pai) — own `NetworkParameters`, DB, validator set, bridge wiring |
-| `l1-nft-server` | lighter node registering `NFT`/`USERDATA` handlers; no dedicated params (not yet a full L1 — see §2) |
+| `l1-*-server` | L1 runnable nodes (order / social / contract / payment) — own `NetworkParameters`, DB, validator set, bridge wiring |
 
 ---
 

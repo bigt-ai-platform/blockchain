@@ -33,8 +33,6 @@ Full design: [blockchain.md](blockchain.md)
 | `layer0-server` | 8081 | L0 full node |
 | `l1-order-server` | 8083 | L1 base node + order-match |
 | `l1-contract-server` | 8085 | L1 smart contracts (built on `l1-order-server`) |
-| `l1-evm-server` | 8093 | L1 EVM (Solidity) smart contracts (built on `l1-order-server`) |
-| `l1-nft-server` | 8089 | L1 NFT chain |
 | `l1-payment-server` | 8091 | L1 transfer-only chain |
 
 ## Quick Start

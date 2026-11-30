@@ -36,7 +36,7 @@ public class Layer1HandlerConfiguration {
 		// The EVM shell allows token creation but does not load l1-order's
 		// handler configuration; register the shared core handler here.
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_TOKEN_CREATION, TokenCreationHandler::new);
-		// Also loaded by l1-evm-server; the key is resolved from the running chain's id.
+		// The key is resolved from the running chain's id.
 		String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,
 				bridgeConfiguration.getIssuancePubKeyHex());
 		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CROSSTANGLE,

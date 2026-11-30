@@ -44,7 +44,7 @@ The ownership, store and extension rules below are unchanged.
 | Consensus, conflict resolution, MCMC, reward verification, handler SPI, `ServiceBase*` seams, Kafka/notify/p2p, chain-agnostic store | `bigt-ai-servercore` |
 | L0 parameters, L0 handlers, L0 config, `CorePostgreSQLFullBlockStore` | `layer0-server` |
 | Order validation, order/prediction confirmation, security, order store schema | `l1-order-server` |
-| Contract/EVM execution, contract store schema | `l1-order-server` (`l1-contract-server` / `l1-evm-server` consume it) |
+| Contract/EVM execution, contract store schema | `l1-order-server` (`l1-contract-server` consumes it) |
 | Stablecoin policy and `DataClassName` → `BlockType` classification | `bigt-ai-servercore` (shared/protocol) |
 
 Dependency directions:
@@ -52,9 +52,9 @@ Dependency directions:
 - `layer0-server` must not import `net.bigtai.l1.*`.
 - `l1-order-server` must not import `net.bigtai.layer0.server.*`.
 - `bigt-ai-servercore` must not import `net.bigtai.l1.*`.
-- `l1-contract-server` / `l1-evm-server` may depend on `l1-order-server`.
-- `l1-social-server`, `l1-payment-server`, `l1-nft-server` stay independent of
-  order/contract feature code.
+- `l1-contract-server` may depend on `l1-order-server`.
+- `l1-social-server`, `l1-payment-server` stay independent of order/contract
+  feature code.
 
 Run the guard after boundary-related changes:
 

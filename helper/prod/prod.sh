@@ -102,7 +102,7 @@
 #   BRIDGE_VAULT_PUBKEY (optional L0 vault pubkey; enables bridge peg-in
 #     validation), BRIDGE_VAULT_PRIKEY (optional; enables peg-out signing),
 #   NOTIFY_ENABLED (default false — run the payment notifier inside the L0
-#     server instead of a standalone notify-worker; requires NOTIFY_HMAC_KEY),
+#     server instead of a separate notifier process; requires NOTIFY_HMAC_KEY),
 #   NOTIFY_HMAC_KEY / NOTIFY_HMAC_KEY_FILE  shared HMAC master key (>= 32 chars)
 #   NOTIFY_REQUIRE_SIGNATURE (default false — unsigned callbacks; the receiver
 #     verifies the payment itself. true requires NOTIFY_HMAC_KEY and signs),
@@ -233,7 +233,7 @@ CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/Caddyfile.d}"
 BRIDGE_VAULT_PUBKEY="${BRIDGE_VAULT_PUBKEY:-}"
 BRIDGE_VAULT_PRIKEY="${BRIDGE_VAULT_PRIKEY:-}"
 # ── embedded payment notifier ────────────────────────────────────────────
-# Runs inside the L0 server (no standalone notify-worker). It reads this
+# Runs inside the L0 server (no separate notifier process). It reads this
 # node's chain DB and serves /notify/* on the API port. Every node must use
 # the same HMAC master key: subscriptions live in the shared DB, and any node
 # may deliver them. NOTIFY_ENABLED defaults off; when enabled the key is

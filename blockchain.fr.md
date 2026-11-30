@@ -299,7 +299,6 @@ post-quantique dans une architecture unifiée.
 | `layer0-server` | 8081 | `info_l0` | Nœud complet L0 |
 | `l1-order-server` | 8083 | `info_order` | Correspondance d'ordres L1 |
 | `l1-payment-server` | 8091 | `info_payment` | Paiement L1 |
-| `l1-nft-server` | 8089 | `info_nft` | NFT L1 |
 
 ### Variables d'environnement
 

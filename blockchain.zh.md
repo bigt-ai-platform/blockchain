@@ -234,7 +234,6 @@ Layer 0 提供全局结算。独立的 Layer 1 链实现了跨专业化应用的
 | `layer0-server` | 8081 | `info_l0` | L0 全节点 |
 | `l1-order-server` | 8083 | `info_order` | L1 订单匹配 |
 | `l1-payment-server` | 8091 | `info_payment` | L1 支付 |
-| `l1-nft-server` | 8089 | `info_nft` | L1 NFT |
 
 ### 环境变量
 

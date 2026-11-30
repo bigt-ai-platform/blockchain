@@ -2,7 +2,8 @@
 
 A minimal merchant backend that accepts bigt-ai **`payment.finalized`** webhooks,
 re-checks every payment against the chain, and marks the order paid. It is the
-counterpart of `notify-worker` (see `docs/payment-notifications.md`).
+counterpart of the in-server finality notifier (see
+`docs/payment-notifications.md`).
 
 Zero dependencies — `node:crypto`, `node:http`, `node:fs` only — so the logic is
 easy to read and port. It is a reference, not a production service: swap the

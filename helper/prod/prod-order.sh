@@ -201,7 +201,7 @@
 #     -Dbigtangle.fee.default for every ORDER node; all nodes MUST use the
 #     same value or their fee validation diverges),
 #   NOTIFY_ENABLED (default false — run the payment notifier inside the ORDER
-#     server instead of a standalone notify-worker; requires NOTIFY_HMAC_KEY),
+#     server instead of a separate notifier process; requires NOTIFY_HMAC_KEY),
 #   NOTIFY_HMAC_KEY / NOTIFY_HMAC_KEY_FILE  shared HMAC master key (>= 32 chars)
 #   NOTIFY_REQUIRE_SIGNATURE (default false — unsigned callbacks; the receiver
 #     verifies the payment itself. true requires NOTIFY_HMAC_KEY and signs),
@@ -352,7 +352,7 @@ ANCHOR_L0URLS="${ANCHOR_L0URLS:-https://eu1.bigtangle.org,https://eu2.bigtangle.
 BRIDGE_ISSUANCE_PUBKEY="${BRIDGE_ISSUANCE_PUBKEY:-}"
 BRIDGE_ISSUANCE_PRIKEY="${BRIDGE_ISSUANCE_PRIKEY:-}"
 # ── embedded payment notifier ────────────────────────────────────────────
-# Runs inside the ORDER server (no standalone notify-worker). It reads this
+# Runs inside the ORDER server (no separate notifier process). It reads this
 # node's chain DB and serves /notify/* on the API port. Every ORDER node must
 # use the same HMAC master key: subscriptions live in the shared DB, and any
 # node may deliver them. NOTIFY_ENABLED defaults off; when enabled the key is

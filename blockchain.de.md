@@ -307,7 +307,6 @@ Post-Quanten-Sicherheit innerhalb einer einheitlichen Architektur.
 | `layer0-server` | 8081 | `info_l0` | L0-Vollknoten |
 | `l1-order-server` | 8083 | `info_order` | L1-Order-Matching |
 | `l1-payment-server` | 8091 | `info_payment` | L1-Zahlungen |
-| `l1-nft-server` | 8089 | `info_nft` | L1-NFT |
 
 ### Umgebungsvariablen
 

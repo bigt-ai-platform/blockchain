@@ -7,9 +7,12 @@ It is built into `bigt-ai-servercore` and, in the production mesh, runs
 **embedded in each L0/L1 chain server**. It is gated by `notify.enabled`
 (default `false`) and serves `/notify/*` on the node's normal API port. It does
 not run consensus, does not serve chain RPC, and does not sit on the validator's
-request path. A standalone `notify-worker` module remains available for a chain
-that cannot enable the embedded beans; it scans only `net.bigtai.notify` and
-reads one chain DB.
+request path. The standalone `notify-worker` module (and `helper/prod/notify.sh`) was removed
+on 2026-11-30, so only the embedded mode below is supported; the historical
+standalone sections are kept as a decision record.
+
+Historical note: the removed module scanned only `net.bigtai.notify` and read
+one chain DB.
 
 - Chain placement: one notifier per chain database. Embedded mode runs it in
   the designated node(s) of that chain (`NOTIFY_NODES`, default node 0); the

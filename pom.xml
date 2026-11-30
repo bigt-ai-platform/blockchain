@@ -52,12 +52,8 @@
 		<module>layer0-server</module>
 		<module>l1-order-server</module>
 		<module>l1-contract-server</module>
-		<module>l1-evm-server</module>
-		<module>l1-nft-server</module>
 		<module>l1-payment-server</module>
 		<module>l1-social-server</module>
-		<module>notify-worker</module>
-
 	</modules>
 	<dependencies>
 		<!-- Logging -->

@@ -1,6 +1,9 @@
 # EVM Integration Plan
 
-Status: **all phases complete** (last updated 2026-08-02).
+Status: **all phases complete** (last updated 2026-08-02); the dedicated
+`l1-evm-server` module was removed from the repository on 2026-11-30. The
+`bigt-ai-evm` library and the EVM execution path inside `l1-contract-server`
+remain.
 
 Goal: bring EVM smart-contract execution (Solidity/bytecode) to Bigt-ai by
 extending the existing `l1-contract` chain, built as a chain-agnostic

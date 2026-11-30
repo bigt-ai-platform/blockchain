@@ -9,7 +9,7 @@ import net.bigtai.server.service.base.handler.ContractExecutionExtensionRegistry
 
 /**
  * Registers the shared L1 contract/EVM/prediction confirmation extension.
- * Scanned by l1-order, l1-contract and l1-evm (they all package l1-order).
+ * Scanned by l1-order and l1-contract (they both package l1-order).
  */
 @Component
 public class ContractExecutionRegistrar {
