@@ -365,6 +365,50 @@ Post-change suites:
 | layer0 targeted set | 110 tests, 0 failures, 2 skipped |
 | `helper/check-layer-deps.sh` | OK |
 
+## H-8 — finality reads the stake set of the checkpoint's chain
+
+Commit: `fix(l0): H-8 count finality stake from the checkpoint's chain`
+
+RED (HEAD `2a09d8951`, test added first, `CasperService` reverted):
+
+```
+mvn -q -pl bigt-ai-servercore -Dtest=FinalityCheckpointStakeSetDbTest \
+    -Dsurefire.failIfNoSpecifiedTests=false test
+[ERROR] aNonVotersLocalExitDoesNotChangeTheCheckpointJustification
+  two stores differing only in tip/EXIT-apply timing must reach the same finality answer
+  ==> expected: <false> but was: <true>
+```
+
+The fixture is two real PostgreSQL stores on the same reward chain. Node X has
+confirmed through epoch 3; node Y is at epoch 4 and has already applied a
+non-voter's EXIT. The legacy `getActiveStakeDeposits(2)` therefore returns 6
+validators on X and 5 on Y, so the same 4 votes are 4/6 (exactly 2/3, not
+justified) on X and 4/5 (justified) on Y.
+
+GREEN:
+
+- `leakedTotalStake(store, epoch, checkpointHash)` and
+  `votedStakeFromChain` read `getActiveStakeDepositsOnAncestry(epoch,
+  checkpoint.blockHash)` instead of the node-local table.
+- `checkpointStakeSet` re-applies the recorded per-epoch inactivity-leak deltas
+  (`leak/delta_<epoch>_<pubkey>`) to the ancestry weights, so a node that has
+  applied a leak and one that has not still weigh the same checkpoint stake
+  set.
+
+Two-store result: both stores report epoch 2 NOT justified
+(`votedStake=128000000000/192000000000`, needs >128000000000) and agree. The
+`EquivocationExclusionTest` fake store gained the ancestry/pos-state-keys
+methods its fixture now needs (no assertion changed).
+
+Post-change suites:
+
+| Command | Result |
+|---|---|
+| `mvn -q clean -DskipTests install` | BUILD SUCCESS |
+| `mvn -pl bigt-ai-servercore test` | 428 tests, 0 failures |
+| layer0 targeted set | 110 tests, 0 failures, 2 skipped |
+| `helper/check-layer-deps.sh` | OK |
+
 ## Close-out (2026-12-01)
 
 Branch `fix/consensus-review-phase2` is pushed; `main` is untouched.

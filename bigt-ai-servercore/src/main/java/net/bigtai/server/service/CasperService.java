@@ -1816,17 +1816,19 @@ public class CasperService {
     }
 
     /**
-     * Total active stake for the justification denominator at {@code epoch}.
-     * Sums the effective balances of the validators active as of that epoch.
-     * The REAL inactivity leak ({@link #applyInactivityLeak}) has already
-     * reduced the stake.amount of non-voters at each epoch boundary, so this
-     * sum shrinks naturally when finality stalls — the online majority regains
-     * 2/3 of the reduced total and finality resumes. Fully deterministic —
-     * derived from chain state only.
+     * Total active stake for the justification denominator at {@code epoch},
+     * read from the CHAIN at the checkpoint. {@code getActiveStakeDeposits}
+     * filters this node's mutable {@code activated/slashed/exiting/confirmed}
+     * columns, so two nodes at different confirm/apply positions computed
+     * different denominators for the same checkpoint — and a non-voter's EXIT
+     * applied locally could flip the 2/3 result. The ancestry read is a pure
+     * function of the checkpoint block's branch. Recorded inactivity-leak
+     * deltas are re-applied so a leak that already ran on one node keeps the
+     * same weight on both.
      */
-    private BigInteger leakedTotalStake(BlockStoreInterface store, long epoch) {
+    private BigInteger leakedTotalStake(BlockStoreInterface store, long epoch, Sha256Hash checkpointHash) {
         try {
-            List<StakeRecord> active = store.getActiveStakeDeposits(epoch);
+            List<StakeRecord> active = checkpointStakeSet(store, epoch, checkpointHash);
             BigInteger total = BigInteger.ZERO;
             for (StakeRecord v : active) {
                 total = total.add(StakeService.effectiveBalance(v));
@@ -1836,6 +1838,58 @@ public class CasperService {
             log.debug("Failed to compute leaked total stake", e);
             return BigInteger.ZERO;
         }
+    }
+
+    /**
+     * The stake set of the checkpoint's OWN branch, with the recorded leak
+     * deltas applied. The ancestry reader derives weights from confirmed bond
+     * rows (which do not carry the weight-only leak); the leak delta records
+     * are chain/epoch keyed, so subtracting them here reproduces the same
+     * amounts on a store that applied the leak and one that did not.
+     */
+    private List<StakeRecord> checkpointStakeSet(BlockStoreInterface store, long epoch,
+            Sha256Hash checkpointHash) throws Exception {
+        List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, checkpointHash);
+        if (active == null || active.isEmpty()) {
+            return active == null ? new ArrayList<>() : active;
+        }
+        java.util.Map<String, BigInteger> deducted = new java.util.HashMap<>();
+        for (String key : store.getPosStateKeysByServicePrefix(LEAK_SERVICE, "delta_")) {
+            int sep = key.indexOf('_', "delta_".length());
+            if (sep < 0) {
+                continue;
+            }
+            long deltaEpoch;
+            try {
+                deltaEpoch = Long.parseLong(key.substring("delta_".length(), sep));
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (deltaEpoch > epoch) {
+                continue; // a leak after the checkpoint is not part of its stake set
+            }
+            byte[] raw = store.getPosState(LEAK_SERVICE, key);
+            BigInteger[] record = raw == null ? null : decodeLeakRecord(raw);
+            if (record == null || record[2].signum() <= 0) {
+                continue;
+            }
+            deducted.merge(key.substring(sep + 1), record[2], BigInteger::add);
+        }
+        if (deducted.isEmpty()) {
+            return active;
+        }
+        for (StakeRecord r : active) {
+            if (r == null || r.getPubkey() == null) {
+                continue;
+            }
+            BigInteger delta = deducted.get(Utils.HEX.encode(r.getPubkey()));
+            if (delta == null || delta.signum() <= 0) {
+                continue;
+            }
+            BigInteger amount = r.getAmount() == null ? BigInteger.ZERO : r.getAmount();
+            r.setAmount(amount.subtract(delta).max(BigInteger.ZERO));
+        }
+        return active;
     }
 
     /**
@@ -3024,7 +3078,9 @@ public class CasperService {
 
         // F-01: MORE than 2/3, evaluated on the CHECKPOINT's chain epoch, so
         // every node decides a given epoch the same way regardless of local tip.
-        BigInteger totalStake = leakedTotalStake(store, epoch);
+        // H-8: the denominator is the stake set of the CHECKPOINT's branch, not
+        // this node's live/confirmed table.
+        BigInteger totalStake = leakedTotalStake(store, epoch, target.blockHash);
         if (totalStake.compareTo(BigInteger.ZERO) <= 0) {
             return;
         }
@@ -3345,7 +3401,11 @@ public class CasperService {
             BlockStoreInterface store, Map<String, AttestationData> included) throws Exception {
         // Stake is counted only for validators active at the TARGET epoch: a
         // deposit still in its activation-delay window has zero weight.
-        List<StakeRecord> validators = store.getActiveStakeDeposits(target.epoch);
+        // H-8: read the set from the CHAIN at the checkpoint, not the local
+        // confirmed/exiting columns, so a non-voter's locally-applied EXIT (or
+        // different confirmation progress) cannot change this checkpoint's vote
+        // weight on one node only.
+        List<StakeRecord> validators = checkpointStakeSet(store, target.epoch, target.blockHash);
         Map<String, BigInteger> stakeByPubkey = new HashMap<>();
         for (StakeRecord v : validators) {
             stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), StakeService.effectiveBalance(v));

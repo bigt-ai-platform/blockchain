@@ -404,7 +404,20 @@ public class EquivocationExclusionTest {
                             && k.substring(svc.length()).compareTo(before) < 0);
                     return null;
                 }
+                case "getPosStateKeysByServicePrefix": {
+                    String service = (String) args[0];
+                    String prefix = (String) args[1];
+                    java.util.Set<String> out = new java.util.LinkedHashSet<>();
+                    String svc = service + "/";
+                    for (String key : posState.keySet()) {
+                        if (key.startsWith(svc) && key.substring(svc.length()).startsWith(prefix)) {
+                            out.add(key.substring(svc.length()));
+                        }
+                    }
+                    return out;
+                }
                 case "getActiveStakeDeposits":
+                case "getActiveStakeDepositsOnAncestry":
                     return stakes;
                 case "toString":
                     return "FakeStore(tip=" + tipCl + ")";
