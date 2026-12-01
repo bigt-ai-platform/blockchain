@@ -1118,7 +1118,11 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					});
 			breakdown[1] += System.currentTimeMillis() - loopStart;
 		} catch (Exception e) {
-			logger.debug("hasSpentInputs outer", e);
+			// M7: a spent-input check that could not run is NOT a pass. The
+			// caller uses this answer to decide whether a block may be
+			// confirmed; an error must refuse (and be retried), never allow.
+			logger.warn("hasSpentInputs could not complete; failing closed: {}", e.toString());
+			result = true;
 		}
 		return result;
 	}

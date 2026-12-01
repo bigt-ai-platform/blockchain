@@ -41,7 +41,7 @@ fix commit that turns its test green.
 | M4 admin stake endpoints | Medium | open — Phase 4 |
 | M5 failed transition retry is not durable | Medium | open — Phase 4 |
 | M6 empty accepted set stalls the beacon | Medium | open — Phase 3 |
-| M7 fail-open spent/finality guards | Medium | Phase 0 red — Phase 1 |
+| M7 fail-open spent/finality guards | Medium | **fixed** (Phase 1) |
 | M8 slashing evidence seed fallback | Medium | open — Phase 2 |
 | M9 genesis fallback ignores branch slash/exit | Medium | Phase 0 red — Phase 1 |
 | Lower-priority list | Low | open — Phase 5 |
@@ -119,6 +119,19 @@ and the per-candidate path. An unreadable source fails closed (M7).
   `solid = -1` on X and `2` on Y) → `X=1 (refused), Y=-10 (allowed)`.
 - Green: both refuse the unconfirmed source and both allow it once it is
   confirmed.
+
+### M7 — an error is not permission
+
+- `ServiceBaseConfirmation.hasSpentInputs` caught a store failure and returned
+  `false` ("nothing spent"). It now logs and returns `true`: refuse the block
+  and retry, never confirm it without the check.
+- `ServiceVerifyReward`'s monotone-finality guard swallowed every exception and
+  continued to the unwind. It now returns `ReorgOutcome.DEFERRED`: a reorg that
+  cannot prove it stays above finality is not adopted.
+
+- Red: `SpentCheckFailsClosedTest` → spent check `false` on a throwing store;
+  finality guard `ADOPTED` on a throwing checkpoint read.
+- Green: both fail closed (`true` / `DEFERRED`).
 
 ## H3 disable (this commit)
 

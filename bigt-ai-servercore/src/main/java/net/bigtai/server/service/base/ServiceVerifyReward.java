@@ -1186,7 +1186,12 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				}
 			}
 		} catch (Exception e) {
-			logger.debug("monotone-finality guard skipped: {}", e.getMessage());
+			// M7: if the finalized checkpoint cannot be read, this reorg cannot
+			// be proven to stay above finality. Refuse (defer) instead of
+			// treating the failed guard as "allowed" and unwinding history.
+			logger.warn("Reorg DEFERRED: monotone-finality guard could not read the finalized checkpoint: {}",
+					e.toString());
+			return ReorgOutcome.DEFERRED;
 		}
 		logger.info("Old chain head: \n {}", head);
 		logger.info("New chain head: \n {}", newChainHead);
