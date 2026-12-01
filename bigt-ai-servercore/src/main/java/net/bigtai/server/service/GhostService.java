@@ -1,5 +1,6 @@
 package net.bigtai.server.service;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -21,6 +22,7 @@ import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
@@ -608,9 +610,25 @@ public class GhostService {
 	 */
     public boolean shouldAdoptBranch(BlockStoreInterface store, Sha256Hash currentTip,
             Sha256Hash candidateTip, long totalValidators) {
+        // K9 (2026-12-01 review): fork choice and finality must not disagree.
+        // A branch that does not descend from the finalized checkpoint can never
+        // be adopted, however many validators/stake its embedded votes name.
+        // Finality is one-way and the connect path enforces the same descent
+        // guard; doing it here means a hybrid vote win cannot bypass it.
+        if (!descendsFromFinalizedAnchor(store, candidateTip)) {
+            log.info("branch reconciliation check: candidate={} does not descend from the "
+                    + "finalized checkpoint → adopt=false", candidateTip);
+            return false;
+        }
         boolean[] currentWalkComplete = new boolean[1];
         Map<String, AttestationData> cur = latestEmbeddedVotes(currentTip, store, currentWalkComplete);
         Map<String, AttestationData> cand = latestEmbeddedVotes(candidateTip, store);
+        // K9: effective stake per branch, read from each branch's own ancestry
+        // (H12 reader), never from a node-local stake total or gossip weight.
+        BranchStake candBranch = branchStake(store, candidateTip);
+        BranchStake curBranch = branchStake(store, currentTip);
+        BigInteger candStake = BigInteger.ZERO;
+        BigInteger curStake = BigInteger.ZERO;
         // EXCLUDE this node's own vote: right after a stall the minority node
         // has just attested its own (stale) tip, so its self-vote can briefly
         // out-slot the majority's votes and revert a correct adoption — the
@@ -680,14 +698,16 @@ public class GhostService {
             }
             if (side > 0) {
                 candTally++;
+                candStake = candStake.add(candBranch.weightOf(pk));
             } else if (side < 0) {
                 curTally++;
+                curStake = curStake.add(curBranch.weightOf(pk));
             }
             // side == 0: the vote names shared history, a third branch, or an
             // unknown block — it supports neither side, so the tie (if any)
             // falls to the deterministic fork order below.
         }
-        boolean forkOrder = false;
+        boolean forkOrder;
         // Always consult the deterministic, length-first fork order. It is NOT
         // gated behind "no supermajority": direction attribution (above) removed
         // the copy-freshness self-reference, but the tallies can still tie at
@@ -696,6 +716,7 @@ public class GhostService {
         // L0: eu1/eu2 at 64694, eu3 at 65121). A MATERIAL length lead breaks
         // that deadlock — see forkOrderLengthLead.
         Boolean preferred = preferCandidate(store, currentTip, candidateTip, fp);
+        forkOrder = preferred != null && preferred;
         long curLen = -1L;
         long candLen = -1L;
         try {
@@ -741,21 +762,135 @@ public class GhostService {
                     candTally, curTally, currentTip);
             return false;
         }
-        if (!supermajority(candTally, curTally, totalValidators)) {
-            // No stake supermajority either way: use the deterministic fork
-            // order (walks back to the split — only when it can matter).
-            forkOrder = preferred != null && preferred;
+        // K9 (2026-12-01 review) — HYBRID GATE. A branch is adopted only when
+        // BOTH a strict majority of validators AND a strict majority of the
+        // effective stake on that branch support it. Finality weighs stake; the
+        // old fork choice weighed validator COUNT only, so a validator-heavy /
+        // stake-light coalition could steer the observed tip (and the reward
+        // ancestry) while being unable to finalize anything.
+        //
+        // Stake is the H12 chain-derived branch weight: the active set as of
+        // the branch tip's own chain epoch, never a node-local total and never
+        // a gossip-derived weight.
+        boolean candValidatorMajority = candTally > curTally && candTally * 2L > totalValidators;
+        boolean curValidatorMajority = curTally > candTally && curTally * 2L > totalValidators;
+        boolean candStakeMajority = stakeMajority(candStake, candBranch.total);
+        boolean curStakeMajority = stakeMajority(curStake, curBranch.total);
+        boolean anyMajority = candValidatorMajority || curValidatorMajority
+                || candStakeMajority || curStakeMajority;
+        boolean wins;
+        if (candValidatorMajority && candStakeMajority) {
+            wins = true;
+        } else if (curValidatorMajority && curStakeMajority) {
+            wins = false;
+        } else if (anyMajority) {
+            // A one-dimensional majority is not consensus. It must not slip
+            // through the deterministic fork order either: that is exactly the
+            // validator-only steering this finding removes.
+            wins = false;
+        } else {
+            // A genuine tie (neither side holds either majority) still needs
+            // the deterministic fork order to converge the mesh.
+            wins = forkOrder;
         }
-        boolean wins = decideAdopt(candTally, curTally, totalValidators, forkOrder);
-        log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt={}",
-                candTally, curTally, totalValidators, forkOrder, wins);
+        log.info("branch reconciliation check: candidate={} current={} total={} "
+                        + "candStake={}/{} curStake={}/{} forkOrder={} → adopt={}",
+                candTally, curTally, totalValidators, candStake, candBranch.total,
+                curStake, curBranch.total, forkOrder, wins);
         return wins;
     }
 
-    /** True when either side holds a strict supermajority of {@code totalValidators}. */
-    private static boolean supermajority(int candTally, int curTally, long totalValidators) {
-        return (candTally > curTally && candTally * 2L > totalValidators)
-                || (curTally > candTally && curTally * 2L > totalValidators);
+    /** True when {@code votes} is a strict majority of {@code total} stake. */
+    static boolean stakeMajority(BigInteger votes, BigInteger total) {
+        if (votes == null || total == null || total.signum() <= 0) {
+            return false;
+        }
+        return votes.multiply(BigInteger.TWO).compareTo(total) > 0;
+    }
+
+    /**
+     * K9: the effective stake of each validator as of {@code tip}'s branch,
+     * read from that branch's own ancestry (the H12 reader). The total is the
+     * branch's active stake, so a local-only stake-table mutation cannot move
+     * either side of the hybrid gate.
+     */
+    static final class BranchStake {
+        final Map<String, BigInteger> weights;
+        final BigInteger total;
+
+        BranchStake(Map<String, BigInteger> weights, BigInteger total) {
+            this.weights = weights;
+            this.total = total;
+        }
+
+        BigInteger weightOf(String pubkeyHex) {
+            return weights.getOrDefault(pubkeyHex, BigInteger.ZERO);
+        }
+    }
+
+    /**
+     * K9: chain-derived effective stake for {@code tip}'s branch. Empty when the
+     * branch cannot be weighed yet (missing tip block or a store read failure);
+     * the caller then cannot establish a stake majority and does not adopt.
+     */
+    BranchStake branchStake(BlockStoreInterface store, Sha256Hash tip) {
+        Map<String, BigInteger> weights = new HashMap<>();
+        BigInteger total = BigInteger.ZERO;
+        if (store == null || tip == null) {
+            return new BranchStake(weights, total);
+        }
+        try {
+            Block tipBlock = store.get(tip);
+            if (tipBlock == null) {
+                return new BranchStake(weights, total);
+            }
+            long slotsPerEpoch = networkParameters != null
+                    ? networkParameters.getSlotsPerEpoch()
+                    : net.bigtai.server.service.SlotService.SLOTS_PER_EPOCH_DEFAULT;
+            long epoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(tipBlock, store,
+                    slotsPerEpoch);
+            List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, tip);
+            if (active != null) {
+                for (StakeRecord record : active) {
+                    if (record == null || record.getPubkey() == null) {
+                        continue;
+                    }
+                    BigInteger weight = net.bigtai.server.service.StakeService.effectiveBalance(record);
+                    if (weight.signum() <= 0) {
+                        continue;
+                    }
+                    String pk = Utils.HEX.encode(record.getPubkey());
+                    weights.merge(pk, weight, BigInteger::add);
+                    total = total.add(weight);
+                }
+            }
+        } catch (Exception e) {
+            log.debug("branch stake read failed for {}: {}", tip, e.getMessage());
+        }
+        return new BranchStake(weights, total);
+    }
+
+    /**
+     * K9: the candidate must descend from this node's last finalized checkpoint.
+     * This mirrors the connect path's FINALITY veto so a hybrid vote win cannot
+     * adopt a branch finality would contradict. Unknown markers (null service,
+     * absent block) stay permissive: finality enforcement is unchanged there.
+     */
+    private boolean descendsFromFinalizedAnchor(BlockStoreInterface store, Sha256Hash candidateTip) {
+        net.bigtai.server.service.CasperService casper = casperService;
+        if (casper == null || candidateTip == null || store == null) {
+            return true;
+        }
+        try {
+            net.bigtai.server.service.CasperService.Checkpoint fin = casper.getLastFinalizedCheckpoint(store);
+            if (fin == null || fin.blockHash == null || store.get(fin.blockHash) == null) {
+                return true;
+            }
+            return casper.descendsFrom(candidateTip, fin.blockHash, store);
+        } catch (Exception e) {
+            log.debug("finalized-anchor descent check failed for {}: {}", candidateTip, e.getMessage());
+            return true;
+        }
     }
 
     /**
