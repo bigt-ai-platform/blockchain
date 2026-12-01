@@ -64,7 +64,7 @@ Observed: `Tests run: 7, Failures: 5` — exactly the five Phase 1 findings
 |---|---|---|
 | C1 | `BurnedOutputRespendTest.aBurnedOutputCanNeverBeSpentAgain` | `verdict -10` (`NoConflict`): a bond burned with `spenderBlockHash = ZERO_HASH` is accepted as spendable because no block exists for the marker. |
 | C2 | `PrewarmElectionBypassIT.anUnelectedSignerIsRejectedWhateverOrderBlocksArriveIn` (real PostgreSQL) | `PROPOSER_SIG_CACHE` contains the beacon after `prewarmBeaconCrypto` ran with the reward parent absent: a positive verdict from the empty election set is cached and reused. |
-| H7 | `ParkedSourceTwoStoreDbTest.anUnconfirmedSourceIsRefusedOnBothStoresWhateverTheSolidFlagSays` (two PostgreSQL stores) | `X=1 (refused), Y=-10 (allowed)` for the SAME child spend: the rule reads the mutable `solid` flag (X parked it, Y did not), not whether the creating block is confirmed on the branch. |
+| H7 | `ParkedSourceTwoStoreDbTest.aConflictParkedSourceIsRefusedOnBothStoresWhateverTheSolidFlagSays` (two PostgreSQL stores) | `X=1 (refused), Y=-10 (allowed)` for the SAME child spend: the rule read the mutable `solid` flag (X parked it, Y had not updated it), not the persisted conflict marker both stores share. |
 | M7 | `SpentCheckFailsClosedTest.aStoreErrorDuringTheSpentCheckIsAConflictNotAPermit` | `hasSpentInputs` returns `false` when `getOutputSpentStatus` throws. |
 | M7 | `SpentCheckFailsClosedTest.aFinalityGuardErrorDefersTheReorgInsteadOfProceeding` | status `ADOPTED` when `getLastFinalizedCheckpoint` throws: an unreadable finality guard proceeds. |
 | M9 | `GenesisFallbackBranchSlashExitTest.aSeedSlashedOnTheAnchorBranchCannotAuthenticateABootstrapBeacon` | returns `true`: a genesis seed slashed by a beacon ON the anchor branch still authenticates a bootstrap beacon. |
@@ -108,17 +108,33 @@ memoized. `PROPOSER_SIG_CACHE`/`SLOTDATA_CACHE` are also consulted by the live
 
 ### H7 — the parked-source rule is chain-derived
 
-`creatingBlockParked` read `BlockEvaluation.solid`, a local flag that flips with
-parking and rehabilitation. Two nodes holding the same chain could judge the
-same child spend differently. The rule is now "the output's creating block is
-confirmed on this branch": the creating block's evaluation (the store's
-block-confirmation read when the block is pruned), for both the batched prefetch
-and the per-candidate path. An unreadable source fails closed (M7).
+`creatingBlockParked` read `BlockEvaluation.solid`, a local flag set
+asynchronously by conflict detection and reset by rehabilitation. Two nodes
+holding the same chain could judge the same child spend differently. The rule is
+now derived from the **persisted conflict marker**, `blocks.chainlength < -1`,
+which conflict resolution writes on every node:
+`ServiceBaseConfirmation.ConflictChainlength = -2` is stored by the candidate
+conflict path (`hasSpentInputs`) and by `updateChainlengthConflicts` alongside
+`solid`.
 
-- Red: `ParkedSourceTwoStoreDbTest` (two real PostgreSQL stores, same chain,
-  `solid = -1` on X and `2` on Y) → `X=1 (refused), Y=-10 (allowed)`.
-- Green: both refuse the unconfirmed source and both allow it once it is
-  confirmed.
+`-1` keeps its existing meaning ("stored, not referenced by a beacon yet"), so
+the threshold is strictly below `-1`. That distinction matters: an
+**unreferenced** source must stay spendable — the bridge's permissive peg-in
+blocks and transaction chains inside the approval window legitimately spend
+outputs that no beacon has referenced yet. Only a *conflicted* source is
+refused. The batched prefetch reads the marker from the `blocks` join
+(`OutputSpentStatus.sourceChainlength`) and the per-candidate path reads the
+creating block's evaluation; an unreadable source fails closed (M7).
+
+- Red: `ParkedSourceTwoStoreDbTest` (two real PostgreSQL stores, same persisted
+  marker, `solid = -1` on X and `2` on Y) → `X=1 (refused), Y=-10 (allowed)`.
+- Green: both refuse the conflict-parked source and both allow a source with
+  `chainlength = -1` (unreferenced) or confirmed; the bridge suite
+  (`BridgeServiceTest`, 20 tests) is the control for the unreferenced case.
+- The spender is resolved BEFORE the source gate, so a real foreign spend still
+  reports its own chainlength (keeps the H-4 per-claimant ordering).
+  `ConflictCacheClaimantTest` now stores the fabricated source block
+  (chainlength `-1`); its assertion (per-claimant cache key) is unchanged.
 
 ### M7 — an error is not permission
 
@@ -146,6 +162,56 @@ including the position-ledger fallback. A null anchor yields no seeds.
   beacon still authenticated (`true`).
 - Green: `false`; the non-slash/sibling-branch control is covered by
   `AnchorStakeReadDbTest.branchLedgersDoNotLeakOntoTheAnchor`.
+
+### H7 follow-up verification
+
+The first H7 implementation ("source block confirmed") passed its own test but
+broke existing permissive-block flows: `BridgeServiceTest` failed
+`testRoundTripConservesValueExactly` and `testPegOutReplayCannotDoubleRelease`
+(the peg-in block is unreferenced when the release spends its vault output).
+The rule was corrected to the conflict marker described above.
+
+```bash
+mvn -q -pl bigt-ai-servercore test   # 0  (436 tests, 19 skipped)
+mvn -q -pl layer0-server -Dtest=BridgeServiceTest ... test  # 0  (20 tests)
+mvn -B verify                        # BUILD SUCCESS
+```
+
+## Phase 1 — verification
+
+Branch commits (oldest first): `00c4bfa19` Phase 0 tests, `7164c2da4` C1,
+`4893c5e50` PoSTest leak fixture, `378c4964e` C2, `49b814f2e` H7,
+`a071f85dc` M7, `8c7e885f5` M9, `7de95217b` Phase 1 close-out. Pushed to
+`origin/fix/consensus-review-2026-12-01`; not merged.
+
+```bash
+mvn -q clean -DskipTests install                 # 0
+mvn -q -pl bigt-ai-servercore test               # 0  (436 tests, 19 skipped)
+mvn -B -q -pl layer0-server -am \
+  -Dtest='PoSTest,SyncForkTest,StrictFinalityThresholdIT,LateInclusionFinalityIT,ElectionSnapshotActivationIT,ConfirmedReferenceConflictIT,GenesisGateMatrixIT,AnchorStakeReadDbTest,SideBranchBeaconValidationIT,BeaconCommitmentBindingIT,ConsensusPhase0HarnessIT' \
+  -Dsurefire.failIfNoSpecifiedTests=false test    # 0  (110 tests, 3 skipped)
+helper/check-layer-deps.sh                       # layer-dependency guard: OK
+```
+
+Skipped tests: 19 in servercore (includes the four `@Disabled` H3 leak
+classes) and 3 in layer0 (the two `ConsensusPhase0HarnessIT` C2/C3 design gates
+and the PoSTest leak assertion disabled in `4893c5e50`). No existing assertion
+was weakened: the only fixture change outside the new tests is
+`ConflictCacheClaimantTest` storing its fabricated source block with chainlength
+`-1`, because H7 now reads the source block's persisted conflict marker. The
+H7 follow-up also fixed the `BridgeServiceTest` regression that the first
+attempt (treating every unconfirmed source as parked) caused: 2 failures → 20/20
+green with the `chainlength < -1` rule.
+
+## Remaining (not started)
+
+Phase 2: H1 (reward voter set anchored on the beacon's parent), H2 (bond release
+from the confirming beacon's chain; spend guard checks withdrawability at the
+spending block), H6 (unwind old blocks highest-first on all chains), H12 + M1
+(chain-derived election weights; no local stake totals; no gossip-derived
+equivocation exclusion), M8 (no node-local seed fallback for slashing evidence).
+
+Phases 3–5 remain as listed in the status table; H3 stays disabled.
 
 ## H3 disable (this commit)
 
