@@ -515,62 +515,118 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 * the initial-sync driver holds it for its whole body and calls
 	 * {@link #updateChain()} (which takes it again) inside; without this the
 	 * nested pass would silently skip and the cold node would never connect.
+	 *
+	 * <p>Each entry also carries the OWNER TOKEN written to the row (the lease
+	 * timestamp). Release only deletes a row whose token still matches, so an
+	 * operation whose lease was reaped and replaced by another owner can never
+	 * delete the new owner's lock.
 	 */
-	private static final ThreadLocal<java.util.Map<String, Integer>> HELD_CHAIN_LOCKS =
+	private static final ThreadLocal<java.util.Map<String, HeldChainLock>> HELD_CHAIN_LOCKS =
 			ThreadLocal.withInitial(java.util.HashMap::new);
 
-	/**
-	 * Acquire the persisted chain lock ({@code lockobject} row). Returns true
-	 * only when THIS call inserted the row (or replaced a stale one), i.e. when
-	 * this call owns the lock and is the only one allowed to release it. A lock
-	 * this same thread already holds is reentrant.
-	 */
-	static boolean acquireChainLock(BlockStoreInterface store, String lockId, long lockTimeMs)
-			throws BlockStoreException {
-		java.util.Map<String, Integer> held = HELD_CHAIN_LOCKS.get();
-		Integer depth = held.get(lockId);
-		if (depth != null) {
-			held.put(lockId, depth + 1);
-			return true;
+	private static final class HeldChainLock {
+		final long token;
+		int depth;
+
+		HeldChainLock(long token) {
+			this.token = token;
+			this.depth = 1;
 		}
-		LockObject lock = store.selectLockobject(lockId);
-		if (lock == null) {
-			try {
-				store.insertLockobject(new LockObject(lockId, System.currentTimeMillis()));
-				held.put(lockId, 1);
-				return true;
-			} catch (Exception e) {
-				// Another driver inserted it first — that driver owns it.
-				return false;
-			}
-		}
-		if (lock.getLocktime() < System.currentTimeMillis() - lockTimeMs) {
-			store.deleteLockobject(lockId);
-			store.insertLockobject(new LockObject(lockId, System.currentTimeMillis()));
-			held.put(lockId, 1);
-			return true;
-		}
-		return false;
 	}
 
-	static void releaseChainLock(BlockStoreInterface store, String lockId) {
-		if (store == null) {
-			return;
+	/**
+	 * Acquire the persisted chain lock ({@code lockobject} row). Returns the
+	 * owner token (the lease timestamp this call wrote), or -1 when another
+	 * live operation owns it. A lock this same thread already holds is
+	 * reentrant and returns the existing token.
+	 */
+	static long acquireChainLockToken(BlockStoreInterface store, String lockId, long lockTimeMs)
+			throws BlockStoreException {
+		java.util.Map<String, HeldChainLock> held = HELD_CHAIN_LOCKS.get();
+		HeldChainLock current = held.get(lockId);
+		if (current != null) {
+			current.depth++;
+			return current.token;
 		}
-		java.util.Map<String, Integer> held = HELD_CHAIN_LOCKS.get();
-		Integer depth = held.get(lockId);
-		if (depth == null) {
-			return; // this thread does not own it
+		LockObject lock = store.selectLockobject(lockId);
+		long now = System.currentTimeMillis();
+		if (lock == null) {
+			try {
+				store.insertLockobject(new LockObject(lockId, now));
+				held.put(lockId, new HeldChainLock(now));
+				return now;
+			} catch (Exception e) {
+				// Another driver inserted it first — that driver owns it.
+				return -1L;
+			}
 		}
-		if (depth > 1) {
-			held.put(lockId, depth - 1);
-			return;
+		Long stored = lock.getLocktime();
+		// H8: a lease older than the window is stale, and a timestamp further in
+		// the future than the whole window is impossible (clock skew/corruption).
+		// Treating the future value as live made `locktime < now - lease` false
+		// forever, so one bad row wedged every chain pass permanently.
+		boolean stale = stored == null
+				|| stored.longValue() < now - lockTimeMs
+				|| stored.longValue() > now + lockTimeMs;
+		if (stale) {
+			store.deleteLockobject(lockId);
+			long token = now;
+			if (stored != null && stored.longValue() == token) {
+				token++;
+			}
+			store.insertLockobject(new LockObject(lockId, token));
+			held.put(lockId, new HeldChainLock(token));
+			return token;
+		}
+		return -1L;
+	}
+
+	/** Boolean form for callers that only need to know whether they now own it. */
+	static boolean acquireChainLock(BlockStoreInterface store, String lockId, long lockTimeMs)
+			throws BlockStoreException {
+		return acquireChainLockToken(store, lockId, lockTimeMs) >= 0;
+	}
+
+	/**
+	 * Release one depth of a lock owned by {@code token}. Returns false when
+	 * this caller is not the owner (or the token is not the held one): a foreign
+	 * release is a no-op, never a delete.
+	 */
+	static boolean releaseChainLock(BlockStoreInterface store, String lockId, long token) {
+		java.util.Map<String, HeldChainLock> held = HELD_CHAIN_LOCKS.get();
+		HeldChainLock current = held.get(lockId);
+		if (current == null || current.token != token) {
+			return false; // this operation does not own the lock
+		}
+		if (current.depth > 1) {
+			current.depth--;
+			return true;
 		}
 		held.remove(lockId);
+		if (store == null) {
+			return true;
+		}
 		try {
-			store.deleteLockobject(lockId);
+			LockObject row = store.selectLockobject(lockId);
+			if (row != null && row.getLocktime() != null && row.getLocktime().longValue() == token) {
+				store.deleteLockobject(lockId);
+			} else if (row != null) {
+				// Our lease was reaped and another owner wrote a new one. Leave
+				// it alone; deleting it would release a lock we no longer own.
+				log.warn("chain lock '{}' was re-acquired by another owner; this release is a no-op",
+						lockId);
+			}
 		} catch (Exception e) {
 			log.warn("chain lock release failed: {}", e.getMessage());
+		}
+		return true;
+	}
+
+	/** Release using the token held by this thread, if any. */
+	static void releaseChainLock(BlockStoreInterface store, String lockId) {
+		HeldChainLock current = HELD_CHAIN_LOCKS.get().get(lockId);
+		if (current != null) {
+			releaseChainLock(store, lockId, current.token);
 		}
 	}
 
@@ -586,7 +642,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 */
 	public static void runWithChainLock(BlockStoreInterface store, String lockId, long lockTimeMs,
 			BlockStoreAction action) throws BlockStoreException {
-		if (!acquireChainLock(store, lockId, lockTimeMs)) {
+		long token = acquireChainLockToken(store, lockId, lockTimeMs);
+		if (token < 0) {
 			return;
 		}
 		try {
@@ -598,7 +655,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		} catch (Exception e) {
 			throw new BlockStoreException(e);
 		} finally {
-			releaseChainLock(store, lockId);
+			releaseChainLock(store, lockId, token);
 		}
 	}
 

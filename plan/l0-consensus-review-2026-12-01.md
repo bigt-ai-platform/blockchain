@@ -464,6 +464,36 @@ not E's boundary at all.
   chain-derived boundary is still adopted. `PeerEpochBoundTest` and
   `FinalizedAnchorQuorumTest` stay green (17 tests across the four classes).
 
+### H8 — the chain lock belongs to the operation that took it
+
+`BlockStoreService.releaseChainLock` trusted only a thread-local depth and then
+deleted the `lockobject` row. A driver whose lease had been reaped and replaced
+by another operation (another node, or a second owner on the same thread) still
+deleted the NEW owner's row. Separately, a row timestamped in the future could
+never satisfy `locktime < now - lease`, so a skewed/corrupt lease wedged every
+chain pass forever.
+
+- The held entry now carries an owner token (the lease timestamp this call
+  wrote). `releaseChainLock(store, id, token)` only deletes when the stored row
+  still carries that token; a foreign release is a no-op. The nested
+  initial-sync reentrancy keeps sharing one token/depth.
+- `runWithChainLock` releases by token, so a late release after a takeover can
+  never delete the new owner's row.
+- A lease more than one full window in the FUTURE is treated as corrupt and
+  reaped, so an impossible timestamp cannot block progress permanently; an
+  ordinary expired lease is still replaced as before.
+- `ChainLockReleaseTest` now uses a stateful lockobject mock (select reflects
+  insert/delete); its assertions are unchanged.
+
+- Red (`ChainLockOwnershipTest`, before the fix): `Tests run: 3, Failures: 2` —
+  after a second owner replaced A's expired lease, A's late release deleted the
+  new row (`expected: not <null>`), and a future-dated lease never became
+  acquirable (`expected: <true> but was: <false>`). The foreign-thread control
+  was green.
+- Green: both pass, the foreign-thread control stays green, and the existing
+  `ChainLockReleaseTest` (3) plus `InitialSyncChainLockDbTest` (4, real
+  PostgreSQL) stay green.
+
 ## Remaining (Phase 3–5)
 
 Phases 3–5 remain as listed in the status table: H4 (fail-closed checkpoint

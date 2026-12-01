@@ -4,11 +4,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
@@ -23,10 +27,29 @@ import net.bigtai.server.data.LockObject;
  */
 class ChainLockReleaseTest {
 
+    /**
+     * A lockobject mock backed by a real row map: release verifies it still
+     * owns the stored lease token, so select must reflect insert/delete.
+     */
+    private static BlockStoreInterface lockStore(Map<String, LockObject> rows) throws Exception {
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.selectLockobject(anyString()))
+                .thenAnswer(invocation -> rows.get(invocation.getArgument(0)));
+        doAnswer(invocation -> {
+            LockObject row = invocation.getArgument(0);
+            rows.put(row.getLockobjectid(), row);
+            return null;
+        }).when(store).insertLockobject(any());
+        doAnswer(invocation -> {
+            rows.remove((String) invocation.getArgument(0));
+            return null;
+        }).when(store).deleteLockobject(anyString());
+        return store;
+    }
+
     @Test
     void theLockIsReleasedWhenTheActionThrowsAnError() throws Exception {
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.selectLockobject("chain")).thenReturn(null);
+        BlockStoreInterface store = lockStore(new HashMap<>());
         AtomicBoolean ran = new AtomicBoolean(false);
 
         assertThrows(AssertionError.class, () -> BlockStoreService.runWithChainLock(store,
@@ -42,9 +65,9 @@ class ChainLockReleaseTest {
 
     @Test
     void aDriverThatDidNotAcquireTheLockNeverReleasesIt() throws Exception {
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.selectLockobject("chain"))
-                .thenReturn(new LockObject("chain", System.currentTimeMillis()));
+        Map<String, LockObject> rows = new HashMap<>();
+        rows.put("chain", new LockObject("chain", System.currentTimeMillis()));
+        BlockStoreInterface store = lockStore(rows);
         AtomicBoolean ran = new AtomicBoolean(false);
 
         BlockStoreService.runWithChainLock(store, "chain", 1_000_000L, () -> ran.set(true));
@@ -55,9 +78,9 @@ class ChainLockReleaseTest {
 
     @Test
     void aStaleLockIsReplacedAndReleased() throws Exception {
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.selectLockobject("chain"))
-                .thenReturn(new LockObject("chain", System.currentTimeMillis() - 2_000_000L));
+        Map<String, LockObject> rows = new HashMap<>();
+        rows.put("chain", new LockObject("chain", System.currentTimeMillis() - 2_000_000L));
+        BlockStoreInterface store = lockStore(rows);
         AtomicBoolean ran = new AtomicBoolean(false);
 
         BlockStoreService.runWithChainLock(store, "chain", 1_000_000L, () -> ran.set(true));
@@ -65,5 +88,6 @@ class ChainLockReleaseTest {
         assertTrue(ran.get(), "a stale lock is replaced by this driver");
         // Once to replace the stale row, once in the finally to release our own.
         verify(store, org.mockito.Mockito.times(2)).deleteLockobject("chain");
+        assertFalse(rows.containsKey("chain"), "the replaced lock is released");
     }
 }
