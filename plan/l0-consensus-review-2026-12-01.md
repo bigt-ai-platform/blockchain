@@ -35,7 +35,7 @@ fix commit that turns its test green.
 | H10 bootstrap window opens on finality lag | High | design — Phase 5 |
 | H11 grindable election seed | High | design — Phase 5 |
 | H12 side-branch election weights | High | **fixed** (Phase 2) |
-| M1 gossip-derived equivocation exclusion | Medium | open — Phase 2 |
+| M1 gossip-derived equivocation exclusion | Medium | **fixed** (Phase 2) |
 | M2 slash refund vs seized amount | Medium | open — Phase 4 |
 | M3 refund paid to front-run output 0 | Medium | open — Phase 4 |
 | M4 admin stake endpoints | Medium | open — Phase 4 |
@@ -321,6 +321,37 @@ one node and not another.
   green. Full servercore `442 tests, 0 failures, 19 skipped`; layer0 `PoSTest`
   (59), `ConsensusPhase0HarnessIT` (26), `SyncForkTest` (9), `BridgeServiceTest`
   (20) and the consensus/finality set green.
+
+### M1 — only chain-visible equivocation excludes stake
+
+`CasperService.votedStakeFromChain` excluded a validator when
+`chainEquivocators(included)` flagged it **or** `isEquivocator(epoch, vkey,
+store)` did. The second predicate reads the `eq_` registry, which the gossip
+receive path (`processAttestation` → `noteVoteTarget`) also populates and
+persists. A conflict that only one node heard about therefore removed that
+validator's stake from that node's justification count: two nodes with the same
+chain disagreed about the same checkpoint.
+
+- A separate CHAIN-EVIDENCE registry (`ceq_<epoch>_<pubkey>`) is written only
+  from `chainEquivocators(included)` at the finality evaluation
+  (`recordChainEquivocators`). Counting uses `chainEq` (the live ancestry) or
+  `isChainEquivocator` (the durable chain marker), never `isEquivocator`.
+- The gossip registry/`eq_` markers remain for fork-choice/observability; they
+  no longer decide consensus stake.
+
+- Red (`EquivocationExclusionTest.gossipOnlyEquivocationCannotStopJustification`):
+  two validators with a gossip-only conflict → `expected: <true> but was:
+  <false>` (the checkpoint failed to justify because 20 of 50 stake was
+  dropped).
+- Green: the same beacon justifies. The three existing exclusion tests were
+  re-fixtured to put the conflicting pair **on chain** (or seed the `ceq_`
+  marker) with their assertions unchanged; `chainWalkDetectsConflictingEmbeddedVotes`
+  still proves the chain walk persists `eq_` for observability.
+  Full servercore `443 tests, 0 failures, 19 skipped`; layer0 `PoSTest` (59),
+  `ConsensusPhase0HarnessIT` (26), `SyncForkTest` (9), `BridgeServiceTest` (20)
+  and the finality set green. (One combined-set PoSTest run showed a
+  pre-existing order-dependent LMD-weight NPE; it passed both in isolation and
+  on rerun of the identical set, and is unrelated to this change.)
 
 ## Remaining (not started)
 

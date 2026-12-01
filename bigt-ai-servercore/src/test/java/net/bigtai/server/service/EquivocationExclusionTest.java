@@ -107,13 +107,22 @@ public class EquivocationExclusionTest {
 
     @Test
     public void equivocatorsCannotJustifyCheckpoint() throws Exception {
-        // The exact production shape: all five validators cast a clean vote AND
-        // signed at least one other target for the same epoch.
-        List<PQKey> validators = embedCleanVotes("eqall");
+        // The exact production shape, visible ON THE CHAIN: all five validators
+        // cast a clean vote in the same beacon window AND signed at least one
+        // other target for the same epoch.
+        List<PQKey> validators = withFiveValidatorStakes();
+        setUpJustifiableEpoch3OnChain("eqall");
+        Sha256Hash source = cp2().getBlockHash();
+        SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
+        List<AttestationData> atts = new ArrayList<>();
         for (int i = 0; i < validators.size(); i++) {
-            CasperService.noteVoteTarget(3, vkey(validators.get(i)), targetBoundary3(), bs);
-            assertTrue(CasperService.noteVoteTarget(3, vkey(validators.get(i)), h(900 + i), bs));
+            atts.add(signedVote(validators.get(i), 3 * spe - 5 + i, 3, h(61),
+                    targetBoundary3(), source));
+            atts.add(signedVote(validators.get(i), 3 * spe - 10 + i, 3, h(62), h(900 + i), source));
         }
+        sd.setAttestations(atts);
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(atts));
+        embedSlotData(store.tipHash, sd);
 
         casper.finalizeCheckpoint(3L, bs);
 
@@ -123,12 +132,22 @@ public class EquivocationExclusionTest {
 
     @Test
     public void partialEquivocationFallsBelowThreshold() throws Exception {
-        List<PQKey> validators = embedCleanVotes("eqpart");
-        // Three of five equivocate: 2 clean × 10 = 20 < 33 (2/3 of 50).
-        for (int i = 0; i < 3; i++) {
-            CasperService.noteVoteTarget(3, vkey(validators.get(i)), targetBoundary3(), bs);
-            assertTrue(CasperService.noteVoteTarget(3, vkey(validators.get(i)), h(800 + i), bs));
+        List<PQKey> validators = withFiveValidatorStakes();
+        setUpJustifiableEpoch3OnChain("eqpart");
+        Sha256Hash source = cp2().getBlockHash();
+        SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
+        List<AttestationData> atts = new ArrayList<>();
+        for (int i = 0; i < validators.size(); i++) {
+            atts.add(signedVote(validators.get(i), 3 * spe - 5 + i, 3, h(61),
+                    targetBoundary3(), source));
         }
+        // Three of five equivocate ON-CHAIN: 2 clean × 10 = 20 < 33 (2/3 of 50).
+        for (int i = 0; i < 3; i++) {
+            atts.add(signedVote(validators.get(i), 3 * spe - 10 + i, 3, h(62), h(800 + i), source));
+        }
+        sd.setAttestations(atts);
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(atts));
+        embedSlotData(store.tipHash, sd);
 
         casper.finalizeCheckpoint(3L, bs);
 
@@ -137,22 +156,48 @@ public class EquivocationExclusionTest {
     }
 
     @Test
-    public void markerLoadsFromStoreAndExcludesAfterRestart() throws Exception {
+    public void chainEvidenceMarkerLoadsFromStoreAndExcludesAfterRestart() throws Exception {
         List<PQKey> validators = embedCleanVotes("eqmark");
-        // Markers persisted by a previous run (no in-memory detection this time).
+        // CHAIN-EVIDENCE markers persisted by a previous run (no in-memory
+        // detection this time). Gossip (`eq_`) markers must not exclude here.
         for (int i = 0; i < 3; i++) {
+            store.posState.put("casper/" + CasperService.chainEquivocatorKey(3, vkey(validators.get(i))),
+                    "chain".getBytes(StandardCharsets.UTF_8));
             store.posState.put("casper/" + CasperService.equivocatorKey(3, vkey(validators.get(i))),
-                    "[stale, current]".getBytes(StandardCharsets.UTF_8));
+                    "[gossip-only]".getBytes(StandardCharsets.UTF_8));
         }
         CasperService.resetEquivocationState();
 
-        assertTrue(CasperService.isEquivocator(3, vkey(validators.get(0)), bs), "lazy load reads the durable marker");
-        assertFalse(CasperService.isEquivocator(3, vkey(validators.get(3)), bs));
+        assertTrue(CasperService.isChainEquivocator(3, vkey(validators.get(0)), bs),
+                "lazy load reads the durable CHAIN evidence marker");
+        assertFalse(CasperService.isChainEquivocator(3, vkey(validators.get(3)), bs));
 
         casper.finalizeCheckpoint(3L, bs);
 
         assertFalse(casper.ensureCheckpoint(3L, bs).justified,
-                "store-loaded exclusions must apply to counting after a restart");
+                "store-loaded CHAIN exclusions must apply to counting after a restart");
+    }
+
+    /**
+     * M1 (2026-12-01 review): a conflict observed only on the gossip/mempool
+     * path is not a chain fact. Two nodes with different gossip histories must
+     * still agree on whether a checkpoint is justified.
+     */
+    @Test
+    public void gossipOnlyEquivocationCannotStopJustification() throws Exception {
+        List<PQKey> validators = embedCleanVotes("gossiponly");
+        // Two validators signed a conflicting target that reached ONLY this
+        // node's receive path; no beacon carries it.
+        for (int i = 0; i < 2; i++) {
+            assertFalse(CasperService.noteVoteTarget(3, vkey(validators.get(i)), h(880 + i), bs));
+            assertTrue(CasperService.noteVoteTarget(3, vkey(validators.get(i)), h(890 + i), bs),
+                    "precondition: the node believes it saw a conflict");
+        }
+
+        casper.finalizeCheckpoint(3L, bs);
+
+        assertTrue(casper.ensureCheckpoint(3L, bs).justified,
+                "gossip-only conflicts must not remove stake from the chain-derived count");
     }
 
     // ---- chain path: the confirmed-branch count must apply the same rule

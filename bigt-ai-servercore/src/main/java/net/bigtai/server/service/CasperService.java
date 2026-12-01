@@ -113,6 +113,22 @@ public class CasperService {
     private static final Set<Long> EQ_STORE_LOADED = ConcurrentHashMap.newKeySet();
     private static final Set<Long> EQ_LOGGED_EPOCHS = ConcurrentHashMap.newKeySet();
 
+    /**
+     * M1 (2026-12-01 review): the CHAIN-EVIDENCE equivocation registry — the
+     * only one consensus counting may consult.
+     *
+     * <p>{@link #EQUIVOCATORS} is fed by the gossip receive path as well as by
+     * the chain walk, and a gossip-only conflict is not a chain fact: two nodes
+     * with different delivery histories would then exclude different stake from
+     * the SAME chain. Markers here are written only when a conflicting pair is
+     * visible in embedded attestations ({@code chainEquivocators}), and are
+     * durable so a restart beyond the attestation lookback keeps the exclusion.
+     */
+    private static final ConcurrentHashMap<Long, Set<String>> CHAIN_EQUIVOCATORS =
+            new ConcurrentHashMap<>();
+    private static final Set<Long> CHAIN_EQ_STORE_LOADED = ConcurrentHashMap.newKeySet();
+    private static final String CHAIN_EQ_PREFIX = "ceq_";
+
     @Autowired
     private GhostService ghostService;
 
@@ -1241,12 +1257,19 @@ public class CasperService {
         return "eq_" + String.format("%010d", epoch) + "_" + vkey;
     }
 
+    /** Durable key for CHAIN-VISIBLE equivocation (M1 consensus exclusion). */
+    static String chainEquivocatorKey(long epoch, String vkey) {
+        return CHAIN_EQ_PREFIX + String.format("%010d", epoch) + "_" + vkey;
+    }
+
     /** Clears the whole equivocation registry (idempotent reload + test isolation). */
     static void resetEquivocationState() {
         SEEN_VOTE_TARGETS.clear();
         EQUIVOCATORS.clear();
         EQ_STORE_LOADED.clear();
         EQ_LOGGED_EPOCHS.clear();
+        CHAIN_EQUIVOCATORS.clear();
+        CHAIN_EQ_STORE_LOADED.clear();
     }
 
     /**
@@ -1315,6 +1338,75 @@ public class CasperService {
         return vkey != null && equivocatorsForEpoch(epoch, store).contains(vkey);
     }
 
+    /**
+     * M1: whether a conflicting pair is visible in CHAIN evidence for
+     * {@code epoch} (embedded attestations, or the durable marker written from
+     * them). Consensus counting uses this, never {@link #isEquivocator}: a
+     * gossip-only conflict must not remove stake from the chain-derived count.
+     */
+    static boolean isChainEquivocator(long epoch, String vkey, BlockStoreInterface store) {
+        if (vkey == null) {
+            return false;
+        }
+        if (!CHAIN_EQ_STORE_LOADED.contains(epoch)) {
+            loadPersistedChainEquivocators(epoch, store);
+        }
+        Set<String> eqs = CHAIN_EQUIVOCATORS.get(epoch);
+        return eqs != null && eqs.contains(vkey);
+    }
+
+    /** Record the chain-visible equivocators of one ancestry view durably. */
+    static void recordChainEquivocators(Map<Long, Set<String>> chainEquivocators,
+            BlockStoreInterface store) {
+        if (chainEquivocators == null || chainEquivocators.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<Long, Set<String>> e : chainEquivocators.entrySet()) {
+            Long epoch = e.getKey();
+            if (epoch == null || e.getValue() == null || e.getValue().isEmpty()) {
+                continue;
+            }
+            Set<String> inMemory = CHAIN_EQUIVOCATORS.computeIfAbsent(epoch,
+                    k -> ConcurrentHashMap.newKeySet());
+            for (String vkey : e.getValue()) {
+                if (vkey == null || !inMemory.add(vkey) || store == null) {
+                    continue;
+                }
+                try {
+                    store.savePosState("casper", chainEquivocatorKey(epoch, vkey),
+                            "chain".getBytes(StandardCharsets.UTF_8));
+                } catch (Exception ex) {
+                    log.warn("Failed to persist chain equivocation marker for epoch {} pubkey={}",
+                            epoch, vkey, ex);
+                }
+            }
+        }
+    }
+
+    /** One-time (per epoch) lazy load of durable {@code ceq_} markers. */
+    private static void loadPersistedChainEquivocators(long epoch, BlockStoreInterface store) {
+        if (store == null) {
+            return;
+        }
+        try {
+            Map<String, byte[]> rows =
+                    store.getPosStateByServicePrefix("casper", chainEquivocatorKey(epoch, ""));
+            if (rows != null && !rows.isEmpty()) {
+                Set<String> eqs = CHAIN_EQUIVOCATORS.computeIfAbsent(epoch,
+                        k -> ConcurrentHashMap.newKeySet());
+                for (String key : rows.keySet()) {
+                    int sep = key.indexOf('_', CHAIN_EQ_PREFIX.length());
+                    if (key.startsWith(CHAIN_EQ_PREFIX) && sep > 0 && sep + 1 < key.length()) {
+                        eqs.add(key.substring(sep + 1));
+                    }
+                }
+            }
+            CHAIN_EQ_STORE_LOADED.add(epoch);
+        } catch (Exception e) {
+            log.warn("Failed to load persisted chain equivocation markers for epoch {}", epoch, e);
+        }
+    }
+
     /** One-time (per epoch) lazy load of durable {@code eq_<epoch>_*} markers. */
     private static void loadPersistedEquivocators(long epoch, BlockStoreInterface store) {
         if (store == null) {
@@ -1352,12 +1444,16 @@ public class CasperService {
         EQUIVOCATORS.keySet().removeIf(e -> e < floor);
         EQ_STORE_LOADED.removeIf(e -> e < floor);
         EQ_LOGGED_EPOCHS.removeIf(e -> e < floor);
+        CHAIN_EQUIVOCATORS.keySet().removeIf(e -> e < floor);
+        CHAIN_EQ_STORE_LOADED.removeIf(e -> e < floor);
         if (store == null || floor <= 0) {
             return;
         }
         try {
             store.deletePosStateByServiceKeyRange("casper",
                     equivocatorKey(0, ""), equivocatorKey(floor, ""));
+            store.deletePosStateByServiceKeyRange("casper",
+                    chainEquivocatorKey(0, ""), chainEquivocatorKey(floor, ""));
         } catch (Exception e) {
             log.debug("Failed to prune equivocation markers below epoch {}", floor, e);
         }
@@ -3115,6 +3211,11 @@ public class CasperService {
         // must not repeat per vote sum (memoized per tip — see
         // {@link #includedAttestations}).
         Map<String, AttestationData> included = includedAttestations(store, networkParameters.getSlotsPerEpoch());
+        // M1: persist the CHAIN-VISIBLE equivocators of this ancestry view. Only
+        // this evidence may exclude stake from a consensus count; the marker is
+        // durable so a restart beyond the lookback keeps the exclusion without
+        // reading the gossip-fed registry.
+        recordChainEquivocators(chainEquivocators(included), store);
 
         // Fail-closed visibility: equivocating validators never count toward
         // any vote sum below, so an apparent supermajority resting on them
@@ -3509,7 +3610,11 @@ public class CasperService {
             // its latest vote per branch is exactly how the 2026-10-02
             // epoch-2528 race certified both siblings at once.
         String voterHex = Utils.HEX.encode(att.getValidatorPubkey());
-        if (chainEq.contains(voterHex) || isEquivocator(target.epoch, voterHex, store)) {
+        // M1: only CHAIN evidence excludes. The old `isEquivocator` also read
+        // the gossip-fed registry/durable `eq_` marker, so a conflict seen only
+        // on this node's receive path removed stake from the count and made two
+        // nodes disagree about the same checkpoint.
+        if (chainEq.contains(voterHex) || isChainEquivocator(target.epoch, voterHex, store)) {
         	continue;
         }
             if (requiredSource != null) {
