@@ -403,6 +403,44 @@ equivocation tests to put the conflicting pair on chain (and to seed the
 chain-evidence marker) because the old fixtures relied on gossip-only evidence
 that M1 makes non-consensus; the assertions themselves are unchanged.
 
+## Phase 3 — fixes
+
+### H4 — checkpoint restore is fail-closed
+
+`CasperService.restoreState()` cleared the checkpoint map first and copied every
+`ckpt_` row into it. A malformed row aborted the copy (the generic catch left a
+partial/empty map), a row naming a block this node does not have was accepted as
+finality, a block from a later epoch was accepted, two independently validated
+rows could splice a fork, and a weaker row replaced a live finalized anchor. At
+boot that silently restarted finality from genesis or from an unverifiable
+checkpoint.
+
+- Each row is now parsed strictly (`hash,justified,finalized`, 32-byte hash,
+  boolean flags, `finalized ⇒ justified`), its block must exist locally, an
+  epoch-0 row must be the genesis root, and a block whose stored chainlength is
+  in a later epoch is rejected.
+- A finalized restored checkpoint must descend from the finalized checkpoint
+  already accepted; otherwise it is rejected.
+- A same-epoch live finalized checkpoint is never replaced by a weaker or
+  conflicting row.
+- If the store contains checkpoint rows but none is verifiable, the live anchor
+  is kept (not reset to genesis). A clean store (zero rows) still clears the
+  map, so reload stays idempotent.
+- `AttestationStallReproIT.voteBelowJustifiedCheckpointIsStillRejected` used a
+  fabricated hash that was never stored; the fixture now persists the real
+  epoch-2 boundary block it built. Assertions are unchanged.
+
+- Red (`CasperRestoreFailClosedTest`, before the fix): `Tests run: 6,
+  Failures: 5`. Malformed row → finality epoch `0` (was 2); missing block → row
+  accepted as finality; later-epoch block accepted for epoch 1; non-ancestor
+  epoch 2 accepted as finality (`expected: <1> but was: <2>`); weaker row
+  erased the live finalized anchor (`expected: not <null>`). The valid-restore
+  control already passed.
+- Green: all six pass; servercore `451 tests, 0 failures, 19 skipped`; layer0
+  `FinalitySurvivesRestartIT`, `ReorgFinalityGuardIT`, `SyncForkTest`,
+  `StaleBacklogIT`, `AttestationStallReproIT`, `ConsensusPhase0HarnessIT`
+  (53 tests, 0 failures, 2 skipped).
+
 ## Remaining (Phase 3–5)
 
 Phases 3–5 remain as listed in the status table: H4 (fail-closed checkpoint

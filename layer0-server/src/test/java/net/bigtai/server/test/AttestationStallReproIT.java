@@ -199,7 +199,7 @@ public class AttestationStallReproIT extends AbstractIntegrationTest {
         List<net.bigtai.core.Block> out = new ArrayList<>();
         buildToChainlength((int) (3 * sp), out);
 
-        Sha256Hash jHash = Sha256Hash.of("justified-2".getBytes());
+        Sha256Hash jHash = out.get((int) (2 * sp) - 1).getHash();
         String val = jHash.toString() + ",true,true";
         store.savePosState("casper", "ckpt_2", val.getBytes(StandardCharsets.UTF_8));
         casperService.restoreState();

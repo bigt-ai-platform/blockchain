@@ -182,7 +182,10 @@ public class CasperService {
     public void restoreState() {
         // Idempotent reload: rebuild in-memory state from persisted rows, never
         // merge into stale maps (so a test/restart reset cannot leak old votes).
-        checkpoints.clear();
+        // CHECKPOINTS are special (H4): they are only installed after every row
+        // has been validated against this node's chain, and a failed/missing
+        // restore must leave a live finalized anchor untouched instead of
+        // silently restarting finality at genesis.
         latestVotes.clear();
         latestVoteBeacons.clear();
         latestVoteSources.clear();
@@ -192,6 +195,8 @@ public class CasperService {
         resetEquivocationState();
         includedCacheTip = null;
         includedCache = java.util.Collections.emptyMap();
+        Map<Long, Checkpoint> restoredCheckpoints = new java.util.LinkedHashMap<>();
+        int checkpointRows = 0;
         try {
             BlockStoreInterface store = storeService.getStore();
             try {
@@ -209,12 +214,11 @@ public class CasperService {
                     } else if (key.startsWith("beacon_")) {
                         latestVoteBeacons.put(key.substring(7), new Sha256Hash(e.getValue()));
                     } else if (key.startsWith("ckpt_")) {
-                        long epoch = Long.parseLong(key.substring(5));
-                        String[] parts = new String(e.getValue(), StandardCharsets.UTF_8).split(",");
-                        Checkpoint cp = new Checkpoint(Sha256Hash.wrap(net.bigtai.core.Utils.HEX.decode(parts[0])), epoch);
-                        cp.justified = Boolean.parseBoolean(parts[1]);
-                        cp.finalized = Boolean.parseBoolean(parts[2]);
-                        checkpoints.put(epoch, cp);
+                        checkpointRows++;
+                        Checkpoint cp = parseStoredCheckpoint(key, e.getValue(), store);
+                        if (cp != null) {
+                            restoredCheckpoints.put(cp.epoch, cp);
+                        }
                     } else if (key.startsWith("evotes_")) {
                         String pubkey = key.substring(7);
                         String raw = new String(e.getValue(), StandardCharsets.UTF_8);
@@ -249,6 +253,7 @@ public class CasperService {
                 // Heal BEFORE the weak-subjectivity check: a stale (wrong
                 // sibling) stored hash would otherwise fail-closed startup
                 // against an operator anchor this node's own chain agrees with.
+                installRestoredCheckpoints(restoredCheckpoints, checkpointRows, store);
                 repairStaleCheckpoints(store);
                 applyWeakSubjectivityCheckpoint(store);
             } finally {
@@ -261,18 +266,18 @@ public class CasperService {
             // chain boot silently and re-root finality at the wrong chain.
             throw e;
         } catch (Exception e) {
-            log.trace("No prior Casper state to restore", e);
+            log.warn("Casper state restore failed; keeping the previous in-memory anchor: {}", e.toString());
         }
         // Bootstrap finality: the genesis checkpoint is the root of trust
         // (justified + finalized) and must survive restarts. It is seeded even
         // when the store read above failed (e.g. schema not yet created during
         // startup), so finality always has a non-empty anchor.
-        if (checkpoints.isEmpty()) {
+        if (checkpoints.get(0L) == null) {
             Checkpoint genesis = new Checkpoint(
                     UtilGeneseBlock.createGenesis(networkParameters).getHash(), 0);
             genesis.justified = true;
             genesis.finalized = true;
-            checkpoints.put(0L, genesis);
+            checkpoints.putIfAbsent(0L, genesis);
             try {
                 BlockStoreInterface store = storeService.getStore();
                 try {
@@ -300,6 +305,154 @@ public class CasperService {
             }
         } catch (Exception e) {
             log.debug("finalized selection seed refresh on startup skipped: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * H4: validate one persisted {@code ckpt_<epoch>} row against this node's
+     * chain. Returns null (reject the row) for anything that cannot be proven:
+     * a malformed value, an unknown block, a block from a later epoch, or an
+     * inconsistent flag set. A rejected row is never installed as finality.
+     */
+    private Checkpoint parseStoredCheckpoint(String key, byte[] raw, BlockStoreInterface store) {
+        if (raw == null) {
+            log.warn("restore: rejected checkpoint row {} (no value)", key);
+            return null;
+        }
+        try {
+            long epoch = Long.parseLong(key.substring(5));
+            if (epoch < 0) {
+                log.warn("restore: rejected checkpoint row {} (negative epoch)", key);
+                return null;
+            }
+            String[] parts = new String(raw, StandardCharsets.UTF_8).split(",", -1);
+            if (parts.length != 3) {
+                log.warn("restore: rejected malformed checkpoint row {} (expected hash,justified,finalized)",
+                        key);
+                return null;
+            }
+            boolean justified;
+            boolean finalized;
+            if ("true".equals(parts[1])) {
+                justified = true;
+            } else if ("false".equals(parts[1])) {
+                justified = false;
+            } else {
+                log.warn("restore: rejected checkpoint row {} (non-boolean justified)", key);
+                return null;
+            }
+            if ("true".equals(parts[2])) {
+                finalized = true;
+            } else if ("false".equals(parts[2])) {
+                finalized = false;
+            } else {
+                log.warn("restore: rejected checkpoint row {} (non-boolean finalized)", key);
+                return null;
+            }
+            if (finalized && !justified) {
+                // FFG invariants: finality implies justification. An impossible
+                // flag pair is corruption, not a weaker anchor to adopt.
+                log.warn("restore: rejected checkpoint row {} (finalized without justified)", key);
+                return null;
+            }
+            byte[] decoded = net.bigtai.core.Utils.HEX.decode(parts[0]);
+            if (decoded.length != 32) {
+                log.warn("restore: rejected checkpoint row {} (block hash is {} bytes)", key, decoded.length);
+                return null;
+            }
+            Sha256Hash hash = Sha256Hash.wrap(decoded);
+            Block block = store.get(hash);
+            if (block == null) {
+                log.warn("restore: rejected checkpoint row {} (block {} is not stored)", key, hash);
+                return null;
+            }
+            if (epoch == 0) {
+                Sha256Hash genesis = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+                if (!hash.equals(genesis)) {
+                    log.warn("restore: rejected epoch-0 checkpoint {} (not the genesis root)", hash);
+                    return null;
+                }
+                justified = true;
+                finalized = true;
+            } else {
+                long slots = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
+                long chainlength = store.getRewardChainLength(hash);
+                if (slots > 0 && chainlength >= 0 && chainlength / slots > epoch) {
+                    log.warn("restore: rejected checkpoint row {} (block {} is at chainlength {}, "
+                            + "a later epoch)", key, hash, chainlength);
+                    return null;
+                }
+            }
+            Checkpoint cp = new Checkpoint(hash, epoch);
+            cp.justified = justified;
+            cp.finalized = finalized;
+            return cp;
+        } catch (Exception e) {
+            log.warn("restore: rejected checkpoint row {} ({})", key, e.toString());
+            return null;
+        }
+    }
+
+    /**
+     * H4: install the validated checkpoint set. A live finalized checkpoint is
+     * the strongest fact this process holds; a weaker or conflicting restored
+     * row never replaces it. A finalized restored checkpoint must also descend
+     * from the finalized anchor already accepted, so two independently
+     * validated rows cannot splice a fork together.
+     */
+    private void installRestoredCheckpoints(Map<Long, Checkpoint> restored, int checkpointRows,
+            BlockStoreInterface store) {
+        synchronized (checkpointLock) {
+            if (checkpointRows == 0) {
+                // A clean store (fresh node/test reset) has no persisted anchor:
+                // clear the in-memory set so a reload is idempotent. Genesis is
+                // re-seeded by the caller.
+                checkpoints.clear();
+                return;
+            }
+            Checkpoint liveFinalized = getLastFinalizedCheckpoint();
+            Map<Long, Checkpoint> installed = new java.util.LinkedHashMap<>();
+            java.util.List<Long> epochs = new ArrayList<>(restored.keySet());
+            java.util.Collections.sort(epochs);
+            Checkpoint lastFinalized = null;
+            for (Long epoch : epochs) {
+                Checkpoint candidate = restored.get(epoch);
+                Checkpoint live = checkpoints.get(epoch);
+                if (live != null && live.finalized) {
+                    if (live.blockHash.equals(candidate.blockHash)) {
+                        installed.put(epoch, live);
+                        lastFinalized = live;
+                        continue;
+                    }
+                    log.error("restore: refusing to replace live finalized checkpoint epoch={} {} "
+                            + "with stored {}", epoch, live.blockHash, candidate.blockHash);
+                    installed.put(epoch, live);
+                    lastFinalized = live;
+                    continue;
+                }
+                Checkpoint anchor = lastFinalized;
+                if (anchor == null && liveFinalized != null && epoch > liveFinalized.epoch) {
+                    anchor = liveFinalized;
+                }
+                if (candidate.finalized && anchor != null
+                        && !candidate.blockHash.equals(anchor.blockHash)
+                        && !descendsFrom(candidate.blockHash, anchor.blockHash, store)) {
+                    log.error("restore: rejected finalized checkpoint epoch={} block={}: it does not "
+                            + "descend from the accepted finalized anchor epoch={} block={}",
+                            epoch, candidate.blockHash, anchor.epoch, anchor.blockHash);
+                    continue;
+                }
+                installed.put(epoch, candidate);
+                if (candidate.finalized) {
+                    lastFinalized = candidate;
+                }
+            }
+            if (installed.isEmpty() && !checkpoints.isEmpty()) {
+                log.warn("restore: no verifiable checkpoint row; keeping the live anchor");
+                return;
+            }
+            checkpoints.clear();
+            checkpoints.putAll(installed);
         }
     }
 
