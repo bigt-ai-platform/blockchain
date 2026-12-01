@@ -3622,11 +3622,16 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	/**
-	 * Bond weight of {@code record} as confirmed on the anchor's branch. A
-	 * genesis seed (or a legacy row without bond rows) keeps its aggregate
-	 * amount; otherwise only bond rows whose STAKE block is confirmed on this
-	 * anchor count. The same validator can therefore weigh differently on two
-	 * competing branches, which is the chain fact the election needs.
+	 * Bond weight of {@code record} as confirmed on the anchor's branch: only
+	 * bond rows whose STAKE block is confirmed on this anchor count.
+	 *
+	 * <p>H12 (2026-12-01 review): when no bond row is confirmed the weight is
+	 * derived from the STAKE block/output STORED ON THE BRANCH, never from
+	 * {@code record.getAmount()} (this node's mutable aggregate). A local-only
+	 * top-up that no branch block carries used to change the election weight on
+	 * one node and not another. A genesis seed with no block keeps its genesis
+	 * amount (configured seed first, seeded row second) because there is no
+	 * block/output to read.
 	 */
 	private BigInteger branchBondAmount(StakeRecord record, Sha256Hash anchorHash, long anchorChainlength)
 			throws BlockStoreException {
@@ -3634,25 +3639,70 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			return BigInteger.ZERO;
 		}
 		List<StakeBond> bonds = getStakeBonds(record.getPubkey());
-		if (bonds == null || bonds.isEmpty()) {
-			return record.getAmount() == null ? BigInteger.ZERO : record.getAmount();
-		}
 		BigInteger sum = BigInteger.ZERO;
 		boolean any = false;
-		for (StakeBond bond : bonds) {
-			if (bond == null || bond.getBlockHash() == null) {
-				continue;
-			}
-			if (net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), anchorHash,
-					anchorChainlength, this)) {
-				sum = sum.add(bond.getAmount() == null ? BigInteger.ZERO : bond.getAmount());
-				any = true;
+		if (bonds != null) {
+			for (StakeBond bond : bonds) {
+				if (bond == null || bond.getBlockHash() == null) {
+					continue;
+				}
+				if (net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), anchorHash,
+						anchorChainlength, this)) {
+					sum = sum.add(bond.getAmount() == null ? BigInteger.ZERO : bond.getAmount());
+					any = true;
+				}
 			}
 		}
-		if (!any) {
+		if (any) {
+			return sum;
+		}
+		if (record.getBlockHash() == null) {
+			// Genesis identity: configured seed amount first, seeded row second.
+			BigInteger seed = genesisSeedAmount(record.getPubkey(), this);
+			if (seed != null) {
+				return seed;
+			}
 			return record.getAmount() == null ? BigInteger.ZERO : record.getAmount();
 		}
-		return sum;
+		// No confirmed bond row: derive the bonded value from the STAKE block's
+		// own output(s), which every node storing the branch can read.
+		BigInteger fromBlock = bondedOutputAmount(record);
+		return fromBlock != null ? fromBlock : BigInteger.ZERO;
+	}
+
+	/**
+	 * H12: the bonded BIG output(s) of {@code record}'s STAKE transaction, read
+	 * from the stored block. Deterministic from blocks/outputs; {@code null}
+	 * when the block or transaction is not available (the caller must not fall
+	 * back to the local aggregate).
+	 */
+	private BigInteger bondedOutputAmount(StakeRecord record) throws BlockStoreException {
+		if (record == null || record.getBlockHash() == null) {
+			return null;
+		}
+		Block block = get(record.getBlockHash());
+		if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_STAKE
+				|| block.getTransactions() == null) {
+			return null;
+		}
+		Sha256Hash wantedTx = record.getTxHash();
+		for (net.bigtai.core.Transaction tx : block.getTransactions()) {
+			if (tx == null || tx.getOutputs() == null || tx.getOutputs().isEmpty()) {
+				continue;
+			}
+			if (wantedTx != null && !wantedTx.equals(tx.getHash())) {
+				continue;
+			}
+			// Output 0 is the bonded deposit of a STAKE transaction (see
+			// isGuardedBondOutput); change/other outputs are not bond weight.
+			net.bigtai.core.TransactionOutput bonded = tx.getOutput(0);
+			if (bonded == null || bonded.getValue() == null || !bonded.getValue().isBIG()) {
+				return null;
+			}
+			BigInteger value = bonded.getValue().getValue();
+			return value != null && value.signum() > 0 ? value : null;
+		}
+		return null;
 	}
 
 	/** True when the ledger proves the STAKE block was confirmed at/before the anchor position. */

@@ -34,7 +34,7 @@ fix commit that turns its test green.
 | H9 finality/reorg shared lock | High | open — Phase 3 |
 | H10 bootstrap window opens on finality lag | High | design — Phase 5 |
 | H11 grindable election seed | High | design — Phase 5 |
-| H12 side-branch election weights | High | open — Phase 2 |
+| H12 side-branch election weights | High | **fixed** (Phase 2) |
 | M1 gossip-derived equivocation exclusion | Medium | open — Phase 2 |
 | M2 slash refund vs seized amount | Medium | open — Phase 4 |
 | M3 refund paid to front-run output 0 | Medium | open — Phase 4 |
@@ -295,6 +295,32 @@ interleaved by insertion order.
   Full servercore `441 tests, 0 failures, 19 skipped`; layer0 `PoSTest` (59),
   `SyncForkTest` (9), `ConsensusPhase0HarnessIT` (26), `BridgeServiceTest` (20)
   and the consensus/finality set green.
+
+### H12 — branch weight is read from stored blocks/outputs
+
+`DatabaseFullBlockStore.branchBondAmount` already summed the bond rows
+confirmed on the anchor, but fell back to `record.getAmount()` whenever no bond
+row was confirmed — including the legacy/genesis shape with no `stake_bonds`
+rows at all. That amount is this node's mutable aggregate: a top-up applied
+locally (with no branch block/output carrying it) changed the election weight on
+one node and not another.
+
+- When no bond row is confirmed, the weight is derived from the STAKE
+  transaction's bonded output (output 0) stored on the branch
+  (`bondedOutputAmount`). If the block/transaction is unavailable the weight is
+  zero, never the local aggregate.
+- A genesis identity with no block keeps its genesis amount (configured seed
+  first, seeded row second) — there is no block/output to read.
+
+- Red (`SideBranchWeightDbTest`, PostgreSQL, two identical stores and a
+  local-only `updateStakeDepositAmount` on one): `Tests run: 1, Failures: 1` —
+  `a local-only stake-table mutation must not change the branch weight:
+  expected: <32000000000> but was: <96000000000>`.
+- Green: both stores weigh the branch at the stored STAKE output; the mutation
+  does not move it. `AnchorStakeReadDbTest` (re-staked seed identity) stays
+  green. Full servercore `442 tests, 0 failures, 19 skipped`; layer0 `PoSTest`
+  (59), `ConsensusPhase0HarnessIT` (26), `SyncForkTest` (9), `BridgeServiceTest`
+  (20) and the consensus/finality set green.
 
 ## Remaining (not started)
 
