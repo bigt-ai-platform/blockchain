@@ -379,15 +379,38 @@ proposal-equivocation proof.
   (59), `ConsensusPhase0HarnessIT` (26), `SyncForkTest` (9), `BridgeServiceTest`
   (20) and the finality set green.
 
-## Remaining (not started)
+## Phase 2 — verification
 
-Phase 2: H1 (reward voter set anchored on the beacon's parent), H2 (bond release
-from the confirming beacon's chain; spend guard checks withdrawability at the
-spending block), H6 (unwind old blocks highest-first on all chains), H12 + M1
-(chain-derived election weights; no local stake totals; no gossip-derived
-equivocation exclusion), M8 (no node-local seed fallback for slashing evidence).
+Branch commits (Phase 2, oldest first): `7a90cd47a` H1, `b56aa9bff` H2,
+`5cc923850` H6, `68488ea3d` H12, `29182707a` M1, `c2d7e1ef8` M8. Not merged to
+main.
 
-Phases 3–5 remain as listed in the status table; H3 stays disabled.
+```bash
+mvn -B verify                      # BUILD SUCCESS (all modules)
+helper/check-layer-deps.sh         # layer-dependency guard: OK
+mvn -B -pl bigt-ai-servercore test # 445 tests, 0 failures, 19 skipped
+# layer0 consensus set (PoSTest, SyncForkTest, StrictFinalityThresholdIT,
+# LateInclusionFinalityIT, ElectionSnapshotActivationIT,
+# ConfirmedReferenceConflictIT, GenesisGateMatrixIT, SideBranchBeaconValidationIT,
+# BeaconCommitmentBindingIT, ConsensusPhase0HarnessIT):
+#   110 tests, 0 failures, 3 skipped
+```
+
+Skipped tests are the four `@Disabled` H3 leak classes (servercore) and the
+three design-gate/leak assertions in layer0 — unchanged from Phase 1. No
+existing assertion was weakened: the M1 commit re-fixtured three
+equivocation tests to put the conflicting pair on chain (and to seed the
+chain-evidence marker) because the old fixtures relied on gossip-only evidence
+that M1 makes non-consensus; the assertions themselves are unchanged.
+
+## Remaining (Phase 3–5)
+
+Phases 3–5 remain as listed in the status table: H4 (fail-closed checkpoint
+restore), H5 (peer anchor adoption), H8 (chain-lock ownership/watchdog), H9
+(finality/reorg shared lock), M6 (empty accepted set stalls the beacon), M2–M5
+(slash refund/seized amount, refund front-run output 0, admin stake endpoints,
+durable failed-transition retry), and the H10/H11/K9 design pass. H3 stays
+disabled.
 
 ## H3 disable (this commit)
 
