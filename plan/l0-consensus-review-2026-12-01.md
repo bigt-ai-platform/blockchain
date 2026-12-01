@@ -26,12 +26,12 @@ fix commit that turns its test green.
 | H1 reward voter set anchored on parent | High | **fixed** (Phase 2) |
 | H2 bond release as a chain fact | High | **fixed** (Phase 2) |
 | H3 inactivity leak | High | **disabled** (decision above); value-real leak + prune/zero-weight/chain-finality fixes deferred to Phase 4 |
-| H4 fail-closed checkpoint restore | High | open — Phase 3 |
-| H5 peer anchor adoption | High | open — Phase 3 |
+| H4 fail-closed checkpoint restore | High | **fixed** (Phase 3) |
+| H5 peer anchor adoption | High | **fixed** (Phase 3) |
 | H6 reorg unwind order | High | **fixed** (Phase 2) |
 | H7 parked-source rule per-node flag | High | **fixed** (Phase 1) |
-| H8 chain-lock ownership/watchdog | High | open — Phase 3 |
-| H9 finality/reorg shared lock | High | open — Phase 3 |
+| H8 chain-lock ownership/watchdog | High | **fixed** (Phase 3) |
+| H9 finality/reorg shared lock | High | **fixed** (Phase 3) |
 | H10 bootstrap window opens on finality lag | High | design — Phase 5 |
 | H11 grindable election seed | High | design — Phase 5 |
 | H12 side-branch election weights | High | **fixed** (Phase 2) |
@@ -40,7 +40,7 @@ fix commit that turns its test green.
 | M3 refund paid to front-run output 0 | Medium | open — Phase 4 |
 | M4 admin stake endpoints | Medium | open — Phase 4 |
 | M5 failed transition retry is not durable | Medium | open — Phase 4 |
-| M6 empty accepted set stalls the beacon | Medium | open — Phase 3 |
+| M6 empty accepted set stalls the beacon | Medium | **fixed** (Phase 3) |
 | M7 fail-open spent/finality guards | Medium | **fixed** (Phase 1) |
 | M8 slashing evidence seed fallback | Medium | **fixed** (Phase 2) |
 | M9 genesis fallback ignores branch slash/exit | Medium | **fixed** (Phase 1) |
@@ -542,14 +542,53 @@ referenced the same unusable block again, and the reward chain stalled.
   other confirm-path tests (`SettlementVetoConfirmationTest`,
   `ConfirmedReferenceConflictIT`, `SyncForkTest`) stay green.
 
-## Remaining (Phase 3–5)
+## Phase 3 — verification
 
-Phases 3–5 remain as listed in the status table: H4 (fail-closed checkpoint
-restore), H5 (peer anchor adoption), H8 (chain-lock ownership/watchdog), H9
-(finality/reorg shared lock), M6 (empty accepted set stalls the beacon), M2–M5
-(slash refund/seized amount, refund front-run output 0, admin stake endpoints,
-durable failed-transition retry), and the H10/H11/K9 design pass. H3 stays
-disabled.
+Branch commits (Phase 3, oldest first): `50af1d3c6` H4, `8b5cb41c9` H5,
+`f44cc98e4` H8, `64bf80d9d` H9, `2d5480c8d` M6. Not merged to main.
+
+```bash
+mvn -q clean -DskipTests install             # 0
+mvn -B verify                                # BUILD SUCCESS (all modules)
+helper/check-layer-deps.sh                   # layer-dependency guard: OK
+mvn -B -pl bigt-ai-servercore test           # included in verify: 460 tests,
+                                             # 0 failures, 19 skipped
+# layer0 in verify: 204 tests, 0 failures, 10 skipped
+```
+
+Red/green per finding (all observed before the production change except M6's
+testability seam, which does not change behaviour):
+
+| ID | Test | Red (before) | Green |
+|---|---|---|---|
+| H4 | `CasperRestoreFailClosedTest` | 6 run, 5 failures: malformed row reset finality to genesis; unknown/later-epoch/non-ancestor rows accepted; a weaker row erased the live anchor | 6/6 |
+| H5 | `AdoptAnchorTest` | 3 run, 1 failure: epoch 1 finalized at genesis while its boundary was underivable | 3/3 |
+| H8 | `ChainLockOwnershipTest` | 3 run, 2 failures: a reaped holder deleted the new owner's row; a future-dated lease was never reaped | 3/3 |
+| H9 | `ReorgFinalityRaceTest` | 2 run, 1 failure: the unwind completed while the finality monitor was held | 2/2 |
+| M6 | `EmptyAcceptedSetBeaconTest` | 1 run, 1 failure: the beacon did not confirm when its only reference was dropped | 1/1 |
+
+Skipped tests are unchanged: 19 in servercore (the four `@Disabled` H3 leak
+classes plus the pre-existing skips) and 10 in layer0. Existing assertions were
+not weakened. Fixture changes: `AttestationStallReproIT` now persists the real
+epoch-2 boundary block instead of a fabricated hash (H4 makes an unverifiable
+checkpoint row non-consensus), and `ChainLockReleaseTest` uses a stateful
+lockobject mock so select reflects insert/delete (H8 release verifies the owner
+token; assertions unchanged).
+
+The first M6 end-to-end attempt (parked-loser child reference) passed before the
+fix because save-time conflict detection had already marked the reference
+invalid, so the gate skipped it instead of flagging it. The finding was
+reproduced at the decision point by forcing the gate to flag the beacon's only
+reference; that test is red before the early return is removed. This is recorded
+here rather than claiming a broader end-to-end reproduction.
+
+## Remaining (Phase 4–5)
+
+Phase 4–5 remain as listed in the status table: M2–M5 (slash refund/seized
+amount, refund front-run output 0, admin stake endpoints, durable
+failed-transition retry), the H10/H11/K9 design pass, and the lower-priority
+list. H3 stays disabled (Phase 4 value-real leak).
+
 
 ## H3 disable (this commit)
 
