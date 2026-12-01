@@ -1690,7 +1690,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							anchor, store)
 					: new java.util.ArrayList<>();
 			if (eligible == null || eligible.isEmpty()) {
-				eligible = genesisSeedDeposits(store);
+				eligible = genesisSeedDeposits(store, anchor);
 				BOOTSTRAP_ACTIVE_SET_EMPTY.incrementAndGet();
 			}
 			for (net.bigtai.core.StakeRecord dep : eligible) {
@@ -1728,8 +1728,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * at its configured amount, so a replaced seed can still authenticate a
 	 * bootstrap beacon on an anchor that predates the re-stake.
 	 */
-	private static java.util.List<net.bigtai.core.StakeRecord> genesisSeedDeposits(BlockStoreInterface store)
-			throws Exception {
+	private static java.util.List<net.bigtai.core.StakeRecord> genesisSeedDeposits(BlockStoreInterface store,
+			Block anchor) throws Exception {
 		java.util.List<net.bigtai.core.StakeRecord> seeds = new java.util.ArrayList<>();
 		java.util.Set<String> seen = new java.util.HashSet<>();
 		for (net.bigtai.core.StakeRecord r : store.getAllStakeDeposits()) {
@@ -1755,6 +1755,28 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			r.setAmount(seed.amount);
 			seeds.add(r);
+		}
+		// M9: a seed that was slashed or exited ON THE BRANCH being extended is
+		// not a bootstrap identity there. The old filter only checked
+		// refundLock, so a slashed/exited genesis seed still authenticated a
+		// beacon. Use the same branch ledgers/ancestry the active-set read uses;
+		// with no branch record the ledger falls back to the position row.
+		if (anchor == null) {
+			return new java.util.ArrayList<>();
+		}
+		long anchorChainlength = store.getRewardChainLength(anchor.getHash());
+		java.util.Iterator<net.bigtai.core.StakeRecord> it = seeds.iterator();
+		while (it.hasNext()) {
+			net.bigtai.core.StakeRecord r = it.next();
+			if (r.getPubkey() == null) {
+				continue;
+			}
+			if (net.bigtai.server.service.StakeService.isSlashedOnAncestry(r.getPubkey(), anchor.getHash(),
+					anchorChainlength, store)
+					|| net.bigtai.server.service.StakeService.isExitedOnAncestry(r.getPubkey(), anchor.getHash(),
+							anchorChainlength, store)) {
+				it.remove();
+			}
 		}
 		return seeds;
 	}

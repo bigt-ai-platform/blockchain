@@ -43,7 +43,7 @@ fix commit that turns its test green.
 | M6 empty accepted set stalls the beacon | Medium | open — Phase 3 |
 | M7 fail-open spent/finality guards | Medium | **fixed** (Phase 1) |
 | M8 slashing evidence seed fallback | Medium | open — Phase 2 |
-| M9 genesis fallback ignores branch slash/exit | Medium | Phase 0 red — Phase 1 |
+| M9 genesis fallback ignores branch slash/exit | Medium | **fixed** (Phase 1) |
 | Lower-priority list | Low | open — Phase 5 |
 
 ## Phase 0 — failing tests (commit `test(l0): phase-0 ...`)
@@ -132,6 +132,20 @@ and the per-candidate path. An unreadable source fails closed (M7).
 - Red: `SpentCheckFailsClosedTest` → spent check `false` on a throwing store;
   finality guard `ADOPTED` on a throwing checkpoint read.
 - Green: both fail closed (`true` / `DEFERRED`).
+
+### M9 — the genesis fallback reads the branch ledgers
+
+`genesisSeedDeposits` filtered only `refundLock` rows, so a genesis seed that
+had been slashed (or exited) by a beacon on the very branch being extended
+still authenticated a bootstrap beacon. It now takes the stored ancestry anchor
+and removes seeds for which `StakeService.isSlashedOnAncestry` or
+`isExitedOnAncestry` is true — the same predicates the active-set read uses,
+including the position-ledger fallback. A null anchor yields no seeds.
+
+- Red: `GenesisFallbackBranchSlashExitTest` → a seed slashed by the anchor
+  beacon still authenticated (`true`).
+- Green: `false`; the non-slash/sibling-branch control is covered by
+  `AnchorStakeReadDbTest.branchLedgersDoNotLeakOntoTheAnchor`.
 
 ## H3 disable (this commit)
 
