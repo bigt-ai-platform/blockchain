@@ -36,10 +36,10 @@ fix commit that turns its test green.
 | H11 grindable election seed | High | design — Phase 5 |
 | H12 side-branch election weights | High | **fixed** (Phase 2) |
 | M1 gossip-derived equivocation exclusion | Medium | **fixed** (Phase 2) |
-| M2 slash refund vs seized amount | Medium | open — Phase 4 |
-| M3 refund paid to front-run output 0 | Medium | open — Phase 4 |
-| M4 admin stake endpoints | Medium | open — Phase 4 |
-| M5 failed transition retry is not durable | Medium | open — Phase 4 |
+| M2 slash refund vs seized amount | Medium | **fixed** (Phase 4) |
+| M3 refund paid to front-run output 0 | Medium | **fixed** (Phase 4) |
+| M4 admin stake endpoints | Medium | **fixed** (Phase 4) |
+| M5 failed transition retry is not durable | Medium | **fixed** (Phase 4) |
 | M6 empty accepted set stalls the beacon | Medium | **fixed** (Phase 3) |
 | M7 fail-open spent/finality guards | Medium | **fixed** (Phase 1) |
 | M8 slashing evidence seed fallback | Medium | **fixed** (Phase 2) |
@@ -582,12 +582,155 @@ reproduced at the decision point by forcing the gate to flag the beacon's only
 reference; that test is red before the early return is removed. This is recorded
 here rather than claiming a broader end-to-end reproduction.
 
-## Remaining (Phase 4–5)
+## Phase 4 — fixes
 
-Phase 4–5 remain as listed in the status table: M2–M5 (slash refund/seized
-amount, refund front-run output 0, admin stake endpoints, durable
-failed-transition retry), the H10/H11/K9 design pass, and the lower-priority
-list. H3 stays disabled (Phase 4 value-real leak).
+### M2 — a slash refund is clamped to what the ledger actually seized
+
+`StakeService.mintSlashingRefund` computed the refund as
+`stake.getAmount() - penalty`. `stake_deposits.amount` is the aggregate the
+validator set reads; the amount **seized** by `confiscateBond` is the sum of the
+bond outputs the slash actually burned. The aggregate can carry value no bond
+output describes (a genesis base, or a bond set a sync re-derived later), so the
+old formula minted more than the confiscation removed — the slashed validator
+recovered value that was never at risk.
+
+- `mintSlashingRefund` now takes the seized amount and mints
+  `seized - penalty`; both call sites pass the value `confiscateBond` returned.
+  `penalty` is already clamped to `seized` by `applySlashingBlock`, so the
+  refund is zero for a fully correlated slash and for a seed with no bonded
+  output.
+
+- Red (`SlashRefundClampTest.aClampedSlashRefundsOnlyWhatWasSeized`, real
+  PostgreSQL, aggregate 64 BIG / bond set 32 BIG):
+  `refund=60000000000 seized=32000000000 penalty=4000000000` — the refund was
+  `64 - 4`, i.e. 28 BIG above what was seized.
+- Green: the mint and the refund lock both record `28 BIG`; the no-op seed slash
+  mints nothing and creates no lock.
+
+### M3 — the refund pays the recorded depositor, not output 0
+
+`StakeService.bondedOutputScript` read output index 0 of the STAKE transaction
+and minted the refund to that script. The bonded output is the first BIG output,
+which may be at another index, and output 0 can carry an unrelated token paid to
+a third party. That party then received the slashed validator's refund.
+
+- The payee is now derived from the chain-recorded owner: the deposit's
+  withdrawal credentials (a 20-byte owner hash, or a legacy public-key
+  credential hashed to its P2PKH owner). Output 0 is never consulted. Without
+  credentials the bonded output is resolved at the bond set's recorded index
+  (`stake_bonds.outputindex`), then the STAKE transaction's first BIG output,
+  and only then the depositor's own key hash.
+
+- Red (`RefundPayeeTest.theRefundPaysTheRecordedDepositorNotOutputZero`, real
+  PostgreSQL, output 0 = unrelated token to an attacker, bonded BIG output at
+  index 1): the minted refund address was the attacker's, not the depositor's
+  (`expected: <depositor address> but was: <attacker address>`).
+- Green: the refund address and script are the depositor's; the attacker's
+  output 0 cannot be the payee.
+
+### M4 — admin stake endpoints fail closed
+
+`BaseDispatcherController` already required `X-Api-Key` for
+`stakeDeposit`, `activateValidator`, `processWithdrawal` and `setValidatorKey`,
+but only when `server.apiKey` was configured. The default is blank, and on such a
+node any remote client could stake, activate or withdraw.
+
+- `checkApiKey` is now fail-closed. A configured key must be presented
+  (constant-time compare). With no key configured, only a **direct** loopback
+  caller (the local operator) is allowed; `X-Forwarded-For` is ignored so a
+  proxy header cannot turn a remote caller into the local admin. A proxy in
+  front of a loopback listener therefore requires `server.apiKey`.
+- The `ServerConfiguration` startup warning and field documentation match the
+  new behaviour.
+
+- Red (`AdminStakeAuthTest.anUnauthenticatedStakeMutationIsRejectedWhenNoApiKeyIsConfigured`):
+  the unauthenticated `activateValidator` call reached the handler
+  (`expected a response ... but was: <null>` — no 403 was written).
+- Green: the call is refused with 403 and the handler is not invoked; a
+  configured key still authorizes the call; a wrong/missing key is refused; a
+  read-only command and a direct loopback call still work. The pre-existing
+  configured-key guard is proven by the second test (recorded as "already
+  fixed" for that half).
+
+### M5 — a failed PoS transition is retried durably
+
+`PosTransitionService.applyTransition` caught every exception from
+`applyStakeBlock` / `applySlashingBlock` / `applyExitBlock`, logged it and
+returned. The block was not necessarily referenced by a later confirming beacon,
+so the transition was never retried: after a restart the deposit, slash or exit
+never applied.
+
+- A failed transition now writes a pending `postx` row carrying the chain facts
+  (`chainlength`, chain epoch, transition block hash, confirming beacon hash).
+  Every confirm batch drains those rows into the same chainlength-ordered
+  stream, reusing the stored epoch and beacon so the retry reproduces the
+  original chain facts rather than this node's tip. Success clears the pending
+  row and writes the existing per-block applied marker, so a retry is
+  exactly-once even across a restart.
+
+- Red (stash the production change; `TransitionRetryDurabilityTest`): after the
+  injected failure the durable pending set was
+  `expected: <1> but was: <0>` — the failure existed only in the log.
+- Green: the pending row is present; a fresh `StakeService` over the same store
+  (the restart) drains it, applies the deposit once (amount unchanged, one bond,
+  applied marker present), clears the pending row, and a second drain is a
+  no-op.
+
+## Phase 4 — verification
+
+Branch commits (Phase 4, oldest first): `7a6895bf4` M2, `64eb57583` M3,
+`5f2ef22cf` M5, `d02b194a3` M4. Not merged to main.
+
+Red evidence (all observed before the production change; M5 was observed by
+stashing only the `PosTransitionService` change and re-running the same test):
+
+| ID | Test | Red (before) | Green |
+|---|---|---|---|
+| M2 | `SlashRefundClampTest` | 2 run, 1 failure: `refund=60000000000 seized=32000000000 penalty=4000000000` | 2/2 |
+| M3 | `RefundPayeeTest` | 1 run, 1 failure: refund paid the attacker's output-0 address | 1/1 |
+| M4 | `AdminStakeAuthTest` | 3 run, 1 failure: unauthenticated call reached the stake mutation (no 403) | 4/4 |
+| M5 | `TransitionRetryDurabilityTest` | 1 run, 1 failure: durable pending set `0` after the injected failure | 1/1 |
+
+```bash
+mvn -q clean -DskipTests install             # 0
+mvn -B verify                                # BUILD SUCCESS (all modules)
+helper/check-layer-deps.sh                   # layer-dependency guard: OK
+mvn -B -pl bigt-ai-servercore test           # included in verify: 468 tests,
+                                             # 0 failures, 19 skipped
+# layer0 in verify: 204 tests, 0 failures, 11 skipped
+```
+
+Per-module verify totals: core 471 (8 skipped), servercore 468 (19),
+bridge 16, evm 27, layer0 204 (11), l1-order 185 (8), l1-contract 5,
+l1-payment 3, l1-social 60 — all green.
+
+Skipped tests: servercore's 19 are unchanged (the four `@Disabled` H3 leak
+classes plus the pre-existing skips). Layer0 gained one skip relative to
+Phase 3: `PoSTest.testDutyProtectionAcrossRestart` aborted on its own
+wall-clock assumption ("the wall-clock slot moved past the assigned slot during
+setup") after the suite ran 67 s; it is a pre-existing time-based assumption,
+not a weakened assertion, and the test ran green in the targeted PoSTest run.
+No existing assertion was changed.
+
+Residuals:
+
+- M4 keeps a documented local-operator exception: with no `server.apiKey`, a
+  direct loopback caller may still mutate stake. A deployment that fronts the
+  node with a loopback reverse proxy must configure `server.apiKey`; a remote
+  caller is never authorized by the exception.
+- M5 retries a permanently failing transition on every confirm batch (one warn
+  line per attempt). That is deliberate: a transient store failure is much more
+  likely than a permanently inapplicable block (invalid blocks return early
+  without throwing), and losing the transition was the original defect.
+- M2/M3 tests and M5 run against real PostgreSQL scratch databases and skip when
+  none is reachable (the existing DB-test convention).
+
+## Remaining (Phase 5)
+
+Phase 4 is complete. Phase 5 remains: the H10/H11/K9 design pass and the
+lower-priority list. H3 stays disabled; the value-real leak is deferred and is
+not implemented here. The 4–5 node Docker drill remains the staging gate.
+
 
 
 ## H3 disable (this commit)
