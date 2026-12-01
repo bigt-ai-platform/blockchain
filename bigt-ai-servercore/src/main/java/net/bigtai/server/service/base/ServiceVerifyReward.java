@@ -406,6 +406,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		return markerConfirmed ? HEIGHT_GATE_REFUSE : HEIGHT_GATE_RECORD;
 	}
 
+	/**
+	 * Solidity probe for the beacon under confirmation. Extracted so a test can
+	 * exercise the empty-accepted-set contract without a full chain fixture.
+	 */
+	protected SolidityState checkBeaconSolidity(Block beacon, BlockStoreInterface store)
+			throws BlockStoreException {
+		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+				.checkSolidity(beacon, false, store, false);
+	}
+
 	public void verifyRewardChainConfirmReferenced(Block newChainlengthBlock, BlockStoreInterface store)
 			throws BlockStoreException {
 
@@ -460,8 +470,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		checkContainsNoRewardBlocks(newChainlengthBlock, store);
 
 		// Check: At this point, predecessors must be solid
-		solidityState = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
-				.checkSolidity(newChainlengthBlock, false, store, false);
+		solidityState = checkBeaconSolidity(newChainlengthBlock, store);
 		perfSolidifyMs = System.currentTimeMillis() - t;
 
 		if (solidityState.notSuccessState()) {
@@ -617,7 +626,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 						flagged.size(), flagged.stream().map(BlockWrap::getBlockHash).collect(Collectors.toList()));
 			}
 			allApprovedNewBlocks.removeAll(flagged);
-			if (allApprovedNewBlocks.size() <= 1) return;
+			// M6: an empty accepted reference set is legitimate (every reference
+			// was dropped as already-spent). The BEACON itself must still confirm
+			// — the old `if (size <= 1) return` abandoned it, so the reward chain
+			// stalled on the next proposal that referenced the same unusable
+			// block again. Dropping references never makes the beacon invalid.
+			if (allApprovedNewBlocks.size() <= 1) {
+				logger.info("beacon {}: every reference was dropped by the conflict gate; "
+						+ "confirming the beacon with an empty accepted set",
+						newChainlengthBlock.getHash());
+			}
 		}
 		perfConflictMs = System.currentTimeMillis() - t;
 		// If any conflicts exist between the current set of

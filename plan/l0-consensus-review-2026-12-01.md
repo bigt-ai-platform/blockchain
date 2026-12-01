@@ -518,6 +518,30 @@ then named history the node was actively reverting.
   the finality write still serializes on the same monitor. `StaleCheckpointRepairTest`
   and `L0ReorgUnwindOrderTest` stay green.
 
+### M6 — an empty accepted reference set still advances the beacon
+
+`verifyRewardChainConfirmReferenced` removed every reference the conflict gate
+flagged and then did `if (allApprovedNewBlocks.size() <= 1) return;`. The beacon
+itself is always in that set, so "empty accepted set" silently meant "return
+without confirming the beacon": the head stayed put, the next proposal
+referenced the same unusable block again, and the reward chain stalled.
+
+- The early return is gone. Dropping references never makes the beacon invalid;
+  the beacon confirms with an empty accepted set (logged), and only the flagged
+  references are left unconfirmed.
+- The beacon-solidity probe is extracted to the protected
+  `checkBeaconSolidity` seam so the empty-set contract can be unit-tested without
+  a full chain fixture (behaviour unchanged).
+
+- Red (`EmptyAcceptedSetBeaconTest`, with the gate forced to flag the beacon's
+  only reference and before removing the early return): `Tests run: 1,
+  Failures: 1` — `the beacon must confirm with an empty accepted set instead of
+  stalling the chain ==> expected: <true> but was: <false>`; the forced
+  reference was correctly not confirmed.
+- Green: the beacon is confirmed, the conflicting reference is not, and the
+  other confirm-path tests (`SettlementVetoConfirmationTest`,
+  `ConfirmedReferenceConflictIT`, `SyncForkTest`) stay green.
+
 ## Remaining (Phase 3–5)
 
 Phases 3–5 remain as listed in the status table: H4 (fail-closed checkpoint
