@@ -3,6 +3,7 @@ package net.bigtai.server.test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -297,6 +298,36 @@ public class ParallelBranchReconcileTest extends AbstractIntegrationTest {
         blockGraph.reconcileParallelBranches(store);
         assertEquals(tipAfterFirst, cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
                 "second reconcile pass must not flip the tip (no oscillation)");
+    }
+
+    /**
+     * H-2: the reconcile path takes the persisted chain lock and releases it
+     * even on the "adopted a branch" early return, so a reconcile can never
+     * leave the chain driver locked out. The invalidated-checkpoint half of the
+     * acceptance is covered against two real stores in
+     * {@code InitialSyncChainLockDbTest} (the same lock boundary around
+     * {@code invalidateCheckpointsFrom}).
+     */
+    @Test
+    public void reconcileReleasesTheChainLock() throws Exception {
+        List<Block> chainA = new ArrayList<>();
+        Block aHead = buildChain(5, chainA);
+        // Pin GHOST to A while the candidate siblings are built.
+        attestTo(aHead.getHash(), validators.get(0));
+        attestTo(aHead.getHash(), validators.get(1));
+
+        // A stored-but-unconfirmed equal-length sibling gives the sweep work.
+        Block forkParent = chainA.get(3);
+        Block sibling = makeRewardBlock(forkParent.getHash(), chainA.get(0).getHash(),
+                chainA.get(0).getHash());
+        assertNotNull(sibling, "sibling beacon must be created");
+        assertFalse(sibling.getHash().equals(aHead.getHash()),
+                "the sibling must differ from the confirmed head");
+
+        blockGraph.reconcileParallelBranches(store);
+
+        assertNull(store.selectLockobject("chain"),
+                "H-2: the reconcile path must release the chain lock");
     }
 
     /**

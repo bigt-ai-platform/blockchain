@@ -317,6 +317,54 @@ Post-change suites:
 | layer0 targeted set | 110 tests, 0 failures, 2 skipped |
 | `helper/check-layer-deps.sh` | OK |
 
+## H-2 — initial sync takes the chain lock; the reconcile path releases it
+
+Commit: `fix(l0): H-2 take the chain lock for initial sync and release it after reconcile`
+
+RED (HEAD `2cb3f6145`, test added first, H-2 production edits reverted):
+
+```
+mvn -q -pl bigt-ai-servercore -Dtest=InitialSyncChainLockDbTest \
+    -Dsurefire.failIfNoSpecifiedTests=false test
+[ERROR] InitialSyncChainLockDbTest.theChainLockIsReentrantForTheInitialSyncBody
+  the nested updateChain() pass must not be skipped ==> expected: <true> but was: <false>
+Tests run: 4, Failures: 1
+```
+
+The base initial sync starts with `store.deleteAllLockobject()` and never
+holds the chain lock, so the per-page connects are unguarded; a lock held by
+the initial sync is also not reentrant, so its final `updateChain()` silently
+skips.
+
+GREEN:
+
+- `startInit` runs its whole body inside
+  `BlockStoreService.runWithChainLock(chain)` and no longer deletes every lock.
+  A live driver's row is respected; a stale row is still replaced.
+- `acquireChainLock`/`releaseChainLock` are reentrant per thread (depth
+  counted), so initial sync can call `updateChain()` (which takes the same
+  lock) and the nested pass runs while the row stays held until the outer body
+  returns.
+- `reconcileParallelBranches` runs under the same lock, so a direct
+  caller (test/anchor watcher) is serialised with the chain driver and the lock
+  is released on every early `return` (adoption included).
+
+`InitialSyncChainLockDbTest` (real PostgreSQL) = 4 tests: a live owner is not
+robbed, a stale lock is replaced and released, nested acquisition runs and does
+not drop the outer row, and an adoption-time `invalidateCheckpointsFrom` leaves
+no lock row while the abandoned `ckpt_9` row is gone and finalized `ckpt_0`
+survives. `ParallelBranchReconcileTest` grows a reconcile lock-release case
+(6 tests).
+
+Post-change suites:
+
+| Command | Result |
+|---|---|
+| `mvn -q clean -DskipTests install` | BUILD SUCCESS |
+| `mvn -pl bigt-ai-servercore test` | 427 tests, 0 failures |
+| layer0 targeted set | 110 tests, 0 failures, 2 skipped |
+| `helper/check-layer-deps.sh` | OK |
+
 ## Close-out (2026-12-01)
 
 Branch `fix/consensus-review-phase2` is pushed; `main` is untouched.

@@ -290,26 +290,34 @@ public class SyncBlockService {
 
 		BlockStoreInterface store = storeService.getStore();
 		try {
-			log.debug(" Start SyncBlockService startInit: ");
-			cleanupChainBlockQueue(store);
-			store.deleteAllLockobject();
-			// BULK NON-CHAIN REPAIR FIRST (same ordering as
-			// startSingleProcessDo). blocksFromChainLength only serves blocks the
-			// remote has already height-assigned; the beacon-referenced transfer
-			// blocks are routinely absent after a chain pull, so pulling the chain
-			// first makes every beacon defer ("awaiting referenced blocks") and the
-			// per-page connect work pathologically slow — the non-chain bulk pass
-			// that supplies those references then only runs AFTER the whole chain
-			// download (hours on a cold node, serviceReady stuck false). Fetching
-			// the non-chain bulk first means the chain pull connects immediately;
-			// the per-hash walk below only handles the leftovers.
-			connectingOrphans(store);
-			syncNonChained(store);
-			syncChain(-1l, true, store);
-			connectingOrphans(store);
-			requestMissingReferenced(store);
-			blockgraph.updateChain();
-			log.debug(" end startInit: ");
+			// H-2: initial sync takes the SAME persisted chain lock the chain
+			// driver uses, instead of deleting every lock row. The old
+			// `deleteAllLockobject` could steal the `chain` row from a live
+			// driver (two connect passes racing a reconcile) and left the
+			// history pull unprotected. The lock covers the per-page connects
+			// too; the nested updateChain() below is reentrant.
+			BlockStoreService.runWithChainLock(store, BlockStoreService.CHAIN_LOCK_ID,
+					BlockStoreService.CHAIN_LOCK_TIME_MS, () -> {
+				log.debug(" Start SyncBlockService startInit: ");
+				cleanupChainBlockQueue(store);
+				// BULK NON-CHAIN REPAIR FIRST (same ordering as
+				// startSingleProcessDo). blocksFromChainLength only serves blocks the
+				// remote has already height-assigned; the beacon-referenced transfer
+				// blocks are routinely absent after a chain pull, so pulling the chain
+				// first makes every beacon defer ("awaiting referenced blocks") and the
+				// per-page connect work pathologically slow — the non-chain bulk pass
+				// that supplies those references then only runs AFTER the whole chain
+				// download (hours on a cold node, serviceReady stuck false). Fetching
+				// the non-chain bulk first means the chain pull connects immediately;
+				// the per-hash walk below only handles the leftovers.
+				connectingOrphans(store);
+				syncNonChained(store);
+				syncChain(-1l, true, store);
+				connectingOrphans(store);
+				requestMissingReferenced(store);
+				blockgraph.updateChain();
+				log.debug(" end startInit: ");
+			});
 		} finally {
 			store.close();
 		}

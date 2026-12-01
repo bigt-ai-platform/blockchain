@@ -505,17 +505,39 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			updateConfirmedTimeBoxed();
 	}
 
+	/** Persisted lock row that serialises every chain-driver pass. */
+	public static final String CHAIN_LOCK_ID = "chain";
+	/** A chain lock older than this is stale and may be replaced. */
+	public static final long CHAIN_LOCK_TIME_MS = 1_000_000L;
+
+	/**
+	 * Chain locks held by THIS thread. The persisted row is not reentrant, but
+	 * the initial-sync driver holds it for its whole body and calls
+	 * {@link #updateChain()} (which takes it again) inside; without this the
+	 * nested pass would silently skip and the cold node would never connect.
+	 */
+	private static final ThreadLocal<java.util.Map<String, Integer>> HELD_CHAIN_LOCKS =
+			ThreadLocal.withInitial(java.util.HashMap::new);
+
 	/**
 	 * Acquire the persisted chain lock ({@code lockobject} row). Returns true
 	 * only when THIS call inserted the row (or replaced a stale one), i.e. when
-	 * this call owns the lock and is the only one allowed to release it.
+	 * this call owns the lock and is the only one allowed to release it. A lock
+	 * this same thread already holds is reentrant.
 	 */
 	static boolean acquireChainLock(BlockStoreInterface store, String lockId, long lockTimeMs)
 			throws BlockStoreException {
+		java.util.Map<String, Integer> held = HELD_CHAIN_LOCKS.get();
+		Integer depth = held.get(lockId);
+		if (depth != null) {
+			held.put(lockId, depth + 1);
+			return true;
+		}
 		LockObject lock = store.selectLockobject(lockId);
 		if (lock == null) {
 			try {
 				store.insertLockobject(new LockObject(lockId, System.currentTimeMillis()));
+				held.put(lockId, 1);
 				return true;
 			} catch (Exception e) {
 				// Another driver inserted it first — that driver owns it.
@@ -525,6 +547,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		if (lock.getLocktime() < System.currentTimeMillis() - lockTimeMs) {
 			store.deleteLockobject(lockId);
 			store.insertLockobject(new LockObject(lockId, System.currentTimeMillis()));
+			held.put(lockId, 1);
 			return true;
 		}
 		return false;
@@ -534,6 +557,16 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		if (store == null) {
 			return;
 		}
+		java.util.Map<String, Integer> held = HELD_CHAIN_LOCKS.get();
+		Integer depth = held.get(lockId);
+		if (depth == null) {
+			return; // this thread does not own it
+		}
+		if (depth > 1) {
+			held.put(lockId, depth - 1);
+			return;
+		}
+		held.remove(lockId);
 		try {
 			store.deleteLockobject(lockId);
 		} catch (Exception e) {
@@ -546,8 +579,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 * release it, including on an Error or a failure inside the action. Without
 	 * the finally, one failed connect pass left the lock row behind for
 	 * {@code LockTime} (16+ minutes) while the connect queue grew.
+	 *
+	 * <p>Also the initial-sync transaction boundary: the whole history pull runs
+	 * under the same lock the chain driver uses, so a per-page connect cannot
+	 * race a reconcile. The nested {@link #updateChain()} call is reentrant.
 	 */
-	static void runWithChainLock(BlockStoreInterface store, String lockId, long lockTimeMs,
+	public static void runWithChainLock(BlockStoreInterface store, String lockId, long lockTimeMs,
 			BlockStoreAction action) throws BlockStoreException {
 		if (!acquireChainLock(store, lockId, lockTimeMs)) {
 			return;
@@ -566,8 +603,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	}
 
 	public void updateChainConnected() throws BlockStoreException {
-		String LOCKID = "chain";
-		int LockTime = 1000000;
+		String LOCKID = CHAIN_LOCK_ID;
+		long LockTime = CHAIN_LOCK_TIME_MS;
 		BlockStoreInterface store = storeService.getStore();
 		try {
 			runWithChainLock(store, LOCKID, LockTime, () -> {
@@ -1461,6 +1498,21 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 * interval retries. Public so tests can invoke a pass without the gate.
 	 */
 	public void reconcileParallelBranches(BlockStoreInterface store) {
+		// H-2: the sweep mutates chain state (adoption unwinds/reconnects and
+		// invalidates abandoned checkpoints), so it runs under the persisted
+		// chain lock. The scheduled caller already holds it (reentrant); a
+		// direct caller (anchor watcher/tests) gets the same serialisation and
+		// the lock is released even when a candidate is adopted and the method
+		// returns early.
+		try {
+			BlockStoreService.runWithChainLock(store, BlockStoreService.CHAIN_LOCK_ID,
+					BlockStoreService.CHAIN_LOCK_TIME_MS, () -> reconcileParallelBranchesDo(store));
+		} catch (Exception e) {
+			log.debug("reconcile chain-lock pass failed: {}", e.getMessage());
+		}
+	}
+
+	private void reconcileParallelBranchesDo(BlockStoreInterface store) {
 		try {
 			net.bigtai.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
 			net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
@@ -2530,8 +2582,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	}
 
 	public void updateConfirmed() throws BlockStoreException {
-		String LOCKID = "chain";
-		int LockTime = 1000000;
+		String LOCKID = CHAIN_LOCK_ID;
+		long LockTime = CHAIN_LOCK_TIME_MS;
 		BlockStoreInterface store = storeService.getStore();
 		boolean acquired = false;
 		try {
