@@ -10,7 +10,7 @@ where an earlier fix turned out incomplete.
 |---|---|
 | Rollout | **Fresh reset.** L0 and ORDER are re-cut from genesis; Phases 1–5 may change rules outright. No activation gate or legacy compatibility path is required. Every node must run the same image and start from the same genesis. |
 | Inactivity leak (H3) | **Off.** The leak is weight-only — a leaked validator still withdraws its full bond — so it is disabled (`CasperService.INACTIVITY_LEAK_ENABLED = false`) until it reduces the bonded value itself (value-real leak). The leak test classes are `@Disabled` with this reason. |
-| H10 / H11 / K9 (Phase 5) | Pending a separate design pass. H11 (real RANDAO) has its own design note; do not implement it here. |
+| H10 / H11 / K9 (Phase 5) | Design pass recorded in `plan/l0-consensus-review-2026-12-01-phase5-design.md`. No consensus rule is changed by this pass; H11 is a wire-format change and K9 stays an accepted risk until the staging drill. |
 
 ## Status
 
@@ -32,8 +32,8 @@ fix commit that turns its test green.
 | H7 parked-source rule per-node flag | High | **fixed** (Phase 1) |
 | H8 chain-lock ownership/watchdog | High | **fixed** (Phase 3) |
 | H9 finality/reorg shared lock | High | **fixed** (Phase 3) |
-| H10 bootstrap window opens on finality lag | High | design — Phase 5 |
-| H11 grindable election seed | High | design — Phase 5 |
+| H10 bootstrap window opens on finality lag | High | **design recorded** (Phase 5 note); implementation + drill remain |
+| H11 grindable election seed | High | **design recorded** (Phase 5 note); wire-format change, not implemented |
 | H12 side-branch election weights | High | **fixed** (Phase 2) |
 | M1 gossip-derived equivocation exclusion | Medium | **fixed** (Phase 2) |
 | M2 slash refund vs seized amount | Medium | **fixed** (Phase 4) |
@@ -44,7 +44,7 @@ fix commit that turns its test green.
 | M7 fail-open spent/finality guards | Medium | **fixed** (Phase 1) |
 | M8 slashing evidence seed fallback | Medium | **fixed** (Phase 2) |
 | M9 genesis fallback ignores branch slash/exit | Medium | **fixed** (Phase 1) |
-| Lower-priority list | Low | open — Phase 5 |
+| Lower-priority list | Low | **text unavailable** — recorded, not guessed (Phase 5 note) |
 
 ## Phase 0 — failing tests (commit `test(l0): phase-0 ...`)
 
@@ -725,11 +725,25 @@ Residuals:
 - M2/M3 tests and M5 run against real PostgreSQL scratch databases and skip when
   none is reachable (the existing DB-test convention).
 
-## Remaining (Phase 5)
+## Phase 5 — design pass (docs only)
 
-Phase 4 is complete. Phase 5 remains: the H10/H11/K9 design pass and the
-lower-priority list. H3 stays disabled; the value-real leak is deferred and is
-not implemented here. The 4–5 node Docker drill remains the staging gate.
+Phase 4 is complete. Phase 5 is recorded in
+`plan/l0-consensus-review-2026-12-01-phase5-design.md`:
+
+- **H10** — the bootstrap window must close permanently at the first finalized
+  epoch on the ancestry (not reopen because the local finality view lags), and a
+  post-finality beacon with no boundary snapshot must defer. Implementation and
+  a finality-stall drill remain.
+- **H11** — real RANDAO via commit–reveal with a fixed reveal window, missing
+  reveals slashable, and the finalized checkpoint hash mixed in. This is a
+  wire-format/slashing change; it is not implemented in this pass.
+- **K9** — hybrid fork-choice gate (> 1/2 validators AND > 1/2 stake) is the
+  recommended near-term rule; it stays an accepted risk in `bug.md` until the
+  staging drill.
+- **Lower-priority list** — the review text was not supplied; it is recorded as
+  unavailable rather than guessed.
+- H3 stays disabled; the value-real leak is deferred and is not implemented
+  here. The 4–5 node Docker drill remains the staging gate.
 
 
 

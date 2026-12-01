@@ -475,6 +475,14 @@ K12, the weight-only leak and the G4 enablement decision) are documented so the
 decision is explicit; K8 was fixed in the sixth review and is recorded here for
 continuity.
 
+- **H10 / H11 — Phase 5 design items, not implemented in the 2026-12-01 pass.**
+  The bootstrap window still reopens whenever local finality lags more than
+  four epochs, and the election seed is still a block hash (grindable). Both
+  are High findings with a design note at
+  `plan/l0-consensus-review-2026-12-01-phase5-design.md`; do not treat them as
+  fixed. H10 needs the window to close permanently at the first finalized epoch
+  on the ancestry plus a finality-stall drill; H11 needs commit–reveal RANDAO,
+  a wire-format change.
 - **K9 / F-10 — fork-choice supermajority counts validators, finality counts
   stake.** `GhostService.shouldAdoptBranch` / `supermajority` count distinct
   validators while `CasperService` certifies with effective stake. A coalition
