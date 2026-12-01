@@ -24,9 +24,9 @@ faro confirma toda la actividad de transacciones reciente y la hace irreversible
 |---------|------------------------------|
 | **Transacciones lentas** — Ethereum Capa 1 hace ~30 tx/s, Bitcoin ~7 tx/s | Paralelismo DAG: miles de transacciones por segundo en paralelo |
 | **Riesgo de líder único** — si un líder designado falla, la cadena se detiene | El procesamiento de transacciones no tiene cuello de botella de líder único porque los bloques DAG pueden ser creados en paralelo por muchos nodos. Los bloques faro son propuestos por un validador por ranura para proporcionar finalidad. |
-| **Finalidad lenta** — Ethereum tarda ~6 minutos en liquidación irreversible | Finalidad Casper FFG en ~12.8 minutos (2 épocas); bloques faro confirmados en ~24 segundos |
+| **Finalidad lenta** — Ethereum tarda ~6 minutos en liquidación irreversible | Finalidad Casper FFG en ~3.2 minutos (2 épocas en la mainnet de 8 ranuras); bloques faro confirmados en ~24 segundos |
 | **Sin escalado horizontal** — La mayoría de cadenas se ejecutan en un solo libro contable | Múltiples cadenas de aplicación L1, cada una con sus propios validadores y consenso |
-| **Vulnerabilidad cuántica** — Las firmas ECDSA pueden ser rotas por computadoras cuánticas | Firmas post-cuánticas duales usando dos algoritmos aprobados por NIST |
+| **Vulnerabilidad cuántica** — Las firmas ECDSA pueden ser rotas por computadoras cuánticas | Firmas post-cuánticas ML-DSA-87, con un backstop SLH-DSA opcional |
 
 ---
 
@@ -63,8 +63,8 @@ Beacon 1 -------- Beacon 2 -------- Beacon 3
 - La **cadena faro** proporciona finalidad. Cada 12 segundos, un validador
   elegido por un proceso aleatorio imparcial produce un bloque faro que confirma
   la actividad reciente del DAG. Bigt-ai usa el mismo mecanismo de finalidad que
-  Ethereum (Casper FFG). Una vez que dos tercios de los validadores están de acuerdo, los bloques
-  confirmados se vuelven permanentes.
+  Ethereum (Casper FFG). Una vez que más de dos tercios del stake efectivo están de acuerdo, los
+  bloques confirmados se vuelven permanentes.
 
 Las dos capas son complementarias: el DAG proporciona velocidad y paralelismo;
 la cadena faro proporciona seguridad y finalidad.
@@ -98,17 +98,19 @@ en lugar de uno. Esto permite que múltiples bloques se produzcan simultáneamen
 Beneficios clave:
 
 - **Múltiples bloques en paralelo** — sin esperar a un solo líder.
-- **Sin ranuras vacías** — si un validador pierde su turno, el DAG lo absorbe.
+- **Los turnos de proponente perdidos no detienen la admisión** — los bloques
+  DAG siguen llegando aunque se omita una ranura de faro.
 - **Confirmaciones más rápidas** — las transacciones se confirman en segundos, no en
   minutos.
 
 ### Cómo funciona la selección de punta
 
 Cuando se crea un nuevo bloque, necesita elegir dos bloques existentes para
-conectarse. La red realiza una búsqueda aleatorizada a través de bloques recientes
-que favorece naturalmente las ramas más saludables mientras aún permite que
-crezcan caminos alternativos. Esto asegura que los nuevos bloques se adjunten consistentemente a las
-partes mejor conectadas del DAG incluso bajo alta carga.
+conectarse. La elección de bifurcación es LMD-GHOST determinista: el recorrido
+sigue al hijo con el mayor peso de atestación acumulado (incluido el peso de sus
+descendientes), con desempate determinista por hash, y la segunda punta es la
+mejor rama tras excluir la primera. Todos los nodos eligen las mismas puntas a
+partir de la misma vista.
 
 ### Validación de transacciones
 
@@ -130,23 +132,26 @@ bloque.
 
 ### Cómo se eligen los validadores
 
-Cada 12 segundos, un validador es seleccionado aleatoriamente para producir un bloque
-faro. La selección utiliza una fuente de aleatoriedad imparcial que no puede ser
-predicha ni manipulada por ningún participante.
+Cada 12 segundos, un validador es seleccionado para producir un bloque faro. La
+semilla de selección se deriva del último checkpoint finalizado, de modo que
+cada nodo deriva el mismo proponente y ningún participante individual puede
+sesgar la elección.
 
-Los validadores se registran depositando al menos 32 millones de BIG. Pueden ser
+Los validadores se registran depositando al menos 32,000 BIG
+(32,000,000,000 unidades base). Pueden ser
 penalizados si se comportan incorrectamente (ej., firmando bloques conflictivos). Las penalizaciones
 incluyen la pérdida de fondos apostados.
 
 ### Cómo funciona la finalidad
 
-Al final de cada época (cada 32 ranuras, aproximadamente 6.4 minutos), la
-red evalúa qué bloques han recibido suficiente apoyo de validadores:
+Al final de cada época (en mainnet cada 8 ranuras, aproximadamente 1.6 minutos),
+la red evalúa qué bloques han recibido suficiente apoyo de validadores:
 
-- Un bloque se **justifica** cuando dos tercios de los validadores apostados lo
-  atestiguan.
-- Un bloque se **finaliza** cuando la cadena que extiende ya estaba
-  finalizada.
+- Un checkpoint se **justifica** cuando más de dos tercios del stake efectivo
+  total atestigua su enlace source→target.
+- Un checkpoint se **finaliza** cuando un checkpoint justificado posterior
+  enlaza de vuelta a él (regla de dos épocas de Casper FFG); se finaliza la
+  fuente de un enlace de supermayoría, no el objetivo de inmediato.
 - Una vez finalizado, un bloque nunca puede revertirse (a menos que un tercio de todos los
   validadores apostados conspire para hacerlo).
 
@@ -155,12 +160,12 @@ red evalúa qué bloques han recibido suficiente apoyo de validadores:
 El sistema tiene **inflación cero** — no se acuñan nuevos tokens como subsidios de
 bloque. La oferta total de BIG es fija en el génesis y nunca aumenta.
 
-Cada transacción paga una comisión. Las comisiones se acumulan durante cada época y se
-distribuyen a los validadores al límite de la época. Cada validador recibe
-recompensas en proporción a la cantidad que ha apostado. Esto alinea los incentivos:
-los validadores ganan más al comprometer más recursos a la red, y todo el
-pool de recompensas proviene enteramente del uso de la red en lugar de la expansión
-monetaria.
+En las cadenas con comisiones, cada transacción paga una comisión. Las comisiones
+se acumulan durante cada época y se distribuyen al límite de la época entre los
+validadores que atestiguaron, de forma proporcional a su stake efectivo
+(limitado). El stake efectivo está limitado a un bono mínimo (32,000 BIG), por lo
+que apostar más no aumenta el peso ni la recompensa. Todo el pool de recompensas
+proviene del uso de la red, no de la expansión monetaria.
 
 ---
 
@@ -169,8 +174,9 @@ monetaria.
 ### Una Capa 0, muchas cadenas Capa 1
 
 Hay **exactamente una cadena Capa 0 en todo el mundo**. Es la cadena de liquidación
-donde se crea el token nativo (BIG) y se emiten tokens personalizados. La Capa 0
-es la fuente de verdad para el suministro de tokens y la raíz de todas las transferencias de valor.
+donde se crea el token nativo (BIG) y se ancla todo el valor entre cadenas. Los
+tokens personalizados se emiten en la L1 que los aloja (actualmente la cadena
+order-match); la Capa 0 solo transporta BIG y valor wrapped/bridged.
 
 Puede haber **muchas cadenas Capa 1**, cada una ejecutándose independientemente con sus propios
 validadores, base de datos y consenso:
@@ -183,13 +189,13 @@ validadores, base de datos y consenso:
        L1-order        L1-contract       L1-payment
      (order match)    (smart contract)  (transfers only)
             │               │               │
-       L1-NFT           (more L1s...)
-     (AI provider)    (non-fungible)
+       L1-social        (more L1s...)
+     (social payments)
 ```
 
 Cada cadena L1:
 - Tiene sus propios validadores y consenso.
-- Recibe tokens BIG solo mediante puente desde L0 (sin acuñación nativa).
+- Recibe BIG mediante el puente de la bóveda desde L0 (sin acuñación nativa), salvo un carryover de génesis/arranque CSV explícito.
 - Está completamente aislada — una falla en una L1 no afecta a otras.
 - Usa su propio `chainId` para evitar que bloques de una cadena sean aceptados por
   otra.
@@ -204,34 +210,37 @@ CHAIN_ID=PAYMENT-US  →  payment chain for US region
 CHAIN_ID=PAYMENT-EU  →  payment chain for EU region
 ```
 
-Cada instancia logra un rendimiento comparable al de L0. El rendimiento total del sistema
-escala linealmente con el número de instancias L1, sin sobrecarga de coordinación
-entre cadenas.
+Cada instancia busca un rendimiento comparable al de L0, por lo que la capacidad
+total crece con el número de instancias L1. El valor entre cadenas sigue
+requiriendo un anclaje y finalidad en L0, así que las cadenas no son
+completamente independientes para la liquidación.
 
 ### Tipos de cadena disponibles
 
 | Cadena | Propósito |
 |-------|-----------|
-| Liquidación L0 | Acuñación de BIG, creación de tokens, anclajes globales |
+| Liquidación L0 | Acuñación de BIG, liquidación, anclajes globales |
 | Emparejamiento de órdenes L1 | Emparejamiento descentralizado de libro de órdenes |
 | Contrato inteligente L1 | Ejecución de contratos de propósito general |
-| Proveedor de IA L1 | Apuesta y reputación de proveedores de IA |
-| NFT L1 | Creación y transferencia de tokens no fungibles |
+| Social L1 | Pagos sociales |
 | Pago L1 | Solo transferencias (superficie de ataque mínima) |
 
 ---
 
 ## Seguridad Post-Cuántica
 
-Bigt-ai usa dos algoritmos de firma post-cuántica en cada entrada de transacción.
-Ambos son estándares finales aprobados por NIST:
+Las entradas post-cuánticas se firman con ML-DSA-87 (estándar final aprobado
+por NIST). Las entradas EC heredadas siguen siendo válidas y pueden migrarse.
+La cadena entrega solo ML-DSA-87 por defecto y puede armar el backstop
+SLH-DSA-SHA2-256s mediante `-Dnet.bigtai.pq.dualActivationHeight=H` (ver
+`docs/technical.md`):
 
 | Algoritmo | Estándar | Nivel de Seguridad |
 |-----------|----------|---------------|
 | ML-DSA-87 (Dilithium) | FIPS 204 | Categoría 5 |
 | SLH-DSA-SHA2-256s (SPHINCS+) | FIPS 205 | Categoría 5 |
 
-Los dos algoritmos se basan en supuestos matemáticamente independientes (criptografía
+En el modo dual opcional, los dos algoritmos se basan en supuestos matemáticamente independientes (criptografía
 de retículos y funciones hash). Romper uno no rompe el otro. Un
 atacante necesitaría romper ambos simultáneamente para falsificar una sola
 transacción.
@@ -250,9 +259,9 @@ existentes.
 | Libro contable | DAG + cadena faro | Cadena única | Cadena única | Centralizado |
 | Consenso | GHOST + Casper FFG | PoH + Tower BFT | Gasper | Autoridad |
 | Tiempo de ranura | 12s | 400ms | 12s | — |
-| Finalidad | ~12.8 min* | ~12.8s | ~6.4 min | Instantánea |
-| Pico tx/s | ~4,873 | ~50,000* | ~30 | 24,000 |
-| Tx/s observadas | ~4,873 | ~2,000–3,000 | ~15–30 | ~1,700 |
+| Finalidad | ~3.2 min** | ~12.8s | ~6.4 min | Instantánea |
+| Pico tx/s | ~100,000 (objetivo) | ~50,000* | ~30 | 24,000 |
+| Tx/s observadas | ~2,750 confirmadas | ~2,000–3,000 | ~15–30 | ~1,700 |
 | Ejecución en paralelo | Nativo DAG | Sealevel (análisis) | EVM secuencial | BD fragmentada |
 
 \*Pico de laboratorio reportado por el proveedor; el rendimiento observado en mainnet es
@@ -269,7 +278,7 @@ significativamente menor.
   cambios de protocolo.
 - **Modelo UTXO** — las transacciones son inherentemente paralelas porque
   referencian entradas distintas.
-- **Seguridad post-cuántica** — firmas duales activas desde el lanzamiento.
+- **Seguridad post-cuántica** — firmas ML-DSA-87 desde el lanzamiento, con suite dual SLH-DSA opcional.
 
 ---
 
@@ -307,25 +316,26 @@ dentro de una arquitectura unificada.
 | `CHAIN_ID` | (varía) | Identificador de cadena L1 |
 | `FEE_DEFAULT` | 1000 | Comisión mínima de transacción (BIG) |
 | `POS_SLOT_INTERVAL_MS` | 12000 | Duración de ranura en ms |
-| `POS_SLOTS_PER_EPOCH` | 32 | Ranuras por época |
+| `slotsPerEpoch` | 8 | Ranuras por época (parámetro de consenso, sin clave -D) |
 
 ### Alcance de tipos de bloque por cadena
 
 | Cadena | Tipos de bloque aceptados |
 |-------|-------------------------|
-| L0 | Todos los tipos |
-| L1 order match | INITIAL, TRANSFER, BEACON, ORDER_OPEN, ORDER_CANCEL |
-| L1 contract | INITIAL, TRANSFER, BEACON, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
-| L1 NFT | Todos los tipos (reutiliza parámetros L0) |
-| L1 payment | Solo INITIAL, TRANSFER, BEACON |
+| L0 | INITIAL, TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT |
+| L1 order match | INITIAL, TRANSFER, BEACON, CROSSTANGLE, TOKEN_CREATION, ORDER_OPEN, ORDER_CANCEL, STAKE, SLASHING, EXIT, STABLECOIN_POLICY, SECURITY_ACTION, SECURITY_CLAIM, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
+| L1 contract | INITIAL, TRANSFER, BEACON, CROSSTANGLE, CONTRACT_EVENT, CONTRACTEVENT_CANCEL, STAKE, SLASHING, EXIT |
+| L1 social | INITIAL, TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT |
+| L1 payment | INITIAL, TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT |
 
 ### Cálculo de recompensas
 
 En cada límite de época, las comisiones acumuladas se distribuyen:
 
 ```
-For each active validator:
-  reward = validator.stake × pool / total_active_stake
+For each attesting validator:
+  reward = effective_stake × pool / sum_effective_stake
+  (effective_stake = min(stake, 32,000 BIG))
 ```
 
 ### Acumulación de comisiones por bloque

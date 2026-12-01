@@ -24,9 +24,9 @@ balise confirme toute l'activité récente des transactions et la rend irrévers
 |----------|-----------------------------|
 | **Transactions lentes** — Ethereum Layer 1 fait ~30 tx/s, Bitcoin ~7 tx/s | Parallélisme du DAG : des milliers de transactions par seconde en parallèle |
 | **Risque de leader unique** — si un leader désigné échoue, la chaîne s'arrête | Le traitement des transactions n'a pas de goulot d'étranglement de leader unique car les blocs DAG peuvent être créés en parallèle par plusieurs nœuds. Les blocs phares sont proposés par un validateur par slot pour fournir la finalité. |
-| **Finalité lente** — Ethereum prend ~6 minutes pour un règlement irréversible | Finalité Casper FFG en ~12,8 minutes (2 époques) ; blocs phares confirmés en ~24 secondes |
+| **Finalité lente** — Ethereum prend ~6 minutes pour un règlement irréversible | Finalité Casper FFG en ~3,2 minutes (2 époques sur le mainnet à 8 slots) ; blocs phares confirmés en ~24 secondes |
 | **Aucun passage à l'échelle horizontal** — La plupart des chaînes fonctionnent sur un seul registre | Plusieurs chaînes d'application L1, chacune avec ses propres validateurs et consensus |
-| **Vulnérabilité quantique** — les signatures ECDSA peuvent être brisées par les ordinateurs quantiques | Signatures post-quantiques doubles utilisant deux algorithmes approuvés par le NIST |
+| **Vulnérabilité quantique** — les signatures ECDSA peuvent être brisées par les ordinateurs quantiques | Signatures post-quantiques ML-DSA-87, avec un backstop SLH-DSA optionnel |
 
 ---
 
@@ -63,7 +63,7 @@ Beacon 1 -------- Beacon 2 -------- Beacon 3
 - La **chaîne phare** fournit la finalité. Toutes les 12 secondes, un validateur
   choisi par un processus aléatoire impartial produit un bloc phare qui confirme
   l'activité récente du DAG. Bigt-ai utilise le même mécanisme de finalité que
-  Ethereum (Casper FFG). Une fois que les deux tiers des validateurs sont d'accord, les
+  Ethereum (Casper FFG). Une fois que plus de deux tiers de l'enjeu effectif sont d'accord, les
   blocs confirmés deviennent permanents.
 
 Les deux couches sont complémentaires : le DAG offre rapidité et parallélisme ;
@@ -98,17 +98,19 @@ au lieu d'un. Cela permet à plusieurs blocs d'être produits simultanément :
 Avantages clés :
 
 - **Plusieurs blocs en parallèle** — pas d'attente pour un seul leader.
-- **Aucun slot vide** — si un validateur manque son tour, le DAG l'absorbe.
+- **Les tours de proposant manqués n'arrêtent pas l'admission** — les blocs
+  DAG continuent d'arriver même lorsqu'un slot phare est ignoré.
 - **Confirmations plus rapides** — les transactions sont confirmées en secondes, pas en
   minutes.
 
 ### Comment fonctionne la sélection des pointes
 
 Lorsqu'un nouveau bloc est créé, il doit choisir deux blocs existants auxquels
-se connecter. Le réseau effectue une recherche aléatoire parmi les blocs récents
-qui favorise naturellement les branches les plus saines tout en permettant
-aux chemins alternatifs de se développer. Cela garantit que les nouveaux blocs s'attachent systématiquement aux
-parties les mieux connectées du DAG même sous charge élevée.
+se connecter. Le choix de branche est LMD-GHOST déterministe : le parcours suit
+l'enfant ayant le plus grand poids d'attestation accumulé (y compris le poids de
+ses descendants), avec un départage déterministe par hash ; la seconde pointe
+est la meilleure branche après exclusion de la première. Tous les nœuds
+choisissent les mêmes pointes à partir de la même vue.
 
 ### Validation des transactions
 
@@ -130,23 +132,26 @@ produit.
 
 ### Comment les validateurs sont choisis
 
-Toutes les 12 secondes, un validateur est sélectionné aléatoirement pour produire un bloc
-phare. La sélection utilise une source d'aléa impartial qui ne peut être
-prédite ou manipulée par aucun participant.
+Toutes les 12 secondes, un validateur est sélectionné pour produire un bloc
+phare. La graine de sélection dérive du dernier checkpoint finalisé, de sorte que
+chaque nœud dérive le même proposant et qu'aucun participant isolé ne peut
+biaiser le choix.
 
-Les validateurs s'inscrivent en déposant au moins 32 millions de BIG. Ils peuvent être
+Les validateurs s'inscrivent en déposant au moins 32 000 BIG
+(32 000 000 000 unités de base). Ils peuvent être
 pénalisés s'ils se comportent mal (par exemple, en signant des blocs contradictoires). Les pénalités
 incluent la perte des fonds mis en jeu.
 
 ### Comment fonctionne la finalité
 
-À la fin de chaque époque (tous les 32 slots, environ 6,4 minutes), le
-réseau évalue quels blocs ont reçu suffisamment de soutien des validateurs :
+À la fin de chaque époque (sur mainnet tous les 8 slots, environ 1,6 minute),
+le réseau évalue quels blocs ont reçu suffisamment de soutien des validateurs :
 
-- Un bloc devient **justifié** lorsque les deux tiers des validateurs en jeu
-  l'attestent.
-- Un bloc devient **finalisé** lorsque la chaîne qu'il étend était déjà
-  finalisée.
+- Un checkpoint devient **justifié** lorsque plus de deux tiers de l'enjeu
+  effectif total atteste son lien source→target.
+- Un checkpoint devient **finalisé** lorsqu'un checkpoint justifié ultérieur
+  renvoie vers lui (règle des deux époques de Casper FFG) ; c'est la source d'un
+  lien de supermajorité qui est finalisée, pas la cible immédiatement.
 - Une fois finalisé, un bloc ne peut jamais être réverti (à moins qu'un tiers de tous les
   validateurs en jeu conspire pour le faire).
 
@@ -155,12 +160,12 @@ réseau évalue quels blocs ont reçu suffisamment de soutien des validateurs :
 Le système a **zéro inflation** — aucun nouveau jeton n'est frappé comme
 subventions de bloc. L'offre totale de BIG est fixée lors de la genèse et n'augmente jamais.
 
-Chaque transaction paie des frais. Les frais s'accumulent tout au long de chaque époque et sont
-distribués aux validateurs à la limite de l'époque. Chaque validateur reçoit
-des récompenses proportionnellement au montant qu'il a mis en jeu. Cela aligne les incitations :
-les validateurs gagnent plus en engageant plus de ressources dans le réseau, et le
-pool de récompenses provient entièrement de l'utilisation du réseau plutôt que de l'expansion
-monétaire.
+Sur les chaînes avec frais, chaque transaction paie des frais. Les frais
+s'accumulent tout au long de chaque époque et sont distribués à la limite de
+l'époque aux validateurs ayant attesté, au prorata de leur enjeu effectif
+(plafonné). L'enjeu effectif est plafonné à une caution minimale (32 000 BIG) ;
+miser davantage n'augmente ni le poids ni la récompense. Le pool de récompenses
+provient de l'utilisation du réseau, pas de l'expansion monétaire.
 
 ---
 
@@ -169,8 +174,9 @@ monétaire.
 ### Une couche 0, plusieurs chaînes de couche 1
 
 Il existe **exactement une chaîne de couche 0 dans le monde**. C'est la chaîne de règlement
-où le jeton natif (BIG) est créé et les jetons personnalisés sont émis. La couche 0
-est la source de vérité pour l'offre de jetons et la racine de tous les transferts de valeur.
+où le jeton natif (BIG) est créé et où toute valeur inter-chaînes est ancrée.
+Les jetons personnalisés sont émis sur la L1 qui les héberge (actuellement la
+chaîne order-match) ; la couche 0 ne porte que BIG et la valeur wrapped/bridged.
 
 Il peut y avoir **plusieurs chaînes de couche 1**, chacune fonctionnant indépendamment avec ses propres
 validateurs, base de données et consensus :
@@ -183,13 +189,13 @@ validateurs, base de données et consensus :
       L1-order        L1-contract       L1-payment
     (order match)    (smart contract)  (transfers only)
            │               │               │
-      L1-NFT           (more L1s...)
-    (AI provider)    (non-fungible)
+      L1-social        (more L1s...)
+    (social payments)
 ```
 
 Chaque chaîne L1 :
 - A ses propres validateurs et consensus.
-- Reçoit des jetons BIG uniquement via un pont depuis L0 (pas de frappe native).
+- Reçoit BIG via le pont du vault depuis L0 (pas de frappe native), sauf carryover de genèse/bootstrap CSV explicite.
 - Est totalement isolée — une défaillance sur une L1 n'affecte pas les autres.
 - Utilise son propre `chainId` pour empêcher les blocs d'une chaîne d'être acceptés par
   une autre.
@@ -204,34 +210,37 @@ CHAIN_ID=PAYMENT-US  →  payment chain for US region
 CHAIN_ID=PAYMENT-EU  →  payment chain for EU region
 ```
 
-Chaque instance atteint un débit comparable à L0. Le débit total du système
-augmente linéairement avec le nombre d'instances L1, sans frais de coordination
-inter-chaînes.
+Chaque instance vise un débit comparable à L0, de sorte que la capacité totale
+croît avec le nombre d'instances L1. La valeur inter-chaînes nécessite toujours
+un ancrage et une finalité L0 ; les chaînes ne sont donc pas totalement
+indépendantes pour le règlement.
 
 ### Types de chaînes disponibles
 
 | Chaîne | Objectif |
 |--------|----------|
-| L0 settlement | Frappe de BIG, création de jetons, ancres globales |
+| L0 settlement | Frappe de BIG, règlement, ancres globales |
 | L1 order match | Correspondance décentralisée de carnet d'ordres |
 | L1 smart contract | Exécution de contrats à usage général |
-| L1 AI provider | Mise en jeu et réputation des fournisseurs d'IA |
-| L1 NFT | Création et transfert de jetons non fongibles |
+| L1 social | Paiements sociaux |
 | L1 payment | Transfert uniquement (surface d'attaque minimale) |
 
 ---
 
 ## Sécurité post-quantique
 
-Bigt-ai utilise deux algorithmes de signature post-quantique sur chaque entrée
-de transaction. Les deux sont des normes finales approuvées par le NIST :
+Les entrées post-quantiques sont signées avec ML-DSA-87 (norme finale approuvée
+par le NIST). Les entrées EC héritées restent valides et peuvent être migrées.
+La chaîne livre ML-DSA-87 uniquement par défaut et peut armer le backstop
+SLH-DSA-SHA2-256s via `-Dnet.bigtai.pq.dualActivationHeight=H` (voir
+`docs/technical.md`) :
 
 | Algorithme | Norme | Niveau de sécurité |
 |------------|-------|--------------------|
 | ML-DSA-87 (Dilithium) | FIPS 204 | Catégorie 5 |
 | SLH-DSA-SHA2-256s (SPHINCS+) | FIPS 205 | Catégorie 5 |
 
-Les deux algorithmes reposent sur des hypothèses mathématiquement indépendantes (cryptographie
+En mode dual optionnel, les deux algorithmes reposent sur des hypothèses mathématiquement indépendantes (cryptographie
 sur réseaux et fonctions de hachage). Briser l'un ne brise pas l'autre. Un
 attaquant devrait briser les deux simultanément pour falsifier une seule
 transaction.
@@ -250,9 +259,9 @@ fonds existants.
 | Registre | DAG + beacon chain | Single chain | Single chain | Centralisé |
 | Consensus | GHOST + Casper FFG | PoH + Tower BFT | Gasper | Autorité |
 | Temps de slot | 12s | 400ms | 12s | — |
-| Finalité | ~12,8 min* | ~12,8s | ~6,4 min | Instantané |
-| Tx/s de pointe | ~4 873 | ~50 000* | ~30 | 24 000 |
-| Tx/s observées | ~4 873 | ~2 000–3 000 | ~15–30 | ~1 700 |
+| Finalité | ~3,2 min** | ~12,8s | ~6,4 min | Instantané |
+| Tx/s de pointe | ~100 000 (objectif) | ~50 000* | ~30 | 24 000 |
+| Tx/s observées | ~2 750 confirmées | ~2 000–3 000 | ~15–30 | ~1 700 |
 | Exécution parallèle | DAG-natif | Sealevel (analyse) | EVM séquentiel | DB fragmentée |
 
 \*Pointe déclarée en laboratoire ; le débit observé sur le mainnet est
@@ -269,7 +278,7 @@ significativement inférieur.
   changements de protocole.
 - **Modèle UTXO** — les transactions sont intrinsèquement parallèles car elles
   référencent des entrées distinctes.
-- **Sécurité post-quantique** — les signatures doubles sont actives dès le lancement.
+- **Sécurité post-quantique** — signatures ML-DSA-87 dès le lancement, avec suite duale SLH-DSA optionnelle.
 
 ---
 
@@ -307,25 +316,26 @@ post-quantique dans une architecture unifiée.
 | `CHAIN_ID` | (varie) | Identifiant de chaîne L1 |
 | `FEE_DEFAULT` | 1000 | Frais de transaction minimum (BIG) |
 | `POS_SLOT_INTERVAL_MS` | 12000 | Durée du slot en ms |
-| `POS_SLOTS_PER_EPOCH` | 32 | Slots par époque |
+| `slotsPerEpoch` | 8 | Slots par époque (paramètre de consensus, pas de clé -D) |
 
 ### Portée des types de blocs par chaîne
 
 | Chaîne | Types de blocs acceptés |
 |--------|------------------------|
-| L0 | Tous les types |
-| L1 order match | INITIAL, TRANSFER, BEACON, ORDER_OPEN, ORDER_CANCEL |
-| L1 contract | INITIAL, TRANSFER, BEACON, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
-| L1 NFT | Tous les types (réutilise les paramètres L0) |
-| L1 payment | INITIAL, TRANSFER, BEACON uniquement |
+| L0 | INITIAL, TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT |
+| L1 order match | INITIAL, TRANSFER, BEACON, CROSSTANGLE, TOKEN_CREATION, ORDER_OPEN, ORDER_CANCEL, STAKE, SLASHING, EXIT, STABLECOIN_POLICY, SECURITY_ACTION, SECURITY_CLAIM, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
+| L1 contract | INITIAL, TRANSFER, BEACON, CROSSTANGLE, CONTRACT_EVENT, CONTRACTEVENT_CANCEL, STAKE, SLASHING, EXIT |
+| L1 social | INITIAL, TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT |
+| L1 payment | INITIAL, TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT |
 
 ### Calcul des récompenses
 
 À chaque limite d'époque, les frais accumulés sont distribués :
 
 ```
-For each active validator:
-  reward = validator.stake × pool / total_active_stake
+For each attesting validator:
+  reward = effective_stake × pool / sum_effective_stake
+  (effective_stake = min(stake, 32,000 BIG))
 ```
 
 ### Accumulation des frais par bloc

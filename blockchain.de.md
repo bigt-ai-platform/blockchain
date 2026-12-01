@@ -25,9 +25,9 @@ macht sie unumkehrbar.
 |---------|------------------------|
 | **Langsame Transaktionen** — Ethereum Layer 1 schafft ~30 Tx/s, Bitcoin ~7 Tx/s | DAG-Parallelität: Tausende von Transaktionen pro Sekunde parallel |
 | **Single-Leader-Risiko** — wenn ein designierter Leader ausfällt, bleibt die Chain stecken | Die Transaktionsverarbeitung hat keinen Single-Leader-Engpass, da DAG-Blöcke von vielen Knoten parallel erstellt werden können. Beacon-Blöcke werden von einem Validator pro Slot vorgeschlagen, um Finalität zu gewährleisten. |
-| **Langsame Finalität** — Ethereum braucht ~6 Minuten für irreversible Abwicklung | Casper FFG-Finalität in ~12,8 Minuten (2 Epochen); Beacon-Blöcke werden in ~24 Sekunden bestätigt |
+| **Langsame Finalität** — Ethereum braucht ~6 Minuten für irreversible Abwicklung | Casper FFG-Finalität in ~3,2 Minuten (2 Epochen auf dem 8-Slot-Mainnet); Beacon-Blöcke werden in ~24 Sekunden bestätigt |
 | **Keine horizontale Skalierung** — Die meisten Chains laufen auf einem einzigen Ledger | Viele L1-Anwendungschains, jede mit eigenen Validatoren und eigenem Konsens |
-| **Quanten-Verwundbarkeit** — ECDSA-Signaturen können von Quantencomputern geknackt werden | Duale Post-Quanten-Signaturen mit zwei NIST-zugelassenen Algorithmen |
+| **Quanten-Verwundbarkeit** — ECDSA-Signaturen können von Quantencomputern geknackt werden | Post-Quanten-ML-DSA-87-Signaturen mit optionalem SLH-DSA-Backstop |
 
 ---
 
@@ -64,8 +64,8 @@ Beacon 1 -------- Beacon 2 -------- Beacon 3
 - Die **Beacon Chain** sorgt für Finalität. Alle 12 Sekunden erzeugt ein Validator,
   der durch einen unvoreingenommenen Zufallsprozess ausgewählt wird, einen
   Beacon-Block, der die aktuellen DAG-Aktivitäten bestätigt. Bigt-ai verwendet
-  denselben Finalitätsmechanismus wie Ethereum (Casper FFG). Sobald zwei Drittel
-  der Validatoren zustimmen, werden die bestätigten Blöcke dauerhaft.
+  denselben Finalitätsmechanismus wie Ethereum (Casper FFG). Sobald mehr als zwei Drittel
+  des effektiven Stakes zustimmen, werden die bestätigten Blöcke dauerhaft.
 
 Die beiden Layer ergänzen sich: Der DAG bietet Geschwindigkeit und Parallelität;
 die Beacon Chain bietet Sicherheit und Finalität.
@@ -101,19 +101,19 @@ Blöcke:
 Wichtige Vorteile:
 
 - **Mehrere Blöcke parallel** — kein Warten auf einen einzelnen Leader.
-- **Keine leeren Slots** — wenn ein Validator seine Runde verpasst, absorbiert
-  der DAG dies.
+- **Verpasste Proposer-Runden stoppen die Aufnahme nicht** — DAG-Blöcke
+  kommen weiter an, auch wenn ein Beacon-Slot übersprungen wird.
 - **Schnellere Bestätigungen** — Transaktionen werden in Sekunden bestätigt,
   nicht in Minuten.
 
 ### Wie die Tip-Auswahl funktioniert
 
 Wenn ein neuer Block erstellt wird, muss er zwei bestehende Blöcke auswählen,
-mit denen er verbunden wird. Das Netzwerk führt eine randomisierte Suche durch
-aktuelle Blöcke durch, die auf natürliche Weise die gesündesten Zweige begünstigt,
-während alternative Pfade weiter wachsen können. Dies stellt sicher, dass sich neue
-Blöcke selbst unter hoher Last konsistent an die am besten verbundenen Teile des
-DAG anhängen.
+mit denen er verbunden wird. Die Fork-Choice ist deterministisches LMD-GHOST:
+Der Walk folgt dem Kind mit dem größten akkumulierten Attestation-Gewicht
+(einschließlich des Gewichts seiner Nachfahren), mit deterministischem
+Hash-Tie-Break; die zweite Spitze ist der beste Zweig nach Ausschluss der
+ersten. Jeder Knoten wählt aus derselben Sicht dieselben Spitzen.
 
 ### Transaktionsvalidierung
 
@@ -134,24 +134,28 @@ bei der Blockproduktion.
 
 ### Wie Validatoren ausgewählt werden
 
-Alle 12 Sekunden wird ein Validator zufällig ausgewählt, um einen Beacon-Block
-zu erstellen. Die Auswahl verwendet eine unvoreingenommene Zufallsquelle, die von
-keinem Teilnehmer vorhergesagt oder manipuliert werden kann.
+Alle 12 Sekunden wird ein Validator ausgewählt, um einen Beacon-Block zu
+erstellen. Der Auswahl-Seed stammt vom zuletzt finalisierten Checkpoint, sodass
+jeder Knoten denselben Proposer ableitet und kein einzelner Teilnehmer die Wahl
+beeinflussen kann.
 
-Validatoren registrieren sich, indem sie mindestens 32 Millionen BIG hinterlegen.
+Validatoren registrieren sich, indem sie mindestens 32.000 BIG (32.000.000.000
+Basiseinheiten) hinterlegen.
 Sie können bestraft werden, wenn sie sich falsch verhalten (z. B. durch Signieren
 widersprüchlicher Blöcke). Zu den Strafen gehört der Verlust der eingesetzten
 Mittel.
 
 ### Wie Finalität funktioniert
 
-Am Ende jeder Epoche (alle 32 Slots, etwa 6,4 Minuten) bewertet das Netzwerk,
+Am Ende jeder Epoche (auf Mainnet alle 8 Slots, etwa 1,6 Minuten) bewertet das Netzwerk,
 welche Blöcke genügend Validator-Unterstützung erhalten haben:
 
-- Ein Block wird **gerechtfertigt (justified)**, wenn zwei Drittel der
-  eingesetzten Validatoren ihn bezeugen.
-- Ein Block wird **finalisiert (finalized)**, wenn die Chain, die er verlängert,
-  bereits finalisiert war.
+- Ein Checkpoint wird **gerechtfertigt (justified)**, wenn mehr als zwei
+  Drittel des gesamten effektiven Stakes den source→target-Link bezeugen.
+- Ein Checkpoint wird **finalisiert (finalized)**, wenn ein späterer
+  gerechtfertigter Checkpoint zurück auf ihn verweist (Casper-FFG-Zwei-Epochen-
+  Regel); finalisiert wird die Quelle eines Supermajority-Links, nicht sofort das
+  Ziel.
 - Einmal finalisiert, kann ein Block nie rückgängig gemacht werden (es sei denn,
   ein Drittel aller eingesetzten Validatoren verschwört sich, dies zu tun).
 
@@ -161,12 +165,12 @@ Das System hat **keine Inflation** — es werden keine neuen Token als
 Block-Subventionen geprägt. Das gesamte Angebot an BIG ist bei der Genesis
 festgelegt und erhöht sich nie.
 
-Jede Transaktion zahlt eine Gebühr. Gebühren sammeln sich während jeder Epoche
-an und werden an der Epochengrenze an die Validatoren verteilt. Jeder Validator
-erhält Belohnungen im Verhältnis zu seinem Einsatz. Dies gleicht die Anreize aus:
-Validatoren verdienen mehr, indem sie mehr Ressourcen in das Netzwerk einbringen,
-und der gesamte Belohnungspool stammt ausschließlich aus der Netzwerknutzung,
-nicht aus Geldmengenausweitung.
+Auf gebührenpflichtigen Chains zahlt jede Transaktion eine Gebühr. Gebühren
+sammeln sich während jeder Epoche an und werden an der Epochengrenze an die
+Validatoren verteilt, die attestiert haben, anteilig zu ihrem effektiven
+(gedeckelten) Stake. Der effektive Stake ist auf eine Mindestanlage (32.000 BIG)
+begrenzt; mehr Einsatz erhöht weder Gewicht noch Belohnung. Der gesamte
+Belohnungspool stammt aus der Netzwerknutzung, nicht aus Geldmengenausweitung.
 
 ---
 
@@ -175,9 +179,10 @@ nicht aus Geldmengenausweitung.
 ### Ein Layer 0, viele Layer 1 Chains
 
 Es gibt **weltweit genau eine Layer 0 Chain**. Sie ist die Abwicklungskette
-(Settlement Chain), auf der der native Token (BIG) erzeugt und benutzerdefinierte
-Token ausgegeben werden. Layer 0 ist die Quelle der Wahrheit für das Token-Angebot
-und die Wurzel aller Wertübertragungen.
+(Settlement Chain), auf der der native Token (BIG) erzeugt und alle ketten-
+übergreifenden Werte verankert werden. Benutzerdefinierte Token werden auf der
+L1 ausgegeben, die sie hostet (derzeit die Order-Match-Chain); L0 trägt nur BIG
+und wrapped/bridged Value.
 
 Es kann **viele Layer 1 Chains** geben, die jeweils unabhängig mit eigenen
 Validatoren, eigener Datenbank und eigenem Konsens laufen:
@@ -190,13 +195,13 @@ Validatoren, eigener Datenbank und eigenem Konsens laufen:
        L1-Order         L1-Contract       L1-Payment
      (Order-Matching)  (Smart Contract)  (nur Transfers)
             │               │               │
-       L1-NFT           (weitere L1s...)
-     (AI-Provider)    (Non-Fungible)
+       L1-Social        (weitere L1s...)
+     (Social Payments)
 ```
 
 Jede L1 Chain:
 - Hat ihre eigenen Validatoren und ihren eigenen Konsens.
-- Erhält BIG-Token nur per Brücke von L0 (kein natives Minting).
+- Erhält BIG über die Vault-Brücke von L0 (kein natives Minting), außer bei explizitem Genesis-Carryover/CSV-Bootstrap.
 - Ist vollständig isoliert — ein Fehler auf einer L1 beeinträchtigt keine
   anderen.
 - Verwendet ihre eigene `chainId`, um zu verhindern, dass Blöcke einer Chain von
@@ -212,34 +217,37 @@ CHAIN_ID=PAYMENT-US  →  Payment-Chain für die US-Region
 CHAIN_ID=PAYMENT-EU  →  Payment-Chain für die EU-Region
 ```
 
-Jede Instanz erreicht einen vergleichbaren Durchsatz wie L0. Der
-Gesamtsystemdurchsatz skaliert linear mit der Anzahl der L1-Instanzen, ohne
-Koordinationsaufwand zwischen den Chains.
+Jede Instanz strebt einen vergleichbaren Durchsatz wie L0 an, sodass die
+Gesamtkapazität mit der Anzahl der L1-Instanzen wächst. Kettenübergreifender
+Wert benötigt weiterhin einen L0-Anker und L0-Finalität; für die Abwicklung sind
+die Chains daher nicht vollständig unabhängig.
 
 ### Verfügbare Chain-Typen
 
 | Chain | Zweck |
 |-------|---------|
-| L0 Settlement | BIG-Minting, Token-Erstellung, globale Anker |
+| L0 Settlement | BIG-Minting, Settlement, globale Anker |
 | L1 Order Match | Dezentrales Orderbuch-Matching |
 | L1 Smart Contract | Allgemeine Vertragsausführung |
-| L1 AI Provider | AI-Provider-Staking und Reputation |
-| L1 NFT | Erstellung und Transfer von Non-Fungible Token |
+| L1 Social | Soziale Zahlungen |
 | L1 Payment | Nur Transfers (minimale Angriffsfläche) |
 
 ---
 
 ## Post-Quanten-Sicherheit
 
-Bigt-ai verwendet zwei Post-Quanten-Signaturalgorithmen für jeden
-Transaktionseingang. Beide sind von NIST zugelassene Endstandards:
+Post-Quanten-Eingänge werden mit ML-DSA-87 signiert (NIST-zugelassener
+Endstandard). Legacy-EC-Eingänge bleiben gültig und können migriert werden. Die
+Chain liefert standardmäßig nur ML-DSA-87 und kann den SLH-DSA-SHA2-256s-
+Backstop über `-Dnet.bigtai.pq.dualActivationHeight=H` aktivieren (siehe
+`docs/technical.md`):
 
 | Algorithmus | Standard | Sicherheitsstufe |
 |-----------|----------|---------------|
 | ML-DSA-87 (Dilithium) | FIPS 204 | Kategorie 5 |
 | SLH-DSA-SHA2-256s (SPHINCS+) | FIPS 205 | Kategorie 5 |
 
-Die beiden Algorithmen beruhen auf mathematisch unabhängigen Annahmen
+Im optionalen Dual-Suite-Modus beruhen die beiden Algorithmen auf mathematisch unabhängigen Annahmen
 (Gitterkryptographie und Hash-Funktionen). Das Brechen des einen bricht nicht
 den anderen. Ein Angreifer müsste beide gleichzeitig brechen, um eine einzige
 Transaktion zu fälschen.
@@ -258,9 +266,9 @@ vorhandene Guthaben ungültig zu machen.
 | Ledger | DAG + Beacon Chain | Single Chain | Single Chain | Zentralisiert |
 | Konsens | GHOST + Casper FFG | PoH + Tower BFT | Gasper | Autorität |
 | Slot-Zeit | 12s | 400ms | 12s | — |
-| Finalität | ~12,8 Min.* | ~12,8s | ~6,4 Min. | Sofort |
-| Spitzen-Tx/s | ~4.873 | ~50.000* | ~30 | 24.000 |
-| Beobachtete Tx/s | ~4.873 | ~2.000–3.000 | ~15–30 | ~1.700 |
+| Finalität | ~3,2 Min.** | ~12,8s | ~6,4 Min. | Sofort |
+| Spitzen-Tx/s | ~100.000 (Ziel) | ~50.000* | ~30 | 24.000 |
+| Beobachtete Tx/s | ~2.750 bestätigt | ~2.000–3.000 | ~15–30 | ~1.700 |
 | Parallele Ausführung | DAG-nativ | Sealevel (Analyse) | Sequentielles EVM | Sharded DB |
 
 \*Vom Anbieter gemeldeter Laborspitzenwert; der beobachtete Mainnet-Durchsatz
@@ -277,7 +285,7 @@ ist wesentlich niedriger.
   Protokolländerungen.
 - **UTXO-Modell** — Transaktionen sind von Natur aus parallel, da sie
   unterschiedliche Eingaben referenzieren.
-- **Post-Quanten-Sicherheit** — duale Signaturen sind ab dem Start aktiv.
+- **Post-Quanten-Sicherheit** — ML-DSA-87-Signaturen ab dem Start, optional mit SLH-DSA-Dual-Suite.
 
 ---
 
@@ -315,25 +323,26 @@ Post-Quanten-Sicherheit innerhalb einer einheitlichen Architektur.
 | `CHAIN_ID` | (variiert) | L1-Chain-Kennung |
 | `FEE_DEFAULT` | 1000 | Minimale Transaktionsgebühr (BIG) |
 | `POS_SLOT_INTERVAL_MS` | 12000 | Slot-Dauer in ms |
-| `POS_SLOTS_PER_EPOCH` | 32 | Slots pro Epoche |
+| `slotsPerEpoch` | 8 | Slots pro Epoche (Konsensparameter, kein -D-Key) |
 
 ### Blocktyp-Eingrenzung pro Chain
 
 | Chain | Akzeptierte Blocktypen |
 |-------|---------------------|
-| L0 | Alle Typen |
-| L1 Order Match | INITIAL, TRANSFER, BEACON, ORDER_OPEN, ORDER_CANCEL |
-| L1 Contract | INITIAL, TRANSFER, BEACON, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
-| L1 NFT | Alle Typen (verwendet L0-Parameter) |
-| L1 Payment | Nur INITIAL, TRANSFER, BEACON |
+| L0 | INITIAL, TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT |
+| L1 Order Match | INITIAL, TRANSFER, BEACON, CROSSTANGLE, TOKEN_CREATION, ORDER_OPEN, ORDER_CANCEL, STAKE, SLASHING, EXIT, STABLECOIN_POLICY, SECURITY_ACTION, SECURITY_CLAIM, CONTRACT_EVENT, CONTRACTEVENT_CANCEL |
+| L1 Contract | INITIAL, TRANSFER, BEACON, CROSSTANGLE, CONTRACT_EVENT, CONTRACTEVENT_CANCEL, STAKE, SLASHING, EXIT |
+| L1 Social | INITIAL, TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT |
+| L1 Payment | INITIAL, TRANSFER, BEACON, CROSSTANGLE, STAKE, SLASHING, EXIT |
 
 ### Belohnungsberechnung
 
 An jeder Epochengrenze werden die angesammelten Gebühren verteilt:
 
 ```
-Für jeden aktiven Validator:
-  belohnung = validator.einsatz × pool / gesamter_aktiver_einsatz
+Für jeden attestierenden Validator:
+  belohnung = effektiver_einsatz × pool / summe_effektiver_einsatz
+  (effektiver_einsatz = min(einsatz, 32.000 BIG))
 ```
 
 ### Gebührenakkumulation pro Block
