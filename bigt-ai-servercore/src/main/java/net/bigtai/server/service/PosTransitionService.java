@@ -295,7 +295,8 @@ public final class PosTransitionService {
     private static void applyChainOrderedTransitions(CasperService casperService, StakeService stakeService,
             Collection<net.bigtai.server.core.BlockWrap> blocks, long chainEpoch, long slotsPerEpoch,
             Block confirmingBeacon, BlockStoreInterface store) {
-        boolean leakConfigured = casperService != null && slotsPerEpoch > 0;
+        boolean leakConfigured = CasperService.INACTIVITY_LEAK_ENABLED && casperService != null
+                && slotsPerEpoch > 0;
         java.util.List<PosOperation> ops = new java.util.ArrayList<>();
         // One canonical leak per epoch, not "the first beacon this batch
         // happened to contain" (sixth-review finding 1). A batch with beacons at

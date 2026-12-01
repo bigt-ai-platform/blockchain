@@ -546,6 +546,15 @@ continuity.
   below is therefore a documented operational risk, not a switch: a host
   outage on the 5-validator/2-host mesh halts finality until the topology
   changes.
+- **Inactivity leak disabled (2026-12-01 review H3).** The fresh re-cut does
+  not ship the inactivity leak: it is weight-only, so a leaked validator still
+  exits with its full bond. `CasperService.INACTIVITY_LEAK_ENABLED = false`
+  makes `applyInactivityLeak`/`retryPendingInactivityLeaks` no-ops and stops
+  `PosTransitionService` scheduling leak operations; the `Leak*Test` classes
+  are `@Disabled` with this reason. Re-enable only together with the value-real
+  leak (burn the bonded outputs, mint the reduced value, reorg-aware). See
+  `plan/l0-consensus-review-2026-12-01.md` (H3) for the remaining H3 issues
+  (timer prune, zero-weight votes still counted, node-local finality).
 - **N2 — strict finality stays off on the 5-validator/2-host topology.** The
   default mesh puts eu1/eu4 on s1001 and eu2/eu3/eu5 on s2001; losing s1001
   leaves 3/5 votes, which is below the strict `>2/3` bar. Enabling G1 there

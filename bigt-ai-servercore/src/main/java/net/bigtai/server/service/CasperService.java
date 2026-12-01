@@ -1599,6 +1599,14 @@ public class CasperService {
     public static final long INACTIVITY_PENALTY_THRESHOLD_SLOTS = 128L;
     /** Quadratic-drain divisor for the leak (Ethereum's inactivity score analog). */
     public static final long INACTIVITY_LEAK_DIVISOR = 64;
+
+    /**
+     * 2026-12-01 decision: the leak is weight-only. A leaked validator still
+     * withdraws its full bonded output, so it must not run in production until
+     * the leak reduces the bond itself (bug.md). Disabled unconditionally; the
+     * H3 fix re-enables it together with the value-real leak.
+     */
+    public static final boolean INACTIVITY_LEAK_ENABLED = false;
     /** pos_state service namespace for the real inactivity leak bookkeeping. */
     public static final String LEAK_SERVICE = "leak";
 
@@ -1920,7 +1928,7 @@ public class CasperService {
      * <p>The voter set is the deterministic chain-read set.
      */
     public void applyInactivityLeak(long epoch, Block boundaryBeacon, BlockStoreInterface store) {
-        if (boundaryBeacon == null) {
+        if (!INACTIVITY_LEAK_ENABLED || boundaryBeacon == null) {
             return;
         }
         // Sixth-review finding 1: the leak must be anchored to the epoch's
@@ -2734,7 +2742,7 @@ public class CasperService {
      * the same ordering guarantee for any other caller.
      */
     public void retryPendingInactivityLeaks(BlockStoreInterface store) {
-        if (store == null) {
+        if (!INACTIVITY_LEAK_ENABLED || store == null) {
             return;
         }
         try {

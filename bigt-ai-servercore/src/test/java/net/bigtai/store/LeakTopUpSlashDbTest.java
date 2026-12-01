@@ -15,6 +15,7 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
@@ -35,6 +36,7 @@ import net.bigtai.server.service.CasperService;
  *
  * <p>Skipped when no PostgreSQL is reachable.
  */
+@Disabled("Inactivity leak disabled until it reduces the bonded value (2026-12-01 decision, bug.md)")
 public class LeakTopUpSlashDbTest {
 
     private static final String DB = "bigtangle_leak_node";

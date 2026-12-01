@@ -14,6 +14,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.AttestationData;
@@ -49,6 +50,7 @@ import net.bigtai.store.BlockStoreInterface;
  * {@code > ATTESTATION_LOOKBACK_EPOCHS} guard accepts with a genesis seed, so it
  * could not see the map fallback at all. Epoch 11 does.
  */
+@Disabled("Inactivity leak disabled until it reduces the bonded value (2026-12-01 decision, bug.md)")
 class LeakFinalityDeterminismTest {
 
     private static final long FINALIZED_EPOCH = 4;

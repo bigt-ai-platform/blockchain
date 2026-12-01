@@ -15,6 +15,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
@@ -45,6 +46,7 @@ import net.bigtai.store.BlockStoreInterface;
  * in-order one; the old code recomputed from the post-top-up amount and
  * truncated against a different base.
  */
+@Disabled("Inactivity leak disabled until it reduces the bonded value (2026-12-01 decision, bug.md)")
 class LeakDeferralOrderTest {
 
     private static final long FINALIZED_EPOCH = 4;

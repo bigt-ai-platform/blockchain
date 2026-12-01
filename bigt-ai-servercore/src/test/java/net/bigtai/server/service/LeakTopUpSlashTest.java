@@ -16,6 +16,7 @@ import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.AttestationData;
@@ -37,6 +38,7 @@ import net.bigtai.store.BlockStoreInterface;
  * top-up, then a slash, then reverts: the result must be
  * {@code pre + topUp - slash}.
  */
+@Disabled("Inactivity leak disabled until it reduces the bonded value (2026-12-01 decision, bug.md)")
 class LeakTopUpSlashTest {
 
     private NetworkParameters params;
