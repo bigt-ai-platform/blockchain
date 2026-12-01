@@ -15,7 +15,6 @@ import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
@@ -46,7 +45,6 @@ import net.bigtai.store.BlockStoreInterface;
  * in-order one; the old code recomputed from the post-top-up amount and
  * truncated against a different base.
  */
-@Disabled("Inactivity leak disabled until it reduces the bonded value (2026-12-01 decision, bug.md)")
 class LeakDeferralOrderTest {
 
     private static final long FINALIZED_EPOCH = 4;
@@ -289,6 +287,10 @@ class LeakDeferralOrderTest {
         @Override
         public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] arguments) {
             switch (method.getName()) {
+                case "getStakeBonds":
+                    // H3 fixture: these rows carry no bonded output, so the
+                    // value-real leg is a no-op and the weight-only path applies.
+                    return new java.util.ArrayList<net.bigtai.core.StakeBond>();
                 case "getActiveStakeDeposits":
                     return new ArrayList<>(deposits);
                 case "getStakeDeposit":

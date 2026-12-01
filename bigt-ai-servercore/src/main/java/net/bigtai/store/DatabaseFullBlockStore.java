@@ -3320,6 +3320,23 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public void deleteStakeBond(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
+			throws BlockStoreException {
+		if (blockHash == null || txHash == null) {
+			return;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"DELETE FROM stake_bonds WHERE blockhash = ? AND txhash = ? AND outputindex = ?")) {
+			s.setBytes(1, blockHash.getBytes());
+			s.setBytes(2, txHash.getBytes());
+			s.setLong(3, outputIndex);
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public void deleteStakeBondsByBlock(Sha256Hash blockHash) throws BlockStoreException {
 		try (PreparedStatement s = getConnection().prepareStatement(
 				"DELETE FROM stake_bonds WHERE blockhash = ?")) {

@@ -1834,16 +1834,15 @@ public class PoSTest extends AbstractIntegrationTest {
     }
 
     @Test
-    @org.junit.jupiter.api.Disabled("H3 (2026-12-01 decision): the inactivity leak is disabled until it reduces the bonded value; re-enable with the value-real leak")
     public void testInactivityLeakRestoresFinality() throws Exception {
-        // K3/K7: the leak is now behind the never-default G4 activation gate.
-        // REAL inactivity leak: when finality is stalled past the threshold,
-        // validators that stopped voting have their ACTUAL bonded balance
-        // reduced quadratically at the epoch boundary (chain-read voter set),
-        // so the online majority regains 2/3 of the reduced total and finality
-        // resumes. This drives the boundary application directly and asserts
-        // the balance bleed is real, reorg-revertible, and restores the 2/3
-        // supermajority for the online set.
+        // K3/K7 + H3: the value-real inactivity leak is unconditionally enabled
+        // (fresh genesis; no activation gate). Validators that stopped voting
+        // have their ACTUAL balance reduced quadratically at the epoch boundary
+        // (chain-read voter set); for a row with no bonded output the reduction
+        // is weight-only because there is no bonded value to withdraw. This
+        // drives the boundary application directly and asserts the balance bleed
+        // is real, reorg-revertible, and restores the 2/3 supermajority for the
+        // online set.
         PQKey v1 = PQKey.createNew();
         PQKey v2 = PQKey.createNew();
         PQKey v3 = PQKey.createNew();

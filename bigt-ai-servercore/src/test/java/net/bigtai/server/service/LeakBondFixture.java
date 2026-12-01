@@ -1,0 +1,455 @@
+package net.bigtai.server.service;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import net.bigtai.core.AttestationData;
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockEvaluation;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.Coin;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.SlotData;
+import net.bigtai.core.SlotDataCodec;
+import net.bigtai.core.StakeBond;
+import net.bigtai.core.StakeRecord;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.UTXO;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
+import net.bigtai.core.ValidatorPubkeyIndex;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
+import net.bigtai.script.Script;
+import net.bigtai.script.ScriptBuilder;
+import net.bigtai.store.BlockStoreInterface;
+
+/**
+ * Shared fixture for the value-real inactivity leak (H3, 2026-12-01).
+ *
+ * <p>Models the store surfaces the leak touches — stake rows, the bond SET,
+ * {@code outputs} (UTXO rows) and {@code pos_state} — with the same semantics
+ * as the PostgreSQL store: a bond row is only returned for a CONFIRMED block,
+ * an output is identified by {@code (block, tx, index)}, and a "burn" is a
+ * spent output whose spender is {@link Sha256Hash#ZERO_HASH} (C1).
+ */
+final class LeakBondFixture implements InvocationHandler {
+
+    static final long FINALIZED_EPOCH = 4;
+    static final long LEAK_EPOCH = 11;
+
+    final NetworkParameters params;
+    final long slots;
+    final Map<String, StakeRecord> deposits = new LinkedHashMap<>();
+    final List<StakeBond> bonds = new ArrayList<>();
+    /** (block, tx, index) -> UTXO row. */
+    final Map<String, UTXO> outputs = new LinkedHashMap<>();
+    final Map<String, byte[]> pos = new HashMap<>();
+    final Map<Sha256Hash, Block> blocks = new HashMap<>();
+    final Map<Long, Block> blocksByEpoch = new HashMap<>();
+    final Map<Sha256Hash, BlockEvaluation> evaluations = new HashMap<>();
+    Block genesis;
+    Block boundary;
+
+    /** Fail the next mint (a crash between the burn and the replacement output). */
+    boolean failNextMint;
+    int mintAttempts;
+
+    LeakBondFixture() {
+        params = TestParams.get();
+        slots = params.getSlotsPerEpoch();
+    }
+
+    // ---- chain -----------------------------------------------------------
+
+    /**
+     * genesis &lt;- b1 &lt;- ... &lt;- b11 &lt;- boundary(12 × slots).
+     *
+     * <p>Votes for epochs 1..4 (two of three validators) establish finality at
+     * epoch 4 and then stall, so epoch 11 is past the leak threshold. When
+     * {@code onlineValidator} is given it also attests epoch 11, so it is the
+     * one participant the leak must leave alone.
+     */
+    void buildChain(PQKey onlineValidator, List<PQKey> finalityVoters) throws Exception {
+        Block prev = UtilGeneseBlock.createGenesis(params);
+        genesis = prev;
+        put(prev);
+        List<AttestationData> votes = new ArrayList<>();
+        for (long e = 1; e <= LEAK_EPOCH; e++) {
+            Block b = beacon(prev, e * slots, List.of());
+            put(b);
+            blocksByEpoch.put(e, b);
+            prev = b;
+        }
+        for (long e = 1; e <= FINALIZED_EPOCH; e++) {
+            for (PQKey voter : finalityVoters) {
+                votes.add(vote(voter, e, blockAt(e), blockAt(e - 1)));
+            }
+        }
+        if (onlineValidator != null) {
+            votes.add(vote(onlineValidator, LEAK_EPOCH, blockAt(LEAK_EPOCH), blockAt(LEAK_EPOCH - 1)));
+        }
+        Block b = beacon(prev, (LEAK_EPOCH + 1) * slots, votes);
+        put(b);
+        boundary = b;
+        pos.put("casper/ckpt_0", (genesis.getHash().toString() + ",true,true")
+                .getBytes(StandardCharsets.UTF_8));
+        pos.put("casper/ckpt_" + FINALIZED_EPOCH,
+                (blockAt(FINALIZED_EPOCH).getHash().toString() + ",true,true")
+                        .getBytes(StandardCharsets.UTF_8));
+    }
+
+    Block blockAt(long epoch) {
+        return epoch == 0 ? genesis : blocksByEpoch.get(epoch);
+    }
+
+    private Block beacon(Block prev, long chainlength, List<AttestationData> attestations) throws Exception {
+        Block b = Block.createBlock(params, prev, prev);
+        b.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction rtx = new Transaction(params);
+        RewardInfo ri = new RewardInfo();
+        ri.setChainlength(chainlength);
+        ri.setPrevRewardHash(prev.getHash());
+        ri.setBlocks(new HashSet<>());
+        rtx.setData(ri.toByteArray());
+        b.addTransaction(rtx);
+        if (attestations != null && !attestations.isEmpty()) {
+            for (AttestationData a : attestations) {
+                ValidatorPubkeyIndex.register(a.getValidatorPubkey());
+            }
+            SlotData sd = new SlotData(chainlength, chainlength / slots, 0, prev.getHash());
+            sd.setAttestations(attestations);
+            sd.setAttestationRoot(CasperService.computeAttestationRoot(attestations));
+            b.addTransaction(SlotDataCodec.toTransaction(params, sd));
+        }
+        return b;
+    }
+
+    private AttestationData vote(PQKey key, long targetEpoch, Block target, Block source) {
+        AttestationData a = new AttestationData();
+        a.setSlot(targetEpoch * slots);
+        a.setEpoch(targetEpoch);
+        a.setSourceEpoch(targetEpoch - 1);
+        a.setTargetEpoch(targetEpoch);
+        a.setBeaconBlockHash(target.getHash());
+        a.setSourceCheckpoint(source.getHash());
+        a.setTargetCheckpoint(target.getHash());
+        a.setValidatorPubkey(key.getPubKey());
+        a.setSignature(key.sign(a.getMessageHash()).serialize());
+        return a;
+    }
+
+    // ---- stake -----------------------------------------------------------
+
+    StakeRecord deposit(PQKey key, BigInteger amount) {
+        StakeRecord record = new StakeRecord(key.getPubKey(), amount, null);
+        record.setActivatedEpoch(0);
+        deposits.put(Utils.HEX.encode(key.getPubKey()), record);
+        return record;
+    }
+
+    /**
+     * Adds a bonded output exactly as {@code applyStakeBlock} records it: a
+     * UTXO of a CONFIRMED STAKE block plus the bond row that guards it.
+     */
+    StakeBond bondedOutput(byte[] pubkey, BigInteger amount) {
+        Sha256Hash blockHash = Sha256Hash.of(("stake-block-" + bonds.size()).getBytes());
+        Sha256Hash txHash = Sha256Hash.of(("stake-tx-" + bonds.size()).getBytes());
+        Block stakeBlock = Block.createBlock(params, genesis, genesis);
+        stakeBlock.setBlockType(BlockType.BLOCKTYPE_STAKE);
+        blocks.put(blockHash, stakeBlock);
+        BlockEvaluation evaluation = BlockEvaluation.build(blockHash, 0, 0, 0, 0, 0, true);
+        evaluation.setConfirmed(true);
+        evaluations.put(blockHash, evaluation);
+        UTXO utxo = utxo(blockHash, txHash, 0, amount, outputScript(pubkey), address(pubkey));
+        outputs.put(key(blockHash, txHash, 0), utxo);
+        StakeBond bond = new StakeBond(blockHash, txHash, 0, pubkey, amount, 0);
+        bonds.add(bond);
+        StakeRecord record = deposits.get(Utils.HEX.encode(pubkey));
+        record.setBlockHash(blockHash);
+        record.setTxHash(txHash);
+        return bond;
+    }
+
+    private UTXO utxo(Sha256Hash blockHash, Sha256Hash txHash, long index, BigInteger amount, byte[] script,
+            String address) {
+        UTXO out = new UTXO();
+        out.setBlockHash(blockHash);
+        out.setHash(txHash);
+        out.setIndex(index);
+        out.setValue(new Coin(amount, net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID));
+        out.setTokenid(net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID_STRING);
+        out.setScript(new Script(script));
+        out.setAddress(address);
+        out.setCoinbase(true);
+        out.setConfirmed(true);
+        out.setSpent(false);
+        return out;
+    }
+
+    byte[] outputScript(byte[] pubkey) {
+        return ScriptBuilder.createOutputScript(PQKey.fromPublicOnly(pubkey)).getProgram();
+    }
+
+    String address(byte[] pubkey) {
+        return net.bigtai.core.Address.fromHash160(params, Utils.sha256hash160(pubkey)).toBase58();
+    }
+
+    BigInteger bondTotal(byte[] pubkey) {
+        BigInteger sum = BigInteger.ZERO;
+        for (StakeBond bond : bonds) {
+            if (java.util.Arrays.equals(bond.getPubkey(), pubkey)) {
+                sum = sum.add(bond.getAmount());
+            }
+        }
+        return sum;
+    }
+
+    List<StakeBond> bondsOf(byte[] pubkey) {
+        List<StakeBond> out = new ArrayList<>();
+        for (StakeBond bond : bonds) {
+            if (java.util.Arrays.equals(bond.getPubkey(), pubkey)) {
+                out.add(bond);
+            }
+        }
+        return out;
+    }
+
+    BigInteger amount(byte[] pubkey) {
+        StakeRecord record = deposits.get(Utils.HEX.encode(pubkey));
+        return record == null ? BigInteger.ZERO : record.getAmount();
+    }
+
+    UTXO output(Sha256Hash blockHash, Sha256Hash txHash, long index) {
+        return outputs.get(key(blockHash, txHash, index));
+    }
+
+    boolean isBurned(UTXO out) {
+        return out != null && out.isSpent() && Sha256Hash.ZERO_HASH.equals(out.getSpenderBlockHash());
+    }
+
+    // ---- store proxy -----------------------------------------------------
+
+    BlockStoreInterface proxy() {
+        return (BlockStoreInterface) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { BlockStoreInterface.class }, this);
+    }
+
+    private void put(Block block) {
+        blocks.put(block.getHash(), block);
+        evaluations.computeIfAbsent(block.getHash(),
+                h -> BlockEvaluation.build(h, 0, 0, 0, 0, 0, true));
+    }
+
+    private static String key(Sha256Hash blockHash, Sha256Hash txHash, long index) {
+        return (blockHash == null ? "-" : blockHash.toString()) + "|"
+                + (txHash == null ? "-" : txHash.toString()) + "|" + index;
+    }
+
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] arguments) {
+        switch (method.getName()) {
+            case "getActiveStakeDeposits":
+                return new ArrayList<>(deposits.values());
+            case "getAllStakeDeposits":
+                return new ArrayList<>(deposits.values());
+            case "getStakeDeposit": {
+                byte[] pubkey = (byte[]) arguments[0];
+                for (StakeRecord record : deposits.values()) {
+                    if (java.util.Arrays.equals(record.getPubkey(), pubkey)) {
+                        return record;
+                    }
+                }
+                return null;
+            }
+            case "saveStakeDeposit": {
+                StakeRecord record = (StakeRecord) arguments[0];
+                deposits.put(Utils.HEX.encode(record.getPubkey()), record);
+                return null;
+            }
+            case "updateStakeDepositAmount": {
+                byte[] pubkey = (byte[]) arguments[0];
+                StakeRecord record = deposits.get(Utils.HEX.encode(pubkey));
+                if (record != null) {
+                    record.setAmount(BigInteger.valueOf((Long) arguments[1]));
+                    if (arguments[2] != null) {
+                        record.setBlockHash((Sha256Hash) arguments[2]);
+                    }
+                    if (arguments[3] != null) {
+                        record.setTxHash((Sha256Hash) arguments[3]);
+                    }
+                    if (arguments[4] != null) {
+                        record.setActivatedEpoch((Long) arguments[4]);
+                    }
+                }
+                return null;
+            }
+            case "deleteStakeDeposit": {
+                deposits.remove(Utils.HEX.encode((byte[]) arguments[0]));
+                return null;
+            }
+            case "getStakeBonds": {
+                byte[] pubkey = (byte[]) arguments[0];
+                List<StakeBond> out = new ArrayList<>();
+                for (StakeBond bond : bonds) {
+                    if (!java.util.Arrays.equals(bond.getPubkey(), pubkey)) {
+                        continue;
+                    }
+                    BlockEvaluation evaluation = evaluations.get(bond.getBlockHash());
+                    if (evaluation != null && evaluation.isConfirmed()) {
+                        out.add(bond);
+                    }
+                }
+                return out;
+            }
+            case "getStakeBondByOutput":
+                for (StakeBond bond : bonds) {
+                    if (bond.getBlockHash().equals(arguments[0]) && bond.getTxHash().equals(arguments[1])
+                            && bond.getOutputIndex() == (Long) arguments[2]) {
+                        return bond;
+                    }
+                }
+                return null;
+            case "saveStakeBond": {
+                StakeBond bond = (StakeBond) arguments[0];
+                for (StakeBond existing : bonds) {
+                    if (existing.getBlockHash().equals(bond.getBlockHash())
+                            && existing.getTxHash().equals(bond.getTxHash())
+                            && existing.getOutputIndex() == bond.getOutputIndex()) {
+                        return null; // ON CONFLICT DO NOTHING
+                    }
+                }
+                bonds.add(bond);
+                return null;
+            }
+            case "deleteStakeBond": {
+                bonds.removeIf(bond -> bond.getBlockHash().equals(arguments[0])
+                        && bond.getTxHash().equals(arguments[1])
+                        && bond.getOutputIndex() == (Long) arguments[2]);
+                return null;
+            }
+            case "deleteStakeBondsByPubkey": {
+                byte[] pubkey = (byte[]) arguments[0];
+                bonds.removeIf(bond -> java.util.Arrays.equals(bond.getPubkey(), pubkey));
+                return null;
+            }
+            case "deleteStakeBondsByBlock": {
+                Sha256Hash blockHash = (Sha256Hash) arguments[0];
+                bonds.removeIf(bond -> bond.getBlockHash().equals(blockHash));
+                return null;
+            }
+            case "getStakeBondsByBlock": {
+                Sha256Hash blockHash = (Sha256Hash) arguments[0];
+                List<StakeBond> out = new ArrayList<>();
+                for (StakeBond bond : bonds) {
+                    if (bond.getBlockHash().equals(blockHash)) {
+                        out.add(bond);
+                    }
+                }
+                return out;
+            }
+            case "getTransactionOutput":
+                return outputs.get(key((Sha256Hash) arguments[0], (Sha256Hash) arguments[1],
+                        (Long) arguments[2]));
+            case "addUnspentTransactionOutput": {
+                @SuppressWarnings("unchecked")
+                List<UTXO> utxos = (List<UTXO>) arguments[0];
+                mintAttempts++;
+                if (failNextMint) {
+                    failNextMint = false;
+                    throw new IllegalStateException("injected mint failure");
+                }
+                for (UTXO out : utxos) {
+                    outputs.putIfAbsent(key(out.getBlockHash(), out.getTxHash(), out.getIndex()), out);
+                }
+                return null;
+            }
+            case "updateTransactionOutputSpent": {
+                UTXO out = outputs.get(key((Sha256Hash) arguments[0], (Sha256Hash) arguments[1],
+                        (Long) arguments[2]));
+                if (out != null) {
+                    out.setSpent((Boolean) arguments[3]);
+                    out.setSpenderBlockHash((Sha256Hash) arguments[4]);
+                }
+                return null;
+            }
+            case "getPosState":
+                return pos.get(arguments[0] + "/" + arguments[1]);
+            case "savePosState":
+                pos.put(arguments[0] + "/" + arguments[1], (byte[]) arguments[2]);
+                return null;
+            case "deletePosState":
+                pos.remove(arguments[0] + "/" + arguments[1]);
+                return null;
+            case "getPosStateKeysByServicePrefix": {
+                String prefix = arguments[0] + "/" + arguments[1];
+                java.util.Set<String> out = new java.util.HashSet<>();
+                for (String stored : pos.keySet()) {
+                    if (stored.startsWith(prefix)) {
+                        out.add(stored.substring((arguments[0] + "/").length()));
+                    }
+                }
+                return out;
+            }
+            case "getPosStateByServicePrefix": {
+                String prefix = arguments[0] + "/" + arguments[1];
+                Map<String, byte[]> out = new HashMap<>();
+                for (Map.Entry<String, byte[]> e : pos.entrySet()) {
+                    if (e.getKey().startsWith(prefix)) {
+                        out.put(e.getKey().substring((arguments[0] + "/").length()), e.getValue());
+                    }
+                }
+                return out;
+            }
+            case "getPosStateByService": {
+                String prefix = arguments[0] + "/";
+                Map<String, byte[]> out = new HashMap<>();
+                for (Map.Entry<String, byte[]> e : pos.entrySet()) {
+                    if (e.getKey().startsWith(prefix)) {
+                        out.put(e.getKey().substring(prefix.length()), e.getValue());
+                    }
+                }
+                return out;
+            }
+            case "getBlockEvaluationsByhashs":
+                return evaluations.get(arguments[0]);
+            case "get":
+                return blocks.get(arguments[0]);
+            case "getRewardConfirmed":
+                return false;
+            case "getMaxConfirmedReward":
+                return null;
+            case "toString":
+                return "LeakBondFixture";
+            case "hashCode":
+                return System.identityHashCode(proxy);
+            case "equals":
+                return proxy == arguments[0];
+            default:
+                throw new UnsupportedOperationException(method.getName());
+        }
+    }
+
+    static void set(Object target, String name, Object value) throws Exception {
+        Field f = target.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+
+    static CasperService casper(NetworkParameters params) throws Exception {
+        CasperService casper = new CasperService();
+        set(casper, "networkParameters", params);
+        return casper;
+    }
+}

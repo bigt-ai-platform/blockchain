@@ -15,7 +15,6 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
@@ -36,7 +35,6 @@ import net.bigtai.server.service.CasperService;
  *
  * <p>Skipped when no PostgreSQL is reachable.
  */
-@Disabled("Inactivity leak disabled until it reduces the bonded value (2026-12-01 decision, bug.md)")
 public class LeakTopUpSlashDbTest {
 
     private static final String DB = "bigtangle_leak_node";
@@ -117,7 +115,7 @@ public class LeakTopUpSlashDbTest {
     }
 
     @Test
-    public void aClampedLeakRevertsOnlyTheAmountActuallyDeductedAndLeavesBondsAlone() throws Exception {
+    public void aClampedLeakRevertsOnlyTheAmountActuallyDeductedAndRestoresTheBond() throws Exception {
         long epoch = 10;
         Block boundary = boundaryBeacon(epoch);
         String hex = net.bigtai.core.Utils.HEX.encode(pubkey);
@@ -140,14 +138,19 @@ public class LeakTopUpSlashDbTest {
         casper.applyInactivityLeak(epoch, boundary, store);
         assertEquals(BigInteger.ZERO, store.getStakeDeposit(pubkey).getAmount(),
                 "the leak clamps the row at zero because the basis is far above it");
-        assertEquals(bondsBefore, sumBonds(), "a weight-only leak must not touch the bond set");
+        // H3: the applied reduction is clamped to the bonded value, and the bond
+        // itself is reduced by the same amount (burn the full output, re-bond the
+        // remainder to the same credentials).
+        assertEquals(bondsBefore.subtract(preLeak), sumBonds(),
+                "the value-real leak reduces the bonded value by exactly the applied delta");
 
         BigInteger topUp = BigInteger.valueOf(5_000);
         store.updateStakeDepositAmount(pubkey, topUp.longValue(), null, null, 0);
         casper.revertInactivityLeak(boundary, store);
         assertEquals(preLeak.add(topUp), store.getStakeDeposit(pubkey).getAmount(),
                 "revert restores exactly the pre-leak row plus the later top-up, not the nominal delta");
-        assertEquals(bondsBefore, sumBonds(), "revert must not mint or remove bonded value");
+        assertEquals(bondsBefore, sumBonds(),
+                "revert restores the original bonded value (no value created or destroyed)");
     }
 
     private BigInteger sumBonds() throws Exception {
@@ -195,6 +198,10 @@ public class LeakTopUpSlashDbTest {
         rtx.setData(ri.toByteArray());
         b.addTransaction(rtx);
         store.put(b);
+        // The replacement bond minted by the leak lives in this block, and
+        // getStakeBonds only joins CONFIRMED blocks (the leak boundary of a
+        // confirmed epoch is confirmed in production).
+        store.updateBlockEvaluationConfirmed(b.getHash(), true);
         return b;
     }
 

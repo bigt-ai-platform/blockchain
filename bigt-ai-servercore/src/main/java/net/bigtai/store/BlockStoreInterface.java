@@ -732,6 +732,15 @@ public interface BlockStoreInterface {
 	StakeBond getStakeBondByOutput(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
 			throws BlockStoreException;
 
+	/**
+	 * Removes ONE bond row by exact outpoint. Used by the value-real inactivity
+	 * leak (H3) to replace a validator's bond set with the reduced mint: the
+	 * delete must be outpoint-scoped, never pubkey-scoped, so a top-up that
+	 * landed after the leak record was written keeps its own bond row.
+	 */
+	void deleteStakeBond(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
+			throws BlockStoreException;
+
 	/** Removes every bond a reverted STAKE block created. */
 	void deleteStakeBondsByBlock(Sha256Hash blockHash) throws BlockStoreException;
 

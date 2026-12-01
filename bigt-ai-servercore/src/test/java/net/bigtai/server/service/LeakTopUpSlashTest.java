@@ -16,7 +16,6 @@ import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.AttestationData;
@@ -38,7 +37,6 @@ import net.bigtai.store.BlockStoreInterface;
  * top-up, then a slash, then reverts: the result must be
  * {@code pre + topUp - slash}.
  */
-@Disabled("Inactivity leak disabled until it reduces the bonded value (2026-12-01 decision, bug.md)")
 class LeakTopUpSlashTest {
 
     private NetworkParameters params;
@@ -388,6 +386,10 @@ class LeakTopUpSlashTest {
         @Override
         public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] arguments) {
             switch (method.getName()) {
+                case "getStakeBonds":
+                    // H3 fixture: these rows carry no bonded output, so the
+                    // value-real leg is a no-op and the weight-only path applies.
+                    return new java.util.ArrayList<net.bigtai.core.StakeBond>();
                 case "getActiveStakeDeposits":
                     return new ArrayList<>(deposits);
                 case "getStakeDeposit":

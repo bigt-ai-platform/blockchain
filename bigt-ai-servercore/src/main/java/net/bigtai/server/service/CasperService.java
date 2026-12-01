@@ -1893,14 +1893,17 @@ public class CasperService {
     public static final long INACTIVITY_LEAK_DIVISOR = 64;
 
     /**
-     * 2026-12-01 decision: the leak is weight-only. A leaked validator still
-     * withdraws its full bonded output, so it must not run in production until
-     * the leak reduces the bond itself (bug.md). Disabled unconditionally; the
-     * H3 fix re-enables it together with the value-real leak.
+     * The leak is VALUE-REAL since the 2026-12-01 H3 fix: a leaked validator's
+     * bonded output(s) are burned and a replacement bond of the REDUCED value is
+     * minted to the same chain-recorded withdrawal credentials, so the recorded
+     * stake weight and the withdrawable bonded value agree at exit. It is
+     * unconditionally enabled (fresh genesis; every node runs the same image).
      */
-    public static final boolean INACTIVITY_LEAK_ENABLED = false;
+    public static final boolean INACTIVITY_LEAK_ENABLED = true;
     /** pos_state service namespace for the real inactivity leak bookkeeping. */
     public static final String LEAK_SERVICE = "leak";
+    /** Output index of the store-level replacement bond minted by the leak. */
+    static final long LEAK_MINT_OUTPUT_INDEX = 0L;
 
     /**
      * Per-network leak tolerance in epochs, preserving the canonical 128-slot
@@ -2345,14 +2348,36 @@ public class CasperService {
      * unconfirm.
      *
      * <p>
-     * <b>Value semantics (2026-11-29 second review).</b> This leak is
-     * <i>weight-only</i>: it reduces the recorded stake that selection, votes
-     * and rewards read, but it does NOT burn or reduce the bonded UTXO. A
-     * leaked validator therefore still withdraws its original bonded output at
-     * exit. Making the leak value-real (burn the bonded outputs and mint the
-     * reduced value) is a separate economic change and is deliberately NOT
-     * claimed here; the fresh-reset decision accepts this gap and documents it
-     * in {@code bug.md}.
+     * <b>Value semantics (2026-12-01 H3 fix).</b> The leak is VALUE-REAL: for a
+     * validator with a bond set the bonded output(s) are burned (spent by
+     * {@link Sha256Hash#ZERO_HASH}, the C1 burn marker) and a replacement bond
+     * equal to the reduced value is minted at a deterministic store-level
+     * outpoint keyed to {@code (leak epoch, pubkey)} — the same lifecycle as the
+     * slashing refund mint. The replacement pays the chain-recorded withdrawal
+     * credentials (the burned bond's output script when the row carries none),
+     * is written into {@code stake_bonds}, announced in the stake-confirmation
+     * ledger (so the ancestry-derived election weight reads the reduced value),
+     * and is the only value the validator can withdraw at exit. The recorded
+     * weight and the bonded value therefore agree.
+     *
+     * <p>
+     * <b>Value conservation.</b> Nothing is minted that the bond did not hold:
+     * the reduction is clamped to the bonded total, and when the aggregate
+     * carries value no bond output describes (a genesis/config base) only the
+     * BONDED part is leaked — the same delta is applied to the aggregate, and
+     * the non-bonded base is untouched. A row with no bond output at all (a
+     * genesis seed) has nothing to withdraw, so its weight-only reduction
+     * creates no value gap. A row that names a stake block but whose bond cannot
+     * be read is NOT leaked: reducing weight without reducing value is exactly
+     * the bug this fix removes.
+     *
+     * <p>
+     * <b>Crash safety.</b> The delta record is written BEFORE any burn/mint and
+     * carries the full swap plan (original outpoints/amounts, mint outpoint,
+     * value, payee). A retry after a crash completes the swap idempotently
+     * ({@link #recoverLeakRow}); the revert burns the replacement, restores the
+     * original bond rows/UTXOs and credits the recorded delta exactly once
+     * (guarded by a revert-intent marker).
      *
      * <p>The voter set is the deterministic chain-read set.
      */
@@ -2500,10 +2525,10 @@ public class CasperService {
                 byte[] previous = store.getPosState(LEAK_SERVICE, deltaKey);
                 if (previous != null) {
                     // A retry after a crash between the intent record and the
-                    // amount update. Recover exactly once; see
-                    // recoverLeakRow for why an ambiguous current value is left
-                    // alone rather than guessed.
-                    recoverLeakRow(v, previous, doneKey, store);
+                    // amount update (or anywhere inside the burn/mint swap).
+                    // Recover exactly once; see recoverLeakRow for why an
+                    // ambiguous current value is left alone rather than guessed.
+                    recoverLeakRow(v, previous, doneKey, boundaryBeacon, store);
                     continue;
                 }
                 BigInteger reduced = pre
@@ -2528,24 +2553,46 @@ public class CasperService {
                 // what was taken, so it cannot mint weight the in-order node
                 // never held (seventh-review K7 residual).
                 BigInteger applied = current.subtract(newAmount);
-                // Record the EXACT PRE/REDUCED/APPLIED before touching the
-                // amount, never the absolute pre-value alone. A top-up or a slash
-                // that lands between apply and revert must survive the revert;
-                // adding the applied reduction back preserves both.
+                if (applied.signum() <= 0) {
+                    continue;
+                }
+                // H3: plan the value-real part BEFORE writing anything. The
+                // reduction is clamped to the value the bonds actually hold, so
+                // no weight is removed that the validator could still withdraw
+                // (and no value is minted that the bond did not hold). A row
+                // whose bonded value cannot be resolved is skipped entirely.
+                LeakBondSwap swap = planLeakBondSwap(epoch, boundaryBeacon, v, pubkey, applied,
+                        store);
+                if (swap == null) {
+                    continue; // cannot reduce value safely — do not reduce weight
+                }
+                newAmount = current.subtract(swap.reduction);
+                if (newAmount.signum() < 0) {
+                    newAmount = BigInteger.ZERO;
+                }
+                applied = current.subtract(newAmount);
+                // Record the EXACT PRE/REDUCED/APPLIED (plus the bond swap plan
+                // on the value-real path) before touching any UTXO, bond row or
+                // amount. A top-up or a slash that lands between apply and
+                // revert must survive the revert; adding the applied reduction
+                // back preserves both.
                 store.savePosState(LEAK_SERVICE, deltaKey,
-                        encodeLeakRecord(pre, newAmount, applied));
+                        encodeLeakRecord(pre, newAmount, applied, swap));
+                applyLeakBondSwap(swap, boundaryBeacon, store);
                 store.updateStakeDepositAmount(v.getPubkey(), newAmount.longValue(),
                         v.getBlockHash(), v.getTxHash(), v.getActivatedEpoch());
                 store.savePosState(LEAK_SERVICE, doneKey, new byte[] { 1 });
-                log.info("Inactivity leak: epoch={} reduced stake of {} {} -> {} (applied {})",
-                        epoch, pubkeyHex, current, newAmount, applied);
+                log.info("Inactivity leak: epoch={} reduced stake of {} {} -> {} (applied {}){}",
+                        epoch, pubkeyHex, current, newAmount, applied,
+                        swap.valueReal() ? ", burned " + swap.bondedTotal + " and re-bonded "
+                                + swap.minted : " (no bonded value)");
             }
             store.savePosState(LEAK_SERVICE, appliedKey, new byte[] { 1 });
             store.deletePosState(LEAK_SERVICE, "pending_" + epoch);
             deleteLeakBasis(epoch, boundaryBeacon, store);
             deleteLeakBasis(epoch, basisAnchor, store);
         } catch (Exception e) {
-            log.debug("Inactivity leak application failed for epoch {} beacon {}: {}",
+            log.warn("Inactivity leak application failed for epoch {} beacon {}: {}",
                     epoch, boundaryBeacon.getHashAsString(), e.getMessage());
         }
     }
@@ -3210,13 +3257,44 @@ public class CasperService {
      * Encodes {@code v2:pre:reduced:applied}. The last field is the reduction
      * actually deducted (which can be below the nominal delta when the row was
      * clamped at zero), so a revert credits exactly what was taken.
+     *
+     * <p>With a bond swap (H3) the record becomes
+     * {@code v3:pre:reduced:applied:mintBlock:mintTx:minted:mintActivated:
+     * scriptHex:address:n:bond...}, where every {@code bond} is
+     * {@code blockHex|txHex|index|amount|activatedEpoch}. The full plan is part
+     * of the intent, so a retry after a crash can complete the swap and a revert
+     * can restore the exact original bond rows without re-deriving them.
      */
-    private static byte[] encodeLeakRecord(BigInteger pre, BigInteger reduced, BigInteger applied) {
-        return ("v2:" + pre + ":" + reduced + ":" + applied).getBytes(StandardCharsets.UTF_8);
+    private static byte[] encodeLeakRecord(BigInteger pre, BigInteger reduced, BigInteger applied,
+            LeakBondSwap swap) {
+        if (swap == null || !swap.valueReal()) {
+            return ("v2:" + pre + ":" + reduced + ":" + applied).getBytes(StandardCharsets.UTF_8);
+        }
+        StringBuilder sb = new StringBuilder("v3:");
+        sb.append(pre).append(':').append(reduced).append(':').append(applied).append(':')
+                .append(swap.mintBlockHash).append(':').append(swap.mintTxHash).append(':')
+                .append(swap.minted).append(':').append(swap.mintActivatedEpoch).append(':')
+                .append(swap.mintScriptHex).append(':').append(swap.mintAddress).append(':')
+                .append(swap.burned.size());
+        for (net.bigtai.core.StakeBond bond : swap.burned) {
+            sb.append(':').append(bond.getBlockHash()).append('|').append(bond.getTxHash())
+                    .append('|').append(bond.getOutputIndex()).append('|')
+                    .append(bond.getAmount()).append('|').append(bond.getActivatedEpoch());
+        }
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     /** Decoded {@code v2:pre:reduced:applied}, or null for a legacy delta record. */
     private static BigInteger[] decodeLeakRecord(byte[] raw) {
+        BigInteger[] parsed = parseLeakRecord(raw);
+        if (parsed == null) {
+            return null;
+        }
+        return new BigInteger[] { parsed[0], parsed[1], parsed[2] };
+    }
+
+    /** The pre/reduced/applied fields of a v2 or v3 leak record. */
+    private static BigInteger[] parseLeakRecord(byte[] raw) {
         if (raw == null) {
             return null;
         }
@@ -3226,11 +3304,11 @@ public class CasperService {
         } catch (Exception e) {
             return null;
         }
-        if (!text.startsWith("v2:")) {
+        if (!text.startsWith("v2:") && !text.startsWith("v3:")) {
             return null;
         }
         String[] parts = text.split(":", -1);
-        if (parts.length != 4) {
+        if (parts.length < 4) {
             return null;
         }
         try {
@@ -3242,19 +3320,334 @@ public class CasperService {
     }
 
     /**
-     * Completes a leak row whose intent was recorded but whose amount update may
-     * not have committed. The amount itself is the witness:
+     * Rebuilds the bond swap recorded in a v3 leak record, or null when the
+     * record carries no bond swap ({@code v2}, a legacy delta, or a genesis row
+     * with no bonded value). The mint payee (script/address) is part of the
+     * record so a retry can mint without re-reading the burned outputs.
+     */
+    private static LeakBondSwap decodeLeakSwap(byte[] raw, byte[] pubkey) {
+        if (raw == null) {
+            return null;
+        }
+        String text;
+        try {
+            text = new String(raw, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        }
+        if (!text.startsWith("v3:")) {
+            return null;
+        }
+        String[] parts = text.split(":", -1);
+        if (parts.length < 11) {
+            return null;
+        }
+        try {
+            BigInteger applied = new BigInteger(parts[3]);
+            Sha256Hash mintBlock = Sha256Hash.wrap(Utils.HEX.decode(parts[4]));
+            Sha256Hash mintTx = Sha256Hash.wrap(Utils.HEX.decode(parts[5]));
+            BigInteger minted = new BigInteger(parts[6]);
+            long mintActivated = Long.parseLong(parts[7]);
+            byte[] script = Utils.HEX.decode(parts[8]);
+            String address = parts[9];
+            int count = Integer.parseInt(parts[10]);
+            List<net.bigtai.core.StakeBond> burned = new ArrayList<>();
+            for (int i = 0; i < count && 11 + i < parts.length; i++) {
+                String[] fields = parts[11 + i].split("\\|", -1);
+                if (fields.length < 5) {
+                    return null;
+                }
+                burned.add(new net.bigtai.core.StakeBond(
+                        Sha256Hash.wrap(Utils.HEX.decode(fields[0])),
+                        Sha256Hash.wrap(Utils.HEX.decode(fields[1])),
+                        Long.parseLong(fields[2]),
+                        pubkey,
+                        new BigInteger(fields[3]),
+                        Long.parseLong(fields[4])));
+            }
+            // bondedTotal = minted + the reduction that was applied.
+            return new LeakBondSwap(burned, minted.add(applied), minted, applied,
+                    mintBlock, mintTx, mintActivated, script, address);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * The planned value-real leg of one leak: which bonded outputs are burned,
+     * what replaces them, and the reduction actually applied to the aggregate.
+     * For a row with no bonded value ({@code burned} empty) the plan is a pure
+     * weight reduction, which is value-safe because there is no output the
+     * validator could withdraw.
+     */
+    private static final class LeakBondSwap {
+        final List<net.bigtai.core.StakeBond> burned;
+        final BigInteger bondedTotal;
+        final BigInteger minted;
+        final BigInteger reduction;
+        final Sha256Hash mintBlockHash;
+        final Sha256Hash mintTxHash;
+        final long mintActivatedEpoch;
+        final String mintScriptHex;
+        final String mintAddress;
+
+        LeakBondSwap(List<net.bigtai.core.StakeBond> burned, BigInteger bondedTotal,
+                BigInteger minted, BigInteger reduction, Sha256Hash mintBlockHash,
+                Sha256Hash mintTxHash, long mintActivatedEpoch, byte[] mintScript,
+                String mintAddress) {
+            this.burned = burned;
+            this.bondedTotal = bondedTotal;
+            this.minted = minted;
+            this.reduction = reduction;
+            this.mintBlockHash = mintBlockHash;
+            this.mintTxHash = mintTxHash;
+            this.mintActivatedEpoch = mintActivatedEpoch;
+            this.mintScriptHex = mintScript == null ? "" : Utils.HEX.encode(mintScript);
+            this.mintAddress = mintAddress == null ? "" : mintAddress;
+        }
+
+        boolean valueReal() {
+            return !burned.isEmpty();
+        }
+    }
+
+    /** Deterministic store-level mint tx hash for one (leak epoch, validator). */
+    static Sha256Hash leakMintTxHash(long epoch, byte[] pubkey) {
+        return Sha256Hash.of(("leak-mint:" + epoch + ":" + Utils.HEX.encode(pubkey))
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Plans the value-real leg of a leak for one validator. Returns null when
+     * the validator must NOT be leaked: a row that names a stake block but whose
+     * bonded output cannot be read would otherwise lose weight while keeping its
+     * full withdrawable value (the exact H3 bug).
+     */
+    private LeakBondSwap planLeakBondSwap(long epoch, Block boundaryBeacon, StakeRecord v,
+            byte[] pubkey, BigInteger nominalApplied, BlockStoreInterface store) throws Exception {
+        List<net.bigtai.core.StakeBond> burned = store.getStakeBonds(pubkey);
+        if (burned == null) {
+            burned = new ArrayList<>();
+        }
+        if (burned.isEmpty() && v.getBlockHash() != null) {
+            net.bigtai.core.StakeBond legacy = legacyBond(v, store);
+            if (legacy == null) {
+                log.warn("Inactivity leak: pubkey={} names stake block {} but no bonded output "
+                        + "can be read; refusing a weight-only reduction",
+                        Utils.HEX.encode(pubkey), v.getBlockHash());
+                return null;
+            }
+            burned = new ArrayList<>(List.of(legacy));
+        }
+        if (burned.isEmpty()) {
+            // No bonded value at all (genesis/config seed): nothing is
+            // withdrawable, so reducing the weight creates no value gap.
+            return new LeakBondSwap(new ArrayList<>(), BigInteger.ZERO, BigInteger.ZERO,
+                    nominalApplied, null, null, -1L, null, null);
+        }
+        BigInteger bondedTotal = BigInteger.ZERO;
+        for (net.bigtai.core.StakeBond bond : burned) {
+            bondedTotal = bondedTotal.add(bond.getAmount() == null ? BigInteger.ZERO : bond.getAmount());
+        }
+        // Never take more than the bonds hold: the non-bonded part of the
+        // aggregate (a genesis base) is not withdrawable value.
+        BigInteger reduction = nominalApplied.min(bondedTotal);
+        if (reduction.signum() <= 0) {
+            return null;
+        }
+        String[] payee = leakMintPayee(v, burned, store);
+        if (payee == null) {
+            log.warn("Inactivity leak: no withdrawal credentials/script for pubkey={}; "
+                    + "refusing a value-unsafe leak", Utils.HEX.encode(pubkey));
+            return null;
+        }
+        BigInteger minted = bondedTotal.subtract(reduction);
+        return new LeakBondSwap(burned, bondedTotal, minted, reduction, boundaryBeacon.getHash(),
+                leakMintTxHash(epoch, pubkey), v.getActivatedEpoch(),
+                Utils.HEX.decode(payee[0]), payee[1]);
+    }
+
+    /**
+     * The single bonded output of a pre-C6 row (block set, bond set empty):
+     * the first BIG output of the named STAKE transaction. Null when the block
+     * or the output is not readable.
+     */
+    private static net.bigtai.core.StakeBond legacyBond(StakeRecord v, BlockStoreInterface store)
+            throws Exception {
+        Block block = store.get(v.getBlockHash());
+        if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
+            return null;
+        }
+        // Mirror {@code getStakeBonds}: a bond only exists for a CONFIRMED
+        // container. Burning an unconfirmed deposit's output would destroy value
+        // the active set never counted.
+        net.bigtai.core.BlockEvaluation evaluation = store
+                .getBlockEvaluationsByhashs(block.getHash());
+        if (evaluation == null || !evaluation.isConfirmed()) {
+            return null;
+        }
+        for (Transaction tx : block.getTransactions()) {
+            if (v.getTxHash() != null && !v.getTxHash().equals(tx.getHash())) {
+                continue;
+            }
+            for (int i = 0; i < tx.getOutputs().size(); i++) {
+                net.bigtai.core.TransactionOutput out = tx.getOutput(i);
+                if (out.getValue() != null && out.getValue().isBIG()
+                        && out.getValue().getValue().compareTo(StakeService.MIN_STAKE) >= 0) {
+                    return new net.bigtai.core.StakeBond(block.getHash(), tx.getHash(), i,
+                            v.getPubkey(), out.getValue().getValue(), v.getActivatedEpoch());
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The payee of the replacement bond: the chain-recorded withdrawal
+     * credentials, else the SCRIPT OF THE BURNED BOND OUTPUT itself (which is
+     * what actually controlled the value, and is who could have withdrawn it),
+     * else the validator's own key hash. Never output 0 of the STAKE tx. This
+     * is the same payee rule as the slashing refund (M3): when the aggregate
+     * carries credentials, the whole bonded value is re-bonded to them, so a
+     * top-up deposited to the same recorded owner keeps one owner at the leak.
+     */
+    private String[] leakMintPayee(StakeRecord v, List<net.bigtai.core.StakeBond> burned,
+            BlockStoreInterface store) throws Exception {
+        byte[] credentials = v.getWithdrawalCredentials();
+        if (networkParameters != null && credentials != null && credentials.length > 0) {
+            byte[] ownerHash = credentials.length == 20 ? credentials : Utils.sha256hash160(credentials);
+            net.bigtai.core.Address owner = net.bigtai.core.Address.fromHash160(networkParameters, ownerHash);
+            return new String[] {
+                    Utils.HEX.encode(net.bigtai.script.ScriptBuilder.createOutputScript(owner).getProgram()),
+                    owner.toBase58() };
+        }
+        for (net.bigtai.core.StakeBond bond : burned) {
+            net.bigtai.core.UTXO out = store.getTransactionOutput(bond.getBlockHash(),
+                    bond.getTxHash(), bond.getOutputIndex());
+            if (out != null && out.getScript() != null && out.getScript().getProgram() != null) {
+                return new String[] { Utils.HEX.encode(out.getScript().getProgram()), out.getAddress() };
+            }
+        }
+        if (networkParameters != null && v.getPubkey() != null) {
+            net.bigtai.core.Address owner = net.bigtai.core.Address
+                    .fromHash160(networkParameters, Utils.sha256hash160(v.getPubkey()));
+            return new String[] {
+                    Utils.HEX.encode(net.bigtai.script.ScriptBuilder.createOutputScript(owner).getProgram()),
+                    owner.toBase58() };
+        }
+        return null;
+    }
+
+    /**
+     * Applies (idempotently) the bond swap of one leak: burn every recorded
+     * original outpoint with the C1 {@link Sha256Hash#ZERO_HASH} marker, drop
+     * those bond rows, record the reduced replacement bond and mint its UTXO.
+     * Re-running after a crash converges on the same state.
+     */
+    private static void applyLeakBondSwap(LeakBondSwap swap, Block mintBlock, BlockStoreInterface store)
+            throws Exception {
+        if (swap == null || !swap.valueReal()) {
+            return;
+        }
+        for (net.bigtai.core.StakeBond bond : swap.burned) {
+            store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
+                    bond.getOutputIndex(), true, Sha256Hash.ZERO_HASH);
+        }
+        for (net.bigtai.core.StakeBond bond : swap.burned) {
+            store.deleteStakeBond(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex());
+        }
+        store.saveStakeBond(new net.bigtai.core.StakeBond(swap.mintBlockHash, swap.mintTxHash,
+                LEAK_MINT_OUTPUT_INDEX, swap.burned.get(0).getPubkey(), swap.minted,
+                swap.mintActivatedEpoch));
+        ensureLeakMintUtxo(swap, store);
+        // H12/N4: the ancestry-derived election weight sums the bonds whose
+        // STAKE container is confirmed on the anchor. The replacement's
+        // container is the boundary beacon, so record it as a confirmed bond
+        // position; without this the weight would fall back to the original
+        // (pre-leak) deposit output.
+        long position = mintBlock != null ? chainlengthOfBlock(mintBlock, store) : -1L;
+        if (position >= 0) {
+            StakeService.recordStakeConfirmation(mintBlock, null, position, store);
+        }
+    }
+
+    /** Mints (or resurrects) the replacement bond's store-level UTXO. */
+    private static void ensureLeakMintUtxo(LeakBondSwap swap, BlockStoreInterface store) throws Exception {
+        if (swap.minted == null || swap.minted.signum() <= 0 || swap.mintScriptHex.isEmpty()) {
+            return; // the whole bond was leaked: nothing left to mint
+        }
+        net.bigtai.core.UTXO existing = store.getTransactionOutput(swap.mintBlockHash,
+                swap.mintTxHash, LEAK_MINT_OUTPUT_INDEX);
+        if (existing == null) {
+            net.bigtai.core.UTXO utxo = new net.bigtai.core.UTXO();
+            utxo.setHash(swap.mintTxHash);
+            utxo.setIndex(LEAK_MINT_OUTPUT_INDEX);
+            utxo.setValue(new net.bigtai.core.Coin(swap.minted,
+                    NetworkParameters.BIGT_AI_TOKENID));
+            utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
+            utxo.setScript(new net.bigtai.script.Script(Utils.HEX.decode(swap.mintScriptHex)));
+            utxo.setAddress(swap.mintAddress.isEmpty() ? null : swap.mintAddress);
+            utxo.setCoinbase(true);
+            utxo.setBlockHash(swap.mintBlockHash);
+            // Mirror the slashing-refund mint: the replacement rides the
+            // boundary block's confirmation state (confirmed in production,
+            // because the canonical crossing beacon is a confirmed chain fact).
+            net.bigtai.core.BlockEvaluation evaluation = store
+                    .getBlockEvaluationsByhashs(swap.mintBlockHash);
+            utxo.setConfirmed(evaluation != null && evaluation.isConfirmed());
+            utxo.setSpent(false);
+            store.addUnspentTransactionOutput(List.of(utxo));
+            return;
+        }
+        Sha256Hash spender = existing.getSpenderBlockHash();
+        if (spender == null || Sha256Hash.ZERO_HASH.equals(spender)) {
+            if (existing.isSpent()) {
+                // Cancelled by a previous revert: resurrect it, never pay twice.
+                store.updateTransactionOutputSpent(swap.mintBlockHash, swap.mintTxHash,
+                        LEAK_MINT_OUTPUT_INDEX, false, null);
+            }
+            return;
+        }
+        log.warn("Inactivity leak: replacement mint {}:{} was already spent by {}; "
+                + "leaving it alone", swap.mintBlockHash, swap.mintTxHash, spender);
+    }
+
+    /**
+     * Undoes the bond swap of one leak: cancel the replacement (burn + drop its
+     * bond row) and restore the recorded original bond rows and unspent UTXOs.
+     * Idempotent, so a crash mid-revert converges.
+     */
+    private void revertLeakBondSwap(LeakBondSwap swap, BlockStoreInterface store) throws Exception {
+        if (swap == null || !swap.valueReal()) {
+            return;
+        }
+        store.updateTransactionOutputSpent(swap.mintBlockHash, swap.mintTxHash,
+                LEAK_MINT_OUTPUT_INDEX, true, Sha256Hash.ZERO_HASH);
+        store.deleteStakeBond(swap.mintBlockHash, swap.mintTxHash, LEAK_MINT_OUTPUT_INDEX);
+        for (net.bigtai.core.StakeBond bond : swap.burned) {
+            store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
+                    bond.getOutputIndex(), false, null);
+            store.saveStakeBond(bond);
+        }
+        StakeService.clearStakeConfirmation(swap.mintBlockHash, store);
+    }
+
+    /**
+     * Completes a leak row whose intent was recorded but whose bond swap and/or
+     * amount update may not have committed. The swap is idempotent, so it is
+     * always (re-)applied first; the amount is then the witness:
      * <ul>
      *   <li>{@code reduced} — the update landed; write the done marker.</li>
-     *   <li>{@code pre} — the update did not land; apply it now.</li>
+     *   <li>{@code pre} (or {@code reduced + applied}) — the update did not
+     *       land; apply it now.</li>
      *   <li>anything else — a concurrent top-up/slash made the row ambiguous.
      *       Preserve the current value and do NOT mark it done: the revert then
-     *       skips it instead of adding a delta that may never have been
+     *       skips the credit instead of adding a delta that may never have been
      *       deducted (value conservation beats applying a weight-only leak).</li>
      * </ul>
      */
     private static void recoverLeakRow(StakeRecord v, byte[] previous, String doneKey,
-            BlockStoreInterface store) throws Exception {
+            Block boundaryBeacon, BlockStoreInterface store) throws Exception {
         BigInteger[] record = decodeLeakRecord(previous);
         if (record == null) {
             // Legacy delta-only record: the old build completed its update in
@@ -3263,6 +3656,13 @@ public class CasperService {
         }
         if (store.getPosState(LEAK_SERVICE, doneKey) != null) {
             return;
+        }
+        LeakBondSwap swap = decodeLeakSwap(previous, v.getPubkey());
+        if (swap != null && swap.valueReal()) {
+            // A crash between the burn and the mint left the intent in place.
+            // Complete the swap exactly once (every leg is outpoint-keyed and
+            // idempotent); a partially applied swap must never survive.
+            applyLeakBondSwap(swap, boundaryBeacon, store);
         }
         BigInteger current = v.getAmount();
         if (current.equals(record[1])) {
@@ -3322,35 +3722,82 @@ public class CasperService {
             // whole leak namespace (every other epoch's records stay untouched).
             for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(LEAK_SERVICE, prefix).entrySet()) {
                 String pubkeyHex = e.getKey().substring(prefix.length());
-                byte[] pubkey = Utils.HEX.decode(pubkeyHex);
+                byte[] pubkey;
+                try {
+                    pubkey = Utils.HEX.decode(pubkeyHex);
+                } catch (Exception malformed) {
+                    continue;
+                }
                 BigInteger[] record = decodeLeakRecord(e.getValue());
                 BigInteger applied;
+                boolean landed;
+                String doneKey = "done_" + epoch + "_" + pubkeyHex;
                 if (record != null) {
                     applied = record[2];
-                    if (store.getPosState(LEAK_SERVICE, "done_" + epoch + "_" + pubkeyHex) == null
-                            && !leakUpdateLanded(store, pubkey, record)) {
-                        // The intent was written but the reduction never landed
-                        // (or the row is ambiguous). Do not credit a reduction
-                        // that was not deducted.
-                        store.deletePosState(LEAK_SERVICE, e.getKey());
-                        store.deletePosState(LEAK_SERVICE, "done_" + epoch + "_" + pubkeyHex);
-                        continue;
-                    }
+                    landed = store.getPosState(LEAK_SERVICE, doneKey) != null
+                            || leakUpdateLanded(store, pubkey, record);
                 } else {
                     // Legacy delta-only record: the old build completed its
                     // update in the same call.
-                    applied = new BigInteger(e.getValue());
+                    applied = new BigInteger(new String(e.getValue(), StandardCharsets.UTF_8));
+                    landed = true;
                 }
                 StakeRecord v = store.getStakeDeposit(pubkey);
-                if (v != null) {
-                    // Add the leak back to the CURRENT amount: never overwrite it
-                    // with an absolute value (review K7).
-                    BigInteger restored = v.getAmount().add(applied);
-                    store.updateStakeDepositAmount(pubkey, restored.longValue(),
-                            v.getBlockHash(), v.getTxHash(), v.getActivatedEpoch());
+                LeakBondSwap swap = decodeLeakSwap(e.getValue(), pubkey);
+                if (v == null) {
+                    // Withdrawn: the (already reduced) value has left. Never
+                    // resurrect the original full-value bond for a row that no
+                    // longer exists — that would create value.
+                    log.info("Reorg: leak epoch {} for {} cannot restore a withdrawn bond",
+                            epoch, pubkeyHex);
+                } else if (swap != null && swap.valueReal()
+                        && store.getStakeBondByOutput(swap.mintBlockHash, swap.mintTxHash,
+                                LEAK_MINT_OUTPUT_INDEX) == null) {
+                    // A NEWER leak already replaced this epoch's mint (an
+                    // out-of-order revert; the live unwind path reverts in
+                    // descending chainlength, so this is defensive only).
+                    // Restoring these originals would leave two bond sets for
+                    // one aggregate, i.e. create value. Keep the reduction in
+                    // place — never fail value-unsafe.
+                    log.error("Reorg: leak epoch {} for {} was superseded by a newer leak; "
+                            + "leaving the bonded value untouched", epoch, pubkeyHex);
+                } else {
+                    // H3: restore the bonded value FIRST (idempotent), then
+                    // credit the recorded weight delta exactly once.
+                    revertLeakBondSwap(swap, store);
+                    if (landed) {
+                        String revertKey = "revert_" + epoch + "_" + pubkeyHex;
+                        byte[] pending = store.getPosState(LEAK_SERVICE, revertKey);
+                        BigInteger current = v.getAmount();
+                        BigInteger target = current.add(applied);
+                        if (pending == null) {
+                            // Intent first, then the exact post-credit amount is
+                            // the witness: a retry after a crash between the
+                            // write and the credit applies it, and a retry after
+                            // the credit skips it.
+                            store.savePosState(LEAK_SERVICE, revertKey,
+                                    target.toString().getBytes(StandardCharsets.UTF_8));
+                            store.updateStakeDepositAmount(pubkey, target.longValue(),
+                                    v.getBlockHash(), v.getTxHash(), v.getActivatedEpoch());
+                        } else {
+                            BigInteger expected = new BigInteger(
+                                    new String(pending, StandardCharsets.UTF_8).trim());
+                            if (current.equals(expected)) {
+                                // already credited by the interrupted revert
+                            } else if (current.add(applied).equals(expected)) {
+                                store.updateStakeDepositAmount(pubkey, expected.longValue(),
+                                        v.getBlockHash(), v.getTxHash(), v.getActivatedEpoch());
+                            } else {
+                                log.warn("Reorg: leak revert for {} is ambiguous "
+                                        + "(current {} expected {}); leaving the row alone",
+                                        pubkeyHex, current, expected);
+                            }
+                        }
+                        store.deletePosState(LEAK_SERVICE, revertKey);
+                    }
                 }
                 store.deletePosState(LEAK_SERVICE, e.getKey());
-                store.deletePosState(LEAK_SERVICE, "done_" + epoch + "_" + pubkeyHex);
+                store.deletePosState(LEAK_SERVICE, doneKey);
             }
             store.deletePosState(LEAK_SERVICE, appliedKey);
             store.deletePosState(LEAK_SERVICE, ownerKey);
