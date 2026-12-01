@@ -517,13 +517,30 @@ continuity.
   `resetEquivocationState()` between scenarios. `TwoContextConvergenceIT` is
   still absent, so the two-context convergence claim is unproven. Accepted for
   this release.
-- **K3/K7 residual — the inactivity leak is weight-only.** Under G4 the leak
-  reduces the recorded `stake_deposits.amount` (consensus weight, selection and
-  rewards) but does NOT burn or reduce the bonded UTXO, so a leaked validator
-  still withdraws the original bonded output. The method contract and the
-  review note now say so explicitly. A value-real leak (burn the bonded outputs
-  and mint the reduced value, reorg-aware) is required before G4 is enabled in
-  production; do not treat the leak as an exit-payout reduction until then.
+- **K3/K7 — FIXED (2026-12-02, `fix/l0-residuals-h3`): the inactivity leak is
+  VALUE-REAL and enabled.** A leaked validator's bonded output(s) are burned
+  with the C1 `ZERO_HASH` spender marker and a replacement bond of the REDUCED
+  value is minted at a deterministic store-level outpoint keyed to
+  `(leak epoch, pubkey)` — the slashing-refund mint pattern — to the same
+  chain-recorded withdrawal credentials (the burned bond's output script when
+  the row carries none, never output 0 of the STAKE tx). The replacement is
+  written to `stake_bonds`, announced in the stake-confirmation ledger so the
+  ancestry-derived election weight reads the reduced value, and is the only
+  value the validator can withdraw at exit; the aggregate is reduced by the
+  same delta, so the recorded weight and the bonded value agree. Value
+  conservation: the reduction is clamped to `sum(bonds)` and nothing is minted
+  that the bond did not hold; a genesis/config base in the aggregate is not
+  leaked; a row whose bonded output cannot be read is NOT leaked (reducing
+  weight without reducing value is the bug). The leak record (`v3:...`) carries
+  the full swap plan, so a crash between burn and mint retries idempotently and
+  the revert restores the exact original bond rows/UTXOs and credits the
+  recorded delta exactly once. Leak reverts must arrive in descending epoch
+  order (the live unwind path guarantees it); an out-of-order revert is
+  detected and fails SAFE by leaving the bonded value untouched. Evidence:
+  `ValueRealLeakExitTest`, `LeakRevertRestoresBondTest`,
+  `ValueRealLeakDigestDbTest` (two PostgreSQL stores) and the re-enabled
+  `LeakTopUpSlashTest`/`LeakTopUpSlashDbTest`/`LeakDeferralOrderTest`/
+  `LeakFinalityDeterminismTest`/`PoSTest.testInactivityLeakRestoresFinality`.
   The leak's finality delay is derived from the CANONICAL crossing beacon's
   reward ancestry (`leak/fstate_<epoch>`); the bootstrap seed is read from the
   PERSISTED `casper/ckpt_<epoch>` rows (with `randao/fseed`+`fsep` as a second
@@ -540,8 +557,8 @@ continuity.
   delta records the **applied** reduction (which may be smaller, down to the
   clamped zero), so a revert can never credit more weight than was deducted.
   See the fourth-, fifth-, sixth- and seventh-review sections of
-  `plan/l0-consensus-review-2026-11-29.md`; the gate matrix there is the
-  activation/rollback contract.
+  `plan/l0-consensus-review-2026-11-29.md` and the H3 section of
+  `plan/l0-consensus-review-2026-12-01.md`.
 - **K5 residual — the election hot path is lazy; the vote path reads the chain
   epoch once for K8.** `SlotService.selectionValidators` resolves the ancestry
   anchor only when G2 is configured, so proposer/validation call sites no
@@ -557,15 +574,14 @@ continuity.
   below is therefore a documented operational risk, not a switch: a host
   outage on the 5-validator/2-host mesh halts finality until the topology
   changes.
-- **Inactivity leak disabled (2026-12-01 review H3).** The fresh re-cut does
-  not ship the inactivity leak: it is weight-only, so a leaked validator still
-  exits with its full bond. `CasperService.INACTIVITY_LEAK_ENABLED = false`
-  makes `applyInactivityLeak`/`retryPendingInactivityLeaks` no-ops and stops
-  `PosTransitionService` scheduling leak operations; the `Leak*Test` classes
-  are `@Disabled` with this reason. Re-enable only together with the value-real
-  leak (burn the bonded outputs, mint the reduced value, reorg-aware). See
-  `plan/l0-consensus-review-2026-12-01.md` (H3) for the remaining H3 issues
-  (timer prune, zero-weight votes still counted, node-local finality).
+- **Inactivity leak fixed value-real (2026-12-02, `fix/l0-residuals-h3`).**
+  The leak no longer only rewrites `stake_deposits.amount`: it burns the bonded
+  output(s) and re-bonds the reduced value to the same credentials, so a leaked
+  validator exits with the reduced bond. `CasperService.INACTIVITY_LEAK_ENABLED
+  = true`, `PosTransitionService` schedules leak operations unconditionally, and
+  the `Leak*Test` classes plus `PoSTest.testInactivityLeakRestoresFinality` are
+  enabled. See the K3/K7 entry above and the H3 section of
+  `plan/l0-consensus-review-2026-12-01.md`.
 - **N2 — strict finality stays off on the 5-validator/2-host topology.** The
   default mesh puts eu1/eu4 on s1001 and eu2/eu3/eu5 on s2001; losing s1001
   leaves 3/5 votes, which is below the strict `>2/3` bar. Enabling G1 there

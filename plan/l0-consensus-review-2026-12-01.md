@@ -9,7 +9,7 @@ where an earlier fix turned out incomplete.
 | Decision | Answer |
 |---|---|
 | Rollout | **Fresh reset.** L0 and ORDER are re-cut from genesis; Phases 1–5 may change rules outright. No activation gate or legacy compatibility path is required. Every node must run the same image and start from the same genesis. |
-| Inactivity leak (H3) | **Off.** The leak is weight-only — a leaked validator still withdraws its full bond — so it is disabled (`CasperService.INACTIVITY_LEAK_ENABLED = false`) until it reduces the bonded value itself (value-real leak). The leak test classes are `@Disabled` with this reason. |
+| Inactivity leak (H3) | **On, value-real (2026-12-02).** The leak reduces the bonded value itself: the validator's bonded output(s) are burned and a replacement bond of the reduced value is minted to the same chain-recorded withdrawal credentials, so the recorded weight and the withdrawable value agree. `CasperService.INACTIVITY_LEAK_ENABLED = true`; the leak tests are enabled. See "H3 — value-real inactivity leak" below. |
 | H10 / H11 / K9 (Phase 5) | Design pass recorded in `plan/l0-consensus-review-2026-12-01-phase5-design.md`. No consensus rule is changed by this pass; H11 is a wire-format change and K9 stays an accepted risk until the staging drill. |
 
 ## Status
@@ -19,13 +19,17 @@ disabled). Phase 0 is complete: one failing test per Phase 1 finding, all five
 observed red before any production change. Each Phase 1 finding then gets one
 fix commit that turns its test green.
 
+The H3 value-real leak is the follow-up branch `fix/l0-residuals-h3` from
+`a62851c58` (main after H10/K9); it is the only finding whose fix lands outside
+that chain.
+
 | ID | Severity | Status |
 |---|---|---|
 | C1 burned-output respend | Critical | **fixed** (Phase 1) |
 | C2 prewarm election cache | Critical | **fixed** (Phase 1) |
 | H1 reward voter set anchored on parent | High | **fixed** (Phase 2) |
 | H2 bond release as a chain fact | High | **fixed** (Phase 2) |
-| H3 inactivity leak | High | **disabled** (decision above); value-real leak + prune/zero-weight/chain-finality fixes deferred; stays off until the leak reduces the bond |
+| H3 inactivity leak | High | **fixed** (`fix/l0-residuals-h3`): value-real leak — bonds are burned and the reduced value re-bonded to the same credentials; enabled unconditionally, reorg revert restored bond-exact |
 | H4 fail-closed checkpoint restore | High | **fixed** (Phase 3) |
 | H5 peer anchor adoption | High | **fixed** (Phase 3) |
 | H6 reorg unwind order | High | **fixed** (Phase 2) |
@@ -742,12 +746,14 @@ Phase 4 is complete. Phase 5 is recorded in
   staging drill.
 - **Lower-priority list** — the review text was not supplied; it is recorded as
   unavailable rather than guessed.
-- H3 stays disabled; the value-real leak is deferred and is not implemented
-  here. The 4–5 node Docker drill remains the staging gate.
+- **H3** is FIXED in the follow-up branch `fix/l0-residuals-h3`: the leak is
+  value-real and enabled. See the H3 section below.
 
 
 
-## H3 disable (this commit)
+## H3 disable (historical commit `502bf184f`)
+
+Kept for the record; superseded by the value-real leak below.
 
 - `CasperService.INACTIVITY_LEAK_ENABLED = false`; `applyInactivityLeak` and
   `retryPendingInactivityLeaks` no-op while disabled, and
@@ -756,6 +762,101 @@ Phase 4 is complete. Phase 5 is recorded in
 - `LeakTopUpSlashTest`, `LeakTopUpSlashDbTest`, `LeakDeferralOrderTest`,
   `LeakFinalityDeterminismTest` are `@Disabled` with the decision reason; they
   are re-enabled with the value-real leak.
+
+## H3 — value-real inactivity leak (2026-12-02, `fix/l0-residuals-h3`)
+
+Commit `fix(l0): H3 make the inactivity leak reduce the bonded value` (+ this
+docs commit). Fresh genesis: no activation gate, no legacy fallback, same image
+on every node.
+
+**What changed.** `CasperService.applyInactivityLeak` computes the reduction as
+before (per-epoch basis delta, clamped to the current row) and then, for a
+validator with a bond set:
+
+1. clamps the reduction to the value the bonds actually hold
+   (`min(applied, sum(bonds))`), so the non-bonded part of an aggregate (a
+   genesis/config base) is never leaked and no value is minted that the bond did
+   not hold;
+2. burns every bond output with the C1 `ZERO_HASH` spender marker (the same
+   burn the slashing confiscation writes — never a real block hash) and removes
+   those bond rows by exact outpoint (`BlockStoreInterface.deleteStakeBond`,
+   added for this; never pubkey-scoped, so a later top-up's bond survives);
+3. mints a replacement bond of the reduced value at a deterministic store-level
+   outpoint — `leakMintTxHash(epoch, pubkey)` in the boundary beacon, output 0,
+   the slashing-refund pattern — paying the chain-recorded withdrawal
+   credentials (falling back to the burned bond output's script, then the
+   validator key hash, never output 0 of the STAKE tx);
+4. writes the replacement into `stake_bonds` and announces the boundary beacon
+   in the stake-confirmation ledger, so the ancestry-derived election weight
+   (H12/N4) reads the reduced bond value instead of falling back to the original
+   deposit output;
+5. applies the same delta to the aggregate, so the recorded weight and the
+   bonded value agree at exit. Withdrawal deletes the bond rows and releases the
+   replacement UTXO: the validator can withdraw only the reduced value.
+
+The aggregate keeps its original (earliest-bond) identity: repointing it at the
+beacon mint would make `bondedOutputAmount` unreadable and zero a pre-boundary
+ancestry read. `getStakeBondByOutput(mintBlock, mintTx, 0)` resolves the
+replacement for the spend guard and the release marker.
+
+**Crash safety.** The leak record is written before any burn/mint and now
+carries the full swap plan: `v3:pre:reduced:applied:mintBlock:mintTx:minted:
+mintActivated:scriptHex:address:n:bond...` with each bond as
+`blockHex|txHex|index|amount|activatedEpoch`. A retry after a crash
+(`recoverLeakRow`) re-applies the idempotent legs and completes the amount once;
+`v2` records (weight-only rows) still decode. The revert burns the replacement,
+restores the recorded original bond rows and unspent outputs, deletes the
+mint's confirmation row, and credits the recorded delta exactly once using a
+`revert_<epoch>_<pubkey>` intent whose post-credit amount is the witness.
+
+**Red (before).** With the leak disabled (`INACTIVITY_LEAK_ENABLED = false`)
+and the four `@Disabled` annotations removed:
+
+```
+mvn -B -pl bigt-ai-servercore test \
+  -Dtest='LeakTopUpSlashTest,LeakDeferralOrderTest,LeakFinalityDeterminismTest,LeakTopUpSlashDbTest' \
+  -Dsurefire.failIfNoSpecifiedTests=false
+Tests run: 19, Failures: 14, Errors: 1, Skipped: 0
+```
+
+plus the two new tests:
+
+```
+mvn -B -pl bigt-ai-servercore test -Dtest='ValueRealLeakExitTest,LeakRevertRestoresBondTest'
+Tests run: 7, Failures: 4   # "the leak must reduce the recorded stake weight" ... false
+```
+
+**Green (after).** Same hammer:
+
+```
+LeakTopUpSlashTest 10, LeakDeferralOrderTest 4, LeakFinalityDeterminismTest 3,
+LeakTopUpSlashDbTest 2, ValueRealLeakExitTest 3, LeakRevertRestoresBondTest 4,
+ValueRealLeakDigestDbTest 1  ->  Tests run: 27, Failures: 0, Errors: 0, Skipped: 0
+```
+
+`ValueRealLeakExitTest` proves the leaked validator's bond set / exit UTXO
+equal the reduced amount, an un-leaked validator is untouched, and
+`burned - minted == weight removed`. `LeakRevertRestoresBondTest` proves the
+revert restores the original outpoints/amounts/UTXOs and stake, that a second
+revert is a no-op, that a crash between burn and mint retries without
+double-applying, and that a later top-up/slash survives.
+`ValueRealLeakDigestDbTest` applies the same leak on two PostgreSQL stores and
+asserts identical stake/bond/UTXO/leak rows and an identical pre-leak state
+after the revert. `PoSTest.testInactivityLeakRestoresFinality` is re-enabled
+(its validators have no bonded output, so the leak is the weight-only leg there
+by construction).
+
+**Residual risks.**
+
+- Leak reverts must be applied in DESCENDING epoch order, which the unwind path
+  guarantees (`PosTransitionService.applyUnconfirmed` orders by descending
+  chainlength and reverts the leak before the transitions of the same batch).
+  An out-of-order revert of an older leak while a newer one is applied is
+  detected (the epoch's mint is no longer the live bond) and fails SAFE: it
+  leaves the bonded value untouched instead of restoring a second bond set.
+- A withdrawal already released cannot be un-released (unchanged design), so a
+  leak revert after a withdrawal leaves the reduced value withdrawn.
+- The two-store digest test needs PostgreSQL, as every DB test here does.
 
 ## Verification (this commit)
 
@@ -775,14 +876,14 @@ helper/check-layer-deps.sh             # OK
 grep -r "import net\.bigtai\.l1\." bigt-ai-servercore/src/main layer0-server/src/main  # none
 ```
 
-Delivered: C1, C2, H1, H2, H4, H5, H6, H7, H8, H9, H12, M1–M9 (H3 disabled by
-decision; H10/H11/K9 documented in the Phase 5 design note). Every C/H/M fix
-has a red-before-green test, one commit per finding, and evidence above.
+Delivered: C1, C2, H1, H2, H4, H5, H6, H7, H8, H9, H12, M1–M9 (H10/H11/K9
+documented in the Phase 5 design note; H3 was disabled in this branch and is
+fixed value-real in `fix/l0-residuals-h3`). Every C/H/M fix has a
+red-before-green test, one commit per finding, and evidence above.
 
 Still required before a genesis deployment (not code-merge gates):
 
 - the 4–5 node Docker staging drill (no Docker daemon in this workspace);
 - H10 bootstrap-window implementation and the induced-finality-stall drill;
 - H11 commit–reveal RANDAO (wire-format change);
-- K9 hybrid fork-choice gate (accepted risk until the drill);
-- the value-real inactivity leak before H3 is re-enabled.
+- K9 hybrid fork-choice gate (accepted risk until the drill).
