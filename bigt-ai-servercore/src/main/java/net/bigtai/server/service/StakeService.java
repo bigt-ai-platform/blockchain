@@ -1102,6 +1102,72 @@ public class StakeService {
      * (b) the validator still has a stake record (a processed withdrawal deletes
      * it, which is what frees the bond).
      */
+    /**
+     * H2 (2026-12-01 review): the per-outpoint release marker written when the
+     * deterministic release tranche deletes the bond. Keyed by outpoint so the
+     * guard can still answer "released? at which chain epoch?" after the stake
+     * row and bond rows are gone.
+     */
+    private static final String BOND_RELEASE_PREFIX = "bondrel_";
+
+    /** pos_state key naming one released bonded outpoint. */
+    private static String bondReleaseKey(Sha256Hash blockHash, Sha256Hash txHash, long index) {
+        return BOND_RELEASE_PREFIX + blockHash + "_" + txHash + "_" + index;
+    }
+
+    /**
+     * The chain epoch at which {@code (blockHash, txHash, index)} became
+     * releasable, or {@code -1} when it is not scheduled for release.
+     *
+     * <p>Sources are chain facts: the deterministic release marker written
+     * before the release deletes anything, otherwise the stake row's
+     * {@code withdrawableEpoch} (derived at confirmation from the confirming
+     * beacon's chain epoch). Never the local tip or remove-on-release state.
+     */
+    public static long bondReleaseEpoch(Sha256Hash blockHash, Sha256Hash txHash, long index,
+            BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
+        byte[] marker = store.getPosState(WITHDRAW_SERVICE, bondReleaseKey(blockHash, txHash, index));
+        if (marker != null) {
+            try {
+                return Long.parseLong(new String(marker, java.nio.charset.StandardCharsets.UTF_8).trim());
+            } catch (NumberFormatException e) {
+                // fall through to the live row
+            }
+        }
+        net.bigtai.core.StakeBond bond = store.getStakeBondByOutput(blockHash, txHash, index);
+        StakeRecord owner = bond != null
+                ? store.getStakeDeposit(bond.getPubkey())
+                : store.getStakeDepositByOutput(blockHash, txHash);
+        if (owner != null && owner.getWithdrawableEpoch() >= 0) {
+            return owner.getWithdrawableEpoch();
+        }
+        return -1L;
+    }
+
+    /**
+     * H2: bond guard evaluated at the SPENDING block's chain epoch.
+     *
+     * <p>A bond is releasable only at or after its chain-derived release epoch.
+     * Evaluating against "is the row still in this node's table" lets the same
+     * spend be valid on a node whose tip is behind the release and invalid on a
+     * node whose tip is past it. The verdict here is a function of the spending
+     * block's position and the chain facts, so both nodes agree.
+     *
+     * @param spendingChainEpoch the spending block's own chain epoch
+     *                           ({@link #evaluationEpoch}); {@code < 0} means
+     *                           unknown (mempool admission) and falls back to
+     *                           the latest-tip guard.
+     */
+    public static boolean isGuardedBondOutputAtPosition(Sha256Hash blockHash, Sha256Hash txHash, long index,
+            BlockStoreInterface store, long slotsPerEpoch, long spendingChainEpoch)
+            throws net.bigtai.exception.BlockStoreException {
+        long releaseEpoch = bondReleaseEpoch(blockHash, txHash, index, store);
+        if (releaseEpoch >= 0 && spendingChainEpoch >= 0) {
+            return spendingChainEpoch < releaseEpoch;
+        }
+        return isGuardedBondOutput(blockHash, txHash, index, store, slotsPerEpoch);
+    }
+
     public static boolean isGuardedBondOutput(Sha256Hash blockHash, Sha256Hash txHash, long index,
             BlockStoreInterface store, long slotsPerEpoch) throws net.bigtai.exception.BlockStoreException {
         net.bigtai.core.StakeBond bond = store.getStakeBondByOutput(blockHash, txHash, index);
@@ -3388,6 +3454,14 @@ public class StakeService {
             if (released >= cap) {
                 break;
             }
+            // H2: record the chain epoch at which every bonded outpoint became
+            // releasable BEFORE deleting it. The spend guard must be able to
+            // answer "was it released at the spending block's height?" after
+            // the row is gone, otherwise a spend below the release height is
+            // accepted on a node whose tip is past it. The epoch is the
+            // record's withdrawable epoch (a confirmation-time chain fact), not
+            // the tranche in which this node happened to process the backlog.
+            recordBondRelease(stake, stake.getWithdrawableEpoch(), store);
             // The bonded output is freed: deleting the record makes it
             // spendable again (the bond spend check no longer sees it).
             ValidatorPubkeyStore.remember(stake.getPubkey(), store);
@@ -3442,6 +3516,42 @@ public class StakeService {
     }
 
     /**
+     * H2: persist the release epoch of every bonded outpoint of {@code stake}.
+     * Idempotent (the epoch is the deterministic tranche), and written before
+     * any delete, so a crash leaves the marker (delayed deletes only).
+     */
+    private static void recordBondRelease(StakeRecord stake, long epoch, BlockStoreInterface store) {
+        if (stake == null || stake.getPubkey() == null) {
+            return;
+        }
+        byte[] value = Long.toString(epoch).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        try {
+            List<net.bigtai.core.StakeBond> bonds = store.getStakeBonds(stake.getPubkey());
+            if (bonds != null) {
+                for (net.bigtai.core.StakeBond bond : bonds) {
+                    if (bond == null || bond.getBlockHash() == null || bond.getTxHash() == null) {
+                        continue;
+                    }
+                    store.savePosState(WITHDRAW_SERVICE,
+                            bondReleaseKey(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex()),
+                            value);
+                }
+            }
+            // Legacy/genesis rows have no bond set: the guard resolves their
+            // deposit at output 0 of the identity block.
+            if (stake.getBlockHash() != null && stake.getTxHash() != null) {
+                store.savePosState(WITHDRAW_SERVICE,
+                        bondReleaseKey(stake.getBlockHash(), stake.getTxHash(), 0), value);
+            }
+        } catch (Exception e) {
+            // The marker is an optimisation of a chain fact, not the fact
+            // itself: a failure only means the guard falls back to the row.
+            log.warn("Could not record bond release marker for pubkey={}: {}",
+                    Utils.HEX.encode(stake.getPubkey()), e.getMessage());
+        }
+    }
+
+    /**
      * Drives the per-epoch release queue on the LIVE confirm path.
      *
      * <p>The release epoch must not be the node's local finality height: two
@@ -3459,7 +3569,8 @@ public class StakeService {
      * mid-epoch replays that epoch idempotently instead of skipping it.
      *
      * @param safeEpoch the highest epoch this node may release (the minimum of
-     *                  the confirming beacon's chain epoch and local finality)
+     *                  the confirming beacon's chain epoch and the finality
+     *                  derived from that beacon's own ancestry — H2)
      */
     public void processWithdrawalsThrough(long safeEpoch, BlockStoreInterface store) throws Exception {
         if (safeEpoch < 0) {

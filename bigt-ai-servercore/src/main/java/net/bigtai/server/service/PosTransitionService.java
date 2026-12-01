@@ -247,11 +247,14 @@ public final class PosTransitionService {
      * released on any node. It is wired here on the confirm path.
      *
      * <p>
-     * Bounded by the FINALIZED epoch: a withdrawal deletes the stake row and its
-     * bonds, which an unwind cannot restore. Releasing only at or below finality
-     * means no reachable reorg can undo the deposit block, so the deletion stays
-     * consistent with every branch a node can still adopt. No finalized
-     * checkpoint means no release this batch — the failure mode is a delayed
+     * Bounded by the FINALIZED epoch derived from the CONFIRMING BEACON'S
+     * ancestry (H2): a withdrawal deletes the stake row and its bonds, which an
+     * unwind cannot restore. Releasing only at or below that finality means no
+     * reachable reorg can undo the deposit block, so the deletion stays
+     * consistent with every branch a node can still adopt. The bound is a
+     * function of the beacon, not this node's counted finality, so two nodes
+     * confirming the same beacon release the same tranches. No ancestry-final
+     * epoch means no release this batch — the failure mode is a delayed
      * withdrawal, never an unrevertible one.
      */
     private static void applyWithdrawals(StakeService stakeService, long chainEpoch, long withdrawalEpochLimit,

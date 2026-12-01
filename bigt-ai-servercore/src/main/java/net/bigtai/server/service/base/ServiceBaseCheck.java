@@ -383,9 +383,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					// (a function of the referenced outpoint, identical on every
 					// node that can validate this spend), so pre-activation outputs
 					// keep the legacy rule on replay.
-					if (net.bigtai.server.service.StakeService.isGuardedBondOutput(
+					// H2: the guard is evaluated at THIS block's chain position,
+					// never against the node's current stake table/tip. A bond
+					// released at a later height is still guarded here.
+					if (net.bigtai.server.service.StakeService.isGuardedBondOutputAtPosition(
 							in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(), inIndex, store,
-							networkParameters.getSlotsPerEpoch())) {
+							networkParameters.getSlotsPerEpoch(),
+							net.bigtai.server.service.StakeService.evaluationEpoch(block, store,
+									networkParameters.getSlotsPerEpoch()))) {
 						throw new InvalidTransactionException(
 								"Cannot spend a bonded stake output: " + bondKey + ":" + inIndex);
 					}

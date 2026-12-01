@@ -24,7 +24,7 @@ fix commit that turns its test green.
 | C1 burned-output respend | Critical | **fixed** (Phase 1) |
 | C2 prewarm election cache | Critical | **fixed** (Phase 1) |
 | H1 reward voter set anchored on parent | High | **fixed** (Phase 2) |
-| H2 bond release as a chain fact | High | open — Phase 2 |
+| H2 bond release as a chain fact | High | **fixed** (Phase 2) |
 | H3 inactivity leak | High | **disabled** (decision above); value-real leak + prune/zero-weight/chain-finality fixes deferred to Phase 4 |
 | H4 fail-closed checkpoint restore | High | open — Phase 3 |
 | H5 peer anchor adoption | High | open — Phase 3 |
@@ -237,6 +237,40 @@ confirmed-tip read rather than the parent it actually builds on.
   (`a node one beacon ahead must compute the SAME reward voter set`).
 - Green: both tests pass, and the full servercore suite is
   `438 tests, 0 failures, 19 skipped`.
+
+### H2 — bond release is evaluated at the spending block's height
+
+Two node-local reads decided a chain question:
+
+- **Release bound.** `ServiceVerifyReward.finalizedChainEpoch` read
+  `CasperService.getLastFinalizedCheckpoint(store)` — this node's counted
+  finality. Two nodes confirming the same beacon released different tranches.
+  It is now `SlotService.finalizedEpochNearChainEpoch(newChainlengthBlock, …)`:
+  finality derived from the confirming beacon's own embedded attestations (the
+  same bound used to close the bootstrap window). No local `ckpt_`/`fseed` row
+  is read. A missing ancestry-final epoch means no release this batch (delayed,
+  never unrevertible).
+- **Spend guard.** `StakeService.isGuardedBondOutput` answered "is the stake row
+  in this node's table". A node whose tip had passed the release had deleted the
+  row, so the same spend below the release height validated differently. The
+  guard now takes the spending block's chain epoch
+  (`StakeService.evaluationEpoch`) and compares it with the chain-derived
+  release epoch: the deterministic tranche writes a per-outpoint
+  `withdraw/bondrel_<block>_<tx>_<index>` marker (the row's
+  `withdrawableEpoch`, a confirmation-time chain fact) before deleting anything.
+  `ServiceBaseCheck` uses `isGuardedBondOutputAtPosition`; mempool admission
+  keeps the node-local form (not consensus).
+
+- Red (`BondReleaseFinalityHeightDbTest`, PostgreSQL, before the position-aware
+  guard): `Tests run: 1, Failures: 1` —
+  `at its own release height the chain verdict is releasable … expected: <false>
+  but was: <true>`. The old guard kept the bond locked while the row was
+  present.
+- Green: both directions pass — a release valid at its own height but not at the
+  tip is accepted, and a release valid at the tip but above the spending height
+  is still refused. Full servercore suite `439 tests, 0 failures, 19 skipped`;
+  layer0 `PoSTest` (59), `ConsensusPhase0HarnessIT` (26), `BridgeServiceTest`
+  (20) and the consensus/finality set green.
 
 ## Remaining (not started)
 

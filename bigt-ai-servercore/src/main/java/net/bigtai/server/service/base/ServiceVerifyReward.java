@@ -106,24 +106,35 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	}
 
 	/**
-	 * The last FINALIZED chain epoch, or {@code -1} when finality is unknown.
-	 *
-	 * <p>
-	 * Bond release deletes stake rows and bonds, which no unwind restores, so it
-	 * is bounded by finality: the reorg guard already refuses to move below it,
-	 * which makes the deletion safe on every branch the node can adopt.
+	 * How far below the confirming beacon's chain epoch finality may sit while
+	 * still bounding a release. Matches the embedded-attestation lookback: an
+	 * older finalized epoch is not derivable from the beacon's own ancestry.
 	 */
-	private long finalizedChainEpoch(BlockStoreInterface store) {
-		if (casperServiceProvider == null) {
+	private static final long WITHDRAWAL_FINALITY_LAG_EPOCHS =
+			net.bigtai.server.service.CasperService.ATTESTATION_LOOKBACK_EPOCHS;
+
+	/**
+	 * H2 (2026-12-01 review): the finalized chain epoch ON THE CONFIRMING
+	 * BEACON'S ANCESTRY, or {@code -1} when it is not a chain fact yet.
+	 *
+	 * <p>Bond release deletes stake rows and bonds, which no unwind restores, so
+	 * it is bounded by finality. The old bound was
+	 * {@code getLastFinalizedCheckpoint(store)} — THIS node's counted finality.
+	 * Two nodes confirming the same beacon with different local vote views then
+	 * released at different heights (one withheld a release the other made, so
+	 * the same spend validated differently). The ancestry-derived epoch is a
+	 * function of the beacon alone; no local checkpoint row is read.
+	 */
+	private long finalizedChainEpoch(BlockStoreInterface store, Block confirmingBeacon) {
+		if (confirmingBeacon == null || store == null) {
 			return -1L;
 		}
 		try {
-			net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
-			if (casper == null) {
-				return -1L;
-			}
-			net.bigtai.server.service.CasperService.Checkpoint fin = casper.getLastFinalizedCheckpoint(store);
-			return fin == null ? -1L : fin.getEpoch();
+			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+			long chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(
+					confirmingBeacon, store, slotsPerEpoch);
+			return net.bigtai.server.service.SlotService.finalizedEpochNearChainEpoch(
+					confirmingBeacon, store, slotsPerEpoch, chainEpoch, WITHDRAWAL_FINALITY_LAG_EPOCHS);
 		} catch (Exception e) {
 			return -1L;
 		}
@@ -641,7 +652,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeServiceOrNull(),
 					casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null,
 					allApprovedNewBlocks, chainlength / networkParameters.getSlotsPerEpoch(),
-					networkParameters.getSlotsPerEpoch(), finalizedChainEpoch(store), newChainlengthBlock, store);
+					networkParameters.getSlotsPerEpoch(),
+					finalizedChainEpoch(store, newChainlengthBlock), newChainlengthBlock, store);
 		} finally {
 			endSettlement();
 			clearSettlementReferences(newChainlengthBlock.getHash());
