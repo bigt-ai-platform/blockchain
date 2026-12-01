@@ -14,21 +14,22 @@ where an earlier fix turned out incomplete.
 
 ## Status
 
-Phase 0 (failing tests) has not started. Status below records the decision
-work only; each C/H/M finding gets one commit with a red-before-green test and
-its evidence recorded here.
+Branch `fix/consensus-review-2026-12-01` from `502bf184f` (main, leak
+disabled). Phase 0 is complete: one failing test per Phase 1 finding, all five
+observed red before any production change. Each Phase 1 finding then gets one
+fix commit that turns its test green.
 
 | ID | Severity | Status |
 |---|---|---|
-| C1 burned-output respend | Critical | open — Phase 1 |
-| C2 prewarm election cache | Critical | open — Phase 1 |
+| C1 burned-output respend | Critical | Phase 0 red — Phase 1 |
+| C2 prewarm election cache | Critical | Phase 0 red — Phase 1 |
 | H1 reward voter set anchored on parent | High | open — Phase 2 |
 | H2 bond release as a chain fact | High | open — Phase 2 |
 | H3 inactivity leak | High | **disabled** (decision above); value-real leak + prune/zero-weight/chain-finality fixes deferred to Phase 4 |
 | H4 fail-closed checkpoint restore | High | open — Phase 3 |
 | H5 peer anchor adoption | High | open — Phase 3 |
 | H6 reorg unwind order | High | open — Phase 2 |
-| H7 parked-source rule per-node flag | High | open — Phase 1 |
+| H7 parked-source rule per-node flag | High | Phase 0 red — Phase 1 |
 | H8 chain-lock ownership/watchdog | High | open — Phase 3 |
 | H9 finality/reorg shared lock | High | open — Phase 3 |
 | H10 bootstrap window opens on finality lag | High | design — Phase 5 |
@@ -40,10 +41,33 @@ its evidence recorded here.
 | M4 admin stake endpoints | Medium | open — Phase 4 |
 | M5 failed transition retry is not durable | Medium | open — Phase 4 |
 | M6 empty accepted set stalls the beacon | Medium | open — Phase 3 |
-| M7 fail-open spent/finality guards | Medium | open — Phase 1 |
+| M7 fail-open spent/finality guards | Medium | Phase 0 red — Phase 1 |
 | M8 slashing evidence seed fallback | Medium | open — Phase 2 |
-| M9 genesis fallback ignores branch slash/exit | Medium | open — Phase 1 |
+| M9 genesis fallback ignores branch slash/exit | Medium | Phase 0 red — Phase 1 |
 | Lower-priority list | Low | open — Phase 5 |
+
+## Phase 0 — failing tests (commit `test(l0): phase-0 ...`)
+
+Command (servercore; the `*IT` name is run explicitly because surefire's
+default includes are `*Test`):
+
+```bash
+mvn -B -pl bigt-ai-servercore test \
+  -Dtest='BurnedOutputRespendTest,SpentCheckFailsClosedTest,GenesisFallbackBranchSlashExitTest,ParkedSourceTwoStoreDbTest,PrewarmElectionBypassIT' \
+  -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+Observed: `Tests run: 7, Failures: 5` — exactly the five Phase 1 findings
+(two H7 tests: one red, one green-by-design control).
+
+| ID | Test | Red evidence (before any production change) |
+|---|---|---|
+| C1 | `BurnedOutputRespendTest.aBurnedOutputCanNeverBeSpentAgain` | `verdict -10` (`NoConflict`): a bond burned with `spenderBlockHash = ZERO_HASH` is accepted as spendable because no block exists for the marker. |
+| C2 | `PrewarmElectionBypassIT.anUnelectedSignerIsRejectedWhateverOrderBlocksArriveIn` (real PostgreSQL) | `PROPOSER_SIG_CACHE` contains the beacon after `prewarmBeaconCrypto` ran with the reward parent absent: a positive verdict from the empty election set is cached and reused. |
+| H7 | `ParkedSourceTwoStoreDbTest.anUnconfirmedSourceIsRefusedOnBothStoresWhateverTheSolidFlagSays` (two PostgreSQL stores) | `X=1 (refused), Y=-10 (allowed)` for the SAME child spend: the rule reads the mutable `solid` flag (X parked it, Y did not), not whether the creating block is confirmed on the branch. |
+| M7 | `SpentCheckFailsClosedTest.aStoreErrorDuringTheSpentCheckIsAConflictNotAPermit` | `hasSpentInputs` returns `false` when `getOutputSpentStatus` throws. |
+| M7 | `SpentCheckFailsClosedTest.aFinalityGuardErrorDefersTheReorgInsteadOfProceeding` | status `ADOPTED` when `getLastFinalizedCheckpoint` throws: an unreadable finality guard proceeds. |
+| M9 | `GenesisFallbackBranchSlashExitTest.aSeedSlashedOnTheAnchorBranchCannotAuthenticateABootstrapBeacon` | returns `true`: a genesis seed slashed by a beacon ON the anchor branch still authenticates a bootstrap beacon. |
 
 ## H3 disable (this commit)
 
