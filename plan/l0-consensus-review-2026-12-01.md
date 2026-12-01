@@ -28,7 +28,7 @@ fix commit that turns its test green.
 | H3 inactivity leak | High | **disabled** (decision above); value-real leak + prune/zero-weight/chain-finality fixes deferred to Phase 4 |
 | H4 fail-closed checkpoint restore | High | open — Phase 3 |
 | H5 peer anchor adoption | High | open — Phase 3 |
-| H6 reorg unwind order | High | open — Phase 2 |
+| H6 reorg unwind order | High | **fixed** (Phase 2) |
 | H7 parked-source rule per-node flag | High | **fixed** (Phase 1) |
 | H8 chain-lock ownership/watchdog | High | open — Phase 3 |
 | H9 finality/reorg shared lock | High | open — Phase 3 |
@@ -271,6 +271,30 @@ Two node-local reads decided a chain question:
   is still refused. Full servercore suite `439 tests, 0 failures, 19 skipped`;
   layer0 `PoSTest` (59), `ConsensusPhase0HarnessIT` (26), `BridgeServiceTest`
   (20) and the consensus/finality set green.
+
+### H6 — every chain is unwound highest-first
+
+`ServiceBaseConfirmation.unconfirmBlocksSorted` sorted the unwind set
+**ascending** by DAG height, and `ServiceVerifyReward.handleNewBestChainInternal`
+only used a descending order on the ORDER chain (L0 sorted ascending). A parent
+could therefore be unwound before its child: the child's revert then ran after
+the outputs/state it depends on had been released, and side/batch chains were
+interleaved by insertion order.
+
+- `unconfirmBlocksSorted` sorts descending by height, hash tie-break.
+- `ServiceVerifyReward` sorts `oldBlocks` descending on every chain (the
+  ORDER-only special case is gone).
+- `PosTransitionService.applyUnconfirmed` already unwinds its transition set in
+  descending chainlength order; it now receives the same descending set.
+
+- Red (`L0ReorgUnwindOrderTest`, observing `unconfirmBlocksSorted`'s actual
+  call order): `Tests run: 2, Failures: 2` — a parent/child pair came out
+  parent-first, and two interleaved forks produced `1 -> 1 -> 2 -> 2` (the walk
+  goes back up the DAG).
+- Green: child-before-parent for both forks, never ascending.
+  Full servercore `441 tests, 0 failures, 19 skipped`; layer0 `PoSTest` (59),
+  `SyncForkTest` (9), `ConsensusPhase0HarnessIT` (26), `BridgeServiceTest` (20)
+  and the consensus/finality set green.
 
 ## Remaining (not started)
 

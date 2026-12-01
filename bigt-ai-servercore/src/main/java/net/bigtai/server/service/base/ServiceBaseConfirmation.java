@@ -2672,7 +2672,13 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 		traversedConfirms = new HashSet<>();
 		ArrayList<BlockWrap> arrayList = new ArrayList<>(blocks);
-		arrayList.sort(Comparator.comparingLong((BlockWrap w) -> w.getBlock().getHeight()) );
+		// H6 (2026-12-01 review): unwind HIGHEST-FIRST on EVERY chain. An
+		// ascending sort unwound a parent before its child, so the child's
+		// revert ran after the state/outputs it depends on had already been
+		// freed. The tie-break keeps equal-height siblings deterministic.
+		arrayList.sort(Comparator
+				.comparingLong((BlockWrap w) -> w.getBlock().getHeight()).reversed()
+				.thenComparing(w -> w.getBlock().getHash().toString()));
 		// L1 owns several feature confirmations (order matching, prediction
 		// execution) in one beacon unwind. If one of them cannot complete, the
 		// whole unwind must roll back: a half-cleared spend or an advanced

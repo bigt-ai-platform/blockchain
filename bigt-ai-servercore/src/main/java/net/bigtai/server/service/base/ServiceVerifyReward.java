@@ -1422,15 +1422,15 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			}
 		}
 		// Disconnect each block in the previous best chain that is no
-		// longer in the new best chain. On an ORDER chain unwind from the
-		// newest beacon first: a later order settlement is undone before the
-		// funding transfer it depends on. (The persisted settlement set also
-		// makes each beacon's rollback independent of that order.)
-		if (networkParameters.orderSettlementChain()) {
-			oldBlocks.sort(Comparator.comparingLong((Block w) -> w.getHeight()).reversed());
-		} else {
-			oldBlocks.sort(Comparator.comparingLong((Block w) -> w.getHeight()));
-		}
+		// longer in the new best chain. H6 (2026-12-01 review): unwind
+		// HIGHEST-FIRST on EVERY chain, L0 included — not only on the ORDER
+		// chain. An ascending L0 walk undid a parent before its child, so the
+		// child's rollback ran against state the parent had already released.
+		// The same rule covers side/batch chains: the DAG height order is the
+		// dependency order regardless of which chain a block carries.
+		oldBlocks.sort(Comparator
+				.comparingLong((Block w) -> w.getHeight()).reversed()
+				.thenComparing(w -> w.getHash().toString()));
 		fireReconnectHook("unwind-start");
 		for (Block oldBlock : oldBlocks) {
 			// Sanity check:
