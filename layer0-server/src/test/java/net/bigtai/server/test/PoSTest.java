@@ -1834,6 +1834,7 @@ public class PoSTest extends AbstractIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("H3 (2026-12-01 decision): the inactivity leak is disabled until it reduces the bonded value; re-enable with the value-real leak")
     public void testInactivityLeakRestoresFinality() throws Exception {
         // K3/K7: the leak is now behind the never-default G4 activation gate.
         // REAL inactivity leak: when finality is stalled past the threshold,
