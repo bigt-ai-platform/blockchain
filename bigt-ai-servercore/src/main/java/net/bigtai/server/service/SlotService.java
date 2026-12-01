@@ -360,6 +360,16 @@ public class SlotService {
         return parent != null ? parent : block;
     }
 
+    /**
+     * C2: the STORED reward parent of {@code block}, or {@code null} when it is
+     * not local yet. An out-of-order beacon must defer on this answer instead of
+     * being verified against an election set that cannot be derived from a
+     * parent this node does not have.
+     */
+    public static Block storedRewardParent(Block block, BlockStoreInterface store) {
+        return rewardParent(block, store);
+    }
+
     private static Block rewardParent(Block block, BlockStoreInterface store) {        if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
             return null;
         }

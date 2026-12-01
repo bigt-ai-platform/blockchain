@@ -151,6 +151,20 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	private static boolean cachedCheck(java.util.Map<Sha256Hash, Boolean> cache, Sha256Hash hash,
 			java.util.function.BooleanSupplier verify) {
+		return cachedCheck(cache, hash, verify, () -> true);
+	}
+
+	/**
+	 * C2: {@code cachePositive} decides whether a POSITIVE result is stable
+	 * enough to memoize. A beacon verdict computed from a missing reward parent
+	 * or an EMPTY election set is not: the parent (and with it the election set)
+	 * can arrive later, and a cached "valid" would then bypass the elected-
+	 * proposer check forever. Negatives are never cached (they can still be
+	 * transient while local state replays).
+	 */
+	private static boolean cachedCheck(java.util.Map<Sha256Hash, Boolean> cache, Sha256Hash hash,
+			java.util.function.BooleanSupplier verify,
+			java.util.function.BooleanSupplier cachePositive) {
 		Boolean cached = cache.get(hash);
 		if (cached != null) {
 			return cached;
@@ -167,10 +181,34 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// chainlength 0 with "checkSolidity is failed: Invalid" on a block the
 		// mesh had long confirmed. Re-running the check is the correct
 		// behaviour; the prewarm still gets its full win from cached positives.
-		if (ok) {
+		if (ok && cachePositive.getAsBoolean()) {
 			cache.put(hash, ok);
 		}
 		return ok;
+	}
+
+	/**
+	 * C2: true when the beacon's elected-proposer decision is a chain fact right
+	 * now: its reward parent is stored and the ancestry-derived election set is
+	 * non-empty. Only such a verdict may be cached.
+	 */
+	private boolean electionDecidable(Block block, BlockStoreInterface store) {
+		if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+			return true;
+		}
+		if (net.bigtai.server.service.SlotService.storedRewardParent(block, store) == null) {
+			return false;
+		}
+		try {
+			net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.of(block);
+			if (sd == null) {
+				return false;
+			}
+			long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
+			return !validatorsForEpoch(laggedEpoch, sd.getSlot(), block, store).isEmpty();
+		} catch (Exception e) {
+			return false;
+		}
 	}
 
 	// Bounded daemon pool for PARALLEL beacon-crypto pre-verification during
@@ -240,20 +278,26 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						return; // all workers busy: serial path handles it
 					}
 					try {
+						// C2: an out-of-order beacon (parent not stored yet) has no
+						// chain-derived election set. Do not run the pre-check and,
+						// above all, do not cache a verdict computed from it.
+						if (net.bigtai.server.service.SlotService.storedRewardParent(b, s) == null) {
+							return;
+						}
 						cachedCheck(PROPOSER_SIG_CACHE, b.getHash(), () -> {
 							try {
 								return verifyProposerSignature(b, s);
 							} catch (Exception e) {
 								return false;
 							}
-						});
+						}, () -> electionDecidable(b, s));
 						cachedCheck(SLOTDATA_CACHE, b.getHash(), () -> {
 							try {
 								return verifyBeaconSlotData(b, s);
 							} catch (Exception e) {
 								return false;
 							}
-						});
+						}, () -> electionDecidable(b, s));
 					} catch (Exception e) {
 						logger.debug("crypto prewarm failed for {}: {}", b.getHash(), e.getMessage());
 					} finally {
@@ -1062,6 +1106,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (sd.getProposerSignature() == null || sd.getProposerSignature().length == 0) {
 				return false;
 			}
+			// C2: the election is a function of the beacon's reward ancestry. A
+			// beacon that arrived before its parent has no derivable set: defer
+			// (a false verdict is never cached) instead of falling through to a
+			// genesis-seed fallback.
+			if (net.bigtai.server.service.SlotService.storedRewardParent(block, store) == null) {
+				return false;
+			}
 			// Use the SNAPSHOTTED active validator set from two epochs earlier,
 			// never the node's live local set — the expected proposer must be a
 			// fixed chain fact.
@@ -1190,6 +1241,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 			if (sd == null) {
+				return false;
+			}
+			// C2: no stored reward parent -> the election set cannot be derived
+			// on this node yet. Defer (false is not cached) instead of using a
+			// fallback set that is not the beacon's own chain fact.
+			if (net.bigtai.server.service.SlotService.storedRewardParent(block, store) == null) {
 				return false;
 			}
 			// C-9: the SlotData must name this block's trunk parent and the
@@ -1603,6 +1660,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	private boolean bootstrapProposerOk(BlockStoreInterface store, net.bigtai.core.SlotData sd,
 			long sourceEpoch, Block block) {
 		try {
+			// C2: without the beacon's reward parent there is no ancestry to
+			// filter the genesis seeds against, and no election set. Defer.
+			if (net.bigtai.server.service.SlotService.storedRewardParent(block, store) == null) {
+				return false;
+			}
 			java.util.List<net.bigtai.core.StakeRecord> eligible;
 			// N4 (2026-11-30 review): the empty-set/genesis authentication is a
 			// chain fact. The eligible set is the beacon's ancestry-derived
@@ -1831,6 +1893,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			hasRewardOutputs = true;
 		}
 
+		// C2: a beacon whose reward parent is not stored yet cannot be judged:
+		// the elected-proposer set is a function of that ancestry. DEFER instead
+		// of running (and caching) a verdict derived from an empty set.
+		if (net.bigtai.server.service.SlotService.storedRewardParent(block, store) == null) {
+			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+		}
+
 		// The beacon must be AUTHENTICATED: the declared proposer's signature
 		// over the SlotData binds the slot and fee pool. Without
 		// it, anyone could publish a beacon declaring any slot/fee-pool and
@@ -1844,7 +1913,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					} catch (Exception e) {
 						throw new RuntimeException(e);
 					}
-				});
+				}, () -> electionDecidable(block, store));
 		__sigMs = System.currentTimeMillis() - __rsStart;
 		if (!__psok) {
 			if (throwExceptions)
@@ -1914,7 +1983,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					} catch (Exception e) {
 						throw new RuntimeException(e);
 					}
-				});
+				}, () -> electionDecidable(block, store));
 		__slotDataMs = System.currentTimeMillis() - __rdStart;
 		if (!__rok) {
 			if (throwExceptions)

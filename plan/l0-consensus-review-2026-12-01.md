@@ -22,7 +22,7 @@ fix commit that turns its test green.
 | ID | Severity | Status |
 |---|---|---|
 | C1 burned-output respend | Critical | **fixed** (Phase 1) |
-| C2 prewarm election cache | Critical | Phase 0 red — Phase 1 |
+| C2 prewarm election cache | Critical | **fixed** (Phase 1) |
 | H1 reward voter set anchored on parent | High | open — Phase 2 |
 | H2 bond release as a chain fact | High | open — Phase 2 |
 | H3 inactivity leak | High | **disabled** (decision above); value-real leak + prune/zero-weight/chain-finality fixes deferred to Phase 4 |
@@ -83,6 +83,28 @@ modes); `ZERO_HASH` is recognised explicitly.
 
 - Red: `BurnedOutputRespendTest` → `verdict -10`.
 - Green: same test → conflict; `mvn -pl bigt-ai-servercore test` green.
+
+### C2 — no election verdict without a stored parent, no caching of an empty set
+
+`storedAncestryAnchor` returns the beacon itself when its reward parent is not
+local, so the ancestry active set was empty and `bootstrapProposerOk` fell back
+to the genesis seeds — accepting any seed signer — and the positive result was
+memoized. `PROPOSER_SIG_CACHE`/`SLOTDATA_CACHE` are also consulted by the live
+`checkSolidity`, so the cached result was reused after the parent arrived.
+
+- `SlotService.storedRewardParent` exposes the reward-parent lookup.
+- `verifyProposerSignature`, `verifyBeaconSlotData`, `bootstrapProposerOk` and
+  `checkFullRewardSolidity` now treat a missing parent as "cannot decide yet"
+  (defer / reject, never a bootstrap acceptance).
+- `prewarmBeaconCrypto` skips a beacon whose parent is not stored.
+- `cachedCheck` takes a `cachePositive` predicate; a positive is memoized only
+  when `electionDecidable` (parent stored AND the ancestry-derived set is
+  non-empty). Negative verdicts remain uncached.
+
+- Red: `PrewarmElectionBypassIT` → `PROPOSER_SIG_CACHE` contains the out-of-order
+  beacon (cached positive from the empty set).
+- Green: cache stays empty; after the parent is stored the unelected signer is
+  rejected.
 
 ## H3 disable (this commit)
 
