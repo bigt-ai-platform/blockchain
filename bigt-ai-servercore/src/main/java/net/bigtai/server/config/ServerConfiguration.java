@@ -59,9 +59,10 @@ public class ServerConfiguration {
 
     /**
      * API key guarding the sensitive PoS endpoints (stakeDeposit,
-     * activateValidator, processWithdrawal, setValidatorKey). When blank the
-     * endpoints are open (backwards-compatible test behavior); on Mainnet the
-     * key MUST be set — see {@link #warnOnInsecureMainnetDefaults()}.
+     * activateValidator, processWithdrawal, setValidatorKey). When blank only a
+     * direct loopback (local operator) caller may use them; a remote
+     * unauthenticated call is refused. On Mainnet the key MUST be set — see
+     * {@link #warnOnInsecureMainnetDefaults()}.
      */
     private String apiKey;
 
@@ -87,8 +88,8 @@ public class ServerConfiguration {
         }
         if (apiKey == null || apiKey.isBlank()) {
             logger.warn("SECURITY: server.apiKey is not set on Mainnet — stakeDeposit/"
-                    + "activateValidator/processWithdrawal/setValidatorKey are reachable "
-                    + "without an API key. Set server.apiKey and send it in the X-Api-Key header.");
+                    + "activateValidator/processWithdrawal/setValidatorKey are restricted to a direct "
+                    + "localhost caller; set server.apiKey and send it in the X-Api-Key header.");
         }
         if (!sslEnabled) {
             logger.warn("SECURITY: TLS is disabled on Mainnet (server.ssl.enabled=false) — "

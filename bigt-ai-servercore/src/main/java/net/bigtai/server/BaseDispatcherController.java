@@ -859,21 +859,49 @@ public abstract class BaseDispatcherController implements DisposableBean {
 		return SENSITIVE_POS_COMMANDS.contains(reqCmd);
 	}
 
+	/**
+	 * M4: the admin stake mutations are fail-closed. A configured
+	 * {@code server.apiKey} must be presented (constant-time compare). A node
+	 * with no key configured is not "open": only a DIRECT loopback caller (the
+	 * local operator) is allowed, and a forwarded request never qualifies.
+	 * Without this, the default deployment let any remote client stake,
+	 * activate or withdraw.
+	 */
 	private boolean checkApiKey(HttpServletRequest httprequest, HttpServletResponse httpServletResponse,
 			Stopwatch watch, String reqCmd) throws Exception {
 		String configured = serverConfiguration.getApiKey();
-		if (configured == null || configured.isBlank()) {
-			return true;
-		}
 		String provided = httprequest.getHeader("X-Api-Key");
-		if (provided != null && java.security.MessageDigest.isEqual(
-				configured.getBytes(StandardCharsets.UTF_8), provided.getBytes(StandardCharsets.UTF_8))) {
+		if (configured != null && !configured.isBlank()) {
+			if (provided != null && java.security.MessageDigest.isEqual(
+					configured.getBytes(StandardCharsets.UTF_8), provided.getBytes(StandardCharsets.UTF_8))) {
+				return true;
+			}
+			AbstractResponse resp = ErrorResponse.create(403);
+			resp.setMessage("API key required for " + reqCmd);
+			this.outPrintJSONString(httpServletResponse, resp, watch, reqCmd);
+			return false;
+		}
+		// No shared key: the node operator may still use the local surface.
+		// Never trust X-Forwarded-For here — a proxy header must not turn a
+		// remote caller into the local admin.
+		String remote = httprequest.getRemoteAddr();
+		if (httprequest.getHeader("X-Forwarded-For") == null && isLoopback(remote)) {
 			return true;
 		}
 		AbstractResponse resp = ErrorResponse.create(403);
-		resp.setMessage("API key required for " + reqCmd);
+		resp.setMessage("admin credential required for " + reqCmd
+				+ " (set server.apiKey or call from localhost)");
 		this.outPrintJSONString(httpServletResponse, resp, watch, reqCmd);
 		return false;
+	}
+
+	private static boolean isLoopback(String address) {
+		if (address == null) {
+			return false;
+		}
+		return "127.0.0.1".equals(address)
+				|| "0:0:0:0:0:0:0:1".equals(address)
+				|| "::1".equals(address);
 	}
 
 	public boolean checkAuth(HttpServletRequest httprequest,
