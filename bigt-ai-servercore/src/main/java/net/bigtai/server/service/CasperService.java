@@ -1049,6 +1049,39 @@ public class CasperService {
         if (best != null && best.epoch >= epoch) {
             return false;
         }
+        // H5: the peer's number/hash pair is a CLAIM. It may be adopted only if
+        // it is exactly the boundary OUR chain derives for that epoch. Calling
+        // ensureCheckpoint first is not enough: while the boundary is not yet
+        // derivable it returns a TRANSIENT checkpoint carrying the previous
+        // epoch's hash, so (E, previous-boundary) would otherwise finalize E at
+        // a block that is not its boundary at all.
+        Sha256Hash derived;
+        try {
+            derived = epochBoundaryHash(epoch, store);
+        } catch (Exception e) {
+            log.warn("anchor adoption refused: epoch boundary {} is not derivable ({})",
+                    epoch, e.toString());
+            return false;
+        }
+        if (derived == null) {
+            log.warn("anchor adoption refused: epoch {} boundary is not yet derivable from our chain",
+                    epoch);
+            return false;
+        }
+        if (!derived.equals(blockHash)) {
+            log.debug("anchor adoption refused: advertised {} != chain-derived boundary {}",
+                    blockHash, derived);
+            return false;
+        }
+        try {
+            if (!store.getRewardConfirmed(derived)) {
+                log.warn("anchor adoption refused: derived boundary {} is not confirmed locally",
+                        derived);
+                return false;
+            }
+        } catch (Exception e) {
+            return false;
+        }
         // C4: never finalize beyond what this node itself justified. A peer's
         // claim may not outrun local evidence, which is what let one peer push a
         // node onto a minority branch that then refused the majority chain.
@@ -1056,6 +1089,16 @@ public class CasperService {
         if (justified != null && justified.epoch > 0 && epoch > justified.epoch) {
             log.warn("anchor adoption refused: epoch {} is above the locally justified {}",
                     epoch, justified.epoch);
+            return false;
+        }
+        // The anchor must extend the finalized anchor we already hold. A
+        // conflicting finalized history is evidence of a different chain, not a
+        // reason to move this node's finality.
+        if (best != null && best.blockHash != null && best.epoch > 0
+                && !best.blockHash.equals(derived)
+                && !descendsFrom(derived, best.blockHash, store)) {
+            log.warn("anchor adoption refused: derived boundary {} does not descend from finalized {}",
+                    derived, best.blockHash);
             return false;
         }
         Checkpoint boundary = ensureCheckpoint(epoch, store);

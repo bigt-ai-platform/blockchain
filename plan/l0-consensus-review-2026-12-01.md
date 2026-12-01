@@ -441,6 +441,29 @@ checkpoint.
   `StaleBacklogIT`, `AttestationStallReproIT`, `ConsensusPhase0HarnessIT`
   (53 tests, 0 failures, 2 skipped).
 
+### H5 — a peer anchor is adopted only when our chain derives it
+
+`CasperService.adoptFinalizedAnchor` verified the peer hash with
+`ensureCheckpoint(epoch, store)`. While an epoch boundary is not yet derivable
+(the confirmed tip still sits on it), `ensureCheckpoint` returns a TRANSIENT
+checkpoint that carries the PREVIOUS epoch's cached hash. A quorum of peers
+claiming `(epoch E, previous boundary)` therefore finalized E at a block that is
+not E's boundary at all.
+
+- Adoption now requires `epochBoundaryHash(epoch, store)` to be non-null and
+  equal to the advertised hash, the derived boundary to be locally confirmed,
+  the epoch not to exceed local justification, and the anchor to descend from
+  the finalized anchor this node already holds. `ensureCheckpoint` is only used
+  afterwards to install the already-verified canonical checkpoint.
+
+- Red (`AdoptAnchorTest`, before the fix): `Tests run: 3, Failures: 1` — with
+  the confirmed tip at chainlength `slotsPerEpoch` (epoch 1's boundary still
+  underivable), `adoptFinalizedAnchor(1, genesisHash)` returned `true` and
+  finalized epoch 1 at genesis. The mismatching-anchor control was green.
+- Green: the underivable case and the forged-hash case are refused; a
+  chain-derived boundary is still adopted. `PeerEpochBoundTest` and
+  `FinalizedAnchorQuorumTest` stay green (17 tests across the four classes).
+
 ## Remaining (Phase 3–5)
 
 Phases 3–5 remain as listed in the status table: H4 (fail-closed checkpoint
