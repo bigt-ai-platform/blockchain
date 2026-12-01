@@ -1122,9 +1122,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// never the node's live local set — the expected proposer must be a
 			// fixed chain fact.
 			long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
+			// H10: authentication closes at the first finalized epoch on the
+			// ancestry and never reopens on a finality lag. After that a missing
+			// boundary snapshot is a missing chain fact: DEFER (a false verdict
+			// is not cached), never authenticate by membership.
+			BootstrapWindowState bw = bootstrapWindowState(store, laggedEpoch, sd.getSlot(), block);
+			if (bw.everFinalized && bootstrapBoundarySnapshotMissing(store, laggedEpoch, sd.getSlot(), block)) {
+				logBootstrapFailure(block.getHash(), sd.getSlot(),
+						"no validator snapshot after finality — deferring");
+				return false;
+			}
 			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, sd.getSlot(), block, store);
 			if (active.isEmpty()) {
-				if (emptySetBootstrapAllowed(store, laggedEpoch, sd.getSlot(), block)) {
+				if (bw.open) {
 					boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block);
 					if (!ok) {
 						logBootstrapFailure(block.getHash(), sd.getSlot(),
@@ -1135,7 +1145,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				logBootstrapFailure(block.getHash(), sd.getSlot(), "no validator snapshot for epoch " + laggedEpoch);
 				return false;
 			}
-			if (bootstrapWindow(store, laggedEpoch, sd.getSlot(), block)) {
+			if (bw.open) {
 				// No chain-derived snapshot yet (epochs before the first
 				// finalized boundary): electing an expected proposer from the
 				// live local deposit view is node-local and diverges across
@@ -1278,9 +1288,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// Use the SNAPSHOTTED active validator set from two epochs earlier,
 			// never the node's live set.
 			long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
+			// H10: see verifyProposerSignature. Post-finality authentication needs
+			// the boundary snapshot; without it the beacon is deferred, not
+			// accepted by membership.
+			BootstrapWindowState bw = bootstrapWindowState(store, laggedEpoch, sd.getSlot(), block);
+			if (bw.everFinalized && bootstrapBoundarySnapshotMissing(store, laggedEpoch, sd.getSlot(), block)) {
+				logBootstrapFailure(block.getHash(), sd.getSlot(),
+						"no validator snapshot after finality — deferring");
+				return false;
+			}
 			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, sd.getSlot(), block, store);
 			if (active.isEmpty()) {
-				if (emptySetBootstrapAllowed(store, laggedEpoch, sd.getSlot(), block)) {
+				if (bw.open) {
 					boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block);
 					if (!ok) {
 						logBootstrapFailure(block.getHash(), sd.getSlot(),
@@ -1291,7 +1310,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				logBootstrapFailure(block.getHash(), sd.getSlot(), "no validator snapshot for epoch " + laggedEpoch);
 				return false;
 			}
-			if (bootstrapWindow(store, laggedEpoch, sd.getSlot(), block)) {
+			if (bw.open) {
 				// Pre-snapshot bootstrap: authenticate against any locally-known
 				// deposit key — see bootstrapProposerOk.
 				boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block);
@@ -1536,92 +1555,121 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	/**
-	 * True when no chain-derived validator snapshot exists for the lagged
-	 * source epoch (epochs before the first finalized boundary). In this window
-	 * {@link #validatorsForEpoch} silently falls back to each node's LIVE local
-	 deposit view, so the elected proposer is not a chain fact: nodes with
-	 * different local confirmation progress compute different expected signers
-	 * and permanently reject honest foreign beacons — the bootstrap fork.
+	 * H10 (2026-12-01 review): the bootstrap window is CLOSED for an ancestry as
+	 * soon as that ancestry contains ANY finalized epoch, and it never reopens.
 	 *
-	 * <p>The snapshot alone does NOT end the window: strict election also needs
-	 * {@code randao/fseed} to be a chain fact, and that seed only moves when a
-	 * checkpoint actually finalizes. A cold-start node replaying history confirms the epoch boundary (writing the snapshot) while its own
-	 * finality stays parked at the genesis checkpoint. Enforcing strict election
-	 * against that node-local seed rejects every honest foreign beacon and
-	 * wedges the node permanently — it can never confirm far enough for
-	 * finality to start. Until the seed is chain-derived we are in exactly the
-	 * same "election is not a chain fact" situation, so deposit authentication
-	 * applies. Observed as a rejoining observer stuck at chainlength 386
-	 * ({"@class":"SolidityState","state":"MissingCalculation"}) and reproduced
-	 * identically on the prod observer node.
+	 * <p>The old rule closed only while the ancestry-derived finalized epoch was
+	 * within {@link #BOOTSTRAP_FINALITY_LAG_EPOCHS} of the chain epoch, so a
+	 * finality stall longer than the lag reopened a window the chain had already
+	 * left: any active-set key could then propose, and a genesis seed could
+	 * authenticate when the active set read empty.
+	 *
+	 * <p>Finality is a property of the chain's history, not of the current lag.
+	 * The predicate reads the beacon's own ancestry
+	 * ({@link net.bigtai.server.service.CasperService#finalizedEpochAnywhereOnAncestry}),
+	 * never this node's {@code ckpt_} rows, {@code randao/fsep} marker or shared
+	 * snapshot rows, so every node reaches the same verdict for the same beacon.
+	 *
+	 * <p>Before the first finality the window is open. Then
+	 * {@link #bootstrapProposerOk} authenticates against the ancestry active set
+	 * and, only when that set is empty, against the genesis seeds that confirm
+	 * the first STAKE deposits. Once finalized, missing boundary snapshots are a
+	 * missing chain fact and the beacon is deferred (see
+	 * {@link #bootstrapBoundarySnapshotMissing}).
 	 */
 	boolean bootstrapWindow(BlockStoreInterface store, long sourceEpoch, long slot, Block block) {
-		long chainEpoch = block != null
-				? net.bigtai.server.service.SlotService.parentChainEpoch(block, store,
-						networkParameters.getSlotsPerEpoch())
-				: net.bigtai.server.service.SlotService.currentChainEpoch(store,
-						networkParameters.getSlotsPerEpoch());
-		return !bootstrapWindowClosedOnAncestry(store, sourceEpoch, slot, block, chainEpoch);
+		return bootstrapWindowState(store, sourceEpoch, slot, block).open;
 	}
 
 	/**
-	 * Genesis bootstrap: the strict election may still run when no active
-	 * validator exists yet (an empty stake table at genesis). The beacon is
-	 * authenticated against the ancestry-derived set and, only when that is
-	 * empty, against validators seeded at genesis, so the first beacon can
-	 * confirm the very STAKE blocks that create the active set.
+	 * H10: the immutable pair of facts the two beacon-verification paths need —
+	 * whether the ancestry has EVER finalized, and whether the bootstrap window
+	 * is consequently open. Computed once per beacon so a verification does not
+	 * walk the ancestry twice.
 	 */
-	private boolean emptySetBootstrapAllowed(BlockStoreInterface store, long sourceEpoch, long slot, Block block) {
-		return bootstrapWindow(store, sourceEpoch, slot, block);
+	private static final class BootstrapWindowState {
+		final boolean everFinalized;
+		final boolean open;
+
+		BootstrapWindowState(boolean everFinalized) {
+			this.everFinalized = everFinalized;
+			this.open = !everFinalized;
+		}
+	}
+
+	private BootstrapWindowState bootstrapWindowState(BlockStoreInterface store, long sourceEpoch, long slot,
+			Block block) {
+		if (block == null || slot < 0) {
+			return new BootstrapWindowState(false);
+		}
+		return new BootstrapWindowState(everFinalizedOnAncestry(store, block));
 	}
 
 	/**
-	 * N3 (2026-11-30 review): the bootstrap window is a pure function of the
-	 * beacon's ancestry. Both inputs that used to be node-local are derived from
-	 * that ancestry:
+	 * H10: true when the beacon's ancestry contains a finalized epoch. The walk
+	 * is the embedded-attestation ancestry scan; no local finality marker is
+	 * read, so a node replaying history closes at exactly the same point as the
+	 * proposer.
 	 *
-	 * <ul>
-	 * <li>the snapshot must exist on the beacon's own boundary (the reader never
-	 * falls back to this node's shared {@code validators_<epoch>} row);</li>
-	 * <li>the finalized epoch is derived from the embedded attestations on that
-	 * ancestry ({@link net.bigtai.server.service.CasperService#finalizedEpochOnAncestry}), not from a
-	 * local {@code ckpt_} row or {@code randao/fsep}.</li>
-	 * </ul>
-	 *
-	 * Two nodes with different finality markers, different {@code ckpt_} rows,
-	 * different shared snapshot rows, or different confirmed tips therefore
-	 * reach the same verdict for the same beacon.
+	 * <p>The healthy path stays cheap: a finality within the normal lag window
+	 * is answered by the existing look-back (which walks the attestation
+	 * lookback, not the whole ancestry). Only a chain whose finality is already
+	 * behind that window pays for the extended ever-finalized scan.
 	 */
-	private boolean bootstrapWindowClosedOnAncestry(BlockStoreInterface store, long sourceEpoch, long slot,
-			Block block, long chainEpoch) {
+	private boolean everFinalizedOnAncestry(BlockStoreInterface store, Block block) {
+		try {
+			Block anchor = net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store);
+			if (anchor == null) {
+				return false;
+			}
+			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+			long chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
+					slotsPerEpoch);
+			long recent = net.bigtai.server.service.CasperService.finalizedEpochOnAncestry(anchor, store,
+					slotsPerEpoch, chainEpoch, BOOTSTRAP_FINALITY_LAG_EPOCHS);
+			if (recent > 0) {
+				return true;
+			}
+			return net.bigtai.server.service.CasperService.finalizedEpochAnywhereOnAncestry(anchor, store,
+					slotsPerEpoch, chainEpoch) > 0;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	/**
+	 * H10: after the first finalized epoch the membership fallback is gone. A
+	 * beacon whose boundary validator snapshot is missing cannot be judged yet
+	 * (the elected proposer is a missing chain fact), so the caller must DEFER —
+	 * a false verdict is never cached. It must not be authenticated by
+	 * membership, which would accept any active key.
+	 */
+	private boolean bootstrapBoundarySnapshotMissing(BlockStoreInterface store, long sourceEpoch, long slot,
+			Block block) {
 		if (block == null || slot < 0) {
 			return false;
 		}
-		long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
-		Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForSnapshot(block, slot,
-				slotsPerEpoch, store);
-		if (boundary == null) {
-			return false;
+		try {
+			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+			Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForSnapshot(block, slot,
+					slotsPerEpoch, store);
+			if (boundary == null) {
+				return true;
+			}
+			java.util.List<StakeRecord> snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(
+					sourceEpoch, boundary, store, slotsPerEpoch);
+			return snap == null || snap.isEmpty();
+		} catch (Exception e) {
+			return true;
 		}
-		java.util.List<StakeRecord> snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(
-				sourceEpoch, boundary, store, slotsPerEpoch);
-		if (snap == null || snap.isEmpty()) {
-			return false;
-		}
-		Block anchor = net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store);
-		long finalizedEpoch = net.bigtai.server.service.SlotService.finalizedEpochNearChainEpoch(anchor, store,
-				slotsPerEpoch, chainEpoch, BOOTSTRAP_FINALITY_LAG_EPOCHS);
-		return finalizedEpoch > 0
-				&& finalizedSeedConvergedOnChain(finalizedEpoch, chainEpoch, BOOTSTRAP_FINALITY_LAG_EPOCHS);
 	}
 
 	/**
-	 * F-05: chain-derived convergence. The strict election rule may be enforced
-	 * once this node's finalized checkpoint is recent relative to its own
-	 * confirmed tip, expressed in CHAIN epochs. {@code maxLagEpochs} absorbs a
-	 * healthy finality lag (Casper finalizes ~2 epochs behind) and a short stall;
-	 * a node replaying history has a finalized epoch far below its tip and stays
-	 * in the bootstrap window.
+	 * F-05: chain-derived convergence. This was the authentication gate before
+	 * H10 and is deliberately KEPT as a separate "is the finalized seed a chain
+	 * fact yet" predicate for the seed-derived election. It no longer opens or
+	 * closes the authentication window: finality is one-way (see
+	 * {@link #bootstrapWindow}).
 	 */
 	static final long BOOTSTRAP_FINALITY_LAG_EPOCHS = 4;
 
@@ -1700,6 +1748,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							anchor, store)
 					: new java.util.ArrayList<>();
 			if (eligible == null || eligible.isEmpty()) {
+				// H10: the genesis-seed escape hatch exists ONLY while the
+				// bootstrap window is open (no finalized epoch on the ancestry).
+				// After the first finality the active set is a chain fact; an
+				// empty read is missing state, not permission to authenticate a
+				// genesis seed.
+				if (everFinalizedOnAncestry(store, block)) {
+					return false;
+				}
 				eligible = genesisSeedDeposits(store, anchor);
 				BOOTSTRAP_ACTIVE_SET_EMPTY.incrementAndGet();
 			}

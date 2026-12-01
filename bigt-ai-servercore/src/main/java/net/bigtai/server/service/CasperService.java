@@ -1987,6 +1987,132 @@ public class CasperService {
     }
 
     /**
+     * H10 (2026-12-01 review): has this ancestry EVER finalized an epoch?
+     *
+     * <p>The old bootstrap-window rule only looked at the last
+     * {@code BOOTSTRAP_FINALITY_LAG_EPOCHS} epochs, so a finality stall longer
+     * than that lag reopened a window the chain had already left. This helper
+     * answers the one-way question — <em>is there a finalized epoch anywhere on
+     * the ancestry?</em> — from the same embedded-attestation facts as
+     * {@link #finalizedEpochOnAncestry}, never from a local
+     * {@code casper/ckpt_<epoch>} row or {@code randao/fsep} marker.
+     *
+     * <p>It performs a single bounded ancestry walk that collects both the
+     * embedded attestations and the epoch-boundary map, then tests only the
+     * epochs that the collected votes actually name. Scanning every epoch from
+     * genesis would be quadratic on a mature chain and is unnecessary: an
+     * epoch with no vote targeting it or its successor cannot be final.
+     *
+     * <p>The walk is bounded by {@link #EVER_FINALIZED_MAX_STEPS}, matching the
+     * process-wide ancestry-walk guards ({@code FORK_POINT_MAX_STEPS},
+     * {@code MAX_ANCESTRY_WALK}). Within that horizon the answer is a pure
+     * function of the ancestry; past it the chain itself is outside every
+     * bounded replay path.
+     *
+     * @return the highest finalized epoch on the ancestry, or {@code -1}
+     */
+    public static long finalizedEpochAnywhereOnAncestry(Block beacon, BlockStoreInterface store,
+            long slotsPerEpoch, long chainEpoch) {
+        if (beacon == null || store == null || slotsPerEpoch <= 0 || chainEpoch < 1) {
+            return -1L;
+        }
+        try {
+            long beaconChainlength = chainlengthOfBlock(beacon, store);
+            if (beaconChainlength < 0) {
+                return -1L;
+            }
+            // epochBoundaryHash(epoch) is only definable below the tip position.
+            long lastBoundaryEpoch = (beaconChainlength - 1) / slotsPerEpoch;
+            if (lastBoundaryEpoch < 1) {
+                return -1L;
+            }
+            long highestEpoch = Math.min(chainEpoch, lastBoundaryEpoch);
+            Map<String, AttestationData> included = new HashMap<>();
+            Map<Long, Sha256Hash> boundaries = new HashMap<>();
+            long nextEpoch = highestEpoch;
+            Sha256Hash cursor = beacon.getHash();
+            Set<Sha256Hash> visited = new HashSet<>();
+            int steps = 0;
+            while (cursor != null && visited.add(cursor) && steps++ < EVER_FINALIZED_MAX_STEPS) {
+                Block b = store.get(cursor);
+                if (b == null) {
+                    break;
+                }
+                if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    for (long epoch = nextEpoch; epoch >= 1; epoch--) {
+                        boundaries.putIfAbsent(epoch, cursor);
+                    }
+                    break;
+                }
+                for (AttestationData att : embeddedAttestationsOf(b)) {
+                    if (att == null) {
+                        continue;
+                    }
+                    String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
+                            + ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
+                    AttestationData existing = included.get(key);
+                    if (existing == null || att.getSlot() > existing.getSlot()) {
+                        included.put(key, att);
+                    }
+                }
+                net.bigtai.core.RewardInfo ri;
+                try {
+                    ri = new net.bigtai.core.RewardInfo()
+                            .parseChecked(b.getTransactions().get(0).getData());
+                } catch (Exception e) {
+                    break;
+                }
+                long cl = ri != null ? ri.getChainlength() : -1L;
+                if (cl >= 0) {
+                    // Walking down the reward chain: the first block at or below
+                    // an epoch's slot boundary is that epoch's boundary hash.
+                    while (nextEpoch >= 1 && nextEpoch * slotsPerEpoch >= cl) {
+                        boundaries.putIfAbsent(nextEpoch, b.getHash());
+                        nextEpoch--;
+                    }
+                }
+                cursor = ri != null ? ri.getPrevRewardHash() : null;
+            }
+            if (included.isEmpty()) {
+                return -1L;
+            }
+            Map<Long, Set<String>> equivocators = chainEquivocators(included);
+            java.util.TreeSet<Long> candidates = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
+            for (AttestationData att : included.values()) {
+                if (att == null || att.getTargetCheckpoint() == null) {
+                    continue;
+                }
+                // A supermajority link INTO epoch e+1 finalizes its source e.
+                long epoch = att.getTargetEpoch() - 1;
+                if (epoch >= 1 && epoch <= highestEpoch) {
+                    candidates.add(epoch);
+                }
+            }
+            for (long epoch : candidates) {
+                Sha256Hash source = boundaries.get(epoch);
+                Sha256Hash target = boundaries.get(epoch + 1);
+                if (source == null || target == null) {
+                    continue;
+                }
+                if (isEpochFinalized(epoch, source, target, beacon.getHash(), included, equivocators, store)) {
+                    return epoch;
+                }
+            }
+            return -1L;
+        } catch (Exception e) {
+            log.debug("Ancestry-derived ever-finalized scan failed for beacon {}: {}",
+                    beacon.getHashAsString(), e.getMessage());
+            return -1L;
+        }
+    }
+
+    /**
+     * H10: ancestry block-step bound for {@link #finalizedEpochAnywhereOnAncestry}.
+     * Matches the other bounded ancestry walks in the codebase.
+     */
+    static final int EVER_FINALIZED_MAX_STEPS = 4096;
+
+    /**
      * C-3: {@code epoch} is final on this ancestry only when a supermajority
      * link from {@code epoch} to {@code epoch + 1} exists. The link finalizes
      * its SOURCE; the target stays justified.
@@ -2000,7 +2126,18 @@ public class CasperService {
         if (source == null || target == null) {
             return false;
         }
-        List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, beacon.getHash());
+        return isEpochFinalized(epoch, source, target, beacon.getHash(), included, equivocators, store);
+    }
+
+    /**
+     * Finality body shared by the lag-bounded and H10 ever-finalized scans: the
+     * boundary checkpoints are supplied by the caller so a scan can reuse a
+     * single ancestry walk.
+     */
+    private static boolean isEpochFinalized(long epoch, Sha256Hash source, Sha256Hash target,
+            Sha256Hash ancestryTip, Map<String, AttestationData> included,
+            Map<Long, Set<String>> equivocators, BlockStoreInterface store) throws Exception {
+        List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, ancestryTip);
         if (active == null || active.isEmpty()) {
             return false;
         }
