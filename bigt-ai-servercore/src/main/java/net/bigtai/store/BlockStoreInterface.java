@@ -880,8 +880,17 @@ public interface BlockStoreInterface {
 		ALL
 	}
 
-	/** Lean spent-status snapshot of an output, used by conflict resolution. */
-	record OutputSpentStatus(boolean confirmed, Sha256Hash spenderBlockHash) {
+	/**
+	 * Lean spent-status snapshot of an output, used by conflict resolution.
+	 *
+	 * <p>{@code confirmed} and {@code sourceChainlength} are the CREATING block's
+	 * chain facts (read from {@code blocks}, not from the output row):
+	 * {@code confirmed} is the chain confirmation and {@code sourceChainlength}
+	 * is negative when the block is not on the chain. {@code sourceChainlength}
+	 * strictly below -1 is the persisted conflict marker (H7), so it is the same
+	 * on every node holding the branch.
+	 */
+	record OutputSpentStatus(boolean confirmed, Sha256Hash spenderBlockHash, long sourceChainlength) {
 	}
 
 }

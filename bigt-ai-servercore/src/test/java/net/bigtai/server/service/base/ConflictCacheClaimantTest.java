@@ -43,13 +43,17 @@ class ConflictCacheClaimantTest {
         first.setTime(genesis.getTimeSeconds() + 1);
         Block second = Block.createBlock(params, genesis, genesis);
         second.setTime(genesis.getTimeSeconds() + 2);
+        // The source block of the fabricated output: stored but not referenced
+        // by a beacon yet (chainlength -1), so the H7 source rule allows it.
+        Block creatorBlock = Block.createBlock(params, genesis, genesis);
+        creatorBlock.setTime(genesis.getTimeSeconds() + 3);
 
         BlockEvaluation firstEval = BlockEvaluation.build(first.getHash(), 1, 7,
                 System.currentTimeMillis(), System.currentTimeMillis(), 2, true);
         BlockEvaluation secondEval = BlockEvaluation.build(second.getHash(), 2, 8,
                 System.currentTimeMillis(), System.currentTimeMillis(), 2, true);
 
-        Sha256Hash creator = Sha256Hash.of("creator".getBytes());
+        Sha256Hash creator = creatorBlock.getHash();
         Sha256Hash txHash = Sha256Hash.of("tx".getBytes());
         UTXO spent = new UTXO();
         spent.setBlockHash(creator);
@@ -69,6 +73,10 @@ class ConflictCacheClaimantTest {
         when(cache.getBlock(eq(first.getHash()), any())).thenReturn(first.bitcoinSerialize());
         when(cache.getBlockEvaluation(eq(first.getHash()), any()))
                 .thenReturn(Json.jsonmapper().writeValueAsBytes(firstEval));
+        when(cache.getBlock(eq(creator), any())).thenReturn(creatorBlock.bitcoinSerialize());
+        when(cache.getBlockEvaluation(eq(creator), any())).thenReturn(Json.jsonmapper().writeValueAsBytes(
+                BlockEvaluation.build(creator, 1, -1, System.currentTimeMillis(),
+                        System.currentTimeMillis(), 2, false)));
 
         ServiceBaseConfirmation service = new ServiceBaseConfirmation(null, params, cache, Json.jsonmapper()) {
             @Override

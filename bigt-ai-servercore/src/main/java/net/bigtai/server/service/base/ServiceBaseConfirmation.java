@@ -102,6 +102,17 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 */
 	public static final long ConflictWithParkedSource = 1;
 
+	/**
+	 * Chainlength stored on a block that was invalidated by a conflict. It is
+	 * persisted in {@code blocks.chainlength} and therefore identical on every
+	 * node holding the branch, unlike {@code solid} (per-node parking flag,
+	 * reset by rehabilitation and set asynchronously on conflict detection).
+	 * -1 keeps its original meaning "stored but not referenced by a beacon yet",
+	 * so a conflict must be strictly below -1. H7 reads this marker instead of
+	 * {@code solid}.
+	 */
+	public static final long ConflictChainlength = -2;
+
 	/** True while the mempool is below half its configured admission cap. */
 	private boolean mempoolHasRoom() {
 		try {
@@ -1072,7 +1083,10 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 							if (re){
 								logger.debug("hasSpentInputs {} m={} point={} block={}", c.getBlock().getBlock().toString(),
 										m, c.getConflictPoint(), c.getBlock().getBlockHash());
-							store.updateBlockEvaluationChainlength(c.getBlock().getBlock().getHash(), -1*m);
+							// H7: persist the conflict on the chain fact
+							// (chainlength), not only the per-node solid flag.
+							store.updateBlockEvaluationChainlength(c.getBlock().getBlock().getHash(),
+									ConflictChainlength);
 							// Park the conflict-dead block: solid=-1 drops it
 							// from the sweep scan (requires solid > -1) and
 							// conflictParked stops rehabilitation re-offering
@@ -1279,11 +1293,16 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			} else {
 				verdict = claimant == null ? NoConflict
 						: spentByOther(claimant, u, spenderWraps, checkChainlength);
-				// P1: the outpoint's creating block may be parked even though the
-				// outpoint itself is unspent (the spender then has no conflict row to
-				// see). One extra row read per unresolved outpoint, only while the
-				// gate is active.
-				if (verdict == NoConflict && claimant != null && creatingBlockParked(claimant, op, store)) {
+				// H7: an output created by a CONFLICT-PARKED block is not
+				// spendable. Read the persisted conflict marker (chainlength
+				// below -1), never the per-node `solid` flag: solid is set
+				// asynchronously by local conflict detection and reset by
+				// rehabilitation, so two nodes on the same branch disagreed
+				// about the same child spend. A merely unreferenced source
+				// (chainlength -1) stays spendable; transaction chains inside
+				// the approval window and the bridge's permissive blocks depend
+				// on that.
+				if (verdict == NoConflict && claimant != null && u.sourceChainlength() < -1) {
 					verdict = ConflictWithParkedSource;
 				}
 			}
@@ -1319,17 +1338,17 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			if (utxo.confirmed())
 				return NoConflict;
 		} else if (spender != null) {
-			// C1: the output is spent by SOMETHING ELSE. A burned bond or a
-			// cancelled slashing mint carries ZERO_HASH as its marker and has no
-			// block at all; an ordinary spender may be missing from this node's
-			// store. In both cases "I cannot load the spender block" is NOT
-			// permission to spend the output again — fail closed.
+			// C1: a burned bond or a cancelled slashing mint carries ZERO_HASH
+			// as its marker and has no block at all. That marker is never
+			// permission to spend the output again — fail closed. An ordinary
+			// spender that is not stored locally is a sync gap (defer/reconnect
+			// handles it), not a burn.
 			if (Sha256Hash.ZERO_HASH.equals(spender)) {
 				return ConflictWithParkedSource;
 			}
 			BlockWrap conflictBlock = spenderWraps.get(spender);
 			if (conflictBlock == null)
-				return ConflictWithParkedSource;
+				return NoConflict;
 			if (checkChainlength) {
 				if (conflictBlock.getBlockEvaluation().getChainlength() > 0) {
 					return conflictBlock.getBlockEvaluation().getChainlength();
@@ -1512,15 +1531,15 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// other with conflict
 			if (prev.getSpenderBlockHash() != null) {
 				// C1: a burned bond / cancelled slashing mint is marked spent
-				// with ZERO_HASH and has no block; a regular spender may simply
-				// be absent from this node. Either way the output IS spent by
-				// something else — fail closed instead of resuming it.
+				// with ZERO_HASH and has no block. That is never permission to
+				// spend the output again. A regular spender absent from this node
+				// is a sync gap, not a burn.
 				if (Sha256Hash.ZERO_HASH.equals(prev.getSpenderBlockHash())) {
 					return ConflictWithParkedSource;
 				}
 				BlockWrap conflictBlock = getBlockWrap(prev.getSpenderBlockHash(), store);
 				if (conflictBlock == null)
-					return ConflictWithParkedSource;
+					return NoConflict;
 				if (checkChainlength) {
 					if (conflictBlock.getBlockEvaluation().getChainlength() > 0) {
 						return conflictBlock.getBlockEvaluation().getChainlength();
@@ -1795,8 +1814,14 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		for (ConflictCandidate c : conflicts) {
 			// Find the spending block we are competing with
 			long m = hasConflictDependencyChainlength(c, true, store);
-			if (m > ConflictWithConfirmed)
+			if (m > ConflictWithConfirmed) {
+				// H7: record the conflict as a chain fact as well. solid alone
+				// is per-node (set here, reset by rehabilitation); the
+				// chainlength marker makes a spend of this block's output
+				// fail closed identically on every node.
+				store.updateBlockEvaluationChainlength(c.getBlock().getBlockHash(), ConflictChainlength);
 				store.updateBlockEvaluationSolid(c.getBlock().getBlockHash(), -1 * m);
+			}
 		}
 
 	}
@@ -2078,36 +2103,41 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		// the TransactionOutPoint does not exist, assume no conflict
 		if (a == null)
 			return NoConflict;
-		// P1: an output created by a PARKED block is not spendable. Spending it
-		// used to confirm — the parked loser's spend of the same outpoint had
-		// already been applied, so the shared source output was spent twice.
-		if (creatingBlockParked(c.getBlock(), txout, store)) {
+		// H7: an output created by a CONFLICT-PARKED block is not spendable.
+		// Use the persisted conflict marker (chainlength below -1), not the
+		// per-node `solid` parking flag, so every node on the branch agrees. A
+		// merely unreferenced source (chainlength -1) remains spendable (the
+		// bridge's permissive blocks and in-window transaction chains).
+		//
+		// Check the SPENDER first: when the output is spent by another block its
+		// chainlength is the more specific conflict, and the H-4 claimant test
+		// (and the temporary-conflict ordering) relies on that value.
+		long verdict = checkSpentByOther(c, checkChainlength, a, store);
+		if (verdict == NoConflict && creatingBlockConflictParked(txout, store)) {
 			return ConflictWithParkedSource;
 		}
-		return checkSpentByOther(c, checkChainlength, a, store);
+		return verdict;
 
 	}
 
 	/**
-	 * P1: true when {@code txout} was created by a block whose evaluation is
-	 * invalid ({@code solid < 0}).
-	 *
-	 * <p>Conflict detection only asked whether an outpoint was SPENT, never
-	 * whether its creating block could still become part of the chain. A parked
-	 * double-spend loser keeps its output rows, so a spend of that output was
-	 * referenced and confirmed: the shared source was effectively spent twice.
+	 * H7: is the output's creating block conflict-parked on THIS branch? Read
+	 * the persisted chainlength conflict marker written by conflict resolution.
+	 * A missing or unreadable source is NOT confirmed (fail closed, M7).
 	 */
-	private boolean creatingBlockParked(BlockWrap claimant, TransactionOutPoint txout, BlockStoreInterface store) {
-		if (claimant == null || txout == null || txout.getBlockHash() == null) {
-			return false;
+	private boolean creatingBlockConflictParked(TransactionOutPoint txout, BlockStoreInterface store) {
+		if (txout == null || txout.getBlockHash() == null) {
+			return true;
 		}
 		try {
 			BlockWrap source = getBlockWrap(txout.getBlockHash(), store);
-			return source != null && source.getBlockEvaluation() != null
-					&& source.getBlockEvaluation().getSolid() < 0;
+			if (source != null && source.getBlockEvaluation() != null) {
+				return source.getBlockEvaluation().getChainlength() < -1;
+			}
+			return true;
 		} catch (Exception e) {
-			logger.debug("creatingBlockParked lookup failed for {}", txout, e);
-			return false;
+			logger.debug("creatingBlockConflictParked lookup failed for {}", txout, e);
+			return true;
 		}
 	}
 

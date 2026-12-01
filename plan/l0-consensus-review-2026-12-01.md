@@ -29,7 +29,7 @@ fix commit that turns its test green.
 | H4 fail-closed checkpoint restore | High | open — Phase 3 |
 | H5 peer anchor adoption | High | open — Phase 3 |
 | H6 reorg unwind order | High | open — Phase 2 |
-| H7 parked-source rule per-node flag | High | Phase 0 red — Phase 1 |
+| H7 parked-source rule per-node flag | High | **fixed** (Phase 1) |
 | H8 chain-lock ownership/watchdog | High | open — Phase 3 |
 | H9 finality/reorg shared lock | High | open — Phase 3 |
 | H10 bootstrap window opens on finality lag | High | design — Phase 5 |
@@ -105,6 +105,20 @@ memoized. `PROPOSER_SIG_CACHE`/`SLOTDATA_CACHE` are also consulted by the live
   beacon (cached positive from the empty set).
 - Green: cache stays empty; after the parent is stored the unelected signer is
   rejected.
+
+### H7 — the parked-source rule is chain-derived
+
+`creatingBlockParked` read `BlockEvaluation.solid`, a local flag that flips with
+parking and rehabilitation. Two nodes holding the same chain could judge the
+same child spend differently. The rule is now "the output's creating block is
+confirmed on this branch": the creating block's evaluation (the store's
+block-confirmation read when the block is pruned), for both the batched prefetch
+and the per-candidate path. An unreadable source fails closed (M7).
+
+- Red: `ParkedSourceTwoStoreDbTest` (two real PostgreSQL stores, same chain,
+  `solid = -1` on X and `2` on Y) → `X=1 (refused), Y=-10 (allowed)`.
+- Green: both refuse the unconfirmed source and both allow it once it is
+  confirmed.
 
 ## H3 disable (this commit)
 

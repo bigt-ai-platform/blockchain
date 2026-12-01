@@ -38,16 +38,18 @@ import net.bigtai.utils.Json;
  * H7 of {@code plan/l0-consensus-review-2026-12-01.md}, against two REAL
  * PostgreSQL stores.
  *
- * <p>The parked-source rule ("an output whose creating block is parked is not
- * spendable") read {@code BlockEvaluation.solid}, a per-node flag that is set
- * on conflict detection and periodically reset by rehabilitation. Two nodes
+ * <p>The parked-source rule ("an output whose creating block is conflict-parked
+ * is not spendable") read {@code BlockEvaluation.solid}, a per-node flag that is
+ * set on conflict detection and periodically reset by rehabilitation. Two nodes
  * holding the same chain but different local flags therefore disagreed about
  * the SAME child spend: the node that had already parked the loser refused it,
  * the other accepted it.
  *
- * <p>The rule must be derived from whether the creating block is CONFIRMED on
- * the branch being evaluated — chain state both stores share — not from the
- * mutable flag.
+ * <p>The rule must be derived from the persisted conflict marker — the
+ * {@code chainlength} written by conflict resolution, which both stores share —
+ * not from the mutable flag. A merely unreferenced block (chainlength -1) stays
+ * spendable: the bridge's permissive blocks and in-window transaction chains
+ * rely on it.
  */
 public class ParkedSourceTwoStoreDbTest {
 
@@ -136,12 +138,12 @@ public class ParkedSourceTwoStoreDbTest {
     }
 
     /**
-     * Node X has parked the loser ({@code solid = -1}); node Y never conflicted
-     * (its flag is still initial). Same chain, same unconfirmed loser. The
-     * child spend must get the SAME verdict on both.
+     * Node X has parked the loser ({@code solid = -1}); node Y never updated its
+     * flag (still 2). Same chain, same persisted conflict marker. The child
+     * spend must get the SAME verdict on both.
      */
     @Test
-    public void anUnconfirmedSourceIsRefusedOnBothStoresWhateverTheSolidFlagSays() throws Exception {
+    public void aConflictParkedSourceIsRefusedOnBothStoresWhateverTheSolidFlagSays() throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block loser = outputBlock(genesis, "loser");
         Sha256Hash loserTx = loser.getTransactions().get(0).getHash();
@@ -150,22 +152,26 @@ public class ParkedSourceTwoStoreDbTest {
             store.put(loser);
             store.addUnspentTransactionOutput(List.of(loserOutput(loser, loserTx)));
         }
-        // Same chain fact: the loser is NOT confirmed on this branch.
+        // Same chain fact: the loser was conflict-parked by consensus, so its
+        // chainlength marker is persisted on both stores.
+        for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
+            store.updateBlockEvaluationChainlength(loser.getHash(), -2);
+        }
         storeX.updateBlockEvaluationSolid(loser.getHash(), -1); // parked this slot
-        storeY.updateBlockEvaluationSolid(loser.getHash(), 2); // never parked here
+        storeY.updateBlockEvaluationSolid(loser.getHash(), 2); // never updated here
 
         Block child = spendBlock(genesis, loser.getHash(), loserTx);
         long verdictX = verdict(child, storeX);
         long verdictY = verdict(child, storeY);
         assertTrue(service.hasConflictDependency(verdictX, false),
-                "H7: a spend of an unconfirmed (parked) block's output must be refused on node X, got "
+                "H7: a spend of a conflict-parked block's output must be refused on node X, got "
                         + verdictX);
         assertEquals(service.hasConflictDependency(verdictX, false),
                 service.hasConflictDependency(verdictY, false),
                 "H7: the verdict must not depend on this node's mutable solid flag (X=" + verdictX
                         + ", Y=" + verdictY + ")");
         assertTrue(service.hasConflictDependency(verdictY, false),
-                "H7: node Y must reach the same refusal from chain state (confirmed), got " + verdictY);
+                "H7: node Y must reach the same refusal from the persisted chain marker, got " + verdictY);
     }
 
     /** Once the creating block is confirmed on the branch, the spend is allowed on both stores. */

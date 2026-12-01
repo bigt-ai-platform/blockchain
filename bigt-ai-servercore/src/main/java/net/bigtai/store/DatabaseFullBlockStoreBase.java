@@ -1343,7 +1343,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		// on an idle database (planning dominates); the array join plans in ms
 		// and executes ~10x faster overall.
 		String sql = "SELECT o.hash AS hash, o.outputindex AS outputindex, o.blockhash AS blockhash, "
-				+ "o.spent AS spent, b.confirmed AS confirmed, o.spenderblockhash AS spenderblockhash "
+				+ "o.spent AS spent, b.confirmed AS confirmed, b.chainlength AS sourcechainlength, "
+				+ "o.spenderblockhash AS spenderblockhash "
 				+ "FROM outputs o JOIN (SELECT decode(t.h,'hex') h, t.i i, decode(t.b,'hex') b "
 				+ "FROM unnest(?::text[], ?::bigint[], ?::text[]) AS t(h,i,b)) u "
 				+ "ON o.hash=u.h AND o.outputindex=u.i AND o.blockhash=u.b "
@@ -1364,7 +1365,13 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 				if (op != null) {
 					Sha256Hash spender = rs.getBytes("spenderblockhash") == null ? null
 							: Sha256Hash.wrap(rs.getBytes("spenderblockhash"));
-					result.put(op, new OutputSpentStatus(rs.getBoolean("confirmed"), spender));
+					// No blocks row (foreign/not yet synced source): keep the
+					// strict sentinel so the caller fails closed (M7/H7).
+					long sourceChainlength = -2;
+					if (rs.getObject("sourcechainlength") != null) {
+						sourceChainlength = rs.getLong("sourcechainlength");
+					}
+					result.put(op, new OutputSpentStatus(rs.getBoolean("confirmed"), spender, sourceChainlength));
 				}
 			}
 			long ms = System.currentTimeMillis() - execStart;
