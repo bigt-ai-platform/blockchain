@@ -1637,11 +1637,21 @@ public class StakeService {
                 }
             }
             if (seedAnchor == null) {
-                seedAnchor = confirmedTipBlock(store);
+                // M8: no container ancestry = no chain seed. The old code fell
+                // back to this node's confirmed tip and then to the local
+                // randao/fseed, so two nodes at different finality could accept
+                // different proposers for the same evidence.
+                return null;
             }
-            byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(seedAnchor, slot,
-                    slotsPerEpoch, store);
-            long idx = SlotService.selectProposerForSlot(slot, validators, mix);
+            // M8: use the ANCESTRY boundary directly. seedForAncestry() falls
+            // back to the node-local randao/fseed when the walk fails; slashing
+            // evidence must fail closed instead.
+            Sha256Hash seedBoundary = net.bigtai.server.service.RandaoService
+                    .boundaryHashForAncestry(seedAnchor, slot, slotsPerEpoch, store);
+            if (seedBoundary == null) {
+                return null;
+            }
+            long idx = SlotService.selectProposerForSlot(slot, validators, seedBoundary.getBytes());
             if (idx < 0 || idx >= validators.size()) {
                 return null;
             }

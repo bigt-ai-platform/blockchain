@@ -42,7 +42,7 @@ fix commit that turns its test green.
 | M5 failed transition retry is not durable | Medium | open — Phase 4 |
 | M6 empty accepted set stalls the beacon | Medium | open — Phase 3 |
 | M7 fail-open spent/finality guards | Medium | **fixed** (Phase 1) |
-| M8 slashing evidence seed fallback | Medium | open — Phase 2 |
+| M8 slashing evidence seed fallback | Medium | **fixed** (Phase 2) |
 | M9 genesis fallback ignores branch slash/exit | Medium | **fixed** (Phase 1) |
 | Lower-priority list | Low | open — Phase 5 |
 
@@ -352,6 +352,32 @@ chain disagreed about the same checkpoint.
   and the finality set green. (One combined-set PoSTest run showed a
   pre-existing order-dependent LMD-weight NPE; it passed both in isolation and
   on rerun of the identical set, and is unrelated to this change.)
+
+### M8 — slashing evidence fails closed when the chain seed is missing
+
+`StakeService.expectedProposerPubkeyForEvidence` derived the proposer with
+`RandaoService.seedForAncestry(seedAnchor, …)`, which falls back to
+`selectionMixForSlot` — the node-local `randao/fseed` checkpoint — when the
+ancestry walk cannot reach the seed boundary. It also substituted the node's
+confirmed tip for a container with no ancestry anchor. Two nodes at different
+local finality could therefore authenticate different proposers for the same
+proposal-equivocation proof.
+
+- A container with no ancestry anchor returns {@code null} (fail closed); the
+  confirmed-tip substitution is gone.
+- The seed is the ancestry boundary itself
+  (`RandaoService.boundaryHashForAncestry`); a missing boundary returns
+  {@code null} instead of the local `randao/fseed` fallback.
+
+- Red (`SlashingEvidenceSeedFallbackTest`, missing chain seed + a local
+  `randao/fseed` + a shared evidence snapshot):
+  `expected: <null> but was: <local-seed-derived pubkey>`.
+- Green: the missing-seed case returns {@code null}; the control with a
+  derivable ancestry boundary authenticates the proposer elected by the
+  boundary hash (not by the local seed). `EvidenceSeedFromContainerTest` stays
+  green. Full servercore `445 tests, 0 failures, 19 skipped`; layer0 `PoSTest`
+  (59), `ConsensusPhase0HarnessIT` (26), `SyncForkTest` (9), `BridgeServiceTest`
+  (20) and the finality set green.
 
 ## Remaining (not started)
 
