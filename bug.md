@@ -488,8 +488,9 @@ continuity.
   validators while `CasperService` certifies with effective stake. A coalition
   with more than half the validators but less than 2/3 of the stake can steer
   branch adoption; it cannot finalize, so this is a liveness/convergence-quality
-  risk, not a safety break. Changing it is a fork-choice rule change and needs
-  its own activation epoch and convergence fixture.
+  risk, not a safety break. Changing it is a fork-choice rule change; with the
+  fresh reset it takes effect from genesis (no activation epoch), and it needs
+  the hybrid-gate fixture and a convergence drill.
 - **K10 / F-08 — target equivocation is excluded but not slashed.**
   `SlashingService` keeps the same-target-epoch and surround forms disabled
   because honest transient boundary targets legitimately differ; a validator

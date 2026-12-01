@@ -25,7 +25,7 @@ fix commit that turns its test green.
 | C2 prewarm election cache | Critical | **fixed** (Phase 1) |
 | H1 reward voter set anchored on parent | High | **fixed** (Phase 2) |
 | H2 bond release as a chain fact | High | **fixed** (Phase 2) |
-| H3 inactivity leak | High | **disabled** (decision above); value-real leak + prune/zero-weight/chain-finality fixes deferred to Phase 4 |
+| H3 inactivity leak | High | **disabled** (decision above); value-real leak + prune/zero-weight/chain-finality fixes deferred; stays off until the leak reduces the bond |
 | H4 fail-closed checkpoint restore | High | **fixed** (Phase 3) |
 | H5 peer anchor adoption | High | **fixed** (Phase 3) |
 | H6 reorg unwind order | High | **fixed** (Phase 2) |
@@ -762,3 +762,27 @@ Phase 4 is complete. Phase 5 is recorded in
 - `mvn -q -pl bigt-ai-servercore -am test` — leak tests disabled, suite green.
 - Full `mvn -B verify` / layer0 set / staging drill are re-run after each
   phase; the 4–5 node Docker drill remains the staging gate.
+
+## Final local acceptance (2026-12-01)
+
+Full branch, 27 commits from `502bf184f`:
+
+```bash
+mvn -B clean verify                    # BUILD SUCCESS (all 10 modules)
+# servercore 468, layer0 204, l1-order 185, core 471, bridge 16,
+# evm 27, l1-contract 5, l1-payment 3, l1-social 60 (0 failures)
+helper/check-layer-deps.sh             # OK
+grep -r "import net\.bigtai\.l1\." bigt-ai-servercore/src/main layer0-server/src/main  # none
+```
+
+Delivered: C1, C2, H1, H2, H4, H5, H6, H7, H8, H9, H12, M1–M9 (H3 disabled by
+decision; H10/H11/K9 documented in the Phase 5 design note). Every C/H/M fix
+has a red-before-green test, one commit per finding, and evidence above.
+
+Still required before a genesis deployment (not code-merge gates):
+
+- the 4–5 node Docker staging drill (no Docker daemon in this workspace);
+- H10 bootstrap-window implementation and the induced-finality-stall drill;
+- H11 commit–reveal RANDAO (wire-format change);
+- K9 hybrid fork-choice gate (accepted risk until the drill);
+- the value-real inactivity leak before H3 is re-enabled.
