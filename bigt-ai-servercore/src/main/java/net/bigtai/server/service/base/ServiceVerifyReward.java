@@ -1093,7 +1093,14 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// THAT branch's ancestry; an authentic-but-unelected signer is deferred,
 		// never accepted, so a heavier fork cannot be adopted by a staker who was
 		// not elected for its slots.
-		return handleNewBestChainInternal(newChainHead, store, prewarmWorkerStores, atomicReconnect);
+		//
+		// H9: hold the same chain-state monitor finality uses. The guard,
+		// unwind and reconnect below move the confirmed view; a finality write
+		// for one of these blocks must not interleave with it. The monitor is
+		// reentrant, so the per-block unwind (unconfirmBlocksSorted) re-enters.
+		synchronized (net.bigtai.server.service.ChainStateLock.get()) {
+			return handleNewBestChainInternal(newChainHead, store, prewarmWorkerStores, atomicReconnect);
+		}
 	}
 
 	/**

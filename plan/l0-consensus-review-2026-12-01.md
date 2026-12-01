@@ -494,6 +494,30 @@ chain pass forever.
   `ChainLockReleaseTest` (3) plus `InitialSyncChainLockDbTest` (4, real
   PostgreSQL) stay green.
 
+### H9 — finality and reorg/unwind share one chain-state lock
+
+Finality wrote through `CasperService.checkpointLock`, while the reorg guard,
+unwind and reconnect ran with no shared monitor. A reorg could therefore
+unconfirm a block while finality was being written for it: the finalized anchor
+then named history the node was actively reverting.
+
+- New chain-agnostic `net.bigtai.server.service.ChainStateLock` (a process-wide
+  monitor). `CasperService.checkpointLock` is that monitor;
+  `ServiceVerifyReward.handleNewBestChainAttempt` holds it across the
+  finality guard, unwind and reconnect; `ServiceBaseConfirmation
+  .unconfirmBlocksSorted` holds it for every unwind (reentrant, so the reorg
+  path can nest). The lock is deliberately static: servercore constructs both
+  services manually in tests/tools, where Spring bean identity is unavailable.
+
+- Red (`ReorgFinalityRaceTest`, before the fix): the finality control passed,
+  and `anUnwindCannotRunWhileFinalityHoldsTheChainLock` failed —
+  `a reorg unwind must not run while finality is being written ==> expected:
+  <false> but was: <true>` (the unwind completed while the finality monitor was
+  held).
+- Green: the unwind waits for the finality monitor and proceeds after release;
+  the finality write still serializes on the same monitor. `StaleCheckpointRepairTest`
+  and `L0ReorgUnwindOrderTest` stay green.
+
 ## Remaining (Phase 3–5)
 
 Phases 3–5 remain as listed in the status table: H4 (fail-closed checkpoint

@@ -2669,6 +2669,16 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	public void unconfirmBlocksSorted(BlockStoreInterface store, Set<BlockWrap> blocks,
 			HashSet<Sha256Hash> traversedConfirms, boolean checksum) throws BlockStoreException {
+		// H9: an unwind moves the confirmed view exactly like a finality write
+		// does. Both take the one chain-state monitor, so a reorg can never
+		// unconfirm a block while finality is being recorded for it.
+		synchronized (net.bigtai.server.service.ChainStateLock.get()) {
+			unconfirmBlocksSortedLocked(store, blocks, traversedConfirms, checksum);
+		}
+	}
+
+	private void unconfirmBlocksSortedLocked(BlockStoreInterface store, Set<BlockWrap> blocks,
+			HashSet<Sha256Hash> traversedConfirms, boolean checksum) throws BlockStoreException {
 
 		traversedConfirms = new HashSet<>();
 		ArrayList<BlockWrap> arrayList = new ArrayList<>(blocks);

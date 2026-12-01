@@ -3346,7 +3346,7 @@ public class CasperService {
      * by this single lock, and the counted hash is re-checked immediately
      * before the commit.
      */
-    private final Object checkpointLock = new Object();
+    private final Object checkpointLock = ChainStateLock.get();
 
     public void finalizeCheckpoint(long epoch, BlockStoreInterface store) throws Exception {
         synchronized (checkpointLock) {
