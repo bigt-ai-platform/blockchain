@@ -41,6 +41,15 @@ public final class PosTransitionService {
     /** pos_state service recording which transition kind each block applied. */
     public static final String SERVICE = "postx";
 
+    /**
+     * M5: a transition that failed during a confirm batch is recorded here so a
+     * later batch (or the next process after a restart) retries it. The value
+     * carries the chain facts needed to apply it exactly as the original batch
+     * would have: chainlength, chain epoch, block hash and confirming beacon.
+     */
+    static final String PENDING_PREFIX = "p_";
+    private static final int PENDING_PAYLOAD_BYTES = 8 + 8 + 32 + 32;
+
     private PosTransitionService() {
     }
 
@@ -348,6 +357,10 @@ public final class PosTransitionService {
             ops.addAll(leakByEpoch.values());
             drainPendingLeaks(casperService, store, slotsPerEpoch, leakByEpoch.keySet(), ops);
         }
+        // M5: retry transitions that failed in an earlier batch (or before a
+        // restart). They are ordered like fresh transitions and are idempotent
+        // through the same per-block applied marker.
+        drainPendingTransitions(store, ops);
 
         ops.sort(java.util.Comparator
                 .comparingLong((PosOperation op) -> op.chainlength)
@@ -366,7 +379,98 @@ public final class PosTransitionService {
                 }
                 continue;
             }
-            applyTransition(stakeService, op.block, chainEpoch, slotsPerEpoch, confirmingBeacon, store);
+            long transitionEpoch = op.chainEpoch >= 0 ? op.chainEpoch : chainEpoch;
+            Block transitionBeacon = op.confirmingBeacon != null ? op.confirmingBeacon : confirmingBeacon;
+            applyTransition(stakeService, op.block, transitionEpoch, slotsPerEpoch, transitionBeacon, store);
+        }
+    }
+
+    /**
+     * M5: adds the durable pending retries to the ordered stream. The payload is
+     * a fixed-size record written when a transition failed — chainlength, chain
+     * epoch, transition block hash and confirming beacon hash — so the retry
+     * reproduces the original chain facts after a restart instead of guessing
+     * them from this node's tip.
+     */
+    private static void drainPendingTransitions(BlockStoreInterface store, List<PosOperation> ops) {
+        Map<String, byte[]> pending;
+        try {
+            pending = store.getPosStateByServicePrefix(SERVICE, PENDING_PREFIX);
+        } catch (Exception e) {
+            log.warn("Could not read pending PoS transitions: {}", e.getMessage());
+            return;
+        }
+        for (Map.Entry<String, byte[]> entry : pending.entrySet()) {
+            byte[] payload = entry.getValue();
+            if (payload == null || payload.length != PENDING_PAYLOAD_BYTES) {
+                log.warn("Ignoring malformed pending PoS transition {}", entry.getKey());
+                continue;
+            }
+            java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(payload);
+            long chainlength = buffer.getLong();
+            long transitionEpoch = buffer.getLong();
+            byte[] blockBytes = new byte[32];
+            buffer.get(blockBytes);
+            byte[] beaconBytes = new byte[32];
+            buffer.get(beaconBytes);
+            Block block;
+            Block beacon = null;
+            try {
+                block = store.get(net.bigtai.core.Sha256Hash.wrap(blockBytes));
+                if (!isAllZero(beaconBytes)) {
+                    beacon = store.get(net.bigtai.core.Sha256Hash.wrap(beaconBytes));
+                }
+            } catch (Exception e) {
+                log.warn("Could not load pending PoS transition {}: {}", entry.getKey(), e.getMessage());
+                continue;
+            }
+            if (block == null || !appliesAt(block)) {
+                // The block left the store (pruned/reverted): the retry has no
+                // meaning. Drop the row so it cannot accumulate forever.
+                try {
+                    store.deletePosState(SERVICE, entry.getKey());
+                } catch (Exception e) {
+                    log.debug("Could not drop stale pending transition {}: {}", entry.getKey(), e.getMessage());
+                }
+                continue;
+            }
+            ops.add(new PosOperation(chainlength, block, -1L, transitionEpoch, beacon));
+        }
+    }
+
+    private static boolean isAllZero(byte[] bytes) {
+        for (byte b : bytes) {
+            if (b != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** M5: persists the chain facts a failed transition needs for its retry. */
+    private static void recordPendingTransition(Block block, long chainEpoch, Block confirmingBeacon,
+            BlockStoreInterface store) {
+        String key = PENDING_PREFIX + Utils.HEX.encode(block.getHash().getBytes());
+        byte[] payload = java.nio.ByteBuffer.allocate(PENDING_PAYLOAD_BYTES)
+                .putLong(chainlengthOf(block, store))
+                .putLong(chainEpoch)
+                .put(block.getHash().getBytes())
+                .put(confirmingBeacon != null ? confirmingBeacon.getHash().getBytes() : new byte[32])
+                .array();
+        try {
+            store.savePosState(SERVICE, key, payload);
+        } catch (Exception e) {
+            log.warn("Could not record durable retry for PoS transition {}: {}",
+                    block.getHashAsString(), e.getMessage());
+        }
+    }
+
+    /** M5: clears a transition's pending retry once it applied successfully. */
+    private static void clearPendingTransition(Block block, BlockStoreInterface store) {
+        try {
+            store.deletePosState(SERVICE, PENDING_PREFIX + Utils.HEX.encode(block.getHash().getBytes()));
+        } catch (Exception e) {
+            log.debug("Could not clear pending PoS transition {}: {}", block.getHashAsString(), e.getMessage());
         }
     }
 
@@ -464,12 +568,19 @@ public final class PosTransitionService {
                 // from the set alone.
                 store.savePosState(SERVICE, beaconKey(confirmingBeacon, block), kind);
             }
+            // M5: the transition is complete, so a retry marker from an earlier
+            // failed attempt (re-delivery, takeover or restart) is obsolete.
+            clearPendingTransition(block, store);
             net.bigtai.server.service.base.ConsensusFixMetrics.notePosTransitionApplied();
         } catch (Exception e) {
-            // One inapplicable block must not abort the whole confirmation; a
-            // genuinely broken store still fails at the enclosing commit.
-            log.warn("Skipping confirm-time PoS transition for {}: {}", block.getHashAsString(),
-                    e.getMessage());
+            // M5: a failed transition must survive this batch. The next confirm
+            // batch — on this process or after a restart — drains the durable
+            // marker and retries the same chain facts. One inapplicable block
+            // must not abort the whole confirmation; a genuinely broken store
+            // still fails at the enclosing commit.
+            recordPendingTransition(block, chainEpoch, confirmingBeacon, store);
+            log.warn("Skipping confirm-time PoS transition for {} (recorded for retry): {}",
+                    block.getHashAsString(), e.getMessage());
         }
     }
 
@@ -478,11 +589,21 @@ public final class PosTransitionService {
         final long chainlength;
         final Block block;
         final long leakEpoch; // >= 0 for a leak, -1 for a transition
+        /** Stored chain epoch for a durable retry; -1 means use the batch's. */
+        final long chainEpoch;
+        /** Stored confirming beacon for a durable retry; null means the batch's. */
+        final Block confirmingBeacon;
 
         PosOperation(long chainlength, Block block, long leakEpoch) {
+            this(chainlength, block, leakEpoch, -1L, null);
+        }
+
+        PosOperation(long chainlength, Block block, long leakEpoch, long chainEpoch, Block confirmingBeacon) {
             this.chainlength = chainlength;
             this.block = block;
             this.leakEpoch = leakEpoch;
+            this.chainEpoch = chainEpoch;
+            this.confirmingBeacon = confirmingBeacon;
         }
     }
 

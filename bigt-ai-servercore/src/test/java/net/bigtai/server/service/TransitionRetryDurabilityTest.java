@@ -1,0 +1,226 @@
+package net.bigtai.server.service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.lang.reflect.Field;
+import java.math.BigInteger;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockEvaluation;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.Coin;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
+import net.bigtai.server.core.BlockWrap;
+import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.PostgreSQLFullBlockStore;
+
+/**
+ * M5 of {@code plan/l0-consensus-review-2026-12-01.md}.
+ *
+ * <p>{@code PosTransitionService.applyTransition} caught a failed
+ * STAKE/SLASHING/EXIT application and only logged it. Nothing recorded the
+ * failure, and the block is not necessarily referenced again by a later
+ * confirming beacon, so the transition was lost: on restart the validator's
+ * deposit (or slash/exit state) never applied.
+ *
+ * <p>The fix writes a durable pending marker carrying the chain facts (position,
+ * chain epoch, block and confirming beacon) and drains it on a later batch. The
+ * per-block applied marker keeps the retry exactly-once.
+ */
+public class TransitionRetryDurabilityTest {
+
+    private static final String SCRATCH_DB = "bigtangle_transition_retry";
+    private static final String HOST = System.getenv().getOrDefault("DB_HOSTNAME", "localhost");
+    private static final String PORT = System.getenv().getOrDefault("DB_PORT", "5432");
+    private static final String USER = System.getenv().getOrDefault("DB_USERNAME", "root");
+    private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "test1234");
+
+    private NetworkParameters params;
+    private Connection conn;
+    private PostgreSQLFullBlockStore store;
+
+    @BeforeEach
+    public void setUp() throws Exception {
+        String base = "jdbc:postgresql://" + HOST + ":" + PORT + "/";
+        Connection maintenance = openOrSkip(base);
+        try (Statement s = maintenance.createStatement()) {
+            s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                    + " WHERE datname = '" + SCRATCH_DB + "' AND pid <> pg_backend_pid()");
+            s.execute("DROP DATABASE IF EXISTS " + SCRATCH_DB);
+            s.execute("CREATE DATABASE " + SCRATCH_DB);
+        } finally {
+            try {
+                maintenance.close();
+            } catch (SQLException e) {
+                // best effort
+            }
+        }
+        try {
+            conn = DriverManager.getConnection(base + SCRATCH_DB, USER, PASSWORD);
+        } catch (SQLException e) {
+            Assumptions.abort("cannot open scratch database " + SCRATCH_DB + ": " + e.getMessage());
+        }
+        params = TestParams.get();
+        store = new PostgreSQLFullBlockStore(params, conn);
+        store.create();
+    }
+
+    @AfterEach
+    public void tearDown() throws Exception {
+        if (store != null) {
+            store.close();
+        }
+    }
+
+    @Test
+    public void aFailedTransitionIsRetriedAfterRestartExactlyOnce() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block beacon = beacon(genesis, 64);
+        PQKey validator = PQKey.createNew();
+        Block deposit = stakeBlock(beacon, validator, 32_000_000_000L, 10);
+
+        // The first attempt fails inside the transition. Before the fix this
+        // failure lived only in the log line: no durable trace, no retry.
+        StakeService failing = new FailingStakeService();
+        setStakeField(failing, "networkParameters", params);
+        setStakeField(failing, "serverConfiguration", null);
+
+        PosTransitionService.applyConfirmed(failing,
+                List.of(new BlockWrap(deposit, BlockEvaluation.buildInitial(deposit), params)),
+                7L, params.getSlotsPerEpoch(), -1L, beacon, store);
+
+        assertNull(store.getStakeDeposit(validator.getPubKey()),
+                "precondition: the simulated failure did not apply the deposit");
+        Map<String, byte[]> pending = store.getPosStateByServicePrefix(
+                PosTransitionService.SERVICE, PosTransitionService.PENDING_PREFIX);
+        assertEquals(1, pending.size(),
+                "M5: a failed transition must be recorded durably so a restart can retry it");
+
+        // A fresh service instance over the SAME store is the restart: the
+        // pending marker, not process memory, is the retry source.
+        StakeService restarted = new StakeService();
+        setStakeField(restarted, "networkParameters", params);
+        setStakeField(restarted, "serverConfiguration", null);
+
+        PosTransitionService.applyConfirmed(restarted, List.of(),
+                0L, params.getSlotsPerEpoch(), -1L, null, store);
+
+        assertTrue(store.getPosStateByServicePrefix(
+                PosTransitionService.SERVICE, PosTransitionService.PENDING_PREFIX).isEmpty(),
+                "M5: a completed retry clears its pending marker");
+        assertNotNull(store.getStakeDeposit(validator.getPubKey()),
+                "M5: the retried transition completes after the restart");
+        assertEquals(0, store.getStakeDeposit(validator.getPubKey()).getAmount()
+                .compareTo(BigInteger.valueOf(32_000_000_000L)),
+                "M5: the deposit applied once, at its recorded amount");
+        assertEquals(1, store.getStakeBonds(validator.getPubKey()).size(),
+                "M5: the retry must not duplicate the bond");
+
+        String appliedKey = "x_" + Utils.HEX.encode(deposit.getHash().getBytes());
+        assertNotNull(store.getPosState(PosTransitionService.SERVICE, appliedKey),
+                "precondition: the retry recorded the per-block applied marker");
+
+        // A second drain (another confirm batch after the restart) must be a
+        // no-op: the transition is already applied exactly once.
+        PosTransitionService.applyConfirmed(restarted, List.of(),
+                0L, params.getSlotsPerEpoch(), -1L, null, store);
+
+        assertNotNull(store.getPosState(PosTransitionService.SERVICE, appliedKey),
+                "M5: the applied marker stays written across repeated drains");
+        assertEquals(0, store.getStakeDeposit(validator.getPubKey()).getAmount()
+                .compareTo(BigInteger.valueOf(32_000_000_000L)),
+                "M5: a repeated drain must not apply the deposit twice");
+        assertEquals(1, store.getStakeBonds(validator.getPubKey()).size(),
+                "M5: a repeated drain must not duplicate the bond");
+    }
+
+    /** Fails the transition once, as a broken store/service would. */
+    private static final class FailingStakeService extends StakeService {
+        @Override
+        public void applyStakeBlock(Block block, BlockStoreInterface store) throws Exception {
+            throw new IllegalStateException("simulated PoS transition failure");
+        }
+    }
+
+    // ---- fixtures --------------------------------------------------------
+
+    private Block beacon(Block parent, long chainlength) throws Exception {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        block.setHeight(chainlength);
+        Transaction tx = new Transaction(params);
+        tx.setData(new RewardInfo(parent.getHash(), new java.util.HashSet<>(), chainlength).toByteArray());
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        store.put(block);
+        store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
+        store.updateBlockEvaluationConfirmed(block.getHash(), true);
+        return block;
+    }
+
+    private Block stakeBlock(Block parent, PQKey depositor, long amount, long height) throws Exception {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_STAKE);
+        block.setHeight(height);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(StakeService.STAKE_DATA_CLASS);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            byte[] pubkey = depositor.getPubKey();
+            out.writeInt(pubkey.length);
+            out.write(pubkey);
+            byte[] creds = depositor.getPubKeyHash();
+            out.writeInt(creds.length);
+            out.write(creds);
+        }
+        tx.setData(bytes.toByteArray());
+        tx.addOutput(new Coin(BigInteger.valueOf(amount), NetworkParameters.BIGT_AI_TOKENID), depositor);
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        store.put(block);
+        store.updateBlockEvaluationChainlength(block.getHash(), height);
+        store.updateBlockEvaluationConfirmed(block.getHash(), true);
+        return block;
+    }
+
+    private static void setStakeField(Object target, String field, Object value) throws Exception {
+        Field f = StakeService.class.getDeclaredField(field);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+
+    private Connection openOrSkip(String base) {
+        try {
+            return DriverManager.getConnection(base + "postgres", USER, PASSWORD);
+        } catch (SQLException first) {
+            try {
+                return DriverManager.getConnection(base + "info", USER, PASSWORD);
+            } catch (SQLException second) {
+                Assumptions.abort("no local PostgreSQL available - skipping");
+                throw new IllegalStateException("unreachable");
+            }
+        }
+    }
+}
