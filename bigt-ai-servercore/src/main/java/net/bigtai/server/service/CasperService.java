@@ -2990,6 +2990,25 @@ public class CasperService {
     }
 
     /**
+     * H1 (2026-12-01 review): the voter set over the ANCESTRY of
+     * {@code ancestryTip} — the chain the block under evaluation descends from,
+     * normally its reward parent.
+     *
+     * <p>The other overload walks {@code getMaxConfirmedReward()}, which is this
+     * node's local tip. Two nodes that confirmed a different number of beacons
+     * then read different voter sets for the SAME beacon, so the epoch reward
+     * split derived by the proposer is rejected by every lagging node. The
+     * parent-anchored walk is the chain fact both sides can agree on.
+     */
+    public static Set<String> votersForEpoch(long epoch, Sha256Hash ancestryTip,
+            BlockStoreInterface store, long slotsPerEpoch) {
+        if (ancestryTip == null) {
+            return new HashSet<>();
+        }
+        return votersForEpoch(epoch, includedAttestationsFrom(ancestryTip, store, slotsPerEpoch));
+    }
+
+    /**
      * Voter set over an explicit chain view. The inactivity leak uses the view
      * anchored at the confirming beacon, so its voter set does not depend on the
      * node's current tip.

@@ -1483,18 +1483,30 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 */
 	private List<StakeRecord> validatorsForEpoch(long sourceEpoch, long slot, Block block,
 			BlockStoreInterface store) {
+		// H1 (2026-12-01 review): the election set is a function of the block's
+		// PARENT state. Resolving the boundary from the block under check reads
+		// the child's own (unconfirmed) view; resolving it from this node's
+		// confirmed tip reads a different chain entirely. Both sides of the
+		// election — the proposer building on X and the verifier checking a
+		// child of X — must derive the set from X.
+		Block anchor = block != null
+				? net.bigtai.server.service.SlotService.storedRewardParent(block, store)
+				: null;
+		if (anchor == null) {
+			// No stored parent: the set is not a chain fact on this node yet.
+			// Returning empty makes the caller defer (C2) instead of electing
+			// from the wrong chain.
+			return new java.util.ArrayList<>();
+		}
 		List<StakeRecord> snap = null;
-		if (block != null) {
-			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
-			// K6: resolve the SAME boundary beacon the snapshot writer used
-			// (sourceEpoch + 1). The decision is made on the CONSUMER chain
-			// epoch, not this node's current tip.
-			Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForSnapshot(block,
-					slot, slotsPerEpoch, store);
-			if (net.bigtai.server.service.SlotService.chainDomainBoundary(boundary, store, slotsPerEpoch)) {
-				snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, boundary, store,
-						slotsPerEpoch);
-			}
+		long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+		// K6: resolve the SAME boundary beacon the snapshot writer used
+		// (sourceEpoch + 1), now from the parent's ancestry.
+		Sha256Hash boundary = net.bigtai.server.service.RandaoService.boundaryHashForSnapshot(anchor,
+				slot, slotsPerEpoch, store);
+		if (net.bigtai.server.service.SlotService.chainDomainBoundary(boundary, store, slotsPerEpoch)) {
+			snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(sourceEpoch, boundary, store,
+					slotsPerEpoch);
 		}
 		// N3: the shared `validators_<epoch>` row is never a fallback: the
 		// election set is a chain fact.
@@ -1505,19 +1517,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return snap;
 		}
 		try {
-			// N4: the bootstrap set is the anchor's chain view. It is the
-			// beacon's PARENT chain epoch and only deposits whose STAKE block is
-			// on that ancestry (no local confirmation flags, no unconfirmed
+			// N4: the bootstrap set is the parent's chain view. It is the
+			// parent's chain epoch and only deposits whose STAKE block is on
+			// that ancestry (no local confirmation flags, no unconfirmed
 			// fallback).
-			if (block == null) {
-				return new java.util.ArrayList<>();
-			}
-			// The beacon being verified is not necessarily persisted yet;
-			// anchor on its stored reward parent exactly as the snapshot
-			// reader and the proposer do.
-			Block anchor = net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store);
 			long fallbackEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
-					networkParameters.getSlotsPerEpoch());
+					slotsPerEpoch);
 			return net.bigtai.server.service.SlotService.activeStakeDepositsAtAnchor(fallbackEpoch,
 					anchor, store);
 		} catch (Exception e) {
@@ -2217,12 +2222,23 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 				// C8: mirror the proposer exactly — the voter set is keyed by the
 				// CHAIN epoch attestations carry, not the slot epoch.
+				// H1: both the election set and the voter set are anchored on the
+				// beacon's stored reward parent, exactly as the proposer does:
+				// walking this node's confirmed tip makes two nodes derive
+				// different splits for the same beacon.
 				long rewardEpoch = net.bigtai.server.service.SlotService.rewardVoterEpoch(block, store,
 						networkParameters.getSlotsPerEpoch());
+				Block rewardParent = net.bigtai.server.service.SlotService.storedRewardParent(block, store);
+				if (rewardParent == null) {
+					// The election and voter sets are parent state; without the
+					// parent there is no chain fact to recompute the split from.
+					return SolidityState.fromPrevReward(ri.getPrevRewardHash(), true);
+				}
 				java.util.List<net.bigtai.core.StakeRecord> rewardValidators = validatorsForEpoch(
 						rewardEpoch, rsd.getSlot(), block, store);
 				java.util.Set<String> rewardVoters = net.bigtai.server.service.CasperService
-						.votersForEpoch(rewardEpoch, store, networkParameters.getSlotsPerEpoch());
+						.votersForEpoch(rewardEpoch, rewardParent.getHash(), store,
+								networkParameters.getSlotsPerEpoch());
 				java.util.Map<String, java.math.BigInteger> expectedSplit = net.bigtai.server.service.EpochRewardService
 						.planEpochRewards(expectedFromBlocks, rewardValidators, rewardVoters, networkParameters);
 				java.util.Map<String, java.math.BigInteger> actualSplit = new java.util.HashMap<>();

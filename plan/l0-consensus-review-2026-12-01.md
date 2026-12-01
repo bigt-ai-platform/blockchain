@@ -23,7 +23,7 @@ fix commit that turns its test green.
 |---|---|---|
 | C1 burned-output respend | Critical | **fixed** (Phase 1) |
 | C2 prewarm election cache | Critical | **fixed** (Phase 1) |
-| H1 reward voter set anchored on parent | High | open — Phase 2 |
+| H1 reward voter set anchored on parent | High | **fixed** (Phase 2) |
 | H2 bond release as a chain fact | High | open — Phase 2 |
 | H3 inactivity leak | High | **disabled** (decision above); value-real leak + prune/zero-weight/chain-finality fixes deferred to Phase 4 |
 | H4 fail-closed checkpoint restore | High | open — Phase 3 |
@@ -202,6 +202,41 @@ was weakened: the only fixture change outside the new tests is
 H7 follow-up also fixed the `BridgeServiceTest` regression that the first
 attempt (treating every unconfirmed source as parked) caused: 2 failures → 20/20
 green with the `chainlength < -1` rule.
+
+## Phase 2 — fixes
+
+### H1 — the reward voter set and election set are parent-anchored
+
+`CasperService.votersForEpoch(epoch, store, slotsPerEpoch)` walked
+`getMaxConfirmedReward()`, i.e. this node's confirmed tip. The proposer and the
+verifier therefore derived different voter sets for the SAME epoch-start
+beacon whenever their tips differed by one confirmed beacon: the fee split
+computed by the proposer was rejected by every lagging node. The election set
+had the same shape — `ServiceBaseCheck.validatorsForEpoch` started the boundary
+walk at the block under check (and fell back to `storedAncestryAnchor`, which is
+the block itself when the parent is absent), while the proposer used a fresh
+confirmed-tip read rather than the parent it actually builds on.
+
+- `CasperService.votersForEpoch(epoch, Sha256Hash ancestryTip, store,
+  slotsPerEpoch)` walks `includedAttestationsFrom(ancestryTip)`.
+- `SlotService.rewardVotersFor(beacon, store, slotsPerEpoch)` resolves the
+  beacon's stored reward parent and uses that as the anchor; both the proposer
+  (`proposeBeaconBlock`) and the verifier (`ServiceBaseCheck` epoch-reward
+  split) call it. The split's validator list is the parent-anchored
+  `selectionValidators`/`validatorsForEpoch` list, no fresh tip read.
+- `ServiceBaseCheck.validatorsForEpoch` resolves `storedRewardParent(block)` up
+  front and anchors the snapshot boundary and the bootstrap fallback on it; no
+  parent means an empty set (the caller defers, C2).
+- A missing parent in the reward split defers on the beacon's
+  `prevRewardHash` instead of recomputing from the wrong chain.
+
+- Red (`RewardVoterSetAnchoredOnParentTest`, before the fix):
+  `Tests run: 2, Failures: 2`. A validator that attested only above the parent
+  was included in the parent beacon's set:
+  `expected <[A]> but was <[A, B]>`; the two-tip test failed the same way
+  (`a node one beacon ahead must compute the SAME reward voter set`).
+- Green: both tests pass, and the full servercore suite is
+  `438 tests, 0 failures, 19 skipped`.
 
 ## Remaining (not started)
 

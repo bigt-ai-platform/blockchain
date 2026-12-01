@@ -653,6 +653,28 @@ public class SlotService {
     }
 
     /**
+     * H1: the voter set that pays the fee pool of {@code beacon}, anchored on
+     * the beacon's PARENT chain.
+     *
+     * <p>The epoch whose attesters are rewarded is fixed by the parent's
+     * chainlength ({@link #rewardVoterEpoch(Block, BlockStoreInterface, long)}),
+     * and the votes that count are the ones embedded on the parent's reward
+     * ancestry. Walking this node's confirmed tip instead lets a node that has
+     * confirmed one more beacon pay a validator who attested only after the
+     * parent — the proposer's split is then rejected by every lagging node.
+     */
+    public static Set<String> rewardVotersFor(Block beacon, BlockStoreInterface store, long slotsPerEpoch) {
+        long epoch = rewardVoterEpoch(beacon, store, slotsPerEpoch);
+        Block parent = storedRewardParent(beacon, store);
+        if (parent == null) {
+            // No parent this node can read: the voter set is not a chain fact
+            // here, and an empty set must never be replaced by the local tip.
+            return new HashSet<>();
+        }
+        return CasperService.votersForEpoch(epoch, parent.getHash(), store, slotsPerEpoch);
+    }
+
+    /**
      * C3: how far ahead of its parent's chainlength a slot may sit. Slots track
      * chainlength; a beacon claiming a slot far beyond the chain it descends from
      * is the "publish at now + 3 epochs" attack that makes honest proposers fail
@@ -1431,11 +1453,18 @@ public class SlotService {
                 // function of chain state.
                 // C8: the voter set is keyed by CHAIN epoch (what attestations
                 // carry), not by the beacon's wall-clock slot epoch.
-                long voterEpoch = rewardVoterEpoch(beaconBlock, store, slotsPerEpoch());
+                // H1: both the election set and the voter set come from the
+                // beacon's PARENT, never from a fresh confirmed-tip read: a tip
+                // that advanced during this proposal would otherwise make the
+                // payout differ from what every verifier recomputes.
+                Block rewardParent = storedRewardParent(beaconBlock, store);
+                List<StakeRecord> splitValidators = rewardParent != null
+                        ? selectionValidators(slot, rewardParent, store, slotsPerEpoch())
+                        : new java.util.ArrayList<>();
                 for (Transaction rewardTx : epochRewardService.buildEpochRewardTransactions(
                         epochFeePool,
-                        selectionValidators(slot, () -> confirmedTip(store), store, slotsPerEpoch()),
-                        CasperService.votersForEpoch(voterEpoch, store, slotsPerEpoch()))) {
+                        splitValidators,
+                        rewardVotersFor(beaconBlock, store, slotsPerEpoch()))) {
                     beaconBlock.addTransaction(rewardTx);
                 }
                 log.info("Epoch reward pool of {} embedded in proposer beacon at slot {}", epochFeePool, slot);
