@@ -1319,9 +1319,17 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			if (utxo.confirmed())
 				return NoConflict;
 		} else if (spender != null) {
+			// C1: the output is spent by SOMETHING ELSE. A burned bond or a
+			// cancelled slashing mint carries ZERO_HASH as its marker and has no
+			// block at all; an ordinary spender may be missing from this node's
+			// store. In both cases "I cannot load the spender block" is NOT
+			// permission to spend the output again — fail closed.
+			if (Sha256Hash.ZERO_HASH.equals(spender)) {
+				return ConflictWithParkedSource;
+			}
 			BlockWrap conflictBlock = spenderWraps.get(spender);
 			if (conflictBlock == null)
-				return NoConflict;
+				return ConflictWithParkedSource;
 			if (checkChainlength) {
 				if (conflictBlock.getBlockEvaluation().getChainlength() > 0) {
 					return conflictBlock.getBlockEvaluation().getChainlength();
@@ -1503,9 +1511,16 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		} else {
 			// other with conflict
 			if (prev.getSpenderBlockHash() != null) {
+				// C1: a burned bond / cancelled slashing mint is marked spent
+				// with ZERO_HASH and has no block; a regular spender may simply
+				// be absent from this node. Either way the output IS spent by
+				// something else — fail closed instead of resuming it.
+				if (Sha256Hash.ZERO_HASH.equals(prev.getSpenderBlockHash())) {
+					return ConflictWithParkedSource;
+				}
 				BlockWrap conflictBlock = getBlockWrap(prev.getSpenderBlockHash(), store);
 				if (conflictBlock == null)
-					return NoConflict;
+					return ConflictWithParkedSource;
 				if (checkChainlength) {
 					if (conflictBlock.getBlockEvaluation().getChainlength() > 0) {
 						return conflictBlock.getBlockEvaluation().getChainlength();

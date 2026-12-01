@@ -21,7 +21,7 @@ fix commit that turns its test green.
 
 | ID | Severity | Status |
 |---|---|---|
-| C1 burned-output respend | Critical | Phase 0 red — Phase 1 |
+| C1 burned-output respend | Critical | **fixed** (Phase 1) |
 | C2 prewarm election cache | Critical | Phase 0 red — Phase 1 |
 | H1 reward voter set anchored on parent | High | open — Phase 2 |
 | H2 bond release as a chain fact | High | open — Phase 2 |
@@ -68,6 +68,21 @@ Observed: `Tests run: 7, Failures: 5` — exactly the five Phase 1 findings
 | M7 | `SpentCheckFailsClosedTest.aStoreErrorDuringTheSpentCheckIsAConflictNotAPermit` | `hasSpentInputs` returns `false` when `getOutputSpentStatus` throws. |
 | M7 | `SpentCheckFailsClosedTest.aFinalityGuardErrorDefersTheReorgInsteadOfProceeding` | status `ADOPTED` when `getLastFinalizedCheckpoint` throws: an unreadable finality guard proceeds. |
 | M9 | `GenesisFallbackBranchSlashExitTest.aSeedSlashedOnTheAnchorBranchCannotAuthenticateABootstrapBeacon` | returns `true`: a genesis seed slashed by a beacon ON the anchor branch still authenticates a bootstrap beacon. |
+
+## Phase 1 — fixes
+
+### C1 — a burned output can never be spent again
+
+`ServiceBaseConfirmation.spentByOther` (prefetch path) and
+`checkSpentByOther` (per-candidate path) treated "no block for the spender
+marker" as `NoConflict`. Burned bonds and cancelled slashing mints are marked
+spent with `Sha256Hash.ZERO_HASH`, so a re-spend of a confiscated bond was
+accepted. A foreign spender that cannot be loaded is now
+`ConflictWithParkedSource` (a positive conflict for both `checkChainlength`
+modes); `ZERO_HASH` is recognised explicitly.
+
+- Red: `BurnedOutputRespendTest` → `verdict -10`.
+- Green: same test → conflict; `mvn -pl bigt-ai-servercore test` green.
 
 ## H3 disable (this commit)
 
