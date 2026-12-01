@@ -2185,7 +2185,7 @@ public class StakeService {
             recordLifecyclePreimage(block, stake, store);
             store.updateStakeSlashing(proposer, -1L);
             recordSlashAt(proposer, slashLedgerPosition(block, store), store);
-            mintSlashingRefund(block, proposer, stake, penalty, store);
+            mintSlashingRefund(block, proposer, stake, seized, penalty, store);
             mintWhistleblowerReward(block, data, penalty, store);
             markEvidenceApplied(block, evidence, store);
             log.info("Validator slashed for proposal equivocation via consensus block {}: slot={}",
@@ -2219,7 +2219,7 @@ public class StakeService {
         recordLifecyclePreimage(block, stake, store);
         store.updateStakeSlashing(pubkey, -1L);
         recordSlashAt(pubkey, slashLedgerPosition(block, store), store);
-        mintSlashingRefund(block, pubkey, stake, penalty, store);
+        mintSlashingRefund(block, pubkey, stake, seized, penalty, store);
         mintWhistleblowerReward(block, data, penalty, store);
         markEvidenceApplied(block, evidence, store);
         log.info("Validator slashed via consensus block {}: pubkey={} (withdrawable set at confirmation)",
@@ -2902,14 +2902,21 @@ public class StakeService {
     }
 
     /**
-     * Graded-slash refund: mints the slashed validator's remaining bond
-     * (amount - penalty, see {@link #slashingPenalty}) back to them as a
+     * Graded-slash refund: mints the slashed validator's remaining SEIZED bond
+     * (seized - penalty, see {@link #slashingPenalty}) back to them as a
      * STORE-LEVEL UTXO keyed to the slashing block. A plain transaction output
      * on the SLASHING block would break value conservation (the block is not a
      * minting block), so the mint is a store-level reorg-aware write: created
      * (idempotently) when the slashing block is applied, confirmed with the
      * block by {@link #applySlashingConfirmed}, and cancelled by
      * {@link #revertSlashingBlock} on unconfirm.
+     *
+     * <p>
+     * M2: the refund is computed from the value the ledger ACTUALLY seized, not
+     * from the aggregate {@code stake_deposits.amount}. The aggregate can carry
+     * value no bond output describes (a genesis base, or a bond set that a sync
+     * re-derived later), so {@code amount - penalty} could mint more than the
+     * confiscation removed.
      *
      * <p>
      * FORCED EXIT: the refund is not spendable on mint. It is registered as a
@@ -2919,9 +2926,9 @@ public class StakeService {
      * validator keeps 15/16 of its bond liquid at the slashing block and can
      * re-stake under a fresh key immediately — the exit would be nominal.
      */
-    private void mintSlashingRefund(Block block, byte[] pubkey, StakeRecord stake, BigInteger penalty,
-            BlockStoreInterface store) throws Exception {
-        BigInteger refund = stake.getAmount().subtract(penalty);
+    private void mintSlashingRefund(Block block, byte[] pubkey, StakeRecord stake, BigInteger seized,
+            BigInteger penalty, BlockStoreInterface store) throws Exception {
+        BigInteger refund = seized.subtract(penalty);
         if (refund.signum() <= 0) {
             return;
         }
