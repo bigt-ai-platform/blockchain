@@ -1,10 +1,10 @@
 # L0 consensus review 2026-12-01 — Phase 5 design pass
 
-Status: **design only**. This note covers the three items the review marked
+Status: **H10 and K9 implemented (with tests and local verification); H11
+design only.** This note covers the three items the review marked
 "design — Phase 5": H10 (bootstrap window), H11 (grindable election seed) and
-K9 (fork-choice weight vs finality weight). No consensus rule is changed here.
-The lower-priority list is also recorded at the end; its finding text was not
-supplied with this review.
+K9 (fork-choice weight vs finality weight). H10 and K9 were implemented on
+`fix/l0-residuals-h10-k9` with red-before-green tests; H11 remains a design.
 
 Decisions already in force (do not re-litigate here):
 
@@ -99,15 +99,78 @@ The two facts are deliberately separate:
 - `MissingSnapshotAfterFinalityDefersTest` — a post-finality beacon with no
   boundary snapshot is deferred, not accepted by membership.
 
-### Rollout and why not implemented in this pass
+### Implementation (H10)
 
-Fresh genesis, same image, followed by the 4–5 node Docker drill with an
-induced finality stall (stop attestations on two of five nodes for > 4 epochs,
-then restart). The drill must show that the window does not reopen and that the
-chain resumes election after finality recovers. The design changes the
-authentication rule at the exact boundary the network bootstraps through, so it
-needs the drill and a cold-replay test before it ships; that is why this pass
-stops at the design.
+Implemented unconditionally (fresh genesis, same image) in
+`ServiceBaseCheck` + `CasperService`:
+
+- `bootstrapWindow` is `!everFinalizedOnAncestry(anchor)`. `everFinalized` first
+  asks the existing lag-bounded reader
+  (`finalizedEpochOnAncestry(anchor, store, spe, chainEpoch,
+  BOOTSTRAP_FINALITY_LAG_EPOCHS) > 0`) — the cheap healthy path — and, only when
+  that finds nothing, falls back to
+  `CasperService.finalizedEpochAnywhereOnAncestry(anchor, store, spe,
+  chainEpoch) > 0`: one bounded ancestry walk that collects the embedded
+  (signature-valid) attestations and the epoch-boundary map together, then
+  tests only the epochs the collected votes name. It deliberately reads no
+  local `casper/ckpt_*` row and no `randao/fsep` marker.
+- After `everFinalized`, `bootstrapBoundarySnapshotMissing(...)` defers a
+  beacon whose boundary snapshot is missing (returns false; negatives are not
+  cached). `verifyProposerSignature` and `verifyBeaconSlotData` both take that
+  branch before the membership/fallback election path.
+- The genesis-seed fallback in `bootstrapProposerOk` is reachable only while
+  the window is open (`everFinalized` false); the ancestry active set is used
+  first, as before.
+- `finalizedSeedConvergedOnChain` and `BOOTSTRAP_FINALITY_LAG_EPOCHS` are
+  kept (the seed-derived election guard and its unit test), but they no longer
+  open or close authentication.
+
+#### Test evidence (H10)
+
+New tests, all in `bigt-ai-servercore/src/test/java/net/bigtai/server/service/base/`:
+
+| Test | Red on the old rule | Green after |
+|---|---|---|
+| `BootstrapWindowFinalityLagTest` | fails (window open at lag 20) | passes |
+| `BootstrapNeverReopensTest` | fails (reopened at epoch 7) | passes |
+| `GenesisStillBootstrapsTest` | passes (pre-finality behaviour unchanged) | passes |
+| `ColdStartReplayClosesOnAncestryTest` | fails (window open) | passes |
+| `MissingSnapshotAfterFinalityDefersTest` post-finality case | fails (accepted by membership) | passes |
+
+Red run with the main-code change stashed (`mvn -B -pl bigt-ai-servercore
+-Dtest=... test`), exact result:
+
+```
+Tests run: 6, Failures: 4, Errors: 0, Skipped: 0
+[ERROR] BootstrapNeverReopensTest.staleAndForkedLocalMarkersWithALargeLagCannotReopenTheWindow:58
+  the window must stay closed at epoch 7 ... expected: <false> but was: <true>
+[ERROR] BootstrapWindowFinalityLagTest.aTwentyEpochFinalityLagDoesNotReopenTheWindow:64
+  an ancestry that finalized epoch 1 stays out of the bootstrap window even 20 epochs later ... expected: <false> but was: <true>
+[ERROR] ColdStartReplayClosesOnAncestryTest.replayAcceptsExactlyTheElectedProposerWithLocalFinalityParked:64
+  the replayed ancestry is finalized, so the window is closed ... expected: <false> but was: <true>
+[ERROR] MissingSnapshotAfterFinalityDefersTest.postFinalityBeaconWithNoBoundarySnapshotIsDeferred:65
+  a finalized ancestry with no boundary snapshot must DEFER ... expected: <false> but was: <true>
+```
+
+Green after the fix: `Tests run: 6, Failures: 0, Errors: 0, Skipped: 0`,
+plus the pre-existing `BootstrapWindowPredicateTest`,
+`ElectionAnchorChainEpochTest`, `GenesisFallbackBranchSlashExitTest`,
+`ElectionSnapshotReadPathTest` and `SnapshotReadDoesNotWriteTest` (11 tests,
+all green).
+
+#### Residual risks (H10)
+
+- The ever-finalized walk is bounded by `EVER_FINALIZED_MAX_STEPS = 4096`
+  reward-chain blocks (the same guard convention as `FORK_POINT_MAX_STEPS` /
+  `MAX_ANCESTRY_WALK`). A chain that keeps producing blocks for longer than
+  that without ever re-embedding finality evidence is outside the bounded
+  replay path; the inactivity leak is disabled, so such a chain already has a
+  separate liveness problem.
+- A store that cannot read the ancestry (throws/null) makes `everFinalized`
+  false, i.e. the window stays open. That is the historical behaviour for an
+  unreadable store; it is not a new fail-open path.
+- The 4–5 node staging drill with an induced finality stall is still required
+  before shipping; this pass is local verification only.
 
 ---
 
@@ -247,14 +310,73 @@ fallback.
 - `ForkChoiceFinalityStillSafeTest` — the hybrid gate never adopts a branch the
   finality rule would contradict.
 
-### Rollout
+### Implementation (K9)
 
-Fresh genesis, same image. Changing `shouldAdoptBranch` changes the tip every
-node follows, so it needs the 4–5 node drill with a validator-heavy,
-stake-light coalition before shipping. Until then K9 stays an accepted risk in
-`bug.md`.
+Implemented unconditionally in `GhostService.shouldAdoptBranch`:
 
----
+- After the per-validator latest-vote tallies, the method also accumulates
+  effective stake per side using `branchStake(store, tip)` — the H12
+  chain-derived reader (`getActiveStakeDepositsOnAncestry` at the branch tip's
+  own chain epoch, weighted with `StakeService.effectiveBalance`). No
+  node-local totals and no gossip-derived weights.
+- Adoption rules:
+  - candidate has BOTH a strict validator majority and a strict stake
+    majority → adopt;
+  - current has BOTH → keep;
+  - either side holds a one-dimensional majority (validators only, or stake
+    only) → do NOT adopt; the deterministic fork order cannot rescue it;
+  - neither side holds either majority (a genuine tie) → the existing
+    deterministic fork order still decides, so the mesh can converge.
+- The finality rule is untouched. The gate additionally refuses a candidate
+  that does not descend from this node's last finalized checkpoint, mirroring
+  the connect path's FINALITY veto (`BlockStoreService`), so a hybrid vote win
+  cannot adopt a branch finality would contradict.
+- `decideAdopt` and `stakeMajority` remain as the pure primitives; the
+  material length lead/shortfall rules are unchanged (they are length-based
+  liveness escapes, not vote-majority decisions).
+
+#### Test evidence (K9)
+
+| Test | Red on the old rule | Green after |
+|---|---|---|
+| `ForkChoiceHybridGateTest` validator-majority / 1.5% stake | fails (adopted) | passes |
+| `ForkChoiceHybridGateTest` stake-majority / 40% validators | passes (already refused via the vote tally) | passes |
+| `ForkChoiceHybridGateTest` both majorities | passes | passes |
+| `ForkChoiceFinalityStillSafeTest` | fails (adopted over finality) | passes |
+| `ForkChoiceStakeSnapshotDeterminismTest` (H12 PG fixture) | n/a (new reader) | passes |
+
+Red run with the `GhostService` change stashed:
+
+```
+Tests run: 4, Failures: 2, Errors: 0, Skipped: 0
+[ERROR] ForkChoiceFinalityStillSafeTest.aHybridMajorityCannotOverturnFinality:57
+  a branch finality would contradict must never be adopted ... expected: <false> but was: <true>
+[ERROR] ForkChoiceHybridGateTest.validatorMajorityWithoutStakeMajorityIsNotAdopted:68
+  a validator majority with a stake MINORITY must not steer the branch ... expected: <false> but was: <true>
+```
+
+Green after the fix: `Tests run: 5, Failures: 0, Errors: 0, Skipped: 0`
+(the determinism test needs PostgreSQL; it ran, not skipped). The existing
+layer0 fork-choice suites (`SyncForkTest`, `VoteDirectionReconcileTest`,
+`ParallelBranchReconcileTest`) stay green, including the zero-vote tie case
+where the fork order must still adopt (`candStake=0/… curStake=0/… →
+forkOrder=true → adopt=true`).
+
+#### Residual risks (K9)
+
+- The material length lead (`forkOrderLengthLead`, default 128) still adopts a
+  materially longer candidate regardless of votes. It is a liveness escape for
+  self-referential post-split vote tallies, not a hybrid-majority decision, and
+  was deliberately left unchanged. If the review wants the hybrid gate to
+  cover it too, that is a follow-up with its own drill.
+- If a branch cannot be weighed (missing tip block or a store read failure),
+  `branchStake` returns total 0, so no stake majority exists and the branch is
+  not adopted. This is fail-closed for adoption (a liveness retry), not a
+  safety change.
+- The 4–5 node drill with a validator-heavy / stake-light coalition is still
+  required before shipping; the validator/stake counts in production should be
+  monitored because the gate can now keep a stale tip while the stake majority
+  is censored.
 
 ## Lower-priority list
 
@@ -275,13 +397,23 @@ red-before-green test, a minimal fix, and this table updated.
 
 ## Phase 5 close-out
 
-- H10: design above; implementation and staging drill remain.
+- H10: **implemented** in `ServiceBaseCheck` + `CasperService` with the five
+  acceptance tests above (red-before-green evidence recorded in the H10
+  section); staging finality-stall drill remains.
 - H11: design above; wire-format change, fresh genesis, and staging drill
   remain. Do not implement it as part of a local-hardening pass.
-- K9: hybrid-gate design above; accepted risk until the drill.
+- K9: **implemented** hybrid gate in `GhostService` with the three tests above
+  (red-before-green evidence recorded in the K9 section); coalition drill
+  remains.
 - Lower-priority list: text unavailable; recorded, not guessed.
 - H3: stays disabled; the value-real leak is a separate piece of work.
-- No consensus code, schema, wire format or test assertion was changed in this
-  phase. `mvn -B verify` is unaffected by this documentation-only change; the
-  Phase 4 run remains the last code verification (BUILD SUCCESS, servercore 468,
-  layer0 204, layer-deps OK).
+- Local verification for this phase:
+  - `mvn -q clean -DskipTests install` — success.
+  - `mvn -B verify` — **BUILD SUCCESS**, 13:10 min (final run).
+    Servercore 479 tests (19 skipped; was 468 before this phase — the +11 are
+    the H10/K9 tests), layer0 204 unit + 92 failsafe IT (10/2 skipped), core
+    471 (8 skipped), order 185 (8 skipped), bridge 16, evm 27, contract 5,
+    payment 3, social 60. Zero failures/errors.
+  - `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- No activation gate or legacy fallback was added: L0/ORDER are fresh-genesis
+  chains and every node must run the same image.

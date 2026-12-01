@@ -475,22 +475,24 @@ K12, the weight-only leak and the G4 enablement decision) are documented so the
 decision is explicit; K8 was fixed in the sixth review and is recorded here for
 continuity.
 
-- **H10 / H11 — Phase 5 design items, not implemented in the 2026-12-01 pass.**
-  The bootstrap window still reopens whenever local finality lags more than
-  four epochs, and the election seed is still a block hash (grindable). Both
-  are High findings with a design note at
-  `plan/l0-consensus-review-2026-12-01-phase5-design.md`; do not treat them as
-  fixed. H10 needs the window to close permanently at the first finalized epoch
-  on the ancestry plus a finality-stall drill; H11 needs commit–reveal RANDAO,
-  a wire-format change.
-- **K9 / F-10 — fork-choice supermajority counts validators, finality counts
-  stake.** `GhostService.shouldAdoptBranch` / `supermajority` count distinct
-  validators while `CasperService` certifies with effective stake. A coalition
-  with more than half the validators but less than 2/3 of the stake can steer
-  branch adoption; it cannot finalize, so this is a liveness/convergence-quality
-  risk, not a safety break. Changing it is a fork-choice rule change; with the
-  fresh reset it takes effect from genesis (no activation epoch), and it needs
-  the hybrid-gate fixture and a convergence drill.
+- **H10 — FIXED (2026-12-01, `fix/l0-residuals-h10-k9`).** The bootstrap
+  window now closes permanently at the first finalized epoch on the beacon's
+  ancestry and never reopens on a finality lag; a post-finality beacon with a
+  missing boundary snapshot is deferred, not authenticated by membership.
+  Evidence and residual risks: `plan/l0-consensus-review-2026-12-01-phase5-design.md`
+  (H10 section). The finality-stall staging drill is still required.
+- **H11 — Phase 5 design item, not implemented.** The election seed is still a
+  block hash (grindable). High finding with a design note at
+  `plan/l0-consensus-review-2026-12-01-phase5-design.md`; do not treat it as
+  fixed. H11 needs commit–reveal RANDAO, a wire-format change.
+- **K9 / F-10 — FIXED (2026-12-01, `fix/l0-residuals-h10-k9`).**
+  `GhostService.shouldAdoptBranch` now applies the hybrid gate: adoption needs
+  BOTH a strict majority of validators AND a strict majority of the branch's
+  effective stake (H12 chain-derived read), and a candidate that does not
+  descend from the finalized checkpoint is refused. A one-dimensional majority
+  cannot be adopted through the fork order either. The convergence drill with a
+  validator-heavy / stake-light coalition is still required. Evidence:
+  `plan/l0-consensus-review-2026-12-01-phase5-design.md` (K9 section).
 - **K10 / F-08 — target equivocation is excluded but not slashed.**
   `SlashingService` keeps the same-target-epoch and surround forms disabled
   because honest transient boundary targets legitimately differ; a validator
