@@ -18,15 +18,15 @@ Baseline verification (before any Phase 2 change):
 
 | ID | Summary | Status |
 |---|---|---|
-| H-1 | L0 reorg atomic + chain lock released in `finally` | remaining |
-| H-2 | Initial sync takes the chain lock; reconcile releases it | remaining |
+| H-1 | L0 reorg atomic + chain lock released in `finally` | **done** |
+| H-2 | Initial sync takes the chain lock; reconcile releases it | **done** |
 | H-3 | `multiplyExact` + upper bound on peer epoch | **done** |
 | H-4 | Conflict cache keyed by outpoint + claiming block; current head only | **done** |
 | H-5 | Evidence seed from the block carrying the evidence | **done** |
-| H-6 | Restore EXIT/slash pre-images on revert | **done** |
-| H-7 | Bond release is a chain fact | remaining |
-| H-8 | Finality uses the checkpoint's chain stake set | remaining |
-| H-9 | One checkpoint lock + counted hash unchanged | remaining |
+| H-6 | Restore EXIT/slash pre-images on revert | **done** (+ two-store check) |
+| H-7 | Bond release is a chain fact | **already fixed** (proof below) |
+| H-8 | Finality uses the checkpoint's chain stake set | **done** (+ two-store check) |
+| H-9 | One checkpoint lock + counted hash unchanged | **done** (+ two-store check) |
 | H-10 | Seed slash penalty/reward zero when nothing was seized | **done** |
 | H-11 | Eligibility on the anchor chain epoch; bootstrap closes one way | **done** |
 | H-12 | Never save a snapshot derived while reading | **done** |
@@ -453,11 +453,57 @@ Post-change suites:
 | layer0 targeted set | 110 tests, 0 failures, 2 skipped |
 | `helper/check-layer-deps.sh` | OK |
 
-## Close-out (2026-12-01)
+## H-7 — bond release is a chain fact (already fixed; no code change)
+
+Recorded as **already fixed** by the earlier confirm-time transition work plus
+H-6; no commit was needed beyond the H-6 two-store test.
+
+Proof:
+
+- `SlotService.processEpoch` (around line 1487) explicitly does NOT release
+  bonds on the wall-clock epoch tick: "bond release must happen at the same
+  chain position on every node ... driven by the confirm batch".
+- The live release is `PosTransitionService.applyWithdrawals`, called from the
+  confirm path (`ServiceVerifyReward.verifyRewardChainConfirmReferenced` →
+  `PosTransitionService.applyConfirmed`) with
+  `epoch = min(confirming beacon's chain epoch, finalized epoch)`, and it drives
+  `StakeService.processWithdrawalsThrough`, which walks the persisted cursor in
+  epoch order.
+- The acceptance — after the duplicate EXIT is unconfirmed, `exiting` and
+  `withdrawable` keep their values — is pinned by
+  `ExitPreimageRevertTest.unconfirmingADuplicateExitRestoresThePriorExitState`
+  (green) and, on two real PostgreSQL stores, by
+  `ExitPreimageTwoStoreDbTest` (`01a0d9f48`).
+
+No wall-clock/tick path calls `processWithdrawals`; the only non-confirm
+caller is the operator endpoint, which uses the confirmed-tip chain epoch.
+
+## Phase 3 — M-1 … M-12: finding text unavailable
+
+The Phase 3 finding texts were not present in this workspace: the only review
+document here (`plan/l0-consensus-review-2026-11-29.md`) numbers its findings
+F-01…F-11 / N1–N6 / C-/H-/K-/L-/P-series, and no M-1…M-12 text exists in any
+file (`grep -rn "M-1\b|M-2\b|...|M-12" --include=*.md` finds only the H-13 note
+referencing M-13).
+
+Per the instruction not to invent a finding:
+
+| ID | Status |
+|---|---|
+| M-1 | **text unavailable — stopped, not guessed** (its instruction requires the exact text). |
+| M-2 | text unavailable; its mandated two-store check cannot be scoped without it. |
+| M-3 | text unavailable; its mandated two-store check cannot be scoped without it. |
+| M-4 … M-12 | text unavailable. |
+| M-13 | RANDAO design note (H-13), not implemented as instructed. |
+
+Nothing was implemented or committed for Phase 3. Supplying the M-1…M-12 text
+is the prerequisite for that phase.
+
+## Close-out (2026-12-01, second pass)
 
 Branch `fix/consensus-review-phase2` is pushed; `main` is untouched.
 
-Done (7 findings, one commit each, red-before-green):
+Done (all Phase 2 findings, one commit each except H-7 which needed none):
 
 | ID | Commit |
 |---|---|
@@ -466,26 +512,33 @@ Done (7 findings, one commit each, red-before-green):
 | H-11 | `6d0cd9d8a` |
 | H-3 | `0bc5c9947` |
 | H-4 | `b5d81bb80` |
-| H-6 | `3a13e6141` |
+| H-6 | `3a13e6141` (+ two-store check `01a0d9f48`) |
 | H-10 | `590228fb0` |
+| H-1 | `2cb3f6145` |
+| H-2 | `2a09d8951` |
+| H-8 | `dd7f19708` |
+| H-9 | `4106e1b32` |
+| H-7 | no commit — already fixed (proof above) |
 
-Remaining (not started / not committed): **H-1, H-2, H-7, H-8, H-9**.
-H-13 (M-13 RANDAO) is a design note only, not implemented as instructed.
+Mandated two-store PostgreSQL checks:
 
-The required two-store PostgreSQL checks for H-6/H-8/H-9/M-2/M-3 were **not**
-added: H-6 has a deterministic unit pre-image test, H-8/H-9 are remaining, and
-M-2/M-3 were not present in the Phase 2 list supplied for this pass. They remain
-the next step for those findings.
+| Finding | Test |
+|---|---|
+| H-6 | `ExitPreimageTwoStoreDbTest` (`01a0d9f48`) |
+| H-8 | `FinalityCheckpointStakeSetDbTest` (`dd7f19708`) |
+| H-9 | `FinalityCheckpointStakeSetDbTest` (same fixture pins the non-voter EXIT invariance) |
+| M-2/M-3 | not scoped: finding text unavailable |
 
 Final cumulative verification (all commits, clean tree):
 
 | Command | Result |
 |---|---|
 | `mvn -q clean -DskipTests install` | BUILD SUCCESS |
-| `mvn -pl bigt-ai-servercore test` | 417 tests, 0 failures |
-| layer0 targeted set (PoSTest, SyncForkTest, StrictFinalityThresholdIT, LateInclusionFinalityIT, ElectionSnapshotActivationIT, ConfirmedReferenceConflictIT, GenesisGateMatrixIT, AnchorStakeReadDbTest, SideBranchBeaconValidationIT, BeaconCommitmentBindingIT, ConsensusPhase0HarnessIT) | 110 tests, 0 failures, 2 skipped |
+| `mvn -pl bigt-ai-servercore test` | 430 tests, 0 failures |
+| layer0 targeted set (PoSTest, SyncForkTest, StrictFinalityThresholdIT, LateInclusionFinalityIT, ElectionSnapshotActivationIT, ConfirmedReferenceConflictIT, GenesisGateMatrixIT, AnchorStakeReadDbTest, SideBranchBeaconValidationIT, BeaconCommitmentBindingIT, ConsensusPhase0HarnessIT) | 110 tests, 0 failures, 2–3 skipped (conditional IT assumptions) |
 | `helper/check-layer-deps.sh` | OK |
 
 No L1 imports were added to servercore; no schema/DDL change was made; the one
 new store primitive (`setStakeLifecycleState`) writes existing
 `stake_deposits` columns only.
+
