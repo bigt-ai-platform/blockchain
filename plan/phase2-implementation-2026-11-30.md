@@ -409,6 +409,50 @@ Post-change suites:
 | layer0 targeted set | 110 tests, 0 failures, 2 skipped |
 | `helper/check-layer-deps.sh` | OK |
 
+## H-9 — one checkpoint lock and the counted hash must be unchanged
+
+Commit: `fix(l0): H-9 serialise checkpoint mutation and commit only the counted hash`
+
+RED (HEAD `dd7f19708`, test added first, `CasperService` reverted):
+
+```
+mvn -q -pl bigt-ai-servercore -Dtest=CheckpointCountedHashTest \
+    -Dsurefire.failIfNoSpecifiedTests=false test
+[ERROR] CheckpointCountedHashTest.aRerootedCheckpointIsNoLongerTheOneThatWasCounted
+  NoSuchMethodError: CasperService.checkpointStillCounted(Checkpoint, long, Sha256Hash)
+Tests run: 1, Failures: 1
+```
+
+The base `finalizeCheckpoint` had no checkpoint lock and never re-checked the
+block hash after counting: `repairStaleCheckpoint` re-roots the cached
+`Checkpoint` in place and `invalidateCheckpointsFrom` mutates the map, so an
+evaluation that counted votes for block A could commit justification onto B.
+
+GREEN:
+
+- One `checkpointLock` serialises `finalizeCheckpoint`, `ensureCheckpoint`,
+  `repairStaleCheckpoint(s)` and `invalidateCheckpointsFrom` (all reentrant).
+- The counted block hash (and the parent's, for the consecutive-epoch link) is
+  captured before the vote sums and re-checked by `checkpointStillCounted`
+  immediately before writing `justified`/`finalized`; a re-root drops the
+  evaluation and the next pass retries.
+- Acceptance (two real PostgreSQL stores): the H-8 fixture
+  (`FinalityCheckpointStakeSetDbTest`) also pins H-9's requirement — a
+  non-voter's EXIT applied on only one node leaves the epoch-2 justification
+  result identical on both stores.
+
+`CheckpointCountedHashTest` = 1 test; `FinalityCheckpointStakeSetDbTest` = 1;
+`StaleCheckpointRepairTest` = 6; `PosConsensusHardeningTest` = 46, all green.
+
+Post-change suites:
+
+| Command | Result |
+|---|---|
+| `mvn -q clean -DskipTests install` | BUILD SUCCESS |
+| `mvn -pl bigt-ai-servercore test` | 429 tests, 0 failures |
+| layer0 targeted set | 110 tests, 0 failures, 2 skipped |
+| `helper/check-layer-deps.sh` | OK |
+
 ## Close-out (2026-12-01)
 
 Branch `fix/consensus-review-phase2` is pushed; `main` is untouched.

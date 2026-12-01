@@ -430,44 +430,46 @@ public class CasperService {
      * node-local value.
      */
     public Checkpoint ensureCheckpoint(long epoch, BlockStoreInterface store) {
-        Checkpoint existing = checkpoints.get(epoch);
-        if (existing != null) {
-            return repairStaleCheckpoint(existing, store);
-        }
-        Sha256Hash boundaryHash = epochBoundaryHash(epoch, store);
-        if (boundaryHash == null) {
-            // Boundary not derivable yet: return a transient checkpoint that is
-            // NOT cached, so it cannot poison future lookups. The transient
-            // target is DETERMINISTIC wherever possible: the previous epoch's
-            // cached chain-derived checkpoint (identical on every synced node)
-            // instead of this node's confirmed head, which is node-local and
-            // would fragment attestation targets during the first confirmed
-            // position of each epoch.
-            Checkpoint prev = epoch > 0 ? checkpoints.get(epoch - 1) : null;
-            if (prev != null && prev.blockHash != null) {
-                return new Checkpoint(prev.blockHash, epoch);
+        synchronized (checkpointLock) {
+            Checkpoint existing = checkpoints.get(epoch);
+            if (existing != null) {
+                return repairStaleCheckpoint(existing, store);
             }
-            Checkpoint transientCp = new Checkpoint(confirmedHeadOrGenesis(store), epoch);
+            Sha256Hash boundaryHash = epochBoundaryHash(epoch, store);
+            if (boundaryHash == null) {
+                // Boundary not derivable yet: return a transient checkpoint that is
+                // NOT cached, so it cannot poison future lookups. The transient
+                // target is DETERMINISTIC wherever possible: the previous epoch's
+                // cached chain-derived checkpoint (identical on every synced node)
+                // instead of this node's confirmed head, which is node-local and
+                // would fragment attestation targets during the first confirmed
+                // position of each epoch.
+                Checkpoint prev = epoch > 0 ? checkpoints.get(epoch - 1) : null;
+                if (prev != null && prev.blockHash != null) {
+                    return new Checkpoint(prev.blockHash, epoch);
+                }
+                Checkpoint transientCp = new Checkpoint(confirmedHeadOrGenesis(store), epoch);
+                if (epoch == 0) {
+                    transientCp.justified = true;
+                    transientCp.finalized = true;
+                }
+                return transientCp;
+            }
+            Checkpoint cp = new Checkpoint(boundaryHash, epoch);
             if (epoch == 0) {
-                transientCp.justified = true;
-                transientCp.finalized = true;
+                cp.justified = true;
+                cp.finalized = true;
             }
-            return transientCp;
+            checkpoints.put(epoch, cp);
+            try {
+                String val = cp.blockHash.toString() + "," + cp.justified + "," + cp.finalized;
+                store.savePosState("casper", "ckpt_" + cp.epoch,
+                        val.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ex) {
+                log.debug("Failed to persist checkpoint at creation", ex);
+            }
+            return cp;
         }
-        Checkpoint cp = new Checkpoint(boundaryHash, epoch);
-        if (epoch == 0) {
-            cp.justified = true;
-            cp.finalized = true;
-        }
-        checkpoints.put(epoch, cp);
-        try {
-            String val = cp.blockHash.toString() + "," + cp.justified + "," + cp.finalized;
-            store.savePosState("casper", "ckpt_" + cp.epoch,
-                    val.getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ex) {
-            log.debug("Failed to persist checkpoint at creation", ex);
-        }
-        return cp;
     }
 
     /**
@@ -498,42 +500,44 @@ public class CasperService {
      * confirmed-target guard in {@link #finalizeCheckpoint}).
      */
     private Checkpoint repairStaleCheckpoint(Checkpoint cp, BlockStoreInterface store) {
-        if (cp == null || store == null || cp.blockHash == null || cp.epoch <= 0) {
-            return cp;
-        }
-        try {
-            if (store.getRewardConfirmed(cp.blockHash)) {
+        synchronized (checkpointLock) {
+            if (cp == null || store == null || cp.blockHash == null || cp.epoch <= 0) {
                 return cp;
             }
-        } catch (Exception e) {
-            log.debug("checkpoint liveness check failed for epoch {}: {}", cp.epoch, e.getMessage());
+            try {
+                if (store.getRewardConfirmed(cp.blockHash)) {
+                    return cp;
+                }
+            } catch (Exception e) {
+                log.debug("checkpoint liveness check failed for epoch {}: {}", cp.epoch, e.getMessage());
+                return cp;
+            }
+            Sha256Hash derived = null;
+            try {
+                derived = epochBoundaryHash(cp.epoch, store);
+            } catch (Exception e) {
+                log.debug("epoch boundary derivation failed for epoch {}: {}", cp.epoch, e.getMessage());
+            }
+            if (derived == null || derived.equals(cp.blockHash)) {
+                return cp;
+            }
+            if (cp.finalized) {
+                log.error("Finalized checkpoint conflict: epoch={} finalized={} confirmedBoundary={}; "
+                    + "refusing to replace finalized hash", cp.epoch, cp.blockHash, derived);
+                return cp;
+            }
+            // A sibling race at an epoch boundary is expected and self-heals here;
+            // keep it at WARN so infra error-level alerting does not page on a
+            // repaired, unfinalized checkpoint. A finalized conflict above stays
+            // ERROR: that one is a real safety stop.
+            log.warn("Checkpoint epoch={} block={} is not on this node's confirmed chain; "
+                    + "re-rooting to chain-derived boundary {} (justified={} finalized={})",
+                    cp.epoch, cp.blockHash, derived, cp.justified, cp.finalized);
+            cp.blockHash = derived;
+            cp.justified = false;
+            persistCheckpoint(cp, store);
             return cp;
         }
-        Sha256Hash derived = null;
-        try {
-            derived = epochBoundaryHash(cp.epoch, store);
-        } catch (Exception e) {
-            log.debug("epoch boundary derivation failed for epoch {}: {}", cp.epoch, e.getMessage());
-        }
-        if (derived == null || derived.equals(cp.blockHash)) {
-            return cp;
-        }
-        if (cp.finalized) {
-            log.error("Finalized checkpoint conflict: epoch={} finalized={} confirmedBoundary={}; "
-                + "refusing to replace finalized hash", cp.epoch, cp.blockHash, derived);
-            return cp;
-        }
-        // A sibling race at an epoch boundary is expected and self-heals here;
-        // keep it at WARN so infra error-level alerting does not page on a
-        // repaired, unfinalized checkpoint. A finalized conflict above stays
-        // ERROR: that one is a real safety stop.
-        log.warn("Checkpoint epoch={} block={} is not on this node's confirmed chain; "
-                + "re-rooting to chain-derived boundary {} (justified={} finalized={})",
-                cp.epoch, cp.blockHash, derived, cp.justified, cp.finalized);
-        cp.blockHash = derived;
-        cp.justified = false;
-        persistCheckpoint(cp, store);
-        return cp;
     }
 
     /**
@@ -546,8 +550,10 @@ public class CasperService {
         if (store == null) {
             return;
         }
-        for (Checkpoint cp : checkpoints.values()) {
-            repairStaleCheckpoint(cp, store);
+        synchronized (checkpointLock) {
+            for (Checkpoint cp : checkpoints.values()) {
+                repairStaleCheckpoint(cp, store);
+            }
         }
     }
 
@@ -3011,7 +3017,25 @@ public class CasperService {
         return voters;
     }
 
+    /**
+     * H-9: one lock guards every checkpoint mutation. The cached
+     * {@link Checkpoint} is re-rooted IN PLACE by
+     * {@link #repairStaleCheckpoint} and the map is mutated by
+     * {@link #invalidateCheckpointsFrom}; an evaluation that counted votes for
+     * block A must never commit justification onto block B (or onto a
+     * checkpoint object another thread replaced). Evaluations are serialised
+     * by this single lock, and the counted hash is re-checked immediately
+     * before the commit.
+     */
+    private final Object checkpointLock = new Object();
+
     public void finalizeCheckpoint(long epoch, BlockStoreInterface store) throws Exception {
+        synchronized (checkpointLock) {
+            finalizeCheckpointLocked(epoch, store);
+        }
+    }
+
+    private void finalizeCheckpointLocked(long epoch, BlockStoreInterface store) throws Exception {
         if (epoch < 0) {
             return;
         }
@@ -3085,6 +3109,9 @@ public class CasperService {
             return;
         }
         BigInteger twoThirds = justificationThreshold(totalStake);
+        // H-9: everything below counted votes for this exact block/parent.
+        Sha256Hash countedBlockHash = target.blockHash;
+        Sha256Hash countedParentHash = parent != null ? parent.blockHash : null;
 
         if (!target.justified) {
             // Store-aware source: a justified checkpoint this node no longer
@@ -3098,6 +3125,12 @@ public class CasperService {
                 BigInteger votedStake = votedStakeFor(target, null, store, included);
                 if (isSupermajority(votedStake, totalStake)
                         && canSwitchJustification(target, justifySource, store)) {
+                    if (!checkpointStillCounted(target, epoch, countedBlockHash)) {
+                        log.warn("Checkpoint epoch={} was re-rooted while counting (counted {}, now {}); "
+                                + "dropping this evaluation and retrying on the next pass",
+                                epoch, countedBlockHash, target.blockHash);
+                        return;
+                    }
                     target.justified = true;
                     log.info("Checkpoint justified: epoch={}, block={}, votedStake={}/{}",
                             epoch, target.blockHash, votedStake, totalStake);
@@ -3116,6 +3149,12 @@ public class CasperService {
 		if (target.justified && parent != null && parent.justified && !parent.finalized) {
 			BigInteger link = votedStakeFor(target, parent.blockHash, store, included);
 			if (isSupermajority(link, totalStake)) {
+				if (!checkpointStillCounted(target, epoch, countedBlockHash)
+						|| !checkpointStillCounted(parent, parent.epoch, countedParentHash)) {
+					log.warn("Checkpoint epoch={} or its parent was re-rooted while counting the "
+							+ "consecutive-epoch link; dropping this evaluation", epoch);
+					return;
+				}
 				parent.finalized = true;
 				log.info("Checkpoint FINALIZED via consecutive-epoch link: epoch={}, block={}",
 						parent.epoch, parent.blockHash);
@@ -3125,8 +3164,19 @@ public class CasperService {
 		}
 	}
 
-    private void persistCheckpoint(Checkpoint cp, BlockStoreInterface store) {
-        String val = cp.blockHash.toString() + "," + cp.justified + "," + cp.finalized;
+    /**
+     * H-9: true only when the checkpoint object/hash that was COUNTED is still
+     * the one that would be committed. A cached checkpoint is re-rooted in
+     * place by {@link #repairStaleCheckpoint} and the map can be swept by
+     * {@link #invalidateCheckpointsFrom}, so the hash is captured before the
+     * vote sums and re-checked immediately before justification/finalization.
+     */
+    static boolean checkpointStillCounted(Checkpoint cp, long epoch, Sha256Hash countedHash) {
+        return cp != null && countedHash != null && cp.epoch == epoch
+                && countedHash.equals(cp.blockHash);
+    }
+
+    private void persistCheckpoint(Checkpoint cp, BlockStoreInterface store) {        String val = cp.blockHash.toString() + "," + cp.justified + "," + cp.finalized;
         if (store != null) {
             try {
                 store.savePosState("casper", "ckpt_" + cp.epoch, val.getBytes(StandardCharsets.UTF_8));
@@ -3185,6 +3235,12 @@ public class CasperService {
      * finalized checkpoint, so only non-finalized checkpoints need re-deriving.
      */
     public void invalidateCheckpointsFrom(long epoch, BlockStoreInterface store) {
+        synchronized (checkpointLock) {
+            invalidateCheckpointsFromLocked(epoch, store);
+        }
+    }
+
+    private void invalidateCheckpointsFromLocked(long epoch, BlockStoreInterface store) {
         // FINALIZED checkpoints are the immutable anchor ("once finalized, never
         // reverted"); the fork-choice rule never lets a reorg cross one, so they
         // must survive an invalidation sweep even when the caller passes a low
