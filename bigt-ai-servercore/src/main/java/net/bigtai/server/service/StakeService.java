@@ -3120,12 +3120,36 @@ public class StakeService {
     }
 
     /**
-     * The script program (hex) and address of the bonded deposit output (the
-     * validator's P2PKH), or null.
+     * The script program (hex) and address that must receive the validator's
+     * slashing refund, or null.
+     *
+     * <p>
+     * M3: the payee is the chain-recorded owner, derived from the STAKE
+     * deposit's withdrawal credentials — never output 0 of the STAKE
+     * transaction. The bonded output is the first BIG output, which can be at
+     * any index, and output 0 may belong to somebody else (an unrelated token,
+     * or an output an attacker controls). Paying "output 0" let that party
+     * receive the refund.
+     *
+     * <p>
+     * When the record carries no credentials (an old row), the bonded output is
+     * resolved at the bond set's recorded output index — never assumed to be
+     * zero — and only then from the depositor's own key hash.
      */
     private String[] bondedOutputScript(StakeRecord stake, BlockStoreInterface store) throws Exception {
         if (stake.getBlockHash() == null) {
             return null;
+        }
+        byte[] credentials = stake.getWithdrawalCredentials();
+        if (credentials != null && credentials.length > 0) {
+            // A 20-byte credential is the owner hash itself; a longer value is
+            // the owner's public key (the legacy default), whose P2PKH hash is
+            // the recorded beneficiary.
+            byte[] ownerHash = credentials.length == 20 ? credentials : Utils.sha256hash160(credentials);
+            Address owner = Address.fromHash160(networkParameters, ownerHash);
+            return new String[] {
+                    Utils.HEX.encode(ScriptBuilder.createOutputScript(owner).getProgram()),
+                    owner.toBase58() };
         }
         Sha256Hash txHash = stake.getTxHash();
         if (txHash == null) {
@@ -3137,18 +3161,45 @@ public class StakeService {
         if (txHash == null) {
             return null;
         }
-        UTXO bonded = store.getTransactionOutput(stake.getBlockHash(), txHash, 0);
+        // No credentials: use the output the bond set actually recorded, or the
+        // STAKE transaction's first BIG output. Never "index 0".
+        long bondIndex = recordedBondIndex(stake, txHash, store);
+        UTXO bonded = bondIndex >= 0
+                ? store.getTransactionOutput(stake.getBlockHash(), txHash, bondIndex)
+                : null;
         if (bonded != null && bonded.getScript() != null) {
             return new String[] { Utils.HEX.encode(bonded.getScript().getProgram()), bonded.getAddress() };
         }
-        // Fallback: rebuild the P2PKH from the withdrawal credentials.
-        if (stake.getWithdrawalCredentials() != null) {
-            String addr = Address.fromHash160(networkParameters, stake.getWithdrawalCredentials()).toBase58();
-            return new String[] { Utils.HEX.encode(ScriptBuilder
-                    .createOutputScript(Address.fromHash160(networkParameters, stake.getWithdrawalCredentials()))
-                    .getProgram()), addr };
+        if (stake.getPubkey() != null) {
+            Address owner = Address.fromHash160(networkParameters, Utils.sha256hash160(stake.getPubkey()));
+            return new String[] {
+                    Utils.HEX.encode(ScriptBuilder.createOutputScript(owner).getProgram()),
+                    owner.toBase58() };
         }
         return null;
+    }
+
+    /** The output index of the validator's bonded DEPOSIT output, or -1. */
+    private long recordedBondIndex(StakeRecord stake, Sha256Hash txHash, BlockStoreInterface store)
+            throws Exception {
+        if (stake.getPubkey() != null) {
+            for (net.bigtai.core.StakeBond bond : store.getStakeBonds(stake.getPubkey())) {
+                if (txHash.equals(bond.getTxHash())
+                        && stake.getBlockHash().equals(bond.getBlockHash())) {
+                    return bond.getOutputIndex();
+                }
+            }
+        }
+        Block block = store.get(stake.getBlockHash());
+        if (block != null && !block.getTransactions().isEmpty()) {
+            Transaction tx = block.getTransactions().get(0);
+            for (int i = 0; i < tx.getOutputs().size(); i++) {
+                if (tx.getOutput(i).getValue().isBIG()) {
+                    return i;
+                }
+            }
+        }
+        return -1L;
     }
 
     /**
