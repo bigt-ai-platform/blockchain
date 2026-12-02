@@ -480,9 +480,10 @@ continuity.
   ancestry and never reopens on a finality lag; a post-finality beacon with a
   missing boundary snapshot is deferred, not authenticated by membership.
   Evidence and residual risks: `plan/l0-consensus-review-2026-12-01-phase5-design.md`
-  (H10 section). A local 4-node prodsim drill passed (finality stall at 50%
-  stake, no fork, convergence after restart); a production 4–5 node drill on
-  the real host topology is still recommended before genesis.
+  (H10 section). A local 5-node prodsim drill passed: stopping 2 of 5 (60%
+  stake) stalled finality with no fork, and restarting converged all 5;
+  a production 4–5 node drill on the real host topology is still recommended
+  before genesis.
 - **H11 — FIXED (2026-12-02, `fix/l0-residuals-h11-commit-reveal`), real
   commit–reveal RANDAO.** Validators carry a nullable commitment (for the next
   target epoch) and reveal (for the current target epoch) inside the existing

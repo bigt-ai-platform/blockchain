@@ -885,7 +885,7 @@ Residual-branch acceptance (2026-12-02, `main` after H10/K9/H3/H11):
 
 ```bash
 mvn -B verify                          # BUILD SUCCESS (all 10 modules)
-# servercore 494 (0 skipped), layer0 204 + 92 IT, core 471,
+# servercore 501 (0 skipped, commit-reveal), layer0 204 + 92 IT, core 471,
 # l1-order 185, bridge 16, evm 27, l1-contract 5, l1-payment 3, l1-social 60
 helper/check-layer-deps.sh             # OK
 ```
@@ -905,17 +905,19 @@ Post-merge residuals (2026-12-02):
     documented boundary-hash fallback applies before any commit/reveal set
     exists. Residual: omission/withholding bias, no slashing for a missing
     reveal yet, and the production drill.
-- **4-node prodsim drill passed** (local Docker, current `main`):
-  - 4 nodes converged and finalized (all `cl=107–108`, `finalized=1`,
+- **5-node prodsim drill passed** (local Docker, final commit-reveal `main`):
+  - 5 nodes converged and finalized (all `cl=107–108`, `finalized=1`,
     `justified=2`);
-  - stopping 2 of 4 validators (50% stake < 2/3) stalled finality at epoch 1
-    with no fork; the two live nodes stayed on one chain;
-  - restarting them converged all 4 at `cl=159`, `finalized=2`, `justified=3`;
-    finality resumed.
-  - Harness note: the prodsim compose needs `SERVICE_CHAINLENGTH=true`,
-    `bigtangle.readinessTimeoutMinutes=1`, and the four genesis validator
-    pubkeys in `L0_GENESIS_VALIDATORS`; with those, the 4-node mesh starts and
-    finalizes. A production 4–5 node drill on the real host topology is still
-    recommended before genesis.
+  - stopping 2 of 5 validators (60% stake < 2/3) stalled finality at epoch 1
+    with no fork; the three live nodes stayed on one chain;
+  - restarting them converged all 5 at `cl=164–166`, `finalized=3`,
+    `justified=4`; finality resumed.
+  - A 4-node variant of the same drill also passed earlier (stop 2/4, restart,
+    convergence). Harness note: the prodsim compose needs
+    `SERVICE_CHAINLENGTH=true`, `bigtangle.readinessTimeoutMinutes=1`, and the
+    five genesis validator pubkeys in `L0_GENESIS_VALIDATORS`; the fifth node
+    was added by a local override and the genesis CSV was reduced to one output
+    to avoid the 17k-row cold insert. A production 4–5 node drill on the real
+    host topology is still recommended before genesis.
 - No code/schema change is required for the drill; the harness overrides were
   local (`/tmp`), not committed.
