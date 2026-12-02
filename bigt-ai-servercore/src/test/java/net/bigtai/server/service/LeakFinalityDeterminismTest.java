@@ -250,7 +250,11 @@ class LeakFinalityDeterminismTest {
         a.setSourceCheckpoint(source.getHash());
         a.setTargetCheckpoint(target.getHash());
         a.setValidatorPubkey(key.getPubKey());
-        a.setSignature(key.sign(a.getMessageHash()).serialize());
+        // Consensus counts only authentic votes: at the validator's assigned slot.
+        a.setSlot(net.bigtai.core.AttestationData.assignedSlot(a.getValidatorPubkey(),
+                a.getSlot() / params.getSlotsPerEpoch(), params.getSlotsPerEpoch()));
+        net.bigtai.server.service.CasperService.useAttestationPolicy(params);
+        a.setSignature(key.sign(a.signingHash(params)).serialize());
         return a;
     }
 

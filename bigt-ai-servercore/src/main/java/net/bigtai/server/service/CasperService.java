@@ -1759,9 +1759,20 @@ public class CasperService {
         attestationPolicy = networkParameters;
     }
 
+    /**
+     * Sets the chain policy for the static attestation walks outside Spring
+     * (tests, tools). Attestation signatures are chain-bound (L0-2), so with no
+     * policy those walks verify nothing and fail closed.
+     */
+    public static void useAttestationPolicy(NetworkParameters params) {
+        attestationPolicy = params;
+    }
+
     static boolean authentic(AttestationData att) {
         NetworkParameters p = attestationPolicy;
-        return p != null ? att.authentic(p) : att.verifySignature();
+        // L0-2: the signature is chain-bound, so it cannot be checked without
+        // the chain parameters. No policy means no verdict: fail closed.
+        return p != null && att.authentic(p);
     }
 
     /**
@@ -4392,7 +4403,11 @@ public class CasperService {
             if (att == null || att.getMessageHash() == null) {
                 continue;
             }
-            Sha256Hash key = att.verdictKey();
+            NetworkParameters policy = attestationPolicy;
+            if (policy == null) {
+                continue; // no chain parameters: cannot verify a chain-bound signature
+            }
+            Sha256Hash key = att.verdictKey(policy);
             Boolean ok = EMBED_SIG_VERDICTS.get(key);
             if (ok == null) {
                 ok = authentic(att);

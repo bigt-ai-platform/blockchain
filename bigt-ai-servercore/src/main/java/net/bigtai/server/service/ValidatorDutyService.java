@@ -786,9 +786,9 @@ public class ValidatorDutyService {
             recordAttested(slot, beaconHead, targetCheckpoint, store);
 
             // The signature covers the FULL attestation message (slot, epoch,
-            // checkpoints, head, pubkey, RANDAO commitment/reveal), so it is
-            // verifiable end-to-end.
-            att.setSignature(validatorKey.sign(att.getMessageHash()).serialize());
+            // checkpoints, head, pubkey, RANDAO commitment/reveal) bound to this
+            // chain, so it is verifiable end-to-end and never valid elsewhere.
+            AttestationSigner.sign(att, validatorKey, networkParameters);
 
             casperService.processVote(att, store);
 

@@ -27,7 +27,10 @@ public class AttestationData {
      * carrier or fixtures/validators that do not produce a reveal.
      */
     private byte[] randaoReveal;
-    /** ML-DSA signature by the validator key over {@link #getMessageHash()}. */
+    /**
+     * ML-DSA signature by the validator key over
+     * {@link #signingHash(net.bigtai.params.NetworkParameters)}.
+     */
     private byte[] signature;
 
     public AttestationData() {}
@@ -65,6 +68,45 @@ public class AttestationData {
         }
     }
 
+    /**
+     * Domain tag of the attestation signature. Bump the version on a chain
+     * reset that keeps validator keys, so a vote signed for the old chain can
+     * never verify on the new one.
+     */
+    private static final byte[] SIGNING_DOMAIN =
+            "bigtai/attestation/v1".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+    /**
+     * L0-2 (2026-12-02): the hash the validator actually signs — the message
+     * hash bound to the chain it votes on (network id and chain id). The
+     * message hash alone names no chain, so a key that validates on two chains
+     * (L0 and ORDER, say) produced two "authentic" votes for the same target
+     * epoch with different checkpoints: a slashable double vote and a finality
+     * exclusion manufactured from honest behaviour. {@link #getMessageHash()}
+     * stays the attestation's identity (dedup, evidence, ordering).
+     */
+    public Sha256Hash signingHash(net.bigtai.params.NetworkParameters params) {
+        if (params == null) {
+            throw new IllegalArgumentException("attestation signing needs the chain parameters");
+        }
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            DataOutputStream dos = new DataOutputStream(baos);
+            writeFramed(dos, SIGNING_DOMAIN);
+            writeFramed(dos, utf8(params.getId()));
+            writeFramed(dos, utf8(params.getChainId()));
+            dos.write(getMessageHash().getBytes());
+            dos.flush();
+            return Sha256Hash.of(baos.toByteArray());
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static byte[] utf8(String value) {
+        return value == null ? null : value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     private static void writeFramed(DataOutputStream dos, byte[] value) throws IOException {
         if (value == null) {
             dos.writeInt(-1);
@@ -79,22 +121,24 @@ public class AttestationData {
 
     /**
      * Verifies this attestation's ML-DSA signature against the validator key,
-     * over the canonical message hash. The signature binds every field, so a
-     * forged/unsigned attestation can never slash a validator or influence
-     * justification.
+     * over the chain-bound {@link #signingHash}. The signature binds every
+     * field AND the chain, so a forged/unsigned attestation, or one signed for
+     * another chain, can never slash a validator or influence justification.
      */
-    public boolean verifySignature() {
-        if (signature == null || signature.length == 0 || validatorPubkey == null) {
+    public boolean verifySignature(net.bigtai.params.NetworkParameters params) {
+        if (signature == null || signature.length == 0 || validatorPubkey == null || params == null) {
             return false;
         }
-        // Pure function of (message, signature): the same attestation is checked by
-        // the beacon solidity path, the crypto prewarm, and every GHOST/Casper walk.
-        Sha256Hash key = verdictKey();
+        // Pure function of (chain, message, signature): the same attestation is
+        // checked by the beacon solidity path, the crypto prewarm, and every
+        // GHOST/Casper walk.
+        Sha256Hash signing = signingHash(params);
+        Sha256Hash key = verdictKey(signing);
         Boolean cached = VERDICTS.get(key);
         if (cached != null) {
             return cached;
         }
-        boolean ok = verifyUncached();
+        boolean ok = verifyUncached(signing);
         if (VERDICTS.size() >= VERDICT_CACHE_MAX) {
             VERDICTS.clear();
         }
@@ -102,9 +146,13 @@ public class AttestationData {
         return ok;
     }
 
-    /** Cache key binding the full signed content AND the signature bytes. */
-    public Sha256Hash verdictKey() {
-        byte[] m = getMessageHash().getBytes();
+    /** Cache key binding the chain, the full signed content AND the signature bytes. */
+    public Sha256Hash verdictKey(net.bigtai.params.NetworkParameters params) {
+        return verdictKey(signingHash(params));
+    }
+
+    private Sha256Hash verdictKey(Sha256Hash signing) {
+        byte[] m = signing.getBytes();
         byte[] k = new byte[m.length + (signature == null ? 0 : signature.length)];
         System.arraycopy(m, 0, k, 0, m.length);
         if (signature != null) {
@@ -117,10 +165,10 @@ public class AttestationData {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final int VERDICT_CACHE_MAX = 262_144;
 
-    private boolean verifyUncached() {
+    private boolean verifyUncached(Sha256Hash signing) {
         try {
             return net.bigtai.crypto.pq.PQScriptUtils.verifyPQ(
-                    PQKey.fromPublicOnly(validatorPubkey).getPublicKeyBytes(), signature, getMessageHash());
+                    PQKey.fromPublicOnly(validatorPubkey).getPublicKeyBytes(), signature, signing);
         } catch (Exception e) {
             return false;
         }
@@ -135,7 +183,7 @@ public class AttestationData {
         if (slot != assignedSlot(validatorPubkey, slot / spe, spe)) {
             return false;
         }
-        return verifySignature();
+        return verifySignature(params);
     }
 
     /** The single slot of {@code epoch} at which a validator attests. */

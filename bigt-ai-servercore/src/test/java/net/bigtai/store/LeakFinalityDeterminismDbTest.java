@@ -214,7 +214,7 @@ public class LeakFinalityDeterminismDbTest {
         a.setSourceCheckpoint(source.getHash());
         a.setTargetCheckpoint(target.getHash());
         a.setValidatorPubkey(key.getPubKey());
-        a.setSignature(key.sign(a.getMessageHash()).serialize());
+        a.setSignature(key.sign(a.signingHash(params)).serialize());
         return a;
     }
 

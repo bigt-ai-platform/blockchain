@@ -276,7 +276,7 @@ public class SlashRefundClampTest {
         a.setSourceEpoch(0);
         a.setTargetEpoch(0);
         a.setBeaconBlockHash(Sha256Hash.of(head.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        a.setSignature(key.sign(a.getMessageHash()).serialize());
+        a.setSignature(key.sign(a.signingHash(params)).serialize());
         return a;
     }
 

@@ -55,7 +55,7 @@ class RandaoCommitmentIsInTheSignatureTest {
     void changingTheCommitmentChangesTheMessageHashAndBreaksTheSignature() {
         PQKey key = PQKey.createNew();
         AttestationData a = signedAttestation(key);
-        assertTrue(a.verifySignature(), "precondition: the honest attestation verifies");
+        assertTrue(a.verifySignature(TestParams.get()), "precondition: the honest attestation verifies");
         Sha256Hash original = a.getMessageHash();
         Sha256Hash originalRoot = CasperService.computeAttestationRoot(List.of(a));
 
@@ -65,7 +65,7 @@ class RandaoCommitmentIsInTheSignatureTest {
                 "H11: the commitment must be part of the signed message");
         assertNotEquals(originalRoot, CasperService.computeAttestationRoot(List.of(a)),
                 "H11: the C-9 beacon inclusion root must commit to the new field");
-        assertFalse(a.verifySignature(),
+        assertFalse(a.verifySignature(TestParams.get()),
                 "H11: changing the commitment must invalidate the attestation signature");
     }
 
@@ -73,14 +73,14 @@ class RandaoCommitmentIsInTheSignatureTest {
     void changingTheRevealChangesTheMessageHashAndBreaksTheSignature() {
         PQKey key = PQKey.createNew();
         AttestationData a = signedAttestation(key);
-        assertTrue(a.verifySignature(), "precondition: the honest attestation verifies");
+        assertTrue(a.verifySignature(TestParams.get()), "precondition: the honest attestation verifies");
         Sha256Hash original = a.getMessageHash();
 
         a.setRandaoReveal(commitment((byte) 77));
 
         assertNotEquals(original, a.getMessageHash(),
                 "H11: the reveal must be part of the signed message");
-        assertFalse(a.verifySignature(),
+        assertFalse(a.verifySignature(TestParams.get()),
                 "H11: changing the reveal must invalidate the attestation signature");
     }
 
@@ -95,7 +95,7 @@ class RandaoCommitmentIsInTheSignatureTest {
 
         assertNotEquals(original, a.getMessageHash(),
                 "H11: null vs present commit/reveal must be distinguishable");
-        assertFalse(a.verifySignature(),
+        assertFalse(a.verifySignature(TestParams.get()),
                 "H11: stripping commit/reveal must invalidate the signature");
     }
 }

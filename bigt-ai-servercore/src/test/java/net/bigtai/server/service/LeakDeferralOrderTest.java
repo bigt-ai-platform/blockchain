@@ -292,7 +292,11 @@ class LeakDeferralOrderTest {
             a.setSourceCheckpoint(source.getHash());
             a.setTargetCheckpoint(target.getHash());
             a.setValidatorPubkey(validator.getPubKey());
-            a.setSignature(validator.sign(a.getMessageHash()).serialize());
+            // Consensus counts only authentic votes: at the validator's assigned slot.
+            a.setSlot(net.bigtai.core.AttestationData.assignedSlot(a.getValidatorPubkey(),
+                    a.getSlot() / params.getSlotsPerEpoch(), params.getSlotsPerEpoch()));
+            net.bigtai.server.service.CasperService.useAttestationPolicy(params);
+            a.setSignature(validator.sign(a.signingHash(params)).serialize());
             return a;
         }
 

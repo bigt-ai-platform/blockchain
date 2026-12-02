@@ -153,6 +153,10 @@ class RewardVoterSetAnchoredOnParentTest {
         a.setSourceCheckpoint(Sha256Hash.of("source".getBytes()));
         a.setValidatorPubkey(key.getPubKey());
         net.bigtai.core.ValidatorPubkeyIndex.register(key.getPubKey());
+        // Consensus counts only authentic votes: at the validator's assigned slot.
+        a.setSlot(net.bigtai.core.AttestationData.assignedSlot(a.getValidatorPubkey(),
+                a.getSlot() / params.getSlotsPerEpoch(), params.getSlotsPerEpoch()));
+        net.bigtai.server.service.CasperService.useAttestationPolicy(params);
         AttestationSigner.sign(a, key, params);
         return a;
     }

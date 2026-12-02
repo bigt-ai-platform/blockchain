@@ -279,6 +279,7 @@ class BootstrapWindowPredicateTest {
         a.setSourceCheckpoint(source);
         a.setTargetCheckpoint(target);
         a.setValidatorPubkey(validator.getPubKey());
+        net.bigtai.server.service.CasperService.useAttestationPolicy(TestParams.get());
         AttestationSigner.sign(a, validator, TestParams.get());
         return a;
     }

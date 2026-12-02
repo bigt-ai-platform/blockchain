@@ -162,6 +162,7 @@ final class BootstrapWindowTestSupport {
             a.setBeaconBlockHash(Sha256Hash.of(java.nio.ByteBuffer.allocate(32)
                     .putLong(salt).array()));
         }
+        net.bigtai.server.service.CasperService.useAttestationPolicy(params);
         AttestationSigner.sign(a, validator, params);
         return a;
     }
@@ -269,6 +270,7 @@ final class BootstrapWindowTestSupport {
                 att.setValidatorPubkey(validator.getPubKey());
                 att.setRandaoCommitment(commitment);
                 att.setRandaoReveal(reveal);
+                net.bigtai.server.service.CasperService.useAttestationPolicy(params);
                 net.bigtai.server.service.AttestationSigner.sign(att, validator, params);
                 votesBySlot.computeIfAbsent(embedAt, s -> new ArrayList<>()).add(att);
             }

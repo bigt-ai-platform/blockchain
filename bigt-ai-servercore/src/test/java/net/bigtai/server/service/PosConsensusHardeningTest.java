@@ -557,8 +557,8 @@ public class PosConsensusHardeningTest {
         PQKey key = PQKey.createNew();
         AttestationData a = att(1, 0, 0, h(1), h(1));
         a.setValidatorPubkey(key.getPubKey());
-        a.setSignature(key.sign(a.getMessageHash()).serialize());
-        assertTrue(a.verifySignature(), "an ML-DSA-signed attestation must verify");
+        a.setSignature(key.sign(a.signingHash(net.bigtai.params.TestParams.get())).serialize());
+        assertTrue(a.verifySignature(net.bigtai.params.TestParams.get()), "an ML-DSA-signed attestation must verify");
 
         // Tampered signature must fail (this is what verifyEmbeddedAttestations
         // and slashing-proof validation rely on).
@@ -567,14 +567,14 @@ public class PosConsensusHardeningTest {
         AttestationData b = att(1, 0, 0, h(1), h(1));
         b.setValidatorPubkey(key.getPubKey());
         b.setSignature(sig);
-        assertFalse(b.verifySignature(), "a tampered signature must not verify");
-        assertTrue(a.verifySignature(), "a cached forged verdict must not poison the genuine signature");
-        assertFalse(b.verifySignature(), "a cached genuine verdict must not admit the forged signature");
+        assertFalse(b.verifySignature(net.bigtai.params.TestParams.get()), "a tampered signature must not verify");
+        assertTrue(a.verifySignature(net.bigtai.params.TestParams.get()), "a cached forged verdict must not poison the genuine signature");
+        assertFalse(b.verifySignature(net.bigtai.params.TestParams.get()), "a cached genuine verdict must not admit the forged signature");
 
         // Unsigned attestation must not verify.
         AttestationData c = att(1, 0, 0, h(1), h(1));
         c.setValidatorPubkey(key.getPubKey());
-        assertFalse(c.verifySignature(), "an unsigned attestation must not verify");
+        assertFalse(c.verifySignature(net.bigtai.params.TestParams.get()), "an unsigned attestation must not verify");
     }
 
     // ---- Per-beacon attestation cap: bounded beacon size ----

@@ -35,7 +35,7 @@ public class AttestationAuthTest {
     public void mldsaAttestationSignedByValidatorVerifies() {
         PQKey v = PQKey.createNew();
         AttestationData a = attestation(v);
-        a.setSignature(v.sign(a.getMessageHash()).serialize());
+        a.setSignature(v.sign(a.signingHash(PARAMS)).serialize());
         assertTrue(a.authentic(PARAMS));
     }
 
@@ -43,7 +43,7 @@ public class AttestationAuthTest {
     public void mldsaAttestationSignedByOtherKeyIsRejected() {
         PQKey v = PQKey.createNew();
         AttestationData a = attestation(v);
-        a.setSignature(PQKey.createNew().sign(a.getMessageHash()).serialize());
+        a.setSignature(PQKey.createNew().sign(a.signingHash(PARAMS)).serialize());
         assertFalse(a.authentic(PARAMS));
     }
 
@@ -51,9 +51,32 @@ public class AttestationAuthTest {
     public void tamperedMldsaAttestationIsRejected() {
         PQKey v = PQKey.createNew();
         AttestationData a = attestation(v);
-        a.setSignature(v.sign(a.getMessageHash()).serialize());
+        a.setSignature(v.sign(a.signingHash(PARAMS)).serialize());
         a.setTargetEpoch(a.getTargetEpoch() + 1);
         assertFalse(a.authentic(PARAMS));
+    }
+
+    /**
+     * L0-2: a key that validates on two chains signs votes for both. Without
+     * the chain in the signed hash, the other chain's vote verified here and
+     * paired with a local vote as a slashable double vote.
+     */
+    @Test
+    public void aVoteSignedForAnotherChainIsNotAuthentic() {
+        MainNetParams other = new MainNetParams() {
+            {
+                this.chainId = "ordermatch";
+            }
+        };
+        PQKey v = PQKey.createNew();
+        AttestationData a = attestation(v);
+        a.setSignature(v.sign(a.signingHash(other)).serialize());
+        assertTrue(a.authentic(other), "precondition: valid on the chain it was signed for");
+        assertFalse(a.authentic(PARAMS), "a vote signed for another chain must not verify here");
+
+        AttestationData unbound = attestation(v);
+        unbound.setSignature(v.sign(unbound.getMessageHash()).serialize());
+        assertFalse(unbound.authentic(PARAMS), "a signature over the bare message names no chain");
     }
 
     @Test
@@ -75,7 +98,7 @@ public class AttestationAuthTest {
         assertTrue(assigned >= epoch * spe && assigned < (epoch + 1) * spe);
         for (long s = epoch * spe; s < (epoch + 1) * spe; s++) {
             AttestationData a = attestation(s, v);
-            a.setSignature(v.sign(a.getMessageHash()).serialize());
+            a.setSignature(v.sign(a.signingHash(PARAMS)).serialize());
             assertEquals(s == assigned, a.authentic(p), "slot " + s);
         }
     }

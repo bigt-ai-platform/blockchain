@@ -10,7 +10,8 @@ public final class AttestationSigner {
     private AttestationSigner() {
     }
 
+    /** Signs the chain-bound signing hash, so the vote cannot be replayed on another chain. */
     public static void sign(AttestationData att, PQKey key, NetworkParameters params) {
-        att.setSignature(key.sign(att.getMessageHash()).serialize());
+        att.setSignature(key.sign(att.signingHash(params)).serialize());
     }
 }

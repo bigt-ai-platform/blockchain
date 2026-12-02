@@ -114,6 +114,10 @@ final class GhostForkChoiceTestSupport {
         a.setSourceCheckpoint(shared.getHash());
         a.setTargetCheckpoint(target);
         a.setValidatorPubkey(voter.getPubKey());
+        // Consensus counts only authentic votes: at the validator's assigned slot.
+        a.setSlot(net.bigtai.core.AttestationData.assignedSlot(a.getValidatorPubkey(),
+                a.getSlot() / params.getSlotsPerEpoch(), params.getSlotsPerEpoch()));
+        net.bigtai.server.service.CasperService.useAttestationPolicy(params);
         AttestationSigner.sign(a, voter, params);
         embed(holder, a);
     }

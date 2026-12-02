@@ -329,7 +329,8 @@ class OrderGenesisBootstrapDbTest {
         a.setSourceCheckpoint(source);
         a.setTargetCheckpoint(target);
         a.setValidatorPubkey(seedKey.getPubKey());
-        a.setSignature(seedKey.sign(a.getMessageHash()).serialize());
+        net.bigtai.server.service.CasperService.useAttestationPolicy(params);
+        a.setSignature(seedKey.sign(a.signingHash(params)).serialize());
         return a;
     }
 }
