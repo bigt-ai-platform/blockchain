@@ -747,6 +747,19 @@ public class ValidatorDutyService {
             att.setTargetCheckpoint(targetCheckpoint);
             att.setValidatorPubkey(validatorKey.getPubKey());
 
+            // H11 commit–reveal RANDAO: bind the current epoch's secret with a
+            // reveal and commit to the NEXT epoch's secret in the same signed
+            // attestation. The secret is derived from this validator's key; it
+            // is never persisted, and publishing the reveal is safe (preimage
+            // resistance) while the commitment makes the later reveal binding.
+            byte[] randaoSeed = RandaoService.validatorSeedMaterial(validatorKey);
+            if (randaoSeed != null) {
+                att.setRandaoReveal(RandaoService.randaoSecret(randaoSeed, targetEpoch));
+                byte[] nextSecret = RandaoService.randaoSecret(randaoSeed, targetEpoch + 1);
+                att.setRandaoCommitment(RandaoService.randaoCommitment(nextSecret,
+                        validatorKey.getPubKey(), targetEpoch + 1));
+            }
+
             // SAME-EPOCH / REGRESSION ABSTENTION: a reorg can roll the chain
             // back (target/source epoch regression) or change a boundary the
             // node already signed. The guard MUST refuse such a vote —
@@ -773,7 +786,8 @@ public class ValidatorDutyService {
             recordAttested(slot, beaconHead, targetCheckpoint, store);
 
             // The signature covers the FULL attestation message (slot, epoch,
-            // checkpoints, head, pubkey), so it is verifiable end-to-end.
+            // checkpoints, head, pubkey, RANDAO commitment/reveal), so it is
+            // verifiable end-to-end.
             att.setSignature(validatorKey.sign(att.getMessageHash()).serialize());
 
             casperService.processVote(att, store);

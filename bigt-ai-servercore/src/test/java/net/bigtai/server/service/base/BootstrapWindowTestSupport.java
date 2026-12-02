@@ -22,6 +22,7 @@ import net.bigtai.core.SlotDataCodec;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
 import net.bigtai.core.ValidatorPubkeyIndex;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
@@ -45,12 +46,15 @@ final class BootstrapWindowTestSupport {
     final NetworkParameters params = TestParams.get();
     final long spe = params.getSlotsPerEpoch();
     final Map<Sha256Hash, Block> blocks = new HashMap<>();
+    final Map<Long, Block> blocksBySlot = new HashMap<>();
     final Map<String, byte[]> pos = new HashMap<>();
     /** Anchors whose ancestry active set is deliberately empty (missing snapshot). */
     final Set<Sha256Hash> emptyActiveAnchors = new HashSet<>();
     final List<StakeRecord> activeSet = new ArrayList<>();
     final Block genesis;
     Block lastVoteBlock;
+    /** When true, fixture blocks get slot-derived times so two supports hash identically. */
+    boolean deterministicTimes;
 
     BootstrapWindowTestSupport() {
         genesis = UtilGeneseBlock.createGenesis(params);
@@ -83,6 +87,9 @@ final class BootstrapWindowTestSupport {
     Block beacon(Block parent, long slot, long chainlength, int discriminator,
             List<AttestationData> votes) throws Exception {
         Block b = Block.createBlock(params, parent, parent);
+        if (deterministicTimes) {
+            b.setTime(1_700_000_000L + chainlength);
+        }
         b.setBlockType(BlockType.BLOCKTYPE_BEACON);
         RewardInfo ri = new RewardInfo();
         ri.setChainlength(chainlength);
@@ -97,6 +104,7 @@ final class BootstrapWindowTestSupport {
         Transaction slotTx = SlotDataCodec.toTransaction(params, sd);
         b.addTransaction(slotTx);
         blocks.put(b.getHash(), b);
+        blocksBySlot.put(slot, b);
         return b;
     }
 
@@ -156,6 +164,117 @@ final class BootstrapWindowTestSupport {
         }
         AttestationSigner.sign(a, validator, params);
         return a;
+    }
+
+    /**
+     * Deterministic ML-DSA key for fixture reproducibility: the same
+     * {@code index} produces the same key in every test JVM.
+     */
+    PQKey deterministicKey(int index) {
+        byte[] seed = new byte[32];
+        java.nio.ByteBuffer.wrap(seed).putInt(index);
+        return PQKey.fromMLDSA(seed);
+    }
+
+    /**
+     * A deterministic key whose assigned slot in {@code epoch} is at least two
+     * slots before the epoch boundary, so a vote embedded one slot after it is
+     * still on the boundary block's PRE-boundary ancestry (the H11 anti-grind
+     * anchor).
+     */
+    PQKey earlyRandaoValidator(long epoch, int start) {
+        for (int i = start; i < start + 4_096; i++) {
+            PQKey k = deterministicKey(i);
+            long offset = AttestationData.assignedSlot(k.getPubKey(), epoch, spe) - epoch * spe;
+            if (offset <= spe - 3) {
+                return k;
+            }
+        }
+        throw new IllegalStateException("no deterministic key with an early assigned slot");
+    }
+
+    Block blockAtSlot(long slot) {
+        return blocksBySlot.get(slot);
+    }
+
+    /**
+     * Builds {@code genesis -> one beacon per slot} through {@code lastEpoch}
+     * and embeds each validator's per-epoch attestation in the block one slot
+     * after its assigned slot. Each attestation carries the production H11
+     * pair: the reveal for its own target epoch and the commitment for the next
+     * epoch.
+     *
+     * @param commitmentOverrides keyed by {@code hexPubkey:commitmentEpoch}; a
+     *        present key with a {@code null} value omits the commitment
+     * @param revealOverrides keyed by {@code hexPubkey:revealEpoch}; a present
+     *        key with a {@code null} value omits the reveal
+     */
+    Block chainWithRandao(int lastEpoch, Map<String, byte[]> commitmentOverrides,
+            Map<String, byte[]> revealOverrides, PQKey... validators) throws Exception {
+        long lastSlot = lastEpoch * spe + spe - 1;
+        deterministicTimes = true;
+        Map<Long, List<AttestationData>> votesBySlot = new HashMap<>();
+        for (PQKey validator : validators) {
+            ValidatorPubkeyIndex.register(validator.getPubKey());
+            byte[] seedMaterial = net.bigtai.server.service.RandaoService
+                    .validatorSeedMaterial(validator);
+            String pk = Utils.HEX.encode(validator.getPubKey());
+            for (long epoch = 1; epoch <= lastEpoch; epoch++) {
+                long assigned = AttestationData.assignedSlot(validator.getPubKey(), epoch, spe);
+                long embedAt = assigned + 1;
+                if (embedAt > lastSlot) {
+                    continue; // no later block in this fixture
+                }
+                byte[] commitment = null;
+                String commitKey = pk + ":" + (epoch + 1);
+                if (commitmentOverrides != null && commitmentOverrides.containsKey(commitKey)) {
+                    commitment = commitmentOverrides.get(commitKey);
+                } else if (epoch + 1 <= lastEpoch) {
+                    byte[] nextSecret = net.bigtai.server.service.RandaoService
+                            .randaoSecret(seedMaterial, epoch + 1);
+                    commitment = net.bigtai.server.service.RandaoService
+                            .randaoCommitment(nextSecret, validator.getPubKey(), epoch + 1);
+                }
+                byte[] reveal = null;
+                String revealKey = pk + ":" + epoch;
+                if (revealOverrides != null && revealOverrides.containsKey(revealKey)) {
+                    reveal = revealOverrides.get(revealKey);
+                } else {
+                    reveal = net.bigtai.server.service.RandaoService
+                            .randaoSecret(seedMaterial, epoch);
+                }
+                AttestationData att = new AttestationData();
+                att.setSlot(assigned);
+                att.setEpoch(epoch);
+                att.setSourceEpoch(epoch - 1);
+                att.setTargetEpoch(epoch);
+                att.setSourceCheckpoint(genesis.getHash());
+                att.setTargetCheckpoint(genesis.getHash());
+                att.setValidatorPubkey(validator.getPubKey());
+                att.setRandaoCommitment(commitment);
+                att.setRandaoReveal(reveal);
+                net.bigtai.server.service.AttestationSigner.sign(att, validator, params);
+                votesBySlot.computeIfAbsent(embedAt, s -> new ArrayList<>()).add(att);
+            }
+        }
+        Block prev = genesis;
+        Block last = genesis;
+        long chainlength = 0;
+        for (long epoch = 1; epoch <= lastEpoch; epoch++) {
+            for (long i = 0; i < spe; i++) {
+                long slot = epoch * spe + i;
+                chainlength = slot;
+                List<AttestationData> votes = votesBySlot.getOrDefault(slot, Collections.emptyList());
+                last = beacon(prev, slot, chainlength, (int) (slot * 31 + 7), votes);
+                prev = last;
+            }
+        }
+        return last;
+    }
+
+    /** {@link #chainWithRandao(int, Map, Map, PQKey...)} with production fields. */
+    Block chainWithRandao(int lastEpoch, PQKey... validators) throws Exception {
+        return chainWithRandao(lastEpoch, null, null, validators);
     }
 
     /**

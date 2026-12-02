@@ -1644,10 +1644,10 @@ public class StakeService {
                 return null;
             }
             // M8/H11: use the SAME ancestry election seed as the beacon path —
-            // the finalized-attestation signature mix, or the chain boundary
-            // hash before finality. A walk that cannot reach the boundary has no
-            // chain seed: fail closed instead of selecting a proposer from the
-            // node-local randao/fseed.
+            // the commit–reveal epoch mix, or the chain boundary hash when the
+            // ancestry carries no commit/reveal set. A walk that cannot reach
+            // the boundary has no chain seed: fail closed instead of selecting a
+            // proposer from the node-local randao/fseed.
             byte[] mix = net.bigtai.server.service.RandaoService
                     .electionSeedForAncestry(seedAnchor, slot, slotsPerEpoch, store);
             if (mix == null) {

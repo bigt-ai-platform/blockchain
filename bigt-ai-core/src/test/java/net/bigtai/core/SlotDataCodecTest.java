@@ -41,6 +41,8 @@ public class SlotDataCodecTest {
         a.setTargetCheckpoint(hash());
         a.setValidatorPubkey(validatorPubkey);
         a.setSignature(bytes(96));
+        a.setRandaoCommitment(bytes(32));
+        a.setRandaoReveal(bytes(32));
         return a;
     }
 
@@ -74,6 +76,8 @@ public class SlotDataCodecTest {
             assertEquals(a.getMessageHash(), b.getMessageHash());
             assertArrayEquals(a.getValidatorPubkey(), b.getValidatorPubkey());
             assertArrayEquals(a.getSignature(), b.getSignature());
+            assertArrayEquals(a.getRandaoCommitment(), b.getRandaoCommitment());
+            assertArrayEquals(a.getRandaoReveal(), b.getRandaoReveal());
         }
     }
 

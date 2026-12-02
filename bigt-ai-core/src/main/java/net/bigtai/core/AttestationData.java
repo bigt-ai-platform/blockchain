@@ -14,6 +14,19 @@ public class AttestationData {
     private Sha256Hash sourceCheckpoint;
     private Sha256Hash targetCheckpoint;
     private byte[] validatorPubkey;
+    /**
+     * H11 commit–reveal RANDAO: commitment to the validator's secret for the
+     * NEXT epoch ({@code epoch + 1} in the attestation's target-epoch domain).
+     * Nullable; absent on attestations produced before the commit–reveal
+     * carrier existed (and on non-validator fixtures).
+     */
+    private byte[] randaoCommitment;
+    /**
+     * H11 commit–reveal RANDAO: the validator's secret for the epoch this
+     * attestation votes in. Nullable; absent on attestations that predate the
+     * carrier or fixtures/validators that do not produce a reveal.
+     */
+    private byte[] randaoReveal;
     /** ML-DSA signature by the validator key over {@link #getMessageHash()}. */
     private byte[] signature;
 
@@ -41,11 +54,24 @@ public class AttestationData {
             } else {
                 dos.writeInt(0);
             }
+            // H11 commit–reveal carrier: nullable, length-framed (-1 = absent),
+            // so the existing ML-DSA attestation signature covers both fields.
+            writeFramed(dos, randaoCommitment);
+            writeFramed(dos, randaoReveal);
             dos.flush();
             return Sha256Hash.of(baos.toByteArray());
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private static void writeFramed(DataOutputStream dos, byte[] value) throws IOException {
+        if (value == null) {
+            dos.writeInt(-1);
+            return;
+        }
+        dos.writeInt(value.length);
+        dos.write(value);
     }
 
     public long getSlot() { return slot; }
@@ -137,6 +163,10 @@ public class AttestationData {
     public void setTargetCheckpoint(Sha256Hash h) { this.targetCheckpoint = h; }
     public byte[] getValidatorPubkey() { return validatorPubkey; }
     public void setValidatorPubkey(byte[] p) { this.validatorPubkey = p; }
+    public byte[] getRandaoCommitment() { return randaoCommitment; }
+    public void setRandaoCommitment(byte[] c) { this.randaoCommitment = c; }
+    public byte[] getRandaoReveal() { return randaoReveal; }
+    public void setRandaoReveal(byte[] r) { this.randaoReveal = r; }
     public byte[] getSignature() { return signature; }
     public void setSignature(byte[] s) { this.signature = s; }
 }

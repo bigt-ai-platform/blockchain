@@ -1,8 +1,11 @@
 package net.bigtai.server.service.base;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+import java.util.HashMap;
+import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -10,18 +13,14 @@ import org.junit.jupiter.api.Test;
 import net.bigtai.core.Block;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Utils;
 import net.bigtai.server.service.RandaoService;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
- * H11 (2026-12-01 review): once the ancestry has a finalized epoch, the
- * proposer-election seed is NOT the boundary block hash. It mixes the finalized
- * checkpoint with the ML-DSA signatures that finalized it, so the proposer of
- * the boundary block cannot grind the seed by choosing its hash/contents.
- *
- * <p>Red against the old rule: the seed was exactly the boundary beacon's hash,
- * and changing an attestation signature (which changes the finalizing set) left
- * the seed untouched.
+ * H11 commit–reveal: when the boundary ancestry carries a commit/reveal set,
+ * the election seed is the epoch mix, NOT the boundary block hash. Changing the
+ * committed value changes the seed (the commitment set is an input).
  */
 class RandaoSeedNotTheBoundaryHashTest {
 
@@ -35,13 +34,13 @@ class RandaoSeedNotTheBoundaryHashTest {
     }
 
     @Test
-    void finalizedAncestrySeedIsTheSignatureMixNotTheBoundaryHash() throws Exception {
-        PQKey keyA = PQKey.createNew();
-        PQKey keyB = PQKey.createNew();
+    void commitRevealSeedIsNotTheBoundaryHash() throws Exception {
+        PQKey keyA = support.earlyRandaoValidator(4, 11_000);
+        PQKey keyB = support.earlyRandaoValidator(4, 12_000);
         support.addSeed(keyA, 1_000);
         support.addSeed(keyB, 1_000);
 
-        Block tip = support.chainWithFinalityAtEpochOne(6, keyA, keyB);
+        Block tip = support.chainWithRandao(6, keyA, keyB);
         long slot = 6 * support.spe + 1;
         Sha256Hash boundary = RandaoService.boundaryHashForAncestry(tip, slot, support.spe, store);
         assertNotNull(boundary, "precondition: the slot has a boundary beacon");
@@ -49,36 +48,32 @@ class RandaoSeedNotTheBoundaryHashTest {
         byte[] seed = RandaoService.seedForAncestry(tip, slot, support.spe, store);
 
         assertNotEquals(boundary.toString(), Sha256Hash.wrap(seed).toString(),
-                "H11: a finalized ancestry must not use the boundary block hash as the seed");
+                "H11: a commit/reveal ancestry must not use the boundary block hash as the seed");
     }
 
     @Test
-    void changingAnAttestationSignatureChangesTheSeed() throws Exception {
-        PQKey keyA = PQKey.createNew();
-        PQKey keyB = PQKey.createNew();
+    void changingACommitmentChangesTheSeed() throws Exception {
+        PQKey keyA = support.earlyRandaoValidator(4, 13_000);
+        PQKey keyB = support.earlyRandaoValidator(4, 14_000);
 
-        // Two otherwise identical finalized chains whose finalizing votes carry
-        // DIFFERENT (still valid) validator signatures.
         BootstrapWindowTestSupport first = new BootstrapWindowTestSupport();
         first.addSeed(keyA, 1_000);
         first.addSeed(keyB, 1_000);
-        Block tipFirst = first.chainWithFinalityAtEpochOne(6, keyA, keyB);
+        Block tipFirst = first.chainWithRandao(6, keyA, keyB);
 
+        Map<String, byte[]> tampered = new HashMap<>();
+        tampered.put(Utils.HEX.encode(keyA.getPubKey()) + ":4",
+                Sha256Hash.of(new byte[] { 4, 2 }).getBytes());
         BootstrapWindowTestSupport second = new BootstrapWindowTestSupport();
         second.addSeed(keyA, 1_000);
         second.addSeed(keyB, 1_000);
-        Block tipSecond = second.chainWithFinalityAtEpochOne(6, 7L, keyA, keyB);
-
-        // Precondition: the two fixtures really differ.
-        assertFalse(tipFirst.getHash().equals(tipSecond.getHash()),
-                "precondition: different signatures produce different blocks");
+        Block tipSecond = second.chainWithRandao(6, tampered, null, keyA, keyB);
 
         long slot = 6 * support.spe + 1;
         byte[] seedFirst = RandaoService.seedForAncestry(tipFirst, slot, support.spe, first.store());
         byte[] seedSecond = RandaoService.seedForAncestry(tipSecond, slot, support.spe, second.store());
 
         assertFalse(java.util.Arrays.equals(seedFirst, seedSecond),
-                "H11: the seed must depend on the finalizing validator signatures");
+                "H11: the committed set must be an input to the seed");
     }
-
 }

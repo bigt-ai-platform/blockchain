@@ -2020,69 +2020,6 @@ public class CasperService {
         return scan == null ? -1L : scan.highestFinalizedEpoch;
     }
 
-    /**
-     * H11 (2026-12-01 review): the finalized epoch on this ancestry together with
-     * the embedded votes that certify it, so the election seed can be mixed from
-     * the validators' signatures instead of a grindable block hash.
-     *
-     * <p>Healthy path: the lag-bounded {@link #finalizedEpochOnAncestry} scan
-     * (which walks the attestation lookback, not the whole chain) plus
-     * {@link #includedAttestationsFrom}. When finality is older than that lookback
-     * (a stall), the bounded ever-finalized walk supplies the same facts from one
-     * ancestry pass.
-     */
-    static FinalizedAncestryVotes finalizedVotesOnAncestry(Block anchor, BlockStoreInterface store,
-            long slotsPerEpoch) {
-        if (anchor == null || store == null || slotsPerEpoch <= 0) {
-            return null;
-        }
-        long chainEpoch;
-        try {
-            chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
-                    slotsPerEpoch);
-        } catch (Exception e) {
-            return null;
-        }
-        if (chainEpoch < 1) {
-            return null;
-        }
-        long recentEpoch = finalizedEpochOnAncestry(anchor, store, slotsPerEpoch, chainEpoch,
-                ATTESTATION_LOOKBACK_EPOCHS);
-        if (recentEpoch > 0) {
-            Map<String, AttestationData> included = includedAttestationsFrom(anchor.getHash(), store,
-                    slotsPerEpoch);
-            long chainlength = chainlengthOfBlock(anchor, store);
-            Sha256Hash checkpoint = chainlength >= 0 && !included.isEmpty()
-                    ? epochBoundaryHash(recentEpoch, anchor.getHash(), chainlength, slotsPerEpoch, store)
-                    : null;
-            if (checkpoint != null) {
-                return new FinalizedAncestryVotes(recentEpoch, checkpoint, included);
-            }
-        }
-        AncestryFinalityScan scan = scanAncestryFinality(anchor, store, slotsPerEpoch, chainEpoch);
-        if (scan != null && scan.highestFinalizedEpoch > 0) {
-            Sha256Hash checkpoint = scan.boundaries.get(scan.highestFinalizedEpoch);
-            if (checkpoint != null) {
-                return new FinalizedAncestryVotes(scan.highestFinalizedEpoch, checkpoint, scan.included);
-            }
-        }
-        return null;
-    }
-
-    /** H11: finalized epoch + certifying checkpoint + the ancestry's embedded votes. */
-    public static final class FinalizedAncestryVotes {
-        public final long epoch;
-        public final Sha256Hash checkpointHash;
-        public final Map<String, AttestationData> included;
-
-        FinalizedAncestryVotes(long epoch, Sha256Hash checkpointHash,
-                Map<String, AttestationData> included) {
-            this.epoch = epoch;
-            this.checkpointHash = checkpointHash;
-            this.included = included;
-        }
-    }
-
     /** One bounded ancestry pass: embedded votes, epoch boundaries, finalized epoch. */
     private static final class AncestryFinalityScan {
         long highestFinalizedEpoch = -1L;

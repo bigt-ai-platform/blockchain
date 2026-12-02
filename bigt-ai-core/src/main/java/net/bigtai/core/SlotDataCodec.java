@@ -18,7 +18,7 @@ public final class SlotDataCodec {
 
     public static final String CLASS_COMPACT = "SlotData2";
 
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
 
     private SlotDataCodec() {
     }
@@ -88,6 +88,9 @@ public final class SlotDataCodec {
                 writeBytes(out, a.getValidatorPubkey() == null ? null
                         : Utils.sha256hash160(a.getValidatorPubkey()));
                 writeBytes(out, a.getSignature());
+                // H11 commit–reveal RANDAO carrier (nullable, length-framed).
+                writeBytes(out, a.getRandaoCommitment());
+                writeBytes(out, a.getRandaoReveal());
             }
         }
         out.flush();
@@ -138,6 +141,8 @@ public final class SlotDataCodec {
                     a.setValidatorPubkey(key);
                 }
                 a.setSignature(readBytes(in));
+                a.setRandaoCommitment(readBytes(in));
+                a.setRandaoReveal(readBytes(in));
                 atts.add(a);
             }
             sd.setAttestations(atts);

@@ -1161,9 +1161,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			// Selection seed. C2/H11: the seed comes from the beacon's OWN
 			// ancestry (the boundary at or below epoch slot/SPE - 2, then the
-			// finalized-attestation signature mix), so a node whose finalized tip
-			// differs still elects the same proposer. A proposer cannot grind the
-			// seed by varying the boundary block hash/contents.
+			// commit–reveal epoch mix, else the documented boundary-hash
+			// fallback), so a node whose finalized tip differs still elects the
+			// same proposer. A proposer cannot grind the seed by varying the
+			// boundary block hash/contents.
 			byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(block, sd.getSlot(),
 					networkParameters.getSlotsPerEpoch(), store);
 			long expectedIdx = net.bigtai.server.service.SlotService.selectProposerForSlot(

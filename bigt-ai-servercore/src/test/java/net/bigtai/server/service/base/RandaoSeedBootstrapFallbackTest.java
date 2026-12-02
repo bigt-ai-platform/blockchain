@@ -15,10 +15,10 @@ import net.bigtai.server.service.RandaoService;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
- * H11: before the ancestry has any finalized epoch, the documented bootstrap
- * fallback is the boundary beacon's hash — a CHAIN fact, not this node's
- * {@code randao/fseed}/{@code fsep} or wall clock. H10 closes the bootstrap
- * window at the first finalized epoch, after which the signature mix takes over.
+ * H11: before the ancestry has any commit/reveal set for the boundary epoch, the
+ * documented bootstrap fallback is the boundary beacon's hash — a CHAIN fact,
+ * not this node's {@code randao/fseed}/{@code fsep} or wall clock. Once the
+ * commit–reveal carrier exists on the ancestry it takes over.
  */
 class RandaoSeedBootstrapFallbackTest {
 
