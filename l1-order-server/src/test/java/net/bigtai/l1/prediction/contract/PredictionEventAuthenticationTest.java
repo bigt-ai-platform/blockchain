@@ -50,6 +50,7 @@ import net.bigtai.l1.prediction.handler.PredictionContractEventHandler;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
+import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.ServiceBase;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.server.service.base.handler.SolidityContext;
@@ -773,6 +774,30 @@ class PredictionEventAuthenticationTest {
         assertThrows(net.bigtai.exception.VerificationException.InvalidTransactionDataException.class,
                 () -> handler.checkFull(SolidityContext.builder().block(block).throwExceptions(true).build()),
                 "multiple prediction actions in one block would attribute every burn to tx zero's beneficiary");
+    }
+
+    /**
+     * M-F: a node that lacked the cancel's target used to accept (and spend)
+     * the cancel while a node holding the target vetoed it. The target is now
+     * a solidity dependency, and pre-confirm never decides without it.
+     */
+    @Test
+    void aCancelWhoseTargetIsAbsentIsNotSolidAndIsNeverDecided() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Sha256Hash absent = Sha256Hash.of("absent-target".getBytes(StandardCharsets.UTF_8));
+        Block cancel = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL, cancelTransaction(owner, absent));
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        ServiceBase base = mock(ServiceBase.class);
+        when(base.getNetworkParameters()).thenReturn(params);
+        PredictionContractEventCancelHandler handler = new PredictionContractEventCancelHandler();
+
+        SolidityState state = handler.checkFull(SolidityContext.builder().block(cancel).store(store)
+                .chainlength(-1).build());
+        assertEquals(SolidityState.State.MissingPredecessor, state.getState());
+        assertEquals(absent, state.getMissingDependency());
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> handler.checkPreConfirm(SolidityContext.builder().block(cancel).store(store).base(base)
+                        .chainlength(10).build()));
     }
 
     @Test

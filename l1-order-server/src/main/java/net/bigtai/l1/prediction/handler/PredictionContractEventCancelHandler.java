@@ -50,7 +50,28 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
             }
             return SolidityState.getFailState();
         }
+        // M-F: the cancel's verdict depends on its target event (owner
+        // authorization), so the target is a solidity dependency, exactly like
+        // an ORDER cancel's target order. Without it a node that has the target
+        // vetoed an unauthorized cancel while a node that lacked it confirmed
+        // it and spent its inputs. A target that never arrives keeps the cancel
+        // unsolid, so it is never referenced and cannot stall a beacon.
+        if (ctx.store() != null && ctx.block().getTransactions().size() == 1) {
+            Sha256Hash targetHash = targetHash(ctx.block());
+            if (targetHash != null && ctx.store().get(targetHash) == null) {
+                return SolidityState.from(targetHash, true);
+            }
+        }
         return SolidityState.getSuccessState();
+    }
+
+    private static Sha256Hash targetHash(Block block) {
+        try {
+            return new ContractEventCancelInfo().parseChecked(block.getTransactions().get(0).getData())
+                    .getBlockHash();
+        } catch (RuntimeException malformed) {
+            return null;
+        }
     }
 
     @Override
@@ -85,10 +106,16 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
             return true;
         }
         Block target = ctx.store().get(targetHash);
-        if (target == null || target.getBlockType() != BlockType.BLOCKTYPE_CONTRACT_EVENT
+        if (target == null) {
+            // checkFull makes the target a solidity dependency, so this is a
+            // transiently unreadable store, not an absent event. Deciding
+            // "accept" here would spend the cancel's inputs on this node only.
+            throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                    "prediction cancellation target unavailable " + targetHash);
+        }
+        if (target.getBlockType() != BlockType.BLOCKTYPE_CONTRACT_EVENT
                 || target.getTransactions().isEmpty()) {
-            // Without a readable target event there is nothing this cancel could
-            // suppress; the missing dependency is handled elsewhere.
+            // Not an event: there is nothing this cancel could suppress.
             return true;
         }
         ContractEventInfo info;
