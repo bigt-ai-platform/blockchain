@@ -2809,7 +2809,11 @@ public class StakeService {
         try {
             long currentEpoch = chainEpochOf(block, store);
             BigInteger totalEffective = BigInteger.ZERO;
-            for (StakeRecord v : store.getActiveStakeDeposits(currentEpoch)) {
+            // L0-5: the denominator is the active set ON THIS BLOCK'S CHAIN (its
+            // parent beacon), like the C5 numerator. getActiveStakeDeposits read
+            // this node's slashed/exiting/confirmed columns, so two nodes could
+            // mint different refund/whistleblower values for one slashing.
+            for (StakeRecord v : store.getActiveStakeDepositsOnAncestry(currentEpoch, block.getPrevBlockHash())) {
                 totalEffective = totalEffective.add(effectiveWeight(v));
             }
             if (totalEffective.signum() <= 0) {

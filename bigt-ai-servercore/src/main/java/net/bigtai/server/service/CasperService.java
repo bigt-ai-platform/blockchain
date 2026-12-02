@@ -2591,7 +2591,9 @@ public class CasperService {
             // a retry computes the same delta even after intervening top-ups or
             // slashes, and apply it as a DELTA to the current amount (never as an
             // absolute value) so those intervening transitions survive.
-            List<StakeRecord> active = store.getActiveStakeDeposits(epoch);
+            // L0-5: the basis is the active set on the boundary beacon's chain,
+            // not this node's mutable slashed/exiting/confirmed columns.
+            List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, boundaryBeacon.getHash());
             if (active == null) {
                 active = new ArrayList<>();
             }
@@ -3070,7 +3072,8 @@ public class CasperService {
         if (target == null) {
             return null;
         }
-        List<StakeRecord> active = store.getActiveStakeDeposits(epoch);
+        // L0-5: chain-derived active set, as in isEpochFinalized.
+        List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, boundaryBeacon.getHash());
         if (active == null) {
             active = new ArrayList<>();
         }

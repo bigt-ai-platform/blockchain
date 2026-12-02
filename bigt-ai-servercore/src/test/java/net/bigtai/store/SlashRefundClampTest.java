@@ -170,6 +170,44 @@ public class SlashRefundClampTest {
                 "M2: the refund lock records the same clamped amount as the mint");
     }
 
+    /**
+     * L0-5: the correlation denominator is the active set on the slashing
+     * block's chain. This node's mutable exiting column (a local, unconfirmed
+     * view) used to shrink it, so the same slashing burned the 1/16 floor on
+     * one node and the whole bond on another.
+     */
+    @Test
+    public void thePenaltyIgnoresThisNodesMutableExitColumns() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block beacon = beacon(genesis, 640);
+        PQKey validator = PQKey.createNew();
+        StakeRecord offender = new StakeRecord(validator.getPubKey(), StakeService.MIN_STAKE,
+                validator.getPubKeyHash());
+        offender.setActivatedEpoch(0);
+        store.saveStakeDeposit(offender);
+        List<byte[]> honest = new java.util.ArrayList<>();
+        for (int i = 0; i < 48; i++) {
+            StakeRecord other = new StakeRecord(Sha256Hash.of(("l05-other-" + i).getBytes()).getBytes(),
+                    StakeService.MIN_STAKE, Sha256Hash.of(("l05-creds-" + i).getBytes()).getBytes());
+            other.setActivatedEpoch(0);
+            store.saveStakeDeposit(other);
+            honest.add(other.getPubkey());
+        }
+        Block slashing = slashingBlock(beacon, signedAttestation(validator, "l05-a"),
+                signedAttestation(validator, "l05-b"), 22);
+
+        BigInteger floor = StakeService.MIN_STAKE.divide(BigInteger.valueOf(16));
+        assertEquals(0, stakeService.slashingPenalty(offender, slashing, store).compareTo(floor),
+                "precondition: one offender among 49 pays the 1/16 floor");
+
+        // This node alone believes every honest validator is exiting.
+        for (byte[] pubkey : honest) {
+            store.updateStakeExit(pubkey, 1_000);
+        }
+        assertEquals(0, stakeService.slashingPenalty(offender, slashing, store).compareTo(floor),
+                "a node-local exit view must not change the penalty another node computes");
+    }
+
     @Test
     public void aNoOpSlashRefundsNothing() throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(params);

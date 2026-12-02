@@ -391,6 +391,8 @@ class LeakTopUpSlashTest {
                     // value-real leg is a no-op and the weight-only path applies.
                     return new java.util.ArrayList<net.bigtai.core.StakeBond>();
                 case "getActiveStakeDeposits":
+                case "getActiveStakeDepositsOnAncestry":
+                    // One chain in this fixture: the ancestry set is the set.
                     return new ArrayList<>(deposits);
                 case "getStakeDeposit":
                     return java.util.Arrays.equals((byte[]) arguments[0], pubkey) ? byPubkey() : null;

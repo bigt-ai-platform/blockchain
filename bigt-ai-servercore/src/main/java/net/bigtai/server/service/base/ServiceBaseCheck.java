@@ -2165,9 +2165,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		try {
 			java.math.BigInteger activeStake = java.math.BigInteger.ZERO;
-			for (net.bigtai.core.StakeRecord v : store.getActiveStakeDeposits(
-					net.bigtai.server.service.SlotService.currentChainEpoch(store,
-							networkParameters.getSlotsPerEpoch()))) {
+			// L0-5: the cap is the active stake of THIS beacon's chain epoch on
+			// its own ancestry, not of this node's local tip with its mutable
+			// slashed/exiting/confirmed columns. An empty set applies no cap.
+			for (net.bigtai.core.StakeRecord v : store.getActiveStakeDepositsOnAncestry(
+					rewardInfo.getChainlength() / networkParameters.getSlotsPerEpoch(),
+					rewardInfo.getPrevRewardHash())) {
 				activeStake = activeStake.add(v.getAmount());
 			}
 			// Deterministic recomputation: the reward must equal the sum of fee
