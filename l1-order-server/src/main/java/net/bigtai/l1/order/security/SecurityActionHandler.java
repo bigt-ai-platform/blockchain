@@ -37,7 +37,13 @@ public class SecurityActionHandler implements BlockTypeHandler {
 
     @Override
     public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
-        return validate(ctx, true);
+        // checkFull runs before the block has an authoritative chainlength (-1)
+        // and its verdict is permanent, so it must not read height or mutable
+        // store state. Token, signer and sequence rules bind at checkPreConfirm.
+        if (ctx.base() != null && !SecurityActivation.isAllowed(ctx.base().getNetworkParameters())) {
+            return SolidityState.getFailState();
+        }
+        return validate(ctx, false);
     }
 
     @Override

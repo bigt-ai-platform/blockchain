@@ -1,6 +1,8 @@
 package net.bigtai.l1.order.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -139,21 +141,40 @@ class SecurityHandlerTest {
         return base;
     }
 
+    /**
+     * A block that is not confirmed yet has no authoritative chainlength (-1)
+     * when checkFull runs. That used to fail the activation gate, so every
+     * security block was permanently Invalid. checkFull must accept a
+     * well-formed block and leave the chain-state rules to pre-confirm.
+     */
+    @Test
+    void wellFormedSecurityBlocksAreSolidBeforeTheyHaveAChainlength() throws Exception {
+        ClaimScenario s = claimScenario(BigInteger.valueOf(100), BigInteger.valueOf(100), BigInteger.valueOf(100));
+        SolidityContext claimCtx = SolidityContext.builder().block(s.claimBlock).store(s.store).height(1)
+                .chainlength(-1).confirmation(true).throwExceptions(false).base(base()).build();
+        assertEquals(SolidityState.State.Success, new SecurityClaimHandler().checkFull(claimCtx).getState());
+
+        PQKey issuer = PQKey.createNew();
+        Block actionBlock = actionBlock(action(Utils.HEX.encode(issuer.getPubKey()), 1), issuer,
+                params.getChainId());
+        SolidityContext actionCtx = SolidityContext.builder().block(actionBlock).store(mock(BlockStoreInterface.class))
+                .height(1).chainlength(-1).confirmation(true).throwExceptions(false).base(base()).build();
+        assertEquals(SolidityState.State.Success, new SecurityActionHandler().checkFull(actionCtx).getState());
+    }
+
     @Test
     void shortPayoutCannotConsumeTheEntitlement() throws Exception {
         // The Merkle leaf proves amount=100. payoutAmount is self-declared, so
         // paying only 1 used to satisfy the old check and burn the nullifier.
         ClaimScenario s = claimScenario(BigInteger.valueOf(100), BigInteger.ONE, BigInteger.ONE);
-        assertEquals(SolidityState.State.Invalid,
-                new SecurityClaimHandler().checkFull(context(s.claimBlock, s.store, base())).getState());
+        assertFalse(new SecurityClaimHandler().checkPreConfirm(context(s.claimBlock, s.store, base())));
     }
 
     @Test
     void payoutToDenylistedAddressIsRejected() throws Exception {
         ClaimScenario s = claimScenario(BigInteger.valueOf(100), BigInteger.valueOf(100), BigInteger.valueOf(100));
         stubDenylist(s.store, s.tokenid, s.address);
-        assertEquals(SolidityState.State.Invalid,
-                new SecurityClaimHandler().checkFull(context(s.claimBlock, s.store, base())).getState());
+        assertFalse(new SecurityClaimHandler().checkPreConfirm(context(s.claimBlock, s.store, base())));
     }
 
     @Test
@@ -166,14 +187,14 @@ class SecurityHandlerTest {
         NetworkParameters legacy = new SecurityTestParams(false);
 
         ClaimScenario shortPayout = claimScenario(BigInteger.valueOf(100), BigInteger.ONE, BigInteger.ONE);
-        assertEquals(SolidityState.State.Invalid, new SecurityClaimHandler()
-                .checkFull(context(shortPayout.claimBlock, shortPayout.store, base(legacy))).getState());
+        assertFalse(new SecurityClaimHandler()
+                .checkPreConfirm(context(shortPayout.claimBlock, shortPayout.store, base(legacy))));
 
         ClaimScenario denied = claimScenario(BigInteger.valueOf(100), BigInteger.valueOf(100),
                 BigInteger.valueOf(100));
         stubDenylist(denied.store, denied.tokenid, denied.address);
-        assertEquals(SolidityState.State.Invalid, new SecurityClaimHandler()
-                .checkFull(context(denied.claimBlock, denied.store, base(legacy))).getState());
+        assertFalse(new SecurityClaimHandler()
+                .checkPreConfirm(context(denied.claimBlock, denied.store, base(legacy))));
     }
 
     private void stubDenylist(BlockStoreInterface store, String tokenid, String address) throws Exception {
@@ -295,8 +316,7 @@ class SecurityHandlerTest {
         when(store.getUserDataListByBlocktype(anyInt())).thenReturn(List.of());
         when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList())).thenReturn(List.of());
 
-        SolidityState state = new SecurityActionHandler().checkFull(context(block, store, base()));
-        assertEquals(SolidityState.State.Success, state.getState());
+        assertTrue(new SecurityActionHandler().checkPreConfirm(context(block, store, base())));
     }
 
     @Test
@@ -316,8 +336,7 @@ class SecurityHandlerTest {
         when(store.getUserDataListByBlocktype(anyInt())).thenReturn(List.of());
         when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList())).thenReturn(List.of());
 
-        SolidityState state = new SecurityActionHandler().checkFull(context(block, store, base()));
-        assertEquals(SolidityState.State.Invalid, state.getState());
+        assertFalse(new SecurityActionHandler().checkPreConfirm(context(block, store, base())));
     }
 
     @Test
@@ -402,12 +421,10 @@ class SecurityHandlerTest {
                 .thenReturn(List.of());
         when(store.getTransactionOutput(any(), eq(inputTx), anyLong())).thenReturn(utxo);
 
-        SolidityState ok = new SecurityClaimHandler().checkFull(context(claimBlock, store, base()));
-        assertEquals(SolidityState.State.Success, ok.getState());
+        assertTrue(new SecurityClaimHandler().checkPreConfirm(context(claimBlock, store, base())));
 
         claim.setProof(List.of(Utils.HEX.encode(Sha256Hash.of("wrong".getBytes()).getBytes())));
         claimBlock.getTransactions().get(0).setData(claim.toByteArray());
-        SolidityState bad = new SecurityClaimHandler().checkFull(context(claimBlock, store, base()));
-        assertEquals(SolidityState.State.Invalid, bad.getState());
+        assertFalse(new SecurityClaimHandler().checkPreConfirm(context(claimBlock, store, base())));
     }
 }

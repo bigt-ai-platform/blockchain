@@ -28,9 +28,18 @@ public final class SecurityActivation {
     }
 
     public static boolean isActive(NetworkParameters params, long chainlength) {
-        if (params == null || !params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_SECURITY_ACTION)) {
+        if (!isAllowed(params)) {
             return false;
         }
         return chainlength >= ACTIVATION_CHAINLENGTH;
+    }
+
+    /**
+     * Height-independent part of the gate: whether this chain allows typed
+     * security blocks at all. {@code checkFull} runs before a block has an
+     * authoritative chainlength (-1), so it may only consult this.
+     */
+    public static boolean isAllowed(NetworkParameters params) {
+        return params != null && params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_SECURITY_ACTION);
     }
 }
