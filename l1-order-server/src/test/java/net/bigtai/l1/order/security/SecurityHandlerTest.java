@@ -162,6 +162,46 @@ class SecurityHandlerTest {
         assertEquals(SolidityState.State.Success, new SecurityActionHandler().checkFull(actionCtx).getState());
     }
 
+    /**
+     * M-E: two claims with the same nullifier referenced by one beacon. The
+     * first one's confirmed flag is only queued (flushed at the end of the
+     * pass), so the second used to pass pre-confirm as well.
+     */
+    @Test
+    void aNullifierConfirmedEarlierInTheSamePassIsAlreadyUsed() throws Exception {
+        ClaimScenario s = claimScenario(BigInteger.valueOf(100), BigInteger.valueOf(100), BigInteger.valueOf(100));
+        Sha256Hash firstClaim = Sha256Hash.of("first-claim-same-pass".getBytes(StandardCharsets.UTF_8));
+        UserData firstRow = new UserData();
+        firstRow.setBlockhash(firstClaim);
+        firstRow.setDataclassname(SecurityActionSupport.CLAIM_DATA_CLASS);
+        firstRow.setData(s.claimBlock.getTransactions().get(0).getData());
+        firstRow.setBlocktype(BlockType.BLOCKTYPE_SECURITY_CLAIM.ordinal());
+        when(s.store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_CLAIM.ordinal()))
+                .thenReturn(List.of(firstRow));
+
+        boolean[] verdicts = new boolean[2];
+        Throwable[] failure = new Throwable[1];
+        // The pass queue is thread-local: run in a throwaway thread so the
+        // queued row never leaks into another test.
+        Thread pass = new Thread(() -> {
+            try {
+                verdicts[0] = new SecurityClaimHandler().checkPreConfirm(context(s.claimBlock, s.store, base()));
+                net.bigtai.server.service.base.ServiceBaseConfirmation.queueBlockEvaluation(firstClaim, 20, true,
+                        s.store);
+                verdicts[1] = new SecurityClaimHandler().checkPreConfirm(context(s.claimBlock, s.store, base()));
+            } catch (Throwable t) {
+                failure[0] = t;
+            }
+        });
+        pass.start();
+        pass.join();
+        if (failure[0] != null) {
+            throw new AssertionError(failure[0]);
+        }
+        assertTrue(verdicts[0], "an unconfirmed duplicate outside this pass does not consume the nullifier");
+        assertFalse(verdicts[1], "a duplicate confirmed earlier in this pass has consumed the nullifier");
+    }
+
     @Test
     void shortPayoutCannotConsumeTheEntitlement() throws Exception {
         // The Merkle leaf proves amount=100. payoutAmount is self-declared, so

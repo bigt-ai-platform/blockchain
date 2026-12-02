@@ -183,6 +183,17 @@ public final class SecurityActionSupport {
         return valid >= token.getSignnumber();
     }
 
+    /**
+     * Confirmed, or confirmed earlier in the current confirm pass (its flag is
+     * queued, not flushed). Without the second half, two claims with one
+     * nullifier, or two actions with one sequence, referenced by the same
+     * beacon both passed pre-confirm and both confirmed.
+     */
+    static boolean confirmedOrQueued(BlockStoreInterface store, Sha256Hash blockhash) throws BlockStoreException {
+        return store.isBlockConfirmed(blockhash)
+                || net.bigtai.server.service.base.ServiceBaseConfirmation.isQueuedForConfirmation(blockhash);
+    }
+
     /** Confirmed action row by action id, or null. */
     public static StoredAction confirmedAction(BlockStoreInterface store, String actionId)
             throws BlockStoreException {
@@ -192,7 +203,7 @@ public final class SecurityActionSupport {
         List<UserData> rows = store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal());
         for (UserData row : rows) {
             if (row.getBlockhash() == null || !ACTION_DATA_CLASS.equals(row.getDataclassname())
-                    || !store.isBlockConfirmed(row.getBlockhash())) {
+                    || !confirmedOrQueued(store, row.getBlockhash())) {
                 continue;
             }
             try {
@@ -217,7 +228,7 @@ public final class SecurityActionSupport {
         StoredAction latest = null;
         for (UserData row : rows) {
             if (row.getBlockhash() == null || !ACTION_DATA_CLASS.equals(row.getDataclassname())
-                    || !store.isBlockConfirmed(row.getBlockhash())) {
+                    || !confirmedOrQueued(store, row.getBlockhash())) {
                 continue;
             }
             try {
@@ -246,7 +257,7 @@ public final class SecurityActionSupport {
         List<UserData> rows = store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_CLAIM.ordinal());
         for (UserData row : rows) {
             if (row.getBlockhash() == null || !CLAIM_DATA_CLASS.equals(row.getDataclassname())
-                    || !store.isBlockConfirmed(row.getBlockhash())) {
+                    || !confirmedOrQueued(store, row.getBlockhash())) {
                 continue;
             }
             try {

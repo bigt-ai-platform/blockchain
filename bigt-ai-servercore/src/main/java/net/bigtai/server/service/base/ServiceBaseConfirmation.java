@@ -296,6 +296,25 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		pendingBlockEval.get().add(new Object[] { blockhash, chainlength });
 	}
 
+	/**
+	 * True when {@code blockhash} was confirmed earlier in the CURRENT confirm
+	 * pass on this thread: its confirmed flag is queued but not flushed yet, so
+	 * {@code isBlockConfirmed} still reads false. A pre-confirm uniqueness rule
+	 * (an L1 nullifier, an action sequence) must count such a block, or two
+	 * duplicates referenced by one beacon both confirm. Read-only.
+	 */
+	public static boolean isQueuedForConfirmation(Sha256Hash blockhash) {
+		if (blockhash == null) {
+			return false;
+		}
+		for (Object[] row : pendingBlockEval.get()) {
+			if (blockhash.equals(row[0])) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private void flushBlockEvaluationBatch(BlockStoreInterface store) throws BlockStoreException {
 		List<Object[]> rows = pendingBlockEval.get();
 		if (rows.isEmpty()) {
