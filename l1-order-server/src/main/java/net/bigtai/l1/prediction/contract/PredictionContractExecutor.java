@@ -116,7 +116,7 @@ public class PredictionContractExecutor implements ContractExecutor {
     public ContractExecutionResult executeContract(ContractConnectSupport support, NetworkParameters networkParameters,
             Block beaconBlock, BlockStoreInterface store, String contractid, Contractresult prevResult,
             Set<Sha256Hash> referencedBlocks) throws BlockStoreException {
-        Token contract = store.getTokenID(contractid).get(0);
+        Token contract = requireContractToken(store, contractid);
         PredictionConfig cfg = PredictionConfig.fromToken(contractid, contract);
         long execChainlength = prevResult.getChainlength() + 1;
         // The rules key on the confirming BEACON's chainlength, not on the
@@ -416,7 +416,7 @@ public class PredictionContractExecutor implements ContractExecutor {
      */
     public static void validateMarket(BlockStoreInterface store, NetworkParameters networkParameters, String contractid,
             long chainlength) throws BlockStoreException {
-        Token contract = store.getTokenID(contractid).get(0);
+        Token contract = requireContractToken(store, contractid);
         PredictionConfig cfg = PredictionConfig.fromToken(contractid, contract);
         // D3/F7: no activation height on ORDER. A negative chainlength still
         // takes the deferral path (no policy check without a chain height).
@@ -455,8 +455,17 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     private static Token firstToken(BlockStoreInterface store, String tokenid) throws BlockStoreException {
-        java.util.List<Token> tokens = store.getTokenID(tokenid);
-        return tokens == null || tokens.isEmpty() ? null : tokens.get(0);
+        return net.bigtai.l1.order.token.CanonicalToken.of(store, tokenid);
+    }
+
+    /** The canonical market token row; an unknown market cannot be settled. */
+    private static Token requireContractToken(BlockStoreInterface store, String contractid)
+            throws BlockStoreException {
+        Token contract = net.bigtai.l1.order.token.CanonicalToken.of(store, contractid);
+        if (contract == null) {
+            throw new IllegalStateException("prediction contract token " + contractid + " is unknown");
+        }
+        return contract;
     }
 
     List<Event> collect(ContractConnectSupport support, BlockStoreInterface store,

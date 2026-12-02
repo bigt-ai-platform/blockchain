@@ -128,11 +128,11 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
         if (contractid == null || contractid.isEmpty()) {
             return true;
         }
-        List<Token> tokens = ctx.store().getTokenID(contractid);
-        if (tokens == null || tokens.isEmpty()) {
+        Token contract = net.bigtai.l1.order.token.CanonicalToken.of(ctx.store(), contractid);
+        if (contract == null) {
             return true;
         }
-        String classname = new Utils().findContractValue(tokens.get(0).getTokenKeyValues(), "classname");
+        String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
         if (!PredictionContractExecutor.CLASSNAME.equals(classname)) {
             return true;
         }

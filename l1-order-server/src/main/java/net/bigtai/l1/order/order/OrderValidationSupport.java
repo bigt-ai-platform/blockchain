@@ -160,11 +160,11 @@ public final class OrderValidationSupport {
      */
     boolean coversLimitPrice(OrderOpenInfo info) throws BlockStoreException {
         String tradedTokenid = info.buy() ? info.getTargetTokenid() : info.getOfferTokenid();
-        List<Token> tokens = store.getTokenID(tradedTokenid);
-        if (tokens == null || tokens.isEmpty()) {
+        Token traded = net.bigtai.l1.order.token.CanonicalToken.of(store, tradedTokenid);
+        if (traded == null) {
             return false;
         }
-        int decimals = tokens.get(0).getDecimals();
+        int decimals = traded.getDecimals();
         Integer shift = networkParameters.getOrderPriceShift(info.getOrderBaseToken());
         int scale = decimals + (shift == null ? 0 : shift);
         if (info.buy()) {
@@ -412,9 +412,12 @@ public final class OrderValidationSupport {
             }
             boolean buy = reqInfo.buy();
             Side side = buy ? Side.BUY : Side.SELL;
-            int decimals = buy
-                    ? store.getTokenID(reqInfo.getTargetTokenid()).get(0).getDecimals()
-                    : store.getTokenID(reqInfo.getOfferTokenid()).get(0).getDecimals();
+            Token traded = net.bigtai.l1.order.token.CanonicalToken.of(store,
+                    buy ? reqInfo.getTargetTokenid() : reqInfo.getOfferTokenid());
+            if (traded == null) {
+                throw new BlockStoreException("order token is unknown for " + block.getHash());
+            }
+            int decimals = traded.getDecimals();
             OrderRecord record = new OrderRecord(block.getHash(), Sha256Hash.ZERO_HASH, reqInfo.getOfferValue(),
                     reqInfo.getOfferTokenid(), false, false, null, reqInfo.getTargetValue(), reqInfo.getTargetTokenid(),
                     reqInfo.getBeneficiaryPubKey(), reqInfo.getValidToTime(), reqInfo.getValidFromTime(), side.name(),

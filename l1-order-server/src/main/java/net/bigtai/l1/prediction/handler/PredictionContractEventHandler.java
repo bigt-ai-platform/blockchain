@@ -89,11 +89,11 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
         if (contractid == null || contractid.isEmpty()) {
             return true;
         }
-        java.util.List<Token> tokens = ctx.store().getTokenID(contractid);
-        if (tokens == null || tokens.isEmpty()) {
+        Token contract = net.bigtai.l1.order.token.CanonicalToken.of(ctx.store(), contractid);
+        if (contract == null) {
             return true; // unknown contract is checkFull's business
         }
-        String classname = new Utils().findContractValue(tokens.get(0).getTokenKeyValues(), "classname");
+        String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
         if (!PredictionContractExecutor.CLASSNAME.equals(classname)) {
             return true;
         }
@@ -118,7 +118,7 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
         //     aborted every other event in the beacon. Rejecting here keeps
         //     the inputs with the sender; the settlement uses the same rule.
         try {
-            PredictionConfig cfg = PredictionConfig.fromToken(contractid, tokens.get(0));
+            PredictionConfig cfg = PredictionConfig.fromToken(contractid, contract);
             if (PredictionContractExecutor.isBigCollateralUnderfunded(block, info, cfg, ctx.store())) {
                 log.warn("prediction event rejected: declared BIG collateral {} is not covered by the burn "
                         + "plus fee in {}", info.getOfferValue(), block.getHash());
@@ -158,7 +158,7 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
             // has no recorded destination; paying it later would throw during
             // dispute settlement.
             try {
-                PredictionConfig cfg = PredictionConfig.fromToken(contractid, tokens.get(0));
+                PredictionConfig cfg = PredictionConfig.fromToken(contractid, contract);
                 PredictionContractExecutor.requireDistinctCommittee(cfg);
                 for (String member : cfg.committee) {
                     try {

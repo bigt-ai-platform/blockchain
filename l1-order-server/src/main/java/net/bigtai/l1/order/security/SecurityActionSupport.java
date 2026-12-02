@@ -84,15 +84,27 @@ public final class SecurityActionSupport {
         Token latestAny = null;
         Token latestConfirmed = null;
         for (Token token : tokens) {
-            if (latestAny == null || token.getTokenindex() > latestAny.getTokenindex()) {
+            if (later(token, latestAny)) {
                 latestAny = token;
             }
-            if (token.isConfirmed()
-                    && (latestConfirmed == null || token.getTokenindex() > latestConfirmed.getTokenindex())) {
+            if (token.isConfirmed() && later(token, latestConfirmed)) {
                 latestConfirmed = token;
             }
         }
         return latestConfirmed != null ? latestConfirmed : latestAny;
+    }
+
+    /** Higher token index wins; equal indexes (conflicting issuances) break on the lower block hash. */
+    private static boolean later(Token candidate, Token current) {
+        if (current == null) {
+            return true;
+        }
+        if (candidate.getTokenindex() != current.getTokenindex()) {
+            return candidate.getTokenindex() > current.getTokenindex();
+        }
+        String a = candidate.getBlockHash() == null ? "" : candidate.getBlockHash().toString();
+        String b = current.getBlockHash() == null ? "" : current.getBlockHash().toString();
+        return a.compareTo(b) < 0;
     }
 
     public static boolean isHex32(String value) {

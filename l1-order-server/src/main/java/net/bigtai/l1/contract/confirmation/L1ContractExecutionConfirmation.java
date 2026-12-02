@@ -258,7 +258,10 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
             List<PendingPrediction> pending = new ArrayList<>();
             for (Map.Entry<String, Set<Sha256Hash>> e : byContract.entrySet()) {
                 String contractid = e.getKey();
-                Token contract = store.getTokenID(contractid).get(0);
+                // H-B: the canonical row, so every ORDER node routes the market
+                // to the same executor (row order is undefined).
+                Token contract = net.bigtai.l1.order.token.CanonicalToken.of(store, contractid);
+                if (contract == null) continue;
                 String classname = new Utils().findContractValue(contract.getTokenKeyValues(), "classname");
                 if (classname == null || ContractExecutorRegistry.getExact(classname).isEmpty()) continue;
                 if (PredictionContractExecutor.CLASSNAME.equals(classname)) {
