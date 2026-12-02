@@ -36,8 +36,8 @@ that chain.
 | H7 parked-source rule per-node flag | High | **fixed** (Phase 1) |
 | H8 chain-lock ownership/watchdog | High | **fixed** (Phase 3) |
 | H9 finality/reorg shared lock | High | **fixed** (Phase 3) |
-| H10 bootstrap window opens on finality lag | High | **design recorded** (Phase 5 note); implementation + drill remain |
-| H11 grindable election seed | High | **design recorded** (Phase 5 note); wire-format change, not implemented |
+| H10 bootstrap window opens on finality lag | High | **fixed** (`fix/l0-residuals-h10-k9`): window closes permanently at the first finalized epoch on the ancestry; missing post-finality snapshot defers. Staging drill remains |
+| H11 grindable election seed | High | **fixed** (`fix/l0-residuals-h11`): finalized-attestation signature mix; commit–reveal remains a future wire-format upgrade |
 | H12 side-branch election weights | High | **fixed** (Phase 2) |
 | M1 gossip-derived equivocation exclusion | Medium | **fixed** (Phase 2) |
 | M2 slash refund vs seized amount | Medium | **fixed** (Phase 4) |

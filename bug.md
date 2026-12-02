@@ -481,10 +481,16 @@ continuity.
   missing boundary snapshot is deferred, not authenticated by membership.
   Evidence and residual risks: `plan/l0-consensus-review-2026-12-01-phase5-design.md`
   (H10 section). The finality-stall staging drill is still required.
-- **H11 — Phase 5 design item, not implemented.** The election seed is still a
-  block hash (grindable). High finding with a design note at
-  `plan/l0-consensus-review-2026-12-01-phase5-design.md`; do not treat it as
-  fixed. H11 needs commit–reveal RANDAO, a wire-format change.
+- **H11 — FIXED (2026-12-02, `fix/l0-residuals-h11`), signature mix.** Once a
+  finalized epoch exists on the boundary's pre-boundary ancestry, the election
+  seed is `H("randao-mix" || finalizedCheckpoint || sorted ML-DSA signatures)`
+  from the votes that finalized it; the boundary block is never read, so the
+  proposer cannot grind by varying its own block. Before finality the documented
+  chain-boundary fallback remains (H10 closes the window at first finality).
+  Residual: a validator that hands out two valid signatures over the same
+  attestation could let a proposer choose between them; full commit–reveal or a
+  threshold beacon remains the future wire-format upgrade. Evidence:
+  `plan/l0-consensus-review-2026-12-01-phase5-design.md` (H11 section).
 - **K9 / F-10 — FIXED (2026-12-01, `fix/l0-residuals-h10-k9`).**
   `GhostService.shouldAdoptBranch` now applies the hybrid gate: adoption needs
   BOTH a strict majority of validators AND a strict majority of the branch's
