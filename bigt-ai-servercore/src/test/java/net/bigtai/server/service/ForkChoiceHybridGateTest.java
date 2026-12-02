@@ -68,11 +68,63 @@ class ForkChoiceHybridGateTest {
 
         assertFalse(ghost.shouldAdoptBranch(store, support.current.getHash(),
                         support.candidate.getHash(), 5),
-                "a validator majority with a stake MINORITY must not steer the branch");
-        assertFalse(ghost.shouldAdoptBranch(store, support.candidate.getHash(),
+                "a validator majority with a stake MINORITY must not adopt itself over the "
+                        + "stake-majority branch");
+        assertTrue(ghost.shouldAdoptBranch(store, support.candidate.getHash(),
                         support.current.getHash(), 5),
-                "the mirror direction must not adopt the stake-heavy branch through the fork "
-                        + "order either: it lacks a validator majority");
+                "the mirror direction must converge on the stake-majority branch: with each side "
+                        + "holding a different one-dimensional majority, keeping both tips is a "
+                        + "permanent split and the stake side is the one finality can use");
+    }
+
+    /**
+     * 2026-12-02: the validator/stake split must not deadlock. Both nodes see
+     * the same two branch views, so the validator-majority side moves to the
+     * stake-majority branch and the stake-majority side keeps it — one outcome,
+     * not one keep per node.
+     */
+    @Test
+    void aValidatorAndStakeSplitConvergesOnTheStakeBranch() {
+        assertFalse(GhostService.decideAdoptHybrid(true, false, false, true, true),
+                "the validator-majority branch must not adopt itself in a split");
+        assertTrue(GhostService.decideAdoptHybrid(false, true, true, false, false),
+                "the stake-majority branch wins the split regardless of the fork order");
+    }
+
+    /**
+     * The full K9 table. Only two-dimensional consensus is adopted outright; a
+     * split resolves to the stake-majority branch; every other case (including
+     * one-dimensional majorities with no counter-majority) follows the
+     * deterministic branch order in BOTH directions — otherwise a longer
+     * unsupported branch and a shorter majority branch each keep their tip.
+     */
+    @Test
+    void theHybridDecisionTableUsesTheBranchOrderUnlessConsensusExists() {
+        // candidate both majorities, or current both.
+        assertTrue(GhostService.decideAdoptHybrid(true, false, true, false, false));
+        assertFalse(GhostService.decideAdoptHybrid(false, true, false, true, true));
+        // candidate validator only / stake only, current has nothing: order.
+        assertTrue(GhostService.decideAdoptHybrid(true, false, false, false, true));
+        assertFalse(GhostService.decideAdoptHybrid(true, false, false, false, false));
+        assertTrue(GhostService.decideAdoptHybrid(false, false, true, false, true));
+        assertFalse(GhostService.decideAdoptHybrid(false, false, true, false, false));
+        // current validator only / stake only, candidate has nothing: order,
+        // NOT an unconditional "keep" (that was the permanent split).
+        assertTrue(GhostService.decideAdoptHybrid(false, true, false, false, true));
+        assertFalse(GhostService.decideAdoptHybrid(false, true, false, false, false));
+        assertTrue(GhostService.decideAdoptHybrid(false, false, false, true, true));
+        assertFalse(GhostService.decideAdoptHybrid(false, false, false, true, false));
+        // split: stake wins regardless of the order.
+        assertTrue(GhostService.decideAdoptHybrid(false, true, true, false, false));
+        assertFalse(GhostService.decideAdoptHybrid(true, false, false, true, true));
+        // both sides hold the same one-dimensional majority: order.
+        assertTrue(GhostService.decideAdoptHybrid(false, false, true, true, true));
+        assertFalse(GhostService.decideAdoptHybrid(false, false, true, true, false));
+        assertTrue(GhostService.decideAdoptHybrid(true, true, false, false, true));
+        assertFalse(GhostService.decideAdoptHybrid(true, true, false, false, false));
+        // no majority anywhere: order.
+        assertTrue(GhostService.decideAdoptHybrid(false, false, false, false, true));
+        assertFalse(GhostService.decideAdoptHybrid(false, false, false, false, false));
     }
 
     @Test

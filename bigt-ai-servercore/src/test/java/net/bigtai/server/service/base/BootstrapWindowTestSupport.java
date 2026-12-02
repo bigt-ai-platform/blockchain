@@ -211,6 +211,19 @@ final class BootstrapWindowTestSupport {
      */
     Block chainWithRandao(int lastEpoch, Map<String, byte[]> commitmentOverrides,
             Map<String, byte[]> revealOverrides, PQKey... validators) throws Exception {
+        return chainWithRandao(lastEpoch, commitmentOverrides, revealOverrides,
+                java.util.Set.of(), validators);
+    }
+
+    /**
+     * As {@link #chainWithRandao(int, Map, Map, PQKey...)}, but drops the
+     * attestation for {@code hexPubkey:epoch} entirely. Used to model a
+     * CENSORED boundary vote: the commitment from the previous epoch is still
+     * on chain, but the validator has no included boundary attestation.
+     */
+    Block chainWithRandao(int lastEpoch, Map<String, byte[]> commitmentOverrides,
+            Map<String, byte[]> revealOverrides, java.util.Set<String> omittedVotes,
+            PQKey... validators) throws Exception {
         long lastSlot = lastEpoch * spe + spe - 1;
         deterministicTimes = true;
         Map<Long, List<AttestationData>> votesBySlot = new HashMap<>();
@@ -224,6 +237,9 @@ final class BootstrapWindowTestSupport {
                 long embedAt = assigned + 1;
                 if (embedAt > lastSlot) {
                     continue; // no later block in this fixture
+                }
+                if (omittedVotes.contains(pk + ":" + epoch)) {
+                    continue; // censored / dropped: no included attestation for this epoch
                 }
                 byte[] commitment = null;
                 String commitKey = pk + ":" + (epoch + 1);
@@ -405,8 +421,18 @@ final class BootstrapWindowTestSupport {
                 case "deletePosState":
                     pos.remove(arguments[0] + "/" + arguments[1]);
                     return null;
-                case "getPosStateByServicePrefix":
-                    return new HashMap<String, byte[]>();
+                case "getPosStateByServicePrefix": {
+                    String service = (String) arguments[0];
+                    String prefix = arguments[1] == null ? "" : (String) arguments[1];
+                    String full = service + "/" + prefix;
+                    Map<String, byte[]> out = new HashMap<>();
+                    for (Map.Entry<String, byte[]> e : pos.entrySet()) {
+                        if (e.getKey().startsWith(full)) {
+                            out.put(e.getKey().substring(service.length() + 1), e.getValue());
+                        }
+                    }
+                    return out;
+                }
                 case "getRewardConfirmed":
                     return false;
                 case "getMaxConfirmedReward":

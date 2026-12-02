@@ -316,7 +316,11 @@ public class DispatcherController extends BaseDispatcherController {
 			}
 			boolean doubleVote = net.bigtai.server.service.SlashingService.isDoubleVote(att1, att2);
 			boolean surround = net.bigtai.server.service.SlashingService.isSurroundVote(att1, att2);
-			if (!doubleVote && !surround) {
+			// H11: a commitment followed by an attestation with no matching
+			// reveal is a complete, signature-proven offence.
+			boolean withholding = net.bigtai.server.service.RandaoService.isWithholding(att1, att2)
+					|| net.bigtai.server.service.RandaoService.isWithholding(att2, att1);
+			if (!doubleVote && !surround && !withholding) {
 				this.outPrintJSONString(httpServletResponse,
 						net.bigtai.response.ErrorResponse.create(400), watch, reqCmdName);
 				return true;

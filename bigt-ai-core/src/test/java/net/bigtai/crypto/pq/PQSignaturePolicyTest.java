@@ -128,6 +128,30 @@ class PQSignaturePolicyTest {
                 "an SLH-DSA signature that is present must be checked, not ignored");
     }
 
+    /**
+     * A malformed SLH-DSA entry (present but not a valid signature) must be a
+     * rejection, not an exception that a caller can accidentally treat as
+     * "not present". Both verification passes must reach the same verdict; the
+     * result is a pure function of the bytes, so every node agrees.
+     */
+    @Test
+    void aMalformedSlhSignatureIsRejectedDeterministically() {
+        PQKey key = dualKey();
+        PQSignatureProvider p = provider();
+        Block b = proposerBlock(new TestParams(), 1, key, true);
+        byte[] signingHash = b.computeProposerSigningHash();
+        byte[] mlMsg = PQScriptUtils.domainSeparatedHash(signingHash, PQConstants.MLDSA_SIG_DOMAIN);
+        List<SignatureBundle.Entry> entries = new ArrayList<>();
+        entries.add(new SignatureBundle.Entry(PQConstants.ALG_ML_DSA_87,
+                p.sign(PQConstants.ALG_ML_DSA_87, key.getMLDSAPrivateKey(), mlMsg)));
+        entries.add(new SignatureBundle.Entry(PQConstants.ALG_SLH_DSA_SHA2_256S,
+                new byte[] { 1, 2, 3, 4 }));
+        b.setProposerSignatureBundle(new SignatureBundle(entries).serialize());
+
+        assertFalse(b.verifyProposer(), "a present-but-malformed SLH-DSA signature is invalid");
+        assertFalse(b.verifyProposer(), "the same bytes must reach the same verdict on every pass");
+    }
+
     @Test
     void pqKeyDefaultSignatureIsMLDSAOnly() {
         PQKey dual = dualKey();

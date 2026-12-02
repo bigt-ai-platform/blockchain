@@ -224,6 +224,10 @@ public class ValueRealLeakDigestDbTest {
         net.bigtai.core.Address owner = net.bigtai.core.Address.fromHash160(params,
                 Utils.sha256hash160(pubkey));
         Block stakeBlock = Block.createBlock(params, genesis, genesis);
+        // Deterministic test fixture: createBlock() stamps the wall clock, so
+        // two populate() calls that straddle a second boundary would otherwise
+        // produce different boundaries and fail the two-store premise.
+        stakeBlock.setTime(1532896110L);
         stakeBlock.setBlockType(BlockType.BLOCKTYPE_STAKE);
         Transaction stakeTx = new Transaction(params);
         stakeTx.addOutput(new Coin(BOND, NetworkParameters.BIGT_AI_TOKENID), owner);
@@ -234,6 +238,7 @@ public class ValueRealLeakDigestDbTest {
         bondTx = stakeTx.getHash();
 
         Block boundary = Block.createBlock(params, genesis, genesis);
+        boundary.setTime(1532896111L);
         boundary.setBlockType(BlockType.BLOCKTYPE_BEACON);
         Transaction rtx = new Transaction(params);
         RewardInfo ri = new RewardInfo();

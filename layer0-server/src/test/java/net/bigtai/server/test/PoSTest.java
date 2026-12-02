@@ -750,6 +750,108 @@ public class PoSTest extends AbstractIntegrationTest {
     }
 
     @Test
+    public void testSameEpochTargetEquivocationIsSlashed() throws Exception {
+        // K10 (2026-12-02): a validator that signs TWO different target
+        // checkpoints for the SAME target epoch is slashable even when the head
+        // and slot are identical. This is SlashingService.form (b); before K10
+        // the pair only excluded the validator from counting.
+        StakeRecord seeded = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
+                validatorKey.getPubKeyHash());
+        seeded.setBlockHash(Sha256Hash.of("stakeblock".getBytes()));
+        seeded.setTxHash(Sha256Hash.of("staketx".getBytes()));
+        store.saveStakeDeposit(seeded);
+        stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
+
+        makeRewardBlock();
+        mcmcService.update(store);
+        blockGraph.confirmDo(store);
+
+        Sha256Hash head = Sha256Hash.of("same-head".getBytes());
+        AttestationData att1 = new AttestationData();
+        att1.setSlot(5);
+        att1.setSourceEpoch(0);
+        att1.setTargetEpoch(1);
+        att1.setBeaconBlockHash(head);
+        att1.setTargetCheckpoint(Sha256Hash.of("targetA".getBytes()));
+        att1.setValidatorPubkey(validatorKey.getPubKey());
+        signAttestation(validatorKey, att1);
+
+        AttestationData att2 = new AttestationData();
+        att2.setSlot(5);
+        att2.setSourceEpoch(0);
+        att2.setTargetEpoch(1);
+        att2.setBeaconBlockHash(head);
+        att2.setTargetCheckpoint(Sha256Hash.of("targetB".getBytes()));
+        att2.setValidatorPubkey(validatorKey.getPubKey());
+        signAttestation(validatorKey, att2);
+
+        // Form (b) alone: same slot, same head, only the target checkpoint differs.
+        assertTrue(SlashingService.isDoubleVote(att1, att2),
+                "precondition: same-epoch target equivocation is slashable");
+
+        stakeService.submitSlashing(att1, att2, store);
+        makeRewardBlock();
+
+        StakeRecord slashed = store.getStakeDeposit(validatorKey.getPubKey());
+        assertTrue(slashed.isSlashed(),
+                "same-epoch target equivocation must be slashed via the consensus block");
+    }
+
+    @Test
+    public void testMissingRevealIsSlashed() throws Exception {
+        // H11 (2026-12-02, approved full slash): a signed commitment followed by
+        // the next epoch's signed attestation with no reveal is a complete
+        // offence, proven by the two signatures alone.
+        StakeRecord seeded = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
+                validatorKey.getPubKeyHash());
+        seeded.setBlockHash(Sha256Hash.of("stakeblock".getBytes()));
+        seeded.setTxHash(Sha256Hash.of("staketx".getBytes()));
+        store.saveStakeDeposit(seeded);
+        stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
+
+        makeRewardBlock();
+        mcmcService.update(store);
+        blockGraph.confirmDo(store);
+
+        long spe = networkParameters.getSlotsPerEpoch();
+        long epoch = 1;
+        Sha256Hash head = Sha256Hash.of("h11-head".getBytes());
+        byte[] secret = RandaoService.randaoSecret(
+                RandaoService.validatorSeedMaterial(validatorKey), epoch);
+
+        AttestationData prev = new AttestationData();
+        prev.setSlot((epoch - 1) * spe + 1);
+        prev.setSourceEpoch(0);
+        prev.setTargetEpoch(epoch - 1);
+        prev.setBeaconBlockHash(head);
+        prev.setTargetCheckpoint(head);
+        prev.setValidatorPubkey(validatorKey.getPubKey());
+        prev.setRandaoCommitment(
+                RandaoService.randaoCommitment(secret, validatorKey.getPubKey(), epoch));
+        signAttestation(validatorKey, prev);
+
+        AttestationData cur = new AttestationData();
+        cur.setSlot(epoch * spe + 1);
+        cur.setSourceEpoch(0);
+        cur.setTargetEpoch(epoch);
+        cur.setBeaconBlockHash(head);
+        cur.setTargetCheckpoint(head);
+        cur.setValidatorPubkey(validatorKey.getPubKey());
+        // No reveal, despite the prior commitment.
+        signAttestation(validatorKey, cur);
+
+        assertTrue(RandaoService.isWithholding(prev, cur),
+                "precondition: the pair is a missing-reveal offence");
+
+        stakeService.submitSlashing(prev, cur, store);
+        makeRewardBlock();
+
+        StakeRecord slashed = store.getStakeDeposit(validatorKey.getPubKey());
+        assertTrue(slashed.isSlashed(),
+                "a missing reveal must be slashed via the consensus block");
+    }
+
+    @Test
     public void testSeedSlashMintsNoPenaltyOrRewardWhenNothingWasSeized() throws Exception {
         // H-10: a genesis/config seed has no bonded UTXO (blockHash == null).
         // confiscateBond seizes nothing, so the penalty and the whistleblower

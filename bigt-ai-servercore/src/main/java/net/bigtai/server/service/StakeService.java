@@ -2191,7 +2191,10 @@ public class StakeService {
         }
         boolean doubleVote = SlashingService.isDoubleVote(att1, att2);
         boolean surround = SlashingService.isSurroundVote(att1, att2);
-        if (!doubleVote && !surround) {
+        // H11: commitment followed by an attestation without a matching reveal.
+        boolean withholding = RandaoService.isWithholding(att1, att2)
+                || RandaoService.isWithholding(att2, att1);
+        if (!doubleVote && !surround && !withholding) {
             return;
         }
 

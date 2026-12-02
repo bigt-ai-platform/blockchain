@@ -201,6 +201,35 @@ class BootstrapWindowPredicateTest {
                 "an incomplete ancestry walk must keep the bootstrap window closed");
     }
 
+    /**
+     * 2026-12-02: {@code storedAncestryAnchor} falls back to the beacon itself
+     * when its reward parent is not local, so a non-null beacon always has an
+     * anchor. If that beacon is not stored either, the ancestry walk cannot
+     * start; "unreadable" must close the membership window, not open it. The
+     * only {@code anchor == null} case is a null beacon object, which carries
+     * no proposer to authenticate and is covered by the peer-hint test above.
+     */
+    @Test
+    void aBeaconWithNoStoredAncestryClosesTheWindow() throws Exception {
+        NetworkParameters params = TestParams.get();
+        long spe = params.getSlotsPerEpoch();
+        ServiceBaseCheck check = new ServiceBaseCheck(mock(ServerConfiguration.class), params, null, null);
+
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        // The beacon's reward parent is missing, so the anchor falls back to the
+        // beacon itself — which is not stored either. Mature enough to have a
+        // boundary epoch: the walk cannot start.
+        Block missingParent = beacon(genesis, 99 * spe, 99, 99);
+        Block child = beacon(missingParent, 100 * spe, 100, 100);
+        Map<Sha256Hash, Block> ancestry = new HashMap<>();
+        ancestry.put(genesis.getHash(), genesis); // neither parent nor child is stored
+        AncestryStore node = new AncestryStore(params, ancestry, new HashMap<>(), new byte[0], new byte[0],
+                PQKey.createNew().getPubKey());
+
+        assertFalse(check.bootstrapWindow(node.proxy(), 3L, 100 * spe, child),
+                "a beacon whose ancestry cannot be read must not reopen membership authentication");
+    }
+
     @Test
     void anUnreadableEverFinalizedScanIsReportedAsIncomplete() throws Exception {
         NetworkParameters params = TestParams.get();

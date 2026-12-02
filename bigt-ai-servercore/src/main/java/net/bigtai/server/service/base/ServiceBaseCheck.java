@@ -932,8 +932,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			boolean doubleVote = net.bigtai.server.service.SlashingService.isDoubleVote(att1, att2);
 			boolean surround = net.bigtai.server.service.SlashingService.isSurroundVote(att1, att2);
-			if (!doubleVote && !surround) {
-				throw new BlockStoreException("SLASHING proof does not form a double or surround vote");
+			// H11: a commitment followed by an attestation with no matching
+			// reveal is a complete, signature-proven offence.
+			boolean withholding = net.bigtai.server.service.RandaoService.isWithholding(att1, att2)
+					|| net.bigtai.server.service.RandaoService.isWithholding(att2, att1);
+			if (!doubleVote && !surround && !withholding) {
+				throw new BlockStoreException("SLASHING proof does not form a double, surround or missing-reveal vote");
 			}
 			}
 		} catch (BlockStoreException e) {

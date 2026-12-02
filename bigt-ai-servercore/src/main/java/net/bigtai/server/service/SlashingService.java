@@ -104,6 +104,12 @@ public class SlashingService {
             if (parts.length >= 9 && !parts[8].isEmpty()) {
                 att.setSignature(Utils.HEX.decode(parts[8]));
             }
+            if (parts.length >= 10 && !parts[9].isEmpty()) {
+                att.setRandaoCommitment(Utils.HEX.decode(parts[9]));
+            }
+            if (parts.length >= 11 && !parts[10].isEmpty()) {
+                att.setRandaoReveal(Utils.HEX.decode(parts[10]));
+            }
             return att;
         } catch (Exception e) {
             return null;
@@ -117,7 +123,12 @@ public class SlashingService {
                 .append(att.getSourceEpoch()).append('|').append(att.getTargetEpoch()).append('|')
                 .append(att.getSourceCheckpoint() != null ? att.getSourceCheckpoint().toString() : "").append('|')
                 .append(att.getTargetCheckpoint() != null ? att.getTargetCheckpoint().toString() : "").append('|')
-                .append(att.getSignature() != null ? Utils.HEX.encode(att.getSignature()) : "");
+                .append(att.getSignature() != null ? Utils.HEX.encode(att.getSignature()) : "").append('|')
+                // H11: the commit/reveal pair must survive a restart, or a
+                // prior attestation cannot evidence a later missing reveal.
+                .append(att.getRandaoCommitment() != null ? Utils.HEX.encode(att.getRandaoCommitment()) : "")
+                .append('|')
+                .append(att.getRandaoReveal() != null ? Utils.HEX.encode(att.getRandaoReveal()) : "");
         return sb.toString();
     }
 
@@ -183,15 +194,40 @@ public class SlashingService {
      * Ethereum's slashable double-vote forms:
      * <p>(a) same slot, two different heads (beacon block hashes), and
      * <p>(b) same target epoch, two different target checkpoints.
-     * <p>Form (b) is DISABLED. Attestation targets ARE chain-derived today
-     * ({@code currentChainEpoch} + {@code ensureCheckpoint}), but during the
-     * FIRST confirmed position of each epoch the boundary is not yet derivable
-     * and the transient target is node-local — two honest validators attesting
-     * in that window legitimately produce different targets and would be
-     * falsely slashed (reproduced in the 4-node prodsim: all four honest
-     * validators slashed within seconds). Form (b) may only be re-enabled once
-     * the attestation target is stable for the WHOLE epoch on every node (e.g.
-     * a fixed past-boundary discipline), together with the surround-vote form.
+     *
+     * <p>Form (b) was disabled for a real reason: during the FIRST confirmed
+     * position of an epoch the boundary used to be node-local, so honest
+     * validators attesting in that window produced different targets (the
+     * 4-node prodsim slashed all four). Two things now make it safe, and both
+     * are conditions of this rule:
+     * <ol>
+     *   <li>{@code ValidatorDutyService} ABSTAINS unless the target is the
+     *       cached, chain-derived canonical checkpoint for the epoch, so no
+     *       honest attestation carries a transient target any more.</li>
+     *   <li>The signing guard refuses a second attestation in the SAME target
+     *       epoch with a different target checkpoint (or source epoch), so an
+     *       honest key can never produce the pair this form matches. A node
+     *       that lost or rolled back its duty record is the case the penalty
+     *       exists for.</li>
+     * </ol>
+     *
+     * <p>K10 (2026-12-02): this is a fresh-genesis rule. A pre-reset chain
+     * already contains honest same-epoch target pairs from the epoch-2528
+     * race; enabling it there would retroactively slash them, which is why it
+     * ships with a new genesis rather than behind a height gate.
+     *
+     * <p>Both checkpoints must be non-null and non-zero: a null/zero target is
+     * the transient placeholder the exclusion registry also ignores, and two
+     * different placeholders are not a finality vote at all.
+     *
+     * <p>The caller is responsible for the two attestations belonging to the
+     * SAME validator and being {@link AttestationData#authentic authenticated};
+     * every call site already enforces both. Form (b) does not compare heads:
+     * a validator may not cast two different finality votes for one epoch even
+     * when the head is unchanged.
+     *
+     * <p>Surround detection stays disabled — its disproof is the source-epoch
+     * regression, which is a separate rule from this one.
      */
     public static boolean isDoubleVote(AttestationData a, AttestationData b) {
         if (a == null || b == null) {
@@ -203,7 +239,14 @@ public class SlashingService {
                 && !a.getBeaconBlockHash().equals(b.getBeaconBlockHash())) {
             return true;
         }
-        // Form (b) is intentionally not enforced — see javadoc.
+        // Form (b): same target epoch, two different real target checkpoints.
+        if (a.getTargetEpoch() >= 0 && a.getTargetEpoch() == b.getTargetEpoch()) {
+            Sha256Hash ta = a.getTargetCheckpoint();
+            Sha256Hash tb = b.getTargetCheckpoint();
+            return ta != null && tb != null
+                    && !Sha256Hash.ZERO_HASH.equals(ta) && !Sha256Hash.ZERO_HASH.equals(tb)
+                    && !ta.equals(tb);
+        }
         return false;
     }
 
@@ -215,8 +258,9 @@ public class SlashingService {
      * checkpoint, while the TARGET is the monotonic wall-clock epoch — so an
      * honest validator's later vote (higher target) can carry a lower source,
      * which the strict containment test reads as a surround and falsely slashes
-     * it (reproduced in the 4-node prodsim). Re-enable together with form (b)
-     * once attestations target stable chain-epoch boundaries.
+     * it (reproduced in the 4-node prodsim). K10 enables only form (b), the
+     * same-target-epoch double vote; surround stays disabled because it is a
+     * separate rule with its own false-positive surface.
      */
     public static boolean isSurroundVote(AttestationData a, AttestationData b) {
         return false;
@@ -266,6 +310,38 @@ public class SlashingService {
                 for (AttestationData prev : history) {
                     if (isSurroundVote(prev, att)) {
                         log.warn("SLASHING: surround vote by pubkey={}", key);
+                        recordVote(att);
+                        return prev;
+                    }
+                }
+            }
+        }
+        recordVote(att);
+        return null;
+    }
+
+    /**
+     * H11 blocking offence: the current attestation is the SAME validator's
+     * next-epoch vote after a commitment, with no matching reveal. Returns the
+     * prior (commitment) attestation as the evidence, or null.
+     *
+     * <p>Both attestations are signed, so the pair proves the offence on its
+     * own; `ServiceBaseCheck` and `applySlashingBlock` accept it like a double
+     * vote, which means the existing confiscate/eject and reorg-revert paths
+     * apply unchanged.
+     */
+    public AttestationData checkRandaoWithholding(AttestationData att) {
+        if (att == null || att.getValidatorPubkey() == null) {
+            return null;
+        }
+        String key = Utils.HEX.encode(att.getValidatorPubkey());
+        List<AttestationData> history = voteHistory.get(key);
+        if (history != null) {
+            synchronized (history) {
+                for (AttestationData prev : history) {
+                    if (RandaoService.isWithholding(prev, att)) {
+                        log.warn("SLASHING: missing RANDAO reveal by pubkey={} epoch={}",
+                                key, att.getTargetEpoch());
                         recordVote(att);
                         return prev;
                     }

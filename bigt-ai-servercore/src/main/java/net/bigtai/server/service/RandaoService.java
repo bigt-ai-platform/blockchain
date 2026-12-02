@@ -58,14 +58,68 @@ public class RandaoService {
     private static final AtomicLong INVALID_REVEALS = new AtomicLong();
 
     /**
+     * H11 missing-reveal evidence (2026-12-02): a validator that carries a
+     * commitment for epoch {@code E} whose INCLUDED attestation targeting
+     * {@code E} omits, or corrupts, the matching reveal.
+     *
+     * <p>These marker rows are <b>diagnostic only</b>: no consensus rule reads
+     * them, no value moves because of them, and the seed is computed exactly as
+     * before. The offence itself is enforced separately and unconditionally by
+     * {@link #isWithholding(AttestationData, AttestationData)} through
+     * {@code BLOCKTYPE_SLASHING} (full slash + ejection, H11 penalty), which
+     * proves the charge from the two signed attestations rather than from these
+     * rows. Ops surface: {@link #withheldAtBoundary} and
+     * {@link #withholdingCount()}.
+     *
+     * <p>Only a signed, included boundary attestation is evidence. A validator
+     * whose boundary attestation was censored has no included vote for
+     * {@code E} at all and is never marked, so a proposer cannot manufacture
+     * evidence against it. A validator with no prior commitment (joined late,
+     * or pre-H11 history) is never marked either.
+     */
+    private static final AtomicLong WITHHOLDING_DETECTED = new AtomicLong();
+    /** pos_state service + key prefix for the durable withholding markers. */
+    static final String WITHHOLDING_SERVICE = "randao";
+    static final String WITHHOLDING_PREFIX = "withheld_";
+    /**
+     * Bound on the replay memo below: a (boundary, store) is recorded once, so
+     * the per-slot seed-cache hit does not re-read every marker row.
+     *
+     * <p>DB stores are keyed by their catalog/schema string (stable across the
+     * per-call wrapper). Other stores use an identity map, not
+     * {@code identityHashCode} in a string — a 32-bit hash can collide and
+     * would silently skip a diagnostic write.
+     */
+    private static final java.util.Set<String> WITHHOLDING_REPLAYED_DB =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.Map<BlockStoreInterface, java.util.Set<String>> WITHHOLDING_REPLAYED_OTHER =
+            java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
+    private static final int WITHHOLDING_REPLAYED_MAX = 8_192;
+
+    /**
      * The commit–reveal seed is a pure function of the boundary block and its
      * ancestry (which the boundary hash commits to), so it is memoized by
      * (boundary epoch, boundary hash, slots-per-epoch). This keeps the per-slot
-     * election from re-walking the attestation lookback for every check.
+     * election from re-walking the attestation lookup for every check.
+     *
+     * <p>The WITHHOLDING set is memoized with it so a second store in the same
+     * JVM (an embedded relay, a second chain context) still gets its own
+     * diagnostic rows on a cache hit. It is never read by consensus.
      */
-    private static final java.util.concurrent.ConcurrentHashMap<String, byte[]> COMMIT_REVEAL_SEED_CACHE =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, CommitRevealCacheEntry>
+            COMMIT_REVEAL_SEED_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
     private static final int COMMIT_REVEAL_SEED_CACHE_MAX = 4_096;
+
+    /** Cached seed plus the withholding evidence derived while computing it. */
+    private static final class CommitRevealCacheEntry {
+        final byte[] seed;
+        final java.util.List<String> withholding;
+
+        CommitRevealCacheEntry(byte[] seed, java.util.List<String> withholding) {
+            this.seed = seed;
+            this.withholding = withholding;
+        }
+    }
 
     /** pos_state key holding the last FINALIZED checkpoint block hash (legacy seed). */
     public static final String FINALIZED_SELECTION_SEED_KEY = "fseed";
@@ -184,9 +238,182 @@ public class RandaoService {
         return MessageDigest.isEqual(expected, commitment);
     }
 
+    /**
+     * H11 missing-reveal offence (2026-12-02): {@code prev} is a signed
+     * attestation carrying a commitment for {@code prev.targetEpoch + 1}, and
+     * {@code cur} is a signed attestation by the SAME validator targeting that
+     * next epoch whose reveal is absent, or present but not the commitment's
+     * preimage.
+     *
+     * <p>This is a COMPLETE proof from the two signatures alone. It does not
+     * need the chain-inclusion set, and it cannot be manufactured by a
+     * censoring proposer: an honest validator always writes the reveal for the
+     * epoch it attests (the secret is derived from its key material, so a key
+     * that can sign can always reveal), and a validator whose only boundary
+     * attestation was censored left no signed empty-reveal attestation to use
+     * as evidence.
+     *
+     * <p>A validator that holds no prior commitment (joined this epoch, or a
+     * pre-H11 attestation with no commitment) is never an offender. The two
+     * attestations must belong to the same validator; callers that accept a
+     * proof from the network must also check {@code authentic} on both.
+     *
+     * <p>This is the full-slash form approved on 2026-12-02: it routes through
+     * {@code BLOCKTYPE_SLASHING}, so it uses the existing confiscate/eject and
+     * reorg-revert machinery rather than a new, unproven transition path.
+     */
+    public static boolean isWithholding(AttestationData prev, AttestationData cur) {
+        if (prev == null || cur == null
+                || prev.getValidatorPubkey() == null || cur.getValidatorPubkey() == null
+                || prev.getValidatorPubkey().length == 0 || cur.getValidatorPubkey().length == 0) {
+            return false;
+        }
+        if (!java.util.Arrays.equals(prev.getValidatorPubkey(), cur.getValidatorPubkey())) {
+            return false;
+        }
+        // The commitment targets the NEXT epoch; a different pair is unrelated.
+        if (cur.getTargetEpoch() < 0 || cur.getTargetEpoch() != prev.getTargetEpoch() + 1) {
+            return false;
+        }
+        byte[] commitment = prev.getRandaoCommitment();
+        if (commitment == null || commitment.length == 0) {
+            return false; // nothing was promised: not an offence
+        }
+        byte[] reveal = cur.getRandaoReveal();
+        if (reveal == null || reveal.length == 0) {
+            return true; // signed the epoch it committed to, with no reveal
+        }
+        return !randaoRevealMatches(reveal, commitment, cur.getValidatorPubkey(), cur.getTargetEpoch());
+    }
+
     /** Test/ops visibility: reveals rejected by the commitment check since JVM start. */
     public static long invalidRevealCount() {
         return INVALID_REVEALS.get();
+    }
+
+    /**
+     * Ops visibility: distinct (boundary epoch, validator) withholding
+     * detections in this JVM. Detection only — no consensus rule reads it.
+     */
+    public static long withholdingCount() {
+        return WITHHOLDING_DETECTED.get();
+    }
+
+    /** Durable marker key for one validator's withholding at {@code boundaryEpoch}. */
+    static String withholdingKey(long boundaryEpoch, String pubkeyHex) {
+        return WITHHOLDING_PREFIX + String.format("%010d", boundaryEpoch) + "_" + pubkeyHex;
+    }
+
+    /**
+     * The validators marked as withholding at {@code boundaryEpoch} on this
+     * node, from the durable markers. Diagnostic only; a fresh node that has
+     * not derived the seed yet has no rows.
+     */
+    public static java.util.Set<String> withheldAtBoundary(long boundaryEpoch, BlockStoreInterface store) {
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        if (store == null || boundaryEpoch < 0) {
+            return out;
+        }
+        String prefix = withholdingKey(boundaryEpoch, "");
+        try {
+            Map<String, byte[]> rows = store.getPosStateByServicePrefix(WITHHOLDING_SERVICE, prefix);
+            if (rows != null) {
+                for (String key : rows.keySet()) {
+                    if (key != null && key.startsWith(prefix) && key.length() > prefix.length()) {
+                        out.add(key.substring(prefix.length()));
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("H11: withholding marker read failed for epoch {}: {}", boundaryEpoch, e.getMessage());
+        }
+        return out;
+    }
+
+    /**
+     * Persists the withholding evidence for one boundary. Entries are
+     * {@code hexPubkey|reason} so the seed cache can replay them for a second
+     * store without re-walking the ancestry. The memo keyed by
+     * {@code (seed cache key, store)} makes the replay a no-op after the first
+     * time, so the per-slot cache hit does not re-read every marker row.
+     */
+    private static void recordWithholding(String cacheKey, long boundaryEpoch,
+            java.util.List<String> entries, BlockStoreInterface store) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        if (!firstReplay(cacheKey, store)) {
+            return;
+        }
+        for (String entry : entries) {
+            if (entry == null || entry.isEmpty()) {
+                continue;
+            }
+            int sep = entry.indexOf('|');
+            String pk = sep < 0 ? entry : entry.substring(0, sep);
+            boolean invalid = sep >= 0 && "invalid".equals(entry.substring(sep + 1));
+            noteWithholding(boundaryEpoch, pk, invalid, store);
+        }
+    }
+
+    /**
+     * True the first time this (seed cache key, store) pair is seen. DB stores
+     * are matched by catalog/schema; every other store by identity, so two
+     * distinct in-memory stores never share a memo entry.
+     */
+    private static boolean firstReplay(String cacheKey, BlockStoreInterface store) {
+        Object storeKey = CasperService.storeKey(store);
+        if (storeKey instanceof String dbKey) {
+            String key = cacheKey + "@db:" + dbKey;
+            if (!WITHHOLDING_REPLAYED_DB.add(key)) {
+                return false;
+            }
+            if (WITHHOLDING_REPLAYED_DB.size() > WITHHOLDING_REPLAYED_MAX) {
+                WITHHOLDING_REPLAYED_DB.clear();
+                WITHHOLDING_REPLAYED_DB.add(key);
+            }
+            return true;
+        }
+        synchronized (WITHHOLDING_REPLAYED_OTHER) {
+            java.util.Set<String> seen = WITHHOLDING_REPLAYED_OTHER.computeIfAbsent(store,
+                    k -> new java.util.HashSet<>());
+            if (WITHHOLDING_REPLAYED_OTHER.size() > WITHHOLDING_REPLAYED_MAX) {
+                WITHHOLDING_REPLAYED_OTHER.clear();
+                seen = WITHHOLDING_REPLAYED_OTHER.computeIfAbsent(store,
+                        k -> new java.util.HashSet<>());
+            }
+            return seen.add(cacheKey);
+        }
+    }
+
+    /**
+     * Records one withholding marker. Never throws: a diagnostic write must not
+     * fail seed derivation or election. The marker is idempotent per key (the
+     * seed is memoized per boundary, so this normally runs once per boundary).
+     *
+     * @param invalidReveal true when a reveal was present but did not match the
+     *                      commitment, false when the reveal was simply empty
+     */
+    private static void noteWithholding(long boundaryEpoch, String pubkeyHex, boolean invalidReveal,
+            BlockStoreInterface store) {
+        String key = withholdingKey(boundaryEpoch, pubkeyHex);
+        boolean newlyRecorded = false;
+        try {
+            if (store.getPosState(WITHHOLDING_SERVICE, key) == null) {
+                store.savePosState(WITHHOLDING_SERVICE, key,
+                        (invalidReveal ? "invalid" : "empty").getBytes(StandardCharsets.UTF_8));
+                newlyRecorded = true;
+            }
+        } catch (Exception e) {
+            log.debug("H11: withholding marker write failed for epoch {}: {}", boundaryEpoch, e.getMessage());
+            return;
+        }
+        if (newlyRecorded) {
+            WITHHOLDING_DETECTED.incrementAndGet();
+            log.warn("H11: validator {} withheld its RANDAO reveal for epoch {} ({})",
+                    shortPubkey(Utils.HEX.decode(pubkeyHex)), boundaryEpoch,
+                    invalidReveal ? "invalid reveal" : "empty reveal");
+        }
     }
 
     /** Epoch whose last beacon is the election boundary for {@code slot}. */
@@ -262,9 +489,10 @@ public class RandaoService {
             return null;
         }
         String cacheKey = boundaryEpoch + ":" + boundaryHash + ":" + slotsPerEpoch;
-        byte[] cached = COMMIT_REVEAL_SEED_CACHE.get(cacheKey);
+        CommitRevealCacheEntry cached = COMMIT_REVEAL_SEED_CACHE.get(cacheKey);
         if (cached != null) {
-            return cached;
+            recordWithholding(cacheKey, boundaryEpoch, cached.withholding, store);
+            return cached.seed;
         }
         net.bigtai.core.Block boundary;
         try {
@@ -304,6 +532,10 @@ public class RandaoService {
         Map<String, Long> commitmentSlots = new HashMap<>();
         Map<String, byte[]> reveals = new HashMap<>();
         Map<String, Long> revealSlots = new HashMap<>();
+        // Validators with an INCLUDED attestation targeting the boundary epoch.
+        // Only these can be withholding: absence of a boundary vote is the
+        // censorship/offline case and must never become evidence.
+        java.util.Set<String> boundaryVoters = new java.util.HashSet<>();
         for (AttestationData att : included.values()) {
             if (att == null || att.getValidatorPubkey() == null || att.getValidatorPubkey().length == 0) {
                 continue;
@@ -318,6 +550,7 @@ public class RandaoService {
                     commitmentSlots.put(pk, att.getSlot());
                 }
             } else if (att.getTargetEpoch() == boundaryEpoch) {
+                boundaryVoters.add(pk);
                 byte[] reveal = att.getRandaoReveal();
                 if (reveal != null && reveal.length > 0
                         && preferAttestation(att.getSlot(), reveal, revealSlots.get(pk),
@@ -345,6 +578,7 @@ public class RandaoService {
 
         List<String> sorted = new ArrayList<>(commitments.keySet());
         Collections.sort(sorted);
+        List<String> withholding = new ArrayList<>();
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             DataOutputStream dos = new DataOutputStream(baos);
@@ -354,22 +588,31 @@ public class RandaoService {
                 byte[] pubkey = Utils.HEX.decode(pk);
                 byte[] commitment = commitments.get(pk);
                 byte[] reveal = reveals.get(pk);
-                if (reveal != null && !randaoRevealMatches(reveal, commitment, pubkey, boundaryEpoch)) {
+                boolean revealValid = reveal != null
+                        && randaoRevealMatches(reveal, commitment, pubkey, boundaryEpoch);
+                if (reveal != null && !revealValid) {
                     INVALID_REVEALS.incrementAndGet();
                     log.debug("H11: ignoring invalid RANDAO reveal for validator {} epoch {}",
                             shortPubkey(pubkey), boundaryEpoch);
-                    reveal = null;
+                }
+                // DETECTION ONLY (no consensus read): a commitment-bearing
+                // validator that signed an included boundary attestation without
+                // a valid reveal. A validator with no included boundary vote is
+                // skipped by boundaryVoters, so censorship is not evidence.
+                if (!revealValid && boundaryVoters.contains(pk)) {
+                    withholding.add(pk + "|" + (reveal != null ? "invalid" : "empty"));
                 }
                 writeFramed(dos, pubkey);
                 writeFramed(dos, commitment);
-                writeFramed(dos, reveal == null ? new byte[0] : reveal);
+                writeFramed(dos, revealValid ? reveal : new byte[0]);
             }
             dos.flush();
             byte[] seed = Sha256Hash.of(baos.toByteArray()).getBytes();
             if (COMMIT_REVEAL_SEED_CACHE.size() >= COMMIT_REVEAL_SEED_CACHE_MAX) {
                 COMMIT_REVEAL_SEED_CACHE.clear();
             }
-            COMMIT_REVEAL_SEED_CACHE.put(cacheKey, seed);
+            COMMIT_REVEAL_SEED_CACHE.put(cacheKey, new CommitRevealCacheEntry(seed, withholding));
+            recordWithholding(cacheKey, boundaryEpoch, withholding, store);
             return seed;
         } catch (IOException e) {
             return null;

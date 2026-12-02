@@ -733,11 +733,13 @@ public class GhostService {
                 && (candLen - curLen) >= forkOrderLengthLead();
         // 2026-12-02: the length lead is a DEADLOCK breaker, not a way around
         // the validator-and-stake majority rule it used to bypass. It may only
-        // decide a pass in which the current branch holds no majority of its
-        // own; a current branch that DOES hold a majority keeps the tip even if
-        // the candidate is materially longer.
-        if (materialLead && !curValidatorMajority && !curStakeMajority) {
-            log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt=true (material length lead {} → {}, current branch has no majority)",
+        // decide a pass in which NEITHER branch holds a majority of its own; a
+        // candidate that holds even a one-dimensional majority must still pass
+        // the hybrid gate below, where every non-consensus case is resolved by
+        // the deterministic branch order (not by "the current majority keeps").
+        if (materialLead && !curValidatorMajority && !curStakeMajority
+                && !candValidatorMajority && !candStakeMajority) {
+            log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt=true (material length lead {} → {}, neither branch has a majority)",
                     candTally, curTally, totalValidators, preferred, curLen, candLen);
             return true;
         }
@@ -779,23 +781,8 @@ public class GhostService {
         // Stake is the H12 chain-derived branch weight: the active set as of
         // the branch tip's own chain epoch, never a node-local total and never
         // a gossip-derived weight.
-        boolean anyMajority = candValidatorMajority || curValidatorMajority
-                || candStakeMajority || curStakeMajority;
-        boolean wins;
-        if (candValidatorMajority && candStakeMajority) {
-            wins = true;
-        } else if (curValidatorMajority && curStakeMajority) {
-            wins = false;
-        } else if (anyMajority) {
-            // A one-dimensional majority is not consensus. It must not slip
-            // through the deterministic fork order either: that is exactly the
-            // validator-only steering this finding removes.
-            wins = false;
-        } else {
-            // A genuine tie (neither side holds either majority) still needs
-            // the deterministic fork order to converge the mesh.
-            wins = forkOrder;
-        }
+        boolean wins = decideAdoptHybrid(candValidatorMajority, curValidatorMajority,
+                candStakeMajority, curStakeMajority, forkOrder);
         log.info("branch reconciliation check: candidate={} current={} total={} "
                         + "candStake={}/{} curStake={}/{} forkOrder={} → adopt={}",
                 candTally, curTally, totalValidators, candStake, candBranch.total,
@@ -917,6 +904,65 @@ public class GhostService {
         if (curTally > candTally && curTally * 2L > totalValidators) {
             return false;
         }
+        return forkOrder;
+    }
+
+    /**
+     * K9 hybrid-gate decision, including the 2026-12-02 split tie-break.
+     *
+     * <p>A branch needs BOTH a strict validator majority and a strict branch
+     * stake majority to be consensus. A single one-dimensional majority is not
+     * enough, and the deterministic fork order must not be used to smuggle one
+     * in. That was too strong, however, when the two branches each hold a
+     * DIFFERENT one-dimensional majority (validator-majority current vs
+     * stake-majority candidate): both directions kept their own tip forever,
+     * and the stake-majority branch could not finalize because it lacked the
+     * validator count. The split is broken deterministically in favour of the
+     * STAKE majority: finality is stake-weighted, the rule is a pure function
+     * of the two branch views (so every node computes the same winner), and it
+     * never lets a stake-MINORITY branch be adopted.
+     *
+     * <p>Every remaining case — one branch with a one-dimensional majority and
+     * the other with none, both branches with the same one-dimensional
+     * majority, or no majority anywhere — is decided by the deterministic
+     * branch order when that order is available. It must be, in BOTH
+     * directions: "the branch with any majority always keeps" is not
+     * antisymmetric, so a longer branch with no majority and a shorter branch
+     * with one would each hold their own tip forever. Whenever it is available
+     * the order is antisymmetric over the two branches, so both nodes pick the
+     * same winner. A one-dimensional majority still never gets two-dimensional
+     * consensus: it wins only because the order prefers that branch, exactly
+     * like a tie.
+     *
+     * <p>The order is deliberately UNAVAILABLE — `preferCandidate` returns null
+     * and both sides keep their own tip — for a split at or below the last
+     * finalized checkpoint, or when the fork point / chainlength cannot be
+     * read. Pre-finality history is never reordered by order alone; that is a
+     * convergence delay, not the majority-keeps deadlock this method fixes.
+     *
+     * <p>Package-visible so the full combination table can be tested without a
+     * store fixture.
+     */
+    static boolean decideAdoptHybrid(boolean candValidatorMajority, boolean curValidatorMajority,
+            boolean candStakeMajority, boolean curStakeMajority, boolean forkOrder) {
+        if (candValidatorMajority && candStakeMajority) {
+            return true;
+        }
+        if (curValidatorMajority && curStakeMajority) {
+            return false;
+        }
+        // SPLIT: each branch holds a different one-dimensional majority.
+        // Finality is stake-weighted, so converge on the stake-majority branch.
+        if (candStakeMajority && curValidatorMajority) {
+            return true;
+        }
+        if (curStakeMajority && candValidatorMajority) {
+            return false;
+        }
+        // Everything else is a deterministic branch-order decision. See the
+        // javadoc: using "keep" for a current one-dimensional majority would
+        // leave the mesh permanently split against a longer, unsupported
+        // branch.
         return forkOrder;
     }
 

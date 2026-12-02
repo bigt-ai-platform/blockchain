@@ -361,21 +361,32 @@ public class ParallelBranchReconcileTest extends AbstractIntegrationTest {
         // lower-hash loser. Skipping updateChain leaves no txreward row, which is
         // fine: the verifier takes the chainlength from the embedded RewardInfo
         // and the gate reads the marker before any dependency work.
+        //
+        // Each attempt gets a DISTINCT explicit time, so the candidates cannot
+        // collide when several are built within the same wall-clock second.
+        // (The old fixture passed `null`, and if the slot/time happened to be
+        // identical the loop searched the same block repeatedly and could never
+        // find a lower hash — the observed flake.) 64 distinct candidates give
+        // a 2^-64 chance that none sorts below the marker.
+        long baseTime = chainA.get(3).getTimeSeconds();
         Block loser = null;
-        for (int i = 0; i < 32 && loser == null; i++) {
+        int built = 0;
+        for (int i = 0; i < 64 && loser == null; i++) {
             net.bigtai.server.core.BlockWrap forkParent = blockService.getBlockWrap(chainA.get(3).getHash(), store);
             net.bigtai.server.core.BlockWrap staleTip = blockService.getBlockWrap(chainA.get(i % 4).getHash(), store);
-            Block b = rewardService.createMiningRewardBlock(chainA.get(3).getHash(), forkParent, staleTip, null,
-                    false, store);
+            Block b = rewardService.createMiningRewardBlock(chainA.get(3).getHash(), forkParent, staleTip,
+                    baseTime + 1L + i, false, store);
             if (b == null) {
                 continue;
             }
+            built++;
             blockSaveService.saveBlock(b, store);
             if (b.getHash().toString().compareTo(marker.getBlockHash().toString()) < 0) {
                 loser = b;
             }
         }
-        assertNotNull(loser, "expected a lower-hash sibling at cl 5");
+        assertTrue(built > 0, "the fixture must build at least one sibling");
+        assertNotNull(loser, "expected a lower-hash sibling at cl 5 (built " + built + ")");
 
         ServiceVerifyReward verifier = new ServiceVerifyReward(serverConfiguration, networkParameters,
                 cacheBlockService, jsonmapper, mempoolService);

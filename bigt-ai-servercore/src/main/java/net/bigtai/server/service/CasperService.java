@@ -95,38 +95,58 @@ public class CasperService {
     // equivocating vote pair.
     private final Set<String> slashingReported = ConcurrentHashMap.newKeySet();
 
-    // FFG equivocation registry: epoch -> validator -> the distinct NON-ZERO
-    // target checkpoints seen for that epoch. A validator with two different
-    // targets for one epoch has signed conflicting finality votes (the
-    // same-target-epoch double vote that SlashingService form (b) deliberately
-    // does not slash, because honest transient boundary targets can legitimately
-    // differ); its stake must never count toward ANY target's justification or
-    // finalization — the 2026-10-02 epoch-2528 sibling race certified both
-    // siblings at once precisely because every branch counted the equivocators
-    // toward its own hash. STATIC: the chain-walk detector
-    // (collectIncludedAttestations) is static and records into the same
-    // node-wide registry. resetEquivocationState() clears all four for
-    // idempotent reload and test isolation.
-    private static final ConcurrentHashMap<Long, ConcurrentHashMap<String, Set<Sha256Hash>>>
-            SEEN_VOTE_TARGETS = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Long, Set<String>> EQUIVOCATORS = new ConcurrentHashMap<>();
-    private static final Set<Long> EQ_STORE_LOADED = ConcurrentHashMap.newKeySet();
-    private static final Set<Long> EQ_LOGGED_EPOCHS = ConcurrentHashMap.newKeySet();
-
     /**
-     * M1 (2026-12-01 review): the CHAIN-EVIDENCE equivocation registry — the
-     * only one consensus counting may consult.
+     * K12 (2026-12-02 review): the equivocation registries are keyed by the
+     * STORE they belong to, not process-wide. The chain-walk detector
+     * ({@code collectIncludedAttestations}) is static, so a single field per
+     * service instance would still be shared by every context that calls it;
+     * partitioning on the store keeps two Spring contexts in one JVM — a test
+     * harness, an embedded relay, a second chain — from condemning each
+     * other's validators. Production runs one context per JVM, where this is
+     * the same state as before.
      *
-     * <p>{@link #EQUIVOCATORS} is fed by the gossip receive path as well as by
-     * the chain walk, and a gossip-only conflict is not a chain fact: two nodes
-     * with different delivery histories would then exclude different stake from
-     * the SAME chain. Markers here are written only when a conflicting pair is
-     * visible in embedded attestations ({@code chainEquivocators}), and are
-     * durable so a restart beyond the attestation lookback keeps the exclusion.
+     * <p>FFG equivocation: epoch -> validator -> the distinct NON-ZERO target
+     * checkpoints seen for that epoch. A validator with two different targets
+     * for one epoch has signed conflicting finality votes; K10 (2026-12-02)
+     * makes that pair slashable as {@code SlashingService.isDoubleVote} form
+     * (b), but its stake must ALSO never count toward ANY target's
+     * justification or finalization — a slash only bites once its container
+     * confirms, and the 2026-10-02 epoch-2528 sibling race certified both
+     * siblings at once precisely because every branch counted the equivocators
+     * toward its own hash.
      */
-    private static final ConcurrentHashMap<Long, Set<String>> CHAIN_EQUIVOCATORS =
+    private static final class EquivocationState {
+        final ConcurrentHashMap<Long, ConcurrentHashMap<String, Set<Sha256Hash>>> seenVoteTargets =
+                new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, Set<String>> equivocators = new ConcurrentHashMap<>();
+        final Set<Long> storeLoaded = ConcurrentHashMap.newKeySet();
+        final Set<Long> loggedEpochs = ConcurrentHashMap.newKeySet();
+        /**
+         * M1 (2026-12-01 review): the CHAIN-EVIDENCE equivocation registry —
+         * the only one consensus counting may consult. {@code equivocators} is
+         * fed by the gossip receive path as well as by the chain walk, and a
+         * gossip-only conflict is not a chain fact: two nodes with different
+         * delivery histories would then exclude different stake from the SAME
+         * chain. Markers here are written only when a conflicting pair is
+         * visible in embedded attestations ({@code chainEquivocators}), and are
+         * durable so a restart beyond the attestation lookback keeps the
+         * exclusion.
+         */
+        final ConcurrentHashMap<Long, Set<String>> chainEquivocators = new ConcurrentHashMap<>();
+        final Set<Long> chainStoreLoaded = ConcurrentHashMap.newKeySet();
+    }
+
+    private static final ConcurrentHashMap<Object, EquivocationState> EQUIVOCATION_STATES =
             new ConcurrentHashMap<>();
-    private static final Set<Long> CHAIN_EQ_STORE_LOADED = ConcurrentHashMap.newKeySet();
+    private static final Object UNKNOWN_STORE_KEY = new Object();
+    /** Fallback partition when a DB store's catalog/schema cannot be read. */
+    private static final Object UNKNOWN_DB_STORE_KEY = new Object();
+    /**
+     * Memoized {@link #storeKey} per DB store instance. Weak keys so a store
+     * that stops being referenced does not pin its identity (or the registry).
+     */
+    private static final java.util.Map<BlockStoreInterface, Object> STORE_KEYS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     private static final String CHAIN_EQ_PREFIX = "ceq_";
 
     @Autowired
@@ -192,13 +212,15 @@ public class CasperService {
         latestVoteTargets.clear();
         epochVoteTargets.clear();
         epochVoteSources.clear();
-        resetEquivocationState();
         includedCacheTip = null;
         includedCache = java.util.Collections.emptyMap();
         Map<Long, Checkpoint> restoredCheckpoints = new java.util.LinkedHashMap<>();
         int checkpointRows = 0;
         try {
             BlockStoreInterface store = storeService.getStore();
+            // K12: clear only THIS store's partition. A second context in the
+            // same JVM must keep its own evidence.
+            resetEquivocationState(store);
             try {
                 Map<String, byte[]> saved = store.getPosStateByService("casper");
                 for (Map.Entry<String, byte[]> e : saved.entrySet()) {
@@ -242,9 +264,10 @@ public class CasperService {
                         // conflicting votes were seen before the restart.
                         try {
                             long ep = Long.parseLong(key.substring(3, 13));
-                            EQUIVOCATORS.computeIfAbsent(ep, k -> ConcurrentHashMap.newKeySet())
+                            EquivocationState state = stateFor(store);
+                            state.equivocators.computeIfAbsent(ep, k -> ConcurrentHashMap.newKeySet())
                                     .add(key.substring(14));
-                            EQ_STORE_LOADED.add(ep);
+                            state.storeLoaded.add(ep);
                         } catch (NumberFormatException ignored) {
                             // skip malformed marker
                         }
@@ -1288,13 +1311,36 @@ public class CasperService {
             return;
         }
 
-        // Only a genuine double vote (two different heads for the same slot)
-        // or a surround vote slashes. The slash is proposed as a consensus
-        // BLOCKTYPE_SLASHING block (validated + applied by every node), never
-        // by directly mutating local UTXO state.
+        // FFG double vote: TWO DIFFERENT target checkpoints for the SAME target
+        // epoch. K10 (2026-12-02) makes this slashable in
+        // SlashingService.isDoubleVote form (b); this registry still runs
+        // BEFORE the slashing gate for two reasons: the target conflict must be
+        // recorded for the exclusion counts even when the vote is about to be
+        // slashed (the slash only takes effect once its container confirms),
+        // and on the 2026-10-02 epoch-2528 race every branch counted the
+        // conflicting votes as a supermajority for its own hash, certifying two
+        // siblings at once. It also runs BEFORE the stale/duplicate guard
+        // below: a later conflicting vote must not be dropped as "stale" before
+        // the conflict is recorded, and the vote itself is still recorded
+        // afterwards (the attestation rows are the slashing evidence).
+        if (noteVoteTarget(att.getTargetEpoch(), vkey, att.getTargetCheckpoint(), store)) {
+            ghostService.markEquivocating(att.getValidatorPubkey());
+        }
+
+        // Only a genuine double vote (same slot/different head, or same target
+        // epoch/different target checkpoint) or a surround vote slashes. The
+        // slash is proposed as a consensus BLOCKTYPE_SLASHING block (validated
+        // + applied by every node), never by directly mutating local UTXO
+        // state.
         AttestationData evidence = slashingService.checkDoubleVote(att);
         if (evidence == null) {
             evidence = slashingService.checkSurroundVote(att);
+        }
+        if (evidence == null) {
+            // H11: the same validator's prior-epoch commitment followed by this
+            // attestation with no matching reveal. Both are signed, so the pair
+            // is complete evidence and routes through BLOCKTYPE_SLASHING.
+            evidence = slashingService.checkRandaoWithholding(att);
         }
         if (evidence != null) {
             log.warn("Slashing: slashable vote by pubkey={} slot={}", vkey, att.getSlot());
@@ -1311,23 +1357,6 @@ public class CasperService {
                 log.debug("Slashing evidence for pubkey={} already reported", vkey);
             }
             return;
-        }
-
-        // FFG double vote: TWO DIFFERENT target checkpoints for the SAME target
-        // epoch. The slashing forms above only cover same-slot head conflicts
-        // (the same-target-epoch and surround forms are disabled in
-        // SlashingService because honest transient boundary targets can differ),
-        // so a validator re-signing a different epoch boundary passes the
-        // slashing gate untouched — and on the 2026-10-02 epoch-2528 race every
-        // branch then counted its conflicting votes as a supermajority for its
-        // own hash, certifying two siblings at once. Detect at receive time and
-        // mark the validator out of fork choice and finality counting. This
-        // runs BEFORE the stale/duplicate guard below: a later conflicting vote
-        // must not be dropped as "stale" before the conflict is recorded, and
-        // the vote itself is still recorded afterwards (the attestation rows are
-        // the slashing evidence an operator needs).
-        if (noteVoteTarget(att.getTargetEpoch(), vkey, att.getTargetCheckpoint(), store)) {
-            ghostService.markEquivocating(att.getValidatorPubkey());
         }
 
         // Ignore stale/duplicate votes; the latest vote is the highest slot seen.
@@ -1458,14 +1487,63 @@ public class CasperService {
         return CHAIN_EQ_PREFIX + String.format("%010d", epoch) + "_" + vkey;
     }
 
+    /**
+     * K12: the identity of the chain state a store reads. A database store is
+     * keyed by catalog/schema (every {@code StoreService.getStore()} call
+     * opens a new wrapper around the same database), any other store by its
+     * own identity (test doubles, in-memory stores). A database store whose
+     * identity cannot be read uses one shared fallback partition for that call
+     * (never the wrapper instance). Null is one shared key so a caller that has
+     * not resolved a store yet still has a place to record evidence.
+     */
+    static Object storeKey(BlockStoreInterface store) {
+        if (store == null) {
+            return UNKNOWN_STORE_KEY;
+        }
+        if (!(store instanceof net.bigtai.store.DatabaseFullBlockStoreBase db)) {
+            return store;
+        }
+        // The catalog/schema pair is stable for a database but reading it per
+        // vote is avoidable; memoize it per store instance. (StoreService may
+        // hand out a new wrapper per call, but each wrapper opens once.)
+        Object cached = STORE_KEYS.get(store);
+        if (cached != null) {
+            return cached;
+        }
+        Object key;
+        try {
+            java.sql.Connection connection = db.getConnection();
+            String catalog = connection.getCatalog();
+            String schema = connection.getSchema();
+            key = "db:" + (catalog == null ? "" : catalog) + "/"
+                    + (schema == null ? "" : schema);
+        } catch (Exception e) {
+            // A shared fallback, NOT the wrapper instance: a fresh wrapper per
+            // getStore() call would otherwise add a permanent registry entry
+            // (and lose the evidence) on every call. Do NOT cache the fallback:
+            // a transient read failure must not pin this store to the shared
+            // partition for its whole lifetime — the next successful read
+            // caches the real key.
+            log.debug("store identity read failed; using the shared unknown-DB partition: {}",
+                    e.getMessage());
+            return UNKNOWN_DB_STORE_KEY;
+        }
+        STORE_KEYS.put(store, key);
+        return key;
+    }
+
+    private static EquivocationState stateFor(BlockStoreInterface store) {
+        return EQUIVOCATION_STATES.computeIfAbsent(storeKey(store), k -> new EquivocationState());
+    }
+
     /** Clears the whole equivocation registry (idempotent reload + test isolation). */
     static void resetEquivocationState() {
-        SEEN_VOTE_TARGETS.clear();
-        EQUIVOCATORS.clear();
-        EQ_STORE_LOADED.clear();
-        EQ_LOGGED_EPOCHS.clear();
-        CHAIN_EQUIVOCATORS.clear();
-        CHAIN_EQ_STORE_LOADED.clear();
+        EQUIVOCATION_STATES.clear();
+    }
+
+    /** Clears only the registry of one store (K12 context isolation). */
+    static void resetEquivocationState(BlockStoreInterface store) {
+        EQUIVOCATION_STATES.remove(storeKey(store));
     }
 
     /**
@@ -1480,17 +1558,23 @@ public class CasperService {
      * Callers (receive path and chain walk) then drop the validator out of
      * fork choice ({@code ghostService.markEquivocating}) and out of every
      * justification/finalization count ({@link #isEquivocator}).
+     *
+     * <p>K10 (2026-12-02): the same conflict is also slashable now (form (b)
+     * of {@link SlashingService#isDoubleVote}). The registry is still needed
+     * because a slashing block only bites once it is confirmed, and until then
+     * the validator must contribute to no count at all.
      */
     static boolean noteVoteTarget(long epoch, String vkey, Sha256Hash target,
             BlockStoreInterface store) {
         if (vkey == null || target == null || Sha256Hash.ZERO_HASH.equals(target)) {
             return false;
         }
-        if (!EQ_STORE_LOADED.contains(epoch)) {
+        EquivocationState state = stateFor(store);
+        if (!state.storeLoaded.contains(epoch)) {
             loadPersistedEquivocators(epoch, store);
         }
         Map<String, Set<Sha256Hash>> seen =
-                SEEN_VOTE_TARGETS.computeIfAbsent(epoch, k -> new ConcurrentHashMap<>());
+                state.seenVoteTargets.computeIfAbsent(epoch, k -> new ConcurrentHashMap<>());
         Set<Sha256Hash> targets = seen.computeIfAbsent(vkey, k -> ConcurrentHashMap.newKeySet());
         targets.add(target);
         if (targets.size() < 2) {
@@ -1499,7 +1583,7 @@ public class CasperService {
             // of a conflict this in-memory view cannot see.
             return isEquivocator(epoch, vkey, store);
         }
-        Set<String> eqs = EQUIVOCATORS.computeIfAbsent(epoch, k -> ConcurrentHashMap.newKeySet());
+        Set<String> eqs = state.equivocators.computeIfAbsent(epoch, k -> ConcurrentHashMap.newKeySet());
         if (eqs.add(vkey)) {
             try {
                 if (store != null) {
@@ -1522,10 +1606,11 @@ public class CasperService {
 
     /** The equivocators for {@code epoch}, loading durable markers lazily once. */
     static Set<String> equivocatorsForEpoch(long epoch, BlockStoreInterface store) {
-        if (!EQ_STORE_LOADED.contains(epoch)) {
+        EquivocationState state = stateFor(store);
+        if (!state.storeLoaded.contains(epoch)) {
             loadPersistedEquivocators(epoch, store);
         }
-        Set<String> eqs = EQUIVOCATORS.get(epoch);
+        Set<String> eqs = state.equivocators.get(epoch);
         return eqs == null ? java.util.Collections.emptySet() : eqs;
     }
 
@@ -1544,10 +1629,11 @@ public class CasperService {
         if (vkey == null) {
             return false;
         }
-        if (!CHAIN_EQ_STORE_LOADED.contains(epoch)) {
+        EquivocationState state = stateFor(store);
+        if (!state.chainStoreLoaded.contains(epoch)) {
             loadPersistedChainEquivocators(epoch, store);
         }
-        Set<String> eqs = CHAIN_EQUIVOCATORS.get(epoch);
+        Set<String> eqs = state.chainEquivocators.get(epoch);
         return eqs != null && eqs.contains(vkey);
     }
 
@@ -1557,12 +1643,13 @@ public class CasperService {
         if (chainEquivocators == null || chainEquivocators.isEmpty()) {
             return;
         }
+        EquivocationState state = stateFor(store);
         for (Map.Entry<Long, Set<String>> e : chainEquivocators.entrySet()) {
             Long epoch = e.getKey();
             if (epoch == null || e.getValue() == null || e.getValue().isEmpty()) {
                 continue;
             }
-            Set<String> inMemory = CHAIN_EQUIVOCATORS.computeIfAbsent(epoch,
+            Set<String> inMemory = state.chainEquivocators.computeIfAbsent(epoch,
                     k -> ConcurrentHashMap.newKeySet());
             for (String vkey : e.getValue()) {
                 if (vkey == null || !inMemory.add(vkey) || store == null) {
@@ -1587,8 +1674,9 @@ public class CasperService {
         try {
             Map<String, byte[]> rows =
                     store.getPosStateByServicePrefix("casper", chainEquivocatorKey(epoch, ""));
+            EquivocationState state = stateFor(store);
             if (rows != null && !rows.isEmpty()) {
-                Set<String> eqs = CHAIN_EQUIVOCATORS.computeIfAbsent(epoch,
+                Set<String> eqs = state.chainEquivocators.computeIfAbsent(epoch,
                         k -> ConcurrentHashMap.newKeySet());
                 for (String key : rows.keySet()) {
                     int sep = key.indexOf('_', CHAIN_EQ_PREFIX.length());
@@ -1597,7 +1685,7 @@ public class CasperService {
                     }
                 }
             }
-            CHAIN_EQ_STORE_LOADED.add(epoch);
+            state.chainStoreLoaded.add(epoch);
         } catch (Exception e) {
             log.warn("Failed to load persisted chain equivocation markers for epoch {}", epoch, e);
         }
@@ -1611,8 +1699,10 @@ public class CasperService {
         try {
             Map<String, byte[]> rows =
                     store.getPosStateByServicePrefix("casper", equivocatorKey(epoch, ""));
+            EquivocationState state = stateFor(store);
             if (rows != null && !rows.isEmpty()) {
-                Set<String> eqs = EQUIVOCATORS.computeIfAbsent(epoch, k -> ConcurrentHashMap.newKeySet());
+                Set<String> eqs = state.equivocators.computeIfAbsent(epoch,
+                        k -> ConcurrentHashMap.newKeySet());
                 for (String key : rows.keySet()) {
                     int sep = key.indexOf('_', 3);
                     if (key.startsWith("eq_") && sep > 0 && sep + 1 < key.length()) {
@@ -1620,7 +1710,7 @@ public class CasperService {
                     }
                 }
             }
-            EQ_STORE_LOADED.add(epoch);
+            state.storeLoaded.add(epoch);
         } catch (Exception e) {
             // Leave EQ_STORE_LOADED unset so the load is retried: silently
             // counting an equivocator because a read failed would recreate the
@@ -1636,12 +1726,13 @@ public class CasperService {
      * in-memory registries and the durable {@code eq_} rows drop together.
      */
     private static void pruneEquivocationState(long floor, BlockStoreInterface store) {
-        SEEN_VOTE_TARGETS.keySet().removeIf(e -> e < floor);
-        EQUIVOCATORS.keySet().removeIf(e -> e < floor);
-        EQ_STORE_LOADED.removeIf(e -> e < floor);
-        EQ_LOGGED_EPOCHS.removeIf(e -> e < floor);
-        CHAIN_EQUIVOCATORS.keySet().removeIf(e -> e < floor);
-        CHAIN_EQ_STORE_LOADED.removeIf(e -> e < floor);
+        EquivocationState state = stateFor(store);
+        state.seenVoteTargets.keySet().removeIf(e -> e < floor);
+        state.equivocators.keySet().removeIf(e -> e < floor);
+        state.storeLoaded.removeIf(e -> e < floor);
+        state.loggedEpochs.removeIf(e -> e < floor);
+        state.chainEquivocators.keySet().removeIf(e -> e < floor);
+        state.chainStoreLoaded.removeIf(e -> e < floor);
         if (store == null || floor <= 0) {
             return;
         }
@@ -3963,7 +4054,7 @@ public class CasperService {
         // simply fails the 2/3 gate — but the operator must see WHY finality
         // refuses instead of an unexplained stake shortfall. Once per epoch.
         Set<String> excludedEquivocators = equivocatorsForEpoch(epoch, store);
-        if (!excludedEquivocators.isEmpty() && EQ_LOGGED_EPOCHS.add(epoch)) {
+        if (!excludedEquivocators.isEmpty() && stateFor(store).loggedEpochs.add(epoch)) {
             log.error("Finality EXCLUDES {} equivocating validator(s) at epoch {}: "
                     + "conflicting target votes cannot certify a checkpoint",
                     excludedEquivocators.size(), epoch);

@@ -266,16 +266,30 @@ public class PosConsensusHardeningTest {
     }
 
     @Test
-    public void sameTargetEpochDifferentTargetRootIsNotDoubleVote() {
-        // Form (b) is DISABLED: attestation targets are chain-derived, but
-        // during the first confirmed position of each epoch the boundary is
-        // not yet derivable and the transient target is node-local — two
-        // honest attestations in that window legitimately differ in target and
-        // must NOT be slashable (see SlashingService.isDoubleVote). Form (b)
-        // may only be re-enabled once the target is stable for the whole epoch.
+    public void sameTargetEpochDifferentTargetRootIsDoubleVote() {
+        // K10 (2026-12-02): form (b) is ENABLED. Honest targets are the cached
+        // chain-derived canonical checkpoint (the duty service abstains on a
+        // transient one) and the signing guard refuses a second target for the
+        // same epoch, so only a key that lost or duplicated its duty history
+        // can produce this pair. See SlashingService.isDoubleVote.
         AttestationData a = att(33, 0, 1, h(1), h(1));
         AttestationData b = att(40, 0, 1, h(2), h(2));
-        assertFalse(SlashingService.isDoubleVote(a, b));
+        assertTrue(SlashingService.isDoubleVote(a, b));
+        assertTrue(SlashingService.isDoubleVote(b, a));
+    }
+
+    @Test
+    public void sameTargetEpochWithATransientTargetIsNotDoubleVote() {
+        // Null and zero targets are the transient placeholder, not a finality
+        // vote. They must never form form (b), or a node that signed a
+        // placeholder and later the canonical boundary would be slashed.
+        Sha256Hash real = h(1);
+        assertFalse(SlashingService.isDoubleVote(att(33, 0, 1, h(1), null),
+                att(40, 0, 1, h(2), real)));
+        assertFalse(SlashingService.isDoubleVote(att(33, 0, 1, h(1), Sha256Hash.ZERO_HASH),
+                att(40, 0, 1, h(2), real)));
+        assertFalse(SlashingService.isDoubleVote(att(33, 0, 1, h(1), null),
+                att(40, 0, 1, h(2), null)));
     }
 
     @Test
@@ -306,9 +320,8 @@ public class PosConsensusHardeningTest {
         // Surround detection is DISABLED: the source (justified-checkpoint
         // epoch) can regress after a reorg while the wall-clock target never
         // does, which the strict containment test read as a surround on honest
-        // votes (see SlashingService.isSurroundVote). Re-enable together with
-        // the same-target-epoch double-vote form once attestations target
-        // stable chain-epoch boundaries.
+        // votes (see SlashingService.isSurroundVote). K10 enables only the
+        // same-target-epoch form; surround is a separate rule.
         AttestationData a = att(0, 0, 3, h(1), h(1));
         AttestationData b = att(33, 1, 2, h(2), h(2));
         assertFalse(SlashingService.isSurroundVote(a, b));

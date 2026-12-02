@@ -43,12 +43,11 @@ import net.bigtai.store.BlockStoreInterface;
  * reached ≥2/3 — two mutually exclusive "finalized" certificates, with the
  * 2/3 gate satisfied on each side by the same five validators.
  *
- * <p>SlashingService deliberately does not slash the same-target-epoch form
- * (honest transient boundary targets can differ during the first confirmed
- * position of an epoch), so the conflict passes the slashing gate untouched.
- * These tests pin the missing consensus guard: detect the conflict at receive
- * time and in the chain walk, persist it, and exclude the validator from
- * EVERY justification/finalization count — fail closed.
+ * <p>K10 (2026-12-02) makes the same-target-epoch form slashable too, but the
+ * slash only bites when its container confirms. These tests pin the separate,
+ * immediate consensus guard: detect the conflict at receive time and in the
+ * chain walk, persist it, and exclude the validator from EVERY
+ * justification/finalization count — fail closed.
  */
 public class EquivocationExclusionTest {
 
