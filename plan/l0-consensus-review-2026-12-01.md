@@ -876,10 +876,19 @@ helper/check-layer-deps.sh             # OK
 grep -r "import net\.bigtai\.l1\." bigt-ai-servercore/src/main layer0-server/src/main  # none
 ```
 
-Delivered: C1, C2, H1, H2, H4, H5, H6, H7, H8, H9, H12, M1–M9 (H10/H11/K9
-documented in the Phase 5 design note; H3 was disabled in this branch and is
-fixed value-real in `fix/l0-residuals-h3`). Every C/H/M fix has a
-red-before-green test, one commit per finding, and evidence above.
+Delivered: C1, C2, H1–H12 except H3/H10/H11 (which were disabled or design
+only at that point), M1–M9. Every C/H/M fix has a red-before-green test, one
+commit per finding, and evidence above. The residual branch then delivered
+H3, H10, H11 and K9 (see below).
+
+Residual-branch acceptance (2026-12-02, `main` after H10/K9/H3/H11):
+
+```bash
+mvn -B verify                          # BUILD SUCCESS (all 10 modules)
+# servercore 494 (0 skipped), layer0 204 + 92 IT, core 471,
+# l1-order 185, bridge 16, evm 27, l1-contract 5, l1-payment 3, l1-social 60
+helper/check-layer-deps.sh             # OK
+```
 
 Post-merge residuals (2026-12-02):
 
