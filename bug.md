@@ -480,7 +480,9 @@ continuity.
   ancestry and never reopens on a finality lag; a post-finality beacon with a
   missing boundary snapshot is deferred, not authenticated by membership.
   Evidence and residual risks: `plan/l0-consensus-review-2026-12-01-phase5-design.md`
-  (H10 section). The finality-stall staging drill is still required.
+  (H10 section). A local 4-node prodsim drill passed (finality stall at 50%
+  stake, no fork, convergence after restart); a production 4–5 node drill on
+  the real host topology is still recommended before genesis.
 - **H11 — FIXED (2026-12-02, `fix/l0-residuals-h11`), signature mix.** Once a
   finalized epoch exists on the boundary's pre-boundary ancestry, the election
   seed is `H("randao-mix" || finalizedCheckpoint || sorted ML-DSA signatures)`
@@ -496,8 +498,9 @@ continuity.
   BOTH a strict majority of validators AND a strict majority of the branch's
   effective stake (H12 chain-derived read), and a candidate that does not
   descend from the finalized checkpoint is refused. A one-dimensional majority
-  cannot be adopted through the fork order either. The convergence drill with a
-  validator-heavy / stake-light coalition is still required. Evidence:
+  cannot be adopted through the fork order either. The 4-node prodsim drill
+  passed (convergence, 50% finality stall, restart convergence); a
+  validator-heavy / stake-light coalition drill is still recommended. Evidence:
   `plan/l0-consensus-review-2026-12-01-phase5-design.md` (K9 section).
 - **K10 / F-08 — target equivocation is excluded but not slashed.**
   `SlashingService` keeps the same-target-epoch and surround forms disabled

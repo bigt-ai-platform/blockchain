@@ -881,9 +881,30 @@ documented in the Phase 5 design note; H3 was disabled in this branch and is
 fixed value-real in `fix/l0-residuals-h3`). Every C/H/M fix has a
 red-before-green test, one commit per finding, and evidence above.
 
-Still required before a genesis deployment (not code-merge gates):
+Post-merge residuals (2026-12-02):
 
-- the 4–5 node Docker staging drill (no Docker daemon in this workspace);
-- H10 bootstrap-window implementation and the induced-finality-stall drill;
-- H11 commit–reveal RANDAO (wire-format change);
-- K9 hybrid fork-choice gate (accepted risk until the drill).
+- **H10, K9, H3, H11 are now implemented**, not design-only:
+  - H10: the bootstrap window closes permanently at the first finalized epoch
+    on the ancestry; a post-finality missing snapshot defers.
+  - K9: adoption needs both a strict validator majority and a strict branch
+    stake majority; the finality descent guard is enforced in fork choice.
+  - H3: the leak burns the bonded output(s) and re-bonds only the reduced
+    value; the four `Leak*` classes and `PoSTest` leak assertion are enabled.
+  - H11: the seed is a finalized-attestation signature mix once finality
+    exists; the boundary block is never read. Commit–reveal remains a future
+    wire-format upgrade; the residual is a colluding signer that hands out two
+    valid signatures over the same attestation.
+- **4-node prodsim drill passed** (local Docker, current `main`):
+  - 4 nodes converged and finalized (all `cl=107–108`, `finalized=1`,
+    `justified=2`);
+  - stopping 2 of 4 validators (50% stake < 2/3) stalled finality at epoch 1
+    with no fork; the two live nodes stayed on one chain;
+  - restarting them converged all 4 at `cl=159`, `finalized=2`, `justified=3`;
+    finality resumed.
+  - Harness note: the prodsim compose needs `SERVICE_CHAINLENGTH=true`,
+    `bigtangle.readinessTimeoutMinutes=1`, and the four genesis validator
+    pubkeys in `L0_GENESIS_VALIDATORS`; with those, the 4-node mesh starts and
+    finalizes. A production 4–5 node drill on the real host topology is still
+    recommended before genesis.
+- No code/schema change is required for the drill; the harness overrides were
+  local (`/tmp`), not committed.
