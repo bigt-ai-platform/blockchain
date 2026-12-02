@@ -473,7 +473,7 @@ class PredictionEventAuthenticationTest {
     }
 
     @Test
-    void aPersistedCancellationConfirmedBelowActivationIsIgnored() throws Exception {
+    void aPersistedCancellationConfirmedAtARealHeightAcquiresAuthority() throws Exception {
         PQKey owner = PQKey.createNew();
         Script ownerScript = ScriptBuilder.createOutputScript(owner);
         Sha256Hash prevTx = Sha256Hash.of("pre-activation-cancel".getBytes(StandardCharsets.UTF_8));
@@ -487,6 +487,9 @@ class PredictionEventAuthenticationTest {
         Block cancel = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
                 cancelTransaction(owner, target.getHash()));
 
+        // D3/F7: hardening binds from block 0, so a later "activation height"
+        // in the parameter object has no effect. A cancellation confirmed at a
+        // real (non-negative) height is authoritative.
         OrderMatchL1Params activatedAt100 = new OrderMatchL1Params();
         activatedAt100.setHardeningChainlength(100);
         ContractBlockStore store = mock(ContractBlockStore.class);
@@ -494,7 +497,8 @@ class PredictionEventAuthenticationTest {
                 .thenReturn(prevOut("addr", ownerScript, prevTx));
         when(store.getContractEventCancelBlockHashes(target.getHash()))
                 .thenReturn(List.of(cancel.getHash()));
-        // Confirmed at height 50, before the active height of 100.
+        // Confirmed at height 50 — below the stale parameter's height, which no
+        // longer selects a legacy rule.
         when(store.getBlockEvaluationsByhashs(cancel.getHash()))
                 .thenReturn(BlockEvaluation.build(cancel.getHash(), 0, 50, 0, 0, 2, true));
         ContractConnectSupport support = mock(ContractConnectSupport.class);
@@ -505,8 +509,16 @@ class PredictionEventAuthenticationTest {
                 "q?", 0, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
         java.util.List<Event> events = executor.collect(support, store, java.util.Set.of(target.getHash()),
                 splitCfg, activatedAt100, true);
-        assertEquals("split", events.get(0).action,
-                "a pre-activation cancellation must not acquire authority under hardening");
+        assertEquals("cancel-refund", events.get(0).action,
+                "a confirmed cancellation is authoritative at every real chain height");
+
+        // Only an UNKNOWN (negative) chainlength still defers the cancellation.
+        when(store.getBlockEvaluationsByhashs(cancel.getHash()))
+                .thenReturn(BlockEvaluation.build(cancel.getHash(), 0, -1, 0, 0, 2, true));
+        java.util.List<Event> unknown = executor.collect(support, store, java.util.Set.of(target.getHash()),
+                splitCfg, activatedAt100, true);
+        assertEquals("split", unknown.get(0).action,
+                "an unknown chainlength must not let a persisted cancellation acquire authority");
     }
 
     @Test

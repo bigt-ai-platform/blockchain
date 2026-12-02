@@ -41,6 +41,27 @@ public class OrderMatchL1Params extends MainNetParams {
         this.chainId = chainId;
         setHardeningChainlength(HARDENING_ACTIVATION_CHAINLENGTH);
         setMoneyFormatChainlength(MONEY_FORMAT_ACTIVATION_CHAINLENGTH);
+        validateActivationHeights(this);
+    }
+
+    /**
+     * ORDER guard (2026-12-02 review): the fresh chain has no pre-hardening or
+     * pre-v3 history, so both rules MUST bind from block 0. A non-zero value
+     * silently re-enables the legacy branches this review is removing from the
+     * ORDER paths, so refuse to start instead of forking the mesh on a typo.
+     */
+    static void validateActivationHeights(net.bigtai.params.NetworkParameters params) {
+        if (params == null) {
+            throw new IllegalStateException("ORDER parameters are required");
+        }
+        if (params.getHardeningChainlength() != 0L) {
+            throw new IllegalStateException("ORDER hardening must bind from block 0, not "
+                    + params.getHardeningChainlength());
+        }
+        if (params.getMoneyFormatChainlength() != 0L) {
+            throw new IllegalStateException("ORDER v3 money format must bind from block 0, not "
+                    + params.getMoneyFormatChainlength());
+        }
     }
 
     @Override

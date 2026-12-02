@@ -119,14 +119,22 @@ public class PredictionContractExecutor implements ContractExecutor {
         Token contract = store.getTokenID(contractid).get(0);
         PredictionConfig cfg = PredictionConfig.fromToken(contractid, contract);
         long execChainlength = prevResult.getChainlength() + 1;
-        // The hardening rules bind on the confirming BEACON's chainlength, not
-        // on the contract's execution count: a market created after activation
-        // has prevResult.chainlength 0, so its first execution is "1" while the
-        // chain is already far past the activation height. Using the execution
-        // count let new/infrequent markets keep the legacy rules (and made
-        // prevalidation and execution select different rules).
+        // The rules key on the confirming BEACON's chainlength, not on the
+        // contract's execution count: a market created late has
+        // prevResult.chainlength 0, so its first execution is "1" while the
+        // chain is already far past the first settlement window. Using the
+        // execution count let new/infrequent markets select different rules
+        // from prevalidation.
         long beaconChainlength = beaconChainlength(beaconBlock, store);
-        final boolean hardening = networkParameters.isHardeningActive(beaconChainlength);
+        // D3/F7: prediction hardening binds from block 0 on ORDER. The mode
+        // flag below is now only a DEFERRAL signal: a negative (unknown)
+        // beacon chainlength means "no chain to judge yet", never "legacy
+        // rules". No activation height is consulted anywhere in this engine.
+        if (beaconChainlength < 0) {
+            throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                    "prediction settlement beacon chainlength is unavailable");
+        }
+        final boolean hardening = true;
         validateVaultTokens(store, cfg, beaconChainlength, hardening);
         PredictionState state = loadPrevState(prevResult);
         if (hardening) {
@@ -410,8 +418,9 @@ public class PredictionContractExecutor implements ContractExecutor {
             long chainlength) throws BlockStoreException {
         Token contract = store.getTokenID(contractid).get(0);
         PredictionConfig cfg = PredictionConfig.fromToken(contractid, contract);
-        validateVaultTokens(store, cfg, chainlength,
-                networkParameters != null && networkParameters.isHardeningActive(chainlength));
+        // D3/F7: no activation height on ORDER. A negative chainlength still
+        // takes the deferral path (no policy check without a chain height).
+        validateVaultTokens(store, cfg, chainlength, chainlength >= 0);
     }
 
     private static void enforceNotPolicyControlled(BlockStoreInterface store, String contractid, String role,
@@ -502,7 +511,7 @@ public class PredictionContractExecutor implements ContractExecutor {
                 for (Sha256Hash cancelBlockHash : contractStore.getContractEventCancelBlockHashes(h)) {
                     var evaluation = store.getBlockEvaluationsByhashs(cancelBlockHash);
                     if (evaluation == null || !evaluation.isConfirmed() || evaluation.getSolid() < 0
-                            || !networkParameters.isHardeningActive(evaluation.getChainlength())) {
+                            || evaluation.getChainlength() < 0) {
                         continue;
                     }
                     Block cancelBlock = support.getBlock(cancelBlockHash, store);

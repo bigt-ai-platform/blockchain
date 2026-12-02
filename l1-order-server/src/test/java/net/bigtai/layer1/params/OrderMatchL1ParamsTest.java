@@ -28,6 +28,38 @@ public class OrderMatchL1ParamsTest {
         assertEquals(0L, OrderMatchL1Params.HARDENING_ACTIVATION_CHAINLENGTH);
         assertTrue(new OrderMatchL1Params().isHardeningActive(0L));
         assertTrue(new OrderMatchL1TestParams().isHardeningActive(0L));
+        assertTrue(new OrderMatchL1Params().isHardeningActive(1L));
+        assertTrue(new OrderMatchL1TestParams().isHardeningActive(1L));
+    }
+
+    @Test
+    public void moneyFormatBindsFromGenesisOnTheFreshChain() {
+        assertEquals(0L, OrderMatchL1Params.MONEY_FORMAT_ACTIVATION_CHAINLENGTH);
+        assertTrue(new OrderMatchL1Params().isMoneyFormatActive(0L));
+        assertTrue(new OrderMatchL1TestParams().isMoneyFormatActive(0L));
+        assertTrue(new OrderMatchL1Params().isMoneyFormatActive(1L));
+        assertTrue(new OrderMatchL1TestParams().isMoneyFormatActive(1L));
+    }
+
+    /**
+     * The guard is what keeps the legacy branches from coming back by
+     * accident: a non-zero activation height must stop startup, not silently
+     * change consensus on one node.
+     */
+    @Test
+    public void aNonZeroActivationHeightIsRefused() {
+        OrderMatchL1Params hardening = new OrderMatchL1Params();
+        hardening.setHardeningChainlength(1L);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> OrderMatchL1Params.validateActivationHeights(hardening));
+
+        OrderMatchL1Params money = new OrderMatchL1Params();
+        money.setMoneyFormatChainlength(1L);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> OrderMatchL1Params.validateActivationHeights(money));
+
+        assertTrue(new OrderMatchL1Params().isHardeningActive(0L),
+                "a valid instance still passes the guard");
     }
 
     @Test

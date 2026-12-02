@@ -33,7 +33,11 @@ public class OrderOpenHandler implements BlockTypeHandler {
 		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
 		net.bigtai.params.NetworkParameters params = ctx.base().getNetworkParameters();
 		boolean moneyFormat = params.isMoneyFormatActive(ctx.chainlength());
-		if (params.isHardeningActive(ctx.chainlength()) && ctx.block().getTransactions().size() != 1) {
+		// D3/F7: ORDER hardening binds from block 0 (enforced at startup), so
+		// this is the unconditional rule; the height test only preserves the
+		// defensive "unknown chainlength" deferral.
+		boolean hardened = ctx.chainlength() >= 0;
+		if (hardened && ctx.block().getTransactions().size() != 1) {
 			return false;
 		}
 		net.bigtai.core.OrderOpenInfo info;
@@ -62,8 +66,7 @@ public class OrderOpenHandler implements BlockTypeHandler {
 		// The same decision the matcher makes: whole order-open transaction
 		// (funding input owners + outputs) and the beneficiary.
 		return StablecoinPolicySupport.orderOpenEligible(ctx.block(), info.getOfferTokenid(),
-				info.getTargetTokenid(), info.getBeneficiaryPubKey(), params, ctx.store(), limit,
-				params.isHardeningActive(ctx.chainlength()));
+				info.getTargetTokenid(), info.getBeneficiaryPubKey(), params, ctx.store(), limit, hardened);
 	}
 
 	@Override

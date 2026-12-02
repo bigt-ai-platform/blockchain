@@ -62,11 +62,11 @@ public class SecurityClaimHandler implements BlockTypeHandler {
                 && !SecurityActivation.isActive(ctx.base().getNetworkParameters(), ctx.chainlength())) {
             return SolidityState.getFailState();
         }
-        // Hardened settlement rules bind only at/above the chain's hardening
-        // chainlength, so replays and a mixed-version rollout keep computing the
-        // original result below it.
-        final boolean hardening = withStore && ctx.base() != null
-                && ctx.base().getNetworkParameters().isHardeningActive(ctx.chainlength());
+        // D3/F7: hardened settlement rules bind from block 0 on ORDER, so the
+        // only remaining condition is whether this path has a store/chain to
+        // read at all. Removing the old activation height also removes the
+        // "replay below activation" escape the legacy verdict relied on.
+        final boolean hardening = withStore && ctx.base() != null && ctx.chainlength() >= 0;
         Block block = ctx.block();
         Transaction tx = SecurityActionSupport.onlyTransaction(block);
         if (tx == null || tx.getData() == null

@@ -21,6 +21,7 @@ public class OrderMatchL1TestParams extends TestParams {
         // payout/security/prediction rules the production chain enforces.
         setMoneyFormatChainlength(0L);
         setHardeningChainlength(0L);
+        OrderMatchL1Params.validateActivationHeights(this);
     }
 
     @Override

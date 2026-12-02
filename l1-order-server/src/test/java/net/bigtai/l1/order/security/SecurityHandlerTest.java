@@ -51,14 +51,12 @@ import net.bigtai.utils.Json;
 class SecurityHandlerTest {
 
     private static final class SecurityTestParams extends TestParams {
-        private final boolean hardening;
 
         SecurityTestParams() {
             this(true);
         }
 
         SecurityTestParams(boolean hardening) {
-            this.hardening = hardening;
             if (hardening) {
                 setHardeningChainlength(0L);
             }
@@ -159,20 +157,22 @@ class SecurityHandlerTest {
     }
 
     @Test
-    void belowTheHardeningHeightTheOriginalClaimRulesStillApply() throws Exception {
-        // Hardening is scheduled for a later chainlength: both defects must
-        // still reproduce the pre-hardening verdict, so a replay or a
-        // mixed-version window cannot diverge.
+    void aHardeningHeightDoesNotReopenTheLegacyClaimRules() throws Exception {
+        // D3/F7: hardening binds from block 0 on ORDER, so the old
+        // "below the activation height" verdict no longer exists. A parameter
+        // object that still carries a later height must NOT reopen the two
+        // defects; the guard refuses such a configuration at startup, and the
+        // handler stays hardened if one is supplied directly.
         NetworkParameters legacy = new SecurityTestParams(false);
 
         ClaimScenario shortPayout = claimScenario(BigInteger.valueOf(100), BigInteger.ONE, BigInteger.ONE);
-        assertEquals(SolidityState.State.Success, new SecurityClaimHandler()
+        assertEquals(SolidityState.State.Invalid, new SecurityClaimHandler()
                 .checkFull(context(shortPayout.claimBlock, shortPayout.store, base(legacy))).getState());
 
         ClaimScenario denied = claimScenario(BigInteger.valueOf(100), BigInteger.valueOf(100),
                 BigInteger.valueOf(100));
         stubDenylist(denied.store, denied.tokenid, denied.address);
-        assertEquals(SolidityState.State.Success, new SecurityClaimHandler()
+        assertEquals(SolidityState.State.Invalid, new SecurityClaimHandler()
                 .checkFull(context(denied.claimBlock, denied.store, base(legacy))).getState());
     }
 

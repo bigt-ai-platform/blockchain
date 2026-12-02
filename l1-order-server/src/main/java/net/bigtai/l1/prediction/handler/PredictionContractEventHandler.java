@@ -37,12 +37,11 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
 
     @Override
     public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
-        NetworkParameters params = ctx.base() == null ? null : ctx.base().getNetworkParameters();
         long boundary = ctx.chainlength();
-        // Only enforce when the authoritative reward chainlength is known. A
-        // full check with no chainlength must defer to hardened pre-confirm.
-        if (boundary >= 0 && (params == null || params.isHardeningActive(boundary))
-                && ctx.block().getTransactions().size() != 1) {
+        // D3/F7: the single-transaction rule binds from block 0 on ORDER, so
+        // the activation-height conjunct is gone. A negative (unknown) reward
+        // chainlength still defers this to hardened pre-confirm.
+        if (boundary >= 0 && ctx.block().getTransactions().size() != 1) {
             if (ctx.throwExceptions()) {
                 throw new net.bigtai.exception.VerificationException.InvalidTransactionDataException(
                         "a prediction event block must contain exactly one transaction");
@@ -65,7 +64,10 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
             return true;
         }
         NetworkParameters params = ctx.base().getNetworkParameters();
-        if (params == null || !params.isHardeningActive(ctx.chainlength())) {
+        // D3/F7: no activation height to consult. A null params or an unknown
+        // (negative) chainlength still defers, exactly as the old
+        // "not hardened" escape did; there is no legacy rule set any more.
+        if (params == null || ctx.chainlength() < 0) {
             return true;
         }
         Block block = ctx.block();

@@ -28,7 +28,9 @@ public class OrderCancelHandler implements BlockTypeHandler {
 			return true;
 		}
 		net.bigtai.params.NetworkParameters params = ctx.base().getNetworkParameters();
-		boolean hardened = params != null && params.isHardeningActive(ctx.chainlength());
+		// D3/F7: hardening binds from block 0 on ORDER; keep only the defensive
+		// unknown-chainlength deferral and the null-params guard.
+		boolean hardened = params != null && ctx.chainlength() >= 0;
 		if (hardened && ctx.block().getTransactions().size() != 1) {
 			return false;
 		}

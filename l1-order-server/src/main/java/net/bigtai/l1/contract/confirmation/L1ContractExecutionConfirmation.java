@@ -387,6 +387,12 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
             Set<Sha256Hash> accepted = base.settlementReferences(blockWrap.getBlockHash(), store);
             Set<Sha256Hash> refs = accepted != null ? accepted : rewardInfo.getBlocks();
             long beaconChainlength = PredictionContractExecutor.beaconChainlength(blockWrap.getBlock(), store);
+            // This class is ALSO loaded by the contract chain:
+            // ContractL1ServerStart scans l1.contract.confirmation, and
+            // ContractL1Params keeps the historical MAX hardening height. Keep
+            // the parameter gate so the rollback compensation stays ORDER-only
+            // (ORDER's startup guard pins the height to 0, so it is always on
+            // there).
             boolean hardening = base.getNetworkParameters() != null
                     && base.getNetworkParameters().isHardeningActive(beaconChainlength);
             Set<String> contractids = new TreeSet<>();

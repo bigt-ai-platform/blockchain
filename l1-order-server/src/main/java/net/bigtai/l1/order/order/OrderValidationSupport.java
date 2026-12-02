@@ -325,7 +325,10 @@ public final class OrderValidationSupport {
     }
 
     private boolean enforceSingleton(long chainlength) {
-        return chainlength >= 0 && networkParameters != null && networkParameters.isHardeningActive(chainlength);
+        // D3/F7: hardening binds from block 0 on ORDER. The height test is the
+        // defensive "unknown chainlength" case only; no activation height is
+        // consulted any more.
+        return chainlength >= 0 && networkParameters != null;
     }
 
     private boolean checkOrderBaseToken(OrderOpenInfo orderInfo, Coin burnedCoins) {

@@ -39,13 +39,11 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
 
     @Override
     public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
-        NetworkParameters params = ctx.base() == null ? null : ctx.base().getNetworkParameters();
         long boundary = ctx.chainlength();
-        // Below the activation height the old batcher's multi-cancel blocks stay
-        // replayable; when the reward chainlength is unknown, defer to hardened
-        // pre-confirm instead of guessing from DAG height.
-        if (boundary >= 0 && (params == null || params.isHardeningActive(boundary))
-                && ctx.block().getTransactions().size() != 1) {
+        // D3/F7: the single-transaction rule binds from block 0 on ORDER, so
+        // the activation-height conjunct is gone. A negative (unknown) reward
+        // chainlength still defers this to hardened pre-confirm.
+        if (boundary >= 0 && ctx.block().getTransactions().size() != 1) {
             if (ctx.throwExceptions()) {
                 throw new net.bigtai.exception.VerificationException.InvalidTransactionDataException(
                         "a prediction cancellation block must contain exactly one transaction");
@@ -61,7 +59,10 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
             return true;
         }
         NetworkParameters params = ctx.base().getNetworkParameters();
-        if (params == null || !params.isHardeningActive(ctx.chainlength())) {
+        // D3/F7: no activation height to consult. A null params or an unknown
+        // (negative) chainlength still defers, exactly as the old
+        // "not hardened" escape did; there is no legacy rule set any more.
+        if (params == null || ctx.chainlength() < 0) {
             return true;
         }
         Block block = ctx.block();
