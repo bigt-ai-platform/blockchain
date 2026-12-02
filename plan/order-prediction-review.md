@@ -533,6 +533,52 @@ behaviour, and test evidence or an explicit coverage gap.
   / `bigContractOfferIsCollateralNotFee` and
   `PredictionEventAuthenticationTest.aDeclaredBigOfferCannotAbsorbTheAttachedFee`.
 
+#### N8 follow-up (2026-12-02) — the activation estimate is no longer reachable
+
+D3 re-cut ORDER from genesis with hardening and the v3 money format at block 0.
+`BlockFeeAccounting` and prediction admission therefore always take the
+hardened split on ORDER; there is no “saved below activation, settled above”
+window anymore. `OrderMatchL1ParamsTest` asserts both heights are 0 and active
+at chainlength 0 and 1, and that a non-zero height is refused at startup.
+Shared `bigt-ai-servercore` code still keeps the legacy branch for L0.
+
+#### ORDER activation guard and dead branches (2026-12-02, updated)
+
+- `OrderMatchL1Params.validateActivationHeights` is called by both ORDER
+  constructors (`OrderMatchL1Params`, `OrderMatchL1TestParams`) and throws if
+  hardening or money format is not 0.
+- The hardening **activation height is no longer consulted** by the ORDER-only
+  sites. Because the guard pins it at 0, `isHardeningActive(x)` is exactly
+  `x >= 0`, so those sites use the invariant and the `!hardening` arms selected
+  by a height are unreachable: `OrderOpenHandler`, `OrderCancelHandler`,
+  `SecurityClaimHandler`, `OrderValidationSupport`,
+  `PredictionContractEventHandler`, `PredictionContractEventCancelHandler`
+  and `PredictionContractExecutor`.
+- **Exception — `L1ContractExecutionConfirmation` keeps
+  `isHardeningActive`.** `ContractL1ServerStart` also scans
+  `l1.contract.confirmation`, and `ContractL1Params` never sets a height (it
+  stays at `MAX`). Folding the gate there would switch on rollback
+  compensation for every contract event on the **contract** chain, which is
+  not part of the reset. Keeping the parameter gate is identical on ORDER
+  (height 0) and preserves the contract chain. `grep isHardeningActive
+  l1-order-server/src/main` is therefore one deliberate site.
+- `PredictionContractExecutor` still threads an internal `hardening` boolean
+  that is always `true` from the chain entry point. That parameter is the
+  `PredictionEngineTest` seam that pins historical `merge`/`redeem`/dispute
+  results; folding it is a separate, test-visible refactor, not dead-code
+  removal. A negative beacon chainlength now defers
+  (`MissingDependencyException`) instead of running the legacy engine.
+- **Pre-v3 payloads are still accepted on ORDER.** The version-1 escrow/price
+  derivation is selected by the payload version, not by an activation height,
+  so it is reachable on the fresh chain (`OrderOpenInfo` still parses v1/v2).
+  Removing it changes which orders are accepted — an open policy decision, not
+  a dead branch.
+- Evidence: `OrderMatchL1ParamsTest` (6), `SecurityHandlerTest` (7, including
+  `aHardeningHeightDoesNotReopenTheLegacyClaimRules`), the rewritten
+  `PredictionEventAuthenticationTest` cancellation case, and the full
+  `l1-order-server` suite (191 tests, 8 skipped, 0 failures).
+
+
 ### Fifth-pass re-check of H5, H14, H16 and H17
 
 - H5 (when a claim may be taken back): `reclaimStalePublishedAction` still

@@ -498,27 +498,56 @@ continuity.
   (empty reveal frame) and cannot move the seed to a chosen value. With no
   commit/reveal set the documented chain-boundary hash fallback remains. This is
   a fresh-genesis wire-format change; there is no activation gate or legacy path.
-  Residual: omission/withholding bias (a proposer can censor attestations, a
-  validator can withhold its reveal; missing reveals are not yet slashable), the
+  Residual: omission/withholding bias (a proposer can censor attestations), the
   bootstrap window before the first commitments, and the required production
   drill. Evidence:
   `plan/l0-consensus-review-2026-12-01-phase5-design.md` (H11 section).
-- **K9 / F-10 — FIXED (2026-12-01, `fix/l0-residuals-h10-k9`).**
-  `GhostService.shouldAdoptBranch` now applies the hybrid gate: adoption needs
+  **Missing-reveal penalty — FIXED (2026-12-02, operator-approved full slash).**
+  `RandaoService.isWithholding(prev, cur)` proves the offence from the two
+  signed attestations alone: `prev` carries a commitment for `cur`'s target
+  epoch and `cur` omits, or corrupts, the matching reveal. It needs no chain
+  walk, so it routes through the existing `BLOCKTYPE_SLASHING` path
+  (`ServiceBaseCheck` + `StakeService.applySlashingBlock` accept the pair) and
+  therefore reuses the confiscate/eject and reorg-revert machinery; the
+  slashing-state record persists the commit/reveal fields so evidence survives
+  a restart. The seed derivation still persists
+  `randao/withheld_<epoch>_<pubkey>` (`"empty"`/`"invalid"`) as an operator
+  signal (`RandaoService.withheldAtBoundary` / `withholdingCount`), and those
+  rows remain diagnostic only. **Risk:** a client bug that commits but omits
+  the reveal is a full bond loss for every validator running it — the
+  commit/reveal drill is required before deployment. Evidence:
+  `plan/consensus-review-2026-12-02.md` (F12).
+- **K9 / F-10 — FIXED (2026-12-01, `fix/l0-residuals-h10-k9`; split
+  tie-break 2026-12-02).**
+  `GhostService.shouldAdoptBranch` applies the hybrid gate: adoption needs
   BOTH a strict majority of validators AND a strict majority of the branch's
   effective stake (H12 chain-derived read), and a candidate that does not
   descend from the finalized checkpoint is refused. A one-dimensional majority
-  cannot be adopted through the fork order either. The 4-node prodsim drill
-  passed (convergence, 50% finality stall, restart convergence); a
-  validator-heavy / stake-light coalition drill is still recommended. Evidence:
-  `plan/l0-consensus-review-2026-12-01-phase5-design.md` (K9 section).
-- **K10 / F-08 — target equivocation is excluded but not slashed.**
-  `SlashingService` keeps the same-target-epoch and surround forms disabled
-  because honest transient boundary targets legitimately differ; a validator
-  that signs two targets for one epoch is dropped from fork choice and every
-  vote sum (`CasperService.noteVoteTarget`) but pays no penalty, so one free
-  stall per epoch is possible. Re-enabling the form safely needs stable
-  past-boundary targets plus an activation gate. Accepted until then.
+  cannot be adopted through the fork order when the other branch has no
+  majority. The 2026-12-02 follow-up closes the deadlock where the current
+  branch held the validator majority and the candidate held the stake majority:
+  that split now converges deterministically on the stake-majority branch,
+  because finality is stake-weighted and both nodes compute the same winner.
+  The material length lead is restricted to a pass where neither branch holds
+  any majority. The 4-node prodsim drill passed (convergence, 50% finality
+  stall, restart convergence); a validator-heavy / stake-light coalition drill
+  is still recommended. Evidence:
+  `plan/l0-consensus-review-2026-12-01-phase5-design.md` (K9 section) and
+  `plan/consensus-review-2026-12-02.md` (F2).
+- **K10 / F-08 — FIXED (2026-12-02, fresh-genesis rule): target equivocation
+  is excluded AND slashed.** `SlashingService.isDoubleVote` form (b) — same
+  validator, same target epoch, two different non-zero target checkpoints — is
+  now slashable. The predicate is shared by the receive path, the
+  `BLOCKTYPE_SLASHING` validator in `ServiceBaseCheck` and the applier in
+  `StakeService.applySlashingBlock`, so every node verifies the same evidence;
+  `CasperService.noteVoteTarget` still excludes the validator from fork choice
+  and every vote sum until the container confirms. Safe only because the duty
+  service now attests the cached canonical checkpoint (it abstains on a
+  transient one) and the signing guard refuses a second target for the same
+  epoch. **Requires a new genesis:** a pre-reset chain contains honest
+  same-epoch target pairs from the epoch-2528 race that this rule would
+  retroactively slash. Evidence and drill requirements:
+  `plan/consensus-review-2026-12-02.md` (F11).
 - **K8 — far-future receive filtering and the persistence ceiling are
   NODE-LOCAL and ungated (fixed in the sixth review pass).** `processVote`
   compares `targetEpoch` with the CHAIN epoch and rejects a target more than
@@ -529,13 +558,16 @@ continuity.
   accepts live votes. `FarFutureTargetDomainTest` proves the bound and the
   bounded `casper/evotes_<pubkey>` row with G5 unset, and `PoSTest` no longer
   enables G5 to exercise the rejection.
-- **K12 residual — process-wide equivocation registries.** The included-
-  attestation memo is store-scoped, but `CasperService`'s equivocation
-  registries are still JVM-static. Two Spring contexts in one JVM can share
-  them; production runs one context per JVM, and tests MUST call
-  `resetEquivocationState()` between scenarios. `TwoContextConvergenceIT` is
-  still absent, so the two-context convergence claim is unproven. Accepted for
-  this release.
+- **K12 — FIXED (2026-12-02).** `CasperService`'s equivocation registries are
+  now partitioned by store identity instead of being JVM-static: DB stores use
+  catalog/schema (stable across the per-call store wrapper), other stores use
+  the instance. `restoreState()` and pruning touch only the current store's
+  partition. A conflict observed by one Spring context can no longer condemn a
+  validator in another, and `resetEquivocationState()` remains only as an
+  explicit global test reset. Evidence:
+  `TwoContextEquivocationIsolationTest` (a conflict in store A does not condemn
+  store B; resetting A leaves B intact) and the unchanged
+  `EquivocationExclusionTest`. See `plan/consensus-review-2026-12-02.md` (F6).
 - **K3/K7 — FIXED (2026-12-02, `fix/l0-residuals-h3`): the inactivity leak is
   VALUE-REAL and enabled.** A leaked validator's bonded output(s) are burned
   with the C1 `ZERO_HASH` spender marker and a replacement bond of the REDUCED

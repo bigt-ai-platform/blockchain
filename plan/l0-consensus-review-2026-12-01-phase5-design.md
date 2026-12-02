@@ -439,9 +439,15 @@ stay green.
 - **Last-attester withholding.** A validator can withhold its reveal; the
   commitment stays in the set with an empty reveal frame, so it can only delete
   its own entropy. With a small validator set this is still a measurable bias on
-  proposer selection. The review's slashing/evidence form for a missing reveal
-  is **not implemented in this pass**; a withheld reveal is not currently
-  slashable.
+  proposer selection. **Fixed 2026-12-02 (operator-approved full slash):** a
+  commitment followed by that epoch's attestation with no matching reveal is
+  proven by the two signatures alone (`RandaoService.isWithholding`) and routed
+  through `BLOCKTYPE_SLASHING`, giving the existing confiscate/eject and
+  reorg-revert behaviour. A censored reveal leaves no signed empty-reveal
+  attestation, so a proposer cannot manufacture evidence. The build also
+  persists a diagnostic set (`randao/withheld_<epoch>_<pubkey>`,
+  `RandaoService.withheldAtBoundary`); no consensus rule reads those rows. See
+  `plan/consensus-review-2026-12-02.md` (F12) and `bug.md` (H11).
 - **Bootstrap window.** Before validators have carried commitments for the
   boundary epoch (roughly the first three epochs, and after a deep cold start),
   the seed is the documented boundary hash. That window is still grindable, as
@@ -577,8 +583,8 @@ finding), it is recorded here as:
 | Item | Status |
 |---|---|
 | Lower-priority list | **text unavailable — not guessed.** |
-| K10 / F-08 target equivocation excluded but not slashed | accepted risk in `bug.md`; unchanged. |
-| K12 process-wide registries | accepted risk in `bug.md`; unchanged. |
+| K10 / F-08 target equivocation excluded but not slashed | **fixed 2026-12-02 as a fresh-genesis rule** — `SlashingService.isDoubleVote` form (b) now slashes; see `plan/consensus-review-2026-12-02.md` (F11). Requires the new genesis and the duplicate-key drill. |
+| K12 process-wide registries | **fixed 2026-12-02** — per-store partitions + two-context isolation test; see `plan/consensus-review-2026-12-02.md`. |
 
 If the list is supplied later, each item gets the same one-commit treatment: a
 red-before-green test, a minimal fix, and this table updated.

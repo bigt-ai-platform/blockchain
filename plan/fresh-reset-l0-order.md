@@ -194,7 +194,10 @@ committed defaults is a separate follow-up after the fresh chain is live, so a
 rolling `prod.sh up` can never activate a gate mid-chain.
 
 Nothing else in the gate matrix changes: K8 (far-future target domain) is
-already unconditional; K9/K10 remain accepted risks in `bug.md`.
+already unconditional; K9 was fixed in the 2026-12-01 pass; K10 slashing is now
+implemented as a fresh-genesis rule (`plan/consensus-review-2026-12-02.md`,
+F11) and is one more reason the chain must be re-cut rather than upgraded in
+place. H11's missing-reveal penalty stays an accepted risk.
 
 ## 4. ORDER carry-over decision
 
