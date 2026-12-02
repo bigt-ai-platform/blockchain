@@ -2016,22 +2016,97 @@ public class CasperService {
      */
     public static long finalizedEpochAnywhereOnAncestry(Block beacon, BlockStoreInterface store,
             long slotsPerEpoch, long chainEpoch) {
+        AncestryFinalityScan scan = scanAncestryFinality(beacon, store, slotsPerEpoch, chainEpoch);
+        return scan == null ? -1L : scan.highestFinalizedEpoch;
+    }
+
+    /**
+     * H11 (2026-12-01 review): the finalized epoch on this ancestry together with
+     * the embedded votes that certify it, so the election seed can be mixed from
+     * the validators' signatures instead of a grindable block hash.
+     *
+     * <p>Healthy path: the lag-bounded {@link #finalizedEpochOnAncestry} scan
+     * (which walks the attestation lookback, not the whole chain) plus
+     * {@link #includedAttestationsFrom}. When finality is older than that lookback
+     * (a stall), the bounded ever-finalized walk supplies the same facts from one
+     * ancestry pass.
+     */
+    static FinalizedAncestryVotes finalizedVotesOnAncestry(Block anchor, BlockStoreInterface store,
+            long slotsPerEpoch) {
+        if (anchor == null || store == null || slotsPerEpoch <= 0) {
+            return null;
+        }
+        long chainEpoch;
+        try {
+            chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
+                    slotsPerEpoch);
+        } catch (Exception e) {
+            return null;
+        }
+        if (chainEpoch < 1) {
+            return null;
+        }
+        long recentEpoch = finalizedEpochOnAncestry(anchor, store, slotsPerEpoch, chainEpoch,
+                ATTESTATION_LOOKBACK_EPOCHS);
+        if (recentEpoch > 0) {
+            Map<String, AttestationData> included = includedAttestationsFrom(anchor.getHash(), store,
+                    slotsPerEpoch);
+            long chainlength = chainlengthOfBlock(anchor, store);
+            Sha256Hash checkpoint = chainlength >= 0 && !included.isEmpty()
+                    ? epochBoundaryHash(recentEpoch, anchor.getHash(), chainlength, slotsPerEpoch, store)
+                    : null;
+            if (checkpoint != null) {
+                return new FinalizedAncestryVotes(recentEpoch, checkpoint, included);
+            }
+        }
+        AncestryFinalityScan scan = scanAncestryFinality(anchor, store, slotsPerEpoch, chainEpoch);
+        if (scan != null && scan.highestFinalizedEpoch > 0) {
+            Sha256Hash checkpoint = scan.boundaries.get(scan.highestFinalizedEpoch);
+            if (checkpoint != null) {
+                return new FinalizedAncestryVotes(scan.highestFinalizedEpoch, checkpoint, scan.included);
+            }
+        }
+        return null;
+    }
+
+    /** H11: finalized epoch + certifying checkpoint + the ancestry's embedded votes. */
+    public static final class FinalizedAncestryVotes {
+        public final long epoch;
+        public final Sha256Hash checkpointHash;
+        public final Map<String, AttestationData> included;
+
+        FinalizedAncestryVotes(long epoch, Sha256Hash checkpointHash,
+                Map<String, AttestationData> included) {
+            this.epoch = epoch;
+            this.checkpointHash = checkpointHash;
+            this.included = included;
+        }
+    }
+
+    /** One bounded ancestry pass: embedded votes, epoch boundaries, finalized epoch. */
+    private static final class AncestryFinalityScan {
+        long highestFinalizedEpoch = -1L;
+        final Map<String, AttestationData> included = new HashMap<>();
+        final Map<Long, Sha256Hash> boundaries = new HashMap<>();
+    }
+
+    private static AncestryFinalityScan scanAncestryFinality(Block beacon, BlockStoreInterface store,
+            long slotsPerEpoch, long chainEpoch) {
         if (beacon == null || store == null || slotsPerEpoch <= 0 || chainEpoch < 1) {
-            return -1L;
+            return null;
         }
         try {
             long beaconChainlength = chainlengthOfBlock(beacon, store);
             if (beaconChainlength < 0) {
-                return -1L;
+                return null;
             }
             // epochBoundaryHash(epoch) is only definable below the tip position.
             long lastBoundaryEpoch = (beaconChainlength - 1) / slotsPerEpoch;
             if (lastBoundaryEpoch < 1) {
-                return -1L;
+                return null;
             }
             long highestEpoch = Math.min(chainEpoch, lastBoundaryEpoch);
-            Map<String, AttestationData> included = new HashMap<>();
-            Map<Long, Sha256Hash> boundaries = new HashMap<>();
+            AncestryFinalityScan scan = new AncestryFinalityScan();
             long nextEpoch = highestEpoch;
             Sha256Hash cursor = beacon.getHash();
             Set<Sha256Hash> visited = new HashSet<>();
@@ -2043,7 +2118,7 @@ public class CasperService {
                 }
                 if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     for (long epoch = nextEpoch; epoch >= 1; epoch--) {
-                        boundaries.putIfAbsent(epoch, cursor);
+                        scan.boundaries.putIfAbsent(epoch, cursor);
                     }
                     break;
                 }
@@ -2053,9 +2128,9 @@ public class CasperService {
                     }
                     String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
                             + ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
-                    AttestationData existing = included.get(key);
+                    AttestationData existing = scan.included.get(key);
                     if (existing == null || att.getSlot() > existing.getSlot()) {
-                        included.put(key, att);
+                        scan.included.put(key, att);
                     }
                 }
                 net.bigtai.core.RewardInfo ri;
@@ -2070,18 +2145,18 @@ public class CasperService {
                     // Walking down the reward chain: the first block at or below
                     // an epoch's slot boundary is that epoch's boundary hash.
                     while (nextEpoch >= 1 && nextEpoch * slotsPerEpoch >= cl) {
-                        boundaries.putIfAbsent(nextEpoch, b.getHash());
+                        scan.boundaries.putIfAbsent(nextEpoch, b.getHash());
                         nextEpoch--;
                     }
                 }
                 cursor = ri != null ? ri.getPrevRewardHash() : null;
             }
-            if (included.isEmpty()) {
-                return -1L;
+            if (scan.included.isEmpty()) {
+                return null;
             }
-            Map<Long, Set<String>> equivocators = chainEquivocators(included);
+            Map<Long, Set<String>> equivocators = chainEquivocators(scan.included);
             java.util.TreeSet<Long> candidates = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
-            for (AttestationData att : included.values()) {
+            for (AttestationData att : scan.included.values()) {
                 if (att == null || att.getTargetCheckpoint() == null) {
                     continue;
                 }
@@ -2092,20 +2167,22 @@ public class CasperService {
                 }
             }
             for (long epoch : candidates) {
-                Sha256Hash source = boundaries.get(epoch);
-                Sha256Hash target = boundaries.get(epoch + 1);
+                Sha256Hash source = scan.boundaries.get(epoch);
+                Sha256Hash target = scan.boundaries.get(epoch + 1);
                 if (source == null || target == null) {
                     continue;
                 }
-                if (isEpochFinalized(epoch, source, target, beacon.getHash(), included, equivocators, store)) {
-                    return epoch;
+                if (isEpochFinalized(epoch, source, target, beacon.getHash(), scan.included, equivocators,
+                        store)) {
+                    scan.highestFinalizedEpoch = epoch;
+                    return scan;
                 }
             }
-            return -1L;
+            return scan;
         } catch (Exception e) {
             log.debug("Ancestry-derived ever-finalized scan failed for beacon {}: {}",
                     beacon.getHashAsString(), e.getMessage());
-            return -1L;
+            return null;
         }
     }
 

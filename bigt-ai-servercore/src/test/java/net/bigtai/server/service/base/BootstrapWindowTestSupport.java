@@ -130,6 +130,17 @@ final class BootstrapWindowTestSupport {
 
     /** A signed vote whose target epoch is {@code targetEpoch}. */
     AttestationData vote(PQKey validator, long targetEpoch, Sha256Hash source, Sha256Hash target) {
+        return vote(validator, targetEpoch, source, target, 0L);
+    }
+
+    /**
+     * A signed vote with an extra signed field ({@code beaconBlockHash}) salted by
+     * {@code salt}. Finality still reads only source/target checkpoints, so two
+     * chains built with different salts finalize the same epoch but carry
+     * different (still valid) validator signatures — the H11 seed fixture.
+     */
+    AttestationData vote(PQKey validator, long targetEpoch, Sha256Hash source, Sha256Hash target,
+            long salt) {
         ValidatorPubkeyIndex.register(validator.getPubKey());
         AttestationData a = new AttestationData();
         a.setSlot(AttestationData.assignedSlot(validator.getPubKey(), targetEpoch, spe));
@@ -139,6 +150,10 @@ final class BootstrapWindowTestSupport {
         a.setSourceCheckpoint(source);
         a.setTargetCheckpoint(target);
         a.setValidatorPubkey(validator.getPubKey());
+        if (salt != 0L) {
+            a.setBeaconBlockHash(Sha256Hash.of(java.nio.ByteBuffer.allocate(32)
+                    .putLong(salt).array()));
+        }
         AttestationSigner.sign(a, validator, params);
         return a;
     }
@@ -150,6 +165,15 @@ final class BootstrapWindowTestSupport {
      * {@code finalizedEpochOnAncestry}.
      */
     Block chainWithFinalityAtEpochOne(int lastEpoch, PQKey... voters) throws Exception {
+        return chainWithFinalityAtEpochOne(lastEpoch, 0L, voters);
+    }
+
+    /**
+     * {@link #chainWithFinalityAtEpochOne(int, PQKey...)} with a salt on the
+     * signed vote content so a second fixture finalizes the same epoch with
+     * DIFFERENT validator signatures (H11 seed sensitivity test).
+     */
+    Block chainWithFinalityAtEpochOne(int lastEpoch, long voteSalt, PQKey... voters) throws Exception {
         Block prev = genesis;
         Block b1 = null;
         Block b2 = null;
@@ -161,8 +185,8 @@ final class BootstrapWindowTestSupport {
             if (epoch == 3) {
                 votes = new ArrayList<>();
                 for (PQKey voter : voters) {
-                    votes.add(vote(voter, 1, genesis.getHash(), b1.getHash()));
-                    votes.add(vote(voter, 2, b1.getHash(), b2.getHash()));
+                    votes.add(vote(voter, 1, genesis.getHash(), b1.getHash(), voteSalt));
+                    votes.add(vote(voter, 2, b1.getHash(), b2.getHash(), voteSalt));
                 }
             }
             Block b = beacon(prev, slot, slot, epoch, votes);

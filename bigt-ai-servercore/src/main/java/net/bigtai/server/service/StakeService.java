@@ -1643,15 +1643,17 @@ public class StakeService {
                 // different proposers for the same evidence.
                 return null;
             }
-            // M8: use the ANCESTRY boundary directly. seedForAncestry() falls
-            // back to the node-local randao/fseed when the walk fails; slashing
-            // evidence must fail closed instead.
-            Sha256Hash seedBoundary = net.bigtai.server.service.RandaoService
-                    .boundaryHashForAncestry(seedAnchor, slot, slotsPerEpoch, store);
-            if (seedBoundary == null) {
+            // M8/H11: use the SAME ancestry election seed as the beacon path —
+            // the finalized-attestation signature mix, or the chain boundary
+            // hash before finality. A walk that cannot reach the boundary has no
+            // chain seed: fail closed instead of selecting a proposer from the
+            // node-local randao/fseed.
+            byte[] mix = net.bigtai.server.service.RandaoService
+                    .electionSeedForAncestry(seedAnchor, slot, slotsPerEpoch, store);
+            if (mix == null) {
                 return null;
             }
-            long idx = SlotService.selectProposerForSlot(slot, validators, seedBoundary.getBytes());
+            long idx = SlotService.selectProposerForSlot(slot, validators, mix);
             if (idx < 0 || idx >= validators.size()) {
                 return null;
             }
