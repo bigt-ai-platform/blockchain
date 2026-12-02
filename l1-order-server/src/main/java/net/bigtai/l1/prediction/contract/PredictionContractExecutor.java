@@ -541,7 +541,15 @@ public class PredictionContractExecutor implements ContractExecutor {
             e.blockTimeSec = b.getTimeSeconds();
             e.declaredOfferTokenid = info.getOfferTokenid();
             e.declaredCollateral = info.getOfferValue();
-            fillBurns(e, b, store, cfg, hardening);
+            try {
+                fillBurns(e, b, store, cfg, hardening);
+            } catch (UnderfundedCollateralException underfunded) {
+                // checkPreConfirm rejects this before its inputs are spent; if one
+                // still reaches settlement, drop only this event. Throwing here
+                // aborted the whole beacon and stranded every honest event in it.
+                log.warn("prediction event {} skipped: {}", h, underfunded.getMessage());
+                continue;
+            }
             if (hardening) {
                 authenticate(e, b, store, networkParameters);
             }
@@ -608,19 +616,15 @@ public class PredictionContractExecutor implements ContractExecutor {
         if (hardening) {
             boolean bigCollateral = NetworkParameters.BIGT_AI_TOKENID_STRING.equals(cfg.collateralTokenid);
             if (bigCollateral) {
-                BigInteger declared = (e.declaredCollateral != null
-                        && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(e.declaredOfferTokenid))
-                                ? e.declaredCollateral.max(BigInteger.ZERO)
-                                : BigInteger.ZERO;
-                BigInteger fee = net.bigtai.core.Coin.FEE_DEFAULT.getValue();
-                if (declared.signum() > 0 && collateral.compareTo(declared.add(fee)) < 0) {
+                BigInteger declared = declaredBigCollateral(e.declaredOfferTokenid, e.declaredCollateral);
+                if (bigCollateralUnderfunded(declared, collateral)) {
                     // The verified burn cannot fund both the declared
                     // collateral and the attached fee. Crediting the whole
                     // burn as collateral would refund/credit the fee; accept
                     // only a burn that actually separates the two amounts.
-                    throw new IllegalStateException("prediction event " + e.blockHash
+                    throw new UnderfundedCollateralException("prediction event " + e.blockHash
                             + " declares BIG collateral " + declared + " but burns only " + collateral
-                            + " including the required fee " + fee);
+                            + " including the required fee " + net.bigtai.core.Coin.FEE_DEFAULT.getValue());
                 }
                 // Fee first, then collateral: any excess above the declaration
                 // is fee revenue, never collateral.
@@ -632,6 +636,67 @@ public class PredictionContractExecutor implements ContractExecutor {
         }
         burns.values().removeIf(v -> v.signum() == 0);
         e.burns = burns;
+    }
+
+    /** A BIG-collateral event whose verified burn cannot fund its declaration plus the fee. */
+    public static final class UnderfundedCollateralException extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        UnderfundedCollateralException(String message) {
+            super(message);
+        }
+    }
+
+    /** The BIG collateral an event declares; a non-BIG offer declares none. */
+    static BigInteger declaredBigCollateral(String declaredOfferTokenid, BigInteger declaredValue) {
+        return declaredValue != null && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(declaredOfferTokenid)
+                ? declaredValue.max(BigInteger.ZERO)
+                : BigInteger.ZERO;
+    }
+
+    /** True when {@code netBurn} cannot cover {@code declared} BIG collateral plus FEE_DEFAULT. */
+    static boolean bigCollateralUnderfunded(BigInteger declared, BigInteger netBurn) {
+        return declared.signum() > 0
+                && netBurn.compareTo(declared.add(net.bigtai.core.Coin.FEE_DEFAULT.getValue())) < 0;
+    }
+
+    /**
+     * Pre-confirm form of the BIG collateral rule: the same predicate the
+     * settlement applies, evaluated on the event block before its inputs are
+     * spent. Only a BIG-collateral market declaring a BIG offer is affected.
+     * A missing input output defers instead of deciding.
+     */
+    public static boolean isBigCollateralUnderfunded(Block block, ContractEventInfo info, PredictionConfig cfg,
+            BlockStoreInterface store) throws BlockStoreException {
+        if (!NetworkParameters.BIGT_AI_TOKENID_STRING.equals(cfg.collateralTokenid)) {
+            return false;
+        }
+        BigInteger declared = declaredBigCollateral(info.getOfferTokenid(), info.getOfferValue());
+        if (declared.signum() <= 0) {
+            return false;
+        }
+        BigInteger net = BigInteger.ZERO;
+        for (Transaction tx : block.getTransactions()) {
+            if (!tx.isCoinBase()) {
+                for (TransactionInput in : tx.getInputs()) {
+                    var prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
+                            in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+                    if (prevOut == null) {
+                        throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                                "prediction event input output unavailable " + in.getOutpoint());
+                    }
+                    if (prevOut.getValue().isBIG()) {
+                        net = net.add(prevOut.getValue().getValue());
+                    }
+                }
+            }
+            for (TransactionOutput out : tx.getOutputs()) {
+                if (out.getValue().isBIG()) {
+                    net = net.subtract(out.getValue().getValue());
+                }
+            }
+        }
+        return bigCollateralUnderfunded(declared, net);
     }
 
     /**

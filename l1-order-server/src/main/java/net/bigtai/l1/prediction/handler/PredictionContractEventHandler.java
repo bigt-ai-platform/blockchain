@@ -112,6 +112,25 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
             return false;
         }
 
+        // 1b. A BIG-collateral event must burn its declared collateral PLUS
+        //     the native fee. Only the mempool enforced this before, so a block
+        //     sent straight over p2p reached settlement, threw there and
+        //     aborted every other event in the beacon. Rejecting here keeps
+        //     the inputs with the sender; the settlement uses the same rule.
+        try {
+            PredictionConfig cfg = PredictionConfig.fromToken(contractid, tokens.get(0));
+            if (PredictionContractExecutor.isBigCollateralUnderfunded(block, info, cfg, ctx.store())) {
+                log.warn("prediction event rejected: declared BIG collateral {} is not covered by the burn "
+                        + "plus fee in {}", info.getOfferValue(), block.getHash());
+                return false;
+            }
+        } catch (net.bigtai.exception.VerificationException.MissingDependencyException missing) {
+            throw missing;
+        } catch (RuntimeException unreadableConfig) {
+            log.warn("prediction event rejected: unreadable market config for {}", block.getHash());
+            return false;
+        }
+
         // 2. The action JSON must be readable before confirmation queues the
         //    event's input spend. The executor cannot apply (or refund) an
         //    event whose JSON it cannot parse, so accepting it here would

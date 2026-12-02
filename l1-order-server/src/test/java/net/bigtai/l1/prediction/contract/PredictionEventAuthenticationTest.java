@@ -728,6 +728,44 @@ class PredictionEventAuthenticationTest {
                 .chainlength(10).build()));
     }
 
+    /**
+     * H-A: the mempool rejects a BIG event whose burn does not cover the
+     * declared collateral plus the fee, but a block sent straight over p2p
+     * used to reach settlement, throw there and abort every event in the
+     * beacon. Pre-confirm must apply the same rule before the inputs are spent.
+     */
+    @Test
+    void anUnderfundedBigCollateralEventIsVetoedBeforeSettlement() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("underfunded".getBytes(StandardCharsets.UTF_8));
+        String big = NetworkParameters.BIGT_AI_TOKENID_STRING;
+        ContractEventInfo info = new ContractEventInfo("contract", BigInteger.TEN, big,
+                owner.toAddressString(params), null, null, "{\"action\":\"split\"}");
+        Block event = block(eventTransaction(owner, prevTx, ownerScript, true, info));
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTokenID("contract")).thenReturn(List.of(predictionMarketToken()));
+        when(store.getTokenID("yes-token")).thenReturn(List.of(outcomeToken("yes-token")));
+        when(store.getTokenID("no-token")).thenReturn(List.of(outcomeToken("no-token")));
+        when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList())).thenReturn(List.of());
+        ServiceBase base = mock(ServiceBase.class);
+        when(base.getNetworkParameters()).thenReturn(params);
+        PredictionContractEventHandler handler = new PredictionContractEventHandler();
+
+        // Burns exactly the declared 10: nothing is left for the fee.
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx, BigInteger.TEN, big));
+        assertFalse(handler.checkPreConfirm(SolidityContext.builder().block(event).store(store).base(base)
+                .chainlength(10).build()), "the declared collateral must leave the fee in the burn");
+
+        // Declared 10 plus the fee: admitted.
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong())).thenReturn(prevOut("addr", ownerScript,
+                prevTx, BigInteger.TEN.add(Coin.FEE_DEFAULT.getValue()), big));
+        assertTrue(handler.checkPreConfirm(SolidityContext.builder().block(event).store(store).base(base)
+                .chainlength(10).build()));
+    }
+
     @Test
     void predictionEventBlocksMustContainExactlyOneTransaction() {
         Block block = block(BlockType.BLOCKTYPE_CONTRACT_EVENT, new Transaction(params), new Transaction(params));
