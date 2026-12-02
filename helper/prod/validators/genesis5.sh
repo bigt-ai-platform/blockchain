@@ -181,6 +181,19 @@ build_genesis_csv() { # $1=chain → path
     printf '%s' "$out"
 }
 
+# Genesis validators: the bootstrap set that may author the FIRST beacon on
+# every chain. Written as genesis stake rows and committed to the genesis hash,
+# so the list must be identical on every node of the chain.
+genesis_validators_of() { # $1=chain → "<pubkey>:<amountRaw>,..."
+    local chain="$1" i pub out=""
+    for i in 0 1 2 3 4; do
+        pub="$(sed -n "s/^VALIDATOR_${chain^^}-${i}_PUBKEY=//p" "$VALIDATORS_DIR/pubkeys.env" | head -1)"
+        [ -n "$pub" ] || die "no pubkey for ${chain}-${i} in pubkeys.env"
+        out="${out:+${out},}${pub}:${STAKE_AMOUNT}"
+    done
+    printf '%s' "$out"
+}
+
 require_keystores() { # $1=chain — at rest: keystore + encrypted password only
     local chain="$1" i
     for i in 0 1 2 3 4; do
@@ -198,6 +211,7 @@ run_l0() {
     export POS_VALIDATOR_KEYFILES="$(keyfiles_of l0)"
     export POS_VALIDATOR_KEY_PASSWORD_FILES="$GV_PASS_LIST"
     export GENESIS_CSV="$(build_genesis_csv l0)"
+    export GENESIS_VALIDATORS="$(genesis_validators_of l0)"
     "${ROOT}/helper/prod/prod.sh" "$@"
 }
 
@@ -209,6 +223,7 @@ run_order() {
     export PG_CONTAINERS="$ORDER_PG_CONTAINERS"
     export POS_VALIDATOR_KEYFILES="$(keyfiles_of order)"
     export POS_VALIDATOR_KEY_PASSWORD_FILES="$GV_PASS_LIST"
+    export GENESIS_VALIDATORS="$(genesis_validators_of order)"
     "${ROOT}/helper/prod/prod-order.sh" "$@"
 }
 
@@ -220,6 +235,7 @@ run_social() {
     export PG_CONTAINERS="$SOCIAL_PG_CONTAINERS"
     export POS_VALIDATOR_KEYFILES="$(keyfiles_of social)"
     export POS_VALIDATOR_KEY_PASSWORD_FILES="$GV_PASS_LIST"
+    export GENESIS_VALIDATORS="$(genesis_validators_of social)"
     "${ROOT}/helper/prod/prod-social.sh" "$@"
 }
 

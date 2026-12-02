@@ -231,9 +231,10 @@ completamente independientes para la liquidación.
 
 Las entradas post-cuánticas se firman con ML-DSA-87 (estándar final aprobado
 por NIST). Las entradas EC heredadas siguen siendo válidas y pueden migrarse.
-La cadena entrega solo ML-DSA-87 por defecto y puede armar el backstop
-SLH-DSA-SHA2-256s mediante `-Dnet.bigtai.pq.dualActivationHeight=H` (ver
-`docs/technical.md`):
+ML-DSA-87 es el
+esquema obligatorio. Una firma SLH-DSA-SHA2-256s se verifica siempre que una
+clave o firma la incluya, pero nunca es obligatoria: no existe una altura de
+activación (ver `docs/technical.md`):
 
 | Algoritmo | Estándar | Nivel de Seguridad |
 |-----------|----------|---------------|

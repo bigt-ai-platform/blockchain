@@ -156,6 +156,12 @@ P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 # L1 genesis bootstrap: comma-separated validator pubkeys that each receive a
 # small genesis output so a fresh chain can stake its first validators.
 L1_BOOTSTRAP_PUBKEYS="${L1_BOOTSTRAP_PUBKEYS:-}"
+# Genesis validators: the bootstrap set allowed to author the FIRST beacon.
+# The bootstrap outputs only FUND stake; their STAKE blocks still need a beacon
+# to confirm them, so a fresh SOCIAL chain without this list cannot leave
+# genesis. Part of the genesis hash; identical on every node. The old L0_ name
+# is an alias.
+GENESIS_VALIDATORS="${GENESIS_VALIDATORS:-${L0_GENESIS_VALIDATORS:-}}"
 # Left empty so a value from the live container can win; start_one falls back
 # to 33000000000 when nothing is set (see the L1 genesis bootstrap block).
 L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-}"
@@ -800,6 +806,46 @@ start_one() { # $1=host-index
     else
         log "WARN ${host} (${adv}): no L1 genesis bootstrap configured and no peer advertises one — if the mesh has one, this node will advertise a different genesis hash and every P2P handshake will fail (genesis hash mismatch)"
     fi
+    # ── Genesis validators: part of the GENESIS HASH ─────────────────────
+    # Same rule as prod-order.sh: the bootstrap outputs only fund stake and the
+    # first beacon (authorship) comes from this list. Precedence: explicit env
+    # → this container's live value → a peer's live value.
+    local gv="${GENESIS_VALIDATORS:-}" live_gv peer_gv
+    if [ -z "$gv" ]; then
+        live_gv="$(live_env_value "$host" "$CONTAINER" GENESIS_VALIDATORS)" || true
+        [ -n "$live_gv" ] || live_gv="$(live_env_value "$host" "$CONTAINER" L0_GENESIS_VALIDATORS)" || true
+        if [ -n "$live_gv" ]; then
+            gv="$live_gv"
+            log "${host} (${adv}): inherited GENESIS_VALIDATORS from live container"
+        fi
+    fi
+    if [ -z "$gv" ]; then
+        for pi in "${!HOSTS[@]}"; do
+            [ "$pi" = "$idx" ] && continue
+            ph="${HOSTS[$pi]}"; pc="${SCNames[$pi]}"
+            peer_gv="$(live_env_value "$ph" "$pc" GENESIS_VALIDATORS)" || true
+            [ -n "$peer_gv" ] || peer_gv="$(live_env_value "$ph" "$pc" L0_GENESIS_VALIDATORS)" || true
+            [ -n "$peer_gv" ] || continue
+            gv="$peer_gv"
+            log "${host} (${adv}): inherited GENESIS_VALIDATORS from ${pc} on ${ph} (must match the mesh's genesis hash)"
+            break
+        done
+    fi
+    if [ -n "$gv" ] && [ "${ALLOW_GENESIS_CHANGE:-false}" != "true" ]; then
+        for pi in "${!HOSTS[@]}"; do
+            [ "$pi" = "$idx" ] && continue
+            ph="${HOSTS[$pi]}"; pc="${SCNames[$pi]}"
+            peer_gv="$(live_env_value "$ph" "$pc" GENESIS_VALIDATORS)" || true
+            [ -n "$peer_gv" ] || continue
+            if [ "$peer_gv" != "$gv" ]; then
+                die "${host} (${adv}): GENESIS_VALIDATORS differs from ${pc} on ${ph} — that is a different genesis hash and would cut this node off P2P. Unset the local value to inherit the mesh's list, or set ALLOW_GENESIS_CHANGE=true for a deliberate chain reset."
+            fi
+        done
+    fi
+    local genesis_env="-e GENESIS_VALIDATORS='${gv}'"
+    if [ -z "$gv" ]; then
+        log "WARN ${host} (${adv}): GENESIS_VALIDATORS is empty — a fresh SOCIAL chain cannot author its first beacon without it"
+    fi
     # chainlength scheduling drives the node's consensus loop (updateChain +
     # slot tick: sync, propose, attest) — and the L1 PegInWatcher. Every
     # SOCIAL node needs it, bridge or not: without it a non-bridge validator
@@ -866,6 +912,7 @@ start_one() { # $1=host-index
         "${validator_env}" \
         "${bridge_env}" \
         "${notify_env}" \
+        "${genesis_env}" \
         "${bootstrap_env}" \
         "${keystore_mount}" \
         "${keypass_mount}" \
@@ -1095,6 +1142,13 @@ purge_kafka() { # chain topics only; dai's social.v1 is a different topic and is
 
 cmd_reset() {
     [ "${1:-}" = "--yes" ] || die "reset drops the SOCIAL databases on ${HOSTS[*]} (new genesis) — pass --yes"
+    if [ -z "${GENESIS_VALIDATORS:-}" ]; then
+        GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${SCNames[0]}" GENESIS_VALIDATORS)" || true
+        [ -n "${GENESIS_VALIDATORS:-}" ] \
+            || GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${SCNames[0]}" L0_GENESIS_VALIDATORS)" || true
+    fi
+    [ -n "${GENESIS_VALIDATORS:-}" ] \
+        || die "reset: GENESIS_VALIDATORS is empty — a fresh SOCIAL chain cannot author its first beacon without the bootstrap validator list (<pubkey>:<amountRaw>, identical on every node)"
     capture_live_genesis_bootstrap
     cmd_down
     local i

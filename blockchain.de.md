@@ -237,10 +237,10 @@ die Chains daher nicht vollständig unabhängig.
 ## Post-Quanten-Sicherheit
 
 Post-Quanten-Eingänge werden mit ML-DSA-87 signiert (NIST-zugelassener
-Endstandard). Legacy-EC-Eingänge bleiben gültig und können migriert werden. Die
-Chain liefert standardmäßig nur ML-DSA-87 und kann den SLH-DSA-SHA2-256s-
-Backstop über `-Dnet.bigtai.pq.dualActivationHeight=H` aktivieren (siehe
-`docs/technical.md`):
+Endstandard). Legacy-EC-Eingänge bleiben gültig und können migriert werden. ML-DSA-87 ist das
+verbindliche Verfahren. Eine SLH-DSA-SHA2-256s-Signatur wird geprüft, sobald
+ein Schlüssel oder eine Signatur sie enthält, ist aber nie vorgeschrieben —
+eine Aktivierungshöhe gibt es nicht (siehe `docs/technical.md`):
 
 | Algorithmus | Standard | Sicherheitsstufe |
 |-----------|----------|---------------|

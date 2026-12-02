@@ -48,11 +48,11 @@ done
 
 JVM_ARGS=(-DargLine="-Xmx512m --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED")
 FORK_ARGS=(-Dsurefire.forkCount=1)
-DB_ARGS="-DDB_HOSTNAME=localhost -DB_PORT=$PG_PORT -DB_USERNAME=root -DB_PASSWORD=test1234"
+DB_ARGS="-DDB_HOSTNAME=localhost -DDB_PORT=$PG_PORT -DDB_USERNAME=root -DDB_PASSWORD=test1234"
 
 echo "=== Building modules ==="
 mvn install -DskipTests -q -f "$ROOT/pom.xml" -am \
-  -pl l1-contract-server,l1-order-server,l1-social-server 2>&1 | tail -1
+  -pl l1-contract-server,l1-order-server,l1-social-server,l1-payment-server 2>&1 | tail -1
 echo "=== Modules built ==="
 
 EXIT_CODE=0
@@ -64,6 +64,10 @@ mvn test -pl l1-contract-server -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_A
 echo "=== Running Order tests ==="
 mvn test -pl l1-order-server -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" \
   -Dsurefire.failIfNoSpecifiedTests=false $DB_ARGS -DDB_NAME=info_order || { echo "Order tests FAILED"; EXIT_CODE=1; }
+
+echo "=== Running Payment tests ==="
+mvn test -pl l1-payment-server -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" \
+  -Dsurefire.failIfNoSpecifiedTests=false $DB_ARGS -DDB_NAME=info_payment || { echo "Payment tests FAILED"; EXIT_CODE=1; }
 
 echo "=== Running Social tests ==="
 mvn test -pl l1-social-server -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" \

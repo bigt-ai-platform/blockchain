@@ -8,7 +8,6 @@ package net.bigtai.params;
 
 import com.google.common.collect.ImmutableList;
 
-import net.bigtai.crypto.pq.PQConstants;
 
 /**
  * Parameters for the main production network on which people trade goods and
@@ -35,17 +34,6 @@ public class TestParams extends NetworkParameters {
         permissionDomainname = ImmutableList.of(genesisPub);
         dnsSeeds = new String[] { "enrtree://0000000000000000000000000000000000000000000000000000000000000000@testseeds.bigtangle.org" };
 
-        // PQ governance: ML-DSA-87 only from genesis.  The dual suite
-        // (SLH-DSA-SHA2-256s) activates only after the configured chain length
-        // (-Dnet.bigtai.pq.dualActivationHeight=H); default: never.
-        setPqSuiteActivationHeight(PQConstants.SUITE_ML_DSA_ONLY, 0);
-        long dualActivation = PQConstants.dualActivationHeightFromProperty();
-        if (dualActivation >= 0) {
-            setPqSuiteActivationHeight(PQConstants.SUITE_CAT5_DUAL_1, dualActivation);
-        }
- 
-
- 
     }
     public String[] serverSeeds() {
         return new String[] {

@@ -40,8 +40,7 @@ class ValueRealLeakExitTest {
         fixture = new LeakBondFixture();
         leaked = PQKey.createNew();
         online = PQKey.createNew();
-        PQKey voter = PQKey.createNew();
-        fixture.buildChain(online, List.of(voter, online));
+        fixture.buildChain(online, List.of(leaked, online));
         fixture.deposit(leaked, bond);
         fixture.deposit(online, bond);
         leakedBond = fixture.bondedOutput(leaked.getPubKey(), bond);

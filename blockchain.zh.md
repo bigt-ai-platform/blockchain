@@ -176,7 +176,7 @@ CHAIN_ID=PAYMENT-EU  →  欧洲区域的支付链
 
 ## 后量子安全
 
-后量子输入使用 ML-DSA-87 签名（NIST 批准的最终标准）。遗留 EC 输入仍然有效，可以迁移。链默认仅提供 ML-DSA-87，并可通过 `-Dnet.bigtai.pq.dualActivationHeight=H` 启用 SLH-DSA-SHA2-256s 后备（参见 `docs/technical.md`）：
+后量子输入使用 ML-DSA-87 签名（NIST 批准的最终标准）。遗留 EC 输入仍然有效，可以迁移。ML-DSA-87 是强制方案。只要密钥或签名带有 SLH-DSA-SHA2-256s 签名就会进行验证，但它永远不是必需的（不存在激活高度，参见 `docs/technical.md`）：
 
 | 算法 | 标准 | 安全等级 |
 |-----------|----------|---------------|

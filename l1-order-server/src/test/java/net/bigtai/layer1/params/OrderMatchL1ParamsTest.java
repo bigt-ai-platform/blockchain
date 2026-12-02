@@ -16,6 +16,20 @@ import net.bigtai.server.service.base.ServiceBaseReward;
 
 public class OrderMatchL1ParamsTest {
 
+    /**
+     * D3 (2026-12-02): the fresh ORDER chain has no pre-hardening history, so
+     * the hardened rules (denylist-final payouts, store-error abort, security
+     * claim settlement, prediction beneficiary binding/policy/durable payouts)
+     * bind from block 0. {@code Long.MAX_VALUE} was the inactive sentinel for a
+     * running chain and must never come back here.
+     */
+    @Test
+    public void hardeningBindsFromGenesisOnTheFreshChain() {
+        assertEquals(0L, OrderMatchL1Params.HARDENING_ACTIVATION_CHAINLENGTH);
+        assertTrue(new OrderMatchL1Params().isHardeningActive(0L));
+        assertTrue(new OrderMatchL1TestParams().isHardeningActive(0L));
+    }
+
     @Test
     public void securityBlockTypesAreAllowed() {
         assertTrue(new OrderMatchL1Params().getAllowedBlockTypes()

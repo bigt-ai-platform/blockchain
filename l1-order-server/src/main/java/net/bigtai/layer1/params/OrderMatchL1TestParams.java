@@ -15,9 +15,12 @@ public class OrderMatchL1TestParams extends TestParams {
         super();
         this.chainId = chainId;
         // Test-chain ORDER is disposable: the fixed-width v3 order money format
-        // is enabled from genesis, matching OrderMatchL1Params on the reset
-        // prod-test chain.
+        // AND the defect-hardening rules (D3) are enabled from genesis,
+        // matching OrderMatchL1Params on the reset prod-test chain. A staging
+        // mesh running SERVER_NET=Test must not silently drop the hardened
+        // payout/security/prediction rules the production chain enforces.
         setMoneyFormatChainlength(0L);
+        setHardeningChainlength(0L);
     }
 
     @Override

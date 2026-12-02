@@ -100,35 +100,31 @@ class LeakFinalityDeterminismTest {
      * chain fact is persisted — as the live finality evaluation would — the
      * retry applies the identical amount.
      */
+    /**
+     * 2026-12-02: the seed is the chain's own finalized history, so a fresh
+     * store with NO persisted {@code ckpt_} rows derives the same seed (and the
+     * same leak) as a node that had already persisted the row. The old rule
+     * deferred until a local row appeared, which made the leak depend on this
+     * node's finality bookkeeping.
+     */
     @Test
-    void aFreshStoreDefersThenConvergesOnceTheCheckpointIsPersisted() throws Exception {
+    void aFreshStoreSeedsFromTheAncestryWithoutPersistedCheckpoints() throws Exception {
         ChainStore fresh = buildChain(false);
         CasperService freshCasper = newCasper(fresh, -1);
         freshCasper.applyInactivityLeak(LEAK_EPOCH, fresh.beacon, fresh.proxy());
 
-        for (PQKey key : List.of(v1, v2, v3)) {
-            assertEquals(StakeService.MIN_STAKE, fresh.amount(key),
-                    "no persisted finality: the leak must not run on a guessed delay");
-        }
-        assertNotNull(fresh.pos.get(CasperService.LEAK_SERVICE + "/pending_" + LEAK_EPOCH),
-                "the deferred epoch is recorded for a retry");
-        assertNull(fresh.pos.get(CasperService.LEAK_SERVICE + "/applied_epoch_" + LEAK_EPOCH),
-                "a deferred epoch must never be marked applied");
-
-        // The finality evaluation persists the checkpoint the node already has
-        // on its chain, then the retry applies exactly once.
-        fresh.persistCheckpoint(FINALIZED_EPOCH);
-        freshCasper.retryPendingInactivityLeaks(fresh.proxy());
-
         ChainStore reference = buildChain(true);
         newCasper(reference, FINALIZED_EPOCH).applyInactivityLeak(LEAK_EPOCH, reference.beacon,
                 reference.proxy());
+
         for (PQKey key : List.of(v1, v2, v3)) {
             assertEquals(reference.amount(key), fresh.amount(key),
-                    "after convergence the retried leak equals the boundary-time application");
+                    "the ancestry, not a persisted ckpt row, decides the leak seed");
         }
-        assertNotNull(fresh.pos.get(CasperService.LEAK_SERVICE + "/applied_epoch_" + LEAK_EPOCH));
-        assertNull(fresh.pos.get(CasperService.LEAK_SERVICE + "/pending_" + LEAK_EPOCH));
+        assertNotNull(fresh.pos.get(CasperService.LEAK_SERVICE + "/applied_epoch_" + LEAK_EPOCH),
+                "a chain that proves finality applies without waiting for a local row");
+        assertNull(fresh.pos.get(CasperService.LEAK_SERVICE + "/pending_" + LEAK_EPOCH),
+                "an applied epoch must not also be pending");
     }
 
     @Test
@@ -205,9 +201,12 @@ class LeakFinalityDeterminismTest {
         // Votes for epochs 1..4 target the boundary block of their epoch and
         // name the previous boundary as source; they are all included in the
         // confirming beacon below.
+        // ALL three validators vote: strict finality needs strictly more than
+        // 2/3 of stake, and 2-of-3 is exactly 2/3 (not enough).
         for (long e = 1; e <= FINALIZED_EPOCH; e++) {
             votes.add(vote(v1, e, store.blockAt(e), store.blockAt(e - 1)));
             votes.add(vote(v2, e, store.blockAt(e), store.blockAt(e - 1)));
+            votes.add(vote(v3, e, store.blockAt(e), store.blockAt(e - 1)));
         }
         Block beacon = beacon(prev, 12 * slots, votes);
         store.put(beacon);
@@ -328,6 +327,7 @@ class LeakFinalityDeterminismTest {
                     // value-real leg is a no-op and the weight-only path applies.
                     return new java.util.ArrayList<net.bigtai.core.StakeBond>();
                 case "getActiveStakeDeposits":
+                case "getActiveStakeDepositsOnAncestry":
                     return new ArrayList<>(deposits);
                 case "getStakeDeposit":
                     for (StakeRecord d : deposits) {

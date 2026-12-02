@@ -601,16 +601,16 @@ continuity.
   the `Leak*Test` classes plus `PoSTest.testInactivityLeakRestoresFinality` are
   enabled. See the K3/K7 entry above and the H3 section of
   `plan/l0-consensus-review-2026-12-01.md`.
-- **N2 — strict finality stays off on the 5-validator/2-host topology.** The
-  default mesh puts eu1/eu4 on s1001 and eu2/eu3/eu5 on s2001; losing s1001
-  leaves 3/5 votes, which is below the strict `>2/3` bar. Enabling G1 there
-  would turn a host outage into a finality halt (and withdrawals are bounded by
-  finality). The fresh-reset matrix therefore keeps
-  `L0_CONSENSUS_FIX_STRICT_FINALITY_EPOCH=-1` until the mesh has at least four
-  hosting domains with no host holding more than 1/3 of stake (for example 8
-  equal validators on 4 hosts), or the operator explicitly accepts that a host
-  outage halts finality. `StrictFinalityThresholdIT` documents 3-of-5. See
-  `plan/fresh-reset-l0-order.md §3.1`.
+- **N2/D4 — strict finality is unconditional; the host-outage risk is
+  ACCEPTED (2026-12-02).** The gate is gone, so every chain requires strictly
+  more than 2/3 of votes. The default mesh puts eu1/eu4 on s1001 and
+  eu2/eu3/eu5 on s2001; losing s1001 leaves 3/5 on L0 (2/5 on ORDER), which is
+  below the bar: finality halts — withdrawals stall — but the chain does not
+  fork. The operator accepted that risk for this cut. Revisit after the re-cut:
+  at least four hosting domains with no host holding more than 1/3 of stake
+  (for example 8 equal validators on 4 hosts) removes it.
+  `StrictFinalityThresholdIT` documents 3-of-5. See
+  `plan/fresh-reset-l0-order.md §0, §3.1`.
 - **N1/N3/N4 — deployment and ancestry-derived election fixes.** The P1–P5 height
   gate is now forwarded by `prod.sh` and every compose file (default `-1`), and
   the fresh cut sets it to `0`. Under the height gate the confirm path also runs

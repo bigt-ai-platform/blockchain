@@ -1817,7 +1817,7 @@ public class CasperService {
                 }
                 net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
                         .parseChecked(b.getTransactions().get(0).getData());
-                cursor = ri != null ? ri.getPrevRewardHash() : null;
+                cursor = ri.getPrevRewardHash();
             }
         } catch (Exception e) {
             log.debug("Failed to read embedded attestations below {}", parentBeacon, e);
@@ -2016,31 +2016,58 @@ public class CasperService {
      */
     public static long finalizedEpochAnywhereOnAncestry(Block beacon, BlockStoreInterface store,
             long slotsPerEpoch, long chainEpoch) {
-        AncestryFinalityScan scan = scanAncestryFinality(beacon, store, slotsPerEpoch, chainEpoch);
-        return scan == null ? -1L : scan.highestFinalizedEpoch;
+        return finalityOnAncestry(beacon, store, slotsPerEpoch, chainEpoch).highestFinalizedEpoch;
+    }
+
+    /**
+     * H10 (2026-12-02 review): the ever-finalized answer plus whether the walk
+     * actually covered the ancestry.
+     *
+     * <p>A caller that closes the bootstrap window on "an epoch finalized"
+     * cannot treat "I could not finish the walk" as "nothing finalized": the
+     * walk is capped at {@link #EVER_FINALIZED_MAX_STEPS} and a missing block or
+     * unreadable reward header stops it early, and both used to reopen the
+     * bootstrap window on a mature chain. {@code complete == false} means the
+     * absence of a finalized epoch is unproven, so the window must stay closed.
+     */
+    public static final class AncestryFinality {
+        public final long highestFinalizedEpoch;
+        public final boolean complete;
+
+        public AncestryFinality(long highestFinalizedEpoch, boolean complete) {
+            this.highestFinalizedEpoch = highestFinalizedEpoch;
+            this.complete = complete;
+        }
     }
 
     /** One bounded ancestry pass: embedded votes, epoch boundaries, finalized epoch. */
     private static final class AncestryFinalityScan {
         long highestFinalizedEpoch = -1L;
+        /** False when the walk stopped early (cap, missing block, bad header). */
+        boolean complete = true;
         final Map<String, AttestationData> included = new HashMap<>();
         final Map<Long, Sha256Hash> boundaries = new HashMap<>();
     }
 
-    private static AncestryFinalityScan scanAncestryFinality(Block beacon, BlockStoreInterface store,
+    /**
+     * The ever-finalized scan with an explicit completeness flag. A chain too
+     * young to have a boundary epoch is legitimately empty ({@code complete}),
+     * while a truncated or failed walk is not.
+     */
+    public static AncestryFinality finalityOnAncestry(Block beacon, BlockStoreInterface store,
             long slotsPerEpoch, long chainEpoch) {
         if (beacon == null || store == null || slotsPerEpoch <= 0 || chainEpoch < 1) {
-            return null;
+            return new AncestryFinality(-1L, true);
         }
         try {
             long beaconChainlength = chainlengthOfBlock(beacon, store);
             if (beaconChainlength < 0) {
-                return null;
+                return new AncestryFinality(-1L, false);
             }
             // epochBoundaryHash(epoch) is only definable below the tip position.
             long lastBoundaryEpoch = (beaconChainlength - 1) / slotsPerEpoch;
             if (lastBoundaryEpoch < 1) {
-                return null;
+                return new AncestryFinality(-1L, true); // too young for any finality
             }
             long highestEpoch = Math.min(chainEpoch, lastBoundaryEpoch);
             AncestryFinalityScan scan = new AncestryFinalityScan();
@@ -2048,9 +2075,18 @@ public class CasperService {
             Sha256Hash cursor = beacon.getHash();
             Set<Sha256Hash> visited = new HashSet<>();
             int steps = 0;
-            while (cursor != null && visited.add(cursor) && steps++ < EVER_FINALIZED_MAX_STEPS) {
+            while (cursor != null) {
+                if (!visited.add(cursor)) {
+                    scan.complete = false; // cycle: not a chain ancestry we can trust
+                    break;
+                }
+                if (steps++ >= EVER_FINALIZED_MAX_STEPS) {
+                    scan.complete = false; // cap hit with ancestry still uncovered
+                    break;
+                }
                 Block b = store.get(cursor);
                 if (b == null) {
+                    scan.complete = false; // missing block: absence unproven
                     break;
                 }
                 if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
@@ -2075,9 +2111,14 @@ public class CasperService {
                     ri = new net.bigtai.core.RewardInfo()
                             .parseChecked(b.getTransactions().get(0).getData());
                 } catch (Exception e) {
+                    scan.complete = false; // unreadable header: absence unproven
                     break;
                 }
-                long cl = ri != null ? ri.getChainlength() : -1L;
+                if (ri == null) {
+                    scan.complete = false;
+                    break;
+                }
+                long cl = ri.getChainlength();
                 if (cl >= 0) {
                     // Walking down the reward chain: the first block at or below
                     // an epoch's slot boundary is that epoch's boundary hash.
@@ -2086,10 +2127,10 @@ public class CasperService {
                         nextEpoch--;
                     }
                 }
-                cursor = ri != null ? ri.getPrevRewardHash() : null;
+                cursor = ri.getPrevRewardHash();
             }
             if (scan.included.isEmpty()) {
-                return null;
+                return new AncestryFinality(-1L, scan.complete);
             }
             Map<Long, Set<String>> equivocators = chainEquivocators(scan.included);
             java.util.TreeSet<Long> candidates = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
@@ -2112,14 +2153,14 @@ public class CasperService {
                 if (isEpochFinalized(epoch, source, target, beacon.getHash(), scan.included, equivocators,
                         store)) {
                     scan.highestFinalizedEpoch = epoch;
-                    return scan;
+                    return new AncestryFinality(epoch, scan.complete);
                 }
             }
-            return scan;
+            return new AncestryFinality(scan.highestFinalizedEpoch, scan.complete);
         } catch (Exception e) {
             log.debug("Ancestry-derived ever-finalized scan failed for beacon {}: {}",
                     beacon.getHashAsString(), e.getMessage());
-            return null;
+            return new AncestryFinality(-1L, false); // unreadable: absence unproven
         }
     }
 
@@ -2252,26 +2293,36 @@ public class CasperService {
     }
 
     /**
-     * Bouncing-attack defense: a justified checkpoint may only switch to a
-     * competing (non-descendant) chain during the first
-     * {@link #SAFE_SLOTS_TO_UPDATE_JUSTIFIED} slots of the current epoch; after
-     * that it must descend from the current justified checkpoint (same chain).
+     * Bouncing-attack defense, expressed as a CHAIN fact.
+     *
+     * <p>The previous rule opened the switch window during the first
+     * {@link #SAFE_SLOTS_TO_UPDATE_JUSTIFIED} slots of the current epoch using
+     * {@code System.currentTimeMillis()}, so two nodes with different clocks
+     * (or one whose epoch base drifted) could accept different justified
+     * checkpoints for the same chain position. The decision now depends only on
+     * the two checkpoints and their ancestry:
+     *
+     * <ul>
+     *   <li>advancing justification to a strictly LATER epoch is always allowed
+     *       — that is the normal FFG progress the safe window existed to
+     *       permit; and</li>
+     *   <li>a competing checkpoint in the SAME epoch must descend from the
+     *       current justified checkpoint.</li>
+     * </ul>
+     *
+     * <p>An unresolvable ancestry is a fail-CLOSED answer: accepting a
+     * non-descendant justification because a store read failed would let the
+     * two nodes split on the same votes.
      */
     private boolean canSwitchJustification(Checkpoint target, Checkpoint source, BlockStoreInterface store) {
-        // The safe window uses the EARLIEST plausible wall-clock time (now minus
-        // the bounded skew): a node whose clock is ahead must not think the
-        // window already closed and refuse a switch the rest of the network
-        // allows — fail-safe on the permissive side.
-        long earliestNow = System.currentTimeMillis() - maxClockSkewMs();
-        if (SlotService.currentSlotInEpoch(earliestNow, slotIntervalMs, networkParameters.getSlotsPerEpoch())
-                < safeSlotsToUpdateJustified(networkParameters.getSlotsPerEpoch())) {
-            return true;
+        if (target.epoch > source.epoch) {
+            return true; // advancing to a later epoch
         }
         try {
             return descendsFrom(target.blockHash, source.blockHash, store);
         } catch (Exception e) {
             log.debug("Justification descent check failed: {}", e.getMessage());
-            return true; // fail-open on resolution errors (avoid liveness stall)
+            return false;
         }
     }
 
@@ -2853,13 +2904,24 @@ public class CasperService {
                 startEpoch = epoch - 1;
             } else {
                 // First evaluation after activation: seed from the highest
-                // PERSISTED finalized checkpoint that is on this beacon's
-                // ancestry. A persisted checkpoint is a chain fact, not
-                // node-local tick progress (fourth-review finding 1); the
-                // remaining epochs inside the vote window are re-derived.
-                Checkpoint finalized = highestFinalizedAncestor(epoch - 1, boundaryBeacon, store);
-                Checkpoint justified = highestJustifiedAncestor(epoch - 1, boundaryBeacon, store);
-                long seedEpoch = finalized != null ? finalized.epoch : 0;
+                // FINALIZED epoch of this beacon's own ancestry. The previous
+                // seed read this node's persisted `ckpt_` rows (and the
+                // `randao/fsep` marker as a fallback), which are written by
+                // local finality progress: a node that had counted the
+                // finalizing attestations and one that had not seeded the leak
+                // at different epochs for the same beacon and then applied
+                // different delays. The ancestry scan derives the same answer
+                // from the embedded votes on both nodes.
+                long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+                AncestryFinality ancestryFinality = finalityOnAncestry(boundaryBeacon, store,
+                        slotsPerEpoch, epoch - 1);
+                if (!ancestryFinality.complete) {
+                    // Absence of finality is unproven (capped walk / read
+                    // failure): defer instead of seeding at genesis, which
+                    // would leak the whole history.
+                    return null;
+                }
+                long seedEpoch = Math.max(0L, ancestryFinality.highestFinalizedEpoch);
                 long seedFinalizedEpoch = seedEpoch;
                 // Without an incremental chain-anchored state, only epochs inside
                 // the vote lookback can be re-derived from votes. A store with no
@@ -2872,9 +2934,6 @@ public class CasperService {
                 // peers — the deferral is transient, never a frozen split.
                 if (epoch - seedEpoch > ATTESTATION_LOOKBACK_EPOCHS) {
                     return null;
-                }
-                if (justified != null && justified.epoch > seedEpoch) {
-                    seedEpoch = justified.epoch;
                 }
                 Sha256Hash seedHash = epochBoundaryHash(seedEpoch, boundaryBeacon.getHash(),
                         boundaryChainlength, store);
@@ -2965,118 +3024,6 @@ public class CasperService {
         }
         return new LeakFinality(finalizedEpoch, justified, finalized, target);
     }
-
-    /**
-     * Highest FINALIZED checkpoint at/below {@code maxEpoch} on the beacon's
-     * ancestry, read from the PERSISTED {@code ckpt_} rows.
-     *
-     * <p>Fourth-review finding 1: this used to iterate the in-memory
-     * {@code checkpoints} map, which is advanced by the slot tick. A node whose
-     * tick lagged (or a replaying store with an empty map) therefore seeded the
-     * leak at genesis while a peer seeded at a recent finalized epoch, and the
-     * two derived different delays. The persisted rows are a chain fact: every
-     * node that evaluated finality for that chain holds the same row, so the
-     * seed no longer depends on local tick progress.
-     */
-    private Checkpoint highestFinalizedAncestor(long maxEpoch, Block boundaryBeacon,
-            BlockStoreInterface store) {
-        return highestPersistedCheckpoint(maxEpoch, true, boundaryBeacon, store);
-    }
-
-    /** Highest JUSTIFIED checkpoint at/below {@code maxEpoch} on the beacon's ancestry (persisted). */
-    private Checkpoint highestJustifiedAncestor(long maxEpoch, Block boundaryBeacon,
-            BlockStoreInterface store) {
-        return highestPersistedCheckpoint(maxEpoch, false, boundaryBeacon, store);
-    }
-
-    /**
-     * Highest persisted checkpoint at/below {@code maxEpoch} on the beacon's
-     * ancestry. {@code finalizedOnly} selects the FINALIZED set; otherwise the
-     * JUSTIFIED set (which includes finalized checkpoints, as everywhere else).
-     *
-     * <p>Falls back to the finalized selection anchor ({@code randao/fseed} +
-     * {@code randao/fsep}) when no {@code ckpt_} row exists yet. That anchor is
-     * written by {@link #persistFinalizedSelectionSeed} for every finalized
-     * checkpoint, so it is the same chain fact in a second location.
-     */
-    private Checkpoint highestPersistedCheckpoint(long maxEpoch, boolean finalizedOnly,
-            Block boundaryBeacon, BlockStoreInterface store) {
-        if (store == null) {
-            return null;
-        }
-        Checkpoint best = null;
-        try {
-            for (Map.Entry<String, byte[]> e : store.getPosStateByService("casper").entrySet()) {
-                String key = e.getKey();
-                if (!key.startsWith("ckpt_")) {
-                    continue;
-                }
-                long epoch;
-                try {
-                    epoch = Long.parseLong(key.substring(5));
-                } catch (NumberFormatException ignore) {
-                    continue;
-                }
-                if (epoch > maxEpoch) {
-                    continue;
-                }
-                String[] parts = new String(e.getValue(), StandardCharsets.UTF_8).split(",");
-                if (parts.length < 3) {
-                    continue;
-                }
-                boolean justified = Boolean.parseBoolean(parts[1]);
-                boolean finalized = Boolean.parseBoolean(parts[2]);
-                if (finalizedOnly ? !finalized : (!justified && !finalized)) {
-                    continue;
-                }
-                Sha256Hash hash;
-                try {
-                    hash = Sha256Hash.wrap(Utils.HEX.decode(parts[0]));
-                } catch (Exception ignore) {
-                    continue;
-                }
-                if (epoch != 0 && !onBoundaryAncestry(boundaryBeacon, hash, store)) {
-                    continue;
-                }
-                if (best == null || epoch > best.epoch) {
-                    best = new Checkpoint(hash, epoch);
-                }
-            }
-            if (best == null && finalizedOnly) {
-                best = persistedFinalizedSelectionAnchor(maxEpoch, boundaryBeacon, store);
-            }
-        } catch (Exception e) {
-            log.debug("Persisted checkpoint seed read failed at epoch {}: {}", maxEpoch, e.getMessage());
-        }
-        return best;
-    }
-
-    /** The finalized selection anchor as a checkpoint, when it is at/below {@code maxEpoch}. */
-    private Checkpoint persistedFinalizedSelectionAnchor(long maxEpoch, Block boundaryBeacon,
-            BlockStoreInterface store) {
-        try {
-            byte[] epochRaw = store.getPosState("randao", RandaoService.FINALIZED_SELECTION_EPOCH_KEY);
-            byte[] seedRaw = store.getPosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY);
-            if (epochRaw == null || seedRaw == null || seedRaw.length == 0) {
-                return null;
-            }
-            long epoch = Long.parseLong(new String(epochRaw, StandardCharsets.UTF_8).trim());
-            if (epoch < 0 || epoch > maxEpoch) {
-                return null;
-            }
-            Sha256Hash hash = new Sha256Hash(seedRaw);
-            if (epoch != 0 && !onBoundaryAncestry(boundaryBeacon, hash, store)) {
-                return null;
-            }
-            Checkpoint cp = new Checkpoint(hash, epoch);
-            cp.justified = true;
-            cp.finalized = true;
-            return cp;
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
 
     private boolean onBoundaryAncestry(Block boundaryBeacon, Sha256Hash hash, BlockStoreInterface store) {
         if (hash == null) {
@@ -3207,7 +3154,7 @@ public class CasperService {
                 }
                 net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
                         .parseChecked(b.getTransactions().get(0).getData());
-                cursor = ri != null ? ri.getPrevRewardHash() : null;
+                cursor = ri.getPrevRewardHash();
             }
         } catch (Exception e) {
             log.debug("Failed to collect anchored attestations from {}", tipHash, e);
@@ -4307,7 +4254,7 @@ public class CasperService {
                 }
                 net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
                         .parseChecked(b.getTransactions().get(0).getData());
-                cursor = ri != null ? ri.getPrevRewardHash() : null;
+                cursor = ri.getPrevRewardHash();
             }
         } catch (Exception e) {
             log.debug("Failed to collect included attestations", e);

@@ -77,6 +77,85 @@ public class GenesisValidatorSeedsTest {
         assertTrue(GenesisValidatorSeeds.parse("  ").isEmpty());
     }
 
+    /**
+     * D1 (2026-12-02): the bootstrap rule is chain-neutral. ORDER/SOCIAL need
+     * it exactly like L0 — the L1 genesis bootstrap only funds stake, and the
+     * STAKE blocks it funds still need a first beacon to confirm them.
+     */
+    @Test
+    public void everyChainMustHaveGenesisValidatorsOnAFreshStore() throws Exception {
+        assertThrows(net.bigtai.exception.BlockStoreException.class,
+                () -> GenesisValidatorSeeds.requireSeedsForChain(
+                        "ordermatch", "Mainnet", List.of(), List.of()),
+                "a fresh ORDER chain without a seed cannot author its first beacon");
+        assertThrows(net.bigtai.exception.BlockStoreException.class,
+                () -> GenesisValidatorSeeds.requireSeedsForChain(
+                        "SOCIAL", "Mainnet", List.of(), List.of()));
+        assertThrows(net.bigtai.exception.BlockStoreException.class,
+                () -> GenesisValidatorSeeds.requireSeedsForChain(
+                        "L0", "Mainnet", List.of(), List.of()));
+        // Configured seeds, or an already-staked chain, are accepted.
+        GenesisValidatorSeeds.requireSeedsForChain("ordermatch", "Mainnet",
+                GenesisValidatorSeeds.parse(PUB_A + ":100"), List.of());
+        GenesisValidatorSeeds.requireSeedsForChain("ordermatch", "Mainnet",
+                List.of(), List.of("existing-row"));
+    }
+
+    /**
+     * The Test network is a real deployment (prodsim, staging), so it is
+     * enforced too. Only the Maven test configuration may opt out, and the
+     * opt-out never applies to a non-Test network.
+     */
+    @Test
+    public void everyNetworkIsEnforcedUnlessTheMavenTestHarnessOptsOut() throws Exception {
+        String previous = System.getProperty(GenesisValidatorSeeds.OPTIONAL_PROPERTY);
+        try {
+            System.setProperty(GenesisValidatorSeeds.OPTIONAL_PROPERTY, "false");
+            assertThrows(net.bigtai.exception.BlockStoreException.class,
+                    () -> GenesisValidatorSeeds.requireForFreshChain(
+                            net.bigtai.params.TestParams.get(), List.of()),
+                    "a fresh Test-net store is a real mesh and must configure validators");
+            assertThrows(net.bigtai.exception.BlockStoreException.class,
+                    () -> GenesisValidatorSeeds.requireForFreshChain(
+                            new net.bigtai.layer0.params.Layer0Params(), List.of()));
+
+            System.setProperty(GenesisValidatorSeeds.OPTIONAL_PROPERTY, "true");
+            GenesisValidatorSeeds.requireForFreshChain(net.bigtai.params.TestParams.get(), List.of());
+            GenesisValidatorSeeds.requireForFreshChain(new net.bigtai.layer0.params.Layer0Params(), List.of());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(GenesisValidatorSeeds.OPTIONAL_PROPERTY);
+            } else {
+                System.setProperty(GenesisValidatorSeeds.OPTIONAL_PROPERTY, previous);
+            }
+        }
+    }
+
+    @Test
+    public void legacyNameResolvesToTheSameList() {
+        String previousNew = System.getProperty(GenesisValidatorSeeds.PROPERTY);
+        String previousLegacy = System.getProperty(GenesisValidatorSeeds.LEGACY_PROPERTY);
+        try {
+            System.setProperty(GenesisValidatorSeeds.PROPERTY, PUB_A + ":100");
+            String current = GenesisValidatorSeeds.configuredDigest();
+            System.clearProperty(GenesisValidatorSeeds.PROPERTY);
+            System.setProperty(GenesisValidatorSeeds.LEGACY_PROPERTY, PUB_A + ":100");
+            assertEquals(current, GenesisValidatorSeeds.configuredDigest(),
+                    "L0_GENESIS_VALIDATORS must keep working as an alias");
+        } finally {
+            restore(GenesisValidatorSeeds.PROPERTY, previousNew);
+            restore(GenesisValidatorSeeds.LEGACY_PROPERTY, previousLegacy);
+        }
+    }
+
+    private static void restore(String name, String value) {
+        if (value == null) {
+            System.clearProperty(name);
+        } else {
+            System.setProperty(name, value);
+        }
+    }
+
     @Test
     public void digestIsOrderIndependentAndChangesWithTheSet() {
         List<GenesisValidatorSeeds.Seed> a =

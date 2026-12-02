@@ -166,18 +166,18 @@ public class PQKey implements Key {
     public byte[] getSLHDSAPrivateKey() { return slhDsaPrivateKey; }
 
     public SignatureBundle sign(Sha256Hash input) {
-        // Follow the same suite governance as verification: while the dual
-        // suite is inactive (net.bigtai.pq.dualActivationHeight unset),
-        // ML-DSA-only signatures are produced and accepted; SLH-DSA adds
-        // ~2 ms verify + ~8 KB per input for no protocol benefit pre-activation.
-        return sign(input, PQScriptUtils.slhDsaRequiredForTx());
+        // ML-DSA-87 is the mandatory scheme (the dual-suite activation height
+        // was removed: it was a node-local JVM input). A caller that wants the
+        // SLH-DSA backstop can still ask for it explicitly; verification always
+        // checks an SLH-DSA signature that is present.
+        return sign(input, false);
     }
 
     /**
      * Sign a hash with ML-DSA-87 always, and additionally with SLH-DSA-SHA2-256s
      * when {@code includeSlhDsa} is true and this key holds an SLH-DSA private key.
-     * Transactions should keep the default (all algorithms the key holds); the
-     * proposer path passes {@code false} while the dual suite is inactive.
+     * The default is ML-DSA only; the SLH-DSA entry is optional (a backstop),
+     * not a second mandatory scheme with its own activation height.
      */
     public SignatureBundle sign(Sha256Hash input, boolean includeSlhDsa) {
         if (mlDsaPrivateKey == null)

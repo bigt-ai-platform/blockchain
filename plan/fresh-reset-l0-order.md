@@ -12,6 +12,29 @@ re-cutting L0 and the `ordermatch` ORDER chain from genesis so the gated
 consensus fixes can ship **active at epoch 0** instead of behind default-off
 epoch gates. `AGENTS.md` §"Activation policy" permits this.
 
+## 0. Decisions of 2026-12-02 (D1–D7)
+
+All seven were confirmed by the operator. This table is the authoritative
+decision record; where a later section still describes the old gate matrix or
+the old "deferred" state, this table wins.
+
+| # | Decision | Decision | Code status |
+|---|---|---|---|
+| D1 | First validator set on every PoS chain | `GENESIS_VALIDATORS` is chain-neutral (`L0_GENESIS_VALIDATORS` stays an alias); a fresh PoS store with no seed and no stake refuses to start, on every network including `Test` | **implemented** — `GenesisValidators` (core), `GenesisValidatorSeeds` (servercore), `DatabaseFullBlockStoreBase.createNewStore`; `prod.sh`, `prod-order.sh`, `prod-social.sh`, prodsim compose pass it through; launchers never set the test-only opt-out |
+| D2 | Validator list in the genesis hash | Yes: the digest of the list is a coinbase input datum, so two different lists are two different genesis hashes and the P2P handshake refuses the mismatch | **implemented** — `GenesisValidators.configuredDigest()` is committed by `UtilGeneseBlock.buildGenesis` when the list is non-empty (an unset list keeps the historical hash) |
+| D3 | ORDER hardening from genesis | On from block 0 on the fresh ORDER chain | **implemented** — `OrderMatchL1Params.HARDENING_ACTIVATION_CHAINLENGTH = 0` |
+| D4 | Strict finality vs host layout | Documented **accepted risk** for this cut: losing a host halts finality (L0 3/5, ORDER 2/5) without forking; revisit after the re-cut | **decided**; the drill on the real topology is still required before production genesis (see §3.1, §10) |
+| D5 | ORDER carry-over | **Keep it on** (`ORDER_RESET_CARRYOVER=1`): the reset replays the pre-reset ORDER BIG ledger. Only sound while L0 is not also reset; the treasury owns that statement | **decided**; no code change (the default already implements it) |
+| D6 | What "all chains" covers | Full reset tooling for L0, ORDER and SOCIAL; start-from-genesis harness only for PAYMENT and contract/EVM | **partial** — ORDER/SOCIAL reset exist; the L0 `prod.sh reset` and the combined harness are still open (§6, §10) |
+| D7 | Node-local inputs in shared consensus rules | Fix them as part of the re-cut | **implemented** — justification wall clock and fail-open, the H10 ever-finalized cap/read failure, the fork-choice length-lead escape and the dead legacy branch are fixed; the leak seed comes from `finalityOnAncestry`; the PQ dual-suite height was removed (§10) |
+
+Consequences that change earlier text below:
+
+- the old activation gates no longer exist (the superseded note above);
+- strict finality and the inactivity leak are **unconditional** in code, so
+  §3's "keep G1/G4 at -1" describes the removed gates, not the shipped rules;
+- `L0_GENESIS_VALIDATORS` is an alias, not the primary name.
+
 Related: `helper/prod/reset.md` (L0 runbook), `helper/prod/reset-order.md`
 (ORDER runbook), `plan/l0-consensus-review-2026-11-29.md` (gate matrix),
 `plan/l0-consensus-redesign.md`.
@@ -24,9 +47,9 @@ Open decisions:
 | N1 height gate (`L0_CONSENSUS_FIX_ACTIVATION_HEIGHT`) | **decided** — add the missing pass-through, default `-1`; fresh chain sets `0` (§3) |
 | N2 strict finality vs the 2-host layout | **decided** — G1 stays `-1` on the fresh cut too until no host holds >1/3 of stake (§3.1) |
 | N3/N4 bootstrap/empty-snapshot election | **decided** — both are a function of the beacon's ancestry (not the local tip or `fsep`); ship active under G2/G5 on the fresh cut (§3.2) |
-| L0 reset tooling (`prod.sh reset` gone) | **deferred** — plan separately (§6) |
+| L0 reset tooling (`prod.sh reset` gone) | **decided 2026-12-02** — restore `prod.sh reset --yes` (D6); implementation tracked in §6 |
 | G4 inactivity leak (weight-only vs bonded value) | **decided** — keep `-1`; `bug.md` blocks prod enablement until a value-real leak exists (§5) |
-| ORDER carry-over on/off | **deferred** — decide before the cut (§4) |
+| ORDER carry-over on/off | **decided 2026-12-02 (D5)** — keep `ORDER_RESET_CARRYOVER=1`; only sound while L0 is not reset |
 
 ## 1. Why a reset unlocks the gates
 
@@ -502,3 +525,83 @@ There is no rollback after a genesis change: the old chain state is gone unless
 the pre-reset DB and Kafka data were backed up. Treat the cut as one-way and
 keep the pre-reset snapshots only for forensics, not for restart — replaying
 them against the new image would advertise a different genesis.
+
+## 10. Implementation status of the 2026-12-02 plan
+
+Landed in this cut (code + tests):
+
+- **D1** chain-neutral `GENESIS_VALIDATORS` (legacy `L0_GENESIS_VALIDATORS` alias),
+  fail-fast on a fresh store with no seed and no stake on every network, and
+  the launcher pass-through (`prod.sh`, `prod-order.sh`, `prod-social.sh`,
+  prodsim compose, `genesis5.sh` per-chain lists).
+- **D2** the validator-list digest is a genesis coinbase datum, so two lists are
+  two genesis hashes. Covered by `GenesisValidatorGenesisHashTest`.
+- **D3** ORDER hardening from block 0 (`OrderMatchL1ParamsTest`).
+- **D7, partial**: justification no longer reads the wall clock and fails closed
+  on ancestry errors; the H10 ever-finalized walk reports whether it covered the
+  ancestry and the bootstrap window stays closed when it did not; the
+  fork-choice length lead may only decide a pass in which the current branch
+  holds no majority; the leak seed is the ancestry's finalized epoch (no
+  `ckpt_`/`fsep` read in that path); `StakeService.stateTransitionActiveEpoch`
+  and its dead fallback branch are gone.
+- **D5** the ORDER default stays `ORDER_RESET_CARRYOVER=1`; `genesis5.sh`
+  exports the per-chain list and `prod.sh reset --yes` exists.
+- **Fulltest harness** (`helper/fulltest`): three committed validator
+  identities (`validator-{0,1,2}.env`) and the shared bootstrap list
+  (`validators.env`) load through `env_file`; the node PostgreSQL publishes
+  55432 instead of colliding with a host 5432; the host suite runs in its own
+  `layer0_selftest` database with the node list stripped from the JVM; a trap
+  tears the mesh down on failure. `testall.sh` now completes end to end.
+
+Still open (do not claim these are done):
+
+1. ~~PQ dual-suite height (D7).~~ **Done (2026-12-02): removed.** It was
+   deleted rather than promoted to a network parameter:
+   `net.bigtai.pq.dualActivationHeight`, `PQConstants.dualActivationHeightFromProperty()`,
+   `PQScriptUtils.slhDsaRequiredForTx()` and the `NetworkParameters`
+   suite-activation map are gone. The policy is fixed: ML-DSA-87 mandatory;
+   SLH-DSA verified when present, never required. `PQSignaturePolicyTest`
+   pins it, including a guard that setting the removed property has no effect.
+2. ~~ORDER genesis integration test.~~ **Done.** `OrderGenesisBootstrapDbTest`
+   runs two real PostgreSQL stores through the production seeder, verifies the
+   first beacon signed by the seed, confirms the STAKE through
+   `PosTransitionService.applyConfirmed`, asserts the boundary snapshot and
+   derives finality >= 1 from the embedded votes on both stores. It also pins
+   the seedless-startup refusal and the two-lists/two-hashes property.
+3. **`helper/prodsim/genesis-all.sh`** (Phase 7) and the real-host drill (D4,
+   acceptance item 10).
+4. **Phase 4 red/green coverage.** The H10 cap/read-failure and leak-seed
+   changes have dedicated tests; the justification (no wall clock, fail closed)
+   and fork-choice (length lead under the majority rule) changes are covered by
+   the existing suites but do not yet have a purpose-built "red without the fix"
+   test. Add those before claiming Phase 4 complete.
+5. **Phase 5 disabled-test sweep.** `ConsensusPhase0HarnessIT` C2 is rewritten
+   for the ancestry seed and enabled; C3 stays `@Disabled` with a written
+   reason (the harness never finalizes, so the bootstrap path legitimately
+   remains the authentication path). `TokenL1Test` is a Spring-context test
+   whose only observed failures were the concurrent-run peer-port collision
+   (`BindException`); it passes in the serial full verify. Only C3 remains
+   disabled in servercore/layer0/order, with its reason.
+
+### Verification of this cut (2026-12-02)
+
+- `mvn -DskipTests package` — SUCCESS (all modules).
+- `mvn -B clean verify` — SUCCESS on all ten modules (core, servercore, bridge,
+  evm, layer0-server, l1-order-server, l1-contract-server, l1-payment-server,
+  l1-social-server). servercore 506 tests (baseline 494); ORDER 189 tests;
+  core 476 tests; layer0 Spring ITs green (one pre-existing
+  `BridgeServiceTest` readiness flake passed on rerun).
+- `bash helper/check-layer-deps.sh` — OK; no `net.bigtai.l1.*` import in
+  servercore/layer0 main.
+- PQ dual-suite height removal: `PQSignaturePolicyTest` (6 tests) green,
+  including the guard that setting the removed property changes nothing.
+- `OrderGenesisBootstrapDbTest` — green (two real stores: seed → first beacon →
+  STAKE confirmed → snapshot → finalized >= 1; seedless start refused; two
+  lists → two genesis hashes).
+- `bash -n` on every changed script — OK.
+- `helper/testall.sh` — green end to end: layer guard, core, servercore 506
+  tests, then the Docker L0 network suite (3 nodes + 3 postgres + Kafka) on the
+  committed validator identities.
+- Still open: the prodsim combined harness and the real-host drill (D4/D6),
+  and a purpose-built red/green test for the justification and fork-choice
+  changes. These are the only items from the plan that are not executed here.

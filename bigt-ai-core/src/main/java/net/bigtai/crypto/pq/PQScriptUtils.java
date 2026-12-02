@@ -105,17 +105,6 @@ public final class PQScriptUtils {
     /* ── Verification ──────────────────────────────────────────────────── */
 
     /**
-     * True when transaction-level signatures must carry SLH-DSA in addition to
-     * ML-DSA-87.  Follows the same governance as the proposer path: the dual
-     * suite is required only once {@value PQConstants#DUAL_ACTIVATION_PROPERTY}
-     * activates it; by default (unset) the chain runs the ML-DSA-only phase and
-     * dual keys are verified with whatever signatures they actually carry.
-     */
-    public static boolean slhDsaRequiredForTx() {
-        return PQConstants.dualActivationHeightFromProperty() >= 0;
-    }
-
-    /**
      * Verify a PQ signature against a pubkey.
      *
      * <p>Applies TX-level domain separator for replay protection, then
@@ -127,7 +116,7 @@ public final class PQScriptUtils {
      * @return true iff ML-DSA verifies and SLH-DSA is satisfied per suite policy
      */
     public static boolean verifyPQ(byte[] prefixedPubkey, byte[] sigBytes, Sha256Hash baseSighash) {
-        return verifyPQ(prefixedPubkey, sigBytes, baseSighash, slhDsaRequiredForTx());
+        return verifyPQ(prefixedPubkey, sigBytes, baseSighash, false);
     }
 
     /**
@@ -140,7 +129,8 @@ public final class PQScriptUtils {
      * are memoized — repeat verification of the same input (mempool pass, then
      * block solidity pass) is a cache hit instead of a second ~2 ms verify.
      *
-     * @param requireSlhDsa true iff the dual suite is active for tx signatures
+     * @param requireSlhDsa true only for callers that deliberately make the
+     *                      SLH-DSA backstop mandatory; the default path passes false
      * @return true iff the required signatures verify
      */
     public static boolean verifyPQ(byte[] prefixedPubkey, byte[] sigBytes, Sha256Hash baseSighash,
@@ -190,9 +180,9 @@ public final class PQScriptUtils {
             if (!p.verify(PQConstants.ALG_ML_DSA_87, mlKey.publicKey(), mlMsg, mlSig.signature()))
                 return false;
 
-            // SLH-DSA-SHA2-256s (required iff the dual suite is active and the
-            // key bundle has an SLH-DSA entry).  A present signature is always
-            // checked, so providing a bad one never passes in any phase.
+            // SLH-DSA-SHA2-256s (optional: verified whenever the key carries it
+            // and the signature is present). A present signature is always
+            // checked, so providing a bad one never passes.
             KeyBundle.Entry slhKey = keyBundle.getEntry(PQConstants.ALG_SLH_DSA_SHA2_256S);
             if (slhKey != null) {
                 SignatureBundle.Entry slhSig = sigBundle.getEntry(PQConstants.ALG_SLH_DSA_SHA2_256S);
@@ -214,16 +204,16 @@ public final class PQScriptUtils {
     /**
      * Verify a block proposer's PQ signatures (suite-gated).
      *
-     * <p>ML-DSA-87 is always required.  When {@code requireSlhDsa} is true
-     * (dual suite active at the block height), the proposer must also carry and
-     * verify an SLH-DSA-SHA2-256s signature — ML-DSA-only proposer keys are
-     * rejected (no downgrade).  When false (ML-DSA-only phase), an SLH-DSA
-     * signature is only checked if actually present on both sides.
+     * <p>ML-DSA-87 is always required. An SLH-DSA-SHA2-256s signature is
+     * checked whenever it is present on both sides. {@code requireSlhDsa} is an
+     * explicit opt-in for callers that want the backstop to be mandatory; the
+     * block proposer path and the default transaction path pass false (the
+     * height-based activation was removed on 2026-12-02).
      *
      * @param keyBundle the proposer's public key bundle
      * @param sigBundle the proposer's signature bundle
      * @param signingHash block hash without proposer sig fields (breaks circular dependency)
-     * @param requireSlhDsa true iff SUITE_CAT5_DUAL_1 is active at the block height
+     * @param requireSlhDsa true to make the SLH-DSA backstop mandatory
      * @return true iff the required signatures verify
      */
     public static boolean verifyProposerSignature(KeyBundle keyBundle, SignatureBundle sigBundle, byte[] signingHash,

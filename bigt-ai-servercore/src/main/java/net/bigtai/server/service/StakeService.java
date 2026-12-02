@@ -1020,14 +1020,10 @@ public class StakeService {
      * node's tip, so the answer is identical on every node.
      */
     public boolean stateTransitionActive(Block block, BlockStoreInterface store) {
-        return stateTransitionActiveEpoch(block, store, networkParameters.getSlotsPerEpoch());
-    }
-
-    /** Static form for callers that already hold the network parameters. */
-    public static boolean stateTransitionActiveEpoch(Block block, BlockStoreInterface store, long slotsPerEpoch) {
-        // The bond-set/confirm-time model applies at every epoch. Evaluating the
-        // epoch keeps the call chain honest for callers that log it.
-        evaluationEpoch(block, store, slotsPerEpoch);
+        // The bond-set/confirm-time model applies at every epoch (the 2026-11
+        // gates were removed when L0/ORDER were re-cut from genesis). Evaluating
+        // the epoch keeps the call chain honest for callers that log it.
+        evaluationEpoch(block, store, networkParameters.getSlotsPerEpoch());
         return true;
     }
 
@@ -1597,16 +1593,8 @@ public class StakeService {
      */
     public static byte[] expectedProposerPubkeyForEvidence(Block container, long slot, BlockStoreInterface store,
             long slotsPerEpoch) {
-        // The gate is decided by the CONTAINER's chain position (chain epochs),
-        // never by the evidence slot: slots are wall-clock derived and live in a
-        // different numeric domain from the activation epoch.
-        if (!stateTransitionActiveEpoch(container, store, slotsPerEpoch)) {
-            try {
-                return expectedProposerPubkey(slot, store, slotsPerEpoch);
-            } catch (Exception e) {
-                return null;
-            }
-        }
+        // The snapshot is required unconditionally: the state-transition model
+        // applies at every epoch, so there is no legacy live-set fallback left.
         long epoch = slotsPerEpoch > 0 ? slot / slotsPerEpoch : -1;
         try {
             List<StakeRecord> validators = evidenceSnapshot(container, epoch, slot, store, slotsPerEpoch);

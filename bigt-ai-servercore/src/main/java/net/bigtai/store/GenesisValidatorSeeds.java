@@ -16,37 +16,85 @@ import net.bigtai.exception.BlockStoreException;
  * Production genesis-validator seeds (2026-11-30 review, finding 1).
  *
  * <p>
- * A fresh L0 chain has an empty stake table at genesis, so the very first
- * BEACON has no elected proposer. The first BEACON is also what confirms the
- * first STAKE blocks, so a chain that starts from zero cannot bootstrap itself:
- * every beacon signature is rejected and no STAKE block is ever confirmed. The
- * previous test-only workaround ({@code RewardService.ensureTestProposer}) has
- * no production equivalent.
+ * A fresh proof-of-stake chain — L0 or an L1 — has an empty stake table at
+ * genesis, so the very first BEACON has no elected proposer. The first BEACON
+ * is also what confirms the first STAKE blocks, so a chain that starts from
+ * zero cannot bootstrap itself: every beacon signature is rejected and no STAKE
+ * block is ever confirmed. An L1 genesis bootstrap (see
+ * {@code UtilGeneseBlock.L1_BOOTSTRAP_PUB_PROPERTY}) only funds stake outputs;
+ * it does not make anyone a validator, because the resulting STAKE blocks still
+ * need a beacon to confirm them. The previous test-only workaround
+ * ({@code RewardService.ensureTestProposer}) has no production equivalent.
  *
  * <p>
  * This class is the production mechanism. A configured, identical list of
  * validators is written as genesis stake records (a row with no STAKE block)
  * when the database is created. They are the only identities allowed to author
  * the bootstrap beacons under G5; once the first STAKE blocks confirm, the
- * normal ancestry-derived active set takes over. Because the list is
- * configuration and not a block, every node that receives the same value
- * authenticates the same bootstrap beacons.
+ * normal ancestry-derived active set takes over.
+ *
+ * <p>
+ * Since the 2026-12-02 re-cut the list is CHAIN-NEUTRAL and part of the genesis
+ * hash ({@link net.bigtai.core.GenesisValidators}): every PoS chain needs it,
+ * two different lists derive two different genesis hashes, and a fresh store
+ * with no list and no stake refuses to start. A running chain that created its
+ * genesis before this change and does not configure the list keeps its
+ * historical genesis hash (the digest datum is only added when the list is
+ * non-empty).
  *
  * <p>
  * Format: comma-separated {@code <pubkeyHex>:<amountRaw>} entries. The amount is
- * the bonded BIG value in the smallest unit. An unset/empty value disables the
- * mechanism entirely, so a running chain that does not configure it is
- * byte-identical to today.
+ * the bonded BIG value in the smallest unit.
  */
 public final class GenesisValidatorSeeds {
 
-	/** System property carrying the seed list. */
-	public static final String PROPERTY = "l0.genesis.validators";
+	/**
+	 * Chain-neutral system property carrying the seed list. It applies to every
+	 * proof-of-stake chain (L0, ORDER, SOCIAL, ...), because every one of them
+	 * needs a bootstrap validator set to author its first beacon. The canonical
+	 * definition lives in {@link net.bigtai.core.GenesisValidators}, which also
+	 * commits the list's digest into the genesis hash.
+	 */
+	public static final String PROPERTY = net.bigtai.core.GenesisValidators.PROPERTY;
 
-	/** Environment variable equivalent of {@link #PROPERTY}. */
-	public static final String ENV = "L0_GENESIS_VALIDATORS";
+	/** Chain-neutral environment variable equivalent of {@link #PROPERTY}. */
+	public static final String ENV = net.bigtai.core.GenesisValidators.ENV;
+
+	/** Pre-rename property, still honoured so an un-updated host keeps its list. */
+	public static final String LEGACY_PROPERTY = net.bigtai.core.GenesisValidators.LEGACY_PROPERTY;
+
+	/** Pre-rename environment variable, still honoured. */
+	public static final String LEGACY_ENV = net.bigtai.core.GenesisValidators.LEGACY_ENV;
+
+	/**
+	 * Test-only opt-out from the genesis-validator requirement.
+	 *
+	 * <p>Unit and integration tests create thousands of fresh stores with no
+	 * stake table and do not run a beacon duty. Production deployments are real
+	 * meshes and must still configure the list: the flag is only set by the
+	 * Maven test configuration, never by a launcher or a container image. The
+	 * tests that assert the guard set it to {@code false} explicitly.
+	 */
+	public static final String OPTIONAL_PROPERTY = "genesis.validators.optional";
+
+	/** Environment equivalent of {@link #OPTIONAL_PROPERTY}. */
+	public static final String OPTIONAL_ENV = "GENESIS_VALIDATORS_OPTIONAL";
 
 	private GenesisValidatorSeeds() {
+	}
+
+	/** The raw configured list (see {@link net.bigtai.core.GenesisValidators}). */
+	public static String configuredRaw() {
+		return net.bigtai.core.GenesisValidators.configuredRaw();
+	}
+
+	/** True when this process is allowed to start a fresh store without seeds. */
+	static boolean testOptOut() {
+		String raw = System.getProperty(OPTIONAL_PROPERTY);
+		if (raw == null || raw.trim().isEmpty()) {
+			raw = System.getenv(OPTIONAL_ENV);
+		}
+		return raw != null && Boolean.parseBoolean(raw.trim());
 	}
 
 	/** One configured genesis validator. */
@@ -62,11 +110,7 @@ public final class GenesisValidatorSeeds {
 
 	/** The configured seeds, or an empty list when the mechanism is disabled. */
 	public static List<Seed> configured() {
-		String raw = System.getProperty(PROPERTY);
-		if (raw == null || raw.trim().isEmpty()) {
-			raw = System.getenv(ENV);
-		}
-		return parse(raw);
+		return parse(configuredRaw());
 	}
 
 	/**
@@ -103,36 +147,8 @@ public final class GenesisValidatorSeeds {
 	 */
 	public static List<Seed> parse(String raw) {
 		List<Seed> seeds = new ArrayList<>();
-		if (raw == null || raw.trim().isEmpty()) {
-			return seeds;
-		}
-		java.util.Set<String> seen = new java.util.HashSet<>();
-		for (String entry : raw.split(",")) {
-			if (entry == null || entry.trim().isEmpty()) {
-				continue;
-			}
-			String[] parts = entry.trim().split(":");
-			if (parts.length != 2) {
-				throw new IllegalArgumentException(
-						"malformed genesis validator entry (expected <pubkey>:<amountRaw>): " + entry);
-			}
-			try {
-				byte[] pubkey = Utils.HEX.decode(parts[0].trim());
-				BigInteger amount = new BigInteger(parts[1].trim());
-				if (pubkey.length == 0 || amount.signum() <= 0) {
-					throw new IllegalArgumentException(
-							"genesis validator entry needs a non-empty key and positive amount: " + entry);
-				}
-				String keyHex = Utils.HEX.encode(pubkey);
-				if (!seen.add(keyHex)) {
-					throw new IllegalArgumentException("duplicate genesis validator pubkey: " + keyHex);
-				}
-				seeds.add(new Seed(pubkey, amount));
-			} catch (IllegalArgumentException e) {
-				throw e;
-			} catch (RuntimeException e) {
-				throw new IllegalArgumentException("malformed genesis validator entry: " + entry, e);
-			}
+		for (net.bigtai.core.GenesisValidators.Entry entry : net.bigtai.core.GenesisValidators.parse(raw)) {
+			seeds.add(new Seed(entry.pubkey, entry.amount));
 		}
 		return seeds;
 	}
@@ -143,19 +159,13 @@ public final class GenesisValidatorSeeds {
 
 	/** Deterministic digest of a configured seed set (sorted by pubkey). */
 	public static String digest(List<Seed> seeds) {
-		List<Seed> sorted = new ArrayList<>(seeds);
-		sorted.sort(java.util.Comparator.comparing(s -> Utils.HEX.encode(s.pubkey)));
-		StringBuilder sb = new StringBuilder();
-		for (Seed seed : sorted) {
-			sb.append(Utils.HEX.encode(seed.pubkey)).append(':').append(seed.amount).append(';');
+		List<net.bigtai.core.GenesisValidators.Entry> entries = new ArrayList<>();
+		if (seeds != null) {
+			for (Seed seed : seeds) {
+				entries.add(new net.bigtai.core.GenesisValidators.Entry(seed.pubkey, seed.amount));
+			}
 		}
-		try {
-			byte[] d = MessageDigest.getInstance("SHA-256")
-					.digest(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-			return Utils.HEX.encode(d);
-		} catch (Exception e) {
-			throw new IllegalStateException("SHA-256 unavailable", e);
-		}
+		return net.bigtai.core.GenesisValidators.digest(entries);
 	}
 
 	/** The digest of the configuration visible to this process. */
@@ -235,37 +245,58 @@ public final class GenesisValidatorSeeds {
 	}
 
 	/**
-	 * Fail-fast configuration check for a fresh L0 store: with the bootstrap
-	 * election unconditional, a chain that starts with no configured seed and no
-	 * stake rows has no elected proposer for its first beacon and can never leave
-	 * genesis. L1 chains bootstrap from their genesis outputs, and unit-test
-	 * stores ({@code Test} net) are exempt so they can start from an empty stake
-	 * table.
+	 * Fail-fast configuration check for a fresh proof-of-stake store: with the
+	 * bootstrap election unconditional, a chain that starts with no configured
+	 * seed and no stake rows has no elected proposer for its first beacon and can
+	 * never leave genesis. This applies to L0 AND every L1: an L1 genesis
+	 * bootstrap funds stake outputs, but the STAKE blocks it funds still need a
+	 * beacon to confirm them, and that beacon needs a genesis validator.
+	 *
+	 * <p>Every network is enforced, including {@code Test}: prodsim and staging
+	 * are real meshes. Only the Maven test configuration sets
+	 * {@value #OPTIONAL_PROPERTY}; a launcher or image must not.
 	 */
-	public static void requireForFreshL0(net.bigtai.params.NetworkParameters params,
+	public static void requireForFreshChain(net.bigtai.params.NetworkParameters params,
 			java.util.Collection<?> existingStakeRows) throws BlockStoreException {
 		if (params == null) {
 			return;
 		}
-		requireSeedsForL0(params.getChainId(), params.getId(), configured(), existingStakeRows);
+		if (testOptOut()) {
+			return; // Maven test configuration only; a launcher/image never sets this
+		}
+		requireSeedsForChain(params.getChainId(), params.getId(), configured(), existingStakeRows);
 	}
 
-	/** Seam for {@link #requireForFreshL0} so the rule can be tested directly. */
-	public static void requireSeedsForL0(String chainId, String netId, List<Seed> seeds,
+	/** Pre-rename entry point; still enforced on L0 and now on every chain. */
+	public static void requireForFreshL0(net.bigtai.params.NetworkParameters params,
 			java.util.Collection<?> existingStakeRows) throws BlockStoreException {
-		if (!"L0".equals(chainId)
-				|| net.bigtai.params.NetworkParameters.ID_UNITTESTNET.equals(netId)) {
-			return;
-		}
+		requireForFreshChain(params, existingStakeRows);
+	}
+
+	/**
+	 * Seam for {@link #requireForFreshChain} so the rule can be tested directly.
+	 * It does not consult the {@code Test}-net opt-out: callers have already
+	 * decided whether to enforce.
+	 */
+	public static void requireSeedsForChain(String chainId, String netId, List<Seed> seeds,
+			java.util.Collection<?> existingStakeRows) throws BlockStoreException {
 		if (seeds != null && !seeds.isEmpty()) {
 			return;
 		}
 		if (existingStakeRows != null && !existingStakeRows.isEmpty()) {
 			return;
 		}
-		throw new BlockStoreException("L0 genesis validators are not configured: "
+		throw new BlockStoreException("chain " + chainId + " has no genesis validators: "
 				+ PROPERTY + "/" + ENV
-				+ " is empty and the chain has no stake rows; set the same genesis validator list on every node");
+				+ " is empty and the chain has no stake rows. A fresh proof-of-stake chain cannot"
+				+ " author its first beacon without a bootstrap validator set; set the same"
+				+ " <pubkey>:<amountRaw> list on every node");
+	}
+
+	/** Pre-rename seam, kept for callers that still use the L0-only name. */
+	public static void requireSeedsForL0(String chainId, String netId, List<Seed> seeds,
+			java.util.Collection<?> existingStakeRows) throws BlockStoreException {
+		requireSeedsForChain(chainId, netId, seeds, existingStakeRows);
 	}
 
 	/** True when this store has never confirmed a block beyond genesis. */

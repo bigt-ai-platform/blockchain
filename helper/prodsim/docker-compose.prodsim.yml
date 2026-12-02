@@ -46,9 +46,10 @@ x-common-server: &common-server
     # node derives the same funded genesis and stake blocks apply cross-node.
     # The /fundAddresses faucet has been removed.
     BIGT_AI_GENESIS_CSV: /genesis/GenesisOutput.csv
-    # Production genesis-validator seeds (finding 1). Same list on every node;
-    # empty keeps the legacy seedless start.
-    L0_GENESIS_VALIDATORS: "${L0_GENESIS_VALIDATORS:-}"
+    # Genesis-validator seeds (finding 1), chain-neutral since the 2026-12-02
+    # re-cut. Same list on every node; empty is refused at startup because a
+    # fresh PoS chain cannot author its first beacon without it.
+    GENESIS_VALIDATORS: "${GENESIS_VALIDATORS:-}"
 
 services:
 

@@ -175,6 +175,47 @@ class BootstrapWindowPredicateTest {
         assertEquals(a, b, "local fsep / shared snapshot rows must not decide the beacon's verdict");
     }
 
+    /**
+     * 2026-12-02: the ever-finalized walk is capped and stops on a missing
+     * block. "No finalized epoch in the part I could read" must NOT reopen the
+     * bootstrap window: past the cap the absence is unproven and any active key
+     * could otherwise propose.
+     */
+    @Test
+    void anIncompleteAncestryWalkKeepsTheBootstrapWindowClosed() throws Exception {
+        NetworkParameters params = TestParams.get();
+        long spe = params.getSlotsPerEpoch();
+        ServiceBaseCheck check = new ServiceBaseCheck(mock(ServerConfiguration.class), params, null, null);
+
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block b1 = beacon(genesis, spe, spe, 1);
+        Block b2 = beacon(b1, 2 * spe, 2 * spe, 2);
+        // b2's parent (b1) is missing: the walk from b2 cannot reach genesis.
+        Map<Sha256Hash, Block> ancestry = new HashMap<>();
+        ancestry.put(genesis.getHash(), genesis);
+        ancestry.put(b2.getHash(), b2);
+        AncestryStore node = new AncestryStore(params, ancestry, new HashMap<>(), new byte[0], new byte[0],
+                PQKey.createNew().getPubKey());
+
+        assertFalse(check.bootstrapWindow(node.proxy(), 2L, 3 * spe, b2),
+                "an incomplete ancestry walk must keep the bootstrap window closed");
+    }
+
+    @Test
+    void anUnreadableEverFinalizedScanIsReportedAsIncomplete() throws Exception {
+        NetworkParameters params = TestParams.get();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getRewardChainLength(org.mockito.ArgumentMatchers.any())).thenReturn(1000L);
+        when(store.get(org.mockito.ArgumentMatchers.any())).thenReturn(null);
+        Block tip = UtilGeneseBlock.createGenesis(params);
+
+        CasperService.AncestryFinality result = CasperService.finalityOnAncestry(tip, store,
+                params.getSlotsPerEpoch(), 5L);
+
+        assertEquals(-1L, result.highestFinalizedEpoch);
+        assertFalse(result.complete, "a read failure must not report 'never finalized'");
+    }
+
     private Block beacon(Block parent, long slot, long chainlength, int discriminator) throws Exception {
         return beacon(parent, slot, chainlength, discriminator, java.util.Collections.emptyList());
     }

@@ -227,6 +227,15 @@ public class UtilGeneseBlock {
 	    final ScriptBuilder inputBuilder = new ScriptBuilder();
 	    inputBuilder.data(params.getChainId().getBytes(StandardCharsets.UTF_8));
 	    inputBuilder.data(params.genesisTag().getBytes(StandardCharsets.UTF_8));
+	    // The bootstrap validator list is consensus input, not local config: two
+	    // nodes that configure different lists must derive different genesis
+	    // hashes and be refused at the P2P handshake instead of forking at the
+	    // first beacon. Unset lists add nothing, so a chain that never used the
+	    // mechanism keeps its historical genesis hash.
+	    String validatorDigest = GenesisValidators.configuredDigest();
+	    if (!validatorDigest.isEmpty()) {
+	        inputBuilder.data(("validators:" + validatorDigest).getBytes(StandardCharsets.UTF_8));
+	    }
 	    coinbase.addInput(  TransactionInput.fromScriptBytes(params, coinbase, inputBuilder.build().getProgram())); 
 	    RewardInfo rewardInfo = new RewardInfo(Sha256Hash.ZERO_HASH,
 	            new HashSet<>(), 0L);

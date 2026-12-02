@@ -337,12 +337,11 @@ SLH-DSA-SHA2-256s), verified per input. Measured cost per verify:
 At 4 cores the parallel ceiling was **~545 tx/s from crypto alone**, before
 any DB or network work.
 
-**Fix** (`PQScriptUtils.verifyPQ`): suite-gated verification mirroring the
-existing proposer-sig pattern — ML-DSA always required; a provided SLH-DSA
-signature is always validated; a *missing* one only fails once the dual suite
-is activated via `net.bigtai.pq.dualActivationHeight`. `PQKey.sign(input)`
-follows the same governance, so default keys sign ML-only (~8 KB smaller per
-input). Explicit `sign(input, true)` still produces dual signatures.
+**Fix** (`PQScriptUtils.verifyPQ`): ML-DSA is always required; a provided
+SLH-DSA signature is always validated; a *missing* one is tolerated. The
+dual-suite activation height was removed (2026-12-02), so this is a constant
+policy rather than configuration. `PQKey.sign(input)` signs ML-only (~8 KB
+smaller per input); explicit `sign(input, true)` adds the backstop.
 
 ### 2. Every transaction verified twice, no cache (fixed)
 
@@ -622,8 +621,7 @@ Relevant tunables: `-Dbench.tx` / `-Dbench.clients` / `-Dbench.batch` /
 `-Dserver.maxTxBytes` (single-transaction admission cap; default 1 MiB),
 `-Dpos.slotIntervalMs` / `-Dpos.warmupSlots` (cadence; warmup default 0),
 `server.mempoolMaxTx` (admission cap), `-Ddb.pool.mainMaxSize` /
-`-Ddb.pool.posMaxSize` (connection pools), `net.bigtai.pq.dualActivationHeight`
-(re-enables mandatory SLH-DSA).
+`-Ddb.pool.posMaxSize` (connection pools).
 
 ## Future direction: server-side token assembly
 

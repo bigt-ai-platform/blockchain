@@ -383,6 +383,12 @@ P2P_MAX_PEERS="${P2P_MAX_PEERS:-64}"
 # L1 genesis bootstrap: comma-separated validator pubkeys that each receive a
 # small genesis output so a fresh chain can stake its first validators.
 L1_BOOTSTRAP_PUBKEYS="${L1_BOOTSTRAP_PUBKEYS:-}"
+# Genesis validators: the bootstrap set that may author the FIRST beacon. The
+# bootstrap outputs above only FUND stake; the resulting STAKE blocks still
+# need a beacon to confirm them, so a fresh ORDER chain without this list can
+# never leave genesis. It is part of the genesis hash (UtilGeneseBlock), so
+# every node must use the identical list. The old L0_ name is an alias.
+GENESIS_VALIDATORS="${GENESIS_VALIDATORS:-${L0_GENESIS_VALIDATORS:-}}"
 # P7 (token creation) is unconditional since the genesis re-cut.
 # Left empty so a value from the live container can win; start_one falls back
 # to 33000000000 when nothing is set (see the L1 genesis bootstrap block).
@@ -1075,6 +1081,51 @@ start_one() { # $1=host-index
             log "WARN ${host} (${adv}): no L1 genesis bootstrap configured and no peer advertises one — if the mesh has one, this node will advertise a different genesis hash and every P2P handshake will fail (genesis hash mismatch)"
         fi
     fi
+    # ── Genesis validators: part of the GENESIS HASH ─────────────────────
+    # The bootstrap outputs above only FUND stake. The first beacon that can
+    # confirm those STAKE blocks is authored by this list, so a fresh chain
+    # without it cannot leave genesis at all. Precedence: explicit env → this
+    # container's live value → a peer's live value.
+    local gv="${GENESIS_VALIDATORS:-}" live_gv pi ph pc peer_gv
+    if [ -z "$gv" ]; then
+        live_gv="$(live_env_value "$host" "$cname" GENESIS_VALIDATORS)" || true
+        if [ -z "$live_gv" ]; then
+            live_gv="$(live_env_value "$host" "$cname" L0_GENESIS_VALIDATORS)" || true
+        fi
+        if [ -n "$live_gv" ]; then
+            gv="$live_gv"
+            log "${host} (${adv}): inherited GENESIS_VALIDATORS from live container"
+        fi
+    fi
+    if [ -z "$gv" ]; then
+        for pi in "${!HOSTS[@]}"; do
+            [ "$pi" = "$idx" ] && continue
+            ph="${HOSTS[$pi]}"; pc="${CNAMES[$pi]}"
+            peer_gv="$(live_env_value "$ph" "$pc" GENESIS_VALIDATORS)" || true
+            [ -n "$peer_gv" ] || peer_gv="$(live_env_value "$ph" "$pc" L0_GENESIS_VALIDATORS)" || true
+            [ -n "$peer_gv" ] || continue
+            gv="$peer_gv"
+            log "${host} (${adv}): inherited GENESIS_VALIDATORS from ${pc} on ${ph} (must match the mesh's genesis hash)"
+            break
+        done
+    fi
+    if [ -n "$gv" ] && [ "${ALLOW_GENESIS_CHANGE:-false}" != "true" ]; then
+        for pi in "${!HOSTS[@]}"; do
+            [ "$pi" = "$idx" ] && continue
+            ph="${HOSTS[$pi]}"; pc="${CNAMES[$pi]}"
+            peer_gv="$(live_env_value "$ph" "$pc" GENESIS_VALIDATORS)" || true
+            [ -n "$peer_gv" ] || continue
+            if [ "$peer_gv" != "$gv" ]; then
+                die "${host} (${adv}): GENESIS_VALIDATORS differs from ${pc} on ${ph} — that is a different genesis hash and would cut this node off P2P. Unset the local value to inherit the mesh's list, or set ALLOW_GENESIS_CHANGE=true for a deliberate chain reset."
+            fi
+        done
+    fi
+    local genesis_env="-e GENESIS_VALIDATORS='${gv}'"
+    if [ -n "$gv" ]; then
+        log "${host} (${adv}): genesis validators configured (${#gv} bytes of <pubkey>:<amountRaw> config; part of the genesis hash)"
+    else
+        log "WARN ${host} (${adv}): GENESIS_VALIDATORS is empty — a fresh ORDER chain cannot author its first beacon without it"
+    fi
     local chainl_args=""
     if [ -n "$vault_pub" ]; then
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
@@ -1142,6 +1193,7 @@ start_one() { # $1=host-index
         "${validator_env}" \
         "${bridge_env}" \
         "${notify_env}" \
+        "${genesis_env}" \
         "${bootstrap_env}" \
         "${carry_env}" \
         "${skip_env}" \
@@ -2087,6 +2139,19 @@ cmd_reset() {
     # containers (and any group/password the operator relied on) are gone.
     require_image_tag
     require_apikey_gate strict
+    # The fresh chain cannot author its first beacon without a bootstrap
+    # validator set, and the list is part of the genesis hash. Inherit the
+    # running mesh's value when the operator did not export one (a reset keeps
+    # the chain's validator set unless deliberately changed), then refuse to
+    # drop the databases without it: the app would fail at startup instead, on
+    # every node, after the old chain is already gone.
+    if [ -z "${GENESIS_VALIDATORS:-}" ]; then
+        GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" GENESIS_VALIDATORS)" || true
+        [ -n "${GENESIS_VALIDATORS:-}" ] \
+            || GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" L0_GENESIS_VALIDATORS)" || true
+    fi
+    [ -n "${GENESIS_VALIDATORS:-}" ] \
+        || die "reset: GENESIS_VALIDATORS is empty — a fresh ORDER chain cannot author its first beacon without the bootstrap validator list (<pubkey>:<amountRaw>, identical on every node)"
     # Snapshot the BIG ledger BEFORE anything destructive: a reset that cannot
     # prove what BIG existed must not silently destroy it.
     if ! snapshot_big 0; then

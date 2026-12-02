@@ -230,9 +230,9 @@ anchor and finality, so the chains are not fully independent for settlement.
 ## Post-Quantum Security
 
 Post-quantum-owned transaction inputs are signed with ML-DSA-87 (NIST-approved
-final standard). Legacy EC inputs remain valid and can be migrated. The chain
-ships ML-DSA-87 only and can arm the SLH-DSA-SHA2-256s backstop at a configured
-chain height via `-Dnet.bigtai.pq.dualActivationHeight=H` (see
+final standard). Legacy EC inputs remain valid and can be migrated. ML-DSA-87 is the mandatory scheme. An
+SLH-DSA-SHA2-256s signature is verified whenever a key or signature carries
+one, but it is never required — there is no activation height (see
 `docs/technical.md`):
 
 | Algorithm                    | Standard | Security Level |

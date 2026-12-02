@@ -222,32 +222,30 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     }
 
     /**
-     * Phase-1 acceptance test for C2 (see plan/l0-consensus-redesign.md §5).
+     * Phase-1 acceptance test for C2 (see plan/l0-consensus-redesign.md §5),
+     * rewritten for the ancestry seed (H11).
      *
-     * <p>The proposer seed must be a function of the beacon's own ancestry, so
-     * rewriting this node's local finality rows may not change it. Today
-     * {@code RandaoService.selectionMixForSlot} returns exactly those rows, so
-     * the assertion fails: two honest nodes with different finalized tips elect
-     * different proposers for the same slot.
-     *
-     * <p>Disabled rather than deleted: removing {@code @Disabled} is the
-     * definition of done for the C2 phase.
+     * <p>The legacy {@code selectionMixForSlot} accessor read the local
+     * {@code randao/fseed} row; the consensus path (proposer and verifier) uses
+     * {@link RandaoService#seedForAncestry}. The property still holds for the
+     * path that matters: rewriting this node's local finality rows must not
+     * change the seed for a slot on the beacon's own ancestry.
      */
     @Test
-    @Disabled("C2 (phase 1): the seed is still the node-local randao/fseed")
     public void proposerSeedIsIndependentOfLocalFinality() throws Exception {
         activateValidators(3);
-        buildConfirmedChain(CHAIN_LENGTH);
+        List<Block> chain = buildConfirmedChain(CHAIN_LENGTH);
+        Block tip = chain.get(chain.size() - 1);
 
         long slot = 2L * networkParameters.getSlotsPerEpoch() + 5;
         store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
                 Sha256Hash.of("node-A-finalized".getBytes()).getBytes());
-        byte[] onNodeA = RandaoService.selectionMixForSlot(slot,
+        byte[] onNodeA = RandaoService.seedForAncestry(tip, slot,
                 networkParameters.getSlotsPerEpoch(), store);
 
         store.savePosState("randao", RandaoService.FINALIZED_SELECTION_SEED_KEY,
                 Sha256Hash.of("node-B-finalized".getBytes()).getBytes());
-        byte[] onNodeB = RandaoService.selectionMixForSlot(slot,
+        byte[] onNodeB = RandaoService.seedForAncestry(tip, slot,
                 networkParameters.getSlotsPerEpoch(), store);
 
         assertEquals(hex(onNodeA), hex(onNodeB),
@@ -1209,12 +1207,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         assertEquals(parentChainlength, StakeService.chainPositionOf(stake, store),
                 "the gate position is the parent beacon's reward chainlength");
 
-        long slots = networkParameters.getSlotsPerEpoch();
-        try {
-            assertTrue(StakeService.stateTransitionActiveEpoch(stake, store, slots),
-                    "the state-transition model is unconditional");
-        } finally {
-        }
     }
 
     /** A chain-shaped STAKE block carrying one bonded BIG output (no fee input). */

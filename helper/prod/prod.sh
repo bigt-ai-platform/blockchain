@@ -44,6 +44,10 @@
 #   prod.sh status    per-host container + API + HTTPS state
 #   prod.sh logs [N]  tail node logs (default 50 lines)
 #   prod.sh down      stop + remove L0 containers (postgres/data kept)
+#   prod.sh reset --yes  FRESH GENESIS (one-way): drop every L0 database,
+#                     purge the L0 Kafka topics (resets consumer offsets),
+#                     refuse a stale staged genesis CSV, then redeploy the
+#                     same pinned image. Requires GENESIS_VALIDATORS.
 #   prod.sh up-one IDX  restart ONE node (ensure pg/db, pull image, verify
 #                     API; secrets unset locally are reused from the live
 #                     container) — rolling-upgrade step used by upgrade.sh
@@ -157,7 +161,10 @@ L0_IMAGE="${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}"
 # <pubkeyHex>:<amountRaw> list, identical on every node. EMPTY = disabled, so a
 # running chain that does not configure it is unchanged. The reset deploy must
 # set it (see plan/fresh-reset-l0-order.md §3) before the first start.
-L0_GENESIS_VALIDATORS="${L0_GENESIS_VALIDATORS:-}"
+# Chain-neutral since the 2026-12-02 re-cut: every PoS chain (L0, ORDER,
+# SOCIAL) needs the list, and it is part of the genesis hash. The old
+# L0_GENESIS_VALIDATORS name is still accepted as an alias.
+GENESIS_VALIDATORS="${GENESIS_VALIDATORS:-${L0_GENESIS_VALIDATORS:-}}"
 CONTAINER="${CONTAINER:-l0-server}"
 L0_CONTAINERS="${L0_CONTAINERS:-l0-server,l0-server,l0-server-1,l0-server-1,l0-server-2}"
 # Per-host kafka consumer group suffix (optional CSV parallel to L0_HOSTS).
@@ -965,7 +972,7 @@ start_one() { # $1=host-index
         "-e DB_PASSWORD='${db_pass}'" \
         "-e POS_WEAKSUBJECTIVITYCHECKPOINT='${wsc}'" \
         "-e HEALTHCHECK_PORT=${port}" \
-        "-e L0_GENESIS_VALIDATORS='${L0_GENESIS_VALIDATORS}'" \
+        "-e GENESIS_VALIDATORS='${GENESIS_VALIDATORS}'" \
         "-e JAVA_OPTS='${L0_JAVA_OPTS}'" \
         "${bridge_env}" \
         "${notify_env}" \
@@ -1302,6 +1309,70 @@ cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
     wait_api "${HOSTS[$idx]}" "${ADVS[$idx]}" "${APORTS[$idx]}" "${CNAMES[$idx]}"
 }
 
+# ── reset: fresh L0 genesis (D6, 2026-12-02) ────────────────────────────
+# One-way: drops every node's L0 database, purges the L0 Kafka topics (which
+# also resets consumer offsets), refuses a stale staged genesis CSV, and
+# redeploys the SAME pinned image. The chain state is gone afterwards; see
+# reset.md for the pre-flight and the post-reset re-staking.
+cmd_reset() {
+    local yes=false i host pgc dbn ans=""
+    [ "${1:-}" = "--yes" ] && yes=true
+    if [ "$yes" = false ]; then
+        if [ ! -t 0 ]; then
+            die "reset drops every L0 database and purges the L0 Kafka topics (new genesis) — pass --yes to confirm non-interactively"
+        fi
+        printf 'Drop the L0 databases on %s, purge L0 topics and redeploy? [y/N] ' "${HOSTS[*]}" >&2
+        read -r ans
+        case "$ans" in
+            y | Y | yes) ;;
+            *) log "reset aborted"; return 0 ;;
+        esac
+    fi
+    require_image_tag
+    # A fresh PoS chain cannot author its first beacon without the bootstrap
+    # list, and the list is part of the genesis hash. Inherit the running
+    # mesh's value when the operator did not export one, then refuse to drop
+    # anything without it: the app would fail at startup on every node after
+    # the old chain is already gone.
+    if [ -z "${GENESIS_VALIDATORS:-}" ]; then
+        GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" GENESIS_VALIDATORS)" || true
+        [ -n "${GENESIS_VALIDATORS:-}" ] \
+            || GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" L0_GENESIS_VALIDATORS)" || true
+    fi
+    [ -n "${GENESIS_VALIDATORS:-}" ] \
+        || die "reset: GENESIS_VALIDATORS is empty — a fresh L0 chain cannot author its first beacon without the bootstrap validator list (<pubkey>:<amountRaw>, identical on every node)"
+    # A stale staged distribution is the classic reset mistake: GENESIS_CSV is
+    # empty, but /data/l0-genesis.csv still holds the PREVIOUS distribution and
+    # start_one mounts it. Refuse unless the operator deliberately keeps it.
+    if [ "${ALLOW_STALE_GENESIS:-false}" != "true" ] && [ -z "${GENESIS_CSV:-}" ]; then
+        for i in "${!HOSTS[@]}"; do
+            host="${HOSTS[$i]}"
+            if remote "$host" "test -s '${L0_GENESIS_REMOTE}'" >/dev/null 2>&1; then
+                die "reset: ${host} still has a staged ${L0_GENESIS_REMOTE} but GENESIS_CSV is empty — that file would become the new genesis. Remove it on every host, or set ALLOW_STALE_GENESIS=true to keep it deliberately"
+            fi
+        done
+    fi
+    cmd_down
+    for i in "${!HOSTS[@]}"; do
+        host="${HOSTS[$i]}"
+        dbn="${DBNS[$i]}"
+        pgc="$(pg_container_of "$i")"
+        [ -n "$pgc" ] || die "${host}: no postgres container found — cannot drop ${dbn}"
+        log "${host}: dropping database ${dbn} in ${pgc} (shared server — DB only)"
+        remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -c 'DROP DATABASE IF EXISTS ${dbn} WITH (FORCE);'" \
+            || die "${host}: cannot drop database ${dbn}"
+    done
+    if [ "${RUN_KAFKA:-true}" = "true" ]; then
+        local kafka_helper
+        kafka_helper="$(cd "$(dirname "$0")" && pwd)/kafka/prod-kafka.sh"
+        [ -x "$kafka_helper" ] || die "Kafka purge helper not found: ${kafka_helper} — refusing reset (pre-reset blocks would replay)"
+        KAFKA_CHAINS=L0 "$kafka_helper" purge \
+            || die "Kafka purge failed — refusing reset"
+    fi
+    log "databases reset and L0 topics purged; redeploying ${L0_IMAGE}:${IMAGE_TAG}"
+    cmd_up
+}
+
 usage() { awk 'NR>=2 && /^set -euo pipefail/{exit} NR>=2' "$0" | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
@@ -1310,6 +1381,7 @@ case "${1:-}" in
     logs) shift; cmd_logs "$@" ;;
     down) shift; cmd_down "$@" ;;
     up-one) shift; cmd_up_one "$@" ;;
+    reset) shift; cmd_reset "$@" ;;
     key) shift; cmd_deploy_key "$@" ;;
     nodes) shift; cmd_nodes "$@" ;;
     *) usage; exit 1 ;;

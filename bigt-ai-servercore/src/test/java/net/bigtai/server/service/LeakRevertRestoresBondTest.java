@@ -36,7 +36,7 @@ class LeakRevertRestoresBondTest {
     void setUp() throws Exception {
         fixture = new LeakBondFixture();
         validator = PQKey.createNew();
-        fixture.buildChain(null, List.of());
+        fixture.buildChain(null, List.of(validator));
         fixture.deposit(validator, bond);
         original = fixture.bondedOutput(validator.getPubKey(), bond);
         casper = LeakBondFixture.casper(fixture.params);

@@ -39,7 +39,6 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 
 import net.bigtai.crypto.pq.KeyBundle;
-import net.bigtai.crypto.pq.PQConstants;
 import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.crypto.pq.SignatureBundle;
 
@@ -604,10 +603,10 @@ public class Block extends Message {
 			KeyBundle keys = KeyBundle.deserialize(proposerKeyBundle);
 			SignatureBundle sigs = SignatureBundle.deserialize(proposerSignatureBundle);
 			byte[] signingHash = computeProposerSigningHash();
-			// Dual suite (ML-DSA + SLH-DSA) is required only once it is active
-			// at this block height; below that the chain is ML-DSA-87 only.
-			boolean requireSlhDsa = params.isPqSuiteActive(PQConstants.SUITE_CAT5_DUAL_1, height);
-			return PQScriptUtils.verifyProposerSignature(keys, sigs, signingHash, requireSlhDsa);
+			// ML-DSA-87 is always required; an SLH-DSA signature is checked when
+			// the bundle carries one, but it is never required. The height-based
+			// dual-suite activation was removed (2026-12-02).
+			return PQScriptUtils.verifyProposerSignature(keys, sigs, signingHash, false);
 		} catch (Exception e) {
 			log.warn("Block proposer verification failed: {}", e.getMessage());
 			return false;

@@ -13,13 +13,15 @@ public class OrderMatchL1Params extends MainNetParams {
      * settlement, prediction beneficiary binding/policy/durable payouts).
      *
      * <p>Consensus rule: every validator must run a build with the same value.
-     * It MUST be set to a beacon chainlength above the confirmed tip at the
-     * agreed rollout point before this release is tagged; {@link Long#MAX_VALUE}
-     * keeps the hardened rules inactive, so an unset value can never change a
-     * historical or mixed-version result. Below the height each site computes
-     * the original (pre-hardening) result.</p>
+     * D3 (2026-12-02): the ORDER chain is re-cut from genesis, so the hardened
+     * rules bind from block 0 — there is no pre-hardening history to replay and
+     * no mixed-version window to protect. {@link Long#MAX_VALUE} was the old
+     * "inactive" sentinel for a running chain; it must not be used on a fresh
+     * chain or the denylist-final payout, store-error abort, security-claim
+     * settlement and prediction binding/policy/durable-payout rules stay off
+     * while {@code plan/fresh-reset-l0-order.md} §3 says they are on.</p>
      */
-    public static final long HARDENING_ACTIVATION_CHAINLENGTH = Long.MAX_VALUE;
+    public static final long HARDENING_ACTIVATION_CHAINLENGTH = 0L;
 
     /**
      * Chainlength from which the fixed-width order money format (v3

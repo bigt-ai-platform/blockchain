@@ -905,10 +905,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					// snapshot, never from the node's live validator set. A missing
 					// snapshot DEFERS (retryable) — rejecting would make the verdict
 					// depend on whether this node has frozen that epoch yet.
-					if (net.bigtai.server.service.StakeService.stateTransitionActiveEpoch(block, store,
-							networkParameters.getSlotsPerEpoch())
-							&& !net.bigtai.server.service.StakeService.hasEvidenceSnapshot(block, sd1.getSlot(), store,
-									networkParameters.getSlotsPerEpoch())) {
+					if (!net.bigtai.server.service.StakeService.hasEvidenceSnapshot(block, sd1.getSlot(), store,
+							networkParameters.getSlotsPerEpoch())) {
 						return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
 					}
 					byte[] proposer = net.bigtai.server.service.StakeService
@@ -1622,6 +1620,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		try {
 			Block anchor = net.bigtai.server.service.SlotService.storedAncestryAnchor(block, store);
 			if (anchor == null) {
+				// Not a read failure: the beacon itself (or its parent) is not
+				// resolvable yet. Keep the window open so the bootstrap path can
+				// authenticate the first beacon; finality is proven later.
 				return false;
 			}
 			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
@@ -1632,10 +1633,20 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (recent > 0) {
 				return true;
 			}
-			return net.bigtai.server.service.CasperService.finalizedEpochAnywhereOnAncestry(anchor, store,
-					slotsPerEpoch, chainEpoch) > 0;
+			// 2026-12-02: the extended walk is capped and can stop early on a
+			// missing block. "No finalized epoch in the part I read" is NOT
+			// "the chain never finalized": treat an incomplete scan as closed,
+			// or a mature chain whose walk is truncated reopens the bootstrap
+			// window and any active key could propose.
+			net.bigtai.server.service.CasperService.AncestryFinality all =
+					net.bigtai.server.service.CasperService.finalityOnAncestry(anchor, store,
+							slotsPerEpoch, chainEpoch);
+			if (all.highestFinalizedEpoch > 0) {
+				return true;
+			}
+			return !all.complete;
 		} catch (Exception e) {
-			return false;
+			return true; // fail closed: an unreadable chain state must not open membership
 		}
 	}
 

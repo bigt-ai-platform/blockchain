@@ -579,6 +579,24 @@ EOF
         make_node_env "$i"
     done
     fi
+    # Genesis validators (D1, 2026-12-02): every fresh PoS node needs the SAME
+    # bootstrap <pubkey>:<amountRaw> list — it is written as genesis stake rows
+    # and committed to the genesis hash. Without it a fresh node refuses to
+    # start. Derive it from the node keys unless the operator supplied one.
+    if [ -z "${GENESIS_VALIDATORS:-}" ]; then
+        local _gv="" _gpk
+        for i in $(seq 0 $((NNODES - 1))); do
+            _gpk="$(grep '^VALIDATOR_PUBKEY=' "${WORKDIR}/node-${i}/validator.env" | cut -d= -f2-)"
+            [ -n "$_gpk" ] || die "node-${i}: VALIDATOR_PUBKEY missing — cannot build GENESIS_VALIDATORS"
+            _gv="${_gv:+${_gv},}${_gpk}:${STAKE_AMOUNT:-32000000000}"
+        done
+        GENESIS_VALIDATORS="$_gv"
+    fi
+    export GENESIS_VALIDATORS
+    for i in $(seq 0 $((NNODES - 1))); do
+        grep -q '^GENESIS_VALIDATORS=' "${WORKDIR}/node-${i}/validator.env" \
+            || echo "GENESIS_VALIDATORS=${GENESIS_VALIDATORS}" >> "${WORKDIR}/node-${i}/validator.env"
+    done
     # Kafka consumer-group collision guard (mirrors prod.sh): every node MUST
     # carry a distinct CONSUMERIDSUFFIX. A shared one puts all nodes in one
     # consumer group; single-partition topics then serve only one member and

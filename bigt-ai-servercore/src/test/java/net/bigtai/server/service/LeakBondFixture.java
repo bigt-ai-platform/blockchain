@@ -76,8 +76,9 @@ final class LeakBondFixture implements InvocationHandler {
     /**
      * genesis &lt;- b1 &lt;- ... &lt;- b11 &lt;- boundary(12 × slots).
      *
-     * <p>Votes for epochs 1..4 (two of three validators) establish finality at
-     * epoch 4 and then stall, so epoch 11 is past the leak threshold. When
+     * <p>Votes for epochs 1..4 establish finality at epoch 4 and then stall, so
+     * epoch 11 is past the leak threshold. Strict finality needs more than 2/3
+     * of the active stake, so the caller must pass voters covering that share. When
      * {@code onlineValidator} is given it also attests epoch 11, so it is the
      * one participant the leak must leave alone.
      */
@@ -261,6 +262,7 @@ final class LeakBondFixture implements InvocationHandler {
     public Object invoke(Object proxy, Method method, Object[] arguments) {
         switch (method.getName()) {
             case "getActiveStakeDeposits":
+            case "getActiveStakeDepositsOnAncestry":
                 return new ArrayList<>(deposits.values());
             case "getAllStakeDeposits":
                 return new ArrayList<>(deposits.values());

@@ -336,20 +336,24 @@ Bigt-ai signs with **ML-DSA-87 (FIPS 204)** from genesis. The **SLH-DSA-SHA2-256
 
 ### Why dual ("AND", not "OR") — optional backstop
 
-While the dual suite is active, a transaction is authentic only if **both** signatures verify. Breaking the lattice scheme *alone* is not enough, because the hash-based signature still authenticates the data. This protects the chain against a cryptanalytic break of either family of mathematics. Until activation, the chain relies on ML-DSA-87 alone (single-fault) in exchange for a ~7x smaller signature and fast signing.
+When a dual key is used and its SLH-DSA signature is present, a transaction is
+authentic only if **both** signatures verify. Breaking the lattice scheme alone
+is not enough, because the hash-based signature still authenticates the data.
+The chain's mandatory scheme is ML-DSA-87 (single-fault, but ~7x smaller and
+much faster); SLH-DSA is a voluntary, always-verified backstop with no
+activation height.
 
 ### Key concepts in code
 
 - **Key bundle** (`KeyBundle`) — a versioned, algorithm-sorted list of public keys. A *dual* key has two entries (`ALG_ML_DSA_87` + `ALG_SLH_DSA_SHA2_256S`); an ML-DSA-only key has one.
 - **Signature bundle** (`SignatureBundle`) — a versioned list of signatures, one per algorithm.
 - **Key creation**: `PQKey.createNew()` produces an **ML-DSA-only** key (the default); `PQKey.fromSeeds(mlDsaSeed, slhDsaSeed)` (or a 128-hex `fromPrivateKeyHex`) produces a **dual** key.
-- **Signing**: `PQKey.sign(input)` signs with every algorithm the key holds; `PQKey.sign(input, includeSlhDsa)` lets the proposer path emit ML-DSA-only while the dual suite is inactive.
-- **Verification**: `PQScriptUtils.verifyPQ` (transactions/UTXOs) requires ML-DSA always and SLH-DSA only when the key bundle carries an SLH-DSA entry (per-key-bundle); `verifyProposerSignature(key, sig, hash, requireSlhDsa)` requires SLH-DSA for proposers only while the dual suite is active at the block height.
+- **Signing**: `PQKey.sign(input)` signs ML-DSA-87 only; `PQKey.sign(input, true)` additionally emits the SLH-DSA backstop when the key holds it.
+- **Verification**: `PQScriptUtils.verifyPQ` (transactions/UTXOs) requires ML-DSA always and verifies any SLH-DSA signature that is present; `verifyProposerSignature(key, sig, hash, requireSlhDsa)` does the same, and the block proposer path passes `false`.
 
-### When SLH-DSA is required
+### When SLH-DSA is checked
 
-- `verifyPQ` — **SLH-DSA required only if the key bundle has an SLH-DSA entry**. ML-DSA-only keys are fully valid and produce ML-DSA-only signatures that pass.
-- `verifyProposerSignature` — **ML-DSA always; SLH-DSA required only when the dual suite is active at the block height** (`requireSlhDsa`). Below activation, ML-DSA-only proposer keys are accepted; at/after it, an ML-DSA-only proposer key is rejected (no downgrade).
+- `verifyPQ` / `verifyProposerSignature` — **ML-DSA-87 always; SLH-DSA is never required**. A present SLH-DSA signature is always validated (so a bad one fails); a missing one is tolerated. There is no height at which an ML-DSA-only proposer becomes invalid.
 
 ### Where keys are used in production
 
@@ -364,179 +368,25 @@ While the dual suite is active, a transaction is authentic only if **both** sign
 
 A dual key's address uses `SUITE_CAT5_DUAL_1`; an ML-DSA-only key's address uses `SUITE_ML_DSA_ONLY` (`PQKey.toAddress`).
 
-## Governance: suite activation by chain height (ML-DSA now, dual later)
+## Signature policy: ML-DSA-87 mandatory, SLH-DSA optional
 
-`NetworkParameters` holds a **governance activation map** from suite id to the
-chain height at which it becomes active (0 = from genesis; absent = never):
+There is **no activation height** and no configuration that makes SLH-DSA
+mandatory. The policy is a constant of the code, because the previous
+height/property was a node-local input: two nodes could disagree on whether an
+SLH-DSA signature was required for the same block.
 
-```java
-/** suiteId -> activation chain height (0 = genesis). Absent = never active. */
-protected final Map<Integer, Long> pqSuiteActivation = new HashMap<>();
-public long getPqSuiteActivationHeight(int suiteId);
-public void setPqSuiteActivationHeight(int suiteId, long height);
-public boolean isPqSuiteActive(int suiteId, long height); // inclusive boundary
-```
+- ML-DSA-87 is always required for PQ-owned inputs and proposer signatures.
+- An SLH-DSA-SHA2-256s signature is verified whenever a `SignatureBundle`
+  carries one. A dual key may omit it; a *present* SLH-DSA signature is never
+  ignored, so a tampered backstop is still rejected.
+- A dual key's address still uses `SUITE_CAT5_DUAL_1`; an ML-DSA-only key's
+  address uses `SUITE_ML_DSA_ONLY` (`PQKey.toAddress`). That is address
+  encoding, not suite activation.
 
-- `SUITE_ML_DSA_ONLY → 0` (active from genesis) on `TestParams` and `MainNetParams`.
-- `SUITE_CAT5_DUAL_1` — **absent by default** (never), so the chain runs ML-DSA-87
-  only. The dual suite is armed at a chosen chain length via
-  `-Dnet.bigtai.pq.dualActivationHeight=H`, which sets its activation height.
-- `Block.verifyProposer()` computes `requireSlhDsa = params.isPqSuiteActive(SUITE_CAT5_DUAL_1, block.height)`
-  and passes it to `PQScriptUtils.verifyProposerSignature(..., requireSlhDsa)`.
-
-### The switch (after chain length `H`)
-
-The switch is **one-way and additive**: ML-DSA stays mandatory forever; SLH-DSA is
-added. At `height >= H`, dual-key proposers must emit both signatures and
-ML-DSA-only proposer keys are rejected. Old ML-DSA-only UTXOs stay valid forever
-because transaction verification is per-key-bundle (`verifyPQ`), so no downgrade
-path exists. `PQKey.sign(hash, includeSlhDsa)` lets the proposer path emit
-ML-DSA-only while the dual suite is inactive, and both once it is active.
-
-### Trade-offs / constraints
-
-- **Security**: shipping without the SLH-DSA backstop on the domain root means single-fault until the dual suite activates. Going single→dual is strictly an upgrade (no downgrade risk).
-- **Genesis immutability**: genesis + `permissionDomainname` are fixed at chain launch. This only applies to a **new chain** (or the test net), not an existing one.
-- **Cross-platform vectors**: `PQCrossPlatformCompareTest`, `PQACVPVectorsTest`, and genesis-hash tests must stay consistent with the (ML-DSA-only) genesis vectors.
-- **Proposer path**: `verifyProposerSignature` is suite-gated, so a dual-seed proposer key (`fromPrivateKeyHex`) must align with the active suite — validators should provision 64-byte (dual-capable) seeds from day one even though only ML-DSA is signed until `H`.
-
-This is a **consensus/security decision**, not a test optimization — it changes what the chain's root-of-trust signs with.
-
-## PQ pubkey encoding: prefixed vs. raw
-
-`PQKey` exposes **two different byte forms** for a public key. Getting them
-confused silently breaks signature verification, address derivation, or key
-lookups, so every consumer must use the form the producer wrote.
-
-### The two accessors
-
-| Accessor | Bytes | Purpose |
-|---|---|---|
-| `getPubKey()` / `getPublicKeyBytes()` / `getPublicKeyAsHex()` | `0x05 \|\| KeyBundle.serialize()` — **prefixed** | the canonical on-chain / script-stack identifier |
-| `getKeyBundleBytes()` / `getKeyBundle()` | `KeyBundle.serialize()` — **raw**, no prefix | internal key material, tests, benchmarks |
-
-The `0x05` prefix (`PQScriptUtils.PQ_PUBKEY_PREFIX`) distinguishes a PQ pubkey
-from legacy EC pubkeys (`0x02/0x03/0x04`) by its first byte, so
-`Script.executeCheckSig` dispatches PQ keys to `PQScriptUtils.verifyPQ` instead
-of EC verification. It was introduced in `9a943a265` (PQ verification
-integration).
-
-Round-trips are symmetric:
-- write: `getPublicKeyBytes()` → `[0x05 | bundle]`
-- read: `PQScriptUtils.extractKeyBundle(prefixed)` strips byte 0
-  (`PQScriptUtils.java:61`); `PQKey.fromPublicOnly(prefixedPubkey)` rebuilds
-  the key; `fromPublicOnlyBytes(raw)` is the raw-bundle counterpart.
-
-### Consistency rule
-
-`getPubKey()`/`getPublicKeyBytes()`/`getPublicKeyAsHex()` all return the
-**prefixed** form. Any code that persists, hashes, compares, or verifies a
-pubkey must use this form on both the writer and the reader. The raw bundle is
-only for key material transport (test vectors, `Block.setProposerKeyBundle`,
-which is in-memory and not part of consensus).
-
-### Audited consumers (all consistent, prefixed)
-
-- **Scripts**: `ScriptBuilder.createOutputScript(PQKey)` /
-  `createInputScriptForPQ(SignatureBundle, PQKey)` push `getPubKey()` onto the
-  stack; `Script.executeCheckSig` / `verifyPQ` consume the same prefixed bytes.
-- **Addresses / hash160**: `PQKey.getPubKeyHash()` =
-  `sha256hash160(getPubKey())`; all `Address.fromHash160(...,
-  sha256hash160(key.getPubKey()))` call sites (wallet, stake deposit,
-  bridge vault, order beneficiary) use the same prefixed hash. `Script.getPubKeyHash()`
-  returns the hash160 already embedded in the scriptPubKey, so the bonded-output
-  check in `checkStakeDepositSolidity` (`sha256hash160(declaredPubkey)` vs
-  `out.getScriptPubKey().getPubKeyHash()`) matches.
-- **Staking**: `StakeService` builds deposit data from `depositKey.getPubKey()`
-  (prefixed); `applyStakeBlock` / `checkStakeDepositSolidity` read the same
-  bytes back and store them as `StakeRecord.pubkey`. `RandaoService` signs the
-  **prefixed** pubkey in the BLS proof of possession and verifies against the
-  same prefixed bytes.
-- **Proposer / validator**: `ValidatorDutyService.isProposer` compares
-  `proposer.getPubkey()` (prefixed, from `StakeRecord`) with
-  `validatorKey.getPubKey()`; `SlotService` selection input / mix commits use
-  `v.getPubkey()`; beacon validation rebuilds `PQKey.fromPublicOnly(pubkey)`
-  (prefixed) then `verifyPQ(signer.getPublicKeyBytes(), ...)`.
-- **Orders**: `OrderOpenInfo.beneficiaryPubKey` = `beneficiary.getPubKey()`
-  (prefixed); `checkFullOrderOpenSolidity` derives the address with
-  `PQKey.fromPublicOnly(...)` (prefixed) and `checkFullOrderOpSolidity` passes
-  the stored `OrderRecord.beneficiaryPubKey` straight into `verifyPQ`.
-- **Multisig / tokens**: `MultiSignAddress` hex pubkeys are
-  `ecKey.getPublicKeyAsHex()` (prefixed); tokenids are `getPublicKeyAsHex()`.
-- **Bridge / anchors**: `BridgeService` pubkey→signer maps and `LayerAnchor`
-  signer matching key on `HEX.encode(getPublicKeyBytes())`; `AnchorService` and
-  both `DispatcherController` validators compare the configured pubkey hex
-  against the prefixed hex.
-- **Wallet key chains**: `BasicKeyChain` stores/looks up by `getPubKey()`
-  (prefixed) and `getPubKeyHash()`; `findKeyFromPubKey` receives prefixed
-  bytes from script chunks / wallet keys.
-
-### No raw-bundle hashing / mixing found
-
-There is **no** production call site that hashes `getKeyBundleBytes()` or
-`sha256hash160` of the raw bundle — the raw form never reaches addresses,
-signatures, or comparisons in consensus code. The only raw-bundle consumers are
-tests (`PQKeyCrossPlatformCompareTest`, `SuiteActivationTest`) and the
-benchmark key store.
-
-### Caveats
-
-- Config values (e.g. `anchor.pubKeyHex`, `pos.validatorKey`,
-  `l1order`/`layer0` `stakeDeposit` pubkeys) are **prefixed hex** of
-  `getPublicKeyBytes()`. If a value was generated from the raw bundle it will
-  fail the equality checks above.
-- When adding new pubkey consumers, prefer `getPublicKeyBytes()` / `getPubKey()`
-  (prefixed); reserve `getKeyBundleBytes()` for key-material transport and tests.
-
-## Test-suite performance work
-
-`testall.sh` runs `bigt-ai-core` tests (no DB) then `bigt-ai-servercore` PoS consensus + mempool tests, then the full 3-node L0 Docker network via `helper/fulltest/run-tests.sh` (skip that stage with `RUN_FULLTEST=0`). Original component runtime was ~11:17 with a surefire fork timeout failure (600 s).
-
-### Bottleneck (historical)
-
-CPU profiling (Java Flight Recorder) showed **88-97% of CPU in SLH-DSA signing** (`SLHDSASigner.generateSignature`, ~1.7 s/sign). Every token/domain/fee operation in the tests signed with a dual key (dual genesis/domain root).
-
-### Changes applied
-
-1. **`PQKey.createNew()` is ML-DSA-only by default** — since the chain's root-of-trust (genesis/domain) is now ML-DSA-87 only, `createNew()` always returns an ML-DSA-only key. Dual keys are created explicitly via `fromSeeds` / a 128-hex `fromPrivateKeyHex` and only sign SLH-DSA once the dual suite is active at the block height. The former `-Dnet.bigtai.pq.mldsaOnlyDefault` test flag is obsolete. Dual-key SLH-DSA coverage is preserved by the dedicated crypto tests and `SuiteActivationTest`.
-2. **Signature memoization in `BcPQSignatureProvider`** — ML-DSA and SLH-DSA are deterministic (same key+message ⇒ same signature), so results are cached by `(privateKey, message)`. Bounded Guava caches.
-3. **Property-driven argLine** — a hard-coded surefire `<argLine>` previously overrode `-DargLine`; it is now property-driven with an identical default so the JVM flags reach the fork. The PoS-era `helper/testall.sh` passes the JVM flags via `-DargLine` directly.
-4. **`testall.sh`** — the obsolete `-Dnet.bigtai.pq.mldsaOnlyDefault` flag was removed; `DUAL_H=<height>` optionally runs the suite in post-activation mode.
-5. **`pom.xml` fork timeout** — `forkedProcessTimeoutInSeconds` raised 600 → 1500 s (the suite legitimately needs ~6-11 min under PQ crypto).
-6. **`ValidatorService2Test`** — 12 token-owner keys switched from `wallet.walletKeys().get(0)` (dual genesis) to `PQKey.createNew()` (ML-DSA-only).
-
-### Results
-
-| | Before (dual genesis) | After (ML-DSA-only genesis) |
-|---|---|---|
-| Full suite | ~11:17, BUILD FAILURE (fork timeout) | ~5:45 total (~4:41 layer0), BUILD SUCCESS |
-| TokenTest | ~136 s | ~15 s |
-| ValidatorService2Test | ~71 s | ~14 s |
-| DoubleSpentAttackTest | — | ~52 s (ATTACK_COUNT=200) |
-
-All layer0 tests + core crypto tests pass. Dual-key SLH-DSA coverage is retained through `PQSignatureProviderTest` / `PQACVPVectorsTest` / `PQCrossPlatformCompatTest` and the height-gated proposer cases in `SuiteActivationTest`.
-
-### Current suite profile
-
-The layer0 suite is now dominated by `DoubleSpentAttackTest`, which submits up to
-`ATTACK_COUNT` (default **200**, was 1000) double-spend transactions and
-token-creation blocks. The token-creation attack is the single largest cost — each
-iteration does an HTTP `submitTransaction` plus a block prototype calculation, and the
-cost grows as state accumulates across the suite. Scale it with
-`ATTACK_COUNT=1000 bash helper/testall.sh` (or `-Dnet.bigtai.attackCount=1000`).
-At the default 200 the attack test takes ~52 s in-suite (was ~290 s at 1000).
-
-### Resolution of the remaining SLH-DSA cost
-
-The remaining SLH-DSA (~93% of TokenTest CPU) was tied to the **dual genesis/domain-root key**:
-
-- `wallet.feeTransaction` / `wallet.saveToken` — wallet spendable UTXOs are genesis-coinbase-locked (was dual).
-- `payBigTo` — the genesis key signs the funding tx, and change outputs stay genesis-locked.
-- `pullBlockDoMultiSign(wallet.walletKeys().get(0))` — domain-permission multisig with the genesis key.
-
-An intermediate attempt to fund an ML-DSA-only spend key in `setUp` made no improvement (change outputs still routed back to the genesis key) and was reverted.
-
-The cost was removed at the source by the **suite-activation governance change** (see *Governance* above): the genesis/domain root is now ML-DSA-87 only, so all genesis-coinbase spends and domain multisig operations sign with the fast lattice scheme. The SLH-DSA backstop remains available and is re-armed at a chosen chain height `H` via `-Dnet.bigtai.pq.dualActivationHeight=H`.
+`PQKey.sign(input)` therefore produces ML-DSA only; `sign(input, true)` adds the
+SLH-DSA backstop explicitly. The removed inputs were
+`net.bigtai.pq.dualActivationHeight` and the `NetworkParameters` suite-activation
+map (2026-12-02, D7).
 
 ## Bridge: cross-layer peg (L0 ↔ L1)
 

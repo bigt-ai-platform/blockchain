@@ -128,6 +128,7 @@ docker_run() { # $1=container-name  $2=image  rest=java command args
         ${genesis_mount[@]+"${genesis_mount[@]}"} \
         ${kafka_env[@]+"${kafka_env[@]}"} \
         -e POS_VALIDATOR_KEY="${POS_VALIDATOR_KEY:-}" \
+        -e GENESIS_VALIDATORS="${GENESIS_VALIDATORS:-}" \
         -e SERVER_APIKEY="${API_KEY:-}" \
         -e HEALTHCHECK_PORT="${HEALTHCHECK_PORT:-${SERVER_PORT}}" \
         --entrypoint java \

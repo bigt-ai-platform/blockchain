@@ -14,8 +14,24 @@ info()  { echo -e "${YELLOW}[INFO]${NC} $1"; }
 # genesis). A seedless fresh chain cannot author its first beacon, so fail here
 # instead of waiting for servers that (correctly) refuse to start.
 if [ -z "${L0_GENESIS_VALIDATORS:-}" ]; then
-    fail "L0_GENESIS_VALIDATORS is empty: set the same <pubkey>:<amountRaw>[, ...] bootstrap list on every node (or use helper/fulltest/remote.sh, which derives it from the node key)"
+    # The committed harness identities: three deterministic beacon duties and
+    # the shared bootstrap list (part of the genesis hash). Exported for the
+    # health-gate checks; the compose services read the same files via
+    # env_file, so a plain `docker compose up` is self-contained too.
+    # shellcheck disable=SC1091
+    . "${SCRIPT_DIR}/validators.env"
+    export L0_GENESIS_VALIDATORS
 fi
+[ -n "${L0_GENESIS_VALIDATORS:-}" ] \
+    || fail "L0_GENESIS_VALIDATORS is empty and ${SCRIPT_DIR}/validators.env has no list"
+
+# Never leave nodes, postgres or Kafka network behind on failure: a stale mesh
+# owns the API/DB ports and the next run races it on the same database.
+cleanup() {
+    docker compose -f "$SCRIPT_DIR/docker-compose.l0-test.yml" down -v --remove-orphans \
+        >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 
 # Use Java 25 if available
 if [ -x /home/jcui/.local/java-25/bin/java ]; then
@@ -79,6 +95,16 @@ fi
 
 docker compose -f "$SCRIPT_DIR/docker-compose.l0-test.yml" up -d
 
+# The host test JVM must NOT share a database with the running nodes: with
+# genesis-validator seeds the nodes hold stake rows and drive their own chain,
+# and a test that asserts its own active set then sees the nodes' identities.
+# Give the suite its own database on the same server.
+info "Resetting the host-test database ${L0_TEST_DB_NAME:-layer0_selftest}..."
+docker exec l0-pg-0 psql -U root -d postgres -c \
+  "DROP DATABASE IF EXISTS ${L0_TEST_DB_NAME:-layer0_selftest} WITH (FORCE);" >/dev/null
+docker exec l0-pg-0 psql -U root -d postgres -c \
+  "CREATE DATABASE ${L0_TEST_DB_NAME:-layer0_selftest}" >/dev/null
+
 info "Waiting for L0 server nodes to be healthy..."
 SERVER_PORTS=(8081 8082 8083)
 for port in "${SERVER_PORTS[@]}"; do
@@ -107,17 +133,21 @@ mvn install -DskipTests -pl bigt-ai-core,bigt-ai-servercore,bigt-ai-bridge -am -
 # Run the standard integration test suite against the Docker network. The
 # test JVM is a HOST process: use the broker's published listener
 # (localhost:<port>), not the compose-network name the servers use.
-BOOT_STRAP_SERVERS="${BOOTSTRAP_HOST}" mvn test -pl layer0-server -q \
+# The node bootstrap list must NOT reach the test JVM: a fresh store created
+# by a test would be seeded with the nodes' identities, and slot elections in
+# the test would pick keys the test does not hold. The compose services already
+# read it from env_file, so drop it from the child environment.
+BOOT_STRAP_SERVERS="${BOOTSTRAP_HOST}" \
+  env -u L0_GENESIS_VALIDATORS -u GENESIS_VALIDATORS \
+  mvn test -pl layer0-server -q \
   -DDB_HOSTNAME=localhost \
-  -DDB_PORT=5432 \
+  -DDB_PORT="${L0_TEST_DB_PORT:-55432}" \
   -DDB_USERNAME=root \
   -DDB_PASSWORD=test1234 \
-  -DDB_NAME=layer0 \
+  -DDB_NAME="${L0_TEST_DB_NAME:-layer0_selftest}" \
   -Dkafka.bootstrapServers="${BOOTSTRAP_HOST}" \
   "$@"
 
 log "All tests passed."
 
-info "Tearing down L0 Docker network..."
-docker compose -f "$SCRIPT_DIR/docker-compose.l0-test.yml" down -v
 log "Done."

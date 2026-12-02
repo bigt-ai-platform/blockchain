@@ -12,16 +12,20 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.AttestationData;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.SlotData;
+import net.bigtai.core.SlotDataCodec;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
@@ -74,7 +78,7 @@ class LeakDeferralOrderTest {
     @Test
     void aDeferredEpochAppliedAfterATopUpEqualsAnInOrderApplication() throws Exception {
         ChainStore reference = new ChainStore();
-        CasperService referenceCasper = newCasper(reference, true);
+        CasperService referenceCasper = newCasper(reference);
         referenceCasper.applyInactivityLeak(FIRST_LEAK_EPOCH, reference.blockAt(FIRST_LEAK_EPOCH + 1),
                 reference.proxy());
         referenceCasper.applyInactivityLeak(DEFERRED_EPOCH, reference.blockAt(DEFERRED_EPOCH + 1),
@@ -85,19 +89,19 @@ class LeakDeferralOrderTest {
         // boundary does not cross into epoch 12. Its basis is captured BEFORE
         // the top-up.
         ChainStore deferred = new ChainStore();
-        CasperService deferredCasper = newCasper(deferred, true);
+        deferred.hide(6); // the walk cannot reach the votes yet: finality unproven
+        CasperService deferredCasper = newCasper(deferred);
         deferredCasper.applyInactivityLeak(FIRST_LEAK_EPOCH, deferred.blockAt(FIRST_LEAK_EPOCH + 1),
                 deferred.proxy());
         deferredCasper.applyInactivityLeak(DEFERRED_EPOCH, deferred.blockAt(DEFERRED_EPOCH),
                 deferred.proxy());
         assertNotNull(deferred.pos.get(CasperService.LEAK_SERVICE + "/pending_" + DEFERRED_EPOCH),
-                "with no derivable finality the epoch is deferred");
+                "with no provable finality the epoch is deferred");
 
         deferred.topUp(TOP_UP);
-        // The finality evaluation persists the checkpoint the chain already
-        // reached; the live confirm stream then applies the batch boundary and
-        // drains the pending marker at the same chain position.
-        deferred.persistCheckpoint(FINALIZED_EPOCH);
+        // The sync gap closes: the ancestry now proves the finalized epoch and
+        // the retry drains the pending marker at the same chain position.
+        deferred.unhide(6);
         Block boundary = deferred.blockAt(DEFERRED_EPOCH + 1);
         net.bigtai.server.core.BlockWrap wrap = new net.bigtai.server.core.BlockWrap(boundary,
                 deferred.evaluation(boundary), params);
@@ -112,14 +116,15 @@ class LeakDeferralOrderTest {
     @Test
     void consecutiveDeferredEpochsDrainInAscendingOrder() throws Exception {
         ChainStore reference = new ChainStore();
-        CasperService referenceCasper = newCasper(reference, true);
+        CasperService referenceCasper = newCasper(reference);
         referenceCasper.applyInactivityLeak(FIRST_LEAK_EPOCH, reference.blockAt(FIRST_LEAK_EPOCH + 1),
                 reference.proxy());
         referenceCasper.applyInactivityLeak(DEFERRED_EPOCH, reference.blockAt(DEFERRED_EPOCH + 1),
                 reference.proxy());
 
         ChainStore deferred = new ChainStore();
-        CasperService deferredCasper = newCasper(deferred, false);
+        deferred.hide(6);
+        CasperService deferredCasper = newCasper(deferred);
         deferredCasper.applyInactivityLeak(FIRST_LEAK_EPOCH, deferred.blockAt(FIRST_LEAK_EPOCH + 1),
                 deferred.proxy());
         deferredCasper.applyInactivityLeak(DEFERRED_EPOCH, deferred.blockAt(DEFERRED_EPOCH + 1),
@@ -127,7 +132,7 @@ class LeakDeferralOrderTest {
         assertNotNull(deferred.pos.get(CasperService.LEAK_SERVICE + "/pending_" + FIRST_LEAK_EPOCH));
         assertNotNull(deferred.pos.get(CasperService.LEAK_SERVICE + "/pending_" + DEFERRED_EPOCH));
 
-        deferred.persistCheckpoint(FINALIZED_EPOCH);
+        deferred.unhide(6);
         deferredCasper.retryPendingInactivityLeaks(deferred.proxy());
 
         assertEquals(reference.amount(), deferred.amount(),
@@ -137,18 +142,19 @@ class LeakDeferralOrderTest {
     @Test
     void aDeferredEpochAppliedAfterASlashEqualsAnInOrderApplication() throws Exception {
         ChainStore reference = new ChainStore();
-        CasperService referenceCasper = newCasper(reference, true);
+        CasperService referenceCasper = newCasper(reference);
         referenceCasper.applyInactivityLeak(DEFERRED_EPOCH, reference.blockAt(DEFERRED_EPOCH + 1),
                 reference.proxy());
         reference.slash(BigInteger.valueOf(1_000));
 
         ChainStore deferred = new ChainStore();
-        CasperService deferredCasper = newCasper(deferred, false);
+        deferred.hide(6);
+        CasperService deferredCasper = newCasper(deferred);
         deferredCasper.applyInactivityLeak(DEFERRED_EPOCH, deferred.blockAt(DEFERRED_EPOCH + 1),
                 deferred.proxy());
         assertNotNull(deferred.pos.get(CasperService.LEAK_SERVICE + "/pending_" + DEFERRED_EPOCH));
         deferred.slash(BigInteger.valueOf(1_000));
-        deferred.persistCheckpoint(FINALIZED_EPOCH);
+        deferred.unhide(6);
         deferredCasper.retryPendingInactivityLeaks(deferred.proxy());
 
         assertEquals(reference.amount(), deferred.amount(),
@@ -158,7 +164,8 @@ class LeakDeferralOrderTest {
     @Test
     void pendingIsNotPrunedBeforeItIsApplied() throws Exception {
         ChainStore store = new ChainStore();
-        CasperService casper = newCasper(store, false);
+        store.hide(6);
+        CasperService casper = newCasper(store);
         long epoch = DEFERRED_EPOCH;
         Block boundary = store.blockAt(epoch + 1);
         casper.applyInactivityLeak(epoch, boundary, store.proxy());
@@ -179,20 +186,16 @@ class LeakDeferralOrderTest {
                         + CasperService.leakBasisKey(epoch, store.blockAt(epoch + 1))),
                 "the deferred epoch's boundary-keyed basis must survive with its pending marker");
 
-        store.persistCheckpoint(FINALIZED_EPOCH);
+        store.unhide(6);
         casper.retryPendingInactivityLeaks(store.proxy());
         assertTrue(store.amount().compareTo(PRE) < 0, "the survived marker lets the retry apply");
     }
 
-    private CasperService newCasper(ChainStore store, boolean persistFinality) throws Exception {
+    private CasperService newCasper(ChainStore store) throws Exception {
         CasperService casper = new CasperService();
         set(casper, "networkParameters", params);
-        // Persist only chain facts; the in-memory checkpoint map is left empty
-        // (a fresh/replaying store).
-        store.persistCheckpoint(0);
-        if (persistFinality) {
-            store.persistCheckpoint(FINALIZED_EPOCH);
-        }
+        // No persisted ckpt rows and an empty in-memory map: a fresh/replaying
+        // store. The leak seed is a fact of the chain's own ancestry.
         return casper;
     }
 
@@ -207,6 +210,8 @@ class LeakDeferralOrderTest {
         final Map<String, byte[]> pos = new HashMap<>();
         final Map<Sha256Hash, Block> blocks = new HashMap<>();
         final Map<Long, Block> byEpoch = new HashMap<>();
+        final Map<Sha256Hash, Long> epochByHash = new HashMap<>();
+        final Set<Long> hidden = new HashSet<>();
         final Map<Sha256Hash, net.bigtai.core.BlockEvaluation> evaluations = new HashMap<>();
         final Block genesis;
 
@@ -219,9 +224,18 @@ class LeakDeferralOrderTest {
                 put(genesis);
                 Block prev = genesis;
                 for (long e = 1; e <= 13; e++) {
-                    Block b = beacon(prev, e * slots);
+                    List<AttestationData> votes = new ArrayList<>();
+                    // Block 6 carries the votes that finalize epochs 1..4, so
+                    // the ancestry (not a persisted ckpt row) proves finality.
+                    if (e == 6) {
+                        for (long target = 1; target <= 5; target++) {
+                            votes.add(vote(target, byEpoch.get(target), target == 1 ? genesis : byEpoch.get(target - 1)));
+                        }
+                    }
+                    Block b = beacon(prev, e * slots, votes);
                     put(b);
                     byEpoch.put(e, b);
+                    epochByHash.put(b.getHash(), e);
                     prev = b;
                 }
             } catch (Exception e) {
@@ -229,18 +243,20 @@ class LeakDeferralOrderTest {
             }
         }
 
+        /** Simulates a node that has not synced this block yet. */
+        void hide(long epoch) {
+            hidden.add(epoch);
+        }
+
+        void unhide(long epoch) {
+            hidden.remove(epoch);
+        }
+
         Block blockAt(long epoch) {
             return epoch == 0 ? genesis : byEpoch.get(epoch);
         }
 
-        void persistCheckpoint(long epoch) {
-            Block b = blockAt(epoch);
-            pos.put("casper/ckpt_" + epoch,
-                    (b.getHash().toString() + ",true,true")
-                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
-
-        Block beacon(Block prev, long chainlength) throws Exception {
+        Block beacon(Block prev, long chainlength, List<AttestationData> votes) throws Exception {
             Block b = Block.createBlock(params, prev, prev);
             b.setBlockType(BlockType.BLOCKTYPE_BEACON);
             Transaction rtx = new Transaction(params);
@@ -250,11 +266,34 @@ class LeakDeferralOrderTest {
             ri.setBlocks(new HashSet<>());
             rtx.setData(ri.toByteArray());
             b.addTransaction(rtx);
+            if (votes != null && !votes.isEmpty()) {
+                for (AttestationData a : votes) {
+                    net.bigtai.core.ValidatorPubkeyIndex.register(a.getValidatorPubkey());
+                }
+                SlotData sd = new SlotData(chainlength, chainlength / slots, 0, prev.getHash());
+                sd.setAttestations(votes);
+                sd.setAttestationRoot(CasperService.computeAttestationRoot(votes));
+                b.addTransaction(SlotDataCodec.toTransaction(params, sd));
+            }
             net.bigtai.core.BlockEvaluation evaluation = net.bigtai.core.BlockEvaluation.build(
                     b.getHash(), 0, 0, 0, 0, 0, true);
             evaluation.setChainlength(chainlength);
             evaluations.put(b.getHash(), evaluation);
             return b;
+        }
+
+        AttestationData vote(long targetEpoch, Block target, Block source) {
+            AttestationData a = new AttestationData();
+            a.setSlot(targetEpoch * slots);
+            a.setEpoch(targetEpoch);
+            a.setSourceEpoch(targetEpoch - 1);
+            a.setTargetEpoch(targetEpoch);
+            a.setBeaconBlockHash(target.getHash());
+            a.setSourceCheckpoint(source.getHash());
+            a.setTargetCheckpoint(target.getHash());
+            a.setValidatorPubkey(validator.getPubKey());
+            a.setSignature(validator.sign(a.getMessageHash()).serialize());
+            return a;
         }
 
         void put(Block block) {
@@ -292,6 +331,7 @@ class LeakDeferralOrderTest {
                     // value-real leg is a no-op and the weight-only path applies.
                     return new java.util.ArrayList<net.bigtai.core.StakeBond>();
                 case "getActiveStakeDeposits":
+                case "getActiveStakeDepositsOnAncestry":
                     return new ArrayList<>(deposits);
                 case "getStakeDeposit":
                     for (StakeRecord d : deposits) {
@@ -348,8 +388,14 @@ class LeakDeferralOrderTest {
                 }
                 case "getBlockEvaluationsByhashs":
                     return evaluations.get(arguments[0]);
-                case "get":
-                    return blocks.get(arguments[0]);
+                case "get": {
+                    Block b = blocks.get(arguments[0]);
+                    if (b == null) {
+                        return null;
+                    }
+                    Long epoch = epochByHash.get(b.getHash());
+                    return epoch != null && hidden.contains(epoch) ? null : b;
+                }
                 case "getRewardConfirmed":
                     return false;
                 case "getMaxConfirmedReward":

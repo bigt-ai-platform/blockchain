@@ -725,12 +725,19 @@ public class GhostService {
         } catch (Exception ignore) {
             // length lookup failed — fall through to vote-supermajority logic
         }
+        boolean candValidatorMajority = candTally > curTally && candTally * 2L > totalValidators;
+        boolean curValidatorMajority = curTally > candTally && curTally * 2L > totalValidators;
+        boolean candStakeMajority = stakeMajority(candStake, candBranch.total);
+        boolean curStakeMajority = stakeMajority(curStake, curBranch.total);
         boolean materialLead = preferred != null && preferred && curLen >= 0 && candLen >= 0
                 && (candLen - curLen) >= forkOrderLengthLead();
-        if (materialLead) {
-            // The candidate is materially longer AND wins the length-first order:
-            // converge onto it even over the current branch's vote supermajority.
-            log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt=true (material length lead {} → {})",
+        // 2026-12-02: the length lead is a DEADLOCK breaker, not a way around
+        // the validator-and-stake majority rule it used to bypass. It may only
+        // decide a pass in which the current branch holds no majority of its
+        // own; a current branch that DOES hold a majority keeps the tip even if
+        // the candidate is materially longer.
+        if (materialLead && !curValidatorMajority && !curStakeMajority) {
+            log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt=true (material length lead {} → {}, current branch has no majority)",
                     candTally, curTally, totalValidators, preferred, curLen, candLen);
             return true;
         }
@@ -772,10 +779,6 @@ public class GhostService {
         // Stake is the H12 chain-derived branch weight: the active set as of
         // the branch tip's own chain epoch, never a node-local total and never
         // a gossip-derived weight.
-        boolean candValidatorMajority = candTally > curTally && candTally * 2L > totalValidators;
-        boolean curValidatorMajority = curTally > candTally && curTally * 2L > totalValidators;
-        boolean candStakeMajority = stakeMajority(candStake, candBranch.total);
-        boolean curStakeMajority = stakeMajority(curStake, curBranch.total);
         boolean anyMajority = candValidatorMajority || curValidatorMajority
                 || candStakeMajority || curStakeMajority;
         boolean wins;

@@ -9,7 +9,10 @@ services:
     container_name: l0-pg-0
     networks: [l0-test-net]
     ports:
-      - "5432:5432"
+      # Host-side layer0 tests connect here. Not 5432: a developer/CI host may
+      # already run its own PostgreSQL there (the default harness must not
+      # collide with it).
+      - "${L0_TEST_DB_PORT:-55432}:5432"
     environment:
       POSTGRES_USER: root
       POSTGRES_PASSWORD: test1234
@@ -85,6 +88,12 @@ services:
     image: ${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}
     container_name: l0-svr-0
     networks: [l0-test-net]
+    # Per-node validator key + the shared genesis-validator list. Both are
+    # committed test identities: a fresh PoS node cannot author its first
+    # beacon without the list, and it cannot sign one without its key.
+    env_file:
+      - ./validators.env
+      - ./validator-0.env
     ports:
       - "8081:8081"
     environment:
@@ -94,8 +103,6 @@ services:
       DB_HOSTNAME: postgres-l0-0
       DB_PORT: 5432
       DB_NAME: layer0
-      # Production genesis-validator seeds (finding 1). Same list on every node.
-      L0_GENESIS_VALIDATORS: "${L0_GENESIS_VALIDATORS:-}"
       DB_USERNAME: root
       DB_PASSWORD: test1234
       DBTYPE: postgresql
@@ -116,6 +123,12 @@ services:
     image: ${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}
     container_name: l0-svr-1
     networks: [l0-test-net]
+    # Per-node validator key + the shared genesis-validator list. Both are
+    # committed test identities: a fresh PoS node cannot author its first
+    # beacon without the list, and it cannot sign one without its key.
+    env_file:
+      - ./validators.env
+      - ./validator-1.env
     ports:
       - "8082:8082"
     environment:
@@ -128,7 +141,6 @@ services:
       DB_NAME: layer0
       # Every node must carry the SAME gate matrix as node 0, or the mesh
       # forks on the first accepted block.
-      L0_GENESIS_VALIDATORS: "${L0_GENESIS_VALIDATORS:-}"
       DB_USERNAME: root
       DB_PASSWORD: test1234
       DBTYPE: postgresql
@@ -149,6 +161,12 @@ services:
     image: ${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}
     container_name: l0-svr-2
     networks: [l0-test-net]
+    # Per-node validator key + the shared genesis-validator list. Both are
+    # committed test identities: a fresh PoS node cannot author its first
+    # beacon without the list, and it cannot sign one without its key.
+    env_file:
+      - ./validators.env
+      - ./validator-2.env
     ports:
       - "8083:8083"
     environment:
@@ -161,7 +179,6 @@ services:
       DB_NAME: layer0
       # Every node must carry the SAME gate matrix as node 0, or the mesh
       # forks on the first accepted block.
-      L0_GENESIS_VALIDATORS: "${L0_GENESIS_VALIDATORS:-}"
       DB_USERNAME: root
       DB_PASSWORD: test1234
       DBTYPE: postgresql

@@ -231,9 +231,10 @@ indépendantes pour le règlement.
 
 Les entrées post-quantiques sont signées avec ML-DSA-87 (norme finale approuvée
 par le NIST). Les entrées EC héritées restent valides et peuvent être migrées.
-La chaîne livre ML-DSA-87 uniquement par défaut et peut armer le backstop
-SLH-DSA-SHA2-256s via `-Dnet.bigtai.pq.dualActivationHeight=H` (voir
-`docs/technical.md`) :
+ML-DSA-87 est le
+schéma obligatoire. Une signature SLH-DSA-SHA2-256s est vérifiée dès qu'une clé
+ou une signature en contient une, mais elle n'est jamais exigée : il n'existe
+pas de hauteur d'activation (voir `docs/technical.md`) :
 
 | Algorithme | Norme | Niveau de sécurité |
 |------------|-------|--------------------|

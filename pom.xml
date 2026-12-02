@@ -148,7 +148,11 @@
 					</excludes>
 					<properties>
 					</properties>
-					<argLine>${argLine} --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED</argLine>
+					<!-- Unit tests create fresh stores empty by the thousands and run no beacon
+					     duty. Only the Maven test configuration may opt out of the
+					     genesis-validator requirement; production launchers and images never
+					     set this. Tests that assert the guard set the property to false. -->
+					<argLine>${argLine} -Dgenesis.validators.optional=true --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED</argLine>
 					<forkedProcessTimeoutInSeconds>1500</forkedProcessTimeoutInSeconds>
 				</configuration>
 			</plugin>
@@ -168,7 +172,7 @@
 							**/remote/**
 						</exclude>
 					</excludes>
-					<argLine>${argLine} --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED</argLine>
+					<argLine>${argLine} -Dgenesis.validators.optional=true --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED</argLine>
 					<forkedProcessTimeoutInSeconds>1500</forkedProcessTimeoutInSeconds>
 				</configuration>
 				<executions>

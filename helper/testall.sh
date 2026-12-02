@@ -16,14 +16,11 @@ if [ -z "${JAVA_HOME:-}" ] && [ -x /home/jcui/.local/java-25/bin/java ]; then
     export PATH=$JAVA_HOME/bin:$PATH
 fi
 
-# ML-DSA-87 is the default suite (PQKey.createNew is ML-DSA-only; genesis is
-# ML-DSA-only). SLH-DSA-256s is only added after the dual-suite activation
-# height. Set DUAL_H=<height> to run the suite in post-activation mode.
-DUAL_ARG=""
-if [ -n "${DUAL_H:-}" ]; then
-    DUAL_ARG="-Dnet.bigtai.pq.dualActivationHeight=${DUAL_H}"
-fi
-ARG_LINE="-Xmx512m --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED ${DUAL_ARG}"
+# ML-DSA-87 is the only mandatory PQ scheme (genesis is ML-DSA-only). The
+# dual-suite activation height was removed in the 2026-12-02 re-cut; SLH-DSA is
+# an optional backstop whose signature is verified only when present, so there
+# is no DUAL_H mode to select.
+ARG_LINE="-Xmx512m --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED"
 JVM_ARGS=(-DargLine="${ARG_LINE}")
 FORK_ARGS=(-Dsurefire.forkCount=1)
 

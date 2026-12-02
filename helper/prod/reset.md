@@ -1,9 +1,10 @@
 # L0 Reset Runbook — keep L1 (social) running
 
-`prod.sh reset` wipes the L0 databases (fresh genesis) while the L1
+`prod.sh reset --yes` wipes the L0 databases (fresh genesis) while the L1
 `l1-social-server` pair on the same hosts **keeps its `social` databases and
 keeps running**. No L1 wipe, no L1 redeploy, no consumer-group rotation.
-`prod-social.sh` intentionally has no `reset` subcommand.
+`prod-social.sh reset --yes` is a separate, SOCIAL-only gesture — never run it
+as part of an L0 reset.
 
 Companion to `prod.md` (deployment) and `golive-plan.md`.
 
@@ -16,12 +17,20 @@ Companion to `prod.md` (deployment) and `golive-plan.md`.
 
 ## 1. What `prod.sh reset --yes` does (L0 only)
 
-Per host (`prod.sh:485-525`):
+Per node (`prod.sh` `cmd_reset`):
 
+- refuses to start unless `GENESIS_VALIDATORS` is set (or can be inherited
+  from the running mesh). A fresh PoS chain cannot author its first beacon
+  without the bootstrap list, and the list is part of the genesis hash. The
+  old `L0_GENESIS_VALIDATORS` name is still accepted as an alias;
+- refuses a stale staged `/data/l0-genesis.csv` when `GENESIS_CSV` is empty —
+  that file would silently become the new genesis. Remove it on every host,
+  or set `ALLOW_STALE_GENESIS=true` to keep it deliberately;
 - stops + removes the `l0-server` container;
-- dedicated postgres (`l0eu-pg`): drops the container **and** wipes
-  `/data/<pgc>`; pinned postgres (`PG_CONTAINERS` set): drops + recreates the
-  `DB_NAME` database only;
+- `DROP DATABASE ... WITH (FORCE)` for each node's L0 database
+  (`DB_NAME`, or the per-node `L0_DB_NAMES`). The dedicated postgres container
+  and its data directory are kept; the empty database is recreated on the
+  next start, so `createNewStore` runs and mints the fresh genesis;
 - **purges the L0 Kafka topics** (`bigtangle-{blocks,transactions,attestations}-L0`)
   via `kafka/prod-kafka.sh purge` — delete + recreate, dropping all retained
   data. The mirror keeps data forever (`retention.ms=-1`), so without this the

@@ -235,8 +235,17 @@ class ElectionAnchorChainEpochTest {
                 case "deletePosState":
                     pos.remove(arguments[0] + "/" + arguments[1]);
                     return null;
-                case "get":
-                    return blocks.get(arguments[0]);
+                case "get": {
+                    Block b = blocks.get(arguments[0]);
+                    if (b != null) {
+                        return b;
+                    }
+                    // Every real store holds genesis; the walk must be able to
+                    // reach it, or the ever-finalized scan reports "incomplete"
+                    // and (correctly) closes the bootstrap window.
+                    Block g = net.bigtai.core.UtilGeneseBlock.createGenesis(TestParams.get());
+                    return g.getHash().equals(arguments[0]) ? g : null;
+                }
                 case "getRewardChainLength":
                     return parentChainlength;
                 case "getMaxConfirmedReward":
