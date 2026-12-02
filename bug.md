@@ -483,15 +483,24 @@ continuity.
   (H10 section). A local 4-node prodsim drill passed (finality stall at 50%
   stake, no fork, convergence after restart); a production 4–5 node drill on
   the real host topology is still recommended before genesis.
-- **H11 — FIXED (2026-12-02, `fix/l0-residuals-h11`), signature mix.** Once a
-  finalized epoch exists on the boundary's pre-boundary ancestry, the election
-  seed is `H("randao-mix" || finalizedCheckpoint || sorted ML-DSA signatures)`
-  from the votes that finalized it; the boundary block is never read, so the
-  proposer cannot grind by varying its own block. Before finality the documented
-  chain-boundary fallback remains (H10 closes the window at first finality).
-  Residual: a validator that hands out two valid signatures over the same
-  attestation could let a proposer choose between them; full commit–reveal or a
-  threshold beacon remains the future wire-format upgrade. Evidence:
+- **H11 — FIXED (2026-12-02, `fix/l0-residuals-h11-commit-reveal`), real
+  commit–reveal RANDAO.** Validators carry a nullable commitment (for the next
+  target epoch) and reveal (for the current target epoch) inside the existing
+  signed attestation; both are length-framed into
+  `AttestationData.getMessageHash()` and the compact SlotData codec (v3), so the
+  ML-DSA signature and the C-9 beacon commitment cover them. For slot `S` with
+  boundary `B = S/E - 2`, the seed is
+  `H("randao-cr" || checkpoint(B) || sorted framed(pubkey, commitment, reveal))`
+  read from the boundary's reward parent (never the boundary block), so a
+  boundary proposer cannot grind its own block into the seed. A reveal must match
+  its prior commitment; a missing/invalid reveal contributes the commitment only
+  (empty reveal frame) and cannot move the seed to a chosen value. With no
+  commit/reveal set the documented chain-boundary hash fallback remains. This is
+  a fresh-genesis wire-format change; there is no activation gate or legacy path.
+  Residual: omission/withholding bias (a proposer can censor attestations, a
+  validator can withhold its reveal; missing reveals are not yet slashable), the
+  bootstrap window before the first commitments, and the required production
+  drill. Evidence:
   `plan/l0-consensus-review-2026-12-01-phase5-design.md` (H11 section).
 - **K9 / F-10 — FIXED (2026-12-01, `fix/l0-residuals-h10-k9`).**
   `GhostService.shouldAdoptBranch` now applies the hybrid gate: adoption needs

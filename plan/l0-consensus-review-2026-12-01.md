@@ -37,7 +37,7 @@ that chain.
 | H8 chain-lock ownership/watchdog | High | **fixed** (Phase 3) |
 | H9 finality/reorg shared lock | High | **fixed** (Phase 3) |
 | H10 bootstrap window opens on finality lag | High | **fixed** (`fix/l0-residuals-h10-k9`): window closes permanently at the first finalized epoch on the ancestry; missing post-finality snapshot defers. Staging drill remains |
-| H11 grindable election seed | High | **fixed** (`fix/l0-residuals-h11`): finalized-attestation signature mix; commit–reveal remains a future wire-format upgrade |
+| H11 grindable election seed | High | **fixed** (`fix/l0-residuals-h11-commit-reveal`): real commit–reveal RANDAO carried in the signed attestations; the boundary's pre-boundary ancestry fixes the set and the boundary block is never read |
 | H12 side-branch election weights | High | **fixed** (Phase 2) |
 | M1 gossip-derived equivocation exclusion | Medium | **fixed** (Phase 2) |
 | M2 slash refund vs seized amount | Medium | **fixed** (Phase 4) |
@@ -899,10 +899,12 @@ Post-merge residuals (2026-12-02):
     stake majority; the finality descent guard is enforced in fork choice.
   - H3: the leak burns the bonded output(s) and re-bonds only the reduced
     value; the four `Leak*` classes and `PoSTest` leak assertion are enabled.
-  - H11: the seed is a finalized-attestation signature mix once finality
-    exists; the boundary block is never read. Commit–reveal remains a future
-    wire-format upgrade; the residual is a colluding signer that hands out two
-    valid signatures over the same attestation.
+  - H11: the seed is a real commit–reveal RANDAO over validators' per-epoch
+    secrets, carried in the signed attestations; the boundary block is never
+    read. Missing/invalid reveals contribute the commitment only, and the
+    documented boundary-hash fallback applies before any commit/reveal set
+    exists. Residual: omission/withholding bias, no slashing for a missing
+    reveal yet, and the production drill.
 - **4-node prodsim drill passed** (local Docker, current `main`):
   - 4 nodes converged and finalized (all `cl=107–108`, `finalized=1`,
     `justified=2`);
