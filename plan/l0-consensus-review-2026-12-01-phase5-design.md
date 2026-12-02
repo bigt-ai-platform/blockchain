@@ -1,10 +1,11 @@
 # L0 consensus review 2026-12-01 — Phase 5 design pass
 
-Status: **H10 and K9 implemented (with tests and local verification); H11
-design only.** This note covers the three items the review marked
-"design — Phase 5": H10 (bootstrap window), H11 (grindable election seed) and
-K9 (fork-choice weight vs finality weight). H10 and K9 were implemented on
-`fix/l0-residuals-h10-k9` with red-before-green tests; H11 remains a design.
+Status: **H10, H11 and K9 implemented (with tests and local verification).**
+This note covers the three items the review marked "design — Phase 5": H10
+(bootstrap window), H11 (grindable election seed) and K9 (fork-choice weight vs
+finality weight). All three were implemented with red-before-green tests. H11 is
+implemented as the review's acceptable fallback (finalized-attestation signature
+mix); full commit–reveal remains a documented future wire-format change.
 
 Decisions already in force (do not re-litigate here):
 
@@ -259,13 +260,127 @@ finalized checkpoint hash as one *input* to the mix (not the whole seed):
 - `RandaoEmptySetFallsBackToAncestryTest` — before any reveal, the ancestry seed
   is used and the bootstrap window rules still apply.
 
-### Why not implemented in this pass
+### Implementation (H11) — implemented as finalized-attestation signature mix
 
-It is a wire-format and slashing change, not a local hardening: it needs a new
-payload, commitment coverage, a reveal-deadline rule, an evidence form, and a
-staging drill that includes a validator that withholds its reveal. The review
-explicitly asked for the design note first. A production PQ threshold VRF is out
-of scope for this release.
+Full commit–reveal (option A) is **not** implemented in this pass. It is a
+beacon wire-format change — a new `RandaoCommitInfo`/`RandaoRevealInfo` payload,
+its `DataClassName` classification, commitment coverage under the C-9 beacon
+signature, a reveal deadline, a new slashing/evidence form, and a staging drill
+with a withholding validator. Shipping half of that would be less safe than the
+chain-fixed signature mix, so this pass implements the **acceptable fallback**
+from the review: an unbiasable mix of the finalized checkpoint and the signatures
+that finalized it. Commit–reveal remains the target for an explicit
+commit/reveal/withhold policy and stays a future wire-format change.
+
+Implemented unconditionally (fresh genesis, same image) in `RandaoService`,
+`CasperService` and the slashing-evidence seed reader in `StakeService`:
+
+1. **Fixed boundary.** For slot `S` the boundary is still
+   `B = S/slotsPerEpoch - 2` on the consuming block's reward ancestry
+   (`boundaryHashForAncestry`, unchanged C2 semantics). The seed is a function of
+   that boundary, so it is stable for the slot and reproducible by every node
+   from any descendant.
+2. **Read strictly before the boundary.** The finalized-attestation mix is read
+   from the boundary block's REWARD PARENT, never from the boundary block (and
+   never from the tip). A boundary proposer therefore cannot change the seed by
+   choosing its block hash, transaction order, timestamp, or which attestations
+   to include.
+3. **Mix construction.** `CasperService.finalizedVotesOnAncestry` resolves the
+   highest finalized epoch `e` on that ancestry, its checkpoint hash
+   (`epochBoundaryHash(e)`), and the embedded votes. The healthy path is the
+   lag-bounded `finalizedEpochOnAncestry` plus `includedAttestationsFrom`
+   (`ATTESTATION_LOOKBACK_EPOCHS`); when finality is older than that lookback (a
+   stall) the bounded ever-finalized walk (`scanAncestryFinality`, the same walk
+   H10 uses) supplies the same facts, so a finality stall does not silently fall
+   back to a grindable block hash. The seed is
+   `H("randao-mix" || checkpointHash || canonical(validator, signature)...)`
+   over the attestations whose target epoch is `e + 1` (the supermajority link
+   that finalized `e`), one latest attestation per validator, sorted by hex
+   public key, with every public key and signature length-framed.
+4. **Bootstrap fallback.** If the pre-boundary ancestry has no finalized epoch,
+   the seed is the boundary beacon's hash — still a chain fact. If the walk
+   cannot reach the boundary at all (deep cold start) the deterministic
+   `SHA256(epoch - 2)` seed is used. `seedForAncestry` no longer reads
+   `randao/fseed`/`randao/fsep` or any wall-clock value. (The legacy
+   `selectionMixForSlot` reader and the persisted rows remain for the
+   persisted-checkpoint fallback, but they are not election inputs.)
+5. **Evidence path.** `StakeService.expectedProposerPubkeyForEvidence` uses the
+   same seed through the strict `RandaoService.electionSeedForAncestry`, which
+   returns `null` when no chain seed exists, preserving M8's fail-closed rule
+   instead of falling back to a node-local seed.
+
+#### Security argument against the acceptance requirement
+
+- **The proposer cannot choose the seed from its boundary block.** The mix is
+  read from the boundary's parent ancestry, so varying the boundary hash or
+  contents (including attestation inclusion) does not change any input.
+- **The seed contains other validators' secrets/signatures.** It hashes the
+  ML-DSA signatures that certified the finalized epoch; a single proposer cannot
+  predict or produce them.
+- **The set is chain-fixed.** Only signature-valid embedded attestations are
+  read (`embeddedAttestationsOf`), and the set is the finalized link the ancestry
+  already carries; every honest node holding the same ancestry derives the same
+  seed.
+- **Available early enough.** The boundary is two epochs before the slot and its
+  parent's finality is fixed before the boundary is produced, so the proposer of
+  the slot can compute the seed before proposing.
+- **Bootstrap is chain-derived.** Before finality the boundary hash is used; H10
+  closes the bootstrap authentication window at the first finalized epoch.
+
+#### Test evidence (H11)
+
+New tests, all in `bigt-ai-servercore/src/test/java/net/bigtai/server/service/base/`
+(shared `BootstrapWindowTestSupport` fixture, real ancestry reads):
+
+| Test | Red on the old rule | Green after |
+|---|---|---|
+| `RandaoSeedNotTheBoundaryHashTest.finalizedAncestrySeedIsTheSignatureMixNotTheBoundaryHash` | fails (seed == boundary hash) | passes |
+| `RandaoSeedNotTheBoundaryHashTest.changingAnAttestationSignatureChangesTheSeed` | not red (the boundary hash already differed); guards the mix | passes |
+| `RandaoSeedDeterministicTest` (two stores, blocks above the boundary) | n/a (passes; regression guard) | passes |
+| `RandaoSeedUnpredictableToProposerTest.twoCandidateBoundaryBlocksCannotChooseTheSeed` | fails (the two boundary hashes are the two seeds) | passes |
+| `RandaoSeedBootstrapFallbackTest` (pre-finality, local fseed ignored) | passes (documented fallback preserved) | passes |
+
+Red run before the implementation (`mvn -B -pl bigt-ai-servercore -Dtest=... test`):
+
+```
+Tests run: 7, Failures: 2, Errors: 0, Skipped: 0
+[ERROR] RandaoSeedNotTheBoundaryHashTest.finalizedAncestrySeedIsTheSignatureMixNotTheBoundaryHash:51
+  H11: a finalized ancestry must not use the boundary block hash as the seed
+  ==> expected: not equal but was: <ace1fb0a6d8b67185e6f288bdb6cdc9f2b4f2074a400d04724a03d49cb9a7074>
+[ERROR] RandaoSeedUnpredictableToProposerTest.twoCandidateBoundaryBlocksCannotChooseTheSeed:67
+  H11: the boundary block's bytes must not select the seed
+  ==> array contents differ at index [0], expected: <43> but was: <-77>
+```
+
+Green after the fix: `Tests run: 7, Failures: 0, Errors: 0, Skipped: 0`. The full
+servercore suite is `494` tests with `0` failures, and the existing election /
+finality / beacon suites (`BootstrapWindowFinalityLagTest`,
+`ColdStartReplayClosesOnAncestryTest`, `MissingSnapshotAfterFinalityDefersTest`,
+`EvidenceSeedFromContainerTest`, layer0 `PoS*`, `ConsensusPhase0HarnessIT`,
+`ElectionSnapshotActivationIT`, `FinalitySurvivesRestartIT`,
+`AttestationStallReproIT`, `GenesisGateMatrixIT`) stay green.
+
+#### Residual risks (H11)
+
+- **Post-first-finality tail.** For roughly two epochs after the first finalized
+  epoch the boundary's *parent* ancestry may not yet contain the certifying
+  votes, so those slots use the documented boundary-hash fallback. The
+  grindable-hash window is therefore not removed at the exact first-finality
+  block; it closes one to two epochs later. Read strictly before the boundary is
+  required for stability and to keep the boundary proposer from choosing the
+  mix.
+- **Bounded ancestry walk.** The stall path is bounded by
+  `EVER_FINALIZED_MAX_STEPS = 4096` blocks (the same convention as H10). A chain
+  that runs longer than that without re-embedding finality evidence already has
+  a separate liveness problem.
+- **Colluding signer.** A validator that hands two different valid signatures
+  over the same attestation to a proposer could let that proposer pick among
+  them. The mix still depends on every other validator's signature; removing
+  this last choice needs the explicit commit/reveal (or threshold) design.
+- **Staging drill.** A 4–5 node drill with a withheld attestation set and an
+  induced finality stall is still required before shipping; this pass is local
+  verification only.
+
 
 ---
 
@@ -400,8 +515,11 @@ red-before-green test, a minimal fix, and this table updated.
 - H10: **implemented** in `ServiceBaseCheck` + `CasperService` with the five
   acceptance tests above (red-before-green evidence recorded in the H10
   section); staging finality-stall drill remains.
-- H11: design above; wire-format change, fresh genesis, and staging drill
-  remain. Do not implement it as part of a local-hardening pass.
+- H11: **implemented** as the finalized-attestation signature mix in
+  `RandaoService` + `CasperService` (+ the evidence reader in `StakeService`)
+  with the four acceptance tests above; red-before-green evidence recorded in the
+  H11 section. Full commit–reveal remains the target wire-format change, and the
+  staging drill (withholding validator + finality stall) remains.
 - K9: **implemented** hybrid gate in `GhostService` with the three tests above
   (red-before-green evidence recorded in the K9 section); coalition drill
   remains.
@@ -409,11 +527,16 @@ red-before-green test, a minimal fix, and this table updated.
 - H3: stays disabled; the value-real leak is a separate piece of work.
 - Local verification for this phase:
   - `mvn -q clean -DskipTests install` — success.
-  - `mvn -B verify` — **BUILD SUCCESS**, 13:10 min (final run).
-    Servercore 479 tests (19 skipped; was 468 before this phase — the +11 are
-    the H10/K9 tests), layer0 204 unit + 92 failsafe IT (10/2 skipped), core
-    471 (8 skipped), order 185 (8 skipped), bridge 16, evm 27, contract 5,
+  - `mvn -B verify` — **BUILD SUCCESS** (final rerun).
+    Servercore 494 tests (0 skipped; was 487 before H11 — the +7 are the H11
+    tests), layer0 204 unit + 92 failsafe IT (10/2 skipped), core 471
+    (8 skipped), order 185 (8 skipped), bridge 16, evm 27, contract 5,
     payment 3, social 60. Zero failures/errors.
+  - The first full run hit the timing-sensitive `SyncForkTest`
+    (`branchLocalJustifiedCheckpointDoesNotPinTheShorterNode`: a beacon could
+    not be created after a wall-clock second boundary). It passes in isolation
+    and in the clean full rerun; it is a pre-existing timing dependency, not an
+    H11 assertion.
   - `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
 - No activation gate or legacy fallback was added: L0/ORDER are fresh-genesis
   chains and every node must run the same image.
