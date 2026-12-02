@@ -2941,7 +2941,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		try {
 			utxos = store.getTransactionOutputs(inputs);
 		} catch (Exception e) {
-			return true;
+			// L0-3: a read failure is not a verdict. Returning true here let a
+			// node with a transient DB error confirm a forged-signature transfer
+			// (and mark the victim's output spent) while every other node left it
+			// out. Defer the beacon; MissingDependency is the retryable signal.
+			throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+					"signature check inputs unreadable for " + block.getHashAsString() + ": " + e.getMessage());
 		}
 		java.util.Set<VerifyFlag> verifyFlags = networkParameters.getTransactionVerificationFlags();
 		for (Transaction tx : block.getTransactions()) {
