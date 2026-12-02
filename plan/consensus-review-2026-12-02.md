@@ -418,3 +418,43 @@ resumes”.
    drill on a real mesh.
 6. **Justification liveness** — no new 4–5 node in-process liveness test was
    added; the existing `PoSTest` and finality suites are the current evidence.
+
+## Third pass — L0 and ORDER consensus review (2026-12-02 evening)
+
+Two independent read-only reviews (L0 and ORDER) produced eleven findings; the
+critical and high ones were re-verified in the code before any change. The
+operator approved fixing all of them. L0 items are consensus/wire changes and
+ship with the fresh genesis; every node must run the same image.
+
+### ORDER (L1-only)
+
+| ID | Finding | Fix |
+|---|---|---|
+| M-D | Every security action/claim block failed `checkFull`: an unconfirmed block has chainlength -1 and `SecurityActivation.isActive(-1)` is false. | `checkFull` runs only the stateless checks plus the chain allow-list (`SecurityActivation.isAllowed`); height and mutable-store rules bind at `checkPreConfirm`. |
+| H-A | A BIG-collateral prediction event that burns less than its declaration plus the fee passed block validation (only the mempool checked it), threw inside settlement and aborted the whole beacon, stranding honest events' spent collateral. | `PredictionContractEventHandler.checkPreConfirm` applies the same predicate as the executor before inputs are spent; `collect` skips such an event (`UnderfundedCollateralException`) instead of aborting. |
+| M-F | A prediction cancel was accepted at pre-confirm when its target event was missing locally, so UTXO sets diverged. | The target is a solidity dependency (`checkFull` returns MissingPredecessor, the ORDER-cancel pattern); pre-confirm raises MissingDependency instead of accepting. A target that never arrives keeps the cancel unsolid, so it cannot stall a beacon. |
+| H-B | `getTokenID(id).get(0)` read an arbitrary row (no `ORDER BY`, conflicting issuances and reissues) for order pricing/decimals and prediction market config. | `CanonicalToken`: confirmed row with the lowest token index, else lowest index then block hash. EVM and contract-chain lookups are unchanged. |
+| H-C | The security supply cap summed this node's confirmed unspent outputs at `checkFull` time. | Cumulative issuance along the immutable `prevblockhash` chain, capped at the smaller of the issuance's and the index-0 charter's authorized amount. Redemptions no longer free capacity (cap on issuance, not outstanding). |
+| M-E | Nullifier and action-sequence uniqueness read flushed `confirmed` flags only, so two duplicates referenced by one beacon both confirmed. | `ServiceBaseConfirmation.isQueuedForConfirmation` (read-only, chain-agnostic, unused by L0) lets the security lookups count a block confirmed earlier in the same pass. |
+
+### L0 (genesis-bound)
+
+| ID | Finding | Fix |
+|---|---|---|
+| L0-1 | With more than 40 references, `selectOldest` kept the 40 with the oldest **local insertion time**, so nodes confirmed different subsets from one beacon. | Rank by DAG height then block hash; a missing evaluation defers. Height is block data (the height check is not enforced, so a creator can lower it — the same grindability as a hash order). |
+| L0-3 | `transactionSignaturesValid` returned `true` when the input read threw. | Raises MissingDependency (retryable) instead. |
+| L0-2 | Attestation signatures named no chain: a key validating on L0 and ORDER produced a cross-chain "double vote". | Validators sign `signingHash(params) = H("bigtai/attestation/v1" ‖ network id ‖ chain id ‖ messageHash)`; `getMessageHash()` stays the identity. The static Casper walks fail closed without a chain policy (`CasperService.useAttestationPolicy` for non-Spring callers). Bump the tag version on any future reset that keeps keys. |
+| L0-4 | The beacon time window used the node's `pos.slotIntervalMs` / `pos.maxClockSkewMs`. | `NetworkParameters.getMaxSlotIntervalMs()` / `getBeaconClockSkewMs()` (12000 ms, today's production values); `SlotService` refuses a larger `pos.slotIntervalMs`. Faster test networks get a looser upper bound, but every node computes the same verdict. |
+| L0-5 | The slashing-penalty denominator, the inactivity-leak basis/finality set and the epoch-reward cap read this node's mutable `slashed`/`exiting`/`confirmed` columns (the reward cap at the local tip). | All use `getActiveStakeDepositsOnAncestry` anchored on the block's own chain (slashing parent beacon, leak boundary beacon, reward beacon's previous reward). |
+
+### Residual after this pass
+
+- L0-1's height ordering is still chosen by the block creator (the height check
+  in `checkFullBlockSolidity` is commented out). Enforcing it is a separate
+  block-acceptance change.
+- `transactionSignaturesValid` still skips an input whose UTXO is not known
+  locally (solidity guarantees presence; changing it could stall beacons).
+- `CasperService.attestationPolicy` is process-wide; two chains in one JVM share
+  it (pre-existing K12-style limitation).
+- The drills listed above (slashing, commit/reveal, fork-choice coalition) are
+  still required before deployment, now on an image that also carries L0-1..5.
