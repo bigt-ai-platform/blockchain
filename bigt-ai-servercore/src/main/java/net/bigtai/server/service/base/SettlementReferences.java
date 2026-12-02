@@ -28,9 +28,9 @@ import net.bigtai.store.BlockStoreInterface;
  * never invalidate a virtual payout that was already written. Confirmation, the
  * matcher and virtual payout generation all use the same rule and the same
  * beacon height, so two nodes that received the same blocks in a different
- * order produce the same result. The L0 path keeps its historical "oldest by
- * local insertion time" order unchanged; a chain without an order book must not
- * change which ordinary blocks confirm because of an L1 rule.</p>
+ * order produce the same result. The L0 path ranks by DAG height then block
+ * hash (see {@link #selectOldest}); it does not apply the ORDER funding rule,
+ * so a chain without an order book is not changed by an L1 rule.</p>
  *
  * <p>ORDER selection never ranks by a mutable evaluation value: ranking is by
  * block hash only. The only mutable fact it reads is whether a funding block
@@ -206,9 +206,17 @@ public final class SettlementReferences {
     }
 
     /**
-     * The historical L0 selection: oldest locally-observed block first, using
-     * the evaluation insertion time. Kept byte-for-byte in behaviour for
-     * chains that have no ORDER settlement rule.
+     * The L0 selection: at most {@value #MAX_PER_CYCLE} references, oldest by
+     * DAG height first, block hash as the tie-break.
+     *
+     * <p>L0-1 (2026-12-02): this used to rank by the evaluation's local
+     * insertion time, so with more than {@value #MAX_PER_CYCLE} references two
+     * nodes that received the blocks in a different order confirmed different
+     * subsets — different UTXO spends, STAKE/SLASHING/EXIT transitions and
+     * {@code confirmed} flags from one beacon. Height and hash are block data,
+     * so every node selects the same subset; height keeps honest traffic
+     * roughly first-in first-out. A missing evaluation defers the beacon
+     * instead of re-ranking the set. Genesis-bound.</p>
      */
     public static List<Sha256Hash> selectOldest(Set<Sha256Hash> refs, BlockStoreInterface store)
             throws BlockStoreException {
@@ -218,15 +226,17 @@ public final class SettlementReferences {
         if (refs.size() <= MAX_PER_CYCLE) {
             return new ArrayList<>(refs);
         }
-        List<Sha256Hash> ordered = new ArrayList<>(refs);
-        ordered.sort(Comparator.comparingLong((Sha256Hash h) -> {
-            try {
-                BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(h);
-                return evaluation == null ? Long.MAX_VALUE : evaluation.getInsertTime();
-            } catch (BlockStoreException e) {
-                return Long.MAX_VALUE;
+        Map<Sha256Hash, Long> heights = new HashMap<>();
+        for (Sha256Hash h : refs) {
+            BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(h);
+            if (evaluation == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "settlement reference evaluation unavailable " + h);
             }
-        }));
+            heights.put(h, evaluation.getHeight());
+        }
+        List<Sha256Hash> ordered = new ArrayList<>(refs);
+        ordered.sort(Comparator.comparingLong((Sha256Hash h) -> heights.get(h)).thenComparing(BY_HASH));
         return new ArrayList<>(ordered.subList(0, MAX_PER_CYCLE));
     }
 }

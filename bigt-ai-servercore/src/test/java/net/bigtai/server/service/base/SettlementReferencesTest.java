@@ -2,7 +2,7 @@ package net.bigtai.server.service.base;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -427,22 +427,47 @@ class SettlementReferencesTest {
                 "replay selects the same set; the funding height is not rewritten");
     }
 
+    /**
+     * L0-1: two nodes that received the same 41 references in opposite order
+     * (opposite local insertion times) must settle the same 40: the lowest
+     * DAG heights, block hash as the tie-break.
+     */
     @Test
-    void l0KeepsInsertionTimeOrderEvenWhenItDiffersFromHashOrder() throws Exception {
+    void l0SelectionIgnoresLocalInsertionTime() throws Exception {
+        List<Sha256Hash> refs = refs(41);
+        // Heights: the first 20 share height 1, the rest are higher, so the hash
+        // tie-break decides which height-1 blocks win only if needed.
+        java.util.function.ToLongFunction<Sha256Hash> height = h -> refs.indexOf(h) < 20 ? 1 : 2 + refs.indexOf(h);
+        BlockStoreInterface early = mock(BlockStoreInterface.class);
+        BlockStoreInterface late = mock(BlockStoreInterface.class);
+        when(early.getBlockEvaluationsByhashs(any())).thenAnswer(invocation -> {
+            Sha256Hash hash = invocation.getArgument(0);
+            return BlockEvaluation.build(hash, height.applyAsLong(hash), -1, 0, refs.indexOf(hash) + 1L, 0, false);
+        });
+        when(late.getBlockEvaluationsByhashs(any())).thenAnswer(invocation -> {
+            Sha256Hash hash = invocation.getArgument(0);
+            return BlockEvaluation.build(hash, height.applyAsLong(hash), -1, 0, 1_000L - refs.indexOf(hash), 0, false);
+        });
+
+        List<Sha256Hash> a = SettlementReferences.selectOldest(new LinkedHashSet<>(refs), early);
+        List<Sha256Hash> reversed = new ArrayList<>(refs);
+        java.util.Collections.reverse(reversed);
+        List<Sha256Hash> b = SettlementReferences.selectOldest(new LinkedHashSet<>(reversed), late);
+        assertEquals(a, b, "local insertion time and set order must not change the settled subset");
+        assertEquals(40, a.size());
+        assertFalse(a.contains(refs.get(40)), "the highest block is the one deferred");
+    }
+
+    @Test
+    void l0SelectionDefersOnAMissingEvaluation() throws Exception {
         List<Sha256Hash> refs = refs(41);
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getBlockEvaluationsByhashs(any())).thenAnswer(invocation -> {
             Sha256Hash hash = invocation.getArgument(0);
-            int index = refs.indexOf(hash);
-            return BlockEvaluation.build(hash, 0, -1, 0, index + 1L, 0, false);
+            return hash.equals(refs.get(7)) ? null : BlockEvaluation.build(hash, 1, -1, 0, 0, 0, false);
         });
-
-        List<Sha256Hash> l0 = SettlementReferences.selectOldest(new LinkedHashSet<>(refs), store);
-        assertEquals(new ArrayList<>(refs.subList(0, 40)), l0, "L0 still settles the oldest 40");
-
-        BlockStoreInterface l1Store = transferStore();
-        List<Sha256Hash> l1 = SettlementReferences.select(new LinkedHashSet<>(refs), l1Store, BEACON);
-        assertNotEquals(l0, l1, "the ORDER chain uses a different, chain-data ordering");
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> SettlementReferences.selectOldest(new LinkedHashSet<>(refs), store));
     }
 
     @Test
