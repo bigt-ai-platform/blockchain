@@ -1459,8 +1459,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (slots <= 0) {
 				return false; // slot sequence also rejects this
 			}
-			long periodMs = net.bigtai.server.service.SlotService.configuredSlotIntervalMs();
-			long skewMs = net.bigtai.server.service.SlotService.configuredMaxClockSkewMs();
+			// L0-4: consensus constants, never the node's pos.* properties — two
+			// nodes with different skew settings used to disagree on validity.
+			long periodMs = networkParameters.getMaxSlotIntervalMs();
+			long skewMs = networkParameters.getBeaconClockSkewMs();
 			long parentMs = parent.getTimeSeconds() * 1000L;
 			long timeMs = block.getTimeSeconds() * 1000L;
 			java.math.BigInteger upper = java.math.BigInteger.valueOf(parentMs)

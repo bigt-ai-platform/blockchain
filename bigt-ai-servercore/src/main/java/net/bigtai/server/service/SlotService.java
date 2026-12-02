@@ -166,6 +166,13 @@ public class SlotService {
 
     @jakarta.annotation.PostConstruct
     void publishClockConfiguration() {
+        // L0-4: the beacon time window allows at most the network's maximum
+        // slot interval per slot. A longer local interval would make this
+        // node's own honest beacons invalid on every node, so refuse to start.
+        if (networkParameters != null && slotIntervalMs > networkParameters.getMaxSlotIntervalMs()) {
+            throw new IllegalStateException("pos.slotIntervalMs=" + slotIntervalMs
+                    + " exceeds the network's maximum slot interval " + networkParameters.getMaxSlotIntervalMs());
+        }
         CONFIGURED_SLOT_INTERVAL_MS = slotIntervalMs > 0 ? slotIntervalMs : SLOT_DURATION_MS;
         CONFIGURED_MAX_CLOCK_SKEW_MS = maxClockSkewMs() > 0 ? maxClockSkewMs() : CONFIGURED_SLOT_INTERVAL_MS;
     }

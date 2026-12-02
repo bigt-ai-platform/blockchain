@@ -264,6 +264,26 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * L0-4 (2026-12-02) — CONSENSUS: the slot length the beacon time window
+	 * allows per elapsed slot. It is the MAXIMUM slot interval a deployment of
+	 * this network may run ({@code pos.slotIntervalMs} must not exceed it;
+	 * SlotService refuses to start otherwise), so an honest beacon always fits
+	 * and the verdict never depends on a node-local property.
+	 */
+	public long getMaxSlotIntervalMs() {
+		return 12_000L;
+	}
+
+	/**
+	 * L0-4 — CONSENSUS: the clock-skew tolerance of the beacon time window.
+	 * The node-local {@code pos.maxClockSkewMs} still governs duty and gossip
+	 * timing, never block validity.
+	 */
+	public long getBeaconClockSkewMs() {
+		return 12_000L;
+	}
+
+	/**
 	 * Single-proposer election (CONSENSUS): when true EVERY slot is proposed by
 	 * the FIRST snapshot validator (index 0, lowest pubkey) and all others
 	 * attest only. Used by the L1-SOCIAL chain, which is deployed with one
