@@ -4853,7 +4853,7 @@ public class CasperService {
                 }
                 Boolean ok = countableSource.get(src);
                 if (ok == null) {
-                    ok = isCountableJustificationSource(target, src, store);
+                    ok = isCountableJustificationSource(target, src, att.getSourceEpoch(), store);
                     countableSource.put(src, ok);
                 }
                 if (!ok) {
@@ -4882,13 +4882,34 @@ public class CasperService {
      */
     private boolean isCountableJustificationSource(Checkpoint target, Sha256Hash source,
             BlockStoreInterface store) {
-        if (source == null) {
+        return isCountableJustificationSource(target, source, -1L, store);
+    }
+
+    /**
+     * K3/C3 (2026-12-05 review): the source must be the CANONICAL epoch boundary
+     * for its declared epoch on the TARGET's ancestry. The old rule accepted any
+     * ancestor, or any hash this node happened to have justified in its local
+     * checkpoint map — both are node-local choices, and the local-map shortcut
+     * let a source justify a target it does not actually bind to.
+     *
+     * <p>The walk starts at the target and stops at the first block whose chain
+     * epoch is at or below the source epoch: that block is the boundary for the
+     * epoch. It must BE the declared source.
+     */
+    private boolean isCountableJustificationSource(Checkpoint target, Sha256Hash source,
+            long sourceEpoch, BlockStoreInterface store) {
+        if (source == null || target == null || target.blockHash == null) {
             return false;
         }
-        if (isJustifiedCheckpointHash(source)) {
-            return true;
+        // Chain-derived, never the local checkpoint map: the source must be on
+        // the TARGET's ancestry and its declared epoch must be its own chain
+        // epoch. The local-justified shortcut let a source bind a target it does
+        // not actually sit under on this branch.
+        if (!descendsFrom(target.blockHash, source, store)) {
+            return false;
         }
-        return descendsFrom(target.blockHash, source, store);
+        long actual = chainEpochOfCheckpoint(source, store);
+        return actual >= 0 && (sourceEpoch < 0 || sourceEpoch == actual);
     }
 
     private boolean isJustifiedCheckpointHash(Sha256Hash hash) {

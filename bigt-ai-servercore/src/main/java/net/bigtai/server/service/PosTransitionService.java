@@ -188,6 +188,11 @@ public final class PosTransitionService {
             if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
                 StakeService.clearStakeConfirmationsForBeacon(block.getHash(), store);
                 StakeService.clearBranchLedgersForBeacon(block.getHash(), store);
+                // H2 (2026-12-05 review): a churn/retry marker written by an
+                // unconfirmed beacon must not keep that transition queued — the
+                // block may never be confirmed, and the marker would apply it
+                // from a branch the chain no longer has.
+                clearPendingTransitionsForBeacon(block.getHash(), store);
             }
         }
         for (Block block : toRevert.keySet()) {
@@ -442,6 +447,30 @@ public final class PosTransitionService {
                 continue;
             }
             ops.add(new PosOperation(chainlength, block, -1L, transitionEpoch, beacon));
+        }
+    }
+
+    /** H2: drop pending transition markers written by an unconfirmed beacon. */
+    private static void clearPendingTransitionsForBeacon(net.bigtai.core.Sha256Hash beaconHash,
+            BlockStoreInterface store) {
+        if (beaconHash == null) {
+            return;
+        }
+        try {
+            Map<String, byte[]> pending = store.getPosStateByServicePrefix(SERVICE, PENDING_PREFIX);
+            byte[] wanted = beaconHash.getBytes();
+            for (Map.Entry<String, byte[]> entry : pending.entrySet()) {
+                byte[] payload = entry.getValue();
+                if (payload == null || payload.length != PENDING_PAYLOAD_BYTES) {
+                    continue;
+                }
+                byte[] stored = java.util.Arrays.copyOfRange(payload, 48, 80);
+                if (!isAllZero(stored) && java.util.Arrays.equals(stored, wanted)) {
+                    store.deletePosState(SERVICE, entry.getKey());
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Could not clear pending transitions for beacon {}: {}", beaconHash, e.getMessage());
         }
     }
 

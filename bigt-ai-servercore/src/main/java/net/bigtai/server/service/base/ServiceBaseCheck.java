@@ -1019,6 +1019,42 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * beacon cannot claim epoch start and mint rewards. Reward minting is only
 	 * permitted here.
 	 */
+	/**
+	 * K2/C2: true when a transaction input of {@code referenced} is already spent
+	 * by a different block. That reference can never confirm, so paying its fee
+	 * is inflation and the beacon must be rejected at validation.
+	 */
+	private boolean hasConflictingInput(Block referenced, Block beacon, BlockStoreInterface store) {
+		if (referenced == null || referenced.getTransactions() == null) {
+			return false;
+		}
+		for (Transaction tx : referenced.getTransactions()) {
+			if (tx.isCoinBase() || tx.getInputs() == null) {
+				continue;
+			}
+			for (TransactionInput in : tx.getInputs()) {
+				try {
+					UTXO out = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
+							in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+					if (out == null) {
+						continue; // missing dependency is handled by the solidity state
+					}
+					Sha256Hash spender = out.getSpenderBlockHash();
+					if (spender == null || Sha256Hash.ZERO_HASH.equals(spender)) {
+						continue;
+					}
+					if (spender.equals(referenced.getHash()) || spender.equals(beacon.getHash())) {
+						continue;
+					}
+					return true;
+				} catch (Exception e) {
+					return false; // unreadable: defer elsewhere, do not invent Invalid
+				}
+			}
+		}
+		return false;
+	}
+
 	private boolean isBeaconAtEpochStart(Block block) {
 		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON || block.getTransactions() == null
 				|| block.getTransactions().isEmpty()) {
@@ -2523,6 +2559,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						if (referenced.getHeight() >= block.getHeight()) {
 							throw new InvalidTransactionException(
 									"Epoch reward beacon references a block at or above its own height");
+						}
+						// K2/C2 (2026-12-05 review): a referenced block whose
+						// input was already spent by a DIFFERENT block cannot be
+						// confirmed, so its fee cannot be paid. Decide it here,
+						// as a validation verdict, instead of letting it fail at
+						// confirm (where it would be a non-retryable surprise).
+						if (hasConflictingInput(referenced, block, store)) {
+							throw new InvalidTransactionException(
+									"Epoch reward beacon references a block that conflicts with a confirmed spend: "
+											+ h);
 						}
 					try {
 						expectedFromBlocks = expectedFromBlocks.add(
