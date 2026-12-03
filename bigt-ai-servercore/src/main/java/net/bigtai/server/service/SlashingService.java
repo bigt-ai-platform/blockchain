@@ -311,7 +311,43 @@ public class SlashingService {
      * separate rule with its own false-positive surface.
      */
     public static boolean isSurroundVote(AttestationData a, AttestationData b) {
-        return false;
+        if (a == null || b == null) {
+            return false;
+        }
+        long as = a.getSourceEpoch();
+        long at = a.getTargetEpoch();
+        long bs = b.getSourceEpoch();
+        long bt = b.getTargetEpoch();
+        if (as < 0 || bs < 0 || at < 0 || bt < 0) {
+            return false;
+        }
+        return (as < bs && bt < at) || (bs < as && at < bt);
+    }
+
+    /**
+     * C-2 (2026-12-04 review): the store-aware surround test. Strict epoch
+     * containment alone is NOT enough on this chain: an honest validator's
+     * source is the justified checkpoint of its branch, which can REGRESS
+     * after a reorg, so a later (higher target, lower source) vote looks like
+     * a surround. A real offence requires the two source checkpoints to be on
+     * INCOMPATIBLE branches — if one source is an ancestor of the other, the
+     * pair is a reorg regression, not equivocation.
+     */
+    public boolean isSurroundProof(AttestationData a, AttestationData b, BlockStoreInterface store) {
+        if (!isSurroundVote(a, b)) {
+            return false;
+        }
+        Sha256Hash sa = a.getSourceCheckpoint();
+        Sha256Hash sb = b.getSourceCheckpoint();
+        if (sa == null || sb == null || Sha256Hash.ZERO_HASH.equals(sa) || Sha256Hash.ZERO_HASH.equals(sb)) {
+            return false;
+        }
+        try {
+            return !CasperService.descendsFrom(sa, sb, store)
+                    && !CasperService.descendsFrom(sb, sa, store);
+        } catch (Exception e) {
+            return false; // ancestry unreadable: never slash on a guess
+        }
     }
 
     /**
@@ -348,6 +384,15 @@ public class SlashingService {
      * attestation (the evidence), or null if no surround.
      */
     public AttestationData checkSurroundVote(AttestationData att) {
+        return checkSurroundVote(att, null);
+    }
+
+    /**
+     * C-2: store-aware detection. With a store, a containment pair only slashes
+     * when its two source checkpoints are on incompatible branches; without one
+     * (tests/legacy) the structural test is used.
+     */
+    public AttestationData checkSurroundVote(AttestationData att, BlockStoreInterface store) {
         if (att.getValidatorPubkey() == null) {
             return null;
         }
@@ -356,7 +401,9 @@ public class SlashingService {
         if (history != null) {
             synchronized (history) {
                 for (AttestationData prev : history) {
-                    if (isSurroundVote(prev, att)) {
+                    boolean surround = store == null ? isSurroundVote(prev, att)
+                            : isSurroundProof(prev, att, store);
+                    if (surround) {
                         log.warn("SLASHING: surround vote by pubkey={}", key);
                         recordVote(att);
                         return prev;

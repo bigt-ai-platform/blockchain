@@ -1433,7 +1433,7 @@ public class CasperService {
         // node), never by directly mutating local UTXO state.
         AttestationData evidence = slashingService.checkDoubleVote(att);
         if (evidence == null) {
-            evidence = slashingService.checkSurroundVote(att);
+            evidence = slashingService.checkSurroundVote(att, store);
         }
         if (evidence == null) {
             evidence = slashingService.checkRandaoWithholding(att);

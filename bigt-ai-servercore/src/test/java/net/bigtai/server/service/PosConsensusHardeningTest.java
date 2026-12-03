@@ -316,19 +316,17 @@ public class PosConsensusHardeningTest {
         assertFalse(SlashingService.isDoubleVote(a, b));
     }
 
-    // ---- Surround vote (unchanged semantics, now via shared helper) ----
+    // ---- Surround vote (C-2: strict containment, reorg-safe via sources) ----
 
     @Test
-    public void surroundVoteNotEnforced() {
-        // Surround detection is DISABLED: the source (justified-checkpoint
-        // epoch) can regress after a reorg while the wall-clock target never
-        // does, which the strict containment test read as a surround on honest
-        // votes (see SlashingService.isSurroundVote). K10 enables only the
-        // same-target-epoch form; surround is a separate rule.
+    public void surroundVoteIsDetectedStructurally() {
+        // C-2 (2026-12-04): strict containment is the structural test. The
+        // reorg-safe gate is the SOURCE check in isSurroundProof (sources must
+        // be on incompatible branches), covered by FfgAccountableSafetyTest.
         AttestationData a = att(0, 0, 3, h(1), h(1));
         AttestationData b = att(33, 1, 2, h(2), h(2));
-        assertFalse(SlashingService.isSurroundVote(a, b));
-        assertFalse(SlashingService.isSurroundVote(b, a));
+        assertTrue(SlashingService.isSurroundVote(a, b));
+        assertTrue(SlashingService.isSurroundVote(b, a));
     }
 
     @Test

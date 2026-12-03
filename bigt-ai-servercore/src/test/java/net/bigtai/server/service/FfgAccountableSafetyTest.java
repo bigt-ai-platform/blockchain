@@ -3,7 +3,20 @@ package net.bigtai.server.service;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.HashSet;
+
 import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.AttestationData;
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
+import net.bigtai.store.BlockStoreInterface;
 
 /**
  * C-2 (2026-12-04 review): finality safety was vacuous because the declared
@@ -26,5 +39,54 @@ class FfgAccountableSafetyTest {
     void anUnderivableSourceIsNotSilentlyRejected() {
         assertTrue(CasperService.sourceEpochMatches(3L, -1L),
                 "a node that cannot place the source must defer, not invent a mismatch");
+    }
+
+    @Test
+    void aReorgRegressionIsNotASurroundButACrossBranchPairIs() throws Exception {
+        NetworkParameters params = TestParams.get();
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block a = beacon(params, genesis.getHash(), 10L, "a");
+        Block b = beacon(params, a.getHash(), 11L, "b");
+        Block sibling = beacon(params, genesis.getHash(), 10L, "sibling");
+
+        BlockStoreInterface store = org.mockito.Mockito.mock(BlockStoreInterface.class);
+        org.mockito.Mockito.when(store.get(genesis.getHash())).thenReturn(genesis);
+        org.mockito.Mockito.when(store.get(a.getHash())).thenReturn(a);
+        org.mockito.Mockito.when(store.get(b.getHash())).thenReturn(b);
+        org.mockito.Mockito.when(store.get(sibling.getHash())).thenReturn(sibling);
+
+        SlashingService slashing = new SlashingService();
+        // Later vote regressed its source from b to a (a is b's parent): an
+        // honest reorg, NOT a slashable surround.
+        AttestationData earlier = vote(b.getHash(), 5L, 5L);
+        AttestationData later = vote(a.getHash(), 3L, 6L);
+        assertTrue(SlashingService.isSurroundVote(earlier, later), "strict containment holds");
+        assertFalse(slashing.isSurroundProof(earlier, later, store),
+                "an ancestor-related source pair is a reorg regression");
+
+        // Sources on incompatible branches: genuine equivocation.
+        AttestationData other = vote(sibling.getHash(), 3L, 6L);
+        assertTrue(slashing.isSurroundProof(earlier, other, store));
+    }
+
+    private static AttestationData vote(Sha256Hash sourceCheckpoint, long sourceEpoch, long targetEpoch) {
+        AttestationData a = new AttestationData();
+        a.setSourceEpoch(sourceEpoch);
+        a.setTargetEpoch(targetEpoch);
+        a.setSourceCheckpoint(sourceCheckpoint);
+        a.setTargetCheckpoint(Sha256Hash.of(("t" + targetEpoch).getBytes()));
+        a.setBeaconBlockHash(Sha256Hash.of(("h" + targetEpoch).getBytes()));
+        return a;
+    }
+
+    private static Block beacon(NetworkParameters params, Sha256Hash prev, long chainlength, String seed)
+            throws Exception {
+        Block block = Block.setBlock7(params, prev, prev, BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("RewardInfo");
+        tx.setData(new RewardInfo(prev, new HashSet<>(), chainlength).toByteArray());
+        block.addTransaction(tx);
+        block.setTime(1_600_000_000L + seed.hashCode());
+        return block;
     }
 }
