@@ -197,6 +197,14 @@ DB_NAME=<fresh-db> mvn -q -pl bigt-ai-servercore -am \
 Use a fresh database per run: several layer0 ITs share the configured DB and
 leftover state makes unrelated reorg/stake fixtures flaky.
 
+The full **3-node Docker L0 network** (`helper/fulltest/run-tests.sh`: three
+servers + three PostgreSQL + Kafka, Kafka streams on) also passes the complete
+layer0 suite (206 tests) with the `review-2026-12-03b` image built from this
+tree. The earlier mesh runs found and fixed two real height-rule regressions
+(a beacon height must include its reward parent) and one timestamp-dependent
+fork-order assertion in the reconcile test.
+
+
 
 ## Deployment notes
 
