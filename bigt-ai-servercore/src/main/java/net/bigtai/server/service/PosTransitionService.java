@@ -220,6 +220,11 @@ public final class PosTransitionService {
                         break;
                     case BLOCKTYPE_SLASHING:
                         stakeService.revertSlashingBlock(block, store);
+                        // H2: the unwound container no longer reports the
+                        // offence, so allow a new slashing proposal for it.
+                        if (casperService != null) {
+                            casperService.clearSlashingReport(block);
+                        }
                         break;
                     case BLOCKTYPE_EXIT:
                         stakeService.revertExitBlock(block, store);

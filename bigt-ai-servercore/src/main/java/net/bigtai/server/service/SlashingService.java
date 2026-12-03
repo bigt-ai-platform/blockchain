@@ -169,11 +169,16 @@ public class SlashingService {
             if (!history.isEmpty() && sameVote(history.get(history.size() - 1), att)) {
                 return;
             }
-            long newestEpoch = att.getEpoch();
+            long newestTargetEpoch = att.getTargetEpoch();
             for (AttestationData v : history) {
-                newestEpoch = Math.max(newestEpoch, v.getEpoch());
+                newestTargetEpoch = Math.max(newestTargetEpoch, v.getTargetEpoch());
             }
-            long cut = newestEpoch - SLASHING_LOOKBACK_EPOCHS;
+            // H2 (2026-12-03 review): prune on the CHAIN target epoch axis.
+            // Using `att.getEpoch()` (the clock/slot epoch) pruned every
+            // historical chain vote whenever a slot was far ahead of the
+            // confirmed chainlength, so the conflicting pair was lost before it
+            // could be detected. -1 marks "no target" and is never pruned.
+            long cut = newestTargetEpoch - SLASHING_LOOKBACK_EPOCHS;
             history.removeIf(v -> v.getTargetEpoch() >= 0 && v.getTargetEpoch() < cut);
             history.add(att);
             while (history.size() > MAX_VOTE_HISTORY) {

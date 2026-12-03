@@ -617,8 +617,14 @@ public class P2PRelayService {
 
                 // CHEAP CHECKS BEFORE ML-DSA VERIFICATION (~ms per signature):
                 // known validator, epoch window, not already seen.
-                voteKey = Utils.HEX.encode(attestation.getValidatorPubkey()) + "|"
-                        + attestation.getTargetEpoch();
+                //
+                // H2 (2026-12-03 review): de-duplicate by the MESSAGE hash, not
+                // by (pubkey, targetEpoch). Two different votes for one target
+                // epoch are exactly the double vote the slashing detector must
+                // see; the old key dropped the second one before processVote.
+                voteKey = hash != null ? Utils.HEX.encode(hash)
+                        : Utils.HEX.encode(attestation.getValidatorPubkey()) + "|"
+                                + attestation.getTargetEpoch();
                 if (seenVotes.putIfAbsent(voteKey, System.currentTimeMillis()) != null) {
                     return;
                 }

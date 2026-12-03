@@ -299,15 +299,24 @@ public class ValidatorDutyService {
      * attest path (abstain quietly) so the two can never drift apart.
      */
     static boolean guardWouldRefuse(AttestationData previous, AttestationData att) {
-        return previous != null && att != null
-                && (!java.util.Arrays.equals(previous.getValidatorPubkey(), att.getValidatorPubkey())
-                    || att.getSlot() < previous.getSlot()
-                    || att.getSourceEpoch() < previous.getSourceEpoch()
-                    || att.getTargetEpoch() < previous.getTargetEpoch()
-                    || sameSourceEpochConflict(previous, att)
-                    || sameEpochConflict(previous, att)
-                    || (att.getSlot() == previous.getSlot()
-                        && !java.util.Objects.equals(att.getMessageHash(), previous.getMessageHash())));
+        if (previous == null || att == null) {
+            return false;
+        }
+        // H8 (2026-12-03 review): a SOURCE epoch may move BACKWARDS when the
+        // target strictly advances. After a reorg across a justified checkpoint
+        // the demoted justified epoch is lower than the last signed source; the
+        // vote is still a legal, non-conflicting link. The old unconditional
+        // source-regression rule made the validator abstain forever while the
+        // inactivity leak kept burning its bond.
+        boolean targetAdvanced = att.getTargetEpoch() > previous.getTargetEpoch();
+        return !java.util.Arrays.equals(previous.getValidatorPubkey(), att.getValidatorPubkey())
+                || att.getSlot() < previous.getSlot()
+                || att.getTargetEpoch() < previous.getTargetEpoch()
+                || (!targetAdvanced && att.getSourceEpoch() < previous.getSourceEpoch())
+                || sameSourceEpochConflict(previous, att)
+                || sameEpochConflict(previous, att)
+                || (att.getSlot() == previous.getSlot()
+                    && !java.util.Objects.equals(att.getMessageHash(), previous.getMessageHash()));
     }
 
     /**

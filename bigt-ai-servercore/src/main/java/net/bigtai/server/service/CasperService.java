@@ -30,6 +30,7 @@ import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.utils.Json;
 
 /**
  * Casper FFG finality over the LMD-GHOST fork choice.
@@ -1241,6 +1242,16 @@ public class CasperService {
         }
         String vkey = Utils.HEX.encode(att.getValidatorPubkey());
 
+        // M3 (2026-12-03 review): a vote's SLOT is bounded by the wall clock.
+        // There was no upper bound, so one far-future vote pinned LMD-GHOST to
+        // an unreachable head and (because it also became the validator's
+        // latest slot) cleared the slashing history window.
+        if (att.getSlot() > SlotService.slotUpperBound()) {
+            log.warn("Rejecting far-future slot attestation from pubkey={} slot={} upperBound={}",
+                    vkey, att.getSlot(), SlotService.slotUpperBound());
+            return;
+        }
+
         // Cheap rejection FIRST: unknown/slashed/not-yet-active pubkeys are
         // dropped before any expensive work, so the endpoint cannot be spammed
         // with random-key garbage that forces a PQ signature verification
@@ -1352,7 +1363,15 @@ public class CasperService {
             // chain N ways per event. Application is idempotent either way;
             // this only avoids the duplicate-proposal noise.
             if (slashingReported.add(vkey)) {
-                stakeService.submitSlashing(evidence, att, store);
+                try {
+                    stakeService.submitSlashing(evidence, att, store);
+                } catch (Exception e) {
+                    // H2: a failed submit must not mark this validator as
+                    // "already reported" forever — the mesh would then never
+                    // propose the slashing block again.
+                    slashingReported.remove(vkey);
+                    throw e;
+                }
             } else {
                 log.debug("Slashing evidence for pubkey={} already reported", vkey);
             }
@@ -1406,8 +1425,38 @@ public class CasperService {
     }
 
     /**
-     * Persists the validator's per-epoch vote window (epochs below the finality
-     * floor and above the chain-epoch bound are dropped).
+     * H2 (2026-12-03 review): a SLASHING container that is unwound no longer
+     * reports the offence, so this node must be allowed to propose it again.
+     * Clearing the "already reported" marker keeps a reorg from permanently
+     * suppressing the slashing block.
+     */
+    public void clearSlashingReport(Block slashingBlock) {
+        if (slashingBlock == null || slashingBlock.getTransactions() == null
+                || slashingBlock.getTransactions().isEmpty()) {
+            return;
+        }
+        try {
+            Transaction tx = slashingBlock.getTransactions().get(0);
+            if (!StakeService.SLASHING_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+                return;
+            }
+            @SuppressWarnings("unchecked")
+            java.util.Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), java.util.Map.class);
+            Object raw = data.get("attestation1");
+            if (!(raw instanceof java.util.Map)) {
+                return;
+            }
+            Object pk = ((java.util.Map<?, ?>) raw).get("validatorPubkey");
+            if (pk != null) {
+                slashingReported.remove(String.valueOf(pk));
+            }
+        } catch (Exception e) {
+            log.debug("Could not clear slashing report for {}: {}",
+                    slashingBlock.getHash(), e.getMessage());
+        }
+    }
+
+    /**
      *
      * <p>K8 (sixth review): the upper bound is unconditional. It used to be
      * applied only after G5 activation, which left the shipped default able to
