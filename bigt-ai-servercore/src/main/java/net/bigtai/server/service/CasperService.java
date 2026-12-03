@@ -4900,7 +4900,7 @@ public class CasperService {
      * epoch is at or below the source epoch: that block is the boundary for the
      * epoch. It must BE the declared source.
      */
-    private boolean isCountableJustificationSource(Checkpoint target, Sha256Hash source,
+    boolean isCountableJustificationSource(Checkpoint target, Sha256Hash source,
             long sourceEpoch, BlockStoreInterface store) {
         if (source == null || target == null || target.blockHash == null) {
             return false;
