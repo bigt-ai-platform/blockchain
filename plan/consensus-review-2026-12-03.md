@@ -136,7 +136,7 @@ parameters only and refuses to start when `pos.slotIntervalMs`,
 
 Test: `SlotServiceNetworkParameterTest`.
 
-### L1 (`ac4ebf6f6`, follow-up `627eb466b`)
+### L1 (`ac4ebf6f6`, follow-ups `627eb466b` and `f40bd0cc4`)
 
 The EXIT check evaluates eligibility and slashed status on the EXIT parent's
 own ancestry instead of the live stake row. The bonded-output spend guard was
