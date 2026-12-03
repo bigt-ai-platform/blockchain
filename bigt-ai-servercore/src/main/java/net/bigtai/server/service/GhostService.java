@@ -629,22 +629,18 @@ public class GhostService {
         BranchStake curBranch = branchStake(store, currentTip);
         BigInteger candStake = BigInteger.ZERO;
         BigInteger curStake = BigInteger.ZERO;
-        // EXCLUDE this node's own vote: right after a stall the minority node
-        // has just attested its own (stale) tip, so its self-vote can briefly
-        // out-slot the majority's votes and revert a correct adoption — the
-        // node must follow OTHERS' consensus, not re-rank itself into it.
-        String selfPk = null;
-        ValidatorDutyService duty = validatorDutyServiceProvider.getIfAvailable();
-        if (duty != null && duty.getValidatorKey() != null) {
-            selfPk = Utils.HEX.encode(duty.getValidatorKey().getPubKey());
-        }
         ForkPoint fp = forkPointOf(store, currentTip, candidateTip);
         int candTally = 0;
         int curTally = 0;
         java.util.Set<String> all = new java.util.HashSet<>(cur.keySet());
         all.addAll(cand.keySet());
         for (String pk : all) {
-            if (pk.equals(selfPk) || equivocatingValidators.contains(pk)) {
+            // H3 (2026-12-03 review): do NOT exclude this node's own vote.
+            // Two nodes with the same chain but different validator keys each
+            // dropped a different vote, so each could adopt the other's tip —
+            // an avoidable split. The vote set is chain-derived; it must be
+            // evaluated identically on every node.
+            if (equivocatingValidators.contains(pk)) {
                 continue;
             }
             AttestationData c = cand.get(pk);
@@ -715,7 +711,7 @@ public class GhostService {
         // TIE must not pin the node onto a SHORTER branch forever (2026-09-25
         // L0: eu1/eu2 at 64694, eu3 at 65121). A MATERIAL length lead breaks
         // that deadlock — see forkOrderLengthLead.
-        Boolean preferred = preferCandidate(store, currentTip, candidateTip, fp);
+        Boolean preferred = preferCandidate(store, currentTip, candidateTip, fp, candStake, curStake);
         forkOrder = preferred != null && preferred;
         long curLen = -1L;
         long candLen = -1L;
@@ -1177,7 +1173,7 @@ public class GhostService {
      * </ul>
      */
     private Boolean preferCandidate(BlockStoreInterface store, Sha256Hash currentTip,
-            Sha256Hash candidateTip, ForkPoint fp) {
+            Sha256Hash candidateTip, ForkPoint fp, BigInteger candStake, BigInteger curStake) {
         try {
             if (fp == null) {
                 return null;
@@ -1246,13 +1242,13 @@ public class GhostService {
             // wall-clock input here is what L10 exists to remove. Weight comes
             // from votes, not from block hashes, so an equivocating proposer
             // cannot grind the tie-break.
-            Map<Sha256Hash, Long> weights = effectiveForkChoiceWeights(store);
-            long candWeight = subtreeWeight(fp.candidateSibling, weights, new HashMap<>(),
-                    new HashSet<>(), store, 0);
-            long curWeight = subtreeWeight(fp.currentSibling, weights, new HashMap<>(),
-                    new HashSet<>(), store, 0);
-            if (candWeight != curWeight) {
-                return candWeight > curWeight;
+            // M1 (2026-12-03 review): break the equal-length tie on the UNION
+            // of the two branches' embedded votes, weighted by each branch's
+            // own chain-derived effective stake — never on this node's local
+            // tip votes, gossip view or stake table. Those node-local inputs
+            // let two nodes order the same fork differently.
+            if (candStake != null && curStake != null && candStake.compareTo(curStake) != 0) {
+                return candStake.compareTo(curStake) > 0;
             }
             return fp.candidateSibling.toString().compareTo(fp.currentSibling.toString()) > 0;
         } catch (Exception e) {

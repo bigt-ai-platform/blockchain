@@ -2419,7 +2419,7 @@ public class CasperService {
      * attestation lookback means a receiver up to ten chain epochs behind still
      * accepts (and stores) a vote it will be able to evaluate after catching up.
      */
-    static final long FAR_FUTURE_TARGET_SLACK_EPOCHS =
+    public static final long FAR_FUTURE_TARGET_SLACK_EPOCHS =
             Math.max(INACTIVITY_WINDOW_EPOCHS, ATTESTATION_LOOKBACK_EPOCHS);
 
     /**

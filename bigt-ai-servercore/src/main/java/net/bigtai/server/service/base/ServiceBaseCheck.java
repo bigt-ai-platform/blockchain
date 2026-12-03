@@ -1345,7 +1345,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return false;
 			}
 			byte[] proposerPubkey = active.get((int) expectedIdx).getPubkey();
-			return verifySlotDataSignature(proposerPubkey, block, sd) && verifyEmbeddedAttestations(sd);
+			return verifySlotDataSignature(proposerPubkey, block, sd) && verifyEmbeddedAttestations(block, sd, store);
 		} catch (Exception e) {
 			return false;
 		}
@@ -1361,7 +1361,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * set is immutable inside a signed SlotData, but this check re-ran a
 	 * verify per attestation on EVERY connect/reconnect of the beacon.
 	 */
-	private boolean verifyEmbeddedAttestations(net.bigtai.core.SlotData sd) {
+	private boolean verifyEmbeddedAttestations(Block block, net.bigtai.core.SlotData sd,
+			BlockStoreInterface store) {
 		return cachedCheck(EMBEDDED_ATT_CACHE, sd.getMessageHash(), () -> {
 			net.bigtai.core.Sha256Hash committed = sd.getAttestationRoot();
 			net.bigtai.core.Sha256Hash actual = net.bigtai.server.service.CasperService
@@ -1369,11 +1370,51 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (!actual.equals(committed != null ? committed : net.bigtai.core.Sha256Hash.ZERO_HASH)) {
 				return false;
 			}
-			if (sd.getAttestations() != null) {
-				for (AttestationData a : sd.getAttestations()) {
-					if (a == null || !a.authentic(networkParameters)) {
-						return false;
+			if (sd.getAttestations() == null) {
+				return true;
+			}
+			// M2 (2026-12-03 review): the embedded set is proposer-supplied.
+			// Bound its size, require the votes to belong to the beacon's
+			// active set (once one is derivable), and reject a target epoch
+			// beyond the chain-clock bound. Without these, one beacon could
+			// force thousands of PQ verifications, grow the validator registry
+			// and skew fork-choice counts.
+			if (sd.getAttestations().size() > net.bigtai.server.service.CasperService.MAX_ATTESTATIONS_PER_BEACON) {
+				return false;
+			}
+			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+			long chainEpoch = -1L;
+			java.util.Set<String> active = new java.util.HashSet<>();
+			try {
+				Block parent = net.bigtai.server.service.SlotService.storedRewardParent(block, store);
+				if (parent != null) {
+					chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(parent, store,
+							slotsPerEpoch);
+				}
+				long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
+				for (StakeRecord record : validatorsForEpoch(laggedEpoch, sd.getSlot(), block, store)) {
+					if (record != null && record.getPubkey() != null) {
+						active.add(Utils.HEX.encode(record.getPubkey()));
 					}
+				}
+			} catch (Exception e) {
+				// Missing election state is handled by the proposer check; do not
+				// turn it into a membership rejection here.
+				chainEpoch = -1L;
+				active.clear();
+			}
+			for (AttestationData a : sd.getAttestations()) {
+				if (a == null || !a.authentic(networkParameters)) {
+					return false;
+				}
+				if (chainEpoch >= 0 && a.getTargetEpoch() > chainEpoch
+						+ net.bigtai.server.service.CasperService.FAR_FUTURE_TARGET_SLACK_EPOCHS) {
+					return false;
+				}
+				if (!active.isEmpty()
+						&& (a.getValidatorPubkey() == null
+								|| !active.contains(Utils.HEX.encode(a.getValidatorPubkey())))) {
+					return false;
 				}
 			}
 			return true;
@@ -1793,7 +1834,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					continue;
 				}
 				if (verifySlotDataSignature(dep.getPubkey(), block, sd)) {
-					boolean ok = verifyEmbeddedAttestations(sd);
+					boolean ok = verifyEmbeddedAttestations(block, sd, store);
 					if (ok) {
 						// Phase-0 instrumentation (plan/l0-consensus-redesign.md):
 						// a beacon accepted because "some depositor signed it" must
