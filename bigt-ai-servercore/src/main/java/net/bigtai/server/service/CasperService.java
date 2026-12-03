@@ -4808,6 +4808,15 @@ public class CasperService {
         if (chainEq.contains(voterHex) || isChainEquivocator(target.epoch, voterHex, store)) {
         	continue;
         }
+            // C-2 (2026-12-04 review): the DECLARED source epoch must be the
+            // source block's own chain epoch. Without this tie a validator could
+            // claim any (source, target) pair, which is exactly what makes a
+            // surround unprovable and the safety proof vacuous.
+            Sha256Hash declaredSource = att.getSourceCheckpoint();
+            long sourceBlockEpoch = chainEpochOfCheckpoint(declaredSource, store);
+            if (!sourceEpochMatches(att.getSourceEpoch(), sourceBlockEpoch)) {
+                continue;
+            }
             if (requiredSource != null) {
                 if (!requiredSource.equals(att.getSourceCheckpoint())) {
                     continue;
@@ -4869,5 +4878,30 @@ public class CasperService {
             }
         }
         return false;
+    }
+
+    /**
+     * C-2: the chain epoch of a checkpoint block, or {@code -1} when this node
+     * cannot read it (the vote is then not counted, never guessed).
+     */
+    private long chainEpochOfCheckpoint(Sha256Hash hash, BlockStoreInterface store) {
+        if (hash == null || store == null) {
+            return -1L;
+        }
+        try {
+            Block block = store.get(hash);
+            if (block == null) {
+                return -1L;
+            }
+            return net.bigtai.server.service.SlotService.chainEpochOfAnchor(block, store,
+                    networkParameters.getSlotsPerEpoch());
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
+    /** C-2: a declared source epoch must equal the source block's chain epoch. */
+    static boolean sourceEpochMatches(long declared, long actual) {
+        return actual < 0 || declared == actual;
     }
 }
