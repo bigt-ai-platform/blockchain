@@ -3483,11 +3483,22 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		}
 		long anchorChainlength = anchorChainlength(anchor);
 		List<StakeRecord> candidates = new ArrayList<>();
+		java.util.Set<String> localPubkeys = new HashSet<>();
 		for (StakeRecord r : getAllStakeDeposits()) {
 			if (r != null && !r.isRefundLock()) {
 				candidates.add(r);
+				if (r.getPubkey() != null) {
+					localPubkeys.add(net.bigtai.core.Utils.HEX.encode(r.getPubkey()));
+				}
 			}
 		}
+		// R1 (2026-12-04 review): a validator that staked ONLY on another branch
+		// has no row in THIS node's stake table (applyStakeBlock never ran for
+		// it), so it was invisible and that branch could never win an election.
+		// The confirmation ledger is a chain fact independent of the local
+		// table/confirmed flags: enumerate its STAKE blocks and add any pubkey
+		// the local table does not know.
+		addLedgerStakeCandidates(candidates, localPubkeys, anchor, anchorChainlength);
 		if (candidates.isEmpty()) {
 			return new ArrayList<>();
 		}
@@ -3589,6 +3600,63 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	/** N4: maximum reward-ancestry blocks walked per election/snapshot read. */
 	static final int MAX_ANCESTRY_WALK = 4096;
+
+	/**
+	 * R1: add one candidate for each validator whose STAKE block is confirmed on
+	 * this anchor's branch but absent from the local stake table. Deterministic:
+	 * for a pubkey with several confirmed deposits the earliest activation wins
+	 * (ties by stake-block hash), so every node builds the same election list.
+	 */
+	private void addLedgerStakeCandidates(List<StakeRecord> candidates, java.util.Set<String> knownPubkeys,
+			Block anchor, long anchorChainlength) throws BlockStoreException {
+		Map<String, byte[]> ledger;
+		try {
+			ledger = getPosStateByServicePrefix(
+					net.bigtai.server.service.StakeService.STAKE_CONFIRMATION_SERVICE, "");
+		} catch (Exception e) {
+			return;
+		}
+		java.util.TreeSet<String> stakeHashes = new java.util.TreeSet<>();
+		for (String key : ledger.keySet()) {
+			int sep = key.indexOf(':');
+			if (sep > 0) {
+				stakeHashes.add(key.substring(0, sep));
+			}
+		}
+		Map<String, StakeRecord> best = new HashMap<>();
+		for (String hex : stakeHashes) {
+			Sha256Hash stakeHash;
+			try {
+				stakeHash = Sha256Hash.wrap(hex);
+			} catch (Exception e) {
+				continue;
+			}
+			Block block = get(stakeHash);
+			if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
+				continue;
+			}
+			if (!net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(stakeHash, anchor.getHash(),
+					anchorChainlength, this)) {
+				continue;
+			}
+			StakeRecord record = net.bigtai.server.service.StakeService.stakeRecordFromBlock(block, this, params);
+			if (record == null || record.getPubkey() == null) {
+				continue;
+			}
+			String pubkeyHex = net.bigtai.core.Utils.HEX.encode(record.getPubkey());
+			if (knownPubkeys.contains(pubkeyHex)) {
+				continue;
+			}
+			StakeRecord existing = best.get(pubkeyHex);
+			if (existing == null || record.getActivatedEpoch() < existing.getActivatedEpoch()) {
+				best.put(pubkeyHex, record);
+			}
+		}
+		for (Map.Entry<String, StakeRecord> e : best.entrySet()) {
+			candidates.add(e.getValue());
+			knownPubkeys.add(e.getKey());
+		}
+	}
 
 	/**
 	 * 2026-11-30 review finding 1: true when the validator's row block OR any of

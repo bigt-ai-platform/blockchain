@@ -562,6 +562,64 @@ public class StakeService {
     }
 
     /**
+     * R1 (2026-12-04 review): decode a STAKE block into a read-only
+     * {@link StakeRecord}. Used to enumerate deposits that exist on a branch
+     * but were never applied to THIS node's stake table (a validator staked on
+     * another branch was otherwise invisible to that branch's election set).
+     *
+     * <p>Pure: reads the block's transaction and output, computes the
+     * chain-derived activation epoch, and never writes.
+     */
+    public static StakeRecord stakeRecordFromBlock(Block block, BlockStoreInterface store,
+            net.bigtai.params.NetworkParameters params) {
+        if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_STAKE
+                || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return null;
+        }
+        Transaction tx = block.getTransactions().get(0);
+        if (!STAKE_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+            return null;
+        }
+        byte[][] parts;
+        try {
+            parts = parseStakeDepositData(tx.getData());
+        } catch (java.io.IOException e) {
+            return null;
+        }
+        Coin amount = null;
+        for (int i = 0; i < tx.getOutputs().size(); i++) {
+            TransactionOutput out = tx.getOutput(i);
+            if (out.getValue().isBIG()) {
+                amount = out.getValue();
+                break;
+            }
+        }
+        if (amount == null || amount.getValue().compareTo(MIN_STAKE) < 0) {
+            return null;
+        }
+        StakeRecord record = new StakeRecord(parts[0], amount.getValue(), parts[1]);
+        record.setBlockHash(block.getHash());
+        record.setTxHash(tx.getHash());
+        long depositEpoch = 0L;
+        try {
+            Block parent = store.get(block.getPrevBlockHash());
+            if (parent != null && parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                    && parent.getTransactions() != null && !parent.getTransactions().isEmpty()) {
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(parent.getTransactions().get(0).getData());
+                if (ri != null && params.getSlotsPerEpoch() > 0) {
+                    depositEpoch = ri.getChainlength() / params.getSlotsPerEpoch();
+                }
+            }
+        } catch (Exception e) {
+            depositEpoch = 0L;
+        }
+        long activation = depositEpoch <= 0 ? 0L : depositEpoch + MAX_SEED_LOOKAHEAD + 1;
+        record.setActivatedEpoch(activation);
+        return record;
+    }
+
+    /**
      * Chain-derived validator-set application: derives a deposit from a
      * (validated) STAKE block and records it in the stake table, then locks the
      * bonded output so the funds are not freely spendable. Supports top-ups:

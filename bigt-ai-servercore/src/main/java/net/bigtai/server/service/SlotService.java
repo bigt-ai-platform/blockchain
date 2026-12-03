@@ -1723,21 +1723,29 @@ public class SlotService {
      * Prunes the inactivity-leak side tables. {@code applied_epoch_<e>},
      * {@code delta_<e>_<pubkey>}, {@code base_<e>} and {@code done_<e>_<pubkey>}
      * carry the epoch in the key; {@code owner_<beacon>} carries it in the value
-     * (the epoch the beacon applied). A row is dropped only when its epoch is
-     * below the finality floor, i.e. it can never be reverted by a reorg again.
+     * (the epoch the beacon applied).
      *
-     * <p>Fourth-review finding 2: {@code pending_<e>} is NEVER pruned. It is the
-     * only record that an application is still owed; deleting it once finality
-     * advanced past the epoch would silently skip the leak forever. The basis
-     * snapshot for an epoch with a pending marker is likewise retained, because a
-     * later retry must compute the same delta as the boundary-time application.
+     * <p>C-1 (2026-12-04 review): {@code delta_} rows are NEVER pruned. The
+     * chain-derived finality read ({@code CasperService.checkpointStakeSet})
+     * reconstructs an anchor's stake by subtracting every v2 (weight-only)
+     * leak delta at or before the anchor epoch from the CURRENT amount. A delta
+     * older than the finalized epoch is still part of that sum for every
+     * reachable anchor above it, so deleting it made the penalty invisible to
+     * chain-computed finality and the reconstructed weight too high. They are
+     * one row per validator per leak epoch, and leaks are rare.
+     *
+     * <p>Fourth-review finding 2: {@code pending_<e>} is NEVER pruned either. It
+     * is the only record that an application is still owed; deleting it once
+     * finality advanced past the epoch would silently skip the leak forever.
+     * The basis snapshot for an epoch with a pending marker is likewise
+     * retained, because a later retry must compute the same delta.
      */
     private void pruneLeakKeys(BlockStoreInterface store, long chainFloor) throws Exception {
         for (String key : store.getPosStateKeysByServicePrefix(CasperService.LEAK_SERVICE, "")) {
-            Long epoch = epochFromKey("applied_epoch_", key);
-            if (epoch == null) {
-                epoch = epochFromKey("delta_", key);
+            if (key.startsWith("delta_")) {
+                continue; // C-1: still subtracted by every reachable anchor at/after its epoch
             }
+            Long epoch = epochFromKey("applied_epoch_", key);
             if (epoch == null) {
                 epoch = epochFromKey("done_", key);
             }

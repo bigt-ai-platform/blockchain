@@ -35,6 +35,7 @@ import net.bigtai.exception.VerificationException.UnsolidException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.Transaction;
@@ -2026,21 +2027,35 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 * tips as the position bound — a deterministic function of the two branches
 	 * both sides hold, rather than of the local tip.
 	 */
-	private long forkChoiceDenominator(BlockStoreInterface store, Sha256Hash a, Sha256Hash b) {
+	long forkChoiceDenominator(BlockStoreInterface store, Sha256Hash a, Sha256Hash b) {
 		try {
 			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
 			long aLen = store.getRewardChainLength(a);
 			long bLen = store.getRewardChainLength(b);
 			long position = Math.max(0L, Math.min(aLen < 0 ? 0L : aLen, bLen < 0 ? 0L : bLen));
 			long epoch = slotsPerEpoch > 0 ? position / slotsPerEpoch : 0L;
-			return store.getActiveStakeDeposits(epoch).size();
-		} catch (Exception e) {
-			log.debug("fork-choice denominator failed: {}", e.getMessage());
-			try {
-				return store.getActiveStakeDeposits().size();
-			} catch (Exception ignored) {
-				return 0L;
+			// R2 (2026-12-04 review): the denominator is the active set on the
+			// BRANCH at the common position, not this node's local table (which
+			// differs between nodes and made the supermajority threshold
+			// node-local). Count only keys with non-zero weight: a zero-weight
+			// key must not raise the bar.
+			Sha256Hash anchor = aLen <= bLen ? a : b;
+			java.util.List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, anchor);
+			long count = 0L;
+			if (active != null) {
+				for (StakeRecord r : active) {
+					if (r != null && r.getPubkey() != null
+							&& r.getAmount() != null && r.getAmount().signum() > 0) {
+						count++;
+					}
+				}
 			}
+			return count;
+		} catch (Exception e) {
+			// R2: an unreadable branch means the threshold is UNKNOWN. Never fall
+			// back to the local table — that is exactly the divergence this fixes.
+			log.debug("fork-choice denominator failed: {}", e.getMessage());
+			return -1L;
 		}
 	}
 

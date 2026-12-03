@@ -693,11 +693,19 @@ public class GhostService {
                 side = cs > us ? 1 : (us > cs ? -1 : 0);
             }
             if (side > 0) {
-                candTally++;
-                candStake = candStake.add(candBranch.weightOf(pk));
+                BigInteger weight = candBranch.weightOf(pk);
+                // R2 (2026-12-04 review): a vote from a zero-weight key must not
+                // count toward either the stake sum or the validator tally.
+                if (weight != null && weight.signum() > 0) {
+                    candTally++;
+                    candStake = candStake.add(weight);
+                }
             } else if (side < 0) {
-                curTally++;
-                curStake = curStake.add(curBranch.weightOf(pk));
+                BigInteger weight = curBranch.weightOf(pk);
+                if (weight != null && weight.signum() > 0) {
+                    curTally++;
+                    curStake = curStake.add(weight);
+                }
             }
             // side == 0: the vote names shared history, a third branch, or an
             // unknown block — it supports neither side, so the tie (if any)
