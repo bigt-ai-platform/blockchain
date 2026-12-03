@@ -1,0 +1,105 @@
+# L0/ORDER consensus review — 2026-12-04
+
+Follow-up to `plan/consensus-review-2026-12-03.md`. This pass re-reviewed
+finality and slashing, fork choice and sync, and staking/rewards/mempool. It
+lists only findings the 12-03 record did not already close, plus the places
+where a 12-03 fix is incomplete.
+
+Rules unchanged: `bigt-ai-servercore` stays chain-agnostic; nothing here may
+land on a running chain without the coordinated new genesis described at the
+end.
+
+## Status summary
+
+| Phase | Scope | State |
+|---|---|---|
+| A | Node-local fixes, no verdict change | **A1–A7 landed**; A8 pending |
+| B | Decisions computed only from chain data | **Not started** (design fixed below) |
+| C | Genesis-bound rule changes | **Not started** (decisions fixed below) |
+| D | Real-mesh drills | Pending |
+
+Every landed item has a regression test that fails on the 12-03 tip
+(`e1b4dc197`). Unit suite, `mvn -q -DskipTests package` and
+`helper/check-layer-deps.sh` pass after each commit.
+
+## Decisions
+
+| # | Decision |
+|---|---|
+| F1 | **Pay the recorded confirmed set.** At confirm time, persist the references that survived the conflict/invalid/40-cap selection, keyed by the boundary beacon hash. Validation requires `RewardInfo.blocks` to equal that set before summing fees. Missing row or missing UTXO = `MissingDependency`, never `Invalid`. |
+| C-2 | **Source-block binding, then surround slashing.** `source` is not trusted from the wire: validation recomputes it as the justified checkpoint on the *target's* ancestry and rejects a mismatch. Only then is `isSurroundVote` re-enabled (strict containment). With source derived from target, two individually valid votes can only surround when the validator signed inconsistent branches — the genuinely slashable condition. Depends on C-7 (monotone justified-ancestor). |
+| F9 | **Approve a per-epoch churn limit of `max(1, active/32)`**, applied to chain-ordered activation and exit queues; entries persist until applied. |
+| Release | A1–A6 as a verdict-neutral hotfix on the current chain. A7–A8 + all of B + all of C in one image that requires the new genesis. No mixed-version mesh should ever evaluate a Phase B verdict. |
+
+## Landed in Phase A
+
+| ID | Fix | Commit | Test |
+|---|---|---|---|
+| C-5 / R5 / R8 | Store failures and incomplete chain reads raise `TransientCheckException`; beacon verification and the inclusion walk defer instead of answering false/partial. `checkSolidity` maps to `MissingCalculation`; reward recipient/mint reads keep the block queued. Embedded-attestation positives are cached only when the election set was derivable. | `378e8f765` | `BeaconTransientStoreErrorTest`, `IncludedAttestationsFaultInjectionTest`, `EmbeddedAttestationCacheTest` |
+| C-4 | Vote slot is bounded below by the justified epoch (one epoch of grace) before any stake/signature work; votes dedupe against the whole history and skip the persist when unchanged; HTTP proof pairs are claimed once per process and released on failure. | `dbacb4ba8` | `CasperVoteFloodTest` |
+| C-6 | A failed inactivity-penalty application writes `pending_<epoch>` so the drain retries it. | `d26e30309` | `LeakFailureRetryTest` |
+| C-10 | Unconfirm captures each beacon's CHAIN epoch before its reward row is cleared and invalidates checkpoints from there (the live unwind and the legacy path). | `4f9ef360c` | `UnconfirmInvalidatesChainEpochCheckpointTest` |
+| R4 | Chain lock has a CAS update (`UPDATE … WHERE locktime = ?`), the lease is renewed per sync page, stale takeover is CAS, and release compares the CURRENT token. | `6d61f7d1c` | `ChainLockLeaseTest` (and updated `ChainLockReleaseTest`) |
+| R7 | Hash-list sync ingests only hashes it asked for; a genesis-type block is stored only when it is this chain's configured genesis. | `106365b52` | `SyncUnrequestedBlockTest` |
+| C-3 | Slashing gate runs after authentication and before stale/target rejection, so late conflicts are reported; chain-visible conflicts are proposed from the confirmed view; `clearSlashingReport` clears the hex marker even though the proof carries base64. | `119456777` | `ChainEquivocatorBranchScopeTest` |
+
+## Pending — Phase A
+
+| ID | Work | Test |
+|---|---|---|
+| C-1 (prune guard) | `SlotService.pruneLeakKeys` must not delete a leak delta/basis that any reachable (justified-or-higher) anchor still reads. Land before Phase B so its tests do not start on lossy data. | `SeedLeakVisibilityDbTest` |
+
+## Pending — Phase B (chain-only decisions)
+
+B0 is a read-path-only change: candidates enumerated from STAKE/SLASH/EXIT/LEAK
+events on the anchor's ancestry (not `getAllStakeDeposits()`), weight instead
+of row count, `burned_at` on `stake_bonds` via `ensureBurnedAt()` instead of
+destructive deletes, and no local `confirmed` flags. Then one commit per call
+site. Every test sets up two stores in different local states and asserts the
+same verdict/weight for the same anchor.
+
+| ID | Work | Test |
+|---|---|---|
+| B0 | Branch-keyed ledger read path + determinism harness | (covered by B1–B11) |
+| B1 / R1 | Election candidates from STAKE blocks on the ancestry | `SideBranchStakeElectionTest` |
+| B2 / R2 | Fork-choice denominator by weight; error → retryable, no local fallback | `ForkChoiceDenominatorDeterminismTest` |
+| B3 / R3 | Connect path uses the same symmetric decision (and hash tie-break) as reconcile | `ConnectPathGhostOscillationIT` |
+| B4 / R6, C-8 | Equivocation markers scoped to the branch; fork choice does not drop gossip-marked validators | `ShouldAdoptBranchEquivocationDeterminismTest`, `ChainEquivocatorBranchScopeTest` (extend) |
+| B5 / F2 | Slashing-refund and released-bond time locks read a chain position, not `confirmed` | `SlashingRefundSpendTwoStoreDbTest`, `ReleasedBondSpendTwoStoreDbTest` |
+| B6 / F6 | Slashing penalty numerator from chain state | `SlashPenaltyTwoStoreDbTest` |
+| B7 / F7 | Branch bond amount independent of `b.confirmed` | `BondAmountBranchIndependenceDbTest` |
+| B8 / C-9 | Leak burn uses historical bond weight | `LeakBondHistoricalWeightDbTest` |
+| B9 / C-1 | Chain-derived leak visibility in `checkpointStakeSet` | `SeedLeakVisibilityDbTest` |
+| B10 / F5 | Reward-split snapshot epoch — write the test first; the code already uses `rewardVoterEpoch`, so the finding may need rewriting | `RewardSplitSnapshotDomainTest` |
+| B11 / F8 | L0 anchor handler checks the bond at the block's position | `CrosstangleReleasedBondTwoStoreTest` |
+
+## Pending — Phase C (genesis batch)
+
+| ID | Work | Test |
+|---|---|---|
+| C1 / F1 | Confirmed-reference snapshot + validation (decision above) | `EpochRewardOnlyPaysConfirmedReferencesIT` |
+| C2 / C-2 | Source binding + surround slashing (decision above) | `FfgAccountableSafetyTest` |
+| C3 / F3 | `evaluationChainlength` must not parse `tx[0]` for EXIT; use `chainPositionOf` | `ExitEligibilityAfterBootstrapIT` |
+| C4 / F4 | Sign `H("bigtai/exit/v1" ‖ networkId ‖ chainId ‖ pubkey ‖ nonce)` | `ExitCrossChainReplayTest` |
+| C5 / C-7 | Epoch E's stake evaluated at E's boundary; bootstrap window monotone | `BootstrapWindowMonotoneTest` |
+| C6 / F9 | Chain-ordered activation/exit queues, `max(1, active/32)` | `ActivationChurnLimitTest` |
+
+## Deployment note
+
+`A1`–`A6` change only retry/defence behaviour and may ship on the current
+chain. **A7 (slashing gate/chain-visible reports), A8 and every B/C item change
+what a node accepts, weights or proposes; they require the coordinated new
+genesis and the same image on every node.** A mixed mesh will diverge.
+
+## Residuals / notes
+
+- `ReorgFinalityGuardIT#testReorgAboveFinalityAllowedDespiteLowSplitDagHeight`
+  fails its `cl 6` precondition on the 12-03 tip as well; it is pre-existing
+  and unrelated to this pass (verified in a clean worktree).
+- C-3's chain-visible proposal runs inside the finality evaluation. It uses the
+  already-open store connection; if a deployment shows contention, move it to a
+  post-commit sweep with a fresh store.
+- Cross-chain roots: sync now refuses a foreign `BLOCKTYPE_INITIAL`. If an L0
+  bridge flow genuinely needs a foreign root stored as a referenced
+  predecessor, it must be a separate, explicit allow-list and stored as an
+  unconfirmed non-chain block.
