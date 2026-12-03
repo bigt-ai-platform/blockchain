@@ -1407,6 +1407,36 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					log.debug("branch-weight reconciliation failed: {}", e.getMessage());
 				}
 			}
+			// R3 (2026-12-04 review): a branch switch decided by THIS node's own
+			// GHOST view must be confirmed in BOTH directions. When the new block
+			// simply extends the current head there is nothing to compare; for a
+			// competing branch, require the symmetric decision so two nodes
+			// cannot each adopt the other's tip and flip back and forth.
+			if (haveNewBestChain && ghostServiceProvider.getIfAvailable() != null && head != null
+					&& !head.getHash().equals(block.getHash())) {
+				try {
+					net.bigtai.core.RewardInfo newRi = serviceVerifyReward.getRewardInfo(block);
+					boolean extendsHead = newRi != null && head.getHash().equals(newRi.getPrevRewardHash());
+					if (!extendsHead) {
+						net.bigtai.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
+						long totalValidators = forkChoiceDenominator(store, head.getHash(), block.getHash());
+						if (totalValidators <= 0) {
+							haveNewBestChain = false;
+						} else {
+							boolean forward = ghost.shouldAdoptBranch(store, head.getHash(),
+									block.getHash(), totalValidators);
+							boolean reverse = ghost.shouldAdoptBranch(store, block.getHash(),
+									head.getHash(), totalValidators);
+							haveNewBestChain = symmetricPreference(forward, reverse, block.getHash(),
+									head.getHash());
+						}
+					}
+				} catch (Exception e) {
+					// A failed symmetry check must not adopt on a one-sided view.
+					haveNewBestChain = false;
+					log.debug("branch symmetry check failed: {}", e.getMessage());
+				}
+			}
 			// TODO check this
 			// block.getRewardInfo().moreWorkThan(head.getRewardInfo());
 			// FINALITY: a reorg may only replace the head if the winning chain
@@ -2013,6 +2043,24 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			log.debug("shorter-branch vote check failed: {}", e.getMessage());
 			return false;
 		}
+	}
+
+	/**
+	 * R3: the symmetric branch decision. {@code forward} = adopt the candidate
+	 * over the current tip; {@code reverse} = adopt the current tip over the
+	 * candidate. Adopt only when the candidate wins and the current tip does
+	 * not; when BOTH directions claim a win (a cycle), use a deterministic hash
+	 * order so every node picks the same branch.
+	 */
+	static boolean symmetricPreference(boolean forward, boolean reverse, Sha256Hash candidate,
+			Sha256Hash current) {
+		if (!forward) {
+			return false;
+		}
+		if (!reverse) {
+			return true;
+		}
+		return candidate.toString().compareTo(current.toString()) < 0;
 	}
 
 	/**
