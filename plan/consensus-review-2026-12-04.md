@@ -16,7 +16,7 @@ end.
 | A | Node-local fixes, no verdict change | **A1–A8 landed** |
 | B | Decisions computed only from chain data | **B1/R1, B2/R2, B3/R3, B4/R6, B5/F2, B6–B8/F6/F7/C-9, B11/F8 landed**; B9–B10 pending |
 | C | Genesis-bound rule changes | **F1, F3, F4, C-2, C-7, F9 landed** |
-| D | Real-mesh drills | 5-node re-run in progress; `seed-outage-drill.sh` added; inflation/branch-stake need a client harness |
+| D | Real-mesh drills | **5-node + seed-outage pass** on `review-2026-12-04`; branch-stake determinism proven by the two-store DB test; inflation by the unit test; 3-node suite not re-run on this image |
 
 Every landed item has a regression test that fails on the 12-03 tip
 (`e1b4dc197`). Unit suite, `mvn -q -DskipTests package` and
@@ -103,6 +103,30 @@ it.
 chain. **A7 (slashing gate/chain-visible reports), A8 and every B/C item change
 what a node accepts, weights or proposes; they require the coordinated new
 genesis and the same image on every node.** A mixed mesh will diverge.
+
+## Drill results (2026-12-04 image)
+
+**5-node fault drill** (`fault-drill-5.sh`, `layer0-server:review-2026-12-04`):
+
+```
+pre-outage: cl=98 finalizedEpoch=1
+stop 2 of 5; 3 live nodes cl 103 -> 105; no rival finality
+restart; finality resumed (epoch 1 -> 7); all 5 agree on fda5f9bc...
+```
+
+**Seed-outage drill** (`seed-outage-drill.sh`, two validators offline 120s):
+
+```
+pre-outage: cl=161 finalizedEpoch=3
+stop 2 of 5; 3 live nodes keep producing; no rival finality
+120s outage (past the penalty threshold) elapsed
+restart; finality resumed (epoch 3 -> 7); all 5 agree on 3544f7f0...
+```
+
+The branch-stake scenario is proven in `SideBranchStakeElectionTest` (two
+stores, same anchor, same weight) and the inflation rule in
+`EpochRewardOnlyPaysConfirmedReferencesTest`; a full client-driven mesh
+version of those two still needs a signing harness.
 
 ## Residuals / notes
 
