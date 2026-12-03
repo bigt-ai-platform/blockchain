@@ -15,7 +15,7 @@ end.
 |---|---|---|
 | A | Node-local fixes, no verdict change | **A1–A8 landed** |
 | B | Decisions computed only from chain data | **B1/R1, B2/R2, B3/R3, B4/R6, B5/F2, B6–B8/F6/F7/C-9, B11/F8 landed**; B9–B10 pending |
-| C | Genesis-bound rule changes | **F1, F3, F4, C-7 landed; C-2 source binding landed**; surround slashing, F9 pending |
+| C | Genesis-bound rule changes | **F1, F3, F4, C-2, C-7 landed**; F9 pending |
 | D | Real-mesh drills | Pending |
 
 Every landed item has a regression test that fails on the 12-03 tip
@@ -91,7 +91,7 @@ it.
 | ID | Work | Test |
 |---|---|---|
 | C1 / F1 | **Landed `e2d7cf212`** — confirmation re-checks the payout against the accepted reference set | `EpochRewardOnlyPaysConfirmedReferencesTest` |
-| C2 / C-2 | Source epoch is now tied to the source block (`0d59d6fe2`, `FfgAccountableSafetyTest`). Surround slashing remains gated on the reorg-safe source rule; enabling it now could slash honest reorg regressions. | `FfgAccountableSafetyTest` |
+| C2 / C-2 | **Landed `0d59d6fe2`, `a21503e8e`** — source epoch tied to the source block; strict surround is slashable when the sources are on incompatible branches (a reorg regression is not). | `FfgAccountableSafetyTest` |
 | C3 / F3 | **Landed `e86f2caa0`** — non-beacon containers use their parent reward position | `ExitEligibilityAfterBootstrapTest` |
 | C4 / F4 | **Landed `e86f2caa0`** — exit pre-image is domain- and chain-bound | `ExitCrossChainReplayTest` |
 | C5 / C-7 | **Landed `e2d7cf212`** — epoch stake bounded at the epoch end; bootstrap window cannot reopen | `BootstrapWindowMonotoneTest` |
