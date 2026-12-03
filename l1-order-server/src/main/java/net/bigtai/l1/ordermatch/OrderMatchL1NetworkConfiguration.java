@@ -17,6 +17,9 @@ public class OrderMatchL1NetworkConfiguration {
     @Autowired
     ServerConfiguration serverConfiguration;
 
+    @org.springframework.beans.factory.annotation.Value("${pos.slotIntervalMs:12000}")
+    private long slotIntervalMs;
+
     @Bean
     @Primary
     public NetworkParameters networkParameters() {
@@ -24,11 +27,18 @@ public class OrderMatchL1NetworkConfiguration {
         // Layer-0 chain so order blocks created on L0 are visible to it.
         // Override server.chain=L0 to opt into this mode.
         if ("L0".equals(serverConfiguration.getChain())) {
-            return new Layer0TestParams();
+            return clock(new Layer0TestParams());
         }
         if ("Test".equals(serverConfiguration.getNet())) {
-            return new OrderMatchL1TestParams();
+            return clock(new OrderMatchL1TestParams());
         }
-        return new OrderMatchL1Params();
+        return clock(new OrderMatchL1Params());
+    }
+
+    /** M5: carry the configured slot interval into the chain parameters. */
+    private NetworkParameters clock(NetworkParameters params) {
+        params.setSlotIntervalMs(slotIntervalMs > 0 ? slotIntervalMs : 12_000L);
+        params.setSingleProposer(serverConfiguration.isSingleProposer());
+        return params;
     }
 }

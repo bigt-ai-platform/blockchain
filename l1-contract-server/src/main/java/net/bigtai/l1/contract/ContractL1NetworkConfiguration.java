@@ -16,12 +16,22 @@ public class ContractL1NetworkConfiguration {
     @Autowired
     ServerConfiguration serverConfiguration;
 
+    @org.springframework.beans.factory.annotation.Value("${pos.slotIntervalMs:12000}")
+    private long slotIntervalMs;
+
     @Bean
     @Primary
     public NetworkParameters networkParameters() {
         if ("Test".equals(serverConfiguration.getNet())) {
-            return new ContractL1TestParams();
+            return clock(new ContractL1TestParams());
         }
-        return new ContractL1Params();
+        return clock(new ContractL1Params());
+    }
+
+    /** M5: carry the configured slot interval into the chain parameters. */
+    private NetworkParameters clock(NetworkParameters params) {
+        params.setSlotIntervalMs(slotIntervalMs > 0 ? slotIntervalMs : 12_000L);
+        params.setSingleProposer(serverConfiguration.isSingleProposer());
+        return params;
     }
 }

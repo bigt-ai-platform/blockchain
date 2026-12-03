@@ -17,6 +17,9 @@ public class PaymentL1NetworkConfiguration {
     @Autowired
     ServerConfiguration serverConfiguration;
 
+    @org.springframework.beans.factory.annotation.Value("${pos.slotIntervalMs:12000}")
+    private long slotIntervalMs;
+
     @Value("${CHAIN_ID:PAYMENT}")
     private String chainId;
 
@@ -24,8 +27,15 @@ public class PaymentL1NetworkConfiguration {
     @Primary
     public NetworkParameters networkParameters() {
         if ("Test".equals(serverConfiguration.getNet())) {
-            return new PaymentL1TestParams(chainId);
+            return clock(new PaymentL1TestParams(chainId));
         }
-        return new PaymentL1Params(chainId);
+        return clock(new PaymentL1Params(chainId));
+    }
+
+    /** M5: carry the configured slot interval into the chain parameters. */
+    private NetworkParameters clock(NetworkParameters params) {
+        params.setSlotIntervalMs(slotIntervalMs > 0 ? slotIntervalMs : 12_000L);
+        params.setSingleProposer(serverConfiguration.isSingleProposer());
+        return params;
     }
 }
