@@ -2119,8 +2119,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 		}
 		if (storedPrev != null && storedPrevBranch != null) {
+			// A beacon's height is also raised by its reward parent (the
+			// producer's height = max(reward parent, DAG parents) + 1), so the
+			// reward position is part of the height fact. Non-beacon blocks have
+			// no reward parent.
 			long __parentHeight = Math.max(storedPrev.getBlock().getHeight(),
 					storedPrevBranch.getBlock().getHeight());
+			if (__rewardParent != null) {
+				__parentHeight = Math.max(__parentHeight, __rewardParent.getHeight());
+			}
 			if (!heightFollowsParent(block.getHeight(), __parentHeight)) {
 				if (throwExceptions)
 					throw new BlockStoreException("Beacon height " + block.getHeight()
@@ -3524,7 +3531,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					throw new VerificationException("Negative height");
 				return SolidityState.getFailState();
 			}
-			if (storedPrev != null && storedPrevBranch != null) {
+			// The exact height rule for BEACONS includes the reward parent and is
+			// enforced in checkFullRewardSolidity. Here it covers the DAG-only
+			// block types.
+			if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON
+					&& storedPrev != null && storedPrevBranch != null) {
 				long expectedHeight = Math.max(storedPrev.getBlock().getHeight(),
 						storedPrevBranch.getBlock().getHeight()) + 1;
 				if (block.getHeight() != expectedHeight) {
