@@ -35,12 +35,15 @@ class LeakBondHistoricalWeightTest {
     @Test
     void anAnchorBeforeTheBurnWeighsTheOriginalBond() throws Exception {
         FakeStore store = new FakeStore();
-        // Live (post-burn) replacement bond: 60, confirmed at position 20.
+        // Original bond: 100, confirmed at 5, burned by the leak at 20.
+        StakeBond original = bond("original", 100, 20);
+        original.setBurnedAt(20);
+        store.bonds.add(original);
+        store.confirm(original, 5);
+        // Live replacement: 60, confirmed at 20.
         StakeBond replacement = bond("mint", 60, 20);
         store.bonds.add(replacement);
         store.confirm(replacement, 20);
-        // Original bond burned by the leak at position 20: 100.
-        store.burn(PUBKEY, 100, 20);
 
         assertEquals(0, StakeService.historicalBondWeight(PUBKEY, 10, store.proxy())
                 .compareTo(BigInteger.valueOf(100)),
@@ -71,14 +74,6 @@ class LeakBondHistoricalWeightTest {
         final List<StakeBond> bonds = new ArrayList<>();
         final Map<String, byte[]> pos = new HashMap<>();
 
-        void burn(byte[] pubkey, long amount, long position) {
-            String key = "leakburn_" + Sha256Hash.of("burn".getBytes()) + "_"
-                    + Sha256Hash.of("burn-tx".getBytes()) + "_0";
-            pos.put(CasperService.LEAK_SERVICE + "/" + key,
-                    (Utils.HEX.encode(pubkey) + "|" + amount + "|" + position)
-                            .getBytes(StandardCharsets.UTF_8));
-        }
-
         void confirm(StakeBond bond, long position) {
             pos.put(StakeService.STAKE_CONFIRMATION_SERVICE + "/" + bond.getBlockHash() + ":beacon",
                     Long.toString(position).getBytes(StandardCharsets.UTF_8));
@@ -93,7 +88,18 @@ class LeakBondHistoricalWeightTest {
         public Object invoke(Object proxy, Method method, Object[] args) {
             switch (method.getName()) {
                 case "getStakeBonds":
-                    return new ArrayList<>(bonds);
+                case "getStakeBondsIncludingBurned": {
+                    byte[] pubkey = (byte[]) args[0];
+                    List<StakeBond> out = new ArrayList<>();
+                    boolean includeBurned = "getStakeBondsIncludingBurned".equals(method.getName());
+                    for (StakeBond bond : bonds) {
+                        if (java.util.Arrays.equals(bond.getPubkey(), pubkey)
+                                && (includeBurned || bond.getBurnedAt() < 0)) {
+                            out.add(bond);
+                        }
+                    }
+                    return out;
+                }
                 case "getPosStateByServicePrefix": {
                     String svc = args[0] + "/";
                     String prefix = (String) args[1];

@@ -4016,7 +4016,11 @@ public class CasperService {
         for (net.bigtai.core.StakeBond bond : swap.burned) {
             store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
                     bond.getOutputIndex(), false, null);
-            store.saveStakeBond(bond);
+            store.clearStakeBondBurned(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex());
+            if (store.getStakeBondByOutput(bond.getBlockHash(), bond.getTxHash(),
+                    bond.getOutputIndex()) == null) {
+                store.saveStakeBond(bond); // legacy store that deleted on burn
+            }
         }
         clearLeakBurns(swap.burned, store);
         StakeService.clearStakeConfirmation(swap.mintBlockHash, store);

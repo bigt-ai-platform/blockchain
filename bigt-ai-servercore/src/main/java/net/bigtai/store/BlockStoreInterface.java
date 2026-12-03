@@ -734,6 +734,23 @@ public interface BlockStoreInterface {
 	/** Every bond of a validator, ordered by ascending deposit height. */
 	List<StakeBond> getStakeBonds(byte[] pubkey) throws BlockStoreException;
 
+	/** B0/H5: every bond row, including those a penalty burned. */
+	default List<StakeBond> getStakeBondsIncludingBurned(byte[] pubkey) throws BlockStoreException {
+		return getStakeBonds(pubkey);
+	}
+
+	/** B0/H5: mark a bond burned at a chain position instead of deleting it. */
+	default void markStakeBondBurned(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex,
+			long burnedAt) throws BlockStoreException {
+		deleteStakeBond(blockHash, txHash, outputIndex);
+	}
+
+	/** B0/H5: undo a burn (a reorg restored the bond). */
+	default void clearStakeBondBurned(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
+			throws BlockStoreException {
+		// no-op for stores without burn positions
+	}
+
 	/** Every bond created by one STAKE block (reorg revert). */
 	List<StakeBond> getStakeBondsByBlock(Sha256Hash blockHash) throws BlockStoreException;
 

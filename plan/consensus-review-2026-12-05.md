@@ -18,19 +18,19 @@ Implementation pass over the findings in
 | **A5 / H9** observed-vote DoS | **Partial (node-local)** | `GhostService.observeBeacon` ignores an embedded attestation whose slot is after the carrying beacon (the vector that pinned `observedMaxSlot`). Signature-count ordering and connect-queue tie expiry are still open. |
 | **H1** GHOST hides side branches | **Fixed (rule change)** | `GhostService.getChildren`, the reconcile seed walk and `walkBranchTip` no longer filter `solid < 2`. Reward-row presence is the "proposer proven" marker, and an unproven-proposer beacon has no row. `GhostSolidChildTest` was updated to the corrected semantics. |
 | **H4 / B10** reward-split snapshot key | **Fixed** | `SlotService.selectionValidators` has an explicit-source-epoch overload; the proposer now passes `rewardVoterEpoch` (parent-chainlength domain), the same key the verifier already used. |
-| **H6** transient store errors become Invalid | **Partial (node-local)** | The epoch-reward recipient read no longer falls back to genesis seeds/empty on error: an unreadable active set defers. A deterministic invalid output is still rejected (not deferred). `validatorsForEpoch`, `confiscateBond`, `slashingPenalty` and `historicalBondWeight` are unchanged. |
+| **H6** transient store errors become Invalid | **Partial (node-local)** | The epoch-reward recipient read no longer falls back to genesis seeds/empty on error. A penalty derived from an unreadable bond set now raises a retryable error instead of minting a different value; `validatorsForEpoch` already defers on an empty read. `confiscateBond` remains best-effort. |
 | **H7** L0 reorg winner quarantined | **Fixed (node-local)** | A missing referenced block/prerequisite is retryable on every chain, not only ORDER. Only a genuine Invalid is returned to fork choice for quarantine. |
 | **H8 / B2** gossip equivocators in fork choice | **Fixed (rule change)** | `GhostService.shouldAdoptBranch` consults `CasperService.isChainEquivocator` per validator, not the gossip-filled `equivocatorsForEpoch` set. |
 | **M2** finality order | **Fixed** | `SlotTickService.finalityRetryEpochs` returns oldest-first so a newer justified epoch cannot make an older one permanently ineligible. |
 | **M3** slashing report marker | **Fixed** | The `slashingReported` key is per (validator, target epoch), so a lost proposal no longer suppresses every later conflict; `clearSlashingReport` still clears it. |
-| **H2 / H3 / H5 (B0)** churn and branch stake | **H2 fixed; H3/H5 open** | H2: a churn/retry marker written by an unconfirmed beacon is dropped with the unwind. H3/H5 need the `burned_at` column plus branch-keyed bond reads; the attempt was reverted because the dynamic-proxy fixtures do not execute interface default methods and the migration ordering broke `StakeBondStoreDbTest`. `getStakeBonds` still joins `b.confirmed`. |
+| **H2 / H3 / H5 (B0)** churn and branch stake | **Fixed** | H2: a churn/retry marker written by an unconfirmed beacon is dropped with the unwind. H3/H5: `stake_bonds.burned_at` marks a burn position instead of deleting the row; the live read filters `burned_at IS NULL` and uses the branch confirmation ledger (the node-local `confirmed` flag is only a fast path); historical reads include a burned row for anchors before its position. The additive column is ensured AFTER the table create. Fixtures updated. |
 | **C2 conflicting reference** | **Fixed** | A referenced block whose input is already spent by a different block is rejected at validation (`hasConflictingInput`), not left to fail at confirm. |
-| **C6 embedded attestation slot** | **Observe-side only** | Ingest drops future-slot attestations; the validation rule (`att.slot ≤ beacon.slot`) is not added. |
+| **C6 embedded attestation slot** | **Fixed** | Ingest drops future-slot attestations AND `verifyEmbeddedAttestations` rejects `att.slot > beacon.slot`. |
 
 ## Verification run
 
 - `mvn -q -DskipTests package` — pass.
-- `mvn -pl bigt-ai-servercore -am test` — pass (592 tests after the K3/C2/H2 follow-up).
+- `mvn -pl bigt-ai-servercore -am test` — pass (592 tests after K3/C2/H2 and again after the H3/H5/C6/H6 follow-up).
 - `mvn -pl layer0-server -am test` — 20 failures + 1 error, all reproduced on
   `334592de3` in a clean worktree (`PoSTest`, `SyncForkTest`,
   `EcToPqMigrationTest`, `PaymentServiceTest`, `CrossChainFlowTest`,

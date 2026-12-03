@@ -65,7 +65,7 @@ class EmbeddedAttestationCacheTest {
         vote.setSlot(AttestationData.assignedSlot(key.getPubKey(), epoch, spe));
         AttestationSigner.sign(vote, key, params);
 
-        SlotData sd = new SlotData(epoch * spe, epoch, 0L, prev);
+        SlotData sd = new SlotData(epoch * spe + spe - 1, epoch, 0L, prev);
         sd.setAttestations(new ArrayList<>(List.of(vote)));
         sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
 

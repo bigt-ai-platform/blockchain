@@ -3280,22 +3280,80 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	@Override
 	public List<StakeBond> getStakeBonds(byte[] pubkey) throws BlockStoreException {
+		return stakeBonds(pubkey, true);
+	}
+
+	@Override
+	public List<StakeBond> getStakeBondsIncludingBurned(byte[] pubkey) throws BlockStoreException {
+		return stakeBonds(pubkey, false);
+	}
+
+	/**
+	 * B0/H5 (2026-12-05 review): a bond is LIVE while its burn position is NULL.
+	 * The STAKE block's branch-keyed confirmation ledger is the chain fact; the
+	 * node-local {@code confirmed} flag is only a fast path, so a replaying node
+	 * whose flag has not caught up still sees a confirmed bond.
+	 */
+	private List<StakeBond> stakeBonds(byte[] pubkey, boolean liveOnly) throws BlockStoreException {
 		List<StakeBond> list = new ArrayList<>();
-		try (PreparedStatement s = getConnection().prepareStatement(
-				// Only bonds whose STAKE block is CONFIRMED: shadow-written rows of
-				// a block that never confirms must not set identity, be confiscated,
-				// or keep a validator alive on revert.
-				"SELECT sb.* FROM stake_bonds sb "
-						+ "JOIN blocks b ON b.hash = sb.blockhash AND b.confirmed = TRUE "
-						+ "WHERE sb.pubkey = ? ORDER BY b.height ASC, sb.blockhash ASC, sb.outputindex ASC")) {
+		String sql = "SELECT sb.*, b.confirmed AS blk_confirmed FROM stake_bonds sb "
+				+ "LEFT JOIN blocks b ON b.hash = sb.blockhash "
+				+ "WHERE sb.pubkey = ?" + (liveOnly ? " AND sb.burned_at IS NULL" : "")
+				+ " ORDER BY b.height ASC NULLS FIRST, sb.blockhash ASC, sb.outputindex ASC";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
 			s.setBytes(1, pubkey);
 			try (ResultSet rs = s.executeQuery()) {
-				while (rs.next()) list.add(setStakeBond(rs));
+				while (rs.next()) {
+					StakeBond bond = setStakeBond(rs);
+					if (!liveOnly) {
+						list.add(bond);
+						continue;
+					}
+					boolean confirmed = false;
+					try {
+						confirmed = rs.getBoolean("blk_confirmed");
+					} catch (SQLException ignore) {
+						// no blocks row
+					}
+					if (confirmed || net.bigtai.server.service.StakeService
+							.earliestStakeConfirmationPosition(bond.getBlockHash(), this) >= 0) {
+						list.add(bond);
+					}
+				}
 			}
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
 		return list;
+	}
+
+	@Override
+	public void markStakeBondBurned(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex,
+			long burnedAt) throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"UPDATE stake_bonds SET burned_at = ? WHERE blockhash = ? AND txhash = ? AND outputindex = ?")) {
+			s.setLong(1, burnedAt);
+			s.setBytes(2, blockHash.getBytes());
+			s.setBytes(3, txHash.getBytes());
+			s.setLong(4, outputIndex);
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void clearStakeBondBurned(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
+			throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"UPDATE stake_bonds SET burned_at = NULL WHERE blockhash = ? AND txhash = ? AND outputindex = ?")) {
+			s.setBytes(1, blockHash.getBytes());
+			s.setBytes(2, txHash.getBytes());
+			s.setLong(3, outputIndex);
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
 	}
 
 	@Override
@@ -3407,6 +3465,12 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		bond.setPubkey(rs.getBytes("pubkey"));
 		bond.setAmount(java.math.BigInteger.valueOf(rs.getLong("amount")));
 		bond.setActivatedEpoch(rs.getLong("activated_epoch"));
+		try {
+			long burnedAt = rs.getLong("burned_at");
+			bond.setBurnedAt(rs.wasNull() ? -1L : burnedAt);
+		} catch (SQLException missing) {
+			bond.setBurnedAt(-1L);
+		}
 		return bond;
 	}
 
@@ -3760,13 +3824,17 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		if (record == null || record.getPubkey() == null) {
 			return BigInteger.ZERO;
 		}
-		List<StakeBond> bonds = getStakeBonds(record.getPubkey());
+		List<StakeBond> bonds = getStakeBondsIncludingBurned(record.getPubkey());
 		BigInteger sum = BigInteger.ZERO;
 		boolean any = false;
 		if (bonds != null) {
 			for (StakeBond bond : bonds) {
 				if (bond == null || bond.getBlockHash() == null) {
 					continue;
+				}
+				if (bond.getBurnedAt() >= 0 && anchorChainlength >= 0
+						&& bond.getBurnedAt() <= anchorChainlength) {
+					continue; // burned at/behind this anchor: no longer weight
 				}
 				if (net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), anchorHash,
 						anchorChainlength, this)) {
@@ -3776,8 +3844,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			}
 		}
 		if (any) {
-			return sum.add(net.bigtai.server.service.CasperService.burnedBondWeightBefore(record.getPubkey(),
-					anchorChainlength, this));
+			return sum;
 		}
 		if (record.getBlockHash() == null) {
 			// Genesis identity: configured seed amount first, seeded row second.
@@ -3790,9 +3857,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		// No confirmed bond row: derive the bonded value from the STAKE block's
 		// own output(s), which every node storing the branch can read.
 		BigInteger fromBlock = bondedOutputAmount(record);
-		return (fromBlock != null ? fromBlock : BigInteger.ZERO)
-				.add(net.bigtai.server.service.CasperService.burnedBondWeightBefore(record.getPubkey(),
-						anchorChainlength, this));
+		return fromBlock != null ? fromBlock : BigInteger.ZERO;
 	}
 
 	/**

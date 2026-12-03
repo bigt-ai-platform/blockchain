@@ -327,6 +327,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    pubkey BYTEA NOT NULL,\n"
             + "    amount bigint NOT NULL,\n"
             + "    activated_epoch bigint NOT NULL DEFAULT -1,\n"
+            + "    burned_at bigint DEFAULT NULL,\n"
             + "    PRIMARY KEY (blockhash, txhash, outputindex)\n"
             + ")";
 
@@ -577,6 +578,9 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         // C6: additive table, so it must also be created on an EXISTING database.
         // getCreateTablesSQL() only runs when `settings` is absent.
         ensureStakeBondsTable();
+        // B0/H5: the burn position column is added AFTER the table exists, or a
+        // fresh database fails the ALTER before the CREATE.
+        ensureColumn("stake_bonds", "burned_at", "bigint");
 
      }
 

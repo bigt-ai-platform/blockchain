@@ -28,6 +28,8 @@ public class StakeBond {
     private BigInteger amount;
     /** Chain epoch at which this bond became part of the active stake. */
     private long activatedEpoch = -1;
+    /** Chain position at which a penalty burned this bond, or -1 while live. */
+    private long burnedAt = -1;
 
     public StakeBond() {
     }
@@ -80,6 +82,14 @@ public class StakeBond {
 
     public void setAmount(BigInteger amount) {
         this.amount = amount;
+    }
+
+    public long getBurnedAt() {
+        return burnedAt;
+    }
+
+    public void setBurnedAt(long burnedAt) {
+        this.burnedAt = burnedAt;
     }
 
     public long getActivatedEpoch() {

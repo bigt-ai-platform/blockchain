@@ -1520,6 +1520,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (a == null || !a.authentic(networkParameters)) {
 					return false;
 				}
+				// C6 (2026-12-05 review): a vote cannot be cast at a slot AFTER
+				// the beacon that carries it. The observe path already dropped
+				// these; the validation rule must too, or an old beacon can
+				// pin a future vote into the chain view.
+				if (sd.getSlot() >= 0 && a.getSlot() > sd.getSlot()) {
+					return false;
+				}
 				if (chainEpoch >= 0 && a.getTargetEpoch() > chainEpoch
 						+ net.bigtai.server.service.CasperService.FAR_FUTURE_TARGET_SLACK_EPOCHS) {
 					return false;

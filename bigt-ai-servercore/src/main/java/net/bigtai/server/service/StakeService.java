@@ -1055,7 +1055,7 @@ public class StakeService {
         }
         BigInteger sum = BigInteger.ZERO;
         try {
-            List<net.bigtai.core.StakeBond> bonds = store.getStakeBonds(pubkey);
+            List<net.bigtai.core.StakeBond> bonds = store.getStakeBondsIncludingBurned(pubkey);
             if (bonds != null) {
                 for (net.bigtai.core.StakeBond bond : bonds) {
                     if (bond == null || bond.getBlockHash() == null) {
@@ -1065,12 +1065,21 @@ public class StakeService {
                     if (position < 0 || (anchorChainlength >= 0 && position > anchorChainlength)) {
                         continue;
                     }
+                    if (bond.getBurnedAt() >= 0 && anchorChainlength >= 0
+                            && bond.getBurnedAt() <= anchorChainlength) {
+                        continue;
+                    }
                     sum = sum.add(bond.getAmount() == null ? BigInteger.ZERO : bond.getAmount());
                 }
             }
-            sum = sum.add(CasperService.burnedBondWeightBefore(pubkey, anchorChainlength, store));
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return BigInteger.ZERO;
+            // H6 (2026-12-05 review): a penalty derived from an unreadable bond
+            // set would differ from a peer's. Surface a retry instead of
+            // silently returning zero.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "historical bond weight is not derivable", e);
         }
         return sum.min(MAX_EFFECTIVE_BALANCE);
     }
@@ -3113,6 +3122,8 @@ public class StakeService {
                     .multiply(bond)
                     .divide(totalEffective);
             return correlated.min(bond).max(basePenalty);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e; // H6: retry the slashing application, do not mint a different penalty
         } catch (Exception e) {
             log.debug("Correlation penalty unavailable at {}: {} (base penalty applied)",
                     block.getHashAsString(), e.getMessage());

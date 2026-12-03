@@ -305,19 +305,42 @@ final class LeakBondFixture implements InvocationHandler {
                 deposits.remove(Utils.HEX.encode((byte[]) arguments[0]));
                 return null;
             }
-            case "getStakeBonds": {
+            case "getStakeBonds":
+            case "getStakeBondsIncludingBurned": {
+                boolean includeBurned = "getStakeBondsIncludingBurned".equals(method.getName());
                 byte[] pubkey = (byte[]) arguments[0];
                 List<StakeBond> out = new ArrayList<>();
                 for (StakeBond bond : bonds) {
                     if (!java.util.Arrays.equals(bond.getPubkey(), pubkey)) {
                         continue;
                     }
+                    if (!includeBurned && bond.getBurnedAt() >= 0) {
+                        continue; // live view
+                    }
                     BlockEvaluation evaluation = evaluations.get(bond.getBlockHash());
-                    if (evaluation != null && evaluation.isConfirmed()) {
+                    if (includeBurned || (evaluation != null && evaluation.isConfirmed())) {
                         out.add(bond);
                     }
                 }
                 return out;
+            }
+            case "markStakeBondBurned": {
+                for (StakeBond bond : bonds) {
+                    if (bond.getBlockHash().equals(arguments[0]) && bond.getTxHash().equals(arguments[1])
+                            && bond.getOutputIndex() == (Long) arguments[2]) {
+                        bond.setBurnedAt((Long) arguments[3]);
+                    }
+                }
+                return null;
+            }
+            case "clearStakeBondBurned": {
+                for (StakeBond bond : bonds) {
+                    if (bond.getBlockHash().equals(arguments[0]) && bond.getTxHash().equals(arguments[1])
+                            && bond.getOutputIndex() == (Long) arguments[2]) {
+                        bond.setBurnedAt(-1L);
+                    }
+                }
+                return null;
             }
             case "getStakeBondByOutput":
                 for (StakeBond bond : bonds) {
