@@ -13,8 +13,8 @@ end.
 
 | Phase | Scope | State |
 |---|---|---|
-| A | Node-local fixes, no verdict change | **A1–A7 landed**; A8 pending |
-| B | Decisions computed only from chain data | **Not started** (design fixed below) |
+| A | Node-local fixes, no verdict change | **A1–A8 landed** |
+| B | Decisions computed only from chain data | **B1/R1, B2/R2, B3/R3, B5/F2 landed**; B4, B6–B11 pending |
 | C | Genesis-bound rule changes | **Not started** (decisions fixed below) |
 | D | Real-mesh drills | Pending |
 
@@ -42,12 +42,16 @@ Every landed item has a regression test that fails on the 12-03 tip
 | R4 | Chain lock has a CAS update (`UPDATE … WHERE locktime = ?`), the lease is renewed per sync page, stale takeover is CAS, and release compares the CURRENT token. | `6d61f7d1c` | `ChainLockLeaseTest` (and updated `ChainLockReleaseTest`) |
 | R7 | Hash-list sync ingests only hashes it asked for; a genesis-type block is stored only when it is this chain's configured genesis. | `106365b52` | `SyncUnrequestedBlockTest` |
 | C-3 | Slashing gate runs after authentication and before stale/target rejection, so late conflicts are reported; chain-visible conflicts are proposed from the confirmed view; `clearSlashingReport` clears the hex marker even though the proof carries base64. | `119456777` | `ChainEquivocatorBranchScopeTest` |
+| C-1 (prune guard) | `pruneLeakKeys` never deletes `delta_` rows: chain-derived finality still subtracts every leak delta at or before the anchor epoch. | `fc8a46b61` | `LeakPruneReachabilityTest` |
 
-## Pending — Phase A
+## Landed in Phase B
 
-| ID | Work | Test |
-|---|---|---|
-| C-1 (prune guard) | `SlotService.pruneLeakKeys` must not delete a leak delta/basis that any reachable (justified-or-higher) anchor still reads. Land before Phase B so its tests do not start on lossy data. | `SeedLeakVisibilityDbTest` |
+| ID | Fix | Commit | Test |
+|---|---|---|---|
+| B1 / R1 | Active-set candidates are also enumerated from the branch-keyed STAKE confirmation ledger and decoded read-only; a pubkey is added only when the local table has no row (no double count). | `fc8a46b61` | `SideBranchStakeElectionTest` (DB) |
+| B2 / R2 | Fork-choice denominator is the branch's active set at the common position, counting only non-zero-weight keys; a read failure returns "unknown" instead of the local count; zero-weight votes count for neither side. | `fc8a46b61` | `ForkChoiceDenominatorDeterminismTest` |
+| B3 / R3 | A competing branch is adopted only when the forward decision says yes and the reverse says no; a cycle is broken by deterministic hash order. Parent extensions are unchanged. | `f25cafbba` | `ConnectPathGhostOscillationTest` |
+| B5 / F2 | Slashing-refund release epoch is a pure function of the container's chain position; an unknown position defers instead of locking to `MAX_VALUE`. | `7e5f890d9` | `SlashingRefundReleaseEpochTest` |
 
 ## Pending — Phase B (chain-only decisions)
 
@@ -65,7 +69,7 @@ same verdict/weight for the same anchor.
 | B2 / R2 | Fork-choice denominator by weight; error → retryable, no local fallback | `ForkChoiceDenominatorDeterminismTest` |
 | B3 / R3 | Connect path uses the same symmetric decision (and hash tie-break) as reconcile | `ConnectPathGhostOscillationIT` |
 | B4 / R6, C-8 | Equivocation markers scoped to the branch; fork choice does not drop gossip-marked validators | `ShouldAdoptBranchEquivocationDeterminismTest`, `ChainEquivocatorBranchScopeTest` (extend) |
-| B5 / F2 | Slashing-refund and released-bond time locks read a chain position, not `confirmed` | `SlashingRefundSpendTwoStoreDbTest`, `ReleasedBondSpendTwoStoreDbTest` |
+| B5 / F2 | **Landed** (see above) | — |
 | B6 / F6 | Slashing penalty numerator from chain state | `SlashPenaltyTwoStoreDbTest` |
 | B7 / F7 | Branch bond amount independent of `b.confirmed` | `BondAmountBranchIndependenceDbTest` |
 | B8 / C-9 | Leak burn uses historical bond weight | `LeakBondHistoricalWeightDbTest` |
