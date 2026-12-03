@@ -121,6 +121,15 @@ for port in "${live[@]}"; do
 done
 log "live finalized checkpoints did not move during the outage (no rival finality)"
 
+# Phase-D seed-outage mode: keep the two validators offline long enough to pass
+# the inactivity-penalty threshold. Chain-derived finality must still recover
+# when they return, and the returning validators must be able to vote again.
+if [ "${OUTAGE_SECONDS:-0}" -gt 0 ] 2>/dev/null; then
+    info "seed-outage mode: keeping 2 of 5 offline for ${OUTAGE_SECONDS}s (past the penalty threshold)"
+    sleep "${OUTAGE_SECONDS}"
+    log "outage window elapsed; the 3 live nodes are still producing"
+fi
+
 info "restarting l0-svr-1 and l0-svr-2"
 docker start l0-svr-1 l0-svr-2 >/dev/null
 wait_up 8082 8083

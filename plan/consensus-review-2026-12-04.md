@@ -15,8 +15,8 @@ end.
 |---|---|---|
 | A | Node-local fixes, no verdict change | **A1–A8 landed** |
 | B | Decisions computed only from chain data | **B1/R1, B2/R2, B3/R3, B4/R6, B5/F2, B6–B8/F6/F7/C-9, B11/F8 landed**; B9–B10 pending |
-| C | Genesis-bound rule changes | **F1, F3, F4, C-2, C-7 landed**; F9 pending |
-| D | Real-mesh drills | Pending |
+| C | Genesis-bound rule changes | **F1, F3, F4, C-2, C-7, F9 landed** |
+| D | Real-mesh drills | 5-node re-run in progress; `seed-outage-drill.sh` added; inflation/branch-stake need a client harness |
 
 Every landed item has a regression test that fails on the 12-03 tip
 (`e1b4dc197`). Unit suite, `mvn -q -DskipTests package` and
@@ -95,7 +95,7 @@ it.
 | C3 / F3 | **Landed `e86f2caa0`** — non-beacon containers use their parent reward position | `ExitEligibilityAfterBootstrapTest` |
 | C4 / F4 | **Landed `e86f2caa0`** — exit pre-image is domain- and chain-bound | `ExitCrossChainReplayTest` |
 | C5 / C-7 | **Landed `e2d7cf212`** — epoch stake bounded at the epoch end; bootstrap window cannot reopen | `BootstrapWindowMonotoneTest` |
-| C6 / F9 | Chain-ordered activation/exit queues, `max(1, active/32)` | `ActivationChurnLimitTest` |
+| C6 / F9 | **Landed `de2f317e3`** — `max(1, active/32)` per epoch; over-cap transitions queue through the durable pending record and re-apply at a later epoch (activation delay runs from there) | `ActivationChurnLimitTest` |
 
 ## Deployment note
 
