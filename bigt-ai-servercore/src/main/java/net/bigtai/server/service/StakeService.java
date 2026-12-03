@@ -990,6 +990,69 @@ public class StakeService {
     }
 
     /**
+     * B0/C-9 (2026-12-04 review): the EARLIEST chainlength at which a STAKE
+     * block was confirmed on any branch, reading the branch-keyed ledger too.
+     * {@link #stakeConfirmingChainlength} only sees the legacy single-key row,
+     * which normal confirmation no longer writes.
+     */
+    public static long earliestStakeConfirmationPosition(Sha256Hash stakeBlockHash, BlockStoreInterface store) {
+        if (stakeBlockHash == null || store == null) {
+            return -1L;
+        }
+        long best = -1L;
+        try {
+            String prefix = stakeBlockHash.toString() + ":";
+            for (Map.Entry<String, byte[]> e : store
+                    .getPosStateByServicePrefix(STAKE_CONFIRMATION_SERVICE, prefix).entrySet()) {
+                long position = parsePosition(e.getValue());
+                if (position >= 0 && (best < 0 || position < best)) {
+                    best = position;
+                }
+            }
+            if (best < 0) {
+                best = stakeConfirmingChainlength(stakeBlockHash, store);
+            }
+        } catch (Exception e) {
+            return best;
+        }
+        return best;
+    }
+
+    /**
+     * B0/C-9: weight of {@code pubkey}'s bonds as they stood at
+     * {@code anchorChainlength}. Counts a live bond only once its STAKE block
+     * was confirmed at/before the anchor, and adds back bonds an inactivity
+     * leak burned AFTER the anchor (their rows are gone, the burn ledger is a
+     * chain fact). Capped at {@link #MAX_EFFECTIVE_BALANCE}.
+     */
+    public static BigInteger historicalBondWeight(byte[] pubkey, long anchorChainlength,
+            BlockStoreInterface store) {
+        if (pubkey == null || store == null) {
+            return BigInteger.ZERO;
+        }
+        BigInteger sum = BigInteger.ZERO;
+        try {
+            List<net.bigtai.core.StakeBond> bonds = store.getStakeBonds(pubkey);
+            if (bonds != null) {
+                for (net.bigtai.core.StakeBond bond : bonds) {
+                    if (bond == null || bond.getBlockHash() == null) {
+                        continue;
+                    }
+                    long position = earliestStakeConfirmationPosition(bond.getBlockHash(), store);
+                    if (position < 0 || (anchorChainlength >= 0 && position > anchorChainlength)) {
+                        continue;
+                    }
+                    sum = sum.add(bond.getAmount() == null ? BigInteger.ZERO : bond.getAmount());
+                }
+            }
+            sum = sum.add(CasperService.burnedBondWeightBefore(pubkey, anchorChainlength, store));
+        } catch (Exception e) {
+            return BigInteger.ZERO;
+        }
+        return sum.min(MAX_EFFECTIVE_BALANCE);
+    }
+
+    /**
      * True when {@code candidate} is an ancestor of {@code anchor} on the
      * reward chain. A branch ledger entry is only a chain fact for the anchor
      * if the confirming beacon really is on that anchor's ancestry.
@@ -2993,12 +3056,14 @@ public class StakeService {
                     if (evalChainlength - slashedAt > windowChainlength) {
                         continue;
                     }
-                    slashedWeight = slashedWeight.add(effectiveWeight(s));
+                    // F6 (2026-12-04 review): the numerator is the branch weight
+                    // at the slash position, not this node's current aggregate.
+                    slashedWeight = slashedWeight.add(historicalOrSeedWeight(s, evalChainlength, store));
                 }
                 // The validator being slashed right now is not in the ledger
                 // yet (the penalty is derived before recordSlashAt).
                 if (slashChainlengthOf(stake.getPubkey(), store) < 0) {
-                    slashedWeight = slashedWeight.add(effectiveWeight(stake));
+                    slashedWeight = slashedWeight.add(historicalOrSeedWeight(stake, evalChainlength, store));
                 }
             } else {
                 for (StakeRecord s : store.getAllStakeDeposits()) {
@@ -3039,6 +3104,27 @@ public class StakeService {
             return BigInteger.ZERO;
         }
         return stake.getAmount().min(MAX_EFFECTIVE_BALANCE);
+    }
+
+    /**
+     * F6: the validator's effective weight at {@code chainlength}. Bond-backed
+     * validators use the branch/historical weight; a genesis seed (no bond and
+     * no STAKE block) has no bond history and falls back to its configured
+     * amount, which is a genesis fact identical on every node.
+     */
+    private static BigInteger historicalOrSeedWeight(StakeRecord stake, long chainlength,
+            BlockStoreInterface store) {
+        if (stake == null || stake.getPubkey() == null) {
+            return BigInteger.ZERO;
+        }
+        BigInteger weight = historicalBondWeight(stake.getPubkey(), chainlength, store);
+        if (weight.signum() > 0) {
+            return weight;
+        }
+        if (stake.getBlockHash() == null) {
+            return effectiveWeight(stake);
+        }
+        return BigInteger.ZERO;
     }
 
     /** Chain epoch at which a slashed validator was slashed (-1 means unknown). */

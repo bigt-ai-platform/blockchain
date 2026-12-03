@@ -3753,7 +3753,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			}
 		}
 		if (any) {
-			return sum;
+			return sum.add(net.bigtai.server.service.CasperService.burnedBondWeightBefore(record.getPubkey(),
+					anchorChainlength, this));
 		}
 		if (record.getBlockHash() == null) {
 			// Genesis identity: configured seed amount first, seeded row second.
@@ -3766,7 +3767,9 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		// No confirmed bond row: derive the bonded value from the STAKE block's
 		// own output(s), which every node storing the branch can read.
 		BigInteger fromBlock = bondedOutputAmount(record);
-		return fromBlock != null ? fromBlock : BigInteger.ZERO;
+		return (fromBlock != null ? fromBlock : BigInteger.ZERO)
+				.add(net.bigtai.server.service.CasperService.burnedBondWeightBefore(record.getPubkey(),
+						anchorChainlength, this));
 	}
 
 	/**

@@ -3836,7 +3836,14 @@ public class CasperService {
         if (swap == null || !swap.valueReal()) {
             return;
         }
+        long position = mintBlock != null ? chainlengthOfBlock(mintBlock, store) : -1L;
         for (net.bigtai.core.StakeBond bond : swap.burned) {
+            // B0/C-9 (2026-12-04 review): the original bond is DELETED below, but
+            // an anchor BEFORE this burn must still weigh it. Keep a durable
+            // burn ledger entry (pubkey|amount|position) so branchBondAmount can
+            // reconstruct the pre-burn weight instead of falling back to this
+            // node's aggregate.
+            recordLeakBurn(bond, position, store);
             store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
                     bond.getOutputIndex(), true, Sha256Hash.ZERO_HASH);
         }
@@ -3852,10 +3859,85 @@ public class CasperService {
         // container is the boundary beacon, so record it as a confirmed bond
         // position; without this the weight would fall back to the original
         // (pre-leak) deposit output.
-        long position = mintBlock != null ? chainlengthOfBlock(mintBlock, store) : -1L;
         if (position >= 0) {
             StakeService.recordStakeConfirmation(mintBlock, null, position, store);
         }
+    }
+
+    /** pos_state service prefix for bonds burned by an inactivity leak. */
+    static final String LEAK_BURN_PREFIX = "leakburn_";
+
+    private static String leakBurnKey(net.bigtai.core.StakeBond bond) {
+        return LEAK_BURN_PREFIX + bond.getBlockHash() + "_" + bond.getTxHash() + "_" + bond.getOutputIndex();
+    }
+
+    private static void recordLeakBurn(net.bigtai.core.StakeBond bond, long position,
+            BlockStoreInterface store) {
+        try {
+            String value = Utils.HEX.encode(bond.getPubkey()) + "|"
+                    + (bond.getAmount() == null ? "0" : bond.getAmount().toString()) + "|" + position;
+            store.savePosState(LEAK_SERVICE, leakBurnKey(bond),
+                    value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.debug("leak burn ledger write failed for {}:{}:{}: {}", bond.getBlockHash(),
+                    bond.getTxHash(), bond.getOutputIndex(), e.getMessage());
+        }
+    }
+
+    private static void clearLeakBurns(java.util.List<net.bigtai.core.StakeBond> bonds,
+            BlockStoreInterface store) {
+        if (bonds == null) {
+            return;
+        }
+        for (net.bigtai.core.StakeBond bond : bonds) {
+            try {
+                store.deletePosState(LEAK_SERVICE, leakBurnKey(bond));
+            } catch (Exception e) {
+                log.debug("leak burn ledger delete failed: {}", e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * B0/C-9: weight of {@code pubkey}'s bonds that were burned by an
+     * inactivity leak AFTER {@code anchorChainlength}. Those rows are deleted
+     * from {@code stake_bonds}, so an anchor before the burn must read this
+     * ledger to recover the pre-burn weight.
+     */
+    public static BigInteger burnedBondWeightBefore(byte[] pubkey, long anchorChainlength,
+            BlockStoreInterface store) {
+        if (pubkey == null) {
+            return BigInteger.ZERO;
+        }
+        String pk = Utils.HEX.encode(pubkey);
+        BigInteger sum = BigInteger.ZERO;
+        try {
+            for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(LEAK_SERVICE,
+                    LEAK_BURN_PREFIX).entrySet()) {
+                String raw = new String(e.getValue(), StandardCharsets.UTF_8);
+                String[] parts = raw.split("\\|");
+                if (parts.length < 3 || !pk.equals(parts[0])) {
+                    continue;
+                }
+                long position;
+                try {
+                    position = Long.parseLong(parts[2]);
+                } catch (NumberFormatException ignore) {
+                    continue;
+                }
+                if (anchorChainlength >= 0 && position <= anchorChainlength) {
+                    continue; // the burn is already reflected by the replacement bond
+                }
+                try {
+                    sum = sum.add(new BigInteger(parts[1]));
+                } catch (NumberFormatException ignore) {
+                    // malformed entry: skip
+                }
+            }
+        } catch (Exception e) {
+            log.debug("leak burn ledger read failed: {}", e.getMessage());
+        }
+        return sum;
     }
 
     /** Mints (or resurrects) the replacement bond's store-level UTXO. */
@@ -3916,6 +3998,7 @@ public class CasperService {
                     bond.getOutputIndex(), false, null);
             store.saveStakeBond(bond);
         }
+        clearLeakBurns(swap.burned, store);
         StakeService.clearStakeConfirmation(swap.mintBlockHash, store);
     }
 
