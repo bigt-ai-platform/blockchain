@@ -461,8 +461,25 @@ public class RandaoService {
         if (boundary == null) {
             return null;
         }
-        long boundaryEpoch = boundaryEpochForSlot(slot, slotsPerEpoch);
-        byte[] mixed = commitRevealSeedAtBoundary(boundaryEpoch, boundary, slotsPerEpoch, store);
+        // H1 (2026-12-03 review): attestation targetEpoch is a CHAIN epoch
+        // (chainlength / slotsPerEpoch), while boundaryEpochForSlot is a
+        // SLOT-derived epoch. Using the slot epoch here made every
+        // commit/reveal lookup miss, so the commitment set was always empty and
+        // the seed silently fell back to the (grindable) boundary hash while
+        // the missing-reveal slashing still applied. Derive the commit/reveal
+        // epoch from the boundary beacon's reward chainlength instead.
+        long commitRevealEpoch = boundaryEpochForSlot(slot, slotsPerEpoch);
+        try {
+            net.bigtai.core.Block boundaryBlock = store.get(boundary);
+            long boundaryChainlength = rewardChainlength(boundaryBlock, store);
+            if (boundaryChainlength >= 0) {
+                commitRevealEpoch = slotsPerEpoch > 0 ? boundaryChainlength / slotsPerEpoch : commitRevealEpoch;
+            }
+        } catch (Exception e) {
+            // Keep the slot-derived value; the commit/reveal read below fails
+            // closed to the boundary-hash fallback if its sets do not line up.
+        }
+        byte[] mixed = commitRevealSeedAtBoundary(commitRevealEpoch, boundary, slotsPerEpoch, store);
         return mixed != null ? mixed : boundary.getBytes();
     }
 
@@ -661,7 +678,13 @@ public class RandaoService {
             if (sd == null) {
                 return false;
             }
-            if (sd.getSlot() / slotsPerEpoch < boundaryEpoch - 1) {
+            // H1: attestation targets are CHAIN epochs, so the completeness
+            // bound must use the block's reward chainlength, not its slot epoch.
+            long cursorChainlength = rewardChainlength(cursor, store);
+            if (cursorChainlength < 0) {
+                return false;
+            }
+            if (cursorChainlength / slotsPerEpoch < boundaryEpoch - 1) {
                 return true;
             }
             Sha256Hash prev = rewardPrevHash(cursor);

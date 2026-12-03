@@ -55,6 +55,14 @@ final class BootstrapWindowTestSupport {
     Block lastVoteBlock;
     /** When true, fixture blocks get slot-derived times so two supports hash identically. */
     boolean deterministicTimes;
+    /**
+     * H1 fixture knob: shift every block's SLOT (and the attestation slot/epoch)
+     * by this many epochs while the reward chainlength stays local. Production
+     * slots are wall-clock-derived (millions) while chainlength starts at 0, so
+     * a fixture that sets slot == chainlength hides the slot-vs-chain epoch
+     * domain bug.
+     */
+    long slotEpochOffset = 0;
 
     BootstrapWindowTestSupport() {
         genesis = UtilGeneseBlock.createGenesis(params);
@@ -234,8 +242,8 @@ final class BootstrapWindowTestSupport {
                     .validatorSeedMaterial(validator);
             String pk = Utils.HEX.encode(validator.getPubKey());
             for (long epoch = 1; epoch <= lastEpoch; epoch++) {
-                long assigned = AttestationData.assignedSlot(validator.getPubKey(), epoch, spe);
-                long embedAt = assigned + 1;
+                long assignedBase = AttestationData.assignedSlot(validator.getPubKey(), epoch, spe);
+                long embedAt = assignedBase + 1;
                 if (embedAt > lastSlot) {
                     continue; // no later block in this fixture
                 }
@@ -261,8 +269,14 @@ final class BootstrapWindowTestSupport {
                             .randaoSecret(seedMaterial, epoch);
                 }
                 AttestationData att = new AttestationData();
-                att.setSlot(assigned);
-                att.setEpoch(epoch);
+                // H1: the attestation's slot/epoch are SLOT-domain (production:
+                // wall clock). Its targetEpoch is the CHAIN epoch. The assigned
+                // slot must be recomputed for the shifted epoch: its in-epoch
+                // offset is a function of the epoch value, so adding
+                // offset*spe to the unshifted slot would not verify.
+                att.setSlot(AttestationData.assignedSlot(validator.getPubKey(),
+                        epoch + slotEpochOffset, spe));
+                att.setEpoch(epoch + slotEpochOffset);
                 att.setSourceEpoch(epoch - 1);
                 att.setTargetEpoch(epoch);
                 att.setSourceCheckpoint(genesis.getHash());
@@ -280,9 +294,11 @@ final class BootstrapWindowTestSupport {
         long chainlength = 0;
         for (long epoch = 1; epoch <= lastEpoch; epoch++) {
             for (long i = 0; i < spe; i++) {
-                long slot = epoch * spe + i;
-                chainlength = slot;
-                List<AttestationData> votes = votesBySlot.getOrDefault(slot, Collections.emptyList());
+                long baseSlot = epoch * spe + i;
+                // H1: slots are wall-clock-domain (offset), chainlength local.
+                long slot = baseSlot + slotEpochOffset * spe;
+                chainlength = baseSlot;
+                List<AttestationData> votes = votesBySlot.getOrDefault(baseSlot, Collections.emptyList());
                 last = beacon(prev, slot, chainlength, (int) (slot * 31 + 7), votes);
                 prev = last;
             }
