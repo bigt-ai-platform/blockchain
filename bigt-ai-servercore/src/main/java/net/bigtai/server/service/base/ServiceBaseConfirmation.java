@@ -1037,7 +1037,14 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			if (!blockQueueSet.contains(req)) {
 				BlockWrap pred = getBlockWrap(req, store);
 				if (pred != null) {
-					addPredecessors(store, blockQueue, blockQueueSet, block);
+					// H9 (2026-12-03 review): queue the REFERENCED block, not
+					// the parent's predecessors again. The old call re-queued
+					// `block`'s parents and never queued `pred`, so a beacon's
+					// referenced blocks were not confirmed by the beacon that
+					// named them (an epoch-start beacon could wait forever).
+					blockQueueSet.add(req);
+					blockQueue.add(pred);
+					addPredecessors(store, blockQueue, blockQueueSet, pred);
 				}
 			}
 		}

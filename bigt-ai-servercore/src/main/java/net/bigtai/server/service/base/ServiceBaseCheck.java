@@ -443,14 +443,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			// pro block check fee
 			boolean checkFee = false;
+			// M7 (2026-12-03 review): CROSSTANGLE is fee-exempt ONLY when it
+			// carries exactly one LayerAnchor (the cross-chain value message).
+			// A block with no anchor is an ordinary value transfer and must pay
+			// the normal fee, or it becomes free spam.
+			boolean crosstangleWithAnchor = block.getBlockType().equals(BlockType.BLOCKTYPE_CROSSTANGLE)
+					&& countLayerAnchors(block) == 1;
 			if (block.getBlockType().equals(BlockType.BLOCKTYPE_BEACON)
 					|| block.getBlockType().equals(BlockType.BLOCKTYPE_SLASHING)
 					|| block.getBlockType().equals(BlockType.BLOCKTYPE_EXIT)
-					// CROSSTANGLE is a fee-less cross-chain VALUE message. It
-					// must reach the type-specific handler (L0AnchorHandler)
-					// instead of tripping NoFeeException before it runs, or the
-					// block is never validated on the peer/gossip receive path.
-					|| block.getBlockType().equals(BlockType.BLOCKTYPE_CROSSTANGLE)) {
+					|| crosstangleWithAnchor) {
 				checkFee = true;
 			}
 			// Reward minting is ONLY valid in the first beacon of an epoch
@@ -3536,6 +3538,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						"Transient solidity failure: " + e);
 			return SolidityState.fromMissingCalculation(block.getHash());
 		}
+	}
+
+	private static int countLayerAnchors(Block block) {
+		int count = 0;
+		if (block == null || block.getTransactions() == null) {
+			return 0;
+		}
+		for (Transaction tx : block.getTransactions()) {
+			if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
+				count++;
+			}
+		}
+		return count;
 	}
 
 	private boolean checkUnique(List<TransactionOutPoint> allInputTx, TransactionOutPoint t) {
