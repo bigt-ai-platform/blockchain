@@ -95,23 +95,61 @@ shared fixture gained a `slotEpochOffset` knob; existing Randao tests keep
   `LayerAnchor`; otherwise it pays the normal fee. The L0 handler validates
   every anchor and rejects more than one.
 
-## Not reproduced / deliberately left open
+### H5 / H9 second half (`cbce53617`)
 
-These need a reproduction before a consensus change. They are recorded, not
-silently dropped.
+- H5: epoch reward outputs are validated against the active set on the
+  beacon's own reward ancestry (genesis seeds as the bootstrap fallback), not
+  `getAllStakeDeposits()` on this node. A competing branch's STAKE no longer
+  makes its reward beacon fail here only.
+- H9 (second half): a beacon no longer requires its referenced blocks to be
+  confirmed before it can confirm them. That check waited on the very blocks
+  the epoch-start beacon was meant to confirm; only a missing evaluation row
+  still defers.
+
+### H7 / H10 (`5d0170e51`)
+
+- H7: `checkpointStakeSet` skips `v3` (value-real) leak delta records. The
+  ancestry stake read already sees the reduced replacement bond, so
+  subtracting the delta again was a double count. Weight-only (`v2`) deltas
+  are still applied.
+- H10: `planLeakBondSwap` keeps only bonds whose output is still unspent. A
+  bond confiscated by slashing (spent with `ZERO_HASH`) or withdrawn is no
+  longer burned again or re-minted; the weight reduction still applies.
+
+Test: `LeakRecordDomainTest` (v3 is not subtracted twice; v2 still is).
+
+### M4 (`9ee6cd7ce`)
+
+- Finality reconciliation no longer invalidates local checkpoints because a
+  peer advertises a longer head.
+- A conflicting remote finalized hash must be a locally known beacon (or
+  genesis).
+- The ancestry walk is bounded to 8192 steps and follows
+  `RewardInfo.prevRewardHash` instead of the DAG trunk link.
+
+### M5 (`4e6fa5a8f`)
+
+`NetworkParameters` now carries the chain's `slotIntervalMs`. `SlotService`
+derives `slotAt`/`slotUpperBound` and single-proposer election from the
+parameters only and refuses to start when `pos.slotIntervalMs`,
+`pos.maxClockSkewMs` or `pos.singleProposer` disagrees.
+
+Test: `SlotServiceNetworkParameterTest`.
+
+### L1 (`ac4ebf6f6`)
+
+The EXIT check evaluates eligibility and slashed status on the EXIT parent's
+own ancestry instead of the live stake row. The bonded-output spend guard was
+already position-bound. The SLASHING refund output still uses the live row:
+it is not a stake-bond row, so removing that check without a separate
+chain-derived refund lock would open the residual-bond-withdrawal window.
+
+## Deliberately left open
 
 | ID | Reason |
 |---|---|
-| H5 | The competing-branch validator set and "confirmed" flag still come from this node's tables in the paths named by the review. The deterministic ancestry readers already exist; switching the remaining call sites needs a two-store reproduction. |
-| H7 | The value-real (v3) leak weight double count in `checkpointStakeSet` was not reproduced; `LeakFinalityDeterminismTest` is green. |
-| H10 | A deferred value-real leak re-minting a confiscated bond was not reproduced. |
-| H9 (second half) | The "referenced blocks must already be confirmed" precondition is unchanged: it needs an epoch-start-beacon reproduction before it is relaxed. The `addReferenced` queue bug is fixed. |
-| M5 | `slotUpperBound` still follows the configured slot interval. Moving it to `NetworkParameters` needs a chain-scoped interval (not just the maximum) and touches every test that runs a faster slot clock. |
-| L1 | The redundant live-row spend/EXIT checks were left in place; the output-position guard already covers the spend case, but the EXIT path uses the live row for the slashed flag and needs a chain-derived replacement in the same change. |
+| L1 (refund spend) | The SLASHING refund output is not a stake-bond row, so the live-row guard is still the only lock on it. A chain-derived replacement (find the slashing container on the spend block's ancestry and require its refund lock) is a separate change. |
 | H8 (leak interaction) | The source-regression guard now signs `8→12`; the "leak keeps burning an abstaining validator" liveness drill is still required. |
-
-`M4` (sync trust) is also still open: the sync walk bound/finalized-anchor
-rules are not changed in this pass.
 
 ## Verification
 
