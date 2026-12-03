@@ -798,35 +798,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// a BEACON, otherwise the exit cannot be validated and is rejected.
 			// The formal path (no store) skips the window.
 			if (store != null) {
-				// The validator must have an ACTIVE, not-slashed deposit — the
-				// durable replay guard. isExiting() is NOT checked here: it is
-				// mutable current state that would make the block fail its own
-				// revalidation once applied; duplicate exits are handled
-				// idempotently at apply time. The nonce window below is defense
-				// in depth on top of this.
-				net.bigtai.core.StakeRecord dep = store.getStakeDeposit(pubkey);
-				if (dep == null || dep.getActivatedEpoch() < 0) {
-					throw new BlockStoreException("EXIT request has no active, exit-eligible deposit");
-				}
+				// L1 (2026-12-03 review): evaluate eligibility on the block's
+				// PARENT ancestry, never against this node's live stake row.
+				// A node that has already applied a later exit/slash/top-up must
+				// still accept the historical EXIT the mesh confirmed.
 				Block parent = store.get(block.getPrevBlockHash());
 				if (parent == null) {
 					return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
-				}
-				// C9: evaluate "slashed" at the block's PARENT, not now. A node that
-				// already applied a later slash must not reject a historical EXIT the
-				// mesh confirmed; the slash ledger makes that answerable.
-				boolean slashed = dep.isSlashed();
-				if (slashed) {
-					long evalChainlength = net.bigtai.server.service.StakeService.evaluationChainlength(block, store);
-					// Fail closed for a slash recorded before the ledger existed.
-					// Finding 3: only a slash confirmed on THIS parent's branch
-					// may reject the EXIT; a slash on a competing fork does not.
-					slashed = !net.bigtai.server.service.StakeService.hasSlashRecord(pubkey, store)
-							|| net.bigtai.server.service.StakeService.isSlashedOnAncestry(pubkey,
-									parent.getHash(), evalChainlength, store);
-				}
-				if (slashed) {
-					throw new BlockStoreException("EXIT request has no active, exit-eligible deposit");
 				}
 				// The parent MUST be a beacon (or genesis at chain position 0),
 				// so a submitter cannot point at an arbitrary block to escape
@@ -834,6 +812,30 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (parent.getBlockType() != BlockType.BLOCKTYPE_BEACON
 						&& parent.getBlockType() != BlockType.BLOCKTYPE_INITIAL) {
 					throw new BlockStoreException("EXIT block parent is not a beacon");
+				}
+				long evalChainlength = net.bigtai.server.service.StakeService.evaluationChainlength(block,
+						store);
+				long evalEpoch = evalChainlength >= 0
+						? evalChainlength / Math.max(1, networkParameters.getSlotsPerEpoch())
+						: 0L;
+				boolean hasDeposit = false;
+				java.util.List<net.bigtai.core.StakeRecord> active = store
+						.getActiveStakeDepositsOnAncestry(evalEpoch, parent.getHash());
+				if (active != null) {
+					for (net.bigtai.core.StakeRecord r : active) {
+						if (r != null && java.util.Arrays.equals(r.getPubkey(), pubkey)) {
+							hasDeposit = true;
+							break;
+						}
+					}
+				}
+				if (!hasDeposit) {
+					throw new BlockStoreException("EXIT request has no active, exit-eligible deposit");
+				}
+				// C9: evaluate "slashed" at the block's PARENT, not now.
+				if (net.bigtai.server.service.StakeService.isSlashedOnAncestry(pubkey,
+						parent.getHash(), evalChainlength, store)) {
+					throw new BlockStoreException("EXIT request has no active, exit-eligible deposit");
 				}
 				long expectedNonce = 0;
 				if (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
