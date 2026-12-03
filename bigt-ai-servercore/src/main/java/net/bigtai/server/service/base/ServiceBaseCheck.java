@@ -1925,6 +1925,33 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		byte[] declaredPubkey = depositParts[0];
 		byte[] declaredHash = Utils.sha256hash160(declaredPubkey);
+		// H6 (2026-12-03 review): the validator key must SIGN the withdrawal
+		// credentials and the funding outpoint. Without proof of possession any
+		// staker could bind a victim's pubkey to attacker-controlled creds, and
+		// every leak mint / slash refund for that validator would pay the
+		// attacker.
+		byte[] proof = depositParts.length > 2 ? depositParts[2] : null;
+		if (proof == null || proof.length == 0 || tx.getInputs().isEmpty()) {
+			if (throwExceptions)
+				throw new BlockStoreException("STAKE deposit carries no proof of possession");
+			return SolidityState.getFailState();
+		}
+		try {
+			TransactionInput funding = tx.getInputs().get(0);
+			Sha256Hash proofHash = net.bigtai.server.service.StakeService.stakeProofHash(depositParts[1],
+					funding.getOutpoint().getBlockHash(), funding.getOutpoint().getTxHash(),
+					funding.getOutpoint().getIndex());
+			if (!PQScriptUtils.verifyPQ(PQKey.fromPublicOnly(declaredPubkey).getPublicKeyBytes(), proof,
+					proofHash)) {
+				if (throwExceptions)
+					throw new BlockStoreException("STAKE proof of possession does not verify");
+				return SolidityState.getFailState();
+			}
+		} catch (Exception e) {
+			if (throwExceptions)
+				throw new BlockStoreException("STAKE proof of possession is malformed", e);
+			return SolidityState.getFailState();
+		}
 		boolean foundBondedOutput = false;
 		for (TransactionOutput out : tx.getOutputs()) {
 			if (!out.getValue().isBIG()) {

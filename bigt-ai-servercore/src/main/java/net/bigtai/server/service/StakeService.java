@@ -431,10 +431,14 @@ public class StakeService {
     }
 
     /**
-     * Serializes {@code pubkey} + {@code withdrawalCredentials} into the STAKE tx
-     * payload.
+     * Serializes {@code pubkey} + {@code withdrawalCredentials} + optional
+     * proof-of-possession into the STAKE tx payload.
      */
     public static byte[] buildStakeDepositData(byte[] pubkey, byte[] withdrawalCredentials) {
+        return buildStakeDepositData(pubkey, withdrawalCredentials, null);
+    }
+
+    public static byte[] buildStakeDepositData(byte[] pubkey, byte[] withdrawalCredentials, byte[] proofOfPossession) {
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             DataOutputStream dos = new DataOutputStream(baos);
@@ -446,6 +450,15 @@ public class StakeService {
             } else {
                 dos.writeInt(0);
             }
+            // H6: P signs (creds ‖ funding outpoint). Without it, anyone could
+            // bind a victim's validator pubkey to attacker-controlled creds and
+            // receive that validator's leak mints and slash refunds.
+            if (proofOfPossession != null) {
+                dos.writeInt(proofOfPossession.length);
+                dos.write(proofOfPossession);
+            } else {
+                dos.writeInt(0);
+            }
             dos.flush();
             return baos.toByteArray();
         } catch (IOException e) {
@@ -453,9 +466,33 @@ public class StakeService {
         }
     }
 
+    /** Domain separator for the STAKE proof of possession. */
+    public static final String STAKE_POP_DOMAIN = "bigtai/stake/pop/v1";
+
+    /**
+     * H6: the message a STAKE's validator key signs to prove it controls the
+     * withdrawal credentials and the funding outpoint:
+     * {@code H(domain ‖ creds.len ‖ creds ‖ fundingBlock ‖ fundingTx ‖ index)}.
+     */
+    public static Sha256Hash stakeProofHash(byte[] creds, Sha256Hash fundingBlockHash,
+            Sha256Hash fundingTxHash, long fundingIndex) {
+        byte[] domain = STAKE_POP_DOMAIN.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int credsLen = creds == null ? 0 : creds.length;
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(domain.length + 4 + credsLen + 32 + 32 + 8);
+        buf.put(domain);
+        buf.putInt(credsLen);
+        if (credsLen > 0) {
+            buf.put(creds);
+        }
+        buf.put((fundingBlockHash == null ? Sha256Hash.ZERO_HASH : fundingBlockHash).getBytes());
+        buf.put((fundingTxHash == null ? Sha256Hash.ZERO_HASH : fundingTxHash).getBytes());
+        buf.putLong(fundingIndex);
+        return Sha256Hash.of(buf.array());
+    }
+
     /**
      * Parses {@link #buildStakeDepositData}; returns
-     * {@code {pubkey, withdrawalCredentials}}.
+     * {@code {pubkey, withdrawalCredentials, proofOfPossession}}.
      */
     public static byte[][] parseStakeDepositData(byte[] data) throws IOException {
         DataInputStream dis = new DataInputStream(new ByteArrayInputStream(data));
@@ -468,7 +505,13 @@ public class StakeService {
             creds = new byte[clen];
             dis.readFully(creds);
         }
-        return new byte[][] { pubkey, creds };
+        byte[] proof = null;
+        int popLen = dis.available() >= 4 ? dis.readInt() : 0;
+        if (popLen > 0) {
+            proof = new byte[popLen];
+            dis.readFully(proof);
+        }
+        return new byte[][] { pubkey, creds, proof };
     }
 
     public void processDeposit(UTXO utxo, byte[] withdrawalCredentials,
@@ -487,7 +530,6 @@ public class StakeService {
 
         Transaction tx = new Transaction(networkParameters);
         tx.setDataClassName(STAKE_DATA_CLASS);
-        tx.setData(buildStakeDepositData(depositKey.getPubKey(), withdrawalCredentials));
 
         Script script = utxo.getScript();
         if (script == null) {
@@ -496,6 +538,12 @@ public class StakeService {
         TransactionInput input = tx.addInput(utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex(), script);
         Coin stakeOutput = utxo.getValue().subtract(Coin.FEE_DEFAULT);
         tx.addOutput(stakeOutput, depositKey);
+
+        // H6: prove possession of the validator key over the credentials AND
+        // the funding outpoint before the deposit can bind them.
+        byte[] proof = depositKey.sign(stakeProofHash(withdrawalCredentials, utxo.getBlockHash(),
+                utxo.getTxHash(), utxo.getIndex())).serialize();
+        tx.setData(buildStakeDepositData(depositKey.getPubKey(), withdrawalCredentials, proof));
 
         // Sign the stake input with the depositor key (P2PKH: sig + pubkey).
         Sha256Hash sighash = tx.hashForSignature(0, script.getProgram(), Transaction.SigHash.ALL, false);
@@ -552,6 +600,18 @@ public class StakeService {
             }
         }
         if (amount == null || amount.getValue().compareTo(MIN_STAKE) < 0) {
+            return;
+        }
+
+        // H6: the FIRST deposit fixes the withdrawal credentials, and a top-up
+        // may not silently re-point them. Without this, a deposit made under an
+        // attacker-chosen creds could be followed by the victim's own top-up
+        // while every leak mint and slash refund still paid the attacker.
+        StakeRecord existingForCreds = store.getStakeDeposit(pubkey);
+        if (existingForCreds != null && !isGenesisSeed(existingForCreds)
+                && !sameCredentials(existingForCreds.getWithdrawalCredentials(), creds)) {
+            log.warn("STAKE top-up for pubkey={} changes withdrawal credentials; rejecting the top-up",
+                    Utils.HEX.encode(pubkey));
             return;
         }
 
@@ -663,6 +723,14 @@ public class StakeService {
      * guard, so their amount is kept as a base and the top-up is added to it once
      * (guarded by {@code newBond}).
      */
+    /** H6: byte equality that treats two absent credential sets as equal. */
+    private static boolean sameCredentials(byte[] a, byte[] b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        return Arrays.equals(a, b);
+    }
+
     private void applyBondToAggregate(byte[] pubkey, byte[] creds, BigInteger bondAmount, Block block,
             Transaction tx, long activatedEpoch, StakeRecord existing, BlockStoreInterface store)
             throws Exception {

@@ -65,10 +65,12 @@ public class StakeInputOwnershipIT extends AbstractIntegrationTest {
         b.setBlockType(BlockType.BLOCKTYPE_STAKE);
         Transaction tx = new Transaction(networkParameters);
         tx.setDataClassName(StakeService.STAKE_DATA_CLASS);
-        tx.setData(StakeService.buildStakeDepositData(depositKey.getPubKey(), depositKey.getPubKey()));
         Script script = utxo.getScript();
         TransactionInput in = tx.addInput(utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex(), script);
         tx.addOutput(utxo.getValue().subtract(Coin.FEE_DEFAULT), depositKey);
+        byte[] proof = depositKey.sign(StakeService.stakeProofHash(depositKey.getPubKey(),
+                utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex())).serialize();
+        tx.setData(StakeService.buildStakeDepositData(depositKey.getPubKey(), depositKey.getPubKey(), proof));
         Sha256Hash sighash = tx.hashForSignature(0, script.getProgram(), Transaction.SigHash.ALL, false);
         in.setScriptSig(ScriptBuilder.createInputScriptForPQ(depositKey.sign(sighash), depositKey));
         b.addTransaction(tx);
@@ -77,6 +79,32 @@ public class StakeInputOwnershipIT extends AbstractIntegrationTest {
 
     private ServiceBaseCheck checker() {
         return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+    }
+
+    @Test
+    public void stakeWithoutProofOfPossessionIsRejected() throws Exception {
+        PQKey validator = PQKey.createNew();
+        UTXO own = fund(validator);
+        Block b = stakeBlockWithoutProof(own, validator);
+        assertThrows(Exception.class, () -> checker().checkSolidity(b, true, store, false),
+                "H6: a STAKE that does not prove possession of its validator key must be rejected");
+    }
+
+    /** The same block shape, but with the pre-H6 payload (no proof of possession). */
+    private Block stakeBlockWithoutProof(UTXO utxo, PQKey depositKey) throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        Block b = Block.createBlock(networkParameters, genesis, genesis);
+        b.setBlockType(BlockType.BLOCKTYPE_STAKE);
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName(StakeService.STAKE_DATA_CLASS);
+        tx.setData(StakeService.buildStakeDepositData(depositKey.getPubKey(), depositKey.getPubKey()));
+        Script script = utxo.getScript();
+        TransactionInput in = tx.addInput(utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex(), script);
+        tx.addOutput(utxo.getValue().subtract(Coin.FEE_DEFAULT), depositKey);
+        Sha256Hash sighash = tx.hashForSignature(0, script.getProgram(), Transaction.SigHash.ALL, false);
+        in.setScriptSig(ScriptBuilder.createInputScriptForPQ(depositKey.sign(sighash), depositKey));
+        b.addTransaction(tx);
+        return b;
     }
 
     @Test
