@@ -150,10 +150,13 @@ the follow-up restricts it to outputs actually created by a `SLASHING` block.)
 
 The C2 height check first used the reward parent as a fallback when the DAG
 parents were not stored. That rejected valid test/ingest beacons whose reward
-head differs from their DAG tip. The rule is now exactly the reviewed one:
-`height == max(prev, prevBranch) + 1` when both DAG parents are available,
-`height >= 0` always, and a missing DAG parent is a retryable dependency (the
-DAG check already reports it). The reward parent is not a height parent.
+head differs from their DAG tip. The rule is now: for a BEACON,
+`height == max(prev, prevBranch, rewardParent) + 1` when both DAG parents are
+available (the producer derives the height from all three), `height >= 0`
+always, and a missing DAG parent is a retryable dependency (the DAG check
+already reports it). Non-beacon blocks keep `max(prev, prevBranch) + 1`; the
+beacon check runs in `checkFullRewardSolidity`, and the DAG-only check skips
+beacons.
 
 ## Deliberately left open
 
