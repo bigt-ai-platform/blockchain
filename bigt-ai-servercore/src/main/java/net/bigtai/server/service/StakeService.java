@@ -239,6 +239,15 @@ public class StakeService {
      * deterministic: derived from the block's parent chain, never from wall
      * clock or gossip save order.
      */
+    /**
+     * F9 (2026-12-04 review): the activation delay applied to a deposit, in
+     * epochs. A churn-deferred deposit starts its delay from the LATER apply
+     * epoch, never from its original position.
+     */
+    public static long activationDelayEpochs() {
+        return MAX_SEED_LOOKAHEAD + 1L;
+    }
+
     private long depositActivationEpoch(Block block, BlockStoreInterface store) {
         long depositEpoch;
         try {
@@ -627,6 +636,18 @@ public class StakeService {
      * Idempotent (re-save of the same block is a no-op).
      */
     public void applyStakeBlock(Block block, BlockStoreInterface store) throws Exception {
+        applyStakeBlock(block, store, -1L);
+    }
+
+    /**
+     * F9 (2026-12-04 review): applies a STAKE block at an explicit activation
+     * epoch. A deposit held back by the per-epoch churn queue is applied in a
+     * LATER epoch, and its activation delay must run from that apply epoch —
+     * otherwise deferral would be cosmetic and the validator would activate
+     * immediately.
+     */
+    public void applyStakeBlock(Block block, BlockStoreInterface store, long activationEpochOverride)
+            throws Exception {
         if (block.getBlockType() != BlockType.BLOCKTYPE_STAKE || block.getTransactions().isEmpty()) {
             return;
         }
@@ -687,8 +708,10 @@ public class StakeService {
             return;
         }
         boolean newBond = store.getStakeBondByOutput(block.getHash(), tx.getHash(), outputIndex) == null;
+        long activationEpoch = activationEpochOverride >= 0 ? activationEpochOverride
+                : depositActivationEpoch(block, store);
         store.saveStakeBond(new net.bigtai.core.StakeBond(block.getHash(), tx.getHash(), outputIndex,
-                pubkey, amount.getValue(), depositActivationEpoch(block, store)));
+                pubkey, amount.getValue(), activationEpoch));
 
         // Activation delay: the deposit only becomes active (selectable/weighted)
         // MAX_SEED_LOOKAHEAD + 1 epochs after it is registered, so a new deposit
@@ -701,7 +724,7 @@ public class StakeService {
         // meant a fresh deposit was never active. A hard per-epoch activation
         // churn cap needs a chain-ordered activation queue (tracked as a
         // follow-up); the delay itself bounds the rate a new deposit can join.
-        long activatedEpoch = depositActivationEpoch(block, store);
+        long activatedEpoch = activationEpoch;
         StakeRecord existing = store.getStakeDeposit(pubkey);
         if (bondModel) {
             // C6: the aggregate is derived from the bond SET. A top-up adds a

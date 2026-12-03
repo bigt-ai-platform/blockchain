@@ -385,7 +385,10 @@ public final class PosTransitionService {
             }
             long transitionEpoch = op.chainEpoch >= 0 ? op.chainEpoch : chainEpoch;
             Block transitionBeacon = op.confirmingBeacon != null ? op.confirmingBeacon : confirmingBeacon;
-            applyTransition(stakeService, op.block, transitionEpoch, slotsPerEpoch, transitionBeacon, store);
+            // F9: a stored epoch means this is a churn/retry deferral, so the
+            // activation override must run from the later epoch.
+            applyTransition(stakeService, op.block, transitionEpoch, slotsPerEpoch, transitionBeacon,
+                    op.chainEpoch >= 0, store);
         }
     }
 
@@ -530,8 +533,91 @@ public final class PosTransitionService {
     }
 
     /** One transition block: idempotent per block hash, indexed by the confirming beacon. */
+    static long epochOf(Block block, BlockStoreInterface store, long slotsPerEpoch) {
+        long position = net.bigtai.server.service.StakeService.chainPositionOf(block, store);
+        return position >= 0 && slotsPerEpoch > 0 ? position / slotsPerEpoch : 0L;
+    }
+
+    /**
+     * F9 (2026-12-04 review): validators may not join or leave faster than
+     * {@code max(1, active/32)} per epoch. The cap is a pure function of the
+     * branch's active set and the chain-ordered confirmation ledgers, so every
+     * node defers the same blocks.
+     */
+    static long churnCap(long activeValidators) {
+        return Math.max(1L, activeValidators / 32L);
+    }
+
+    /** F9: true when the epoch already used its join/leave slots. */
+    static boolean churnDefers(long usedByOthers, long cap) {
+        return usedByOthers >= cap;
+    }
+
+    /**
+     * F9: how many other STAKE (join) or EXIT (leave) transitions this epoch's
+     * chain already confirmed, from the branch-keyed confirmation ledgers. The
+     * current block is excluded so the decision does not depend on whether its
+     * ledger row was written before or after this call.
+     */
+    static long churnUsedByOthers(Block block, long epoch, long slotsPerEpoch,
+            BlockStoreInterface store) {
+        boolean join = block.getBlockType() == BlockType.BLOCKTYPE_STAKE;
+        String service = join ? net.bigtai.server.service.StakeService.STAKE_CONFIRMATION_SERVICE
+                : net.bigtai.server.service.StakeService.EXIT_LEDGER_SERVICE;
+        long from = epoch * slotsPerEpoch;
+        long to = from + slotsPerEpoch;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        try {
+            for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(service, "").entrySet()) {
+                byte[] raw = e.getValue();
+                if (raw == null || raw.length == 0) {
+                    continue;
+                }
+                long position;
+                try {
+                    position = Long.parseLong(new String(raw, StandardCharsets.UTF_8).trim());
+                } catch (NumberFormatException ignore) {
+                    continue;
+                }
+                if (position < from || position >= to) {
+                    continue;
+                }
+                String identity = join ? e.getKey() : e.getKey();
+                if (join) {
+                    int sep = identity.indexOf(':');
+                    if (sep > 0) {
+                        identity = identity.substring(0, sep);
+                    }
+                }
+                if (join && identity.equals(block.getHash().toString())) {
+                    continue; // the block under evaluation
+                }
+                seen.add(identity);
+            }
+        } catch (Exception e) {
+            return 0L;
+        }
+        return seen.size();
+    }
+
+    private static long churnCapReachedUsed(Block block, long epoch, long slotsPerEpoch,
+            BlockStoreInterface store) {
+        if (slotsPerEpoch <= 0) {
+            return -1L;
+        }
+        long active = 0L;
+        try {
+            java.util.List<net.bigtai.core.StakeRecord> set = store.getActiveStakeDepositsOnAncestry(
+                    epoch, block.getPrevBlockHash());
+            active = set == null ? 0L : set.size();
+        } catch (Exception e) {
+            return -1L;
+        }
+        return churnUsedByOthers(block, epoch, slotsPerEpoch, store) - churnCap(active);
+    }
+
     private static void applyTransition(StakeService stakeService, Block block, long chainEpoch,
-            long slotsPerEpoch, Block confirmingBeacon, BlockStoreInterface store) {
+            long slotsPerEpoch, Block confirmingBeacon, boolean deferred, BlockStoreInterface store) {
         if (!appliesAt(block)) {
             return;
         }
@@ -540,9 +626,26 @@ public final class PosTransitionService {
             if (store.getPosState(SERVICE, key) != null) {
                 return; // already applied — idempotent per block hash
             }
+            boolean joinOrLeave = block.getBlockType() == BlockType.BLOCKTYPE_STAKE
+                    || block.getBlockType() == BlockType.BLOCKTYPE_EXIT;
+            long applyEpoch = deferred ? chainEpoch : epochOf(block, store, slotsPerEpoch);
+            if (joinOrLeave && churnCapReachedUsed(block, applyEpoch, slotsPerEpoch, store) >= 0) {
+                // F9: the epoch's join/leave slots are taken. Queue this block for
+                // the next epoch; its activation/withdrawable epoch is derived
+                // from the LATER apply epoch, so deferral is real.
+                recordPendingTransition(block, applyEpoch + 1, confirmingBeacon, store);
+                log.info("Churn cap reached at epoch {}; deferring {} to epoch {}",
+                        applyEpoch, block.getHashAsString(), applyEpoch + 1);
+                return;
+            }
             switch (block.getBlockType()) {
                 case BLOCKTYPE_STAKE:
-                    stakeService.applyStakeBlock(block, store);
+                    if (deferred) {
+                        stakeService.applyStakeBlock(block, store,
+                                applyEpoch + net.bigtai.server.service.StakeService.activationDelayEpochs());
+                    } else {
+                        stakeService.applyStakeBlock(block, store);
+                    }
                     // The confirmation ledger is written by applyConfirmed for
                     // every confirmed STAKE block, independent of this gate.
                     break;
