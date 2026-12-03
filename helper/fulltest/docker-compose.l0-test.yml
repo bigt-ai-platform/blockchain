@@ -98,7 +98,7 @@ services:
       - "8081:8081"
     environment:
       SERVER_PORT: 8081
-      REQUESTER: "http://l0-svr-0:8081,http://l0-svr-1:8082,http://l0-svr-2:8083,http://l0-svr-3:8084,http://l0-svr-4:8085"
+      REQUESTER: "http://l0-svr-4:8085"
       POS_GOSSIP_PEERS: "l0-svr-0:8081,l0-svr-1:8082,l0-svr-2:8083,l0-svr-3:8084,l0-svr-4:8085"
       SERVER_NET: Test
       POS_SLOT_INTERVAL_MS: "2000"
@@ -113,6 +113,7 @@ services:
       DBTYPE: postgresql
       SERVICE_MINING: "false"
       SERVICE_CHAINLENGTH: "true"
+      SERVICE_SYNC_RATE: "2000"
       SERVICE_MICROBATCH: "true"
       SERVICE_BLOCKBATCH: "true"
       SERVICE_SCHEDULE_UPCHAINRATE: 1000
@@ -139,7 +140,7 @@ services:
       - "8082:8082"
     environment:
       SERVER_PORT: 8082
-      REQUESTER: "http://l0-svr-0:8081,http://l0-svr-1:8082,http://l0-svr-2:8083,http://l0-svr-3:8084,http://l0-svr-4:8085"
+      REQUESTER: "http://l0-svr-4:8085"
       POS_GOSSIP_PEERS: "l0-svr-0:8081,l0-svr-1:8082,l0-svr-2:8083,l0-svr-3:8084,l0-svr-4:8085"
       SERVER_NET: Test
       POS_SLOT_INTERVAL_MS: "2000"
@@ -156,6 +157,7 @@ services:
       DBTYPE: postgresql
       SERVICE_MINING: "false"
       SERVICE_CHAINLENGTH: "true"
+      SERVICE_SYNC_RATE: "2000"
       SERVICE_MICROBATCH: "true"
       SERVICE_BLOCKBATCH: "true"
       SERVICE_SCHEDULE_UPCHAINRATE: 1000
@@ -182,7 +184,7 @@ services:
       - "8083:8083"
     environment:
       SERVER_PORT: 8083
-      REQUESTER: "http://l0-svr-0:8081,http://l0-svr-1:8082,http://l0-svr-2:8083,http://l0-svr-3:8084,http://l0-svr-4:8085"
+      REQUESTER: "http://l0-svr-4:8085"
       POS_GOSSIP_PEERS: "l0-svr-0:8081,l0-svr-1:8082,l0-svr-2:8083,l0-svr-3:8084,l0-svr-4:8085"
       SERVER_NET: Test
       POS_SLOT_INTERVAL_MS: "2000"
@@ -199,6 +201,7 @@ services:
       DBTYPE: postgresql
       SERVICE_MINING: "false"
       SERVICE_CHAINLENGTH: "true"
+      SERVICE_SYNC_RATE: "2000"
       SERVICE_MICROBATCH: "true"
       SERVICE_BLOCKBATCH: "true"
       SERVICE_SCHEDULE_UPCHAINRATE: 1000
@@ -247,7 +250,7 @@ services:
       - "8084:8084"
     environment:
       SERVER_PORT: 8084
-      REQUESTER: "http://l0-svr-0:8081,http://l0-svr-1:8082,http://l0-svr-2:8083,http://l0-svr-3:8084,http://l0-svr-4:8085"
+      REQUESTER: "http://l0-svr-4:8085"
       POS_GOSSIP_PEERS: "l0-svr-0:8081,l0-svr-1:8082,l0-svr-2:8083,l0-svr-3:8084,l0-svr-4:8085"
       SERVER_NET: Test
       POS_SLOT_INTERVAL_MS: "2000"
@@ -262,6 +265,7 @@ services:
       DBTYPE: postgresql
       SERVICE_MINING: "false"
       SERVICE_CHAINLENGTH: "true"
+      SERVICE_SYNC_RATE: "2000"
       SERVICE_MICROBATCH: "true"
       SERVICE_BLOCKBATCH: "true"
       SERVICE_SCHEDULE_UPCHAINRATE: 1000
@@ -311,7 +315,7 @@ services:
       - "8085:8085"
     environment:
       SERVER_PORT: 8085
-      REQUESTER: "http://l0-svr-0:8081,http://l0-svr-1:8082,http://l0-svr-2:8083,http://l0-svr-3:8084,http://l0-svr-4:8085"
+      REQUESTER: "http://l0-svr-4:8085"
       POS_GOSSIP_PEERS: "l0-svr-0:8081,l0-svr-1:8082,l0-svr-2:8083,l0-svr-3:8084,l0-svr-4:8085"
       SERVER_NET: Test
       POS_SLOT_INTERVAL_MS: "2000"
@@ -326,6 +330,7 @@ services:
       DBTYPE: postgresql
       SERVICE_MINING: "false"
       SERVICE_CHAINLENGTH: "true"
+      SERVICE_SYNC_RATE: "2000"
       SERVICE_MICROBATCH: "true"
       SERVICE_BLOCKBATCH: "true"
       SERVICE_SCHEDULE_UPCHAINRATE: 1000
