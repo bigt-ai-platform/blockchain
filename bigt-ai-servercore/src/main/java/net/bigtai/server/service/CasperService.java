@@ -2531,6 +2531,14 @@ public class CasperService {
                 continue; // a leak after the checkpoint is not part of its stake set
             }
             byte[] raw = store.getPosState(LEAK_SERVICE, key);
+            if (isValueRealLeakRecord(raw)) {
+                // H7 (2026-12-03 review): a v3 leak already replaced the bonds
+                // with a reduced one. getActiveStakeDepositsOnAncestry sums the
+                // CURRENT bond rows, so the reduction is already in `active`.
+                // Subtracting the delta again counted every value-real leak
+                // twice and made live and ancestry finality disagree.
+                continue;
+            }
             BigInteger[] record = raw == null ? null : decodeLeakRecord(raw);
             if (record == null || record[2].signum() <= 0) {
                 continue;
@@ -3399,6 +3407,11 @@ public class CasperService {
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
+    /** H7: a v3 delta record is value-real (the bonds were already replaced). */
+    static boolean isValueRealLeakRecord(byte[] raw) {
+        return raw != null && raw.length >= 3 && raw[0] == 'v' && raw[1] == '3' && raw[2] == ':';
+    }
+
     /** Decoded {@code v2:pre:reduced:applied}, or null for a legacy delta record. */
     private static BigInteger[] decodeLeakRecord(byte[] raw) {
         BigInteger[] parsed = parseLeakRecord(raw);
@@ -3557,6 +3570,30 @@ public class CasperService {
         if (burned.isEmpty()) {
             // No bonded value at all (genesis/config seed): nothing is
             // withdrawable, so reducing the weight creates no value gap.
+            return new LeakBondSwap(new ArrayList<>(), BigInteger.ZERO, BigInteger.ZERO,
+                    nominalApplied, null, null, -1L, null, null);
+        }
+        // H10 (2026-12-03 review): a bond that is ALREADY spent (a slashing
+        // confiscation marks it spent with ZERO_HASH; a withdrawal spends it
+        // with the real block) has no value left to burn. Re-minting it would
+        // recreate value the slash already destroyed. Keep only bonds whose
+        // output is still unspent and readable.
+        List<net.bigtai.core.StakeBond> burnable = new ArrayList<>(burned.size());
+        for (net.bigtai.core.StakeBond bond : burned) {
+            net.bigtai.core.UTXO out = store.getTransactionOutput(bond.getBlockHash(),
+                    bond.getTxHash(), bond.getOutputIndex());
+            if (out != null && !out.isSpent()) {
+                burnable.add(bond);
+            } else {
+                log.debug("Inactivity leak: bond {}:{} of pubkey={} is already spent/burned; "
+                                + "not re-minting it",
+                        bond.getBlockHash(), bond.getOutputIndex(), Utils.HEX.encode(pubkey));
+            }
+        }
+        burned = burnable;
+        if (burned.isEmpty()) {
+            // Every bond was confiscated or withdrawn: the weight reduction is
+            // still valid, but there is no value to move.
             return new LeakBondSwap(new ArrayList<>(), BigInteger.ZERO, BigInteger.ZERO,
                     nominalApplied, null, null, -1L, null, null);
         }
