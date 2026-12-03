@@ -3577,12 +3577,19 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				// seeded row. It is still subject to a slash/exit at the anchor.
 				continue;
 			}
+			// C-7 (2026-12-04 review): the active set for epoch E must be the set
+			// as it stood at E's BOUNDARY, not at this anchor's tip. Otherwise an
+			// exit or slash applied LATER removes the validator from every earlier
+			// epoch too, the recomputed finality at those epochs drops below 2/3,
+			// and the bootstrap window reopens on a chain that already finalized.
+			long positionBound = activeSetPositionBound(anchorChainlength, currentEpoch,
+					params.getSlotsPerEpoch());
 			if (net.bigtai.server.service.StakeService.isSlashedOnAncestry(r.getPubkey(), anchor.getHash(),
-					anchorChainlength, this)) {
+					positionBound, this)) {
 				continue;
 			}
 			if (net.bigtai.server.service.StakeService.isExitedOnAncestry(r.getPubkey(), anchor.getHash(),
-					anchorChainlength, this)) {
+					positionBound, this)) {
 				continue;
 			}
 			// Finding 3: weights must be the bonds confirmed on the anchor's
@@ -3600,6 +3607,22 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	/** N4: maximum reward-ancestry blocks walked per election/snapshot read. */
 	static final int MAX_ANCESTRY_WALK = 4096;
+
+	/**
+	 * C-7: the reward position at which epoch {@code currentEpoch}'s active set
+	 * is evaluated. An exit/slash applied after this boundary must not remove
+	 * the validator from the epoch, or historical finality is recomputed with a
+	 * smaller set and the bootstrap window reopens.
+	 */
+	static long activeSetPositionBound(long anchorChainlength, long currentEpoch, long slotsPerEpoch) {
+		if (currentEpoch < 0 || slotsPerEpoch <= 0) {
+			return anchorChainlength;
+		}
+		// END of the epoch: a transition inside E (including its last position)
+		// must count; one in E+1 must not.
+		long epochEnd = (currentEpoch + 1) * slotsPerEpoch - 1;
+		return anchorChainlength < 0 ? epochEnd : Math.min(anchorChainlength, epochEnd);
+	}
 
 	/**
 	 * R1: add one candidate for each validator whose STAKE block is confirmed on

@@ -654,6 +654,11 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// see the final accepted set, not two independent selections.
 		Set<Sha256Hash> acceptedReferences = allApprovedNewBlocks.stream().map(BlockWrap::getBlockHash)
 				.filter(h -> !h.equals(newChainlengthBlock.getHash())).collect(Collectors.toSet());
+		// F1 (2026-12-04 review): the beacon pays fees for every block it NAMES,
+		// but the conflict gate above can drop a reference. The fee for a dropped
+		// block was still minted with nothing behind it. Re-check the payout
+		// against the set that will actually confirm.
+		enforceAcceptedReferenceReward(newChainlengthBlock, acceptedReferences, store);
 		recordSettlementReferences(newChainlengthBlock.getHash(), acceptedReferences, store);
 		beginSettlement(newChainlengthBlock.getHash());
 		try {
@@ -1623,6 +1628,61 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				reMempool(bw.getBlock(), store);
 			}
 		}
+	}
+
+	/**
+	 * F1 (2026-12-04 review): the epoch beacon may only pay the fee surplus of
+	 * the references that actually CONFIRM. The validation pass sums every
+	 * {@code RewardInfo.blocks} entry; the conflict gate can drop some, and the
+	 * fee for a dropped block was minted with no value behind it.
+	 *
+	 * <p>Runs AFTER the accepted set is known, before any state is applied.
+	 */
+	private void enforceAcceptedReferenceReward(Block beacon, Set<Sha256Hash> accepted,
+			BlockStoreInterface store) throws BlockStoreException, net.bigtai.exception.VerificationException {
+		if (beacon == null || beacon.getTransactions() == null || beacon.getTransactions().size() <= 1) {
+			return; // carries no reward outputs
+		}
+		net.bigtai.core.RewardInfo ri = getRewardInfo(beacon);
+		if (ri == null) {
+			return;
+		}
+		if (!net.bigtai.server.service.SlotService.isEpochStartBeacon(beacon, ri,
+				networkParameters.getSlotsPerEpoch())) {
+			return; // only the epoch-start beacon mints fees
+		}
+		java.math.BigInteger expected = java.math.BigInteger.ZERO;
+		for (Sha256Hash hash : accepted) {
+			Block referenced = store.get(hash);
+			if (referenced == null) {
+				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+						"reward reference " + hash + " is not stored");
+			}
+			try {
+				expected = expected.add(net.bigtai.server.service.SlotService.computeFeeSurplus(
+						referenced, store, networkParameters));
+			} catch (Exception e) {
+				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+						"fee surplus of reward reference " + hash + " is not derivable: " + e.getMessage());
+			}		}
+		java.math.BigInteger rewardTotal = java.math.BigInteger.ZERO;
+		for (int i = 1; i < beacon.getTransactions().size(); i++) {
+			for (net.bigtai.core.TransactionOutput out : beacon.getTransactions().get(i).getOutputs()) {
+				if (out.getValue().isBIG()) {
+					rewardTotal = rewardTotal.add(out.getValue().getValue());
+				}
+			}
+		}
+		if (!rewardMatchesAccepted(rewardTotal, expected)) {
+			throw new net.bigtai.exception.VerificationException(
+					"Epoch reward does not match the references this beacon confirms: paid "
+							+ rewardTotal + ", confirmed fee pool " + expected);
+		}
+	}
+
+	/** F1: exact match, factored out so the rule itself is unit-tested. */
+	static boolean rewardMatchesAccepted(java.math.BigInteger rewardTotal, java.math.BigInteger acceptedFee) {
+		return rewardTotal != null && rewardTotal.equals(acceptedFee);
 	}
 
 	private void reMempool(Block block, BlockStoreInterface store) {

@@ -634,13 +634,27 @@ public class GhostService {
         int curTally = 0;
         java.util.Set<String> all = new java.util.HashSet<>(cur.keySet());
         all.addAll(cand.keySet());
+        // R6/C-8 (2026-12-04 review): only CHAIN-VISIBLE equivocation may exclude
+        // a validator from a fork-choice count. The gossip-fed registry is not a
+        // chain fact: two nodes that heard different gossip then weighted the
+        // same branches differently. Read the durable, chain-derived markers for
+        // the epochs these votes target.
+        java.util.Set<String> chainEquivocators = new java.util.HashSet<>();
+        for (String pk : all) {
+            AttestationData c = cand.get(pk);
+            AttestationData u = cur.get(pk);
+            long targetEpoch = c != null ? c.getTargetEpoch() : (u != null ? u.getTargetEpoch() : -1L);
+            if (targetEpoch >= 0) {
+                chainEquivocators.addAll(CasperService.equivocatorsForEpoch(targetEpoch, store));
+            }
+        }
         for (String pk : all) {
             // H3 (2026-12-03 review): do NOT exclude this node's own vote.
             // Two nodes with the same chain but different validator keys each
             // dropped a different vote, so each could adopt the other's tip —
             // an avoidable split. The vote set is chain-derived; it must be
             // evaluated identically on every node.
-            if (equivocatingValidators.contains(pk)) {
+            if (chainEquivocators.contains(pk)) {
                 continue;
             }
             AttestationData c = cand.get(pk);
