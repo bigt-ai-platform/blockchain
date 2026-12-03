@@ -12,7 +12,7 @@ Implementation pass over the findings in
 |---|---|---|
 | **K1** surround false-slash | **Fixed (rule change)** | `SLASHING` block validation, apply, gossip proposal and the HTTP proof endpoint all use `SlashingService.isSlashableAttestationPair`: double vote or missing reveal only. Strict epoch containment is no longer an offence until the source-binding rule (K3/C3) lands. `ServiceBaseCheck`, `StakeService.applySlashingBlock`, `CasperService.slashIfConflicting`, `DispatcherController`. |
 | **K2** overloaded epoch beacon cannot confirm | **Partially fixed (rule change)** | The producer emits `SettlementReferences.selectOldest` (≤ `MAX_PER_CYCLE` = 40) and pays fees only for that set. Validation rejects a declared set above the limit in both the reward-mint path and `checkRewardReferencedBlocks`. The F1 confirm check can therefore no longer see a declared 120-block payout against a 40-block settlement. A reference that is later dropped by the conflict gate still produces a non-retryable confirm error; it is not converted to a deterministic validation verdict yet. |
-| **K3** conflicting checkpoints finalize | **Open (A2 only)** | A vote whose source block cannot be read is no longer counted (`sourceEpochMatches`). The `isJustifiedCheckpointHash` / any-ancestor shortcut is unchanged; full chain-derived source binding is not implemented. |
+| **K3** conflicting checkpoints finalize | **Partial (source binding)** | A counted vote's source must be on the TARGET's ancestry and its declared epoch must equal the source block's chain epoch; the local-justified-map shortcut is removed. The canonical-boundary binding and surround re-enable are still open. |
 | **A2** unreadable source vote | **Fixed** | `CasperService.sourceEpochMatches` returns false when the source chain epoch is unknown. |
 | **A4 / M1** stale `isTxValidated` | **Fixed (node-local)** | The parallel solidify path always re-runs `checkSolidity`; the in-memory shortcut was removed. |
 | **A5 / H9** observed-vote DoS | **Partial (node-local)** | `GhostService.observeBeacon` ignores an embedded attestation whose slot is after the carrying beacon (the vector that pinned `observedMaxSlot`). Signature-count ordering and connect-queue tie expiry are still open. |
@@ -23,14 +23,14 @@ Implementation pass over the findings in
 | **H8 / B2** gossip equivocators in fork choice | **Fixed (rule change)** | `GhostService.shouldAdoptBranch` consults `CasperService.isChainEquivocator` per validator, not the gossip-filled `equivocatorsForEpoch` set. |
 | **M2** finality order | **Fixed** | `SlotTickService.finalityRetryEpochs` returns oldest-first so a newer justified epoch cannot make an older one permanently ineligible. |
 | **M3** slashing report marker | **Fixed** | The `slashingReported` key is per (validator, target epoch), so a lost proposal no longer suppresses every later conflict; `clearSlashingReport` still clears it. |
-| **H2 / H3 / H5 (B0)** churn and branch stake | **Open** | These need schema/branch-ledger work (`p_` reorg scope, `burned_at`, branch-keyed bond reads). Not attempted in this pass; `getStakeBonds` still joins `b.confirmed`. |
-| **C2 conflicting reference** | **Open** | Oversized sets are rejected at validation; a conflicting reference inside a legal ≤40 set can still fail at confirm. |
+| **H2 / H3 / H5 (B0)** churn and branch stake | **H2 fixed; H3/H5 open** | H2: a churn/retry marker written by an unconfirmed beacon is dropped with the unwind. H3/H5 need the `burned_at` column plus branch-keyed bond reads; the attempt was reverted because the dynamic-proxy fixtures do not execute interface default methods and the migration ordering broke `StakeBondStoreDbTest`. `getStakeBonds` still joins `b.confirmed`. |
+| **C2 conflicting reference** | **Fixed** | A referenced block whose input is already spent by a different block is rejected at validation (`hasConflictingInput`), not left to fail at confirm. |
 | **C6 embedded attestation slot** | **Observe-side only** | Ingest drops future-slot attestations; the validation rule (`att.slot ≤ beacon.slot`) is not added. |
 
 ## Verification run
 
 - `mvn -q -DskipTests package` — pass.
-- `mvn -pl bigt-ai-servercore -am test` — pass (all servercore tests).
+- `mvn -pl bigt-ai-servercore -am test` — pass (592 tests after the K3/C2/H2 follow-up).
 - `mvn -pl layer0-server -am test` — 20 failures + 1 error, all reproduced on
   `334592de3` in a clean worktree (`PoSTest`, `SyncForkTest`,
   `EcToPqMigrationTest`, `PaymentServiceTest`, `CrossChainFlowTest`,
