@@ -468,17 +468,22 @@ public class PoSTest extends AbstractIntegrationTest {
                 .getField(casperService, "slotIntervalMs");
         Object originalStake = org.springframework.test.util.ReflectionTestUtils
                 .getField(stakeService, "slotIntervalMs");
+        long originalParamsInterval = networkParameters.getSlotIntervalMs();
         try {
             // Simulate the PoS harness config (POS_SLOT_INTERVAL_MS=2000). In
             // production every service reads the same pos.slotIntervalMs, so the
             // slot producer, the far-future gate and the stake activation epoch
-            // must all agree on the interval.
+            // must all agree on the interval. M5: the consensus mirror is
+            // published from NetworkParameters, so the parameter must change too.
+            networkParameters.setSlotIntervalMs(2000L);
             org.springframework.test.util.ReflectionTestUtils
                     .setField(slotService, "slotIntervalMs", 2000L);
             org.springframework.test.util.ReflectionTestUtils
                     .setField(casperService, "slotIntervalMs", 2000L);
             org.springframework.test.util.ReflectionTestUtils
                     .setField(stakeService, "slotIntervalMs", 2000L);
+            org.springframework.test.util.ReflectionTestUtils
+                    .invokeMethod(slotService, "publishClockConfiguration");
 
             // The wall-clock epoch must match the slot-derived epoch.
             long slot = slotService.getCurrentSlot();
@@ -538,6 +543,9 @@ public class PoSTest extends AbstractIntegrationTest {
                     .setField(casperService, "slotIntervalMs", originalCasper);
             org.springframework.test.util.ReflectionTestUtils
                     .setField(stakeService, "slotIntervalMs", originalStake);
+            networkParameters.setSlotIntervalMs(originalParamsInterval);
+            org.springframework.test.util.ReflectionTestUtils
+                    .invokeMethod(slotService, "publishClockConfiguration");
         }
     }
 

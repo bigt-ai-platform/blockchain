@@ -136,20 +136,31 @@ parameters only and refuses to start when `pos.slotIntervalMs`,
 
 Test: `SlotServiceNetworkParameterTest`.
 
-### L1 (`ac4ebf6f6`)
+### L1 (`ac4ebf6f6`, follow-up `627eb466b`)
 
 The EXIT check evaluates eligibility and slashed status on the EXIT parent's
 own ancestry instead of the live stake row. The bonded-output spend guard was
-already position-bound. The SLASHING refund output still uses the live row:
-it is not a stake-bond row, so removing that check without a separate
-chain-derived refund lock would open the residual-bond-withdrawal window.
+already position-bound. A slashing refund output is now locked by the chain:
+it is spendable only once the slashing container's confirmation chainlength +
+withdrawal delay has elapsed, read from the block evaluation on the spend's own
+ancestry. (The first version of the refund guard rejected every output index 1;
+the follow-up restricts it to outputs actually created by a `SLASHING` block.)
+
+## Height-rule refinement
+
+The C2 height check first used the reward parent as a fallback when the DAG
+parents were not stored. That rejected valid test/ingest beacons whose reward
+head differs from their DAG tip. The rule is now exactly the reviewed one:
+`height == max(prev, prevBranch) + 1` when both DAG parents are available,
+`height >= 0` always, and a missing DAG parent is a retryable dependency (the
+DAG check already reports it). The reward parent is not a height parent.
 
 ## Deliberately left open
 
 | ID | Reason |
 |---|---|
-| L1 (refund spend) | The SLASHING refund output is not a stake-bond row, so the live-row guard is still the only lock on it. A chain-derived replacement (find the slashing container on the spend block's ancestry and require its refund lock) is a separate change. |
 | H8 (leak interaction) | The source-regression guard now signs `8→12`; the "leak keeps burning an abstaining validator" liveness drill is still required. |
+| Mesh drills | The 4–5-node C1/C2/slashing/commit-reveal/coalition/restart drills still need a real mesh; the in-process and DB suites cover the code paths but not timing/partition behaviour. |
 
 ## Verification
 
@@ -162,11 +173,27 @@ mvn -q -pl bigt-ai-servercore -am -Dtest='net.bigtai.server.service.**.*Test' \
     -Dsurefire.failIfNoSpecifiedTests=false test   # pass
 ```
 
-`layer0-server` integration tests were **not** run in this environment: the
-suite requires PostgreSQL (`DB_HOSTNAME`, `DB_PORT`, `DB_USERNAME`,
-`DB_PASSWORD`) and no server was available. The new IT cases in
-`ConsensusPhase0HarnessIT` and `StakeInputOwnershipIT` are written but must be
-run on the DB-enabled CI before deployment.
+`layer0-server` integration tests were run against a local PostgreSQL 16
+container:
+
+```bash
+DB_NAME=<fresh-db> mvn -q -pl layer0-server -am \
+  -Dtest='ConsensusPhase0HarnessIT,StakeInputOwnershipIT,RewardServiceTest,StakeIT,
+          Layer0BlockTypeScopingTest,EpochRewardTest,SideBranchBeaconValidationIT,
+          AnchorRoundTripTest,SyncForkTest,PoSTest' \
+  -Dsurefire.failIfNoSpecifiedTests=false test        # pass (133 tests)
+
+DB_NAME=<fresh-db> mvn -q -pl bigt-ai-servercore -am \
+  -Dtest='CoreStoreSchemaTest,AdditiveSchemaMigrationDbTest,ValueRealLeakDigestDbTest,
+          LeakFinalityDeterminismDbTest,TwoNodeConvergenceDbTest,SideBranchWeightDbTest,
+          BondReleaseFinalityHeightDbTest,StakeBondStoreDbTest,OutputsIdempotencyDbTest,
+          LeakTopUpSlashDbTest,WithdrawalChurnConvergenceDbTest,LeakRevertRestoresBondTest' \
+  -Dsurefire.failIfNoSpecifiedTests=false test        # pass
+```
+
+Use a fresh database per run: several layer0 ITs share the configured DB and
+leftover state makes unrelated reorg/stake fixtures flaky.
+
 
 ## Deployment notes
 

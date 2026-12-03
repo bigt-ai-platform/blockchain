@@ -197,10 +197,8 @@ public class SlotService {
                     + " disagrees with the network parameter " + chainInterval);
         }
         long chainSkew = networkParameters.getBeaconClockSkewMs();
-        if (maxClockSkewMs() > 0 && maxClockSkewMs() != chainSkew) {
-            throw new IllegalStateException("pos.maxClockSkewMs=" + maxClockSkewMs()
-                    + " disagrees with the network parameter " + chainSkew);
-        }
+        // pos.maxClockSkewMs is node-local duty/gossip timing; the CONSENSUS
+        // skew is the parameter and is not required to equal it.
         CONFIGURED_SLOT_INTERVAL_MS = chainInterval;
         CONFIGURED_MAX_CLOCK_SKEW_MS = chainSkew;
     }

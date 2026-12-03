@@ -1245,10 +1245,14 @@ public class CasperService {
         // M3 (2026-12-03 review): a vote's SLOT is bounded by the wall clock.
         // There was no upper bound, so one far-future vote pinned LMD-GHOST to
         // an unreachable head and (because it also became the validator's
-        // latest slot) cleared the slashing history window.
-        if (att.getSlot() > SlotService.slotUpperBound()) {
+        // latest slot) cleared the slashing history window. One epoch of grace
+        // absorbs ordinary clock/processing drift; a vote millions of slots
+        // ahead is still rejected.
+        long slotBound = SlotService.slotUpperBound()
+                + Math.max(0L, networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L);
+        if (att.getSlot() > slotBound) {
             log.warn("Rejecting far-future slot attestation from pubkey={} slot={} upperBound={}",
-                    vkey, att.getSlot(), SlotService.slotUpperBound());
+                    vkey, att.getSlot(), slotBound);
             return;
         }
 
@@ -3582,7 +3586,10 @@ public class CasperService {
         for (net.bigtai.core.StakeBond bond : burned) {
             net.bigtai.core.UTXO out = store.getTransactionOutput(bond.getBlockHash(),
                     bond.getTxHash(), bond.getOutputIndex());
-            if (out != null && !out.isSpent()) {
+            // A missing UTXO row is missing data, not evidence of a burn: keep
+            // the bond. Only a KNOWN spent output (a slash/withdrawal/prior
+            // leak) is skipped.
+            if (out == null || !out.isSpent()) {
                 burnable.add(bond);
             } else {
                 log.debug("Inactivity leak: bond {}:{} of pubkey={} is already spent/burned; "

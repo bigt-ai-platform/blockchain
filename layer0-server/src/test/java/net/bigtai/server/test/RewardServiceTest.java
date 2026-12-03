@@ -203,8 +203,11 @@ public class RewardServiceTest extends AbstractIntegrationTest {
 		assertTrue(getBlockEvaluation(rewardBlock1.getHash(), store).isConfirmed());
 		assertTrue(getBlockEvaluation(rewardBlock1.getHash(), store).getChainlength() == 1);
 
-		// A beacon extending the confirmed reward chain is confirmed.
-		Block rewardBlock2 = makeRewardBlock(rewardBlock1);
+		// A beacon extending the confirmed reward chain is confirmed. Build it on
+		// the current validated tip: the height rule requires
+		// max(prev, prevBranch)+1, so passing an older DAG predecessor while the
+		// reward head is newer would create a deliberately malformed block.
+		Block rewardBlock2 = makeRewardBlock();
 		blockGraph.updateChain();
 		assertTrue(getBlockEvaluation(rewardBlock2.getHash(), store).isConfirmed());
 		assertEquals(rewardBlock2.getHash(), cacheBlockService.getMaxConfirmedReward(store).getBlockHash());

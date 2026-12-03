@@ -402,26 +402,28 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					if (inIndex == net.bigtai.server.service.StakeService.SLASHING_REFUND_OUTPUT_INDEX
 							&& checkedBondedOutputs.add(bondKey)) {
 						Block slashing = store.get(in.getOutpoint().getBlockHash());
-						if (slashing == null
-								|| slashing.getBlockType() != BlockType.BLOCKTYPE_SLASHING) {
-							throw new InvalidTransactionException(
-									"Slashing refund output does not belong to a slashing block: " + bondKey);
-						}
-						net.bigtai.core.BlockEvaluation eval = store
-								.getBlockEvaluationsByhashs(in.getOutpoint().getBlockHash());
-						long confirmedChainlength = eval != null && eval.isConfirmed()
-								? eval.getChainlength() : -1L;
-						long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
-						long releaseEpoch = confirmedChainlength < 0 || slotsPerEpoch <= 0
-								? Long.MAX_VALUE
-								: confirmedChainlength / slotsPerEpoch
-										+ net.bigtai.server.service.StakeService
-												.withdrawalDelayEpochs(slotsPerEpoch);
-						long spendEpoch = net.bigtai.server.service.StakeService.evaluationEpoch(block,
-								store, slotsPerEpoch);
-						if (spendEpoch < 0 || spendEpoch < releaseEpoch) {
-							throw new InvalidTransactionException(
-									"Cannot spend a slashing refund before its withdrawable epoch: " + bondKey);
+						// Only a SLASHING container's refund output is locked;
+						// output index 1 of an ordinary transaction is just a
+						// normal output.
+						if (slashing != null
+								&& slashing.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
+							net.bigtai.core.BlockEvaluation eval = store
+									.getBlockEvaluationsByhashs(in.getOutpoint().getBlockHash());
+							long confirmedChainlength = eval != null && eval.isConfirmed()
+									? eval.getChainlength() : -1L;
+							long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+							long releaseEpoch = confirmedChainlength < 0 || slotsPerEpoch <= 0
+									? Long.MAX_VALUE
+									: confirmedChainlength / slotsPerEpoch
+											+ net.bigtai.server.service.StakeService
+													.withdrawalDelayEpochs(slotsPerEpoch);
+							long spendEpoch = net.bigtai.server.service.StakeService.evaluationEpoch(block,
+									store, slotsPerEpoch);
+							if (spendEpoch < 0 || spendEpoch < releaseEpoch) {
+								throw new InvalidTransactionException(
+										"Cannot spend a slashing refund before its withdrawable epoch: "
+												+ bondKey);
+							}
 						}
 					}
 				}
@@ -2106,20 +2108,25 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// C2 (2026-12-03 review): the block HEIGHT is a chain fact. It used to
 		// be unchecked, so one elected beacon with height -5 (or +1000) made
 		// every following beacon's window/solidity logic misbehave and could
-		// mint a fee twice. Require height == max(parent, parentBranch) + 1.
-		// The reward parent is only a fallback for callers that pass no wraps.
-		long __parentHeight = __rewardParent.getHeight();
-		if (storedPrev != null) {
-			__parentHeight = Math.max(__parentHeight, storedPrev.getBlock().getHeight());
-		}
-		if (storedPrevBranch != null) {
-			__parentHeight = Math.max(__parentHeight, storedPrevBranch.getBlock().getHeight());
-		}
-		if (!heightFollowsParent(block.getHeight(), __parentHeight)) {
+		// mint a fee twice. Require height == max(parent, parentBranch) + 1
+		// when both DAG parents are available; a missing parent is a dependency
+		// problem (deferred by the DAG check), not a height violation. The
+		// reward parent is NOT a height parent: a beacon may build on a newer
+		// DAG tip than its reward parent.
+		if (block.getHeight() < 0) {
 			if (throwExceptions)
-				throw new BlockStoreException("Beacon height " + block.getHeight()
-						+ " does not follow its parents (" + (__parentHeight + 1) + ")");
+				throw new BlockStoreException("Beacon height is negative");
 			return SolidityState.getFailState();
+		}
+		if (storedPrev != null && storedPrevBranch != null) {
+			long __parentHeight = Math.max(storedPrev.getBlock().getHeight(),
+					storedPrevBranch.getBlock().getHeight());
+			if (!heightFollowsParent(block.getHeight(), __parentHeight)) {
+				if (throwExceptions)
+					throw new BlockStoreException("Beacon height " + block.getHeight()
+							+ " does not follow its parents (" + (__parentHeight + 1) + ")");
+				return SolidityState.getFailState();
+			}
 		}
 
 		// C-1: a beacon for a slot beyond the skewed wall clock is deferred, not
@@ -3183,8 +3190,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 
 			// Otherwise, the solidity of the block itself is checked
-			return checkFullBlockSolidity(block, throwExceptions, allRequirements, allowMissingPredecessor, store, batch);
-
+			return checkFullBlockSolidity(block, throwExceptions, allRequirements, allowMissingPredecessor,
+					store, batch);
 		} catch (IllegalArgumentException e) {
 			throw new VerificationException(e);
 		}
