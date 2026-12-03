@@ -55,17 +55,28 @@ public class SlotService {
      * (Node-local read of a chain-scoped value; every node of the chain must set
      * it identically).
      */
-    @org.springframework.beans.factory.annotation.Value("${pos.singleProposer:false}")
-    private boolean singleProposerProperty;
+    /**
+     * M5 (2026-12-03 review): the election flag is a CHAIN fact. Read it from
+     * {@link NetworkParameters} only; a node-local property may confirm it but
+     * must not override it.
+     */
+    @org.springframework.beans.factory.annotation.Value("${pos.singleProposer:}")
+    private String singleProposerProperty;
 
-    /** Copies the consensus flag into the static mirror (once, at startup). */
+    /** Copies the consensus flags into the static mirrors (once, at startup). */
     @jakarta.annotation.PostConstruct
     public void initSingleProposer() {
         boolean fromParams = networkParameters != null && networkParameters.isSingleProposer();
-        SINGLE_PROPOSER = singleProposerProperty || fromParams;
-        log.info("SlotService: single-proposer election = {} (property={}, params={}, chain={})",
-                SINGLE_PROPOSER, singleProposerProperty, fromParams,
-                networkParameters != null ? networkParameters.getChainId() : "?");
+        if (singleProposerProperty != null && !singleProposerProperty.isBlank()) {
+            boolean fromProperty = Boolean.parseBoolean(singleProposerProperty.trim());
+            if (fromProperty != fromParams) {
+                throw new IllegalStateException("pos.singleProposer=" + fromProperty
+                        + " disagrees with the network parameter " + fromParams);
+            }
+        }
+        SINGLE_PROPOSER = fromParams;
+        log.info("SlotService: single-proposer election = {} (chain={})",
+                SINGLE_PROPOSER, networkParameters != null ? networkParameters.getChainId() : "?");
     }
 
     public static boolean isSingleProposer() {
@@ -166,15 +177,32 @@ public class SlotService {
 
     @jakarta.annotation.PostConstruct
     void publishClockConfiguration() {
-        // L0-4: the beacon time window allows at most the network's maximum
-        // slot interval per slot. A longer local interval would make this
-        // node's own honest beacons invalid on every node, so refuse to start.
-        if (networkParameters != null && slotIntervalMs > networkParameters.getMaxSlotIntervalMs()) {
-            throw new IllegalStateException("pos.slotIntervalMs=" + slotIntervalMs
-                    + " exceeds the network's maximum slot interval " + networkParameters.getMaxSlotIntervalMs());
+        if (networkParameters == null) {
+            throw new IllegalStateException("SlotService requires NetworkParameters");
         }
-        CONFIGURED_SLOT_INTERVAL_MS = slotIntervalMs > 0 ? slotIntervalMs : SLOT_DURATION_MS;
-        CONFIGURED_MAX_CLOCK_SKEW_MS = maxClockSkewMs() > 0 ? maxClockSkewMs() : CONFIGURED_SLOT_INTERVAL_MS;
+        // M5 (2026-12-03 review): consensus reads the CHAIN's slot interval and
+        // clock skew from NetworkParameters only. A node-local property that
+        // disagrees would make this node accept/reject different slots, so
+        // refuse to start instead of silently diverging.
+        long chainInterval = networkParameters.getSlotIntervalMs();
+        if (chainInterval <= 0) {
+            chainInterval = SLOT_DURATION_MS;
+        }
+        if (chainInterval > networkParameters.getMaxSlotIntervalMs()) {
+            throw new IllegalStateException("network slot interval " + chainInterval
+                    + " exceeds the network's maximum " + networkParameters.getMaxSlotIntervalMs());
+        }
+        if (slotIntervalMs > 0 && slotIntervalMs != chainInterval) {
+            throw new IllegalStateException("pos.slotIntervalMs=" + slotIntervalMs
+                    + " disagrees with the network parameter " + chainInterval);
+        }
+        long chainSkew = networkParameters.getBeaconClockSkewMs();
+        if (maxClockSkewMs() > 0 && maxClockSkewMs() != chainSkew) {
+            throw new IllegalStateException("pos.maxClockSkewMs=" + maxClockSkewMs()
+                    + " disagrees with the network parameter " + chainSkew);
+        }
+        CONFIGURED_SLOT_INTERVAL_MS = chainInterval;
+        CONFIGURED_MAX_CLOCK_SKEW_MS = chainSkew;
     }
 
     /** The wall-clock slot at {@code timeMs} using the configured interval. */

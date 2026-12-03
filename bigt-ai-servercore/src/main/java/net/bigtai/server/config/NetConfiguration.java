@@ -18,6 +18,15 @@ public class NetConfiguration {
 
     @Autowired
     ServerConfiguration serverConfiguration;
+
+    /**
+     * M5: the chain's slot interval, read from the same property that builds
+     * {@link NetworkParameters}. SlotService uses the PARAMETERS value for
+     * consensus and refuses to start if this property disagrees.
+     */
+    @org.springframework.beans.factory.annotation.Value("${pos.slotIntervalMs:12000}")
+    private long slotIntervalMs;
+
     @Bean
     @ConditionalOnMissingBean(NetworkParameters.class)
     public NetworkParameters networkParameters() {
@@ -29,9 +38,10 @@ public class NetConfiguration {
         } else {
             params = new TestParams();
         }
-        // Chain-scoped consensus flag (must be identical on every node of the
-        // chain): single-proposer election for chains deployed with one proposer.
+        // Chain-scoped consensus flags (must be identical on every node of the
+        // chain).
         params.setSingleProposer(serverConfiguration.isSingleProposer());
+        params.setSlotIntervalMs(slotIntervalMs > 0 ? slotIntervalMs : 12_000L);
         return params;
     }
     

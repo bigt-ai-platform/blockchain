@@ -264,6 +264,22 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * M5 — CONSENSUS: the slot interval every node of this chain uses. It must
+	 * be identical across the mesh; the node-local {@code pos.slotIntervalMs}
+	 * property is only allowed to agree with it (SlotService refuses to start
+	 * otherwise). Slot numbers are a function of this value.
+	 */
+	private long slotIntervalMs = 12_000L;
+
+	public long getSlotIntervalMs() {
+		return slotIntervalMs;
+	}
+
+	public void setSlotIntervalMs(long slotIntervalMs) {
+		this.slotIntervalMs = slotIntervalMs;
+	}
+
+	/**
 	 * L0-4 (2026-12-02) — CONSENSUS: the slot length the beacon time window
 	 * allows per elapsed slot. It is the MAXIMUM slot interval a deployment of
 	 * this network may run ({@code pos.slotIntervalMs} must not exceed it;
