@@ -51,7 +51,7 @@ Every landed item has a regression test that fails on the 12-03 tip
 | B1 / R1 | Active-set candidates are also enumerated from the branch-keyed STAKE confirmation ledger and decoded read-only; a pubkey is added only when the local table has no row (no double count). | `fc8a46b61` | `SideBranchStakeElectionTest` (DB) |
 | B2 / R2 | Fork-choice denominator is the branch's active set at the common position, counting only non-zero-weight keys; a read failure returns "unknown" instead of the local count; zero-weight votes count for neither side. | `fc8a46b61` | `ForkChoiceDenominatorDeterminismTest` |
 | B3 / R3 | A competing branch is adopted only when the forward decision says yes and the reverse says no; a cycle is broken by deterministic hash order. Parent extensions are unchanged. | `f25cafbba` | `ConnectPathGhostOscillationTest` |
-| B5 / F2 | Slashing-refund release epoch is a pure function of the container's chain position; an unknown position defers instead of locking to `MAX_VALUE`. | `7e5f890d9` | `SlashingRefundReleaseEpochTest` |
+| B5 / F2 | Slashing-refund release epoch is a pure function of the container's chain position; an unknown position defers instead of locking to `MAX_VALUE`. | `7e5f890d9` | `SlashingRefundReleaseEpochTest` (the two-store DB variant remains) |
 
 ## Pending — Phase B (chain-only decisions)
 
@@ -61,6 +61,14 @@ of row count, `burned_at` on `stake_bonds` via `ensureBurnedAt()` instead of
 destructive deletes, and no local `confirmed` flags. Then one commit per call
 site. Every test sets up two stores in different local states and asserts the
 same verdict/weight for the same anchor.
+
+B1/R1 and B2/R2 already land the parts that need no new schema (the STAKE
+confirmation ledger existed). The remaining items (B6/F6, B7/F7, B8/C-9,
+B9/C-1) need the historical branch weight that B0's `burned_at` / ledger
+provides: today the penalty numerator and bond/release reads fall back to the
+local aggregate for a validator whose branch weight differs, and rushing a
+replacement without the ledger would move the divergence rather than remove
+it.
 
 | ID | Work | Test |
 |---|---|---|
@@ -97,6 +105,11 @@ genesis and the same image on every node.** A mixed mesh will diverge.
 
 ## Residuals / notes
 
+- B0 (the branch ledger) is the gate for B6/F6, B7/F7, B8/C-9 and B9/C-1: they
+  need a historical per-branch weight that the current store does not keep.
+  Implementing them without it would move the divergence, not remove it.
+- F2's release-epoch mapping has a unit test; the two-store `*SpendTwoStoreDbTest`
+  variants for refunds and released bonds are still to be written.
 - `ReorgFinalityGuardIT#testReorgAboveFinalityAllowedDespiteLowSplitDagHeight`
   fails its `cl 6` precondition on the 12-03 tip as well; it is pre-existing
   and unrelated to this pass (verified in a clean worktree).
