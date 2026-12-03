@@ -2850,6 +2850,18 @@ public class CasperService {
             deleteLeakBasis(epoch, boundaryBeacon, store);
             deleteLeakBasis(epoch, basisAnchor, store);
         } catch (Exception e) {
+            // C-6 (2026-12-04 review): a failed application used to be logged
+            // and dropped. The epoch is only re-attempted if a later beacon
+            // happens to confirm the same epoch again — which may never happen.
+            // Persist the pending marker so the drain retries it; the per-epoch
+            // basis and the applied marker keep the retry exactly-once.
+            try {
+                store.savePosState(LEAK_SERVICE, "pending_" + epoch,
+                        boundaryBeacon.getHash().getBytes());
+            } catch (Exception persistFailure) {
+                log.warn("Inactivity leak epoch {} failed AND its pending marker could not be written: {}",
+                        epoch, persistFailure.getMessage());
+            }
             log.warn("Inactivity leak application failed for epoch {} beacon {}: {}",
                     epoch, boundaryBeacon.getHashAsString(), e.getMessage());
         }
