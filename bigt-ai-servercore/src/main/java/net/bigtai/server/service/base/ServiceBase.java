@@ -858,24 +858,22 @@ public abstract class ServiceBase {
 		return referencedBlocks;
 	}
 
-	public void solidifyWaiting(Block block, BlockStoreInterface store) throws BlockStoreException {
-		BlockEvaluation eval = store.getBlockEvaluationsByhashs(block.getHash());
+	/** Overridable so a test can observe the sequential path's re-check. */
+	protected ServiceBaseCheck newSolidityChecker() {
+		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+	}
+
+	public void solidifyWaiting(Block block, BlockStoreInterface store) throws BlockStoreException {		BlockEvaluation eval = store.getBlockEvaluationsByhashs(block.getHash());
 		if (eval != null && eval.getSolid() == 2) {
 			return;
 		}
-		// Every tx was already fully verified on this node (mempool ingest for
-		// local batch blocks, full solidity check at peer-block ingest): skip
-		// the redundant O(txs) re-verification and go straight to the
-		// solidify side effects (UTXO connect, type-specific handlers).
-		if (eval != null && eval.getSolid() >= 0
-				&& cacheBlockService.isTxValidated(block.getHash())
-				&& store.get(block.getPrevBlockHash()) != null
-				&& store.get(block.getPrevBranchBlockHash()) != null) {
-			solidifyBlock(block, SolidityState.getSuccessState(), false, store);
-			return;
-		}
-		SolidityState solidityState = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
-				jsonmapper).checkSolidity(block, false, store, false);
+		// M6 (2026-12-03 review): do NOT force Success from the local
+		// "already validated" flags. The earlier P4 claim that this path
+		// re-checks was wrong: a block marked tx-validated at ingest (mempool
+		// producer shortcut) could be solidified without the type-specific /
+		// conflict rules ever running again. Always re-run checkSolidity on the
+		// sequential path too.
+		SolidityState solidityState = newSolidityChecker().checkSolidity(block, false, store, false);
 		if (SolidityState.State.MissingPredecessor.equals(solidityState.getState())) {
 			// R2: only force-solid when the missing dependency is a PREDECESSOR
 			// BLOCK that has since arrived. A MissingPredecessor caused by a

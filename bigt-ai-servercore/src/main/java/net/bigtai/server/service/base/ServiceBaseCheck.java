@@ -3459,9 +3459,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			throw e;
 		} catch (Exception e) {
 			logger.error("Unhandled exception in checkSolidity: ", e);
+			// H4 (2026-12-03 review): a NON-verification failure (a temporary
+			// store/IO error) is not evidence that the block is invalid. Marking
+			// it Invalid made the confirming beacon skip it on THIS node only,
+			// silently diverging the UTXO sets. Retry instead.
 			if (throwExceptions)
-				throw new VerificationException(e);
-			return SolidityState.getFailState();
+				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+						"Transient solidity failure: " + e);
+			return SolidityState.fromMissingCalculation(block.getHash());
 		}
 	}
 
