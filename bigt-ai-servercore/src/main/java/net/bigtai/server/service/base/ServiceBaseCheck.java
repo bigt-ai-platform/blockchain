@@ -394,21 +394,34 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						throw new InvalidTransactionException(
 								"Cannot spend a bonded stake output: " + bondKey + ":" + inIndex);
 					}
-					// Index 0 is the bonded deposit itself; the slashing refund
-					// mint sits at SLASHING_REFUND_OUTPUT_INDEX and is registered
-					// in the stake table too, so a slashed validator cannot spend
-					// its residual bond before the withdrawal delay (forced exit).
-					if ((inIndex == 0 || inIndex == net.bigtai.server.service.StakeService.SLASHING_REFUND_OUTPUT_INDEX)
+					// L1 (2026-12-03 review): the slashing refund mint is not a
+					// stake-bond row, so it needs its own CHAIN-derived lock.
+					// The refund becomes spendable at the slashing container's
+					// confirmation epoch + withdrawal delay — the same value
+					// processWithdrawals uses — never at this node's live row.
+					if (inIndex == net.bigtai.server.service.StakeService.SLASHING_REFUND_OUTPUT_INDEX
 							&& checkedBondedOutputs.add(bondKey)) {
-						try {
-							net.bigtai.core.StakeRecord bonded = store.getStakeDepositByOutput(
-									in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash());
-							if (bonded != null) {
-								throw new InvalidTransactionException(
-										"Cannot spend a bonded stake output: " + bondKey);
-							}
-						} catch (BlockStoreException e) {
-							throw e;
+						Block slashing = store.get(in.getOutpoint().getBlockHash());
+						if (slashing == null
+								|| slashing.getBlockType() != BlockType.BLOCKTYPE_SLASHING) {
+							throw new InvalidTransactionException(
+									"Slashing refund output does not belong to a slashing block: " + bondKey);
+						}
+						net.bigtai.core.BlockEvaluation eval = store
+								.getBlockEvaluationsByhashs(in.getOutpoint().getBlockHash());
+						long confirmedChainlength = eval != null && eval.isConfirmed()
+								? eval.getChainlength() : -1L;
+						long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+						long releaseEpoch = confirmedChainlength < 0 || slotsPerEpoch <= 0
+								? Long.MAX_VALUE
+								: confirmedChainlength / slotsPerEpoch
+										+ net.bigtai.server.service.StakeService
+												.withdrawalDelayEpochs(slotsPerEpoch);
+						long spendEpoch = net.bigtai.server.service.StakeService.evaluationEpoch(block,
+								store, slotsPerEpoch);
+						if (spendEpoch < 0 || spendEpoch < releaseEpoch) {
+							throw new InvalidTransactionException(
+									"Cannot spend a slashing refund before its withdrawable epoch: " + bondKey);
 						}
 					}
 				}
