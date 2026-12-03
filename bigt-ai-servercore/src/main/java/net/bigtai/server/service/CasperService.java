@@ -1257,6 +1257,27 @@ public class CasperService {
             return;
         }
 
+        // C-4 (2026-12-04 review): reject a SLOT far below the justified epoch
+        // BEFORE any stake lookup or signature verification. The target-floor
+        // check below already rejects a genuinely old vote (its target is old
+        // too); a vote that claims a CURRENT target from a long-past slot is
+        // internally inconsistent and is exactly the shape used to make every
+        // request rewrite the voter's full persisted history (the
+        // 60 MB-per-request flood). One epoch of grace keeps ordinary
+        // out-of-order delivery accepted.
+        long slotsPerEpoch = Math.max(1L, networkParameters.getSlotsPerEpoch());
+        long justifiedEpochFloor = 0L;
+        Checkpoint justifiedNow = getJustifiedCheckpoint();
+        if (justifiedNow != null) {
+            justifiedEpochFloor = justifiedNow.epoch;
+        }
+        long slotFloor = Math.max(0L, (justifiedEpochFloor - 1L) * slotsPerEpoch);
+        if (att.getSlot() < 0 || att.getSlot() < slotFloor) {
+            log.warn("Rejecting long-past slot attestation from pubkey={} slot={} floor={}",
+                    vkey, att.getSlot(), slotFloor);
+            return;
+        }
+
         // Cheap rejection FIRST: unknown/slashed/not-yet-active pubkeys are
         // dropped before any expensive work, so the endpoint cannot be spammed
         // with random-key garbage that forces a PQ signature verification
@@ -1316,11 +1337,7 @@ public class CasperService {
         // path back to a common epoch — an unrecoverable liveness trap.
         // Votes for older (but ≥ justified) targets still count toward their
         // target epoch's checkpoint, so they are accepted and naturally expire.
-        long justifiedEpochFloor = 0;
-        Checkpoint justifiedNow = getJustifiedCheckpoint();
-        if (justifiedNow != null) {
-            justifiedEpochFloor = justifiedNow.epoch;
-        }
+        // The floor itself is computed above, before any expensive work.
         if (att.getTargetEpoch() < justifiedEpochFloor) {
             log.warn("Rejecting below-justified attestation from pubkey={} slot={} target={} (justified epoch {})",
                     vkey, att.getSlot(), att.getTargetEpoch(), justifiedEpochFloor);

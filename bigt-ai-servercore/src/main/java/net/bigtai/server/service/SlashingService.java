@@ -33,6 +33,44 @@ public class SlashingService {
 
     private final ConcurrentHashMap<String, List<AttestationData>> voteHistory = new ConcurrentHashMap<>();
 
+    /**
+     * C-4 (2026-12-04 review): evidence pairs already accepted by the HTTP
+     * proof endpoint. A repeated submission of the SAME pair used to run two
+     * full attestation verifications and propose another slashing block every
+     * time. Bounded and process-local: on overflow it is cleared (a later
+     * duplicate is re-processed; applying a slash is idempotent).
+     */
+    private static final int MAX_HANDLED_PROOFS = 8192;
+    private final java.util.Set<String> handledProofs = ConcurrentHashMap.newKeySet();
+
+    /** True exactly once per distinct evidence pair in this process. */
+    public boolean claimProof(AttestationData a, AttestationData b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        String key = proofKey(a, b);
+        if (!handledProofs.add(key)) {
+            return false;
+        }
+        if (handledProofs.size() > MAX_HANDLED_PROOFS) {
+            handledProofs.clear();
+        }
+        return true;
+    }
+
+    /** Releases a claim whose submission failed, so a retry is still possible. */
+    public void releaseProof(AttestationData a, AttestationData b) {
+        if (a != null && b != null) {
+            handledProofs.remove(proofKey(a, b));
+        }
+    }
+
+    private String proofKey(AttestationData a, AttestationData b) {
+        String ka = serialize(a);
+        String kb = serialize(b);
+        return ka.compareTo(kb) <= 0 ? ka + "\n" + kb : kb + "\n" + ka;
+    }
+
     @Autowired
     private StakeService stakeService;
 
@@ -164,10 +202,15 @@ public class SlashingService {
         String key = Utils.HEX.encode(att.getValidatorPubkey());
         List<AttestationData> history = voteHistory.computeIfAbsent(key, k -> new ArrayList<>());
         synchronized (history) {
-            // Idempotent: processVote runs checkDoubleVote then checkSurroundVote;
-            // avoid recording the same vote twice.
-            if (!history.isEmpty() && sameVote(history.get(history.size() - 1), att)) {
-                return;
+            // C-4 (2026-12-04 review): dedupe against the WHOLE history, not
+            // just the last entry. Re-delivery of an already-known vote (the
+            // normal case on a gossip mesh) used to rewrite the validator's
+            // entire persisted history every time. An exact duplicate changes
+            // nothing, so it must not reach persistAttestation at all.
+            for (AttestationData v : history) {
+                if (sameVote(v, att)) {
+                    return;
+                }
             }
             long newestTargetEpoch = att.getTargetEpoch();
             for (AttestationData v : history) {

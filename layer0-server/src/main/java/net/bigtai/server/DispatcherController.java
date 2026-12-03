@@ -325,7 +325,20 @@ public class DispatcherController extends BaseDispatcherController {
 						net.bigtai.response.ErrorResponse.create(400), watch, reqCmdName);
 				return true;
 			}
-			stakeService.submitSlashing(att1, att2, store);
+			// C-4: the endpoint is unauthenticated and the checks above are
+			// expensive. Re-submitting the same evidence must not re-verify and
+			// re-propose; claim it first and release on a failed submission so a
+			// genuine retry still works.
+			if (!slashingService.claimProof(att1, att2)) {
+				this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
+				return true;
+			}
+			try {
+				stakeService.submitSlashing(att1, att2, store);
+			} catch (Exception e) {
+				slashingService.releaseProof(att1, att2);
+				throw e;
+			}
 			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
 			return true;
 		}
