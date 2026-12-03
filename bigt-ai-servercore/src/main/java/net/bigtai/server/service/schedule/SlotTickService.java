@@ -48,12 +48,18 @@ public class SlotTickService {
     /**
      * The older epochs re-evaluated when the chain reaches {@code chainEpoch}:
      * the just-completed epoch is processed directly, so these are the
-     * {@link #FINALITY_RETRY_EPOCHS} epochs before it (newest first, never
-     * negative).
+     * {@link #FINALITY_RETRY_EPOCHS} epochs before it, returned OLDEST FIRST.
+     *
+     * <p>M2 (2026-12-04 review): finality must be evaluated in ascending epoch
+     * order. Processing newest first justifies E before E-1, and the
+     * justification gate requires the source to be strictly OLDER than the
+     * target; an already-justified E then makes E-1 permanently ineligible, so
+     * E-1 can never justify and therefore never finalize.</p>
      */
     static List<Long> finalityRetryEpochs(long chainEpoch) {
         List<Long> epochs = new ArrayList<>();
-        for (long e = chainEpoch - 2; e >= 0 && e >= chainEpoch - 1 - FINALITY_RETRY_EPOCHS; e--) {
+        long oldest = Math.max(0L, chainEpoch - 1 - FINALITY_RETRY_EPOCHS);
+        for (long e = oldest; e <= chainEpoch - 2; e++) {
             epochs.add(e);
         }
         return epochs;

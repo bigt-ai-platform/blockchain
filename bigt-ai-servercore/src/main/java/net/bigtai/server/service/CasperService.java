@@ -1433,9 +1433,11 @@ public class CasperService {
         // node), never by directly mutating local UTXO state.
         AttestationData evidence = slashingService.checkDoubleVote(att);
         if (evidence == null) {
-            evidence = slashingService.checkSurroundVote(att, store);
-        }
-        if (evidence == null) {
+            // K1 (2026-12-04 review): do not PROPOSE a surround slashing block
+            // either. Block validation/apply no longer accept strict epoch
+            // containment as an offence, because an honest post-reorg source
+            // regression produces the same pattern. Surround returns with the
+            // source-binding rule (K3/C3).
             evidence = slashingService.checkRandaoWithholding(att);
         }
         if (evidence == null) {
@@ -1444,7 +1446,7 @@ public class CasperService {
         log.warn("Slashing: slashable vote by pubkey={} slot={}", vkey, att.getSlot());
         ghostService.markEquivocating(att.getValidatorPubkey());
 
-        String key = vkey;
+        String key = slashingEvidenceKey(vkey, evidence, att);
         if (!slashingReported.add(key)) {
             log.debug("Slashing evidence for pubkey={} already reported", vkey);
             return true;
@@ -1461,6 +1463,24 @@ public class CasperService {
             throw e;
         }
         return true;
+    }
+
+    /**
+     * M3 (2026-12-04 review): the "already reported" marker is per piece of
+     * EVIDENCE, not per validator. A lost/failed SLASHING proposal for one
+     * conflict used to suppress re-reporting until restart, so the same
+     * validator's NEXT conflict (or the same one after a reorg) was dropped.
+     */
+    static String slashingEvidenceKey(String validatorHex, AttestationData evidence, AttestationData current) {
+        // Dedupe per (validator, target epoch): every vote in one target epoch
+        // that conflicts with another describes the same offence, so it must
+        // produce ONE proposal. A different epoch (or the same epoch after
+        // clearSlashingReport) is a fresh report. The old key was the validator
+        // alone, which suppressed every later epoch until restart.
+        long e1 = evidence != null ? evidence.getTargetEpoch() : -1L;
+        long e2 = current != null ? current.getTargetEpoch() : -1L;
+        long epoch = Math.max(e1, e2);
+        return validatorHex + "|" + epoch;
     }
 
     /**
@@ -4902,6 +4922,9 @@ public class CasperService {
 
     /** C-2: a declared source epoch must equal the source block's chain epoch. */
     static boolean sourceEpochMatches(long declared, long actual) {
-        return actual < 0 || declared == actual;
+        // K3/A2 (2026-12-04 review): an unreadable source block is NOT evidence
+        // that the declared source is correct. A vote whose source this node
+        // cannot place on its chain is not counted; the next pass re-reads it.
+        return actual >= 0 && declared == actual;
     }
 }

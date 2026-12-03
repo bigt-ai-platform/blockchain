@@ -539,9 +539,26 @@ public class GhostService {
         if (b == null || b.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
             return;
         }
+        long beaconSlot = -1L;
+        try {
+            net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.of(b);
+            if (sd != null) {
+                beaconSlot = sd.getSlot();
+            }
+        } catch (Exception ignore) {
+            beaconSlot = -1L;
+        }
         boolean changed = false;
         for (AttestationData att : embeddedAttestationsOf(b)) {
             if (att == null || att.getValidatorPubkey() == null || att.getBeaconBlockHash() == null) {
+                continue;
+            }
+            // H9 (2026-12-04 review): a junk beacon carrying a FAR-FUTURE
+            // attestation slot used to pin observedMaxSlot and make every real
+            // vote look older than the lookback cutoff, wiping the observed
+            // view. An embedded vote cannot be for a slot after the beacon that
+            // carries it.
+            if (beaconSlot >= 0 && att.getSlot() > beaconSlot) {
                 continue;
             }
             String pk = net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey());
@@ -637,15 +654,16 @@ public class GhostService {
         // R6/C-8 (2026-12-04 review): only CHAIN-VISIBLE equivocation may exclude
         // a validator from a fork-choice count. The gossip-fed registry is not a
         // chain fact: two nodes that heard different gossip then weighted the
-        // same branches differently. Read the durable, chain-derived markers for
-        // the epochs these votes target.
+        // same branches differently. `equivocatorsForEpoch` is filled by
+        // processVote (gossip), so it must not be used here; ask the durable
+        // chain-derived marker for each (validator, target epoch) instead.
         java.util.Set<String> chainEquivocators = new java.util.HashSet<>();
         for (String pk : all) {
             AttestationData c = cand.get(pk);
             AttestationData u = cur.get(pk);
             long targetEpoch = c != null ? c.getTargetEpoch() : (u != null ? u.getTargetEpoch() : -1L);
-            if (targetEpoch >= 0) {
-                chainEquivocators.addAll(CasperService.equivocatorsForEpoch(targetEpoch, store));
+            if (targetEpoch >= 0 && CasperService.isChainEquivocator(targetEpoch, pk, store)) {
+                chainEquivocators.add(pk);
             }
         }
         for (String pk : all) {
@@ -1582,15 +1600,14 @@ public class GhostService {
         if (children == null || children.isEmpty()) {
             return new ArrayList<>();
         }
-        List<Sha256Hash> solidChildren = new ArrayList<>(children.size());
-        for (Sha256Hash child : children) {
-            net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(child);
-            if (eval != null && eval.getSolid() < 2) {
-                continue;
-            }
-            solidChildren.add(child);
-        }
-        return solidChildren;
+        // C1 follow-up / H1 (2026-12-04 review): do NOT filter on solid < 2.
+        // Every unconfirmed side-branch beacon that passed the full check is
+        // stored with solid=1, so that filter hid exactly the legitimate
+        // branches fork choice exists to compare (it never caught the
+        // unproven-proposer case either: such a beacon gets NO reward row, so
+        // it is already absent from getRewardChainChildren). Reward-row
+        // presence is the durable "proposer proven" marker.
+        return new ArrayList<>(children);
     }
 
     private void collectSubtree(Sha256Hash root, Set<Sha256Hash> out, BlockStoreInterface store) throws Exception {

@@ -2436,12 +2436,10 @@ public class StakeService {
                 || !att1.authentic(networkParameters) || !att2.authentic(networkParameters)) {
             return; // forged / unauthenticated slashing proof — ignore
         }
-        boolean doubleVote = SlashingService.isDoubleVote(att1, att2);
-        boolean surround = SlashingService.isSurroundVote(att1, att2);
-        // H11: commitment followed by an attestation without a matching reveal.
-        boolean withholding = RandaoService.isWithholding(att1, att2)
-                || RandaoService.isWithholding(att2, att1);
-        if (!doubleVote && !surround && !withholding) {
+        // K1 (2026-12-04 review): surround stays disabled in the apply path for
+        // the same reason as block validation — an honest post-reorg source
+        // regression is strict epoch containment but is not equivocation.
+        if (!SlashingService.isSlashableAttestationPair(att1, att2)) {
             return;
         }
 

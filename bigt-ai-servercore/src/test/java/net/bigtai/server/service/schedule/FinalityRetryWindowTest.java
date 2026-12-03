@@ -20,9 +20,12 @@ class FinalityRetryWindowTest {
         // votes over, or a vote included late in the lookback can never justify.
         assertEquals(net.bigtai.server.service.CasperService.ATTESTATION_LOOKBACK_EPOCHS,
                 SlotTickService.FINALITY_RETRY_EPOCHS);
-        assertEquals(List.of(13L, 12L, 11L, 10L, 9L, 8L, 7L, 6L, 5L, 4L),
+        // M2 (2026-12-04 review): OLDEST FIRST. Justifying a newer epoch first
+        // makes the older one permanently ineligible (its source must be
+        // strictly older than the target).
+        assertEquals(List.of(4L, 5L, 6L, 7L, 8L, 9L, 10L, 11L, 12L, 13L),
                 SlotTickService.finalityRetryEpochs(15));
-        assertEquals(List.of(3L, 2L, 1L, 0L), SlotTickService.finalityRetryEpochs(5));
+        assertEquals(List.of(0L, 1L, 2L, 3L), SlotTickService.finalityRetryEpochs(5));
         assertEquals(List.of(0L), SlotTickService.finalityRetryEpochs(2));
     }
 

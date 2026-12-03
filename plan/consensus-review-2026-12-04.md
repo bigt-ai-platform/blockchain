@@ -52,7 +52,11 @@ Every landed item has a regression test that fails on the 12-03 tip
 | B2 / R2 | Fork-choice denominator is the branch's active set at the common position, counting only non-zero-weight keys; a read failure returns "unknown" instead of the local count; zero-weight votes count for neither side. | `fc8a46b61` | `ForkChoiceDenominatorDeterminismTest` |
 | B3 / R3 | A competing branch is adopted only when the forward decision says yes and the reverse says no; a cycle is broken by deterministic hash order. Parent extensions are unchanged. | `f25cafbba` | `ConnectPathGhostOscillationTest` |
 | B5 / F2 | Slashing-refund release epoch is a pure function of the container's chain position; an unknown position defers instead of locking to `MAX_VALUE`. | `7e5f890d9` | `SlashingRefundReleaseEpochTest` (the two-store DB variant remains) |
-| B6–B8 / F6, F7, C-9 | Leak-deleted bonds leave a durable burn entry (`pubkey|amount|position`), cleared on revert. Historical bond weight sums live bonds confirmed at/before the anchor plus bonds burned after it; the slashing penalty numerator uses that weight (genesis seed amount is the only fallback). | `353b6d3f8` | `LeakBondHistoricalWeightTest` |
+| B6–B8 / F6, F7, C-9 | **Partial.** Leak-deleted bonds leave a durable burn entry (`pubkey|amount|position`), cleared on revert. Historical bond weight sums live bonds confirmed at/before the anchor plus bonds burned after it. **Still open:** the slashing penalty numerator (B6), the `b.confirmed` bond join (B7) and chain-derived leak visibility in `checkpointStakeSet` (B9/C-1). | `353b6d3f8` | `LeakBondHistoricalWeightTest` |
+
+> Note: B6–B8 in this row describes only the leak-burn/historical-weight part.
+> The pending table below still lists the separate B6 penalty numerator, B7
+> bond-join and B8/B9 leak-visibility work; those are not landed.
 
 ## Pending — Phase B (chain-only decisions)
 

@@ -34,6 +34,7 @@ import net.bigtai.server.config.ServerConfiguration;
 import net.bigtai.server.service.EpochRewardService;
 import net.bigtai.server.service.base.ServiceBaseConnect;
 import net.bigtai.server.service.base.ServiceBaseReward;
+import net.bigtai.server.service.base.SettlementReferences;
 import net.bigtai.store.BlockStoreInterface;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -580,9 +581,22 @@ public class SlotService {
     public static List<StakeRecord> selectionValidators(long slot,
             java.util.function.Supplier<Block> ancestryAnchor, BlockStoreInterface store,
             long slotsPerEpoch) throws Exception {
-        long sourceEpoch = slot / slotsPerEpoch - 2;
-        List<StakeRecord> validators = null;
         Block resolved = ancestryAnchor != null ? ancestryAnchor.get() : null;
+        return selectionValidators(slot / slotsPerEpoch - 2, slot, resolved, store, slotsPerEpoch);
+    }
+
+    /**
+     * H4/B10 (2026-12-04 review): explicit-source-epoch variant. The epoch part
+     * of the snapshot key must be the CHAIN epoch both sides derive
+     * ({@code parent chainlength / slotsPerEpoch - 2}), never the slot epoch.
+     * A proposer lagging behind its slot used to write/read
+     * {@code validators_<slotEpoch>_...} while the verifier read
+     * {@code validators_<chainEpoch>_...}, so an honest beacon's exact split
+     * could not be reproduced and was marked Invalid.
+     */
+    public static List<StakeRecord> selectionValidators(long sourceEpoch, long slot, Block resolved,
+            BlockStoreInterface store, long slotsPerEpoch) throws Exception {
+        List<StakeRecord> validators = null;
         if (resolved != null) {
             // Resolve the boundary from the beacon's ancestry, never from this
             // node's current tip.
@@ -1460,7 +1474,25 @@ public class SlotService {
                 java.util.Set<Sha256Hash> prevRewarded = previousEpochRewarded(prevRewardHash, store);
                 blocks.removeIf(bw -> prevRewarded.contains(bw.getBlock().getHash()));
             }
-            rewardInfo.setBlocks(serviceBase.getHashSet(blocks));
+            // K2 (2026-12-04 review): the beacon must carry the SAME bounded,
+            // deterministic reference set the confirmation pass settles. The
+            // sweep can produce hundreds of references; paying fees for all of
+            // them while confirmation settles at most MAX_PER_CYCLE made the
+            // F1 payout check fail at confirm on loaded epoch-start beacons.
+            java.util.Set<Sha256Hash> candidateRefs = serviceBase.getHashSet(blocks);
+            java.util.List<Sha256Hash> selectedRefs;
+            try {
+                selectedRefs = SettlementReferences.selectOldest(candidateRefs, store);
+            } catch (Exception e) {
+                // A missing evaluation row must not empty the whole reference
+                // set (that starves confirmation). Fall back to the same
+                // deterministic hash bound; confirmation will re-select by
+                // height once the missing row is readable.
+                selectedRefs = candidateRefs.stream().map(Sha256Hash::toString)
+                        .sorted().limit(SettlementReferences.MAX_PER_CYCLE)
+                        .map(Sha256Hash::wrap).collect(java.util.stream.Collectors.toList());
+            }
+            rewardInfo.setBlocks(new java.util.HashSet<>(selectedRefs));
             lastBeaconRefs = new java.util.HashSet<>(rewardInfo.getBlocks());
         } catch (Exception e) {
             log.debug("Beacon block reference collection failed, using empty set: {}", e.getMessage());
@@ -1498,8 +1530,9 @@ public class SlotService {
                 // that advanced during this proposal would otherwise make the
                 // payout differ from what every verifier recomputes.
                 Block rewardParent = storedRewardParent(beaconBlock, store);
+                long splitEpoch = rewardVoterEpoch(beaconBlock, store, slotsPerEpoch());
                 List<StakeRecord> splitValidators = rewardParent != null
-                        ? selectionValidators(slot, rewardParent, store, slotsPerEpoch())
+                        ? selectionValidators(splitEpoch, slot, rewardParent, store, slotsPerEpoch())
                         : new java.util.ArrayList<>();
                 for (Transaction rewardTx : epochRewardService.buildEpochRewardTransactions(
                         epochFeePool,

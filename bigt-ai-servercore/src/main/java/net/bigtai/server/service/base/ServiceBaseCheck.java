@@ -970,14 +970,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (!att1.authentic(networkParameters) || !att2.authentic(networkParameters)) {
 				throw new BlockStoreException("SLASHING proof attestations are not authenticated");
 			}
-			boolean doubleVote = net.bigtai.server.service.SlashingService.isDoubleVote(att1, att2);
-			boolean surround = net.bigtai.server.service.SlashingService.isSurroundVote(att1, att2);
-			// H11: a commitment followed by an attestation with no matching
-			// reveal is a complete, signature-proven offence.
-			boolean withholding = net.bigtai.server.service.RandaoService.isWithholding(att1, att2)
-					|| net.bigtai.server.service.RandaoService.isWithholding(att2, att1);
-			if (!doubleVote && !surround && !withholding) {
-				throw new BlockStoreException("SLASHING proof does not form a double, surround or missing-reveal vote");
+			// K1 (2026-12-04 review): strict epoch containment is NOT a safe
+			// slashable pattern here. A validator's source is the justified
+			// checkpoint of its branch, which can REGRESS after an honest reorg
+			// (the signing guard H8 permits the lower source when the target
+			// advances), so an honest vote pair looks like a surround. Until the
+			// source is bound to the target's chain-derived justified checkpoint
+			// (K3/C3), only a same-slot/same-target double vote and a proven
+			// missing reveal are slashable.
+			if (!net.bigtai.server.service.SlashingService.isSlashableAttestationPair(att1, att2)) {
+				throw new BlockStoreException("SLASHING proof does not form a double or missing-reveal vote");
 			}
 			}
 		} catch (BlockStoreException e) {
@@ -2321,19 +2323,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			long __depStart = System.currentTimeMillis();
 			java.util.Set<String> depositorAddresses = new java.util.HashSet<>();
 			java.util.List<net.bigtai.core.StakeRecord> __eligible = null;
-			try {
-				long __chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(__rewardParent,
-						store, networkParameters.getSlotsPerEpoch());
-				__eligible = store.getActiveStakeDepositsOnAncestry(__chainEpoch, __rewardParent.getHash());
-			} catch (Exception e) {
-				__eligible = null;
-			}
+			// H6 (2026-12-04 review): a store read failure must DEFER, not
+			// silently fall back to the genesis seeds or an empty set. Those
+			// fallbacks change the verdict (a reward to a legitimate current
+			// validator is then read as "not a known validator"), so the
+			// exception is allowed to reach the outer catch below.
+			long __chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(__rewardParent,
+					store, networkParameters.getSlotsPerEpoch());
+			__eligible = store.getActiveStakeDepositsOnAncestry(__chainEpoch, __rewardParent.getHash());
 			if (__eligible == null || __eligible.isEmpty()) {
-				try {
-					__eligible = genesisSeedDeposits(store, __rewardParent);
-				} catch (Exception e) {
-					__eligible = new java.util.ArrayList<>();
-				}
+				__eligible = genesisSeedDeposits(store, __rewardParent);
 			}
 			for (net.bigtai.core.StakeRecord v : __eligible) {
 				if (v == null || v.getPubkey() == null || v.isRefundLock()) {
@@ -2362,8 +2361,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					}
 				}
 			}
+		} catch (InvalidTransactionException e) {
+			// A malformed/unauthorized reward output is a deterministic verdict,
+			// not a store error: never turn it into a retry loop.
+			if (throwExceptions)
+				throw e;
+			return SolidityState.getFailState();
 		} catch (Exception e) {
-			// C-5: a DB error while checking recipients says nothing about the
+			// C-5/H6: a DB error while checking recipients says nothing about the
 			// block. Defer and retry; a FailState here is permanent and forks the
 			// node off a block its peers accepted.
 			if (throwExceptions)
@@ -2410,6 +2415,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (ri == null || ri.getBlocks() == null) {
 					throw new InvalidTransactionException(
 							"Epoch reward beacon has no referenced block set to recompute against");
+				}
+				// K2 (2026-12-04 review): the payout is computed over the bounded
+				// deterministic settlement set. A beacon that claims to pay for
+				// more references than the confirmation pass can ever settle
+				// (MAX_PER_CYCLE) is invalid at validation instead of failing
+				// later at confirm, where the F1 accepted-set check would wedge.
+				if (ri.getBlocks().size() > SettlementReferences.MAX_PER_CYCLE) {
+					throw new InvalidTransactionException("Epoch reward beacon references "
+							+ ri.getBlocks().size() + " blocks, above the per-cycle limit of "
+							+ SettlementReferences.MAX_PER_CYCLE);
 				}
 				// Lower bound: the previous reward cutoff. If it cannot be
 				// computed the node is behind — defer, never accept windowless.
@@ -3908,6 +3923,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			Sha256Hash prevRewardHash = rewardInfo.getPrevRewardHash();
 			if (prevRewardHash == null)
 				throw new VerificationException("Missing previous block reference." + prevRewardHash);
+			// K2 (2026-12-04 review): one beacon settles at most MAX_PER_CYCLE
+			// references. Rejecting an oversized set here (a signed, deterministic
+			// rule) prevents the confirmation pass from settling a strict subset
+			// while the reward paid for the whole declared set.
+			if (rewardInfo.getBlocks() != null
+					&& rewardInfo.getBlocks().size() > SettlementReferences.MAX_PER_CYCLE) {
+				throw new VerificationException("Referenced block set exceeds the per-cycle limit of "
+						+ SettlementReferences.MAX_PER_CYCLE);
+			}
 
 			Block prevRewardBlock = store.get(prevRewardHash);
 			if (prevRewardBlock == null)

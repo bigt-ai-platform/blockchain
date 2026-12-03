@@ -36,9 +36,9 @@ class FfgAccountableSafetyTest {
     }
 
     @Test
-    void anUnderivableSourceIsNotSilentlyRejected() {
-        assertTrue(CasperService.sourceEpochMatches(3L, -1L),
-                "a node that cannot place the source must defer, not invent a mismatch");
+    void anUnreadableSourceIsNotCounted() {
+        assertFalse(CasperService.sourceEpochMatches(3L, -1L),
+                "K3/A2: an unreadable source block is not evidence the claim is right");
     }
 
     @Test
@@ -67,6 +67,27 @@ class FfgAccountableSafetyTest {
         // Sources on incompatible branches: genuine equivocation.
         AttestationData other = vote(sibling.getHash(), 3L, 6L);
         assertTrue(slashing.isSurroundProof(earlier, other, store));
+    }
+
+    @Test
+    void aSurroundPairIsNotSlashableButADoubleVoteIs() {
+        byte[] key = new byte[] { 1, 2, 3 };
+        AttestationData earlier = vote(Sha256Hash.of("branch-b".getBytes()), 5L, 5L);
+        earlier.setSlot(1);
+        earlier.setValidatorPubkey(key);
+        AttestationData later = vote(Sha256Hash.of("branch-a".getBytes()), 3L, 6L);
+        later.setSlot(2);
+        later.setValidatorPubkey(key);
+        assertTrue(SlashingService.isSurroundVote(earlier, later), "strict containment holds");
+        assertFalse(SlashingService.isSlashableAttestationPair(earlier, later),
+                "K1: a post-reorg source regression must never be slashable");
+
+        AttestationData sameSlot = vote(Sha256Hash.of("other".getBytes()), 3L, 6L);
+        sameSlot.setSlot(2);
+        sameSlot.setBeaconBlockHash(Sha256Hash.of("other-head".getBytes()));
+        sameSlot.setValidatorPubkey(key);
+        assertTrue(SlashingService.isSlashableAttestationPair(later, sameSlot),
+                "a same-slot double vote is still slashable");
     }
 
     private static AttestationData vote(Sha256Hash sourceCheckpoint, long sourceEpoch, long targetEpoch) {

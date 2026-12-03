@@ -18,10 +18,11 @@ import net.bigtai.params.TestParams;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
- * C1 (2026-12-03 review): GHOST must not walk into a reward-chain child that
- * has not reached solidity. A beacon deferred because its proposer could not be
- * proven used to get a reward row (solid=1) and became the head, so honest
- * proposers then skipped the slot.
+ * C1 (2026-12-03 review) + H1 (2026-12-04 review). The durable "proposer
+ * proven" marker is the reward-chain row, not the solidity flag: a beacon
+ * deferred for an unproven proposer gets no row, while every legitimate
+ * unconfirmed side branch is stored with solid=1 and must stay visible to fork
+ * choice.
  */
 class GhostSolidChildTest {
 
@@ -42,9 +43,9 @@ class GhostSolidChildTest {
     }
 
     @Test
-    void aDeferredChildIsNotTheGhostHead() throws Exception {
+    void anUnconfirmedSideBranchWithARewardRowIsWalked() throws Exception {
         Sha256Hash root = Sha256Hash.of("root".getBytes());
-        Sha256Hash child = Sha256Hash.of("deferred-child".getBytes());
+        Sha256Hash child = Sha256Hash.of("side-branch-child".getBytes());
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getMaxConfirmedReward()).thenReturn(null);
@@ -53,8 +54,22 @@ class GhostSolidChildTest {
         when(store.getRewardChainChildren(child)).thenReturn(List.of());
         when(store.getBlockEvaluationsByhashs(child)).thenReturn(evaluation(child, 1));
 
-        assertEquals(root, ghost().executeGhost(root, store),
-                "C1: an unsolid (solid=1) child must never become the GHOST head");
+        assertEquals(child, ghost().executeGhost(root, store),
+                "H1: solid=1 is normal for an unconfirmed side branch and must not hide it");
+    }
+
+    @Test
+    void aBeaconWithoutARewardRowIsNotAChild() throws Exception {
+        Sha256Hash root = Sha256Hash.of("root".getBytes());
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getMaxConfirmedReward()).thenReturn(null);
+        when(store.getPosState(anyString(), anyString())).thenReturn(null);
+        // An unproven-proposer beacon has no reward row, so the reward-chain
+        // child query returns nothing for it.
+        when(store.getRewardChainChildren(root)).thenReturn(List.of());
+
+        assertEquals(root, ghost().executeGhost(root, store));
     }
 
     @Test

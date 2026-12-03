@@ -451,10 +451,13 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		long t = System.currentTimeMillis();
 		SolidityState solidityState = checkReferencedBlockRequirements(newChainlengthBlock, cutoffHeight, store);
 		if (solidityState.notSuccessState()) {
-			// A missing referenced block OR a missing prerequisite of one is a
-			// retryable dependency, not an invalid winner. This classification is
-			// ORDER-only: L0 keeps its historical reject/retry boundary.
-			if (networkParameters.orderSettlementChain() && isRetryableMissingDependency(solidityState)) {
+			// H7 (2026-12-04 review): a missing referenced block OR a missing
+			// prerequisite of one is retryable on EVERY chain, not only ORDER.
+			// On L0 the old ORDER-only boundary turned a valid-but-not-yet-local
+			// winner into a non-retryable VerificationException, so the fork
+			// choice quarantined it until restart. Only a real Invalid verdict is
+			// non-retryable.
+			if (isRetryableMissingDependency(solidityState)) {
 				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
 						"checkReferencedBlockRequirements is failed: " + solidityState);
 			}

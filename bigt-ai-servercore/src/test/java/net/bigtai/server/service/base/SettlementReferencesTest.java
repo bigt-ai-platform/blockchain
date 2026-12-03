@@ -97,6 +97,36 @@ class SettlementReferencesTest {
                 SettlementReferences.select(new LinkedHashSet<>(List.of(expectedExcluded)), store, BEACON));
     }
 
+    @Test
+    void l0SelectionIsBoundedOldestFirstAndDeterministic() throws Exception {
+        // K2 (2026-12-04 review): the producer must emit the same bounded set
+        // confirmation can settle. L0 ranks by (height, hash), so two nodes that
+        // received the same references in a different order pick the same 40.
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        List<Sha256Hash> all = refs(120);
+        java.util.Map<Sha256Hash, Long> heights = new java.util.HashMap<>();
+        for (int i = 0; i < all.size(); i++) {
+            Sha256Hash h = all.get(i);
+            long height = i / 2L;
+            heights.put(h, height);
+            when(store.getBlockEvaluationsByhashs(h)).thenReturn(
+                    BlockEvaluation.build(h, height, 1, 0, 0, 0, false));
+        }
+        List<Sha256Hash> forward = SettlementReferences.selectOldest(new LinkedHashSet<>(all), store);
+        List<Sha256Hash> reversed = new ArrayList<>(all);
+        Collections.reverse(reversed);
+        List<Sha256Hash> backward = SettlementReferences.selectOldest(new LinkedHashSet<>(reversed), store);
+
+        assertEquals(SettlementReferences.MAX_PER_CYCLE, forward.size());
+        assertEquals(forward, backward);
+
+        List<Sha256Hash> expected = new ArrayList<>(all);
+        expected.sort(Comparator.comparingLong((Sha256Hash h) -> heights.get(h)).thenComparing(BY_HASH));
+        assertEquals(new ArrayList<>(expected.subList(0, 40)), forward,
+                "the oldest 40 by (height, hash) are selected");
+        assertFalse(forward.contains(all.get(119)), "the newest reference waits for the next cycle");
+    }
+
     private Block orderFundedBy(Sha256Hash dep, TestParams params) {
         return orderFundedBy(dep, params, 0);
     }

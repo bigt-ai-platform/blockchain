@@ -314,13 +314,11 @@ public class DispatcherController extends BaseDispatcherController {
 						net.bigtai.response.ErrorResponse.create(403), watch, reqCmdName);
 				return true;
 			}
-			boolean doubleVote = net.bigtai.server.service.SlashingService.isDoubleVote(att1, att2);
-			boolean surround = slashingService.isSurroundProof(att1, att2, store);
-			// H11: a commitment followed by an attestation with no matching
-			// reveal is a complete, signature-proven offence.
-			boolean withholding = net.bigtai.server.service.RandaoService.isWithholding(att1, att2)
-					|| net.bigtai.server.service.RandaoService.isWithholding(att2, att1);
-			if (!doubleVote && !surround && !withholding) {
+			// K1 (2026-12-04 review): the endpoint must accept exactly what block
+			// validation accepts. Surround is disabled until the vote source is
+			// bound to the target's chain-derived justified checkpoint (K3/C3);
+			// a post-reorg source regression is not an offence.
+			if (!net.bigtai.server.service.SlashingService.isSlashableAttestationPair(att1, att2)) {
 				this.outPrintJSONString(httpServletResponse,
 						net.bigtai.response.ErrorResponse.create(400), watch, reqCmdName);
 				return true;

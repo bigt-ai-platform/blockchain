@@ -325,6 +325,24 @@ public class SlashingService {
     }
 
     /**
+     * K1 (2026-12-04 review): the only attestation pairs this chain can safely
+     * slash. Strict epoch containment (surround) is deliberately excluded: an
+     * honest validator whose justified checkpoint regressed after a reorg signs
+     * exactly that pattern (the H8 signing guard permits it), so accepting a
+     * surround proof would let anyone slash an honest validator. Surround can
+     * return once the vote's source is bound to the target's chain-derived
+     * justified checkpoint (K3/C3).
+     */
+    public static boolean isSlashableAttestationPair(AttestationData a, AttestationData b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        return isDoubleVote(a, b)
+                || RandaoService.isWithholding(a, b)
+                || RandaoService.isWithholding(b, a);
+    }
+
+    /**
      * C-2 (2026-12-04 review): the store-aware surround test. Strict epoch
      * containment alone is NOT enough on this chain: an honest validator's
      * source is the justified checkpoint of its branch, which can REGRESS

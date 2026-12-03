@@ -818,13 +818,10 @@ public abstract class ServiceBase {
 	 *  that legacy solidifyWaiting would hand to solidifyBlock. */
 	private SolidityState evaluateSolidityForParallel(Block block, BlockStoreInterface s)
 			throws BlockStoreException {
-		BlockEvaluation eval = s.getBlockEvaluationsByhashs(block.getHash());
-		if (eval != null && eval.getSolid() >= 0
-				&& cacheBlockService.isTxValidated(block.getHash())
-				&& s.get(block.getPrevBlockHash()) != null
-				&& s.get(block.getPrevBranchBlockHash()) != null) {
-			return SolidityState.getSuccessState();
-		}
+		// M1 (2026-12-04 review): never short-circuit on this node's
+		// isTxValidated flag. The flag survives a reorg reset, so a block whose
+		// inputs moved to another branch could be declared Success without a
+		// real check. Always re-run checkSolidity.
 		SolidityState st = new ServiceBaseCheck(serverConfiguration, networkParameters,
 				cacheBlockService, jsonmapper).checkSolidity(block, false, s, false);
 		if (SolidityState.State.MissingPredecessor.equals(st.getState())
