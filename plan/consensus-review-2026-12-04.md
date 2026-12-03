@@ -14,7 +14,7 @@ end.
 | Phase | Scope | State |
 |---|---|---|
 | A | Node-local fixes, no verdict change | **A1–A8 landed** |
-| B | Decisions computed only from chain data | **B1/R1, B2/R2, B3/R3, B5/F2 landed**; B4, B6–B11 pending |
+| B | Decisions computed only from chain data | **B1/R1, B2/R2, B3/R3, B5/F2, B6–B8/F6/F7/C-9 landed**; B4, B9–B11 pending |
 | C | Genesis-bound rule changes | **Not started** (decisions fixed below) |
 | D | Real-mesh drills | Pending |
 
@@ -52,6 +52,7 @@ Every landed item has a regression test that fails on the 12-03 tip
 | B2 / R2 | Fork-choice denominator is the branch's active set at the common position, counting only non-zero-weight keys; a read failure returns "unknown" instead of the local count; zero-weight votes count for neither side. | `fc8a46b61` | `ForkChoiceDenominatorDeterminismTest` |
 | B3 / R3 | A competing branch is adopted only when the forward decision says yes and the reverse says no; a cycle is broken by deterministic hash order. Parent extensions are unchanged. | `f25cafbba` | `ConnectPathGhostOscillationTest` |
 | B5 / F2 | Slashing-refund release epoch is a pure function of the container's chain position; an unknown position defers instead of locking to `MAX_VALUE`. | `7e5f890d9` | `SlashingRefundReleaseEpochTest` (the two-store DB variant remains) |
+| B6–B8 / F6, F7, C-9 | Leak-deleted bonds leave a durable burn entry (`pubkey|amount|position`), cleared on revert. Historical bond weight sums live bonds confirmed at/before the anchor plus bonds burned after it; the slashing penalty numerator uses that weight (genesis seed amount is the only fallback). | `353b6d3f8` | `LeakBondHistoricalWeightTest` |
 
 ## Pending — Phase B (chain-only decisions)
 
@@ -73,9 +74,9 @@ it.
 | ID | Work | Test |
 |---|---|---|
 | B0 | Branch-keyed ledger read path + determinism harness | (covered by B1–B11) |
-| B1 / R1 | Election candidates from STAKE blocks on the ancestry | `SideBranchStakeElectionTest` |
-| B2 / R2 | Fork-choice denominator by weight; error → retryable, no local fallback | `ForkChoiceDenominatorDeterminismTest` |
-| B3 / R3 | Connect path uses the same symmetric decision (and hash tie-break) as reconcile | `ConnectPathGhostOscillationIT` |
+
+
+
 | B4 / R6, C-8 | Equivocation markers scoped to the branch; fork choice does not drop gossip-marked validators | `ShouldAdoptBranchEquivocationDeterminismTest`, `ChainEquivocatorBranchScopeTest` (extend) |
 | B5 / F2 | **Landed** (see above) | — |
 | B6 / F6 | Slashing penalty numerator from chain state | `SlashPenaltyTwoStoreDbTest` |
