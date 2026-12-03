@@ -2212,15 +2212,33 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 		}
 
-		// Every reward output must pay a KNOWN depositor's address (past or
-		// present), so a malicious proposer cannot mint to arbitrary addresses.
-		// Using the full deposit set avoids false rejection when validators join
-		// or leave between reward computation and validation.
+		// Every reward output must pay a validator that is part of THIS beacon's
+		// chain, so a malicious proposer cannot mint to arbitrary addresses.
+		// H5 (2026-12-03 review): the eligible set is read from the beacon's own
+		// reward ancestry, never from this node's mutable stake table. A
+		// competing branch's STAKE may be absent from (or unconfirmed in) the
+		// local table; using it made that branch's reward beacon Fail here only,
+		// turning a partition into a permanent one.
 		try {
 			long __depStart = System.currentTimeMillis();
 			java.util.Set<String> depositorAddresses = new java.util.HashSet<>();
-			for (net.bigtai.core.StakeRecord v : store.getAllStakeDeposits()) {
-				if (v.isRefundLock()) {
+			java.util.List<net.bigtai.core.StakeRecord> __eligible = null;
+			try {
+				long __chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(__rewardParent,
+						store, networkParameters.getSlotsPerEpoch());
+				__eligible = store.getActiveStakeDepositsOnAncestry(__chainEpoch, __rewardParent.getHash());
+			} catch (Exception e) {
+				__eligible = null;
+			}
+			if (__eligible == null || __eligible.isEmpty()) {
+				try {
+					__eligible = genesisSeedDeposits(store, __rewardParent);
+				} catch (Exception e) {
+					__eligible = new java.util.ArrayList<>();
+				}
+			}
+			for (net.bigtai.core.StakeRecord v : __eligible) {
+				if (v == null || v.getPubkey() == null || v.isRefundLock()) {
 					continue; // a refund lock is not a depositor
 				}
 				depositorAddresses.add(net.bigtai.core.Address
@@ -2246,10 +2264,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					}
 				}
 			}
-		} catch (BlockStoreException e) {
+		} catch (Exception e) {
 			// A DB error while checking recipients is fail-closed: reject.
 			if (throwExceptions)
-				throw e;
+				throw new BlockStoreException("Epoch reward recipient check failed", e);
 			return SolidityState.getFailState();
 		}
 
@@ -2366,8 +2384,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						if (referenced == null) {
 							return SolidityState.fromReferenced(h, true);
 						}
+						// H9 (2026-12-03 review): do NOT require the referenced
+						// block to be confirmed already — THIS beacon is what
+						// confirms it. The old check waited on the very blocks
+						// the epoch-start beacon was meant to confirm, so such a
+						// beacon could defer forever. A missing evaluation row is
+						// still a missing dependency.
 						net.bigtai.core.BlockEvaluation be = store.getBlockEvaluationsByhashs(h);
-						if (be == null || !be.isConfirmed()) {
+						if (be == null) {
 							return SolidityState.fromReferenced(h, true);
 						}
 						if (prevRewarded.contains(h)) {
