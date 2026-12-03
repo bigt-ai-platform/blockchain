@@ -1556,12 +1556,23 @@ public class SyncBlockService {
 		// block is actually present in our store (so it is provably a
 		// conflicting-finality branch, not merely a node ahead of us).
 		boolean knownLocally;
+		Block remoteFinalizedBlock = null;
 		try {
-			knownLocally = blockService.getBlock(remoteFinalized, store) != null;
+			remoteFinalizedBlock = blockService.getBlock(remoteFinalized, store);
+			knownLocally = remoteFinalizedBlock != null;
 		} catch (Exception e) {
 			knownLocally = false;
 		}
 		if (!knownLocally) {
+			return false;
+		}
+		// M4 (2026-12-03 review): a finalized checkpoint is a REWARD-chain block
+		// (a beacon, or genesis). A peer naming an arbitrary DAG block must not
+		// drive the comparison.
+		if (remoteFinalizedBlock.getBlockType() != BlockType.BLOCKTYPE_BEACON
+				&& remoteFinalizedBlock.getBlockType() != BlockType.BLOCKTYPE_INITIAL) {
+			log.info("Skip finality comparison from {}: {} is not a beacon (type {})", server,
+					remoteFinalized, remoteFinalizedBlock.getBlockType());
 			return false;
 		}
 		// Same-branch reconciliation: when the remote's finalized checkpoint is
@@ -1580,20 +1591,12 @@ public class SyncBlockService {
 		} catch (Exception e) {
 			log.debug("finality ancestry walk failed for {}: {}", server, e.getMessage());
 		}
-		// True SIBLING fork: both finalized checkpoints are known locally and
-		// neither lies on the other's branch. Skipping sync forever (the old
-		// behaviour) strands a node that ends up on a minority fork: it can
-		// neither pull the majority chain nor reorg onto it (connectRewardBlock
-		// refuses chains that do not descend from OUR finalized checkpoint).
-		// Observed live on the 3-node prod mesh: one validator confirmed a
-		// private branch for 60+ chainlengths while the other two agreed.
-		// Heal instead: when the remote head is meaningfully LONGER than ours,
-		// the remote branch carries the majority weight — revert our local
-		// checkpoints above the common ancestor so the finality/justified
-		// reorg guards accept the majority chain, then let sync proceed.
-		if (tryReconcileSiblingFork(server, remoteFinalized, finalized, remote, store)) {
-			return false;
-		}
+		// M4 (2026-12-03 review): NEVER invalidate a local finalized checkpoint
+		// on a peer's chainlength claim. A remote can lie about its head; the
+		// old "heal the sibling fork" path rewound our checkpoints above the
+		// common ancestor purely because the peer said it was longer. Finality
+		// is one-way: a true sibling conflict is resolved operationally, not by
+		// trusting the peer.
 		log.info("Skip sync from {}: remote finalized {} conflicts with local finalized {}",
 				server, remoteFinalized, finalized.getBlockHash());
 		return true;
@@ -1673,7 +1676,7 @@ public class SyncBlockService {
 			if (blk == null) {
 				break;
 			}
-			cur = blk.getPrevBlockHash();
+			cur = rewardParent(blk, store);
 		}
 		cur = b;
 		for (int i = 0; i < FINALITY_ANCESTRY_WALK_LIMIT && cur != null; i++) {
@@ -1684,17 +1687,41 @@ public class SyncBlockService {
 			if (blk == null) {
 				return null;
 			}
-			cur = blk.getPrevBlockHash();
+			cur = rewardParent(blk, store);
 		}
 		return null;
 	}
 
+	/**
+	 * M4 (2026-12-03 review): follow the REWARD chain ({@code RewardInfo.prev
+	 * reward hash}), not the DAG trunk link. The old walk mixed the two graphs
+	 * and could reach a block that is not a reward ancestor at all.
+	 */
+	private Sha256Hash rewardParent(Block block, BlockStoreInterface store) {
+		if (block == null) {
+			return null;
+		}
+		if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+			return null;
+		}
+		try {
+			net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+					.parseChecked(block.getTransactions().get(0).getData());
+			if (ri != null && ri.getPrevRewardHash() != null) {
+				return ri.getPrevRewardHash();
+			}
+		} catch (Exception e) {
+			// fall through to the DAG link for non-reward blocks
+		}
+		return block.getPrevBlockHash();
+	}
+
 	/** Max reward-chain steps to prove a finalized checkpoint is on our branch. */
-	private static final int FINALITY_ANCESTRY_WALK_LIMIT = 100000;
+	private static final int FINALITY_ANCESTRY_WALK_LIMIT = 8192;
 
 	/**
 	 * True when {@code a} is an ancestor-or-self of {@code b} on the reward
-	 * chain (walking {@code b}'s prev-block links reaches {@code a}).
+	 * chain (walking {@code b}'s reward-parent links reaches {@code a}).
 	 */
 	private boolean isRewardAncestor(Sha256Hash a, Sha256Hash b, BlockStoreInterface store) throws Exception {
 		Sha256Hash cur = b;
@@ -1706,10 +1733,10 @@ public class SyncBlockService {
 				return true;
 			}
 			Block next = blockService.getBlock(cur, store);
-			if (next == null || next.getPrevBlockHash() == null) {
+			if (next == null) {
 				return false;
 			}
-			cur = next.getPrevBlockHash();
+			cur = rewardParent(next, store);
 		}
 		return false;
 	}
