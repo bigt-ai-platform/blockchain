@@ -1562,7 +1562,43 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				blocksToRemoveBlocks.add(bw);
 			}
 		}
+		// C-10 (2026-12-04 review): a checkpoint cached once must not pin a
+		// now-reverted boundary hash. Capture each unconfirmed beacon's CHAIN
+		// epoch BEFORE the unwind clears its reward row, then invalidate after.
+		// The wall-clock slot is a different axis (~10^5× larger), so using it
+		// invalidated nothing and left stale checkpoints cached.
+		net.bigtai.server.service.CasperService casper =
+				casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null;
+		java.util.Set<Long> checkpointEpochsToInvalidate = new java.util.HashSet<>();
+		if (casper != null) {
+			long slotsPerEpoch = Math.max(1L, networkParameters.getSlotsPerEpoch());
+			for (BlockWrap bw : blocksToRemoveBlocks) {
+				Block blk = bw.getBlock();
+				if (blk.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+					continue;
+				}
+				long chainlength = store.getRewardChainLength(blk.getHash());
+				if (chainlength < 0) {
+					net.bigtai.core.RewardInfo own = getRewardInfo(blk);
+					chainlength = own != null ? own.getChainlength() : -1L;
+				}
+				if (chainlength >= 0) {
+					checkpointEpochsToInvalidate.add(net.bigtai.server.service.StakeService
+							.chainEpochOfChainlength(chainlength, slotsPerEpoch));
+				}
+			}
+		}
 		unconfirmBlocksSorted(store, blocksToRemoveBlocks, new HashSet<>());
+		if (casper != null) {
+			for (long epoch : checkpointEpochsToInvalidate) {
+				try {
+					casper.invalidateCheckpointsFrom(epoch, store);
+				} catch (Exception e) {
+					logger.warn("Failed to invalidate checkpoints from epoch {} after unconfirm: {}",
+							epoch, e.getMessage());
+				}
+			}
+		}
 		deleteValidatorSnapshots(blocksToRemoveBlocks, store);
 		// C1b: revert exactly the transitions confirmation applied on this
 		// branch, in reverse chainlength order. Without this the live unwind path

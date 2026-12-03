@@ -1096,6 +1096,19 @@ public class StakeService {
     }
 
     /**
+     * C-10 (2026-12-04 review): the chain epoch of a reward-chain position.
+     * Checkpoints are keyed this way; a beacon's wall-clock slot divided by
+     * slotsPerEpoch is a different, far larger axis and must never be used to
+     * invalidate checkpoints.
+     */
+    public static long chainEpochOfChainlength(long chainlength, long slotsPerEpoch) {
+        if (chainlength < 0 || slotsPerEpoch <= 0) {
+            return 0L;
+        }
+        return chainlength / slotsPerEpoch;
+    }
+
+    /**
      * The chain epoch a block is evaluated at: {@link #chainPositionOf} divided
      * by the epoch length. A block with no determinable position is epoch
      * {@code 0} — deterministic, because the position is a function of the

@@ -2405,6 +2405,18 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	}
 
 	/**
+	 * C-10: the CHAIN epoch of a beacon being unconfirmed, used to invalidate
+	 * cached checkpoints. Checkpoints are keyed by reward position /
+	 * slotsPerEpoch; the beacon's wall-clock slot is a different (and ~10^5×
+	 * larger) axis, so subtracting from it invalidated nothing.
+	 */
+	static long checkpointEpochOfUnconfirmedBeacon(Block beacon, BlockStoreInterface store,
+			long slotsPerEpoch) {
+		long position = net.bigtai.server.service.StakeService.chainPositionOf(beacon, store);
+		return net.bigtai.server.service.StakeService.chainEpochOfChainlength(position, slotsPerEpoch);
+	}
+
+	/**
 	 * @deprecated UNREACHABLE in production — see
 	 *             {@link #updateUnConfirmedDo}. The live unwind is
 	 *             {@code ServiceVerifyReward.unconfirmBlocks}.
@@ -2475,11 +2487,16 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			for (BlockWrap b : blocksToUnconfirm) {
 				Block blk = b.getBlock();
 				if (blk.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-					net.bigtai.core.SlotData sd = slotDataOf(blk);
-					if (sd != null) {
-						casper.invalidateCheckpointsFrom(networkParameters.getEpochForSlot(sd.getSlot()),
-								blockStore);
-					}
+					// C-10 (2026-12-04 review): checkpoints are keyed by the
+					// CHAIN epoch (reward position / slotsPerEpoch), not by the
+					// wall-clock slot epoch. Using getEpochForSlot() invalidated
+					// "from epoch ~3.1M" on a chain whose checkpoints sit at
+					// epoch ~4 — a no-op, leaving a reorged checkpoint cached
+					// forever.
+					casper.invalidateCheckpointsFrom(
+							checkpointEpochOfUnconfirmedBeacon(blk, blockStore,
+									networkParameters.getSlotsPerEpoch()),
+							blockStore);
 				}
 			}
 		}
