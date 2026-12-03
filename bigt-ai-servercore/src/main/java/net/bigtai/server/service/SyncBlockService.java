@@ -574,6 +574,12 @@ public class SyncBlockService {
 		final int MAX_PAGES = 500;
 		long pageFrom = Math.max(0, cutoffHeight);
 		for (int page = 0; page < MAX_PAGES; page++) {
+			// R4: keep the chain-lock lease fresh across a long bulk repair.
+			try {
+				BlockStoreService.renewChainLock(store, BlockStoreService.CHAIN_LOCK_ID);
+			} catch (Exception e) {
+				log.debug("chain lock renewal failed: {}", e.getMessage());
+			}
 			HashMap<String, String> requestParam = new HashMap<String, String>();
 			requestParam.put("cutoffHeight", pageFrom + "");
 			requestParam.put("maxHeight", String.valueOf(Long.MAX_VALUE));
@@ -1923,6 +1929,17 @@ public class SyncBlockService {
 
 				}
 				touchSyncProgress();
+				// R4: a cold initial sync can hold this lock for hours. Renew
+				// the lease each page so a second driver cannot take it while
+				// this one is still connecting.
+				try {
+					if (!BlockStoreService.renewChainLock(store, BlockStoreService.CHAIN_LOCK_ID)) {
+						log.warn("chain lock lease lost during init sync; stopping this pass");
+						return;
+					}
+				} catch (Exception e) {
+					log.debug("chain lock renewal failed: {}", e.getMessage());
+				}
 				log.info(" synced page {} of {} from {} ({} s)", i, last, server,
 						watch.elapsed(TimeUnit.SECONDS));
 				// checkPointDatabase(i);

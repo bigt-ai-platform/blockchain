@@ -44,6 +44,19 @@ class ChainLockReleaseTest {
             rows.remove((String) invocation.getArgument(0));
             return null;
         }).when(store).deleteLockobject(anyString());
+        // R4: stale takeover is a compare-and-swap on the row's token.
+        when(store.updateLockobject(anyString(), org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyLong())).thenAnswer(invocation -> {
+                    String id = invocation.getArgument(0);
+                    long expected = invocation.getArgument(1);
+                    long updated = invocation.getArgument(2);
+                    LockObject row = rows.get(id);
+                    if (row == null || row.getLocktime() == null || row.getLocktime() != expected) {
+                        return false;
+                    }
+                    rows.put(id, new LockObject(id, updated));
+                    return true;
+                });
         return store;
     }
 
@@ -86,8 +99,8 @@ class ChainLockReleaseTest {
         BlockStoreService.runWithChainLock(store, "chain", 1_000_000L, () -> ran.set(true));
 
         assertTrue(ran.get(), "a stale lock is replaced by this driver");
-        // Once to replace the stale row, once in the finally to release our own.
-        verify(store, org.mockito.Mockito.times(2)).deleteLockobject("chain");
+        // The takeover is a CAS now; the only delete is the finally release.
+        verify(store, org.mockito.Mockito.times(1)).deleteLockobject("chain");
         assertFalse(rows.containsKey("chain"), "the replaced lock is released");
     }
 }

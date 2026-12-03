@@ -640,6 +640,18 @@ public interface BlockStoreInterface {
 
 	void insertLockobject(LockObject lockobject) throws BlockStoreException;
 
+	/**
+	 * R4 (2026-12-04 review): compare-and-swap a lock row's timestamp. Returns
+	 * true only when the row still held {@code expectedTime} and this call
+	 * wrote {@code updatedTime}. Stores without row-level CAS throw
+	 * {@link UnsupportedOperationException}; callers fall back to the legacy
+	 * read/delete/insert path (test fakes).
+	 */
+	default boolean updateLockobject(String lockobjectid, long expectedTime, long updatedTime)
+			throws BlockStoreException {
+		throw new UnsupportedOperationException("compare-and-swap lock update not supported");
+	}
+
 	void batchAddAvgPrice() throws Exception;
 
 	void saveAvgPrice(AVGMatchResult matchResult) throws BlockStoreException;

@@ -2489,6 +2489,20 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public boolean updateLockobject(String lockobjectid, long expectedTime, long updatedTime)
+			throws BlockStoreException {
+		try (PreparedStatement preparedStatement = getConnection()
+				.prepareStatement(" update lockobject set locktime = ? where lockobjectid = ? and locktime = ? ")) {
+			preparedStatement.setLong(1, updatedTime);
+			preparedStatement.setString(2, lockobjectid);
+			preparedStatement.setLong(3, expectedTime);
+			return preparedStatement.executeUpdate() == 1;
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public void deleteLockobject(String lockobjectid) throws BlockStoreException {
 		try (PreparedStatement preparedStatement = getConnection()
 				.prepareStatement(" delete from lockobject  where lockobjectid = ?")) {
