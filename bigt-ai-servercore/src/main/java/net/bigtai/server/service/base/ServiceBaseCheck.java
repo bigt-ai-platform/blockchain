@@ -823,10 +823,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			byte[] pubkey = net.bigtai.core.Utils.HEX.decode(pubkeyHex);
 			PQKey signer = PQKey.fromPublicOnly(pubkey);
-			java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(pubkey.length + 8);
-			buf.put(pubkey);
-			buf.putLong(nonce);
-			Sha256Hash msg = Sha256Hash.of(buf.array());
+			Sha256Hash msg = Sha256Hash.of(
+					net.bigtai.server.service.StakeService.buildExitMessage(pubkey, nonce, networkParameters));
 			if (!PQScriptUtils.verifyPQ(signer.getPublicKeyBytes(), signature, msg)) {
 				throw new BlockStoreException("EXIT request signature is invalid");
 			}

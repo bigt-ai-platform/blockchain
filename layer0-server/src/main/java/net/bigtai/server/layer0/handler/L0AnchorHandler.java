@@ -41,7 +41,9 @@ public class L0AnchorHandler implements BlockTypeHandler {
     @Override
     public SolidityState checkFull(SolidityContext ctx) {
         try {
-            validateCrosstangle(ctx.block(), ctx.store());
+            long slotsPerEpoch = ctx.base() != null && ctx.base().getNetworkParameters() != null
+                    ? ctx.base().getNetworkParameters().getSlotsPerEpoch() : 0L;
+            validateCrosstangle(ctx.block(), ctx.store(), slotsPerEpoch);
             return SolidityState.getSuccessState();
         } catch (Exception e) {
             logger.warn("CROSSTANGLE validation failed for {}: {}", ctx.blockHash(), e.getMessage());
@@ -74,7 +76,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
      *     {@link AnchorService#validateAnchor} (signature, SPV proof, burn).</li>
      * </ul>
      */
-    private void validateCrosstangle(Block block, BlockStoreInterface store) throws Exception {
+    private void validateCrosstangle(Block block, BlockStoreInterface store, long slotsPerEpoch) throws Exception {
         for (Transaction tx : block.getTransactions()) {
             Map<String, Coin> valueIn = new HashMap<>();
             Map<String, Coin> valueOut = new HashMap<>();
@@ -92,10 +94,15 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 in.getScriptSig().correctlySpends(tx, j, prevOut.getScript(), Script.ALL_VERIFY_FLAGS);
                 // Bonded stake outputs are locked until a withdrawal mechanism
                 // exists; a cross-chain message must not be able to move them.
+                // F8 (2026-12-04 review): the lock is a function of the block's
+                // POSITION (the bond's release marker), not this node's live
+                // stake row — a lagging node must reach the same verdict.
                 if (in.getOutpoint().getIndex() == 0) {
-                    StakeRecord bonded = store.getStakeDepositByOutput(
-                            in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash());
-                    if (bonded != null) {
+                    long spendEpoch = net.bigtai.server.service.StakeService.evaluationEpoch(block,
+                            store, slotsPerEpoch);
+                    if (net.bigtai.server.service.StakeService.isGuardedBondOutputAtPosition(
+                            in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
+                            in.getOutpoint().getIndex(), store, slotsPerEpoch, spendEpoch)) {
                         throw new BlockStoreException(
                                 "CROSSTANGLE cannot spend a bonded stake output: " + in.getOutpoint());
                     }

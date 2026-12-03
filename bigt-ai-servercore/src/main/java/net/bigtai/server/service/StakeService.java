@@ -1256,17 +1256,9 @@ public class StakeService {
      * or genesis.
      */
     public static long chainPositionOf(Block block, BlockStoreInterface store) {
-        if (block == null) {
-            return -1L;
-        }
-        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-            return evaluationChainlength(block, store);
-        }
-        long fromPrev = parentRewardChainlength(block.getPrevBlockHash(), store);
-        if (fromPrev >= 0) {
-            return fromPrev;
-        }
-        return parentRewardChainlength(block.getPrevBranchBlockHash(), store);
+        // Both cases are handled by evaluationChainlength: a beacon reads its
+        // own reward parent, any other container reads its DAG parent.
+        return evaluationChainlength(block, store);
     }
 
     private static long parentRewardChainlength(Sha256Hash parentHash, BlockStoreInterface store) {
@@ -1482,6 +1474,22 @@ public class StakeService {
 
     /** The chainlength a block is evaluated against: its parent's reward chainlength. */
     public static long evaluationChainlength(Block block, BlockStoreInterface store) {
+        if (block == null) {
+            return -1L;
+        }
+        // F3 (2026-12-04 review): only a BEACON carries RewardInfo in tx 0.
+        // Parsing tx 0 of an EXIT/STAKE/SLASHING container threw, returned -1,
+        // and callers fell back to epoch 0 — every validator that joined after
+        // epoch 0 was permanently exit-ineligible and the slashed-at check was
+        // skipped. For any other block the position is its parent's reward
+        // chainlength (deterministic from the block's own ancestry).
+        if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+            long fromPrev = parentRewardChainlength(block.getPrevBlockHash(), store);
+            if (fromPrev >= 0) {
+                return fromPrev;
+            }
+            return parentRewardChainlength(block.getPrevBranchBlockHash(), store);
+        }
         try {
             Sha256Hash prev = new net.bigtai.core.RewardInfo()
                     .parseChecked(block.getTransactions().get(0).getData()).getPrevRewardHash();
@@ -3494,7 +3502,7 @@ public class StakeService {
         TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
         long nonce = maxConfirmedReward != null ? maxConfirmedReward.getChainLength() : 0;
         PQKey signer = PQKey.fromPublicOnly(pubkey);
-        Sha256Hash msg = Sha256Hash.of(buildExitMessage(pubkey, nonce));
+        Sha256Hash msg = Sha256Hash.of(buildExitMessage(pubkey, nonce, networkParameters));
         if (!PQScriptUtils.verifyPQ(signer.getPublicKeyBytes(), signature, msg)) {
             throw new IllegalArgumentException("Exit request signature is invalid");
         }
@@ -3523,11 +3531,29 @@ public class StakeService {
         log.info("Exit block proposed for pubkey={}: {}", Utils.HEX.encode(pubkey), b.getHashAsString());
     }
 
-    public static byte[] buildExitMessage(byte[] pubkey, long nonce) {
-        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(pubkey.length + 8);
+    /**
+     * F4 (2026-12-04 review): the exit pre-image is DOMAIN-SEPARATED and
+     * chain-bound. Without this a signed exit could be replayed on another
+     * chain (L0 ↔ ORDER) that happens to use the same validator key.
+     */
+    public static byte[] buildExitMessage(byte[] pubkey, long nonce, NetworkParameters params) {
+        byte[] domain = "bigtai/exit/v1".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String chain = params != null && params.getChainId() != null ? params.getChainId() : "L0";
+        byte[] chainBytes = chain.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(
+                domain.length + 4 + chainBytes.length + pubkey.length + 8);
+        buf.put(domain);
+        buf.putInt(chainBytes.length);
+        buf.put(chainBytes);
         buf.put(pubkey);
         buf.putLong(nonce);
         return buf.array();
+    }
+
+    /** @deprecated chain-unbound; always pass the chain's parameters. */
+    @Deprecated
+    public static byte[] buildExitMessage(byte[] pubkey, long nonce) {
+        return buildExitMessage(pubkey, nonce, null);
     }
 
     /**
