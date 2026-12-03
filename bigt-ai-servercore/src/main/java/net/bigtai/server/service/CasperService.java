@@ -29,6 +29,7 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.utils.Json;
 
@@ -2697,9 +2698,19 @@ public class CasperService {
             // delay than its peers, and applied_epoch_ froze that divergence.
             // Evaluate finality from the CONFIRMING BEACON'S ancestry instead:
             // every node that confirms the same beacon derives the same delay.
-            Map<String, AttestationData> included = includedAttestationsFrom(
-                    boundaryBeacon.getHash(), store, slotsPerEpoch);
-            LeakFinality finality = leakFinality(epoch, boundaryBeacon, included, store);
+            Map<String, AttestationData> included = null;
+            try {
+                included = includedAttestationsFrom(
+                        boundaryBeacon.getHash(), store, slotsPerEpoch);
+            } catch (TransientCheckException e) {
+                // C-5: a hole in the boundary ancestry is missing chain data.
+                // Treated exactly like "finality is not a chain fact yet" below:
+                // defer, never apply a partial reduction.
+                log.debug("Inactivity leak epoch {} deferred: inclusion walk unavailable ({})",
+                        epoch, e.getMessage());
+            }
+            LeakFinality finality = included == null ? null
+                    : leakFinality(epoch, boundaryBeacon, included, store);
             if (finality == null) {
                 // Finality is not yet a chain fact at this beacon (a boundary we
                 // cannot derive, or a store that has not replayed far enough).
@@ -3307,7 +3318,17 @@ public class CasperService {
             while (cursor != null && visited.add(cursor) && count < limit) {
                 count++;
                 Block b = store.get(cursor);
-                if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                if (b == null) {
+                    // C-5: same rule as collectIncludedAttestations — a hole in
+                    // the CONFIRMED ancestry is missing chain data, not the
+                    // window's end.
+                    if (store.isBlockPruned(cursor) || !store.getRewardConfirmed(cursor)) {
+                        break;
+                    }
+                    throw new TransientCheckException(
+                            "anchored-attestation walk is missing confirmed block " + cursor);
+                }
+                if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     break;
                 }
                 for (AttestationData att : embeddedAttestationsOf(b)) {
@@ -3322,8 +3343,10 @@ public class CasperService {
                         .parseChecked(b.getTransactions().get(0).getData());
                 cursor = ri.getPrevRewardHash();
             }
+        } catch (TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("Failed to collect anchored attestations from {}", tipHash, e);
+            throw new TransientCheckException("anchored-attestation walk failed from " + tipHash, e);
         }
         return latest;
     }
@@ -4149,7 +4172,17 @@ public class CasperService {
         // finalization rules read the same confirmed tip, so the 320-slot walk
         // must not repeat per vote sum (memoized per tip — see
         // {@link #includedAttestations}).
-        Map<String, AttestationData> included = includedAttestations(store, networkParameters.getSlotsPerEpoch());
+        Map<String, AttestationData> included;
+        try {
+            included = includedAttestations(store, networkParameters.getSlotsPerEpoch());
+        } catch (TransientCheckException e) {
+            // C-5: the chain view for this evaluation is not derivable yet.
+            // Defer; the next confirmed beacon re-evaluates. Do not finalize
+            // from a partial set.
+            log.debug("Finality for epoch {} deferred: inclusion set unavailable ({})",
+                    epoch, e.getMessage());
+            return;
+        }
         // M1: persist the CHAIN-VISIBLE equivocators of this ancestry view. Only
         // this evidence may exclude stake from a consensus count; the marker is
         // durable so a restart beyond the lookback keeps the exclusion without
@@ -4387,7 +4420,9 @@ public class CasperService {
             TXReward t = store.getMaxConfirmedReward();
             tip = t != null ? t.getBlockHash() : null;
         } catch (Exception e) {
-            return collectIncludedAttestations(store, slotsPerEpoch);
+            // C-5: the confirmed tip could not be read; do not fall back to a
+            // second walk that would report a different (partial) failure mode.
+            throw new TransientCheckException("confirmed tip read failed", e);
         }
         if (tip == null) {
             return new HashMap<>();
@@ -4427,7 +4462,22 @@ public class CasperService {
                     && count < ATTESTATION_LOOKBACK_EPOCHS * slotsPerEpoch) {
                 count++;
                 Block b = store.get(cursor);
-                if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                if (b == null) {
+                    // C-5/R5/R8: a missing row in the MIDDLE of the walk is not
+                    // the end of the window — it is chain data this node has not
+                    // replayed yet. A pruned boundary, or a hash that is not
+                    // confirmed on this node at all (we have walked past the
+                    // confirmed ancestry), is a legitimate stop; a hole in the
+                    // CONFIRMED ancestry must not be treated as "no more
+                    // attestations", because the partial set would then be
+                    // cached and used for finality and the reward split.
+                    if (store.isBlockPruned(cursor) || !store.getRewardConfirmed(cursor)) {
+                        break;
+                    }
+                    throw new TransientCheckException(
+                            "included-attestation walk is missing confirmed block " + cursor);
+                }
+                if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     break;
                 }
                 for (AttestationData att : embeddedAttestationsOf(b)) {
@@ -4454,8 +4504,12 @@ public class CasperService {
                         .parseChecked(b.getTransactions().get(0).getData());
                 cursor = ri.getPrevRewardHash();
             }
+        } catch (TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("Failed to collect included attestations", e);
+            // Never return a partially walked set: every consumer treats the
+            // result as the complete chain view for the confirmed tip.
+            throw new TransientCheckException("included-attestation walk failed", e);
         }
         return latest;
     }

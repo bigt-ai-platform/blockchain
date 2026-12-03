@@ -80,6 +80,7 @@ import net.bigtai.exception.VerificationException.TimeReversionException;
 import net.bigtai.exception.VerificationException.TransactionOutputsDisallowedException;
 import net.bigtai.exception.VerificationException.UnsolidException;
 import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.response.GetTXRewardListResponse;
 import net.bigtai.response.GetTXRewardResponse;
 import net.bigtai.response.MultiSignByRequest;
@@ -152,6 +153,24 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	private static boolean cachedCheck(java.util.Map<Sha256Hash, Boolean> cache, Sha256Hash hash,
 			java.util.function.BooleanSupplier verify) {
 		return cachedCheck(cache, hash, verify, () -> true);
+	}
+
+	/**
+	 * C-5: true when a failure is a store/read failure rather than a verdict.
+	 * The predicates below return {@code boolean}, and the helpers they call
+	 * have historically swallowed store exceptions; walking the cause chain
+	 * keeps both the wrapped and the direct form retryable.
+	 */
+	private static boolean isTransientFailure(Throwable t) {
+		for (Throwable c = t; c != null; c = c.getCause()) {
+			if (c instanceof TransientCheckException || c instanceof BlockStoreException) {
+				return true;
+			}
+			if (c.getCause() == c) {
+				break;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -1072,7 +1091,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// ancestry-derived set). Passing null made the defer path see only
 			// genesis seeds even when the parent's active set was non-empty.
 			return bootstrapProposerOk(store, sd, -1L, block);
+		} catch (TransientCheckException e) {
+			throw e;
 		} catch (Exception e) {
+			// C-5: a store failure is not evidence that the beacon is invalid.
+			// Propagate it so the caller can DEFER instead of marking FailState.
+			if (isTransientFailure(e)) {
+				throw new TransientCheckException("beacon authenticity read failed", e);
+			}
 			return false;
 		}
 	}
@@ -1205,7 +1231,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return true;
 			}
 			return false;
+		} catch (TransientCheckException e) {
+			throw e;
 		} catch (Exception e) {
+			// C-5: the election inputs could not be read. Retry, do not reject.
+			if (isTransientFailure(e)) {
+				throw new TransientCheckException("proposer election read failed", e);
+			}
 			return false;
 		}
 	}
@@ -1365,7 +1397,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			byte[] proposerPubkey = active.get((int) expectedIdx).getPubkey();
 			return verifySlotDataSignature(proposerPubkey, block, sd) && verifyEmbeddedAttestations(block, sd, store);
+		} catch (TransientCheckException e) {
+			throw e;
 		} catch (Exception e) {
+			// C-5: Missing election state is a retry, not an invalid SlotData.
+			if (isTransientFailure(e)) {
+				throw new TransientCheckException("beacon SlotData read failed", e);
+			}
 			return false;
 		}
 	}
@@ -1382,6 +1420,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 */
 	private boolean verifyEmbeddedAttestations(Block block, net.bigtai.core.SlotData sd,
 			BlockStoreInterface store) {
+		// C-5/R5/R8: a positive verdict computed while the election state was
+		// missing must NOT be memoized. The old code cleared the active set on a
+		// read failure and still returned (and cached) success, so the weaker
+		// "no membership check" path became the permanent answer for that
+		// beacon. Track whether the set was actually derivable and only then
+		// allow the positive to be cached.
+		final boolean[] electionStateComplete = { false };
 		return cachedCheck(EMBEDDED_ATT_CACHE, sd.getMessageHash(), () -> {
 			net.bigtai.core.Sha256Hash committed = sd.getAttestationRoot();
 			net.bigtai.core.Sha256Hash actual = net.bigtai.server.service.CasperService
@@ -1416,11 +1461,20 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						active.add(Utils.HEX.encode(record.getPubkey()));
 					}
 				}
+				electionStateComplete[0] = chainEpoch >= 0 && !active.isEmpty();
+			} catch (TransientCheckException e) {
+				throw e;
 			} catch (Exception e) {
+				// C-5: a store failure is not a membership verdict. Propagate
+				// so the beacon is deferred instead of acquiring a cached pass.
+				if (isTransientFailure(e)) {
+					throw new TransientCheckException("embedded-attestation election read failed", e);
+				}
 				// Missing election state is handled by the proposer check; do not
 				// turn it into a membership rejection here.
 				chainEpoch = -1L;
 				active.clear();
+				electionStateComplete[0] = false;
 			}
 			for (AttestationData a : sd.getAttestations()) {
 				if (a == null || !a.authentic(networkParameters)) {
@@ -1437,7 +1491,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 			return true;
-		});
+		}, () -> electionStateComplete[0]);
 	}
 
 	private byte[] sha256(byte[] input) {
@@ -1865,7 +1919,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 			return false;
+		} catch (TransientCheckException e) {
+			throw e;
 		} catch (Exception e) {
+			// C-5: the bootstrap active set could not be read. Defer.
+			if (isTransientFailure(e)) {
+				throw new TransientCheckException("bootstrap election read failed", e);
+			}
 			return false;
 		}
 	}
@@ -2186,14 +2246,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// mint arbitrary value or confirm arbitrary DAG blocks. Enforced for
 		// EVERY beacon, not only when the beacon mints.
 		long __rsStart = System.currentTimeMillis();
-		boolean __psok = cachedCheck(PROPOSER_SIG_CACHE, block.getHash(),
-				() -> {
-					try {
-						return verifyProposerSignature(block, store);
-					} catch (Exception e) {
-						throw new RuntimeException(e);
-					}
-				}, () -> electionDecidable(block, store));
+		boolean __psok;
+		try {
+			__psok = cachedCheck(PROPOSER_SIG_CACHE, block.getHash(),
+					() -> verifyProposerSignature(block, store),
+					() -> electionDecidable(block, store));
+		} catch (TransientCheckException e) {
+			// C-5: a store failure is not a verdict. Keep the block queued and
+			// retry; marking it Invalid here permanently forks this node off the
+			// mesh for a block every other node accepted.
+			logger.warn("beacon {} proposer check could not read chain state: {}",
+					block.getHashAsString(), e.getMessage());
+			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+		}
 		__sigMs = System.currentTimeMillis() - __rsStart;
 		if (!__psok) {
 			if (throwExceptions)
@@ -2218,14 +2283,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		__rdStart = System.currentTimeMillis();
 		final Block __blk = block;
 		final BlockStoreInterface __st = store;
-		boolean __rok = cachedCheck(SLOTDATA_CACHE, block.getHash(),
-				() -> {
-					try {
-						return verifyBeaconSlotData(__blk, __st);
-					} catch (Exception e) {
-						throw new RuntimeException(e);
-					}
-				}, () -> electionDecidable(block, store));
+		boolean __rok;
+		try {
+			__rok = cachedCheck(SLOTDATA_CACHE, block.getHash(),
+					() -> verifyBeaconSlotData(__blk, __st),
+					() -> electionDecidable(block, store));
+		} catch (TransientCheckException e) {
+			logger.warn("beacon {} SlotData check could not read chain state: {}",
+					block.getHashAsString(), e.getMessage());
+			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+		}
 		__slotDataMs = System.currentTimeMillis() - __rdStart;
 		if (!__rok) {
 			if (throwExceptions)
@@ -2294,10 +2361,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 		} catch (Exception e) {
-			// A DB error while checking recipients is fail-closed: reject.
+			// C-5: a DB error while checking recipients says nothing about the
+			// block. Defer and retry; a FailState here is permanent and forks the
+			// node off a block its peers accepted.
 			if (throwExceptions)
-				throw new BlockStoreException("Epoch reward recipient check failed", e);
-			return SolidityState.getFailState();
+				throw new MissingDependencyException("Epoch reward recipient check could not read chain state");
+			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
 		}
 
 		logger.info("rewardSolidity split: sig={}ms slotData={}ms dep={}ms", __sigMs, __slotDataMs, __depMs);
@@ -2517,11 +2586,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					throw new InvalidTransactionException("Epoch reward exceeds the total active stake");
 				return SolidityState.getFailState();
 			}
-		} catch (BlockStoreException e) {
-			// A DB error during mint validation is fail-closed: reject.
+		} catch (TransientCheckException e) {
 			if (throwExceptions)
-				throw e;
-			return SolidityState.getFailState();
+				throw new MissingDependencyException("Epoch reward mint check could not read chain state");
+			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+		} catch (BlockStoreException e) {
+			// C-5: a DB error during mint validation is not a consensus verdict.
+			if (throwExceptions)
+				throw new MissingDependencyException("Epoch reward mint check could not read chain state");
+			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
 		} catch (InvalidTransactionException e) {
 			if (throwExceptions)
 				throw e;

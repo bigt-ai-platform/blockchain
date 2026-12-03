@@ -29,6 +29,7 @@ import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.config.ServerConfiguration;
 import net.bigtai.server.service.EpochRewardService;
 import net.bigtai.server.service.base.ServiceBaseConnect;
@@ -410,6 +411,12 @@ public class SlotService {
             RewardInfo ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
             Sha256Hash prev = ri == null ? null : ri.getPrevRewardHash();
             return prev == null ? null : store.get(prev);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (BlockStoreException e) {
+            // C-5: the parent row could not be read. That is missing chain
+            // state, not "this block has no parent": callers must DEFER.
+            throw new TransientCheckException("reward parent read failed", e);
         } catch (Exception e) {
             return null;
         }
