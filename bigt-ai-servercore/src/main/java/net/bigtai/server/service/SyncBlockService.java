@@ -453,6 +453,15 @@ public class SyncBlockService {
 		addRangeFromSync(sortedBlocks, s, store);
 	}
 
+	/**
+	 * R7 (2026-12-04 review): only a hash this fetch actually asked for may be
+	 * ingested. A peer is free to return extra blocks; storing them lets one
+	 * remote inject bytes the node never requested.
+	 */
+	public static boolean wasRequested(java.util.Set<Sha256Hash> requested, Block block) {
+		return block != null && requested != null && requested.contains(block.getHash());
+	}
+
 	private List<Block> fetchChainRange(long chainlengthstart, long chainlengthend, String s)
 			throws IOException, ProtocolException {
 
@@ -1121,6 +1130,16 @@ public class SyncBlockService {
 					for (byte[] data : blocklist.getBlockbytelist()) {
 						try {
 							Block block = networkParameters.getDefaultSerializer().makeBlock(data);
+							// R7 (2026-12-04 review): a peer may return blocks
+							// that were not asked for. Storing them lets one
+							// remote push arbitrary bytes into this node's
+							// block graph (and, for an INITIAL block, mark it
+							// solid+confirmed). Accept only what this request
+							// actually asked for.
+							if (!wasRequested(pending, block)) {
+								log.warn("Ignoring unrequested block {} returned by {}", block.getHashAsString(), s);
+								continue;
+							}
 							blockgraph.addFromSync(block, true, store);
 							fetched.put(block.getHash(), block);
 							pending.remove(block.getHash());

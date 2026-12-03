@@ -35,6 +35,7 @@ import net.bigtai.exception.VerificationException.UnsolidException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
@@ -437,13 +438,22 @@ public class BlockStoreService {
 			return;
 		}
 		if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+			// R7 (2026-12-04 review): only THIS chain's root may be stored as a
+			// genesis. The old path accepted any INITIAL block from any peer,
+			// wrote it as solid=2 and confirmed=true — an unauthenticated remote
+			// could inject a block the node never validated and have it treated
+			// as a chain root. A foreign root that is genuinely needed as a
+			// referenced predecessor must be stored as an unconfirmed non-chain
+			// block, not as our genesis.
+			Sha256Hash localGenesis = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+			if (!localGenesis.equals(block.getHash())) {
+				log.warn("Refusing foreign genesis-type block {} from sync", block.getHashAsString());
+				return;
+			}
 			// A BLOCKTYPE_INITIAL block is a chain root: it is created locally
 			// at store init (createNewStore) without verification, and by
 			// definition it carries THE coinbase that verifyTransactions
-			// rejects (BLOCKTYPE_INITIAL disallows coinbase). A syncing peer
-			// may need a FOREIGN chain's root as a referenced predecessor
-			// (cross-chain anchors), so accept any INITIAL block from sync
-			// unverified and store it like the bootstrap path does.
+			// rejects (BLOCKTYPE_INITIAL disallows coinbase).
 			store.put(block);
 			store.updateBlockEvaluationChainlength(block.getHash(), 0);
 			store.updateBlockEvaluationSolid(block.getHash(), 2);
