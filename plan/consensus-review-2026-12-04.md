@@ -84,7 +84,7 @@ it.
 | B8 / C-9 | Leak burn uses historical bond weight | `LeakBondHistoricalWeightDbTest` |
 | B9 / C-1 | Chain-derived leak visibility in `checkpointStakeSet` | `SeedLeakVisibilityDbTest` |
 | B10 / F5 | Reward-split snapshot epoch — write the test first; the code already uses `rewardVoterEpoch`, so the finding may need rewriting | `RewardSplitSnapshotDomainTest` |
-| B11 / F8 | L0 anchor handler checks the bond at the block's position | `CrosstangleReleasedBondTwoStoreTest` |
+| B11 / F8 | **Landed `e86f2caa0`** — handler uses the positional bond guard (the two-store DB test remains) | — |
 
 ## Pending — Phase C (genesis batch)
 
@@ -92,8 +92,8 @@ it.
 |---|---|---|
 | C1 / F1 | Confirmed-reference snapshot + validation (decision above) | `EpochRewardOnlyPaysConfirmedReferencesIT` |
 | C2 / C-2 | Source binding + surround slashing (decision above) | `FfgAccountableSafetyTest` |
-| C3 / F3 | `evaluationChainlength` must not parse `tx[0]` for EXIT; use `chainPositionOf` | `ExitEligibilityAfterBootstrapIT` |
-| C4 / F4 | Sign `H("bigtai/exit/v1" ‖ networkId ‖ chainId ‖ pubkey ‖ nonce)` | `ExitCrossChainReplayTest` |
+| C3 / F3 | **Landed `e86f2caa0`** — non-beacon containers use their parent reward position | `ExitEligibilityAfterBootstrapTest` |
+| C4 / F4 | **Landed `e86f2caa0`** — exit pre-image is domain- and chain-bound | `ExitCrossChainReplayTest` |
 | C5 / C-7 | Epoch E's stake evaluated at E's boundary; bootstrap window monotone | `BootstrapWindowMonotoneTest` |
 | C6 / F9 | Chain-ordered activation/exit queues, `max(1, active/32)` | `ActivationChurnLimitTest` |
 
