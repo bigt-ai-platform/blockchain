@@ -452,7 +452,10 @@ public abstract class ServiceBase {
 			currPrevRewardHash = currRewardInfo.getPrevRewardHash();
 		}
 		Block tail = getBlock(currPrevRewardHash, store);
-		return tail != null ? tail.getHeight() : -1;
+		// C2: -1 is reserved for "predecessor missing, defer". A stored block's
+		// height is clamped at the genesis floor so a (legacy) negative height
+		// can never be mistaken for the missing sentinel.
+		return tail != null ? Math.max(0L, tail.getHeight()) : -1;
 	}
 
 	public SolidityState getMinPredecessorSolidity(Block block, List<BlockWrap> allPredecessors,
@@ -643,7 +646,16 @@ public abstract class ServiceBase {
 			// only difficulty/PoW data is absent.
 			connectTypeSpecificUTXOs(block, blockStore);
 			if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-				solidifyReward(block, blockStore);
+				// C1: a beacon whose proposer this node cannot prove is the
+				// elected one stays retryable but NEVER gets a reward-chain row.
+				// The row is exactly what makes it a GHOST child and lets a
+				// non-elected staker become the mesh's head.
+				if (solidityState.isBeaconProposerProven()) {
+					solidifyReward(block, blockStore);
+				} else {
+					logger.debug("solidifyBlock: deferring reward row for beacon {} — proposer not proven",
+							block.getHash());
+				}
 				// Fall through to the eviction below. Returning here left the
 				// cached "MissingCalculation" (solid=1) evaluation in place after
 				// the DB row was promoted to solid=2, so every child beacon kept

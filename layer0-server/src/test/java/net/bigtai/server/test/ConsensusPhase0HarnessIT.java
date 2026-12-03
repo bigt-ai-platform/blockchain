@@ -1267,4 +1267,125 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         } finally {
         }
     }
+
+    /**
+     * C1 (2026-12-03 review): a beacon signed by a staker who is NOT the
+     * elected proposer, for a slot that does not advance the chain, must be
+     * INVALID — not deferred. The old order ran the "authentic under some local
+     * deposit" fallback first, so the beacon was deferred and (worse) received
+     * a reward-chain row that made it a fork-choice head.
+     */
+    @Test
+    public void aNonElectedSignerOnAReusedSlotFailsInsteadOfDeferring() throws Exception {
+        List<PQKey> validators = activateValidators(4);
+        long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+        List<Block> chain = buildConfirmedChain((int) (2 * slotsPerEpoch + 2));
+        Block trunk = chain.get(chain.size() - 1);
+        store.savePosState("randao", RandaoService.FINALIZED_SELECTION_EPOCH_KEY,
+                "1".getBytes(StandardCharsets.UTF_8));
+
+        long parentSlot = net.bigtai.core.SlotDataCodec.of(trunk).getSlot();
+        long slot = parentSlot + 1; // a legal future slot, but the parent slot is reused below
+        List<StakeRecord> snapshot = SlotService.getValidatorSnapshot(0, store);
+        long electedIdx = SlotService.selectProposerForSlot(parentSlot + 1, snapshot,
+                RandaoService.seedForAncestry(trunk, slot, slotsPerEpoch, store));
+        PQKey elected = keyFor(validators, snapshot.get((int) electedIdx));
+        PQKey nonElected = null;
+        for (PQKey k : validators) {
+            if (!java.util.Arrays.equals(k.getPubKey(), elected.getPubKey())) {
+                nonElected = k;
+                break;
+            }
+        }
+        assertNotNull(nonElected, "precondition: a second active validator exists");
+
+        // Reuse the parent's slot: the slot sequence is a chain fact and must
+        // reject this beacon before any proposer-authenticity deferral.
+        Block bad = beaconWithSlotData(trunk, parentSlot, nonElected);
+
+        ServiceBaseCheck checker = new ServiceBaseCheck(serverConfiguration, networkParameters,
+                cacheBlockService, jsonmapper);
+        assertEquals(net.bigtai.server.data.SolidityState.State.Invalid,
+                checker.checkSolidity(bad, false, store).getState(),
+                "C1: a non-elected signer that does not advance the slot must FAIL, not defer");
+    }
+
+    /**
+     * C1 (2026-12-03 review): a genuinely future slot from a non-elected signer
+     * may still be deferred while the election converges, but it must NEVER get
+     * a reward-chain row. The row is what GHOST walks, so without this guard one
+     * staker can become the head on every honest tip.
+     */
+    @Test
+    public void aDeferredNonElectedBeaconGetsNoRewardRowAndIsNotAHead() throws Exception {
+        List<PQKey> validators = activateValidators(4);
+        long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+        List<Block> chain = buildConfirmedChain((int) (2 * slotsPerEpoch + 2));
+        Block trunk = chain.get(chain.size() - 1);
+        store.savePosState("randao", RandaoService.FINALIZED_SELECTION_EPOCH_KEY,
+                "1".getBytes(StandardCharsets.UTF_8));
+
+        long slot = 2 * slotsPerEpoch + 5;
+        List<StakeRecord> snapshot = SlotService.getValidatorSnapshot(0, store);
+        long electedIdx = SlotService.selectProposerForSlot(slot, snapshot,
+                RandaoService.seedForAncestry(trunk, slot, slotsPerEpoch, store));
+        PQKey elected = keyFor(validators, snapshot.get((int) electedIdx));
+        PQKey nonElected = null;
+        for (PQKey k : validators) {
+            if (!java.util.Arrays.equals(k.getPubKey(), elected.getPubKey())) {
+                nonElected = k;
+                break;
+            }
+        }
+        assertNotNull(nonElected, "precondition: a second active validator exists");
+
+        Block spam = beaconWithSlotData(trunk, slot, nonElected);
+        store.put(spam);
+
+        ServiceBaseCheck checker = new ServiceBaseCheck(serverConfiguration, networkParameters,
+                cacheBlockService, jsonmapper);
+        net.bigtai.server.data.SolidityState state = checker.checkSolidity(spam, false, store);
+        assertEquals(net.bigtai.server.data.SolidityState.State.MissingCalculation, state.getState(),
+                "the election may not be decidable yet, so the beacon stays retryable");
+        assertFalse(state.isBeaconProposerProven(),
+                "the deferred state must record that the proposer was not proven");
+
+        checker.solidifyBlock(spam, state, false, store);
+        assertTrue(store.getRewardChainLength(spam.getHash()) < 0,
+                "C1: a beacon whose proposer is not proven must not get a reward-chain row");
+        assertFalse(store.getRewardChainChildren(trunk.getHash()).contains(spam.getHash()),
+                "C1: the spam beacon must not be a GHOST child of the confirmed tip");
+        assertEquals(trunk.getHash(), ghostService.executeGhost(trunk.getHash(), store),
+                "C1: GHOST must stay on the confirmed tip, not the spam beacon");
+    }
+
+    /**
+     * C2 (2026-12-03 review): height is {@code max(parent, parentBranch)+1} and
+     * non-negative. A negative or wildly high height used to be accepted and
+     * stalled every later beacon.
+     */
+    @Test
+    public void aBeaconWithANegativeOrHugeHeightIsInvalid() throws Exception {
+        List<PQKey> validators = activateValidators(3);
+        List<Block> chain = buildConfirmedChain(3);
+        Block trunk = chain.get(chain.size() - 1);
+        long slot = (System.currentTimeMillis() - 1532896109000L) / SlotService.SLOT_DURATION_MS;
+
+        ServiceBaseCheck checker = new ServiceBaseCheck(serverConfiguration, networkParameters,
+                cacheBlockService, jsonmapper);
+
+        Block negative = beaconWithSlotData(trunk, slot, validators.get(0));
+        negative.setHeight(-5);
+        negative.invalidateTransactionHashes();
+        assertEquals(net.bigtai.server.data.SolidityState.State.Invalid,
+                checker.checkSolidity(negative, false, store).getState(),
+                "C2: a negative height is invalid");
+
+        Block huge = beaconWithSlotData(trunk, slot, validators.get(0));
+        huge.setHeight(trunk.getHeight() + 1000);
+        huge.invalidateTransactionHashes();
+        assertEquals(net.bigtai.server.data.SolidityState.State.Invalid,
+                checker.checkSolidity(huge, false, store).getState(),
+                "C2: parent + 1000 is invalid");
+    }
 }

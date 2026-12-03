@@ -24,12 +24,27 @@ public class SolidityState {
 	private final State state;
 	private final Sha256Hash missingDependency;
 	private final boolean directlyMissing;
+	/**
+	 * C1 (2026-12-03 review): false when a BEACON was deferred because this
+	 * node could not PROVE its proposer was the elected one. Such a beacon must
+	 * not receive a reward-chain row: the row is what makes it visible to
+	 * GHOST/fork choice, and a non-elected staker could otherwise publish a
+	 * child of the tip that the whole mesh adopts as the head. Defaults to true
+	 * for every other state.
+	 */
+	private final boolean beaconProposerProven;
 
 	public SolidityState(State state, Sha256Hash missingDependency, boolean directlyMissing) {
+		this(state, missingDependency, directlyMissing, true);
+	}
+
+	public SolidityState(State state, Sha256Hash missingDependency, boolean directlyMissing,
+			boolean beaconProposerProven) {
 		super();
 		this.state = state;
 		this.missingDependency = missingDependency;
 		this.directlyMissing = directlyMissing;
+		this.beaconProposerProven = beaconProposerProven;
 	}
 
 	public State getState() {
@@ -60,8 +75,23 @@ public class SolidityState {
 		return directlyMissing;
 	}
 
+	/** C1: false when a deferred beacon's elected proposer was not proven. */
+	public boolean isBeaconProposerProven() {
+		return beaconProposerProven;
+	}
+
 	public static SolidityState fromMissingCalculation(Sha256Hash prevBlockHash) {
 		return new SolidityState(State.MissingCalculation, prevBlockHash, false);
+	}
+
+	/**
+	 * C1: defer a beacon whose proposer this node cannot prove is the elected
+	 * one, WITHOUT letting it into the reward chain. The state is still
+	 * retryable (the election may become decidable later), but
+	 * {@code ServiceBase.solidifyBlock} refuses to insert the reward row.
+	 */
+	public static SolidityState fromUnprovenProposer(Sha256Hash prevBlockHash) {
+		return new SolidityState(State.MissingCalculation, prevBlockHash, false, false);
 	}
 
 	public static SolidityState from(Sha256Hash prevBlockHash, boolean directlyMissing) {

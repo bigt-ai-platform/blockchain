@@ -1621,6 +1621,13 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						if (child.equals(pathChild)) {
 							continue;
 						}
+						// C1: never seed reconcile with a beacon that is not
+						// solid (solid<2); walkBranchTip would otherwise return
+						// the deferred child itself as a candidate.
+						net.bigtai.core.BlockEvaluation childEval = store.getBlockEvaluationsByhashs(child);
+						if (childEval != null && childEval.getSolid() < 2) {
+							continue;
+						}
 						seeds.add(child);
 					}
 					Block b = store.get(cursor);
@@ -1878,6 +1885,13 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			Sha256Hash best = null;
 			for (Sha256Hash c : store.getRewardChainChildren(cur)) {
 				if (ghost.isRejected(c)) {
+					continue;
+				}
+				// C1: a solid<2 child is not a confirmed head. Following it let a
+				// deferred (unproven-proposer) beacon become the branch tip that
+				// reconcile compares against.
+				net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(c);
+				if (eval != null && eval.getSolid() < 2) {
 					continue;
 				}
 				best = c;

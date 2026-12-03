@@ -1553,7 +1553,26 @@ public class GhostService {
         // prevblockhash points at its trunk/branch tips, NOT its reward ancestor,
         // so walking the DAG would select a DAG tip as the "head" and the
         // producer would build on a non-reward block.
-        return store.getRewardChainChildren(hash);
+        //
+        // C1 (2026-12-03 review): a reward-chain child that has not reached
+        // solidity (solid < 2) is not a confirmed head yet. Walking into it let
+        // a beacon that was merely DEFERRED (for example an unproven proposer)
+        // become the GHOST head, and honest proposers then skipped the slot.
+        // Unknown evaluations are kept: sync walks branches an older store may
+        // not have an evaluation row for.
+        List<Sha256Hash> children = store.getRewardChainChildren(hash);
+        if (children == null || children.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<Sha256Hash> solidChildren = new ArrayList<>(children.size());
+        for (Sha256Hash child : children) {
+            net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(child);
+            if (eval != null && eval.getSolid() < 2) {
+                continue;
+            }
+            solidChildren.add(child);
+        }
+        return solidChildren;
     }
 
     private void collectSubtree(Sha256Hash root, Set<Sha256Hash> out, BlockStoreInterface store) throws Exception {

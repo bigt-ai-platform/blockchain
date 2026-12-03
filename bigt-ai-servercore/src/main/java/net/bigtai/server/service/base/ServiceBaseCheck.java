@@ -1059,6 +1059,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	/**
+	 * C2 (2026-12-03 review): the only valid height for a block whose two
+	 * parents are at {@code parentHeight} is {@code parentHeight + 1}, and no
+	 * height may be negative. Shared by the beacon path and the DAG block path
+	 * so the rule cannot drift between them.
+	 */
+	static boolean heightFollowsParent(long height, long parentHeight) {
+		return height >= 0 && height == parentHeight + 1;
+	}
+
+	/**
 	 * True when {@code block}'s SlotData advances the slot sequence along the
 	 * reward chain and agrees with its declared epoch. Kept SEPARATE from
 	 * {@link #verifyBeaconSlotData} so the connect/reorg path can reject a
@@ -2003,8 +2013,72 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// C2: a beacon whose reward parent is not stored yet cannot be judged:
 		// the elected-proposer set is a function of that ancestry. DEFER instead
 		// of running (and caching) a verdict derived from an empty set.
-		if (net.bigtai.server.service.SlotService.storedRewardParent(block, store) == null) {
+		Block __rewardParent = net.bigtai.server.service.SlotService.storedRewardParent(block, store);
+		if (__rewardParent == null) {
 			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+		}
+
+		// C2 (2026-12-03 review): the block HEIGHT is a chain fact. It used to
+		// be unchecked, so one elected beacon with height -5 (or +1000) made
+		// every following beacon's window/solidity logic misbehave and could
+		// mint a fee twice. Require height == max(parent, parentBranch) + 1.
+		// The reward parent is only a fallback for callers that pass no wraps.
+		long __parentHeight = __rewardParent.getHeight();
+		if (storedPrev != null) {
+			__parentHeight = Math.max(__parentHeight, storedPrev.getBlock().getHeight());
+		}
+		if (storedPrevBranch != null) {
+			__parentHeight = Math.max(__parentHeight, storedPrevBranch.getBlock().getHeight());
+		}
+		if (!heightFollowsParent(block.getHeight(), __parentHeight)) {
+			if (throwExceptions)
+				throw new BlockStoreException("Beacon height " + block.getHeight()
+						+ " does not follow its parents (" + (__parentHeight + 1) + ")");
+			return SolidityState.getFailState();
+		}
+
+		// C-1: a beacon for a slot beyond the skewed wall clock is deferred, not
+		// rejected: this node may still be behind, or its clock behind the
+		// proposer's by up to the bounded skew. The slot sequence check stays.
+		try {
+			net.bigtai.core.SlotData __sd = net.bigtai.core.SlotDataCodec.of(block);
+			if (__sd != null && __sd.getSlot() > net.bigtai.server.service.SlotService.slotUpperBound()) {
+				FUTURE_SLOTS_REFUSED.incrementAndGet();
+				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+			}
+		} catch (java.io.IOException e) {
+			// A malformed SlotData is decided by the integrity check below.
+		}
+
+		// C-8: the slot sequence is a chain fact. An ahead slot is deferred
+		// above (C-1), but a beacon that does not advance past its parent's slot
+		// — or whose declared epoch disagrees with its slot — is invalid on
+		// every node, including during reorg adoption. Reject it before the
+		// authenticity fallback can defer it.
+		//
+		// C1 (2026-12-03 review): this check MUST run before the proposer-
+		// authenticity fallback. The fallback used to return MissingCalculation
+		// for ANY locally-registered staker, so a non-elected signer got a
+		// reward row (and fork-choice weight) before the slot order was even
+		// considered.
+		if (!beaconSlotSequenceValid(block, store)) {
+			if (throwExceptions)
+				throw new BlockStoreException("Beacon does not advance the slot sequence");
+			return SolidityState.getFailState();
+		}
+
+		// C-9: the SlotData parent hash and the header time are chain facts
+		// bound to the declared slot. A mismatch is INVALID on every node — do
+		// not let the authentic-author reorg leniency defer it.
+		try {
+			net.bigtai.core.SlotData __bind = net.bigtai.core.SlotDataCodec.of(block);
+			if (__bind != null && !beaconSlotBindingValid(block, __bind, store)) {
+				if (throwExceptions)
+					throw new BlockStoreException("Beacon SlotData does not match its parent or slot window");
+				return SolidityState.getFailState();
+			}
+		} catch (java.io.IOException e) {
+			// malformed SlotData is decided by the integrity check below
 		}
 
 		// The beacon must be AUTHENTICATED: the declared proposer's signature
@@ -2031,51 +2105,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// the beacon IS signed by a registered staker. C-8: that is NOT
 				// permission to accept it during a reorg — a losing branch would
 				// otherwise be adoptable by a staker who was never elected for
-				// its slots. DEFER (retryable missing state) so the beacon
-				// connects only once the election state converges, and never
-				// let the reorg adopt a non-elected signer.
-				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+				// its slots. C1: DEFER (retryable missing state) so the beacon
+				// connects only once the election state converges, and suppress
+				// the reward row meanwhile so it cannot become a GHOST child.
+				return SolidityState.fromUnprovenProposer(block.getPrevBlockHash());
 			} else {
 				return SolidityState.getFailState();
 			}
-		}
-
-		// C-1: a beacon for a slot beyond the skewed wall clock is deferred, not
-		// rejected: this node may still be behind, or its clock behind the
-		// proposer's by up to the bounded skew. The slot sequence check stays.
-		try {
-			net.bigtai.core.SlotData __sd = net.bigtai.core.SlotDataCodec.of(block);
-			if (__sd != null && __sd.getSlot() > net.bigtai.server.service.SlotService.slotUpperBound()) {
-				FUTURE_SLOTS_REFUSED.incrementAndGet();
-				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
-			}
-		} catch (java.io.IOException e) {
-			// A malformed SlotData is decided by the integrity check below.
-		}
-
-		// C-8: the slot sequence is a chain fact. An ahead slot is deferred
-		// above (C-1), but a beacon that does not advance past its parent's slot
-		// — or whose declared epoch disagrees with its slot — is invalid on
-		// every node, including during reorg adoption. Reject it before the
-		// authenticity fallback can defer it.
-		if (!beaconSlotSequenceValid(block, store)) {
-			if (throwExceptions)
-				throw new BlockStoreException("Beacon does not advance the slot sequence");
-			return SolidityState.getFailState();
-		}
-
-		// C-9: the SlotData parent hash and the header time are chain facts
-		// bound to the declared slot. A mismatch is INVALID on every node — do
-		// not let the authentic-author reorg leniency defer it.
-		try {
-			net.bigtai.core.SlotData __bind = net.bigtai.core.SlotDataCodec.of(block);
-			if (__bind != null && !beaconSlotBindingValid(block, __bind, store)) {
-				if (throwExceptions)
-					throw new BlockStoreException("Beacon SlotData does not match its parent or slot window");
-				return SolidityState.getFailState();
-			}
-		} catch (java.io.IOException e) {
-			// malformed SlotData is decided by the integrity check below
 		}
 
 		// SlotData integrity for every beacon carrying SlotData: slot sanity,
@@ -3362,12 +3398,25 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return SolidityState.getFailState();
 			}
 
-			// Check height, all required max +1
-			/*
-			 * if (block.getHeight() != calcHeightRequiredBlocks(block, allPredecessors,
-			 * store)) { if (throwExceptions) throw new
-			 * VerificationException("Wrong height"); return SolidityState.getFailState(); }
-			 */
+			// C2 (2026-12-03 review): check height, all required max +1. The
+			// check was commented out, so a block could claim any height (a
+			// negative one, or parent + 1000). Height orders referenced-block
+			// windows, bond release and range sync, and a bogus value made a fee
+			// mintable twice.
+			if (block.getHeight() < 0) {
+				if (throwExceptions)
+					throw new VerificationException("Negative height");
+				return SolidityState.getFailState();
+			}
+			if (storedPrev != null && storedPrevBranch != null) {
+				long expectedHeight = Math.max(storedPrev.getBlock().getHeight(),
+						storedPrevBranch.getBlock().getHeight()) + 1;
+				if (block.getHeight() != expectedHeight) {
+					if (throwExceptions)
+						throw new VerificationException("Wrong height");
+					return SolidityState.getFailState();
+				}
+			}
 			// Disallow someone burning other people's orders
 			if (block.getBlockType() != BlockType.BLOCKTYPE_ORDER_OPEN) {
 				for (Transaction tx : block.getTransactions())
