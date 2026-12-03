@@ -1293,6 +1293,20 @@ public class StakeService {
      *                           unknown (mempool admission) and falls back to
      *                           the latest-tip guard.
      */
+    /**
+     * F2 (2026-12-04 review): the withdrawable epoch of a slashing refund, or
+     * {@code -1} when this node cannot yet place the slashing container on the
+     * reward chain. {@code -1} is a DEFER signal: the old caller turned an
+     * unknown position into {@code Long.MAX_VALUE}, which permanently rejected
+     * a spend that a node with the confirming beacon accepts.
+     */
+    public static long slashingRefundReleaseEpoch(long confirmedChainlength, long slotsPerEpoch) {
+        if (confirmedChainlength < 0 || slotsPerEpoch <= 0) {
+            return -1L;
+        }
+        return confirmedChainlength / slotsPerEpoch + withdrawalDelayEpochs(slotsPerEpoch);
+    }
+
     public static boolean isGuardedBondOutputAtPosition(Sha256Hash blockHash, Sha256Hash txHash, long index,
             BlockStoreInterface store, long slotsPerEpoch, long spendingChainEpoch)
             throws net.bigtai.exception.BlockStoreException {

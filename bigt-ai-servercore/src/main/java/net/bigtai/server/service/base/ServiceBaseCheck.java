@@ -431,11 +431,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							long confirmedChainlength = eval != null && eval.isConfirmed()
 									? eval.getChainlength() : -1L;
 							long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
-							long releaseEpoch = confirmedChainlength < 0 || slotsPerEpoch <= 0
-									? Long.MAX_VALUE
-									: confirmedChainlength / slotsPerEpoch
-											+ net.bigtai.server.service.StakeService
-													.withdrawalDelayEpochs(slotsPerEpoch);
+							long releaseEpoch = net.bigtai.server.service.StakeService
+									.slashingRefundReleaseEpoch(confirmedChainlength, slotsPerEpoch);
+							if (releaseEpoch < 0) {
+								// F2: this node has not confirmed the slashing
+								// container yet. That is missing chain data, not
+								// an invalid spend — defer instead of locking the
+								// refund forever.
+								return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+							}
 							long spendEpoch = net.bigtai.server.service.StakeService.evaluationEpoch(block,
 									store, slotsPerEpoch);
 							if (spendEpoch < 0 || spendEpoch < releaseEpoch) {
