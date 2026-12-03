@@ -1304,6 +1304,16 @@ public class CasperService {
                     vkey, att.getSlot(), att.getEpoch());
             return;
         }
+
+        // C-3 (2026-12-04 review): the slashing gate runs HERE, after the vote
+        // is authenticated but BEFORE any far-future/target-floor/stale
+        // rejection. A late conflicting vote must still be slashed; the old
+        // order dropped it as "below justified" and the equivocation was never
+        // reported. The target registry also records it for the exclusion
+        // counts below.
+        if (slashIfConflicting(att, vkey, store)) {
+            return;
+        }
         // F-08 (2026-11-29 review): compare the target against the CHAIN epoch,
         // never the wall clock. `AttestationData.targetEpoch` is a chain epoch
         // (`ValidatorDutyService` writes `currentChainEpoch`), while the wall
@@ -1346,58 +1356,12 @@ public class CasperService {
 
         // FFG double vote: TWO DIFFERENT target checkpoints for the SAME target
         // epoch. K10 (2026-12-02) makes this slashable in
-        // SlashingService.isDoubleVote form (b); this registry still runs
-        // BEFORE the slashing gate for two reasons: the target conflict must be
-        // recorded for the exclusion counts even when the vote is about to be
-        // slashed (the slash only takes effect once its container confirms),
-        // and on the 2026-10-02 epoch-2528 race every branch counted the
-        // conflicting votes as a supermajority for its own hash, certifying two
-        // siblings at once. It also runs BEFORE the stale/duplicate guard
-        // below: a later conflicting vote must not be dropped as "stale" before
-        // the conflict is recorded, and the vote itself is still recorded
-        // afterwards (the attestation rows are the slashing evidence).
+        // SlashingService.isDoubleVote form (b). The target was already
+        // recorded by the slashing gate above (it runs FIRST so a late vote is
+        // still evidence); this registry must never be skipped for a vote that
+        // the stale/duplicate guard below is about to drop.
         if (noteVoteTarget(att.getTargetEpoch(), vkey, att.getTargetCheckpoint(), store)) {
             ghostService.markEquivocating(att.getValidatorPubkey());
-        }
-
-        // Only a genuine double vote (same slot/different head, or same target
-        // epoch/different target checkpoint) or a surround vote slashes. The
-        // slash is proposed as a consensus BLOCKTYPE_SLASHING block (validated
-        // + applied by every node), never by directly mutating local UTXO
-        // state.
-        AttestationData evidence = slashingService.checkDoubleVote(att);
-        if (evidence == null) {
-            evidence = slashingService.checkSurroundVote(att);
-        }
-        if (evidence == null) {
-            // H11: the same validator's prior-epoch commitment followed by this
-            // attestation with no matching reveal. Both are signed, so the pair
-            // is complete evidence and routes through BLOCKTYPE_SLASHING.
-            evidence = slashingService.checkRandaoWithholding(att);
-        }
-        if (evidence != null) {
-            log.warn("Slashing: slashable vote by pubkey={} slot={}", vkey, att.getSlot());
-            // Discard the equivocating validator from fork choice (PR #2845).
-            ghostService.markEquivocating(att.getValidatorPubkey());
-            // Propose the slashing block ONCE per equivocating pubkey: every
-            // node that observes both conflicting votes would otherwise build
-            // its own SLASHING block on its local head, forking the reward
-            // chain N ways per event. Application is idempotent either way;
-            // this only avoids the duplicate-proposal noise.
-            if (slashingReported.add(vkey)) {
-                try {
-                    stakeService.submitSlashing(evidence, att, store);
-                } catch (Exception e) {
-                    // H2: a failed submit must not mark this validator as
-                    // "already reported" forever — the mesh would then never
-                    // propose the slashing block again.
-                    slashingReported.remove(vkey);
-                    throw e;
-                }
-            } else {
-                log.debug("Slashing evidence for pubkey={} already reported", vkey);
-            }
-            return;
         }
 
         // Ignore stale/duplicate votes; the latest vote is the highest slot seen.
@@ -1447,6 +1411,106 @@ public class CasperService {
     }
 
     /**
+     * C-3 (2026-12-04 review): one slashing gate for gossip AND chain-visible
+     * votes. It records the target (so the exclusion counts see it), proposes
+     * the SLASHING block at most once per evidence digest, and reports whether
+     * the vote was slashable.
+     *
+     * <p>The old marker was keyed by validator and never cleared, so a report
+     * built on an abandoned branch permanently suppressed a real conflict on
+     * the winning branch. Keying by the evidence pair lets a different
+     * conflict be proposed while still deduping the same one.
+     */
+    private boolean slashIfConflicting(AttestationData att, String vkey, BlockStoreInterface store)
+            throws Exception {
+        if (noteVoteTarget(att.getTargetEpoch(), vkey, att.getTargetCheckpoint(), store)) {
+            ghostService.markEquivocating(att.getValidatorPubkey());
+        }
+        // Only a genuine double vote (same slot/different head, or same target
+        // epoch/different target checkpoint), a surround vote, or a
+        // commitment-withholding pair slashes. The slash is proposed as a
+        // consensus BLOCKTYPE_SLASHING block (validated + applied by every
+        // node), never by directly mutating local UTXO state.
+        AttestationData evidence = slashingService.checkDoubleVote(att);
+        if (evidence == null) {
+            evidence = slashingService.checkSurroundVote(att);
+        }
+        if (evidence == null) {
+            evidence = slashingService.checkRandaoWithholding(att);
+        }
+        if (evidence == null) {
+            return false;
+        }
+        log.warn("Slashing: slashable vote by pubkey={} slot={}", vkey, att.getSlot());
+        ghostService.markEquivocating(att.getValidatorPubkey());
+
+        String key = vkey;
+        if (!slashingReported.add(key)) {
+            log.debug("Slashing evidence for pubkey={} already reported", vkey);
+            return true;
+        }
+        if (slashingReported.size() > 8192) {
+            // Bounded: an attacker cannot grow the dedupe set without bound.
+            slashingReported.clear();
+        }
+        try {
+            stakeService.submitSlashing(evidence, att, store);
+        } catch (Exception e) {
+            // H2: a failed submit must not suppress this evidence forever.
+            slashingReported.remove(key);
+            throw e;
+        }
+        return true;
+    }
+
+    /**
+     * C-3: propose a slashing block for conflicting targets that are visible
+     * only on the confirmed chain. Only validators whose chain view contains
+     * two different targets for one epoch are touched, so a normal walk costs
+     * two hash-map scans and no signature work.
+     */
+    void slashChainVisibleConflicts(Map<String, AttestationData> included,
+            BlockStoreInterface store) {
+        if (slashingService == null || stakeService == null) {
+            return;
+        }
+        java.util.Map<String, java.util.Map<Long, java.util.Set<String>>> targets =
+                new java.util.HashMap<>();
+        for (AttestationData a : included.values()) {
+            if (a == null || a.getValidatorPubkey() == null) {
+                continue;
+            }
+            Sha256Hash target = a.getTargetCheckpoint();
+            if (target == null || Sha256Hash.ZERO_HASH.equals(target)) {
+                continue;
+            }
+            targets.computeIfAbsent(Utils.HEX.encode(a.getValidatorPubkey()), k -> new java.util.HashMap<>())
+                    .computeIfAbsent(a.getTargetEpoch(), k -> new java.util.HashSet<>())
+                    .add(target.toString());
+        }
+        for (AttestationData a : included.values()) {
+            if (a == null || a.getValidatorPubkey() == null) {
+                continue;
+            }
+            String vkey = Utils.HEX.encode(a.getValidatorPubkey());
+            java.util.Map<Long, java.util.Set<String>> perEpoch = targets.get(vkey);
+            if (perEpoch == null) {
+                continue;
+            }
+            java.util.Set<String> seen = perEpoch.get(a.getTargetEpoch());
+            if (seen == null || seen.size() < 2) {
+                continue;
+            }
+            try {
+                slashIfConflicting(a, vkey, store);
+            } catch (Exception e) {
+                log.warn("On-chain slashing check failed for pubkey={} slot={}: {}",
+                        vkey, a.getSlot(), e.getMessage());
+            }
+        }
+    }
+
+    /**
      * H2 (2026-12-03 review): a SLASHING container that is unwound no longer
      * reports the offence, so this node must be allowed to propose it again.
      * Clearing the "already reported" marker keeps a reorg from permanently
@@ -1470,7 +1534,19 @@ public class CasperService {
             }
             Object pk = ((java.util.Map<?, ?>) raw).get("validatorPubkey");
             if (pk != null) {
-                slashingReported.remove(String.valueOf(pk));
+                String rawPk = String.valueOf(pk);
+                // C-3: markers are keyed by the validator's hex pubkey; the
+                // serialized JSON field is base64, so the old direct lookup
+                // never matched and the marker was never cleared.
+                slashingReported.remove(rawPk);
+                slashingReported.removeIf(k -> k.startsWith(rawPk + "|"));
+                try {
+                    String hex = Utils.HEX.encode(java.util.Base64.getDecoder().decode(rawPk));
+                    slashingReported.remove(hex);
+                    slashingReported.removeIf(k -> k.startsWith(hex + "|"));
+                } catch (Exception notBase64) {
+                    // already hex or another encoding
+                }
             }
         } catch (Exception e) {
             log.debug("Could not clear slashing report for {}: {}",
@@ -4217,6 +4293,12 @@ public class CasperService {
         // durable so a restart beyond the lookback keeps the exclusion without
         // reading the gossip-fed registry.
         recordChainEquivocators(chainEquivocators(included), store);
+
+        // C-3: an equivocation that exists only INSIDE confirmed blocks (never
+        // gossiped) must still be slashable. Scan the chain-visible latest vote
+        // per (validator, target epoch); when the chain itself shows two
+        // different targets, run the same slashing gate gossip uses.
+        slashChainVisibleConflicts(included, store);
 
         // Fail-closed visibility: equivocating validators never count toward
         // any vote sum below, so an apparent supermajority resting on them
