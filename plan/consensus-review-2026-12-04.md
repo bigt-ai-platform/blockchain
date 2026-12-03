@@ -14,8 +14,8 @@ end.
 | Phase | Scope | State |
 |---|---|---|
 | A | Node-local fixes, no verdict change | **A1–A8 landed** |
-| B | Decisions computed only from chain data | **B1/R1, B2/R2, B3/R3, B5/F2, B6–B8/F6/F7/C-9 landed**; B4, B9–B11 pending |
-| C | Genesis-bound rule changes | **Not started** (decisions fixed below) |
+| B | Decisions computed only from chain data | **B1/R1, B2/R2, B3/R3, B4/R6, B5/F2, B6–B8/F6/F7/C-9, B11/F8 landed**; B9–B10 pending |
+| C | Genesis-bound rule changes | **F1, F3, F4, C-7 landed**; C-2, F9 pending |
 | D | Real-mesh drills | Pending |
 
 Every landed item has a regression test that fails on the 12-03 tip
@@ -77,7 +77,7 @@ it.
 
 
 
-| B4 / R6, C-8 | Equivocation markers scoped to the branch; fork choice does not drop gossip-marked validators | `ShouldAdoptBranchEquivocationDeterminismTest`, `ChainEquivocatorBranchScopeTest` (extend) |
+| B4 / R6, C-8 | **Landed `e2d7cf212`** — fork choice reads chain-derived equivocation markers, not gossip | (determinism test still to add) |
 | B5 / F2 | **Landed** (see above) | — |
 | B6 / F6 | Slashing penalty numerator from chain state | `SlashPenaltyTwoStoreDbTest` |
 | B7 / F7 | Branch bond amount independent of `b.confirmed` | `BondAmountBranchIndependenceDbTest` |
@@ -90,11 +90,11 @@ it.
 
 | ID | Work | Test |
 |---|---|---|
-| C1 / F1 | Confirmed-reference snapshot + validation (decision above) | `EpochRewardOnlyPaysConfirmedReferencesIT` |
+| C1 / F1 | **Landed `e2d7cf212`** — confirmation re-checks the payout against the accepted reference set | `EpochRewardOnlyPaysConfirmedReferencesTest` |
 | C2 / C-2 | Source binding + surround slashing (decision above) | `FfgAccountableSafetyTest` |
 | C3 / F3 | **Landed `e86f2caa0`** — non-beacon containers use their parent reward position | `ExitEligibilityAfterBootstrapTest` |
 | C4 / F4 | **Landed `e86f2caa0`** — exit pre-image is domain- and chain-bound | `ExitCrossChainReplayTest` |
-| C5 / C-7 | Epoch E's stake evaluated at E's boundary; bootstrap window monotone | `BootstrapWindowMonotoneTest` |
+| C5 / C-7 | **Landed `e2d7cf212`** — epoch stake bounded at the epoch end; bootstrap window cannot reopen | `BootstrapWindowMonotoneTest` |
 | C6 / F9 | Chain-ordered activation/exit queues, `max(1, active/32)` | `ActivationChurnLimitTest` |
 
 ## Deployment note
