@@ -163,6 +163,7 @@ beacons.
 | ID | Reason |
 |---|---|
 | H8 (leak interaction) | The source-regression guard now signs `8→12`; the "leak keeps burning an abstaining validator" liveness drill is still required. |
+| 5-node sync/convergence | The new 5-node fault drill shows a single producer running far ahead of four followers at 2s slots (cl270 vs cl50), with finality stalled. Needs a dedicated sync/batch investigation; the 3-node suite and all code-level tests pass. |
 | Mesh drills | The 4–5-node C1/C2/slashing/commit-reveal/coalition/restart drills still need a real mesh; the in-process and DB suites cover the code paths but not timing/partition behaviour. |
 
 ## Verification
@@ -203,6 +204,17 @@ layer0 suite (206 tests) with the `review-2026-12-03b` image built from this
 tree. The earlier mesh runs found and fixed two real height-rule regressions
 (a beacon height must include its reward parent) and one timestamp-dependent
 fork-order assertion in the reconcile test.
+
+A **5-node fault drill** was added (`helper/fulltest/fault-drill-5.sh`, 5
+genesis validators, full requester mesh, single-proposer election): stop 2 of 5
+(3/5, below 2/3), verify the live nodes keep producing without rival finality,
+restart the 2 and require finality to resume on all five. At 2-second slots the
+drill exposes a real propagation limit: the single producer advances to
+cl≈270 while the four followers stall at cl≈50 and finality does not progress.
+That is a genuine 5-node sync/convergence item, not covered by the 3-node
+suite; it is recorded here for the next pass. M5 was also completed for L0/L1:
+their `@Primary NetworkParameters` beans now carry `pos.slotIntervalMs` and
+`pos.singleProposer`, so the parameter-only startup guard is consistent.
 
 
 
