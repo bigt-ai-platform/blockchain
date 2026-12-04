@@ -106,7 +106,7 @@ docker exec l0-pg-0 psql -U root -d postgres -c \
   "CREATE DATABASE ${L0_TEST_DB_NAME:-layer0_selftest}" >/dev/null
 
 info "Waiting for L0 server nodes to be healthy..."
-SERVER_PORTS=(8081 8082 8083)
+SERVER_PORTS=(8081 8082 8083 8084 8085)
 for port in "${SERVER_PORTS[@]}"; do
   for i in $(seq 1 60); do
     if curl -sf "http://localhost:$port/" >/dev/null 2>&1; then

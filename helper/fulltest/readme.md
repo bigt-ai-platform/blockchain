@@ -41,7 +41,7 @@ selection, validator duties, block batches). Nodes discover each other via the
 cd /home/jcui/git/blockchain
 docker build -t ghcr.io/bigt-ai-platform/layer0-server -f helper/bigt-ai/Dockerfile .
 
-# 2. Start a 3-node L0 test network
+# 2. Start a 5-node L0 test network
 cd /home/jcui/git/blockchain/helper/fulltest
 docker compose -f docker-compose.l0-test.yml up -d
 
@@ -206,9 +206,9 @@ set -euo pipefail
 
 ROOT=/home/jcui/git/blockchain
 
-# Start + wait for the L0 server nodes (8081, 8082, 8083)
+# Start + wait for the L0 server nodes (8081..8085)
 docker compose -f helper/fulltest/docker-compose.l0-test.yml up -d
-for port in 8081 8082 8083; do
+for port in 8081 8082 8083 8084 8085; do
   until curl -sf "http://localhost:$port/" >/dev/null 2>&1; do
     echo "  Waiting for :$port..."
     sleep 3
@@ -249,7 +249,7 @@ bash helper/testall.sh
 
 Runs `bigt-ai-core` then `bigt-ai-servercore` (incl. `PosConsensusHardeningTest`,
 `MempoolServiceTest`, `StoreDomainTest`, `CoreStoreSchemaTest`), then
-`helper/fulltest/run-tests.sh`: the 3-node L0 Docker network above plus the
+`helper/fulltest/run-tests.sh`: the 5-node L0 Docker network above plus the
 `layer0-server` integration suite. The network stage builds
 `ghcr.io/bigt-ai-platform/layer0-server` from the local tree when the image is
 absent.
@@ -277,7 +277,7 @@ Verifies that nodes discover each other and sync blocks:
 curl http://localhost:8081/getPeers
 
 # Check blockchain height on each node
-for port in 8081 8082 8083; do
+for port in 8081 8082 8083 8084 8085; do
   echo "Node :$port height:"
   curl -s http://localhost:$port/getBlockCount
 done
@@ -298,7 +298,7 @@ curl -X POST http://localhost:8081/createToken \
   }'
 
 # Verify token exists on all nodes
-for port in 8081 8082 8083; do
+for port in 8081 8082 8083 8084 8085; do
   echo "Node :$port:"
   curl -s http://localhost:$port/getTokens | grep TestToken
 done
@@ -356,7 +356,7 @@ revert), `remote.sh` and `benchmarklocal.sh` provision it automatically;
 
 ```bash
 # Spring Boot actuator
-for port in 8081 8082 8083; do
+for port in 8081 8082 8083 8084 8085; do
   echo "Node :$port: $(curl -sf http://localhost:$port/actuator/health | jq .status)"
 done
 
@@ -384,7 +384,7 @@ docker logs l0-svr-0 | tail -20
 | File | Purpose |
 |------|---------|
 | `readme.md` | This document |
-| `docker-compose.l0-test.yml` | Full 3-node L0 test network |
+| `docker-compose.l0-test.yml` | Full 5-node L0 test network (default) |
 | `docker-compose.l0-single.yml` | Single-node L0 test |
 | `docker-compose.l0-kafka.yml` | Kafka integration variant |
 | `run-tests.sh` | Automated test runner |
