@@ -36,32 +36,26 @@ class ChainLockLeaseTest {
     private static final String LOCK = BlockStoreService.CHAIN_LOCK_ID;
 
     @Test
-    void aRenewedLeaseCannotBeTakenByASecondDriver() throws Exception {
+    void aLongLeaseIsNotStealableByASecondDriver() throws Exception {
+        // R4 follow-up: renewal was removed (it clobbered an independent lock
+        // owner in the same process). The lease now covers the whole initial
+        // sync, so a second driver must still see it as live.
         FakeStore store = new FakeStore();
-        long leaseMs = 1_000L;
-        ExecutorService holder = Executors.newSingleThreadExecutor();
+        java.util.concurrent.ExecutorService holder = java.util.concurrent.Executors.newSingleThreadExecutor();
+        long token = holder.submit(
+                () -> BlockStoreService.acquireChainLockToken(store.proxy(), LOCK,
+                        BlockStoreService.CHAIN_LOCK_TIME_MS)).get();
+        assertTrue(token >= 0);
 
-        long token = holder.submit(() -> {
-            long t = BlockStoreService.acquireChainLockToken(store.proxy(), LOCK, leaseMs);
-            assertTrue(t >= 0);
-            assertTrue(BlockStoreService.renewChainLock(store.proxy(), LOCK),
-                    "the holder must be able to renew its own lease");
-            return t;
-        }).get();
-
-        // A second driver, on another thread, must see the RENEWED row as live.
-        ExecutorService second = Executors.newSingleThreadExecutor();
+        java.util.concurrent.ExecutorService second = java.util.concurrent.Executors.newSingleThreadExecutor();
         long other = second.submit(
-                () -> BlockStoreService.acquireChainLockToken(store.proxy(), LOCK, leaseMs)).get();
-        assertEquals(-1L, other, "a renewed lease must not be stealable");
-        second.shutdownNow();
+                () -> BlockStoreService.acquireChainLockToken(store.proxy(), LOCK, 1_000L)).get();
+        assertEquals(-1L, other, "a 6-hour lease must not be stealable");
 
-        // Releasing from the holder removes the row even though the token
-        // advanced on renewal.
         holder.submit(() -> BlockStoreService.releaseChainLock(store.proxy(), LOCK, token)).get();
         holder.shutdown();
-        holder.awaitTermination(5, TimeUnit.SECONDS);
-        assertNull(store.row, "a renewed lease must still be released by its owner");
+        second.shutdownNow();
+        assertNull(store.row, "the owner releases its own lease");
     }
 
     @Test

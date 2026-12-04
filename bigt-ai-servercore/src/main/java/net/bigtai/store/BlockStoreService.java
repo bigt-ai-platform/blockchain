@@ -519,7 +519,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	/** Persisted lock row that serialises every chain-driver pass. */
 	public static final String CHAIN_LOCK_ID = "chain";
 	/** A chain lock older than this is stale and may be replaced. */
-	public static final long CHAIN_LOCK_TIME_MS = 1_000_000L;
+	public static final long CHAIN_LOCK_TIME_MS = 6 * 60 * 60 * 1000L;
 
 	/**
 	 * Chain locks held by THIS thread. The persisted row is not reentrant, but
@@ -535,15 +535,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	private static final ThreadLocal<java.util.Map<String, HeldChainLock>> HELD_CHAIN_LOCKS =
 			ThreadLocal.withInitial(java.util.HashMap::new);
 
-	/**
-	 * R4 follow-up (2026-12-06): the lease token is process-wide so a renewal
-	 * can run on the sync worker thread that did not acquire the lock (the init
-	 * body and its page loop are not guaranteed to be the same thread). The
-	 * ThreadLocal above still decides reentrancy per thread; this map only
-	 * answers "what token does this node currently own for this lock?".
-	 */
-	private static final java.util.concurrent.ConcurrentHashMap<String, Long> CHAIN_LOCK_TOKENS =
-			new java.util.concurrent.ConcurrentHashMap<>();
 
 	private static final class HeldChainLock {
 		long token;
@@ -575,7 +566,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			try {
 				store.insertLockobject(new LockObject(lockId, now));
 				held.put(lockId, new HeldChainLock(now));
-				CHAIN_LOCK_TOKENS.put(lockId, now);
 				return now;
 			} catch (Exception e) {
 				// Another driver inserted it first — that driver owns it.
@@ -605,7 +595,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						return -1L; // another driver took over first
 					}
 					held.put(lockId, new HeldChainLock(token));
-					CHAIN_LOCK_TOKENS.put(lockId, token);
 					return token;
 				} catch (UnsupportedOperationException unsupported) {
 					// Non-CAS store (test fake): fall through to the legacy path.
@@ -614,7 +603,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			store.deleteLockobject(lockId);
 			store.insertLockobject(new LockObject(lockId, token));
 			held.put(lockId, new HeldChainLock(token));
-			CHAIN_LOCK_TOKENS.put(lockId, token);
 			return token;
 		}
 		return -1L;
@@ -627,37 +615,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 * it while the first is still connecting. Returns false when the lease was
 	 * lost (this caller must stop).
 	 */
-	public static boolean renewChainLock(BlockStoreInterface store, String lockId) throws BlockStoreException {
-		Long owned = CHAIN_LOCK_TOKENS.get(lockId);
-		if (owned == null) {
-			return false;
-		}
-		long token = owned;
-		long next = System.currentTimeMillis();
-		if (next == token) {
-			next++;
-		}
-		try {
-			if (!store.updateLockobject(lockId, token, next)) {
-				return false;
-			}
-		} catch (UnsupportedOperationException unsupported) {
-			// Non-CAS store: read-compare-write. Test-only path; the DB store
-			// always takes the CAS branch.
-			LockObject row = store.selectLockobject(lockId);
-			if (row == null || row.getLocktime() == null || row.getLocktime() != token) {
-				return false;
-			}
-			store.deleteLockobject(lockId);
-			store.insertLockobject(new LockObject(lockId, next));
-		}
-		CHAIN_LOCK_TOKENS.put(lockId, next);
-		HeldChainLock current = HELD_CHAIN_LOCKS.get().get(lockId);
-		if (current != null) {
-			current.token = next;
-		}
-		return true;
-	}
 
 	/** Boolean form for callers that only need to know whether they now own it. */
 	static boolean acquireChainLock(BlockStoreInterface store, String lockId, long lockTimeMs)
@@ -684,7 +641,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			return true;
 		}
 		held.remove(lockId);
-		CHAIN_LOCK_TOKENS.remove(lockId, ownedToken);
 		if (store == null) {
 			return true;
 		}
