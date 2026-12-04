@@ -1449,22 +1449,28 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// "no membership check" path became the permanent answer for that
 		// beacon. Track whether the set was actually derivable and only then
 		// allow the positive to be cached.
+		// C5 (2026-12-09 review): the root-vs-list check MUST run BEFORE the
+		// memo lookup. getMessageHash() commits to attestationRoot but not to
+		// the embedded list, so two SlotData values can share a cache key while
+		// carrying different lists. A positive cached for the root-matching
+		// list must never answer for a mismatching one.
+		List<AttestationData> attestations = sd.getAttestations();
+		if (attestations == null) {
+			return true;
+		}
+		// M2/H-d: bound the proposer-supplied set BEFORE hashing or any
+		// signature verification.
+		if (attestations.size() > net.bigtai.server.service.CasperService.MAX_ATTESTATIONS_PER_BEACON) {
+			return false;
+		}
+		net.bigtai.core.Sha256Hash committed = sd.getAttestationRoot();
+		net.bigtai.core.Sha256Hash actual = net.bigtai.server.service.CasperService
+				.computeAttestationRoot(attestations);
+		if (!actual.equals(committed != null ? committed : net.bigtai.core.Sha256Hash.ZERO_HASH)) {
+			return false;
+		}
 		final boolean[] electionStateComplete = { false };
 		return cachedCheck(EMBEDDED_ATT_CACHE, sd.getMessageHash(), () -> {
-			if (sd.getAttestations() == null) {
-				return true;
-			}
-			// M2/H-d: bound the proposer-supplied set BEFORE hashing or any
-			// signature verification.
-			if (sd.getAttestations().size() > net.bigtai.server.service.CasperService.MAX_ATTESTATIONS_PER_BEACON) {
-				return false;
-			}
-			net.bigtai.core.Sha256Hash committed = sd.getAttestationRoot();
-			net.bigtai.core.Sha256Hash actual = net.bigtai.server.service.CasperService
-					.computeAttestationRoot(sd.getAttestations());
-			if (!actual.equals(committed != null ? committed : net.bigtai.core.Sha256Hash.ZERO_HASH)) {
-				return false;
-			}
 			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
 			long chainEpoch = -1L;
 			// The inclusion-age rule is a function of the EMBEDDING block's
@@ -1501,7 +1507,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				electionStateComplete[0] = false;
 			}
 			java.util.Set<Sha256Hash> seenMessages = new java.util.HashSet<>();
-			for (AttestationData a : sd.getAttestations()) {
+			for (AttestationData a : attestations) {
 				// H-d: cheap structural/membership checks BEFORE the PQ verify.
 				if (a == null || a.getValidatorPubkey() == null || a.getMessageHash() == null) {
 					return false;
