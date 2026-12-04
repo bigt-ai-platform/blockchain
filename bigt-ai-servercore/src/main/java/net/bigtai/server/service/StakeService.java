@@ -3254,6 +3254,20 @@ public class StakeService {
     }
 
     /**
+     * C2 (2026-12-09 review): true when the bonded output was consumed by an
+     * actual spending block. A {@code ZERO_HASH} spender is our own
+     * confiscation marker, not a real spend; a missing row is treated as not
+     * spent (legacy stores and tests).
+     */
+    private static boolean bondOutputSpentByRealSpend(net.bigtai.core.StakeBond bond,
+            BlockStoreInterface store) throws Exception {
+        net.bigtai.core.UTXO out = store.getTransactionOutput(bond.getBlockHash(), bond.getTxHash(),
+                bond.getOutputIndex());
+        return out != null && out.isSpent() && out.getSpenderBlockHash() != null
+                && !Sha256Hash.ZERO_HASH.equals(out.getSpenderBlockHash());
+    }
+
+    /**
      * C2 (latest review): {@code burnPosition} is the reward-chain position of
      * the CONFIRMING beacon, not the slashing container's parent. A slash
      * created on an epoch-e parent but confirmed in e+2 must burn at e+2 so it
@@ -3273,15 +3287,27 @@ public class StakeService {
                     // P2: ownership is a fact of the burn ledger, not of the
                     // single burned_by column (which may name another branch).
                     boolean burnedByThisSlash = burnOwnedByContainer(bond, slashingBlock.getHash(), store);
-                    if (bond.getBurnedAt() >= 0 && !burnedByThisSlash) {
-                        continue; // leak/withdrawal burn on another branch
+                    if (bond.getBurnedAt() >= 0) {
+                        if (burnedByThisSlash && bond.getAmount() != null) {
+                            // Retry of this same slash: the value was already
+                            // recorded and the output carries our ZERO_HASH
+                            // confiscation marker.
+                            seized = seized.add(bond.getAmount());
+                        }
+                        continue; // another branch's burn, or already applied by us
+                    }
+                    // C2 (2026-12-09 review): a bond that a REAL spend already
+                    // consumed is no longer seizable. The old code counted it
+                    // (minting a refund/reporter reward from nothing) and wrote
+                    // ZERO_HASH over the real spender, so a later unconfirm
+                    // re-opened the confirmed spend.
+                    if (bondOutputSpentByRealSpend(bond, store)) {
+                        continue;
                     }
                     if (bond.getAmount() != null) {
                         seized = seized.add(bond.getAmount());
                     }
-                    if (bond.getBurnedAt() < 0) {
-                        live.add(bond);
-                    }
+                    live.add(bond);
                 }
             }
             if (!live.isEmpty() || seized.signum() > 0) {
@@ -3322,6 +3348,13 @@ public class StakeService {
             txHash = block.getTransactions().get(0).getHash();
         }
         try {
+            net.bigtai.core.UTXO existing = store.getTransactionOutput(stake.getBlockHash(), txHash, 0);
+            if (existing != null && existing.isSpent() && existing.getSpenderBlockHash() != null
+                    && !Sha256Hash.ZERO_HASH.equals(existing.getSpenderBlockHash())) {
+                // C2: the bonded output was already spent by a real block. Do
+                // not overwrite its spender or pay a refund for it.
+                return BigInteger.ZERO;
+            }
             store.updateTransactionOutputSpent(stake.getBlockHash(), txHash, 0, true, Sha256Hash.ZERO_HASH);
             // C2 gap (2026-12-06): the legacy fallback has no bonded row, so the
             // ZERO_HASH marker carried no branch identity. Record a burn row on
