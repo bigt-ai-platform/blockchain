@@ -1578,26 +1578,39 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * handled by the dependency solidity states).
 	 */
 	private long prevBeaconSlot(Block block, BlockStoreInterface store) {
+		net.bigtai.core.RewardInfo ri;
 		try {
-			net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+			ri = new net.bigtai.core.RewardInfo()
 					.parseChecked(block.getTransactions().get(0).getData());
-			if (ri == null || ri.getPrevRewardHash() == null) {
-				return -1;
-			}
-			Block prev = store.get(ri.getPrevRewardHash());
-			if (prev == null || prev.getTransactions() == null) {
-				return -1;
-			}
-			for (Transaction tx : prev.getTransactions()) {
-				if (net.bigtai.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
-					net.bigtai.core.SlotData psd = net.bigtai.core.SlotDataCodec.decode(tx);
-					return psd != null ? psd.getSlot() : -1;
-				}
-			}
-			return -1;
 		} catch (Exception e) {
+			return -1; // malformed header: the formal checks reject the block
+		}
+		if (ri == null || ri.getPrevRewardHash() == null) {
 			return -1;
 		}
+		Block prev;
+		try {
+			prev = store.get(ri.getPrevRewardHash());
+		} catch (Exception e) {
+			// H1 (2026-12-09 review): an unreadable predecessor is missing chain
+			// state; skipping the monotone-slot check would change the verdict.
+			throw new TransientCheckException(
+					"previous beacon read failed for " + block.getHashAsString(), e);
+		}
+		if (prev == null || prev.getTransactions() == null) {
+			return -1;
+		}
+		for (Transaction tx : prev.getTransactions()) {
+			if (net.bigtai.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+				try {
+					net.bigtai.core.SlotData psd = net.bigtai.core.SlotDataCodec.decode(tx);
+					return psd != null ? psd.getSlot() : -1;
+				} catch (java.io.IOException e) {
+					return -1; // malformed predecessor SlotData
+				}
+			}
+		}
+		return -1;
 	}
 
 	/**
@@ -1672,15 +1685,23 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	/** The beacon's reward parent (the block named by RewardInfo.prevRewardHash), or null. */
 	private Block rewardParentBlock(Block block, BlockStoreInterface store) {
+		net.bigtai.core.RewardInfo ri;
 		try {
-			net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+			ri = new net.bigtai.core.RewardInfo()
 					.parseChecked(block.getTransactions().get(0).getData());
-			if (ri == null || ri.getPrevRewardHash() == null) {
-				return null;
-			}
+		} catch (Exception e) {
+			return null; // malformed header: the formal checks reject the block
+		}
+		if (ri == null || ri.getPrevRewardHash() == null) {
+			return null;
+		}
+		try {
 			return store.get(ri.getPrevRewardHash());
 		} catch (Exception e) {
-			return null;
+			// H1 (2026-12-09 review): a read failure is missing chain state, not
+			// "no reward parent".
+			throw new TransientCheckException(
+					"reward parent read failed for " + block.getHashAsString(), e);
 		}
 	}
 

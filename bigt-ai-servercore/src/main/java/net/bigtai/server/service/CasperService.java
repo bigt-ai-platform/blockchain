@@ -893,8 +893,9 @@ public class CasperService {
             while (cursor != null && visited.add(cursor)) {
                 Block b = store.get(cursor);
                 if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                    // Reached genesis: it is the boundary of epoch 0 and the
-                    // floor for every later epoch's walk.
+                    // Reached genesis (or the end of the stored walk): it is the
+                    // boundary of epoch 0 and the floor for every later epoch's
+                    // walk.
                     return cursor;
                 }
                 net.bigtai.core.RewardInfo ri;
@@ -902,7 +903,10 @@ public class CasperService {
                     ri = new net.bigtai.core.RewardInfo()
                             .parseChecked(b.getTransactions().get(0).getData());
                 } catch (Exception e) {
-                    return cursor;
+                    // H1 (2026-12-09 review): an unreadable boundary header must
+                    // not silently become the boundary.
+                    throw new TransientCheckException(
+                            "epoch boundary header is unreadable at " + cursor, e);
                 }
                 long cl = ri.getChainlength();
                 if (cl > boundaryChainlength) {

@@ -2061,8 +2061,11 @@ public class StakeService {
                 try {
                     parent = seedAnchor.getPrevBlockHash() != null
                             ? store.get(seedAnchor.getPrevBlockHash()) : null;
-                } catch (Exception ignore) {
-                    parent = null;
+                } catch (Exception e) {
+                    // H1 (2026-12-09 review): a failed parent read must defer, not
+                    // authenticate against a seed this node cannot derive.
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "evidence container parent read failed", e);
                 }
                 if (parent != null) {
                     seedAnchor = parent;

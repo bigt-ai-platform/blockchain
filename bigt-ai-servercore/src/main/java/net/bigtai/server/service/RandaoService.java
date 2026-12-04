@@ -476,8 +476,11 @@ public class RandaoService {
                 commitRevealEpoch = slotsPerEpoch > 0 ? boundaryChainlength / slotsPerEpoch : commitRevealEpoch;
             }
         } catch (Exception e) {
-            // Keep the slot-derived value; the commit/reveal read below fails
-            // closed to the boundary-hash fallback if its sets do not line up.
+            // H1 (2026-12-09 review): an unreadable boundary chainlength is
+            // missing chain state; the slot-derived epoch would change the seed
+            // (and therefore who is elected).
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "election seed boundary chainlength is not derivable", e);
         }
         byte[] mixed = commitRevealSeedAtBoundary(commitRevealEpoch, boundary, slotsPerEpoch, store);
         return mixed != null ? mixed : boundary.getBytes();
@@ -515,7 +518,10 @@ public class RandaoService {
         try {
             boundary = store.get(boundaryHash);
         } catch (Exception e) {
-            return null;
+            // H1 (2026-12-09 review): a read failure is missing chain state, not
+            // "no commit/reveal set" (which changes the election seed).
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "commit/reveal boundary read failed", e);
         }
         if (boundary == null) {
             return null;
@@ -803,7 +809,10 @@ public class RandaoService {
             try {
                 cursor = store.get(prev);
             } catch (Exception e) {
-                return null;
+                // H1 (2026-12-09 review): an unreadable ancestry block is missing
+                // chain state, not "no boundary" (which changes the seed).
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "boundary ancestry read failed", e);
             }
         }
         return null;

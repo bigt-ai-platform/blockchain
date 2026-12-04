@@ -701,11 +701,14 @@ public class SlotService {
                     .parseChecked(block.getTransactions().get(0).getData());
             parentChainlength = store.getRewardChainLength(ri.getPrevRewardHash());
         } catch (Exception e) {
-            parentChainlength = -1;
+            // H1 (2026-12-09 review): an unreadable parent chainlength is missing
+            // chain state, not a reason to switch to the slot domain (the two
+            // derive different voter sets).
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "reward voter epoch is not derivable for " + block.getHashAsString(), e);
         }
         if (parentChainlength < 0) {
-            // Parent row unreadable: keep the legacy domain rather than split on
-            // a half-known input.
+            // A genuinely absent row (bootstrap/legacy): keep the slot domain.
             return rewardVoterEpoch(slot, 0, slotsPerEpoch, false);
         }
         return rewardVoterEpoch(slot, parentChainlength, slotsPerEpoch, true);
@@ -834,7 +837,10 @@ public class SlotService {
             RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
             return ri == null ? -1L : ri.getChainlength() / slotsPerEpoch + 1;
         } catch (Exception e) {
-            return -1L;
+            // H1 (2026-12-09 review): an unreadable boundary header is missing
+            // chain state, not "no chain-domain boundary".
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "boundary consumer epoch is not derivable for " + boundary, e);
         }
     }
 
@@ -1001,8 +1007,13 @@ public class SlotService {
             }
             List<StakeRecord> derived = deriveBoundarySnapshot(epoch, boundary, store, slotsPerEpoch);
             return derived != null ? derived : new java.util.ArrayList<>();
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return new java.util.ArrayList<>();
+            // H1 (2026-12-09 review): an unreadable snapshot is missing chain
+            // state. An empty list made the caller fall back to a different set.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "validator snapshot is not derivable for epoch " + epoch, e);
         }
     }
 
@@ -1042,8 +1053,13 @@ public class SlotService {
             }
             // Deliberately no savePosState here: see this method's javadoc (H-12).
             return active;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return null;
+            // H1 (2026-12-09 review): a read failure is missing chain state, not
+            // "no snapshot". Returning null let the caller use a different set.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "boundary snapshot is not derivable for epoch " + epoch, e);
         }
     }
 
@@ -1086,8 +1102,13 @@ public class SlotService {
                 list.add(v);
             }
             return list;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return null;
+            // H1 (2026-12-09 review): an unreadable shared snapshot is missing
+            // chain state, not "not yet written".
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "shared validator snapshot is not derivable for epoch " + epoch, e);
         }
     }
 

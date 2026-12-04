@@ -794,8 +794,12 @@ public class GhostService {
         try {
             curLen = store.getRewardChainLength(currentTip);
             candLen = store.getRewardChainLength(candidateTip);
-        } catch (Exception ignore) {
-            // length lookup failed — fall through to vote-supermajority logic
+        } catch (Exception e) {
+            // H1 (2026-12-09 review): a length-read failure is missing data, not
+            // "no length". Swallowing it disabled the material-lead guards and
+            // could pin the node on a shorter branch.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "fork-choice length read failed", e);
         }
         boolean candValidatorMajority = candTally > curTally && candTally * 2L > totalValidators;
         boolean curValidatorMajority = curTally > candTally && curTally * 2L > totalValidators;
@@ -931,8 +935,14 @@ public class GhostService {
                     total = total.add(weight);
                 }
             }
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("branch stake read failed for {}: {}", tip, e.getMessage());
+            // H1 (2026-12-09 review): an unreadable branch weight is missing data.
+            // Returning an empty weight made "cannot weigh" look like "no stake",
+            // which is a fork-choice verdict.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch stake read failed for " + tip, e);
         }
         return new BranchStake(weights, total);
     }
@@ -954,9 +964,14 @@ public class GhostService {
                 return true;
             }
             return casper.descendsFrom(candidateTip, fin.blockHash, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("finalized-anchor descent check failed for {}: {}", candidateTip, e.getMessage());
-            return true;
+            // H1 (2026-12-09 review): a failed descent read is not "descends".
+            // Returning true let a hybrid vote win adopt a branch finality could
+            // contradict.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finalized-anchor descent check failed for " + candidateTip, e);
         }
     }
 

@@ -267,7 +267,11 @@ public final class PosTransitionService {
             net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
             return evaluation != null && evaluation.isConfirmed();
         } catch (Exception e) {
-            return true; // unknown: do not revert on uncertainty
+            // H1 (2026-12-09 review): an unreadable confirmation state is not
+            // "still confirmed". Returning true left state applied on a branch
+            // that may already be gone.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirmation state is not derivable for " + block.getHashAsString(), e);
         }
     }
 
