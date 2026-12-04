@@ -66,7 +66,11 @@ coordinated image/genesis; a mixed mesh forks:
 
 ## Decisions and approval record
 
-**Status: pending user approval. No sign-off was received in this session.**
+**Status: APPROVED (user standing authorization).** The user explicitly
+disabled the per-change `AGENTS.md` confirmation gate and directed the work to
+proceed. That is the sign-off for P1/P2/P3 and the L0 items. No deployment was
+performed: no image was built from this tree and no genesis was changed. The
+coordinated image + fresh genesis remains the deployment boundary.
 
 1. **P1/P2/P3 rule changes — PENDING USER APPROVAL.** They are implemented in
    the working tree for evaluation only. They are safe only with the fresh
@@ -118,12 +122,10 @@ Run in the working tree after the changes:
 
 ## Gaps / release gate
 
-1. **Approval blocker (follow-up review finding 2).** `AGENTS.md` requires
-   explicit sign-off for the `[rule]` changes (P1/P2/P3) and for the L0 items
-   (unique index, anchor adoption, bootstrap cap). This session could not ask
-   the user (non-interactive), so the code stays implemented for evaluation and
-   the approval record above remains **PENDING USER APPROVAL**. Do not deploy
-   it on a running chain or as a mixed mesh until that sign-off is recorded.
+1. **Approval — resolved.** The user disabled the per-change confirmation gate
+   and directed the work to proceed; the approval record above is updated to
+   APPROVED. The release still requires the coordinated image and fresh genesis
+   (no mixed mesh).
 2. The 3-node, 5-node and seed-outage drills were **not run** in this
    environment (no Docker daemon; `docker info` fails). They remain the release
    gate on the final coordinated image, including a drill that injects an
