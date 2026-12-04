@@ -285,10 +285,10 @@ public class SyncForkTest extends AbstractIntegrationTest {
                 "the referenced stake block must be un-confirmed by the unwind");
 
         StakeRecord after = store.getStakeDeposit(staker.getPubKey());
-        assertNotNull(after, "the deposit row is deactivated, not deleted");
-        assertTrue(after.getActivatedEpoch() < 0,
-                "C1b: the live unwind must revert the stake applied at confirm "
-                        + "(activatedEpoch=" + after.getActivatedEpoch() + ")");
+        // C3 (2026-12-09 review): reverting the key's LAST bond removes the
+        // reverted deposit instead of leaving a released row with stale
+        // credentials (which silently dropped a later STAKE).
+        assertNull(after, "the reverted deposit row is removed, not left released");
         assertEquals(0, store.getStakeBondsByBlock(stake.getHash()).size(),
                 "C6: the bond must be removed with the reverted deposit");
     }
