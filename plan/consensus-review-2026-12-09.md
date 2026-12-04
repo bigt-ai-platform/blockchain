@@ -66,10 +66,20 @@ Run in this tree:
   `TwoNodeConvergenceDbTest`).
 - `mvn -q -o -DskipTests package` — **pass** (exit 0).
 - `helper/check-layer-deps.sh` — **pass** (`layer-dependency guard: OK`).
+- `mvn -B verify -fae` — core (478, 0F, 8 skipped), servercore (666, 0F),
+  bridge (17, 0F), evm (27, 0F), l1-payment (3, 0F) and l1-social (60, 0F)
+  **pass**. `layer0-server` reports **18 failures + 1 error (19 total)**, the
+  known environment-dependent baseline, with `SyncForkTest` passing 9/9.
+  `l1-order-server` reports 1 failure + 11 errors; the same two classes
+  (`OrderBeaconRestartDbTest`, `TokenL1Test`) fail identically on the pre-pass
+  commit `ad2b64adf`, so they are pre-existing/environmental, not caused by
+  this pass. `l1-contract-server` is skipped because it depends on
+  `l1-order-server`.
+- `SyncForkTest` — **pass 9/9** (targeted run).
+- `LateInclusionFinalityIT` — **pass 2/2** (targeted run).
 
-Not run for this pass: `mvn -B verify`, `LateInclusionFinalityIT`,
-`SyncForkTest`, the 5-node `run-tests.sh`, the fault/seed-outage/leak drills,
-or a real-PostgreSQL two-store determinism test for the new items. Those remain
+Not run: the 5-node `run-tests.sh`, the fault/seed-outage/leak drills, and a
+real-PostgreSQL two-store determinism test for every new item. Those remain
 release gates, not evidence of completion.
 
 ## Approval record
