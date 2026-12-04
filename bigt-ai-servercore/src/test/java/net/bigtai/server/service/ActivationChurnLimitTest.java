@@ -31,8 +31,10 @@ import net.bigtai.store.BlockStoreInterface;
  * LATER epoch and the activation delay runs from that later apply epoch.
  *
  * <p>The cap and the per-epoch usage are pure functions of the branch's active
- * set and the branch-keyed confirmation ledgers, so every node defers the same
- * block.
+ * set and the APPLIED transition markers, so every node defers the same block.
+ * H5 (2026-12-09 review): counting confirmation-ledger positions let stakes in
+ * one batch count each other, double-counted exits, and missed a block deferred
+ * into a later apply epoch.
  */
 class ActivationChurnLimitTest {
 
@@ -54,20 +56,23 @@ class ActivationChurnLimitTest {
     }
 
     @Test
-    void usageCountsOnlyTheEpochAndExcludesTheBlockItself() throws Exception {
+    void usageCountsAppliedTransitionsForTheApplyEpochOnly() throws Exception {
         NetworkParameters params = TestParams.get();
         long spe = params.getSlotsPerEpoch();
         Block current = Block.setBlock7(params, Sha256Hash.of("p".getBytes()),
                 Sha256Hash.of("p".getBytes()), BlockType.BLOCKTYPE_STAKE.name(), 0, 0);
+        String stake = BlockType.BLOCKTYPE_STAKE.name();
 
         FakeStore store = new FakeStore();
-        store.put(StakeService.STAKE_CONFIRMATION_SERVICE, "h1:beacon", 2 * spe);
-        store.put(StakeService.STAKE_CONFIRMATION_SERVICE, "h2:beacon", 2 * spe + 1);
-        store.put(StakeService.STAKE_CONFIRMATION_SERVICE, "h3:beacon", 3 * spe);
-        store.put(StakeService.STAKE_CONFIRMATION_SERVICE, current.getHash() + ":beacon", 2 * spe + 2);
+        store.putApplied("h1", stake, 2L);
+        store.putApplied("h2", stake, 2L);
+        store.putApplied("h3", stake, 3L); // another apply epoch
+        store.putApplied(current.getHash().toString(), stake, 2L); // self
+        // A confirmation-ledger row is not an applied transition (H5).
+        store.put(StakeService.STAKE_CONFIRMATION_SERVICE, "h9:beacon", 2 * spe);
 
         assertEquals(2L, PosTransitionService.churnUsedByOthers(current, 2L, spe, store.proxy()),
-                "only the epoch's OTHER transitions count");
+                "only the epoch's OTHER APPLIED transitions count");
     }
 
     private static final class FakeStore implements InvocationHandler {
@@ -75,6 +80,11 @@ class ActivationChurnLimitTest {
 
         void put(String service, String key, long position) {
             pos.put(service + "/" + key, Long.toString(position).getBytes(StandardCharsets.UTF_8));
+        }
+
+        void putApplied(String hash, String type, long applyEpoch) {
+            pos.put(PosTransitionService.SERVICE + "/x_" + hash,
+                    (type + "|" + applyEpoch).getBytes(StandardCharsets.UTF_8));
         }
 
         BlockStoreInterface proxy() {

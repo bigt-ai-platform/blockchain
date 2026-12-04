@@ -677,38 +677,40 @@ public final class PosTransitionService {
      */
     static long churnUsedByOthers(Block block, long epoch, long slotsPerEpoch,
             BlockStoreInterface store) {
-        boolean join = block.getBlockType() == BlockType.BLOCKTYPE_STAKE;
-        String service = join ? net.bigtai.server.service.StakeService.STAKE_CONFIRMATION_SERVICE
-                : net.bigtai.server.service.StakeService.EXIT_LEDGER_SERVICE;
-        long from = epoch * slotsPerEpoch;
-        long to = from + slotsPerEpoch;
-        java.util.Set<String> seen = new java.util.HashSet<>();
+        // H5 (2026-12-09 review): count APPLIED transitions for the apply-epoch
+        // from the per-block applied markers. The old code counted confirmation
+        // ledger rows by their CONFIRMING position, so stakes in one batch
+        // counted each other, exits could be counted twice, and a block deferred
+        // into a later epoch was never counted in that epoch at all.
+        String type = block.getBlockType().name();
+        String self = block.getHash().toString();
+        long used = 0L;
         try {
-            for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(service, "").entrySet()) {
-                byte[] raw = e.getValue();
-                if (raw == null || raw.length == 0) {
+            for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(SERVICE, "x_").entrySet()) {
+                if (e.getValue() == null) {
                     continue;
                 }
-                long position;
-                try {
-                    position = Long.parseLong(new String(raw, StandardCharsets.UTF_8).trim());
-                } catch (NumberFormatException ignore) {
-                    continue;
+                String key = e.getKey();
+                int slash = key.lastIndexOf('/');
+                String identity = slash >= 0 ? key.substring(slash + 1) : key;
+                if (identity.startsWith("x_")) {
+                    identity = identity.substring(2);
                 }
-                if (position < from || position >= to) {
-                    continue;
-                }
-                String identity = join ? e.getKey() : e.getKey();
-                if (join) {
-                    int sep = identity.indexOf(':');
-                    if (sep > 0) {
-                        identity = identity.substring(0, sep);
-                    }
-                }
-                if (join && identity.equals(block.getHash().toString())) {
+                if (identity.equals(self)) {
                     continue; // the block under evaluation
                 }
-                seen.add(identity);
+                String marker = new String(e.getValue(), StandardCharsets.UTF_8);
+                int sep = marker.indexOf('|');
+                if (sep <= 0 || !marker.substring(0, sep).equals(type)) {
+                    continue;
+                }
+                try {
+                    if (Long.parseLong(marker.substring(sep + 1)) == epoch) {
+                        used++;
+                    }
+                } catch (NumberFormatException ignore) {
+                    // malformed marker: cannot count it
+                }
             }
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
@@ -718,7 +720,7 @@ public final class PosTransitionService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "churn usage is not derivable", e);
         }
-        return seen.size();
+        return used;
     }
 
     private static long churnCapReachedUsed(Block block, long epoch, long slotsPerEpoch,
@@ -813,7 +815,13 @@ public final class PosTransitionService {
                 default:
                     return;
             }
-            byte[] kind = block.getBlockType().name().getBytes(StandardCharsets.UTF_8);
+            // H5: carry the APPLY epoch on the per-block marker so the churn cap
+            // counts applied transitions per apply-epoch, not confirming
+            // positions.
+            String marker = joinOrLeave
+                    ? block.getBlockType().name() + "|" + applyEpoch
+                    : block.getBlockType().name();
+            byte[] kind = marker.getBytes(StandardCharsets.UTF_8);
             store.savePosState(SERVICE, key, kind);
             if (confirmingBeacon != null) {
                 // Indexed by the CONFIRMING BEACON as well: the unwind set only
