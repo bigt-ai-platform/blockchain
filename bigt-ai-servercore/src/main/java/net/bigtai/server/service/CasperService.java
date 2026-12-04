@@ -1123,7 +1123,19 @@ public class CasperService {
         // claim may not outrun local evidence, which is what let one peer push a
         // node onto a minority branch that then refused the majority chain.
         Checkpoint justified = getJustifiedCheckpoint(store);
-        if (justified != null && justified.epoch > 0 && epoch > justified.epoch) {
+        if (justified == null) {
+            // A node with a local finalized root but no justified row still has
+            // local evidence; a node with neither does not.
+            justified = getLastFinalizedCheckpoint(store);
+        }
+        if (justified == null) {
+            // 2026-12-09 review: adoption must rest on LOCAL justification. With
+            // no checkpoint at all, a peer quorum has nothing to check the claim
+            // against.
+            log.warn("anchor adoption refused: epoch {} has no local justification", epoch);
+            return false;
+        }
+        if (justified.epoch > 0 && epoch > justified.epoch) {
             log.warn("anchor adoption refused: epoch {} is above the locally justified {}",
                     epoch, justified.epoch);
             return false;

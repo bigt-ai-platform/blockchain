@@ -68,14 +68,21 @@ public class FinalizedAnchorQuorumTest {
     }
 
     @Test
-    public void duplicateVotesFromOnePeerCannotManufactureAQuorum() {
-        // The caller collects one vote per responder, but guard the arithmetic:
-        // 3 copies of one claim from 3 responders is a real quorum (each peer is a
-        // responder), while 2 responders can never reach the threshold.
-        assertNull(SyncBlockService.chooseQuorum(List.of(vote(5, "a"), vote(5, "a")), 3));
-        assertEquals(5,
-                SyncBlockService.chooseQuorum(List.of(vote(5, "a"), vote(5, "a"), vote(5, "a")), 3)
-                        .epoch(),
-                "three responders agreeing IS the quorum");
+    public void duplicateEntriesForOnePeerCountOnce() {
+        // 2026-12-09 review: the SAME peer appearing in two requester entries used
+        // to vote twice. Two peers can never form a three-responder quorum, no
+        // matter how many entries they have.
+        assertNull(SyncBlockService.chooseQuorum(List.of(
+                new SyncBlockService.AnchorVote("peer-a", 5L, Sha256Hash.of("a".getBytes())),
+                new SyncBlockService.AnchorVote("peer-a", 5L, Sha256Hash.of("a".getBytes())),
+                new SyncBlockService.AnchorVote("peer-b", 5L, Sha256Hash.of("a".getBytes()))), 3),
+                "duplicate entries for one peer must not manufacture a quorum");
+
+        assertEquals(5L, SyncBlockService.chooseQuorum(List.of(
+                new SyncBlockService.AnchorVote("peer-a", 5L, Sha256Hash.of("a".getBytes())),
+                new SyncBlockService.AnchorVote("peer-b", 5L, Sha256Hash.of("a".getBytes())),
+                new SyncBlockService.AnchorVote("peer-c", 5L, Sha256Hash.of("a".getBytes()))), 3)
+                .epoch(),
+                "three distinct peers agreeing IS the quorum");
     }
 }

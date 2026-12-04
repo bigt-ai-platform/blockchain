@@ -95,10 +95,12 @@ class AdoptAnchorTest {
 
         Fixture() throws Exception {
             set(casper, "networkParameters", params);
-            store.add(UtilGeneseBlock.createGenesis(params).getHash(),
-                    UtilGeneseBlock.createGenesis(params), 0);
-            // Genesis is the root of trust, as on a booted node.
-            CasperService.Checkpoint genesis = casper.ensureCheckpoint(0L, store.proxy());
+            Block genesisBlock = UtilGeneseBlock.createGenesis(params);
+            store.add(genesisBlock.getHash(), genesisBlock, 0);
+            // Genesis is the root of trust, as on a booted node. Use the
+            // caching overload: the store overload returns an uncached transient
+            // while the tip sits on the boundary, which is not local state.
+            CasperService.Checkpoint genesis = casper.ensureCheckpoint(0L, genesisBlock.getHash());
             genesis.justified = true;
             genesis.finalized = true;
         }

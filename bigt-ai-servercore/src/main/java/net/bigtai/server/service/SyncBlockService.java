@@ -979,8 +979,15 @@ public class SyncBlockService {
 	 * epoch boundary before adoption ({@code CasperService
 	 * .adoptFinalizedAnchor}). Null when no requester reports finality.
 	 */
-	/** One peer's advertised finalized checkpoint (C4 evidence source). */
-	public record AnchorVote(long epoch, Sha256Hash hash) {
+	/**
+	 * One peer's advertised finalized checkpoint (C4 evidence source).
+	 * {@code peer} is its identity for de-duplication; anonymous votes (tests)
+	 * count individually.
+	 */
+	public record AnchorVote(String peer, long epoch, Sha256Hash hash) {
+		public AnchorVote(long epoch, Sha256Hash hash) {
+			this(null, epoch, hash);
+		}
 	}
 
 	/**
@@ -998,20 +1005,34 @@ public class SyncBlockService {
 	 *         agree on, or null when no such anchor exists
 	 */
 	static AnchorVote chooseQuorum(java.util.List<AnchorVote> votes, int minResponders) {
-		if (votes == null || votes.size() < Math.max(1, minResponders)) {
+		if (votes == null) {
 			return null;
 		}
-		java.util.Map<String, Integer> counts = new java.util.HashMap<>();
-		java.util.Map<String, AnchorVote> byKey = new java.util.HashMap<>();
+		// 2026-12-09 review: count each PEER once. The old arithmetic summed the
+		// list, so a peer that appeared under two requester entries (or a
+		// duplicated response) voted twice and could manufacture a quorum alone.
+		java.util.List<AnchorVote> unique = new java.util.ArrayList<>();
+		java.util.Set<String> seenPeers = new java.util.HashSet<>();
 		for (AnchorVote v : votes) {
 			if (v == null || v.hash() == null) {
 				continue;
 			}
+			if (v.peer() != null && !seenPeers.add(v.peer())) {
+				continue;
+			}
+			unique.add(v);
+		}
+		if (unique.size() < Math.max(1, minResponders)) {
+			return null;
+		}
+		java.util.Map<String, Integer> counts = new java.util.HashMap<>();
+		java.util.Map<String, AnchorVote> byKey = new java.util.HashMap<>();
+		for (AnchorVote v : unique) {
 			String key = v.epoch() + ":" + v.hash();
 			counts.merge(key, 1, Integer::sum);
 			byKey.putIfAbsent(key, v);
 		}
-		int responders = votes.size();
+		int responders = unique.size();
 		int needed = (responders * 2 + 2) / 3; // ceil(2/3 * responders)
 		AnchorVote best = null;
 		for (java.util.Map.Entry<String, Integer> e : counts.entrySet()) {
@@ -1045,7 +1066,7 @@ public class SyncBlockService {
 				GetTXRewardResponse r = Json.jsonmapper().readValue(response, GetTXRewardResponse.class);
 				if (r != null && r.getFinalizedChainLength() != null && r.getFinalizedEpoch() != null
 						&& r.getFinalizedBlockHash() != null && r.getFinalizedEpoch() > 0) {
-					votes.add(new AnchorVote(r.getFinalizedEpoch(),
+					votes.add(new AnchorVote(s, r.getFinalizedEpoch(),
 							Sha256Hash.wrap(r.getFinalizedBlockHash())));
 				}
 			} catch (Exception e) {
