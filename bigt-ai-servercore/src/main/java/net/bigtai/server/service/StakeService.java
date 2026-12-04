@@ -3173,6 +3173,18 @@ public class StakeService {
                 if (restoreSeedReplacement(block, stake, store)) {
                     continue;
                 }
+                if (amount == 0L && !isGenesisSeed(stake)) {
+                    // C3 (2026-12-09 review): the reverted STAKE was this key's
+                    // only bond. A released row left behind (amount 0, OLD
+                    // credentials) made a later STAKE with new credentials a
+                    // no-op on this node only, because the H6 credential guard
+                    // read the stale row. Remove it so the key is a clean slate,
+                    // exactly as on a node that never saw the losing branch.
+                    store.deleteStakeDeposit(pubkey);
+                    log.info("Reorg: removed the last stake deposit for pubkey={} (block {})",
+                            entry.getKey(), block.getHashAsString());
+                    continue;
+                }
                 store.updateStakeDepositAmount(pubkey, amount, stake.getBlockHash(), stake.getTxHash(),
                         stake.getActivatedEpoch());
                 store.releaseStakeDeposit(pubkey);

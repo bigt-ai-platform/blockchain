@@ -1,8 +1,10 @@
 package net.bigtai.store;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -194,7 +196,62 @@ public class TwoNodeConvergenceDbTest {
             stakeService.revertStakeBlock(deposit, store);
         }
         assertEquals(fingerprint(storeX), fingerprint(storeY), "reverting the last bond must converge");
-        assertTrue(storeX.getStakeDeposit(validator.getPubKey()).getActivatedEpoch() < 0);
+        assertNull(storeX.getStakeDeposit(validator.getPubKey()),
+                "C3: reverting the last bond removes the reverted deposit instead of leaving a "
+                        + "released row with stale credentials");
+    }
+
+    /**
+     * C3 (2026-12-09 review): S1 confirm -> unconfirm -> S2 must leave the same
+     * stake row as a node that only ever saw S2. Before the fix the unconfirm
+     * left a released row carrying S1's credentials, and the H6 credential
+     * guard then silently dropped S2 on that node only.
+     */
+    @Test
+    public void revertedStakeDoesNotPoisonALaterDepositWithNewCredentials() throws Exception {
+        Block genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);
+        Block beacon = beacon(genesis, DEPOSIT_BEACON_CHAINLENGTH);
+        PQKey validator = PQKey.createNew();
+        byte[] oldCreds = Sha256Hash.of("c3-old-creds".getBytes()).getBytes();
+        byte[] newCreds = Sha256Hash.of("c3-new-creds".getBytes()).getBytes();
+        Block s1 = stakeBlockWithCreds(beacon, validator, 32_000_000_000L, 10, oldCreds);
+        Block s2 = stakeBlockWithCreds(beacon, validator, 32_000_000_000L, 11, newCreds);
+        for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
+            seed(store, genesis, beacon, s1, s2);
+        }
+
+        // X saw the losing branch and reorged it away, then saw S2.
+        stakeService.applyStakeBlock(s1, storeX);
+        stakeService.revertStakeBlock(s1, storeX);
+        assertNull(storeX.getStakeDeposit(validator.getPubKey()),
+                "the reverted deposit must not leave a released row behind");
+        stakeService.applyStakeBlock(s2, storeX);
+
+        // Y never saw S1.
+        stakeService.applyStakeBlock(s2, storeY);
+
+        StakeRecord x = storeX.getStakeDeposit(validator.getPubKey());
+        StakeRecord y = storeY.getStakeDeposit(validator.getPubKey());
+        assertNotNull(x);
+        assertNotNull(y);
+        assertArrayEquals(y.getWithdrawalCredentials(), x.getWithdrawalCredentials(),
+                "the later deposit's credentials must apply on both nodes");
+        assertEquals(0, x.getAmount().compareTo(y.getAmount()));
+        assertEquals(y.getActivatedEpoch(), x.getActivatedEpoch());
+        assertEquals(y.getBlockHash(), x.getBlockHash());
+        assertEquals(y.getTxHash(), x.getTxHash());
+        assertEquals(fingerprint(storeX), fingerprint(storeY),
+                "the two branch histories must converge on the same stake state");
+
+        long spe = params.getSlotsPerEpoch();
+        for (long spendingEpoch : new long[] { 4, 8, 20 }) {
+            assertEquals(
+                    StakeService.isGuardedBondOutputAtPosition(s1.getHash(),
+                            s1.getTransactions().get(0).getHash(), 0, storeX, spe, spendingEpoch),
+                    StakeService.isGuardedBondOutputAtPosition(s1.getHash(),
+                            s1.getTransactions().get(0).getHash(), 0, storeY, spe, spendingEpoch),
+                    "the spend verdict for S1's output must not depend on the branch history");
+        }
     }
 
     // ---- digest ----------------------------------------------------------
@@ -297,6 +354,11 @@ public class TwoNodeConvergenceDbTest {
     }
 
     private Block stakeBlock(Block parent, PQKey depositor, long amount, long height) throws Exception {
+        return stakeBlockWithCreds(parent, depositor, amount, height, depositor.getPubKeyHash());
+    }
+
+    private Block stakeBlockWithCreds(Block parent, PQKey depositor, long amount, long height, byte[] creds)
+            throws Exception {
         Block block = Block.createBlock(params, parent, parent);
         block.setBlockType(BlockType.BLOCKTYPE_STAKE);
         block.setHeight(height);
@@ -307,7 +369,6 @@ public class TwoNodeConvergenceDbTest {
             byte[] pubkey = depositor.getPubKey();
             out.writeInt(pubkey.length);
             out.write(pubkey);
-            byte[] creds = depositor.getPubKeyHash();
             out.writeInt(creds.length);
             out.write(creds);
         }
