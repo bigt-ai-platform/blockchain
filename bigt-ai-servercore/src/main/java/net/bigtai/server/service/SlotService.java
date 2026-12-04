@@ -1279,8 +1279,6 @@ public class SlotService {
 
     public Block proposeBeaconBlock(long slot, PQKey proposerKey, BlockStoreInterface store) throws Exception {
         long epoch = getEpochForSlot(slot);
-        long proposerIdx = selectProposer(slot, store);
-        if (proposerIdx < 0) return null;
 
         // PROPOSAL SERIALIZATION: while an unconfirmed child of the confirmed
         // tip waits to confirm, another beacon on that same parent is only a
@@ -1298,20 +1296,6 @@ public class SlotService {
                     + "to serialize proposals", tipReward.getBlockHash(), slot);
             return null;
         }
-
-        // The proposer index refers to the SELECTION SNAPSHOT list — looking it
-        // up in the live set would pick the wrong validator (or fail) whenever
-        // the two differ. Resolve the ancestry anchor lazily from the confirmed
-        // tip already fetched above, so this does not issue another
-        // getMaxConfirmedReward() query (sixth-review finding 5).
-        List<StakeRecord> validators = selectionValidators(slot, () -> {
-            try {
-                return tipReward != null ? store.get(tipReward.getBlockHash()) : null;
-            } catch (Exception e) {
-                return null;
-            }
-        }, store, slotsPerEpoch());
-        StakeRecord proposer = validators.get((int) proposerIdx);
 
         // ONE fork-choice snapshot for the whole proposal: the GHOST root, its
         // head (the reward parent) and the two DAG tips are captured from a
@@ -1401,6 +1385,25 @@ public class SlotService {
             }
         } catch (Exception e) {
             log.debug("propose: confirmed-head check failed: {}", e.getMessage());
+            return null;
+        }
+        // 2026-12-09 review: derive the elected proposer from the reward parent
+        // the beacon will actually name. Reading the set/index/seed from the
+        // confirmed tip (or the DAG trunk) made a tip that advanced during this
+        // proposal produce a beacon whose parent-based verifier elects a
+        // different proposer, so the honest beacon is rejected.
+        Block electionParent = store.get(prevRewardHash);
+        if (electionParent == null) {
+            return null;
+        }
+        List<StakeRecord> validators = selectionValidators(slot, electionParent, store, slotsPerEpoch());
+        byte[] proposerMix = net.bigtai.server.service.RandaoService.seedForAncestry(electionParent,
+                slot, slotsPerEpoch(), store);
+        if (proposerMix == null) {
+            return null;
+        }
+        long proposerIdx = selectProposerForSlot(slot, validators, proposerMix);
+        if (proposerIdx < 0 || proposerIdx >= validators.size()) {
             return null;
         }
         // chainlength from the parent's own RewardInfo (works for unconfirmed
