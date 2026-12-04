@@ -70,13 +70,19 @@ Implemented as `[local]` fixes after the approved set:
 - **P2-5** the chain-state monitor is held across the reorg data change and its
   commit (`saveChainConnected` and `adoptBranchInOwnedBatch`). Commit
   `577c05884`; `FinalityMonitorCommitOrderingTest` fails on the pre-fix tree.
+- **P2-6** a block whose bytes are stored but which never entered the reward
+  chain is kept queued (bounded by `evictDeferredBelowCutoff`) instead of
+  archived and dropped, so one node's rejection cannot orphan it and its
+  descendants from GHOST. Commit `4a86ba0ed`; covered by the full suite plus
+  `LateInclusionFinalityIT`/`SyncForkTest`.
 
 Still open:
 
-- `[local]`: re-queue of a locally rejected beacon; side-table/cache pruning.
-  The failed-transition retry is already sorted at its original chainlength
-  (durable M5 payload), and the reward-chainlength vs `RewardInfo` mismatch is
-  already rejected rather than only logged.
+- `[local]`: side-table/cache pruning. The stored-block re-queue is covered by
+  the full suite and the two reorg ITs (the connect loop is not unit-injectable
+  without a large harness). The failed-transition retry is already sorted at
+  its original chainlength, and the reward-chainlength vs `RewardInfo` mismatch
+  is already rejected rather than only logged.
 - `[rule]` (coordinated image + new genesis, not approved): `fstate_`
   freeze-block key; epoch-bound stake in the justification fold; unifying
   local and chain-derived finality rules.
