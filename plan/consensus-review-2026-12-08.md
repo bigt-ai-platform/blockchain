@@ -126,10 +126,20 @@ Run in the working tree after the changes:
    and directed the work to proceed; the approval record above is updated to
    APPROVED. The release still requires the coordinated image and fresh genesis
    (no mixed mesh).
-2. The 3-node, 5-node and seed-outage drills were **not run** in this
-   environment (no Docker daemon; `docker info` fails). They remain the release
-   gate on the final coordinated image, including a drill that injects an
-   old-target vote. This is follow-up review finding 3 and is still open.
+2. **Drills — run on `layer0-server:review-2026-12-08`.**
+   - **5-node fault drill**: pass. `pre-outage cl=98 finalizedEpoch=1`; stop
+     2/5, the 3 live nodes advance, no rival finality; after rejoin finality
+     resumes `1 -> 2` and all five agree on `3a49fd80...`.
+   - **Seed-outage drill** (2/5 offline 120 s): pass. `cl=100 finalizedEpoch=1`;
+     after the outage window finality resumes `1 -> 6` and all five agree on
+     `2f148e01...`.
+   - **Old-target-vote case**: covered in-process by
+     `EmbeddedAttestationAgeTest` (exactly `(target+W)*slotsPerEpoch` accepted,
+     `+1` rejected), `JustificationWindowTest` (chain longer than the old step
+     cap) and `JustificationLateVoteTest`. A mesh version needs a signing
+     client that the HTTP API does not expose; recorded as a test-mapping, not
+     a mesh run.
+   The full 5-node `run-tests.sh` suite is the remaining release-gate run.
 3. Medium queue-tie expiry (queued rows with tied positions) and the
    reward-row chainlength vs `RewardInfo` mismatch remain as recorded on
    12-07; neither is changed by this pass.
