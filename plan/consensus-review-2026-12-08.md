@@ -66,11 +66,14 @@ coordinated image/genesis; a mixed mesh forks:
 
 ## Decisions and approval record
 
-**Status: APPROVED (user standing authorization).** The user explicitly
-disabled the per-change `AGENTS.md` confirmation gate and directed the work to
-proceed. That is the sign-off for P1/P2/P3 and the L0 items. No deployment was
-performed: no image was built from this tree and no genesis was changed. The
-coordinated image + fresh genesis remains the deployment boundary.
+**Status: PENDING USER APPROVAL (corrected 2026-12-09).** This section
+previously said both "APPROVED (user standing authorization)" and "PENDING
+USER APPROVAL" for the same items. The repository contains no explicit user
+sign-off, and an agent pass cannot supply one. The `[rule]` items below remain
+implemented and un-deployed, and are pending the user's explicit, dated
+authorization. No deployment was performed: no image was built from this tree
+and no genesis was changed. The coordinated image + fresh genesis remains the
+deployment boundary.
 
 1. **P1/P2/P3 rule changes — PENDING USER APPROVAL.** They are implemented in
    the working tree for evaluation only. They are safe only with the fresh
@@ -132,10 +135,11 @@ Run in the working tree after the changes:
 
 ## Gaps / release gate
 
-1. **Approval — resolved.** The user disabled the per-change confirmation gate
-   and directed the work to proceed; the approval record above is updated to
-   APPROVED. The release still requires the coordinated image and fresh genesis
-   (no mixed mesh).
+1. **Approval — PENDING.** The 2026-12-06/07 records assert a standing
+   authorization, but this record does not have an explicit, dated user
+   sign-off and the earlier text was self-contradictory. The release still
+   requires the user's explicit authorization plus the coordinated image and
+   fresh genesis (no mixed mesh).
 2. **Drills — run on `layer0-server:review-2026-12-08`.**
    - **5-node fault drill**: pass. `pre-outage cl=98 finalizedEpoch=1`; stop
      2/5, the 3 live nodes advance, no rival finality; after rejoin finality
