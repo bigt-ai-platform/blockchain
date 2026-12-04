@@ -882,6 +882,15 @@ public interface BlockStoreInterface {
 	List<StakeRecord> getActiveStakeDepositsOnAncestry(long currentEpoch, Sha256Hash anchorHash)
 			throws BlockStoreException;
 
+	/**
+	 * H3: true when this store applies the weight-only inactivity-leak deltas in
+	 * {@link #getActiveStakeDepositsOnAncestry}. The PostgreSQL store does;
+	 * lightweight/test stores may not, and the caller then subtracts them.
+	 */
+	default boolean appliesLeakDeltasOnAncestry() {
+		return false;
+	}
+
 	List<StakeRecord> getAllStakeDeposits() throws BlockStoreException;
 
 	void updateStakeActivation(byte[] pubkey, long epoch) throws BlockStoreException;

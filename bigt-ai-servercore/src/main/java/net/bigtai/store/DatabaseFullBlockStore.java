@@ -3851,10 +3851,109 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 					: branchBondAmount(r, anchor.getHash(), positionBound));
 			list.add(r);
 		}
+		// H3 (2026-12-09 review): the amount above is the chain-derived PRE-leak
+		// value for a weight-only leak (a genesis seed, or a bond that was not
+		// replaced). Apply the recorded weight-only deltas for epochs at or below
+		// this read, or a leaked seed keeps full weight forever and the 2/3
+		// finality threshold can never be met.
+		applyWeightOnlyLeakDeltas(list, currentEpoch);
 		// Deterministic order: the election index is computed over this list, so
 		// every node must hand it to selectProposerForSlot in the same order.
 		list.sort(java.util.Comparator.comparing(r -> net.bigtai.core.Utils.HEX.encode(r.getPubkey())));
 		return list;
+	}
+
+	/** H3: this store applies the weight-only leak deltas in the ancestry read. */
+	@Override
+	public boolean appliesLeakDeltasOnAncestry() {
+		return true;
+	}
+
+	/**
+	 * H3: subtract the weight-only inactivity-leak deltas recorded at or below
+	 * {@code currentEpoch}. Value-real ({@code v3}) records are skipped because
+	 * the bond rows they replaced already carry the reduction, and subtracting
+	 * them again counted every value-real leak twice. The delta keys are
+	 * epoch+pubkey; a losing branch's deltas are removed by
+	 * {@code revertInactivityLeak}, so the remaining rows belong to the applied
+	 * chain.
+	 */
+	private void applyWeightOnlyLeakDeltas(List<StakeRecord> active, long currentEpoch) {
+		if (active == null || active.isEmpty() || currentEpoch < 0) {
+			return;
+		}
+		Map<String, BigInteger> applied = new HashMap<>();
+		try {
+			for (Map.Entry<String, byte[]> e : getPosStateByServicePrefix(
+					net.bigtai.server.service.CasperService.LEAK_SERVICE, "delta_").entrySet()) {
+				String key = e.getKey();
+				if (!key.startsWith("delta_")) {
+					continue;
+				}
+				int sep = key.indexOf('_', "delta_".length());
+				if (sep < 0) {
+					continue;
+				}
+				long deltaEpoch;
+				try {
+					deltaEpoch = Long.parseLong(key.substring("delta_".length(), sep));
+				} catch (NumberFormatException bad) {
+					continue;
+				}
+				if (deltaEpoch > currentEpoch) {
+					continue; // a later leak is not part of this read
+				}
+				BigInteger delta = weightOnlyLeakApplied(e.getValue());
+				if (delta == null || delta.signum() <= 0) {
+					continue;
+				}
+				applied.merge(key.substring(sep + 1), delta, BigInteger::add);
+			}
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"inactivity-leak deltas are not readable", e);
+		}
+		if (applied.isEmpty()) {
+			return;
+		}
+		for (StakeRecord r : active) {
+			if (r == null || r.getPubkey() == null) {
+				continue;
+			}
+			BigInteger delta = applied.get(net.bigtai.core.Utils.HEX.encode(r.getPubkey()));
+			if (delta == null || delta.signum() <= 0) {
+				continue;
+			}
+			BigInteger amount = r.getAmount() == null ? BigInteger.ZERO : r.getAmount();
+			r.setAmount(amount.subtract(delta).max(BigInteger.ZERO));
+		}
+	}
+
+	/** H3: the applied amount of a weight-only ({@code v2}) leak record, else null. */
+	private static BigInteger weightOnlyLeakApplied(byte[] raw) {
+		if (raw == null) {
+			return null;
+		}
+		String text;
+		try {
+			text = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+		} catch (Exception e) {
+			return null;
+		}
+		if (!text.startsWith("v2:")) {
+			return null; // v3 already replaced the bonds; legacy rows are unused
+		}
+		String[] parts = text.split(":", -1);
+		if (parts.length < 4) {
+			return null;
+		}
+		try {
+			return new BigInteger(parts[3]);
+		} catch (NumberFormatException e) {
+			return null;
+		}
 	}
 
 	/** N4: maximum reward-ancestry blocks walked per election/snapshot read. */

@@ -2729,6 +2729,12 @@ public class CasperService {
         if (active == null || active.isEmpty()) {
             return active == null ? new ArrayList<>() : active;
         }
+        if (store.appliesLeakDeltasOnAncestry()) {
+            // H3 (2026-12-09 review): the real store already applied the
+            // weight-only deltas in this read. Subtracting again counted a
+            // weight-only leak twice.
+            return active;
+        }
         java.util.Map<String, BigInteger> deducted = new java.util.HashMap<>();
         for (String key : store.getPosStateKeysByServicePrefix(LEAK_SERVICE, "delta_")) {
             int sep = key.indexOf('_', "delta_".length());
@@ -2747,10 +2753,7 @@ public class CasperService {
             byte[] raw = store.getPosState(LEAK_SERVICE, key);
             if (isValueRealLeakRecord(raw)) {
                 // H7 (2026-12-03 review): a v3 leak already replaced the bonds
-                // with a reduced one. getActiveStakeDepositsOnAncestry sums the
-                // CURRENT bond rows, so the reduction is already in `active`.
-                // Subtracting the delta again counted every value-real leak
-                // twice and made live and ancestry finality disagree.
+                // with a reduced one, so the reduction is already in `active`.
                 continue;
             }
             BigInteger[] record = raw == null ? null : decodeLeakRecord(raw);
