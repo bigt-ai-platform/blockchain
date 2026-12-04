@@ -706,6 +706,15 @@ public class StakeService {
         // attacker-chosen creds could be followed by the victim's own top-up
         // while every leak mint and slash refund still paid the attacker.
         StakeRecord existingForCreds = store.getStakeDeposit(pubkey);
+        // H6 (2026-12-09 review): a slashed or exited key is retired. Re-staking
+        // it would add a bond that the existing slash/withdrawal state never
+        // clears (the bond stays locked), and the old evidence could be replayed
+        // against the new bond with a different reporter.
+        if (existingForCreds != null && !isGenesisSeed(existingForCreds)
+                && (existingForCreds.isSlashed() || existingForCreds.isExiting())) {
+            log.warn("STAKE for slashed/exited key {} rejected (H6)", Utils.HEX.encode(pubkey));
+            return;
+        }
         if (existingForCreds != null && !isGenesisSeed(existingForCreds)
                 && !sameCredentials(existingForCreds.getWithdrawalCredentials(), creds)) {
             log.warn("STAKE top-up for pubkey={} changes withdrawal credentials; rejecting the top-up",

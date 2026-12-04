@@ -254,6 +254,48 @@ public class TwoNodeConvergenceDbTest {
         }
     }
 
+    /**
+     * H6 (2026-12-09 review): re-staking a slashed key locks the new bond
+     * forever (the slash state never clears) and lets old evidence be replayed
+     * against it. The key is retired instead.
+     */
+    @Test
+    public void aSlashedKeyCannotRestake() throws Exception {
+        Block genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);
+        Block beacon = beacon(genesis, DEPOSIT_BEACON_CHAINLENGTH);
+        PQKey key = PQKey.createNew();
+        Block s1 = stakeBlock(beacon, key, 32_000_000_000L, 10);
+        Block s2 = stakeBlock(beacon, key, 32_000_000_000L, 11);
+        seed(storeX, genesis, beacon, s1, s2);
+        stakeService.applyStakeBlock(s1, storeX);
+        storeX.updateStakeSlashing(key.getPubKey(), 5L);
+
+        stakeService.applyStakeBlock(s2, storeX);
+
+        assertEquals(1, storeX.getStakeBonds(key.getPubKey()).size(),
+                "H6: a slashed key must not add a new bond");
+        assertEquals(0, storeX.getStakeDeposit(key.getPubKey()).getAmount()
+                .compareTo(StakeService.MIN_STAKE), "the aggregate must not grow");
+    }
+
+    /** H6: an exited key is retired for the same reason. */
+    @Test
+    public void anExitedKeyCannotRestake() throws Exception {
+        Block genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);
+        Block beacon = beacon(genesis, DEPOSIT_BEACON_CHAINLENGTH);
+        PQKey key = PQKey.createNew();
+        Block s1 = stakeBlock(beacon, key, 32_000_000_000L, 10);
+        Block s2 = stakeBlock(beacon, key, 32_000_000_000L, 11);
+        seed(storeX, genesis, beacon, s1, s2);
+        stakeService.applyStakeBlock(s1, storeX);
+        storeX.updateStakeExit(key.getPubKey(), 5L);
+
+        stakeService.applyStakeBlock(s2, storeX);
+
+        assertEquals(1, storeX.getStakeBonds(key.getPubKey()).size(),
+                "H6: an exited key must not add a new bond");
+    }
+
     // ---- digest ----------------------------------------------------------
 
     /**
