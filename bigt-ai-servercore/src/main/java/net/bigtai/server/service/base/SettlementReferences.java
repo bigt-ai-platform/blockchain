@@ -234,6 +234,18 @@ public final class SettlementReferences {
      */
     public static boolean confirmedOnAncestry(Sha256Hash blockHash, Sha256Hash anchorHash,
             BlockStoreInterface store) throws BlockStoreException {
+        return confirmedOnAncestry(blockHash, anchorHash, -1L, store);
+    }
+
+    /**
+     * H4 (2026-12-09 review): {@code stopBelowChainlength} bounds the walk. A
+     * block confirmed at chainlength {@code L} cannot be referenced by a beacon
+     * below {@code L}, so once the cursor beacon's own chainlength drops below
+     * that bound the answer is already known. A negative bound keeps the
+     * unbounded, result-identical walk.
+     */
+    public static boolean confirmedOnAncestry(Sha256Hash blockHash, Sha256Hash anchorHash,
+            long stopBelowChainlength, BlockStoreInterface store) throws BlockStoreException {
         if (blockHash == null || anchorHash == null || store == null) {
             return false;
         }
@@ -246,9 +258,10 @@ public final class SettlementReferences {
                     "ancestry candidate block unavailable " + blockHash);
         }
         if (candidate.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-            return beaconOnAncestry(blockHash, anchorHash, store);
+            return beaconOnAncestry(blockHash, anchorHash, stopBelowChainlength, store);
         }
-        return confirmedBlocksOnAncestry(anchorHash, store, Integer.MAX_VALUE).contains(blockHash);
+        return confirmedBlocksOnAncestry(anchorHash, store, Integer.MAX_VALUE, stopBelowChainlength)
+                .contains(blockHash);
     }
 
     /**
@@ -260,6 +273,17 @@ public final class SettlementReferences {
      */
     public static Set<Sha256Hash> confirmedBlocksOnAncestry(Sha256Hash anchorHash, BlockStoreInterface store,
             int maxBeacons) throws BlockStoreException {
+        return confirmedBlocksOnAncestry(anchorHash, store, maxBeacons, -1L);
+    }
+
+    /**
+     * H4: stop once the walked beacon's chainlength drops below
+     * {@code stopBelowChainlength}. A lower beacon cannot confirm a block at or
+     * above that position, so the extra history is irrelevant (and was the
+     * per-burned-bond walk-to-genesis cost).
+     */
+    public static Set<Sha256Hash> confirmedBlocksOnAncestry(Sha256Hash anchorHash, BlockStoreInterface store,
+            int maxBeacons, long stopBelowChainlength) throws BlockStoreException {
         Set<Sha256Hash> confirmed = new LinkedHashSet<>();
         if (anchorHash == null || store == null || maxBeacons <= 0) {
             return confirmed;
@@ -288,6 +312,10 @@ public final class SettlementReferences {
                 throw new VerificationException.MissingDependencyException(
                         "reward ancestry header unreadable " + cursor);
             }
+            if (stopBelowChainlength >= 0 && reward.getChainlength() >= 0
+                    && reward.getChainlength() < stopBelowChainlength) {
+                break; // a lower beacon cannot confirm the block at/above the bound
+            }
             // Only blocks this ancestry CONFIRMED. The beacon itself is not a
             // settlement reference (beacon-on-ancestry has its own walk).
             if (reward.getBlocks() != null) {
@@ -306,6 +334,12 @@ public final class SettlementReferences {
     /** True when {@code candidateBeacon} is {@code anchor}'s reward ancestor (content walk). */
     static boolean beaconOnAncestry(Sha256Hash candidateBeacon, Sha256Hash anchor, BlockStoreInterface store)
             throws BlockStoreException {
+        return beaconOnAncestry(candidateBeacon, anchor, -1L, store);
+    }
+
+    /** H4: bounded form; see {@link #confirmedOnAncestry(Sha256Hash, Sha256Hash, long, BlockStoreInterface)}. */
+    static boolean beaconOnAncestry(Sha256Hash candidateBeacon, Sha256Hash anchor,
+            long stopBelowChainlength, BlockStoreInterface store) throws BlockStoreException {
         if (candidateBeacon == null || anchor == null) {
             return false;
         }
@@ -334,6 +368,10 @@ public final class SettlementReferences {
                 throw new VerificationException.MissingDependencyException(
                         "reward ancestry header unreadable " + cursor);
             }
+            if (stopBelowChainlength >= 0 && reward.getChainlength() >= 0
+                    && reward.getChainlength() < stopBelowChainlength) {
+                return false; // a lower beacon cannot confirm the candidate
+            }
             cursor = reward.getPrevRewardHash();
             if (visited.size() > 200_000) {
                 throw new VerificationException.MissingDependencyException(
@@ -358,7 +396,17 @@ public final class SettlementReferences {
             return true;
         }
         for (Sha256Hash burnedBy : net.bigtai.server.service.StakeService.burnAncestry(bond, store)) {
-            if (burnedBy.equals(anchor) || beaconOnAncestry(burnedBy, anchor, store)) {
+            // H4: bound the walk at the burning block's own chain position.
+            long burnChainlength = -1L;
+            try {
+                net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(burnedBy);
+                if (eval != null) {
+                    burnChainlength = eval.getChainlength();
+                }
+            } catch (Exception ignore) {
+                burnChainlength = -1L;
+            }
+            if (burnedBy.equals(anchor) || beaconOnAncestry(burnedBy, anchor, burnChainlength, store)) {
                 return true;
             }
         }

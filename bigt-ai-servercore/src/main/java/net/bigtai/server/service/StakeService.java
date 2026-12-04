@@ -1156,9 +1156,13 @@ public class StakeService {
             if (burnedBy == null) {
                 continue;
             }
+            // H4 (2026-12-09 review): bound the walk at the burning block's own
+            // chain position. A lower beacon cannot confirm it, so the verdict is
+            // identical and the per-bond walk no longer reaches genesis.
+            long burnChainlength = chainlengthOfBlock(burnedBy, store);
             if (burnedBy.equals(visibilityAnchor)
                     || net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(burnedBy,
-                            visibilityAnchor, store)) {
+                            visibilityAnchor, burnChainlength, store)) {
                 return true;
             }
         }
@@ -1166,6 +1170,19 @@ public class StakeService {
         // only chain fact available, so keep the old fallback for that row only.
         return bond.getBurnedBy() == null && bond.getBurnedAt() >= 0
                 && anchorChainlength >= 0 && bond.getBurnedAt() <= anchorChainlength;
+    }
+
+    /** H4: the confirmed reward chainlength of a block, or -1 when unavailable. */
+    private static long chainlengthOfBlock(Sha256Hash hash, BlockStoreInterface store) {
+        if (hash == null || store == null) {
+            return -1L;
+        }
+        try {
+            net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(hash);
+            return eval == null ? -1L : eval.getChainlength();
+        } catch (Exception e) {
+            return -1L;
+        }
     }
 
     /**
