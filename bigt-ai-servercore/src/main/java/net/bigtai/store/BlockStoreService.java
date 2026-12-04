@@ -3152,6 +3152,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 								casperLeak.revertInactivityLeak(blk, blockStore);
 							}
 						}
+					} catch (net.bigtai.server.data.TransientCheckException e) {
+						// H2 (2026-12-09 review): a transient revert failure is
+						// not "nothing to undo". Abort the unconfirm batch so its
+						// transaction rolls back instead of committing a half-
+						// reverted leak.
+						throw e;
 					} catch (Exception e) {
 						log.warn("Failed to revert chain-derived state for block {}: {}",
 								blk.getHashAsString(), e.getMessage());

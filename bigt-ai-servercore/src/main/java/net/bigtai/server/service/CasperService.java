@@ -3038,20 +3038,16 @@ public class CasperService {
             deleteLeakBasis(epoch, boundaryBeacon, store);
             deleteLeakBasis(epoch, basisAnchor, store);
         } catch (Exception e) {
-            // C-6 (2026-12-04 review): a failed application used to be logged
-            // and dropped. The epoch is only re-attempted if a later beacon
-            // happens to confirm the same epoch again — which may never happen.
-            // Persist the pending marker so the drain retries it; the per-epoch
-            // basis and the applied marker keep the retry exactly-once.
-            try {
-                store.savePosState(LEAK_SERVICE, "pending_" + epoch,
-                        boundaryBeacon.getHash().getBytes());
-            } catch (Exception persistFailure) {
-                log.warn("Inactivity leak epoch {} failed AND its pending marker could not be written: {}",
-                        epoch, persistFailure.getMessage());
-            }
-            log.warn("Inactivity leak application failed for epoch {} beacon {}: {}",
-                    epoch, boundaryBeacon.getHashAsString(), e.getMessage());
+            // H2 (2026-12-09 review): a thrown failure is not a completed apply.
+            // Swallowing it committed a half-applied leak (some validators
+            // reduced, some not) on the node that read further, while a node that
+            // failed earlier deferred — two different balances for one chain.
+            // The deliberate "finality is not a chain fact yet" deferral is
+            // handled above (pending_ + return); every other failure aborts the
+            // caller's batch so its transaction rolls back.
+            throw new TransientCheckException(
+                    "inactivity leak application failed for epoch " + epoch
+                            + " beacon " + boundaryBeacon.getHashAsString(), e);
         }
     }
 
@@ -5099,8 +5095,11 @@ public class CasperService {
             log.info("Reorg: reverted inactivity leak for epoch {} (beacon {})",
                     epoch, boundaryBeacon.getHashAsString());
         } catch (Exception e) {
-            log.debug("Inactivity leak revert failed for beacon {}: {}",
-                    boundaryBeacon.getHashAsString(), e.getMessage());
+            // H2 (2026-12-09 review): a half-applied revert must not commit.
+            // Rethrow so the unconfirm batch aborts and retries.
+            throw new TransientCheckException(
+                    "inactivity leak revert failed for beacon "
+                            + boundaryBeacon.getHashAsString(), e);
         }
     }
 

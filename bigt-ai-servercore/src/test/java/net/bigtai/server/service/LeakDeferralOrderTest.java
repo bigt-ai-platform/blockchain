@@ -2,6 +2,8 @@ package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
@@ -191,6 +193,45 @@ class LeakDeferralOrderTest {
         assertTrue(store.amount().compareTo(PRE) < 0, "the survived marker lets the retry apply");
     }
 
+    /**
+     * H2 (2026-12-09 review): a store failure part-way through the validator
+     * loop must abort the leak. The old catch swallowed it and left the epoch
+     * "applied" on that node while a node that failed earlier deferred.
+     */
+    @Test
+    void aStoreFailureMidApplyAbortsTheLeak() throws Exception {
+        ChainStore store = new ChainStore();
+        store.failOnUpdateCall = 1;
+        CasperService casper = newCasper(store);
+        long epoch = DEFERRED_EPOCH;
+
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> casper.applyInactivityLeak(epoch, store.blockAt(epoch + 1), store.proxy()),
+                "a thrown apply failure must not be swallowed");
+        assertNull(store.pos.get(CasperService.LEAK_SERVICE + "/applied_epoch_" + epoch),
+                "an aborted leak must not be marked applied");
+    }
+
+    /**
+     * H2: the revert half must abort too. A half-reverted leak committed on one
+     * node and not another restores different balances for the same chain.
+     */
+    @Test
+    void aStoreFailureMidRevertAbortsTheRevert() throws Exception {
+        ChainStore store = new ChainStore();
+        CasperService casper = newCasper(store);
+        long epoch = DEFERRED_EPOCH;
+        Block boundary = store.blockAt(epoch + 1);
+        casper.applyInactivityLeak(epoch, boundary, store.proxy());
+        assertNotNull(store.pos.get(CasperService.LEAK_SERVICE + "/applied_epoch_" + epoch),
+                "precondition: the leak applied");
+
+        store.failOnUpdateCall = store.updateCalls + 1;
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> casper.revertInactivityLeak(boundary, store.proxy()),
+                "a thrown revert failure must not be swallowed");
+    }
+
     private CasperService newCasper(ChainStore store) throws Exception {
         CasperService casper = new CasperService();
         set(casper, "networkParameters", params);
@@ -310,6 +351,15 @@ class LeakDeferralOrderTest {
             return evaluations.get(block.getHash());
         }
 
+        int updateCalls = 0;
+        int failOnUpdateCall = -1;
+
+        void addDeposit(byte[] pubkey, BigInteger amount) {
+            StakeRecord d = new StakeRecord(pubkey, amount, null);
+            d.setActivatedEpoch(0);
+            deposits.add(d);
+        }
+
         void topUp(BigInteger amount) {
             deposits.get(0).setAmount(deposits.get(0).getAmount().add(amount));
         }
@@ -328,7 +378,8 @@ class LeakDeferralOrderTest {
         }
 
         @Override
-        public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] arguments) {
+        public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] arguments)
+                throws Throwable {
             switch (method.getName()) {
                 case "getStakeBonds":
                     // H3 fixture: these rows carry no bonded output, so the
@@ -345,6 +396,10 @@ class LeakDeferralOrderTest {
                     }
                     return null;
                 case "updateStakeDepositAmount":
+                    updateCalls++;
+                    if (updateCalls == failOnUpdateCall) {
+                        throw new net.bigtai.exception.BlockStoreException("injected leak store failure");
+                    }
                     for (StakeRecord d : deposits) {
                         if (java.util.Arrays.equals(d.getPubkey(), (byte[]) arguments[0])) {
                             d.setAmount(BigInteger.valueOf((Long) arguments[1]));
