@@ -67,12 +67,16 @@ Implemented as `[local]` fixes after the approved set:
 - **P2-4** `proposeBeaconBlock` derives the validator set, election seed and
   proposer index from the reward parent the beacon actually names. Commit
   `5dc3f6036`; `LateInclusionFinalityIT` 2/2 and `SyncForkTest` 9/9 still pass.
+- **P2-5** the chain-state monitor is held across the reorg data change and its
+  commit (`saveChainConnected` and `adoptBranchInOwnedBatch`). Commit
+  `577c05884`; `FinalityMonitorCommitOrderingTest` fails on the pre-fix tree.
 
 Still open:
 
-- `[local]`: finality-monitor release vs reorg commit; failed-transition retry
-  ordering; re-queue of a locally rejected beacon; side-table/cache pruning;
-  the two 12-07 carry-overs.
+- `[local]`: re-queue of a locally rejected beacon; side-table/cache pruning.
+  The failed-transition retry is already sorted at its original chainlength
+  (durable M5 payload), and the reward-chainlength vs `RewardInfo` mismatch is
+  already rejected rather than only logged.
 - `[rule]` (coordinated image + new genesis, not approved): `fstate_`
   freeze-block key; epoch-bound stake in the justification fold; unifying
   local and chain-derived finality rules.
@@ -85,13 +89,13 @@ the real-PostgreSQL two-store determinism check before the image/genesis gate.
 
 Run in this tree:
 
-- `mvn -o -pl bigt-ai-servercore test` — **pass: 667 tests, 0 failures,
+- `mvn -o -pl bigt-ai-servercore test` — **pass: 668 tests, 0 failures,
   0 errors, 0 skipped** (645 baseline + the new tests, including the
   real-PostgreSQL `SpentBondNotConfiscatedDbTest` and the extended
   `TwoNodeConvergenceDbTest`).
 - `mvn -q -o -DskipTests package` — **pass** (exit 0).
 - `helper/check-layer-deps.sh` — **pass** (`layer-dependency guard: OK`).
-- `mvn -B verify -fae` — core (478, 0F, 8 skipped), servercore (667, 0F),
+- `mvn -B verify -fae` — core (478, 0F, 8 skipped), servercore (668, 0F),
   bridge (17, 0F), evm (27, 0F), l1-payment (3, 0F) and l1-social (60, 0F)
   **pass**. `layer0-server` reports **18 failures + 1 error (19 total)**, the
   known environment-dependent baseline, with `SyncForkTest` passing 9/9.
