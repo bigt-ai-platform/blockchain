@@ -1562,8 +1562,22 @@ public class SlotService {
         slotData.setDagStateRoot(ghostRoot);
         // Inclusion commitment: commit the full attestation set the proposer
         // includes, plus a deterministic root over it in the signed SlotData.
+        // C6 (2026-12-09 review): never embed a vote that validation will
+        // reject. A newly activated validator (not in the E-2 election set) or
+        // a vote past the inclusion window makes the WHOLE beacon invalid, so
+        // one such vote can wedge the chain during a finality stall.
+        Block attestationParent = storedRewardParent(beaconBlock, store);
+        long attestationChainEpoch = attestationParent != null
+                ? chainEpochOfAnchor(attestationParent, store, slotsPerEpoch()) : -1L;
+        List<StakeRecord> attestationElectionSet = attestationParent != null
+                ? selectionValidators(epoch - 2, slot, attestationParent, store, slotsPerEpoch())
+                : new java.util.ArrayList<>();
+        List<AttestationData> embeddable = CasperService.embeddableAttestations(
+                casperService.getAttestationsForSlot(slot, store), slot,
+                beaconBlock.getLastMiningRewardBlock(), attestationChainEpoch,
+                attestationElectionSet, networkParameters);
         List<AttestationData> includedAttestations = casperService.notYetEmbedded(
-                casperService.getAttestationsForSlot(slot, store), prevRewardHash, store);
+                embeddable, prevRewardHash, store);
         slotData.setAttestationRoot(casperService.computeAttestationRoot(includedAttestations));
         slotData.setAttestations(includedAttestations);
         if (getSlotInEpoch(slot) == 0) {

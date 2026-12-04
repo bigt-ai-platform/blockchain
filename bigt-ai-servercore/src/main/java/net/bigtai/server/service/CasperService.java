@@ -2075,6 +2075,74 @@ public class CasperService {
     }
 
     /**
+     * C6 (2026-12-09 review): keep only the votes that
+     * {@code ServiceBaseCheck.verifyEmbeddedAttestations} will accept for a
+     * beacon at {@code beaconSlot}. A proposer that embeds a vote from a newly
+     * activated validator (not in the {@code E-2} election set) or a vote past
+     * the inclusion window makes the WHOLE beacon invalid, so one such vote can
+     * wedge the chain during a finality stall.
+     *
+     * <p>The predicate mirrors validation: own-epoch vote, at or before the
+     * beacon slot, not a far-future target, inside
+     * {@link #voteEmbeddingWithinInclusionWindow} on the beacon's own
+     * chainlength, and (when the election set is derivable) a member of it.
+     */
+    public static List<AttestationData> embeddableAttestations(List<AttestationData> candidates,
+            long beaconSlot, long embeddingChainlength, long chainEpoch,
+            java.util.Collection<StakeRecord> electionSet, NetworkParameters params) {
+        List<AttestationData> out = new ArrayList<>();
+        if (candidates == null || candidates.isEmpty()) {
+            return out;
+        }
+        long slotsPerEpoch = params.getSlotsPerEpoch();
+        Set<String> active = new HashSet<>();
+        if (electionSet != null) {
+            for (StakeRecord record : electionSet) {
+                if (record != null && record.getPubkey() != null) {
+                    active.add(Utils.HEX.encode(record.getPubkey()));
+                }
+            }
+        }
+        Set<Sha256Hash> seen = new HashSet<>();
+        for (AttestationData a : candidates) {
+            if (a == null || a.getValidatorPubkey() == null || a.getMessageHash() == null) {
+                continue;
+            }
+            if (a.getSlot() < 0 || a.getSlot() > beaconSlot) {
+                continue;
+            }
+            if (a.getEpoch() != params.getEpochForSlot(a.getSlot())) {
+                continue;
+            }
+            if (chainEpoch >= 0 && a.getTargetEpoch() > chainEpoch + FAR_FUTURE_TARGET_SLACK_EPOCHS) {
+                continue;
+            }
+            if (embeddingChainlength >= 0) {
+                if (!voteEmbeddingWithinInclusionWindow(embeddingChainlength, a.getTargetEpoch(), slotsPerEpoch)) {
+                    continue;
+                }
+            } else if (chainEpoch >= 0
+                    && a.getTargetEpoch() < chainEpoch - ATTESTATION_LOOKBACK_EPOCHS) {
+                continue;
+            }
+            if (!active.isEmpty() && !active.contains(Utils.HEX.encode(a.getValidatorPubkey()))) {
+                continue;
+            }
+            if (!seen.add(a.getMessageHash())) {
+                continue;
+            }
+            if (!a.authentic(params)) {
+                continue;
+            }
+            out.add(a);
+            if (out.size() >= MAX_ATTESTATIONS_PER_BEACON) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    /**
      * Drops votes already embedded in the reward chain ending at {@code parentBeacon}
      * (within the carry window), so a per-epoch vote is carried on chain once.
      */
