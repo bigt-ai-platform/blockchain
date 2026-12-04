@@ -64,12 +64,15 @@ Implemented as `[local]` fixes after the approved set:
   chain lease instead of logging it. Commit `26d63a995`.
 - **P2-3** finalized-anchor quorum dedups by peer, and adoption is refused when
   the node has no local justified/finalized checkpoint. Commit `7904580a8`.
+- **P2-4** `proposeBeaconBlock` derives the validator set, election seed and
+  proposer index from the reward parent the beacon actually names. Commit
+  `5dc3f6036`; `LateInclusionFinalityIT` 2/2 and `SyncForkTest` 9/9 still pass.
 
 Still open:
 
 - `[local]`: finality-monitor release vs reorg commit; failed-transition retry
-  ordering; re-queue of a locally rejected beacon; proposer inputs derived from
-  the chosen parent; side-table/cache pruning; the two 12-07 carry-overs.
+  ordering; re-queue of a locally rejected beacon; side-table/cache pruning;
+  the two 12-07 carry-overs.
 - `[rule]` (coordinated image + new genesis, not approved): `fstate_`
   freeze-block key; epoch-bound stake in the justification fold; unifying
   local and chain-derived finality rules.
