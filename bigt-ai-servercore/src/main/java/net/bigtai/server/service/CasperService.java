@@ -940,6 +940,23 @@ public class CasperService {
     }
 
     /** The highest justified checkpoint (the source for the next epoch's votes). */
+    /**
+     * 2026-12-09 review: bound the in-memory checkpoint map to the finalized
+     * floor. {@code ckpt_} rows are already pruned; this map was not, so it
+     * grew with chain age. Epoch 0 is the root and is kept.
+     */
+    void pruneCheckpointsBelow(long floorEpoch) {
+        if (floorEpoch <= 0) {
+            return;
+        }
+        checkpoints.keySet().removeIf(epoch -> epoch > 0 && epoch < floorEpoch);
+    }
+
+    /** Test hook: number of cached checkpoints. */
+    int cachedCheckpointCount() {
+        return checkpoints.size();
+    }
+
     public Checkpoint getJustifiedCheckpoint() {
         Checkpoint best = null;
         for (Checkpoint cp : checkpoints.values()) {
@@ -3527,55 +3544,29 @@ public class CasperService {
     }
 
     // C4: the ancestry-justified set is a pure function of (tip, chain view).
-    // Memoize it per tip/store; a confirmation batch asks for the same view
+    // Memoize it per exact key; a confirmation batch asks for the same view
     // from finality, the bootstrap window and the leak evaluator.
     //
-    // K/H4 (2026-12-07 review): the key and the value MUST be one immutable
-    // object. With separate volatile fields a reader could combine one caller's
-    // tip with another caller's result when two threads refreshed the cache
-    // between its field reads — returning the justified set for a DIFFERENT
-    // key. One volatile reference makes key+value atomic.
-    private static final class JustifiedCacheEntry {
-        final BlockStoreInterface store;
-        final Sha256Hash tip;
-        final long chainlength;
-        final long slots;
-        final byte[] includedDigest;
-        final Sha256Hash inclusionTip;
-        final Set<Long> justified;
-
-        JustifiedCacheEntry(BlockStoreInterface store, Sha256Hash tip, long chainlength, long slots,
-                byte[] includedDigest, Sha256Hash inclusionTip, Set<Long> justified) {
-            this.store = store;
-            this.tip = tip;
-            this.chainlength = chainlength;
-            this.slots = slots;
-            this.includedDigest = includedDigest;
-            this.inclusionTip = inclusionTip;
-            this.justified = justified;
-        }
-
-        boolean matches(BlockStoreInterface store, Sha256Hash tip, long chainlength, long slots,
-                byte[] includedDigest, Sha256Hash inclusionTip) {
-            if (this.store != store || this.tip == null || !this.tip.equals(tip)
-                    || this.chainlength != chainlength || this.slots != slots) {
-                return false;
-            }
-            if (this.inclusionTip == null ? inclusionTip != null
-                    : !this.inclusionTip.equals(inclusionTip)) {
-                return false;
-            }
-            // A null digest (unavailable) must be a MISS, never a match.
-            return this.includedDigest != null && includedDigest != null
-                    && java.util.Arrays.equals(this.includedDigest, includedDigest);
-        }
+    // 2026-12-09 review: the old single volatile entry held only the LAST
+    // (tip, inclusion view). Callers that alternate between two views of the
+    // same tip evicted each other, so the cache effectively never hit. A
+    // bounded exact-key map keeps each view and stays memory-bounded.
+    private record JustifiedCacheKey(BlockStoreInterface store, Sha256Hash tip, long chainlength,
+            long slots, Sha256Hash inclusionTip, String includedDigestHex) {
     }
 
-    private static volatile JustifiedCacheEntry justifiedCache;
+    private static final int JUSTIFIED_CACHE_MAX = 64;
+    private static final java.util.concurrent.ConcurrentHashMap<JustifiedCacheKey, Set<Long>>
+            JUSTIFIED_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Test/chain-reset hook. */
     public static void clearJustifiedOnAncestryCache() {
-        justifiedCache = null;
+        JUSTIFIED_CACHE.clear();
+    }
+
+    /** Package-visible for the cache regression test. */
+    static int justifiedCacheSize() {
+        return JUSTIFIED_CACHE.size();
     }
 
     /**
@@ -3609,17 +3600,28 @@ public class CasperService {
         // The digest remains part of the cache key for callers that explicitly
         // pass a different inclusion view for the same tip.
         byte[] includedDigest = included == null ? null : digestIncludedAttestations(included);
-        JustifiedCacheEntry cached = justifiedCache;
-        if (cached != null && cached.matches(store, tipHash, tipChainlength, slotsPerEpoch,
-                includedDigest, inclusionTipHash)) {
-            return cached.justified;
+        if (includedDigest == null) {
+            // No stable inclusion key: compute without caching (a null digest
+            // must never match another view).
+            return java.util.Collections.unmodifiableSet(new HashSet<>(
+                    chainJustificationState(tipHash, tipChainlength,
+                            inclusionTipHash == null ? tipHash : inclusionTipHash,
+                            included, slotsPerEpoch, store)));
+        }
+        JustifiedCacheKey key = new JustifiedCacheKey(store, tipHash, tipChainlength, slotsPerEpoch,
+                inclusionTipHash, Utils.HEX.encode(includedDigest));
+        Set<Long> cached = JUSTIFIED_CACHE.get(key);
+        if (cached != null) {
+            return cached;
         }
         Set<Long> result = java.util.Collections.unmodifiableSet(new HashSet<>(
                 chainJustificationState(tipHash, tipChainlength,
                         inclusionTipHash == null ? tipHash : inclusionTipHash,
                         included, slotsPerEpoch, store)));
-        justifiedCache = new JustifiedCacheEntry(store, tipHash, tipChainlength, slotsPerEpoch,
-                includedDigest, inclusionTipHash, result);
+        if (JUSTIFIED_CACHE.size() >= JUSTIFIED_CACHE_MAX) {
+            JUSTIFIED_CACHE.clear();
+        }
+        JUSTIFIED_CACHE.put(key, result);
         return result;
     }
 

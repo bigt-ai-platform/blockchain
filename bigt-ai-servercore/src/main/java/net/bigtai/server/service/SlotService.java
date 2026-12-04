@@ -1714,6 +1714,10 @@ public class SlotService {
         pruneSlotKeys(store, "chainlen", "cl_", chainFloor);
         // casper: per-epoch checkpoints below the floor (genesis is retained).
         pruneEpochKeys(store, "casper", "ckpt_", chainFloor);
+        // The in-memory checkpoint map must be bounded too, not only its rows.
+        if (casperService != null) {
+            casperService.pruneCheckpointsBelow(chainFloor);
+        }
         // withdraw: the recorded per-epoch release set (F-02) is a CHAIN epoch
         // key and is only read by the confirm batch at/above finality.
         pruneEpochKeys(store, net.bigtai.server.service.StakeService.WITHDRAW_SERVICE, "rel_", chainFloor);
