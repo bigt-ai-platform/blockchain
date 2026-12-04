@@ -3317,7 +3317,7 @@ public class CasperService {
                     return null;
                 }
                 LeakFinality state = new LeakFinality(0, true, true, genesis);
-                persistLeakFinality(0, state, store);
+                persistLeakFinality(0, state, boundaryBeacon, store);
                 return state;
             }
             // Fast path: the previous boundary's chain-anchored state. Validated
@@ -3377,7 +3377,7 @@ public class CasperService {
                     return null;
                 }
                 state = next;
-                persistLeakFinality(e, state, store);
+                persistLeakFinality(e, state, boundaryBeacon, store);
             }
             return state;
         } catch (Exception e) {
@@ -3470,11 +3470,40 @@ public class CasperService {
         }
     }
 
-    private void persistLeakFinality(long epoch, LeakFinality state, BlockStoreInterface store) {
+    /**
+     * 2026-12-09 review: {@code fstate_<epoch>} was validated only against
+     * {@code boundary(epoch)}, which two branches can share while diverging
+     * inside the inclusion window (the same collision F1 fixed for
+     * {@code jstate_}). Key it by the epoch's freeze block when that block
+     * exists; before the epoch freezes, key it by the evaluation beacon, which
+     * is the branch prefix the state was actually computed from.
+     */
+    String leakFinalityKey(long epoch, Block boundaryBeacon, BlockStoreInterface store) {
+        if (boundaryBeacon == null) {
+            return "fstate_" + epoch + "_-";
+        }
+        Sha256Hash freeze = null;
+        try {
+            long chainlength = chainlengthOfBlock(boundaryBeacon, store);
+            if (chainlength >= 0) {
+                freeze = epochBoundaryHash(epoch + ATTESTATION_LOOKBACK_EPOCHS,
+                        boundaryBeacon.getHash(), chainlength, store);
+            }
+        } catch (Exception ignore) {
+            freeze = null;
+        }
+        if (freeze == null) {
+            freeze = boundaryBeacon.getHash();
+        }
+        return "fstate_" + epoch + "_" + freeze;
+    }
+
+    private void persistLeakFinality(long epoch, LeakFinality state, Block boundaryBeacon,
+            BlockStoreInterface store) {
         try {
             String value = (state.blockHash == null ? "" : state.blockHash.toString())
                     + ":" + state.justified + ":" + state.finalized + ":" + state.finalizedEpoch;
-            store.savePosState(LEAK_SERVICE, "fstate_" + epoch,
+            store.savePosState(LEAK_SERVICE, leakFinalityKey(epoch, boundaryBeacon, store),
                     value.getBytes(StandardCharsets.UTF_8));
             store.savePosState(LEAK_SERVICE, "cover_" + epoch, new byte[] { 1 });
         } catch (Exception e) {
@@ -3487,7 +3516,7 @@ public class CasperService {
             return null;
         }
         try {
-            byte[] raw = store.getPosState(LEAK_SERVICE, "fstate_" + epoch);
+            byte[] raw = store.getPosState(LEAK_SERVICE, leakFinalityKey(epoch, boundaryBeacon, store));
             if (raw == null || raw.length == 0) {
                 return null;
             }
