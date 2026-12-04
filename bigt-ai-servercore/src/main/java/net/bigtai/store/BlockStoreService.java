@@ -244,12 +244,18 @@ public class BlockStoreService {
 		ServiceVerifyReward.ReorgOutcome[] outcome = new ServiceVerifyReward.ReorgOutcome[1];
 		boolean ownsBatch = !store.isDatabaseBatchWrite();
 		try {
-			runInOwnedBatch(store, () -> {
-				outcome[0] = verifier.handleNewBestChainAttempt(candidate, store, prewarmWorkerStores, true);
-				if (outcome[0] != null && outcome[0].reconnectFailed()) {
-					throw new ReorgAbortedException(outcome[0].rejected());
-				}
-			});
+			// 2026-12-09 review: hold the chain-state monitor across the reorg's
+			// data change AND the owned batch's commit. handleNewBestChainAttempt
+			// releases it when it returns, which used to leave a window before
+			// runInOwnedBatch committed.
+			synchronized (net.bigtai.server.service.ChainStateLock.get()) {
+				runInOwnedBatch(store, () -> {
+					outcome[0] = verifier.handleNewBestChainAttempt(candidate, store, prewarmWorkerStores, true);
+					if (outcome[0] != null && outcome[0].reconnectFailed()) {
+						throw new ReorgAbortedException(outcome[0].rejected());
+					}
+				});
+			}
 		} catch (ReorgAbortedException e) {
 			throw e;
 		} catch (BlockStoreException | VerificationException e) {
@@ -1510,12 +1516,18 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				return;
 			}
 			long connectStart = System.currentTimeMillis();
-			ServiceVerifyReward.ReorgOutcome adoption = connectRewardBlock(block, solidityState, store);
+			ServiceVerifyReward.ReorgOutcome adoption;
+			// 2026-12-09 review: hold the chain-state monitor across the reorg's
+			// data change AND the commit. Releasing it when the attempt returned
+			// let a finality write land between the unwind and the commit.
+			synchronized (net.bigtai.server.service.ChainStateLock.get()) {
+				adoption = connectRewardBlock(block, solidityState, store);
+				// C3: fence the commit against a lease that was reaped while this
+				// pass was connecting. FOR UPDATE holds the row to the commit.
+				assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
+				store.commitDatabaseBatchWrite();
+			}
 			long connectRewardMs = System.currentTimeMillis() - connectStart;
-			// C3: fence the commit against a lease that was reaped while this
-			// pass was connecting. FOR UPDATE holds the row to the commit.
-			assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
-			store.commitDatabaseBatchWrite();
 			if (adoption != null) {
 				// Mempool re-admission of the abandoned branch's transactions is
 				// deferred until the adoption is durable.
