@@ -95,7 +95,9 @@ All `[local]` Phase 2 items are now done.
     `FinalityCheckpointStakeSetDbTest`.
   - branch-scoped chain equivocation evidence for local/chain finality —
     **done** (`a9ae2de69`), `EquivocationExclusionTest`.
-- H7 remains deferred.
+- **H7** design document written:
+  `plan/h7-branch-membership-2026-12-09.md` (design only; implementation
+  deferred until reviewed).
 
 Each remaining ID needs its own failing-first test, and the `[rule]` items need
 the real-PostgreSQL two-store determinism check before the image/genesis gate.
