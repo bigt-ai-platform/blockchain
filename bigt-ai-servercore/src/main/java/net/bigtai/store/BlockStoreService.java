@@ -1626,6 +1626,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		return serverConfiguration.isPrunedServermode() && store.isBlockPruned(block.getHash());
 	}
 
+	/** Overridable so a regression test can force the solidity check to throw. */
+	protected ServiceBaseCheck newSolidityChecker() {
+		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+	}
+
 	public boolean addNonChain(Block block, boolean allowUnsolid, BlockStoreInterface blockStore)
 			throws BlockStoreException {
 		return addNonChain(block, allowUnsolid, blockStore, false);
@@ -1671,15 +1676,16 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// allowUnsolid=true; without this guard an invalid block would be swallowed
 		// and saved solid with zero validation.
 		boolean crosstangle = BlockType.BLOCKTYPE_CROSSTANGLE == block.getBlockType();
-		// allow non chain block predecessors not solid
-		SolidityState solidityState = new SolidityState(State.Success, null, false);
-		try {
-			solidityState = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
-					.checkSolidity(block, !allowUnsolid, blockStore, allowMissingPredecessor, batch);
-		} catch (Exception e) {
-			if (crosstangle || !allowUnsolid)
-				throw e;
-		}
+		// C1 (2026-12-09 review): a thrown check is NOT a verdict. Swallowing it
+		// left the default Success in place, so the block was stored as fully
+		// valid and confirmation skipped re-checking it — one node deferred, the
+		// other accepted, and balances split. Propagate the failure on every
+		// path (gossip, sync, Kafka, batch); the caller retries/defers instead
+		// of storing an unvalidated block as valid. Genuine missing-state
+		// results are returned as SolidityState, not thrown, so this does not
+		// break first-sync ordering.
+		SolidityState solidityState = newSolidityChecker()
+				.checkSolidity(block, !allowUnsolid, blockStore, allowMissingPredecessor, batch);
 		if (crosstangle && solidityState.isFailState()) {
 			throw new VerificationException("CROSSTANGLE block failed consensus validation: "
 					+ solidityState.getState() + " " + block.getHashAsString());
