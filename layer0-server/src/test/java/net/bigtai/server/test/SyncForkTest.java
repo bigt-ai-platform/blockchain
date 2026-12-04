@@ -67,6 +67,10 @@ public class SyncForkTest extends AbstractIntegrationTest {
     @BeforeEach
     public void setUp() throws Exception {
         super.setUp();
+        // The shared Spring context can leave the freshly-reset store before the
+        // genesis is reflected in the connected view. Drive one chain pass so
+        // buildChain() never races that state (the one-case full-suite flake).
+        blockGraph.updateChain(false);
         // Clear the shared GhostService in-memory fork-choice votes so tests in
         // the same JVM cannot leak stale attestations into a fresh store.
         ghostService.restoreState();

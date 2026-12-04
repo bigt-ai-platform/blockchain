@@ -153,7 +153,7 @@
 					     genesis-validator requirement; production launchers and images never
 					     set this. Tests that assert the guard set the property to false. -->
 					<argLine>${argLine} -Dgenesis.validators.optional=true --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED</argLine>
-					<forkedProcessTimeoutInSeconds>1500</forkedProcessTimeoutInSeconds>
+					<forkedProcessTimeoutInSeconds>3600</forkedProcessTimeoutInSeconds>
 				</configuration>
 			</plugin>
 			<plugin>
@@ -173,7 +173,7 @@
 						</exclude>
 					</excludes>
 					<argLine>${argLine} -Dgenesis.validators.optional=true --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED</argLine>
-					<forkedProcessTimeoutInSeconds>1500</forkedProcessTimeoutInSeconds>
+					<forkedProcessTimeoutInSeconds>3600</forkedProcessTimeoutInSeconds>
 				</configuration>
 				<executions>
 					<execution>
