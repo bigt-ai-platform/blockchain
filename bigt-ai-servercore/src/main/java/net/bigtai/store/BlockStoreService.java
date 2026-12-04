@@ -1355,6 +1355,23 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					// both 0.6.9 and, once the bad entry existed, 0.6.6). The
 					// batch was aborted inside saveChainConnected; archive the
 					// bytes so they are never lost, drop the row, and continue.
+					if (alreadyStored) {
+						// 2026-12-09 review: the bytes are already stored but the
+						// block never entered the reward chain. Archiving and
+						// dropping the row made a rejection on THIS node permanent:
+						// GHOST walks txreward, so the block (and every descendant)
+						// could never be re-adopted. Keep it queued for retry; the
+						// cutoff eviction still drops it when it can never become
+						// canonical.
+						if (evictDeferredBelowCutoff(chainBlockQueue, store, maxConfirmedReward)) {
+							evictedStale++;
+							continue;
+						}
+						deferred++;
+						log.info("stored block still lacks a reward row; keeping it queued: {} ({})",
+								chainBlockQueue.toString(), e.getMessage());
+						continue;
+					}
 					archiveQueueBytes(chainBlockQueue, store);
 					deleteChainQueue(chainBlockQueue, store);
 					log.info("saveChainConnected failed (alreadyStored={})  {}", alreadyStored,
