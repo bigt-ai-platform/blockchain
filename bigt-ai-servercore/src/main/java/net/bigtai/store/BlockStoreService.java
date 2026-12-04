@@ -2146,7 +2146,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		}
 	}
 
-	private void reconcileParallelBranchesDo(BlockStoreInterface store) {
+	private void reconcileParallelBranchesDo(BlockStoreInterface store) throws BlockStoreException {
 		try {
 			net.bigtai.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
 			net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
@@ -2439,6 +2439,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				return; // one adoption per pass
 			}
 			reconcileSeedOffset = (seedBegin + seedsProcessed) % seedCount;
+		} catch (ChainLockLostException e) {
+			// 2026-12-09 review: the inner sweep used to swallow the lost lease,
+			// so the M-2 rethrow in the wrapper never ran and the pass kept
+			// writing after another driver owned the chain.
+			throw e;
 		} catch (Exception e) {
 			log.debug("reconcileParallelBranches failed: {}", e.getMessage());
 		}
