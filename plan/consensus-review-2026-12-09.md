@@ -37,8 +37,9 @@ boundary. The 5-node and drill gates have **not** been run for this pass.
 | **H1** | `[rule]`/`[local]` | **Fixed.** The listed fork-choice, election, snapshot, boundary, RANDAO, reward-parent, evidence-seed and leak-confirmation sites throw `TransientCheckException` on a read failure instead of folding it into a value. | `ReadFailureIsNotAVerdictTest` (branch stake, validator snapshot, epoch boundary, RANDAO boundary walk) | `2a6ab0c3a` |
 | **H5** | `[rule]` | **Fixed.** The churn cap counts APPLIED transitions per apply-epoch from the per-block applied marker (which now carries the apply epoch), not confirmation-ledger positions. Stakes in one batch no longer count each other, exits are not double-counted, and a deferred block is counted in the epoch it applies. | `ChurnCountsAppliedTransitionsTest`; `ActivationChurnLimitTest` updated to the applied-marker source | `fcdcfbe40` |
 | **H6** | `[rule]` | **Fixed.** A STAKE for a key whose stake row is slashed or exiting is rejected, so the new bond cannot stay locked and old evidence cannot be replayed against it. | `TwoNodeConvergenceDbTest.aSlashedKeyCannotRestake` / `anExitedKeyCannotRestake` (real PostgreSQL) | `cbe847ba0` |
+| **H3** | `[rule]` | **Fixed.** The PostgreSQL ancestry read applies the weight-only (`v2`) inactivity-leak deltas at or below the read epoch; value-real (`v3`) records are skipped because their bonds already carry the reduction. The fold, `isEpochFinalized` and `evaluateLeakEpoch` now see the same reduced weight, so a leaked genesis seed can no longer keep finality stalled. Stores that do not self-adjust advertise `appliesLeakDeltasOnAncestry()=false` and `checkpointStakeSet` subtracts there. | `LeakedSeedWeightStoreDbTest` (real PostgreSQL: v2 subtracts, a later epoch is ignored, v3 is not double-subtracted) | `7bf0103e0` |
 
-The C5/C1/C2/C4/C3/H1/H2/H4/H5/H6 tests fail on the pre-fix tree and pass
+The C5/C1/C2/C4/C3/H1/H2/H3/H4/H5/H6 tests fail on the pre-fix tree and pass
 after the fix (for H1, the representative branch-stake case was checked
 directly; the other sites share the same contract). C6 pins a new predicate —
 the pre-fix proposer embedded the unfiltered pool — so its regression test is
@@ -48,13 +49,7 @@ failure injectable; it mirrors the existing seam in `ServiceBase`.
 
 ## Remaining, in the approved order
 
-- **H3** `[rule]` — leaked genesis-seed weight is not subtracted in the
-  chain-derived views (the fold, `isEpochFinalized`, `evaluateLeakEpoch`).
-  Routing those views through `checkpointStakeSet` was attempted here and
-  **reverted**: it double-subtracts on the existing weight-only leak fixtures,
-  whose ancestry read already returns the reduced row. The finding asks for the
-  subtraction in the STORE layer, bounded by chain position and keyed by branch;
-  that needs its own design and fixture work before the image/genesis gate.
+None of the approved items remain.
 
 Deferred: **H7**, **H8**. Phase 2 remains unapproved.
 
@@ -65,7 +60,7 @@ the real-PostgreSQL two-store determinism check before the image/genesis gate.
 
 Run in this tree:
 
-- `mvn -o -pl bigt-ai-servercore test` — **pass: 663 tests, 0 failures,
+- `mvn -o -pl bigt-ai-servercore test` — **pass: 666 tests, 0 failures,
   0 errors, 0 skipped** (645 baseline + the new tests, including the
   real-PostgreSQL `SpentBondNotConfiscatedDbTest` and the extended
   `TwoNodeConvergenceDbTest`).
