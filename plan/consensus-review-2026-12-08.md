@@ -119,6 +119,16 @@ Run in the working tree after the changes:
   this verify and pass; `LateInclusionFinalityIT` is covered by the targeted
   layer0 run above.
 - `helper/check-layer-deps.sh` — **pass** (`layer-dependency guard: OK`).
+- **Full 5-node mesh suite** (`L0_IMAGE=layer0-server:review-2026-12-08
+  helper/fulltest/run-tests.sh`, 206 tests): **19 failures + 1 error, 9
+  skipped**, and Maven reported a fork timeout. The failure set is the same
+  environment-dependent baseline as `mvn -B verify` (`BridgeServiceTest` 10,
+  `PaymentServiceTest` 2+1, `PoSTest` 3, `EcToPqMigrationTest` 1,
+  `CrossChainFlowTest` 1, `RewardServiceTest` 1) plus
+  `SyncForkTest#testBatchFetchFallsThroughRequesterThatHoldsNothing`. That
+  SyncForkTest case **passes in isolation on a fresh database**, so the one-case
+  delta is the shared-test-DB/fork-timeout artefact, not a regression. The
+  5-node genesis, liveness and finality paths passed (the two drills above).
 
 ## Gaps / release gate
 
