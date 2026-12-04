@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
@@ -152,7 +153,9 @@ class LeakTopUpSlashTest {
         String deltaKey = CasperService.LEAK_SERVICE + "/delta_" + epoch + "_" + hex;
 
         store.failNextUpdate = true;
-        casper.applyInactivityLeak(epoch, boundary, store.proxy());
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> casper.applyInactivityLeak(epoch, boundary, store.proxy()),
+                "H2: a mid-apply store failure aborts the batch");
         assertEquals(preLeak, store.byPubkey().getAmount(),
                 "the failed update leaves the clamped intent without applying it");
         assertEquals("v2:" + pre + ":0:" + preLeak,
@@ -266,7 +269,9 @@ class LeakTopUpSlashTest {
     void aCrashBetweenIntentAndUpdateIsRetriedWithoutDoubleReducing() throws Exception {
         long epoch = 10;
         store.failNextUpdate = true;
-        casper.applyInactivityLeak(epoch, boundary, store.proxy());
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> casper.applyInactivityLeak(epoch, boundary, store.proxy()),
+                "H2: a mid-apply store failure aborts the batch");
         assertEquals(pre, store.byPubkey().getAmount(),
                 "the failed update leaves the recorded intent but no reduction");
 

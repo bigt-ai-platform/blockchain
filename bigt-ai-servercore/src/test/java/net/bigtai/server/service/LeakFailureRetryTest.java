@@ -1,8 +1,8 @@
 package net.bigtai.server.service;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -26,14 +26,10 @@ import net.bigtai.params.TestParams;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
- * C-6 (2026-12-04 review): a failed inactivity-penalty application was only
- * logged. The epoch is retried only if a later beacon happens to confirm the
- * same epoch again, which may never happen — so the penalty was silently
- * dropped and the validator kept weight every other node had already removed.
- *
- * <p>The failure must be written as {@code pending_<epoch>} so the existing
- * drain retries it. The per-epoch basis and the applied marker keep the retry
- * exactly-once.
+ * H2 (2026-12-09 review): a failed application must abort, not be swallowed.
+ * Only the deliberate "finality is not a chain fact yet" path records a
+ * {@code pending_<epoch>} marker; a store failure aborts the caller's batch,
+ * which retries the same confirming beacon.
  */
 class LeakFailureRetryTest {
 
@@ -58,19 +54,17 @@ class LeakFailureRetryTest {
         set(casper, "networkParameters", params);
 
         long epoch = 7L;
-        casper.applyInactivityLeak(epoch, boundary, store.proxy());
-
-        byte[] pending = store.pos.get(CasperService.LEAK_SERVICE + "/pending_" + epoch);
-        assertNotNull(pending, "a failed application must leave a durable retry marker");
-        assertArrayEquals(boundary.getHash().getBytes(), pending,
-                "the marker names the boundary so the retry applies at the same position");
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> casper.applyInactivityLeak(epoch, boundary, store.proxy()),
+                "a store failure must abort, not be swallowed");
+        assertNull(store.pos.get(CasperService.LEAK_SERVICE + "/pending_" + epoch),
+                "a generic failure must not be mistaken for the finality deferral");
         assertEquals(1, store.activeReads);
 
-        // The drain must pick the epoch up again instead of waiting for another
-        // confirming beacon of the same epoch.
-        casper.retryPendingInactivityLeaks(store.proxy());
+        // The caller retries the same confirming beacon once the store recovers.
+        casper.applyInactivityLeak(epoch, boundary, store.proxy());
         assertEquals(2, store.activeReads,
-                "the pending epoch must be re-attempted by the drain");
+                "the retry must re-attempt the same boundary");
     }
 
     private static void set(Object target, String name, Object value) throws Exception {

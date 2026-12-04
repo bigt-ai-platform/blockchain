@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
@@ -105,7 +106,10 @@ class LeakRevertRestoresBondTest {
     @Test
     void aCrashBetweenBurnAndMintRetriesWithoutDoubleApplying() throws Exception {
         fixture.failNextMint = true;
-        casper.applyInactivityLeak(LeakBondFixture.LEAK_EPOCH, fixture.boundary, fixture.proxy());
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> casper.applyInactivityLeak(LeakBondFixture.LEAK_EPOCH, fixture.boundary,
+                        fixture.proxy()),
+                "H2: a mid-apply store failure aborts the batch");
 
         // The intent record exists, the full-value bond is burned, but the
         // replacement was never minted and the epoch is not marked applied.
