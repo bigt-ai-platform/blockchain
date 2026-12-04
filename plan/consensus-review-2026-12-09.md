@@ -76,17 +76,20 @@ Implemented as `[local]` fixes after the approved set:
   descendants from GHOST. Commit `4a86ba0ed`; covered by the full suite plus
   `LateInclusionFinalityIT`/`SyncForkTest`.
 
-Still open:
+All `[local]` Phase 2 items are now done.
 
-- `[local]`: side-table/cache pruning. The stored-block re-queue is covered by
-  the full suite and the two reorg ITs (the connect loop is not unit-injectable
-  without a large harness). The failed-transition retry is already sorted at
-  its original chainlength, and the reward-chainlength vs `RewardInfo` mismatch
-  is already rejected rather than only logged.
+- **P2-7** the justified-on-ancestry cache uses a bounded exact-key map, and the
+  in-memory checkpoint map is pruned at the finalized floor. Commit `3c3d3084f`;
+  `JustifiedCacheExactKeyTest` fails on the pre-fix tree. The stored-block
+  re-queue is covered by the full suite and the two reorg ITs; the
+  failed-transition retry is already sorted at its original chainlength, and
+  the reward-chainlength vs `RewardInfo` mismatch is already rejected.
+- **H8** design document written: `plan/randao-mandatory-reveal-2026-12-09.md`
+  (design only; no code, not approved).
 - `[rule]` (coordinated image + new genesis, not approved): `fstate_`
   freeze-block key; epoch-bound stake in the justification fold; unifying
   local and chain-derived finality rules.
-- H7 and H8 remain deferred.
+- H7 remains deferred.
 
 Each remaining ID needs its own failing-first test, and the `[rule]` items need
 the real-PostgreSQL two-store determinism check before the image/genesis gate.
@@ -95,13 +98,13 @@ the real-PostgreSQL two-store determinism check before the image/genesis gate.
 
 Run in this tree:
 
-- `mvn -o -pl bigt-ai-servercore test` — **pass: 668 tests, 0 failures,
+- `mvn -o -pl bigt-ai-servercore test` — **pass: 670 tests, 0 failures,
   0 errors, 0 skipped** (645 baseline + the new tests, including the
   real-PostgreSQL `SpentBondNotConfiscatedDbTest` and the extended
   `TwoNodeConvergenceDbTest`).
 - `mvn -q -o -DskipTests package` — **pass** (exit 0).
 - `helper/check-layer-deps.sh` — **pass** (`layer-dependency guard: OK`).
-- `mvn -B verify -fae` — core (478, 0F, 8 skipped), servercore (668, 0F),
+- `mvn -B verify -fae` — core (478, 0F, 8 skipped), servercore (670, 0F),
   bridge (17, 0F), evm (27, 0F), l1-payment (3, 0F) and l1-social (60, 0F)
   **pass**. `layer0-server` reports **18 failures + 1 error (19 total)**, the
   known environment-dependent baseline, with `SyncForkTest` passing 9/9.
