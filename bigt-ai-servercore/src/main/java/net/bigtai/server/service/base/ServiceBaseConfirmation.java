@@ -2733,15 +2733,11 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// leave an orphaned result confirmed.
 			throw e;
 		} catch (VerificationException.MissingDependencyException e) {
-			if (blockStore instanceof DurableAdmissionStore) {
-				// The ORDER unwind runs inside one database transaction (see
-				// unconfirmBlocksSorted). Ignoring this would commit a
-				// half-finished unwind, so let it abort and retry the whole
-				// beacon. L0 and other stores keep the historical tolerance.
-				throw e;
-			}
-			// Historical shared behaviour, preserved for L0 and other chains:
-			// the block may simply be out of order in this unwind pass.
+			// 2026-12-09 review (user-authorized L0 behaviour change): rethrow on
+			// EVERY chain, not only the durable ORDER store. Swallowing it
+			// committed a half-finished unwind on the node that hit the gap, and
+			// that node's confirmed view then differed from its peers'.
+			throw e;
 		}
 	}
 

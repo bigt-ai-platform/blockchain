@@ -88,13 +88,16 @@ class SettlementVetoConfirmationTest {
     }
 
     @Test
-    void unconfirmKeepsTheHistoricalL0ToleranceForPlainMissingDependencies() throws Exception {
-        // L0 unwinds have always tolerated a plain missing dependency (the
-        // block may simply be out of order in this pass); the L1-specific
-        // failure must not change that.
+    void unconfirmPropagatesPlainMissingDependenciesOnEveryChain() throws Exception {
+        // 2026-12-09 review (user-authorized): a plain missing dependency is not
+        // "out of order, ignore it". It aborts the unwind so the half-reverted
+        // state is not committed on this node only.
         ServiceBaseConfirmation service = unconfirmService(new Params(),
                 new net.bigtai.exception.VerificationException.MissingDependencyException("out of order"));
-        service.unconfirm(mock(BlockWrap.class), new HashSet<>(), -1, mock(BlockStoreInterface.class));
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> service.unconfirm(mock(BlockWrap.class), new HashSet<>(), -1,
+                        mock(BlockStoreInterface.class)));
     }
 
     @Test
