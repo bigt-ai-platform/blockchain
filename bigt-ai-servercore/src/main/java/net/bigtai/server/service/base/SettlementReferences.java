@@ -10,12 +10,19 @@ import java.util.Set;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluation;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
+import net.bigtai.core.TransactionOutPoint;
+import net.bigtai.core.UTXO;
+import net.bigtai.params.NetworkParameters;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.VerificationException;
 import net.bigtai.server.core.BlockWrap;
+import net.bigtai.server.core.ConflictCandidate;
+import net.bigtai.server.core.ConflictPoint;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -46,6 +53,316 @@ public final class SettlementReferences {
     private static final Comparator<Sha256Hash> BY_HASH = Comparator.comparing(Sha256Hash::toString);
 
     private SettlementReferences() {
+    }
+
+    /**
+     * C1 (2026-12-06 review): validate the DECLARED reference set without
+     * consulting node-local reachability. A beacon must not be marked Invalid
+     * because an output it names was spent on a competing branch this node
+     * happens to have applied.
+     *
+     * <p>Every conflict is decided from the beacon's own chain content:
+     * <ul>
+     *   <li>two references in the declared set spending the same output (visible
+     *       from block content alone, grouped by {@link ConflictPoint});</li>
+     *   <li>an input already spent by a different block that a beacon on the
+     *       beacon's own {@code prevRewardHash} ancestry confirmed — the
+     *       confirming beacon's {@code RewardInfo.blocks} is the membership
+     *       proof, never this node's {@code confirmed} flag; and</li>
+     *   <li>an input marked burned with {@link Sha256Hash#ZERO_HASH}, where the
+     *       burn is visible through a bond whose {@code burned_by} is on that
+     *       ancestry (a burn on a competing branch does not count).</li>
+     * </ul>
+     *
+     * <p>A missing block/output is not a verdict: it raises
+     * {@link VerificationException.MissingDependencyException} so the caller
+     * retries. A store failure propagates as {@link BlockStoreException}.
+     *
+     * @return {@code true} when the declared set is conflict-free,
+     *         {@code false} when it is provably invalid on the beacon's chain
+     */
+    public static boolean validateDeclared(Set<Sha256Hash> declared, Sha256Hash beaconPrevRewardHash,
+            Sha256Hash beaconHash, BlockStoreInterface store) throws BlockStoreException {
+        if (declared == null || declared.isEmpty()) {
+            return true;
+        }
+        if (store == null) {
+            throw new VerificationException.MissingDependencyException("settlement reference store unavailable");
+        }
+        List<BlockWrap> wraps = new ArrayList<>();
+        Map<Sha256Hash, Block> byHash = new HashMap<>();
+        for (Sha256Hash hash : declared) {
+            if (hash == null) {
+                return false;
+            }
+            BlockWrap wrap = store.getBlockWrap(hash);
+            if (wrap == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "settlement reference block unavailable " + hash);
+            }
+            wraps.add(wrap);
+            byHash.put(hash, wrap.getBlock());
+        }
+
+        // Intra-set conflicts are a pure function of the declared block
+        // content: two different blocks naming the same conflict point can
+        // never both settle.
+        Map<ConflictPoint, Sha256Hash> conflictOwner = new HashMap<>();
+        for (BlockWrap wrap : wraps) {
+            for (ConflictCandidate candidate : wrap.toConflictCandidates()) {
+                Sha256Hash previous = conflictOwner.putIfAbsent(candidate.getConflictPoint(), wrap.getBlockHash());
+                if (previous != null && !previous.equals(wrap.getBlockHash())) {
+                    return false;
+                }
+            }
+        }
+
+        // Every outpoint the declared set claims, with the block that claims
+        // it. Two declared blocks claiming one outpoint is an intra-set
+        // conflict, visible from content alone.
+        Map<TransactionOutPoint, Sha256Hash> claimed = new HashMap<>();
+        for (Block referenced : byHash.values()) {
+            if (referenced == null || referenced.getTransactions() == null) {
+                return false;
+            }
+            for (Transaction tx : referenced.getTransactions()) {
+                if (tx.isCoinBase() || tx.getInputs() == null) {
+                    continue;
+                }
+                for (TransactionInput input : tx.getInputs()) {
+                    TransactionOutPoint outpoint = input.getOutpoint();
+                    if (outpoint == null) {
+                        continue;
+                    }
+                    Sha256Hash previous = claimed.putIfAbsent(outpoint, referenced.getHash());
+                    if (previous != null && !previous.equals(referenced.getHash())) {
+                        return false;
+                    }
+                }
+            }
+        }
+        if (claimed.isEmpty()) {
+            return true;
+        }
+
+        // Branch scope: only blocks a beacon on this beacon's own reward
+        // ancestry confirmed can conflict. The walk is bounded to the same
+        // window settlement references live in (above the CHAINLENGTH_CUTOFF
+        // height cutoff), so validation stays O(window), not O(history).
+        Set<Sha256Hash> confirmedOnAncestry = confirmedBlocksOnAncestry(beaconPrevRewardHash, store,
+                NetworkParameters.CHAINLENGTH_CUTOFF);
+
+        Map<TransactionOutPoint, Boolean> burnChecked = new HashMap<>();
+        for (Map.Entry<TransactionOutPoint, Sha256Hash> entry : claimed.entrySet()) {
+            TransactionOutPoint outpoint = entry.getKey();
+            Sha256Hash referenced = entry.getValue();
+            UTXO output = store.getTransactionOutput(outpoint.getBlockHash(), outpoint.getTxHash(),
+                    outpoint.getIndex());
+            if (output == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "referenced input output unavailable " + outpoint);
+            }
+            Sha256Hash spender = output.getSpenderBlockHash();
+            if (spender == null || spender.equals(referenced)
+                    || (beaconHash != null && spender.equals(beaconHash))) {
+                continue;
+            }
+            if (Sha256Hash.ZERO_HASH.equals(spender)) {
+                // A burn only invalidates this beacon when the burning block is
+                // on this beacon's ancestry. The bond row carries that branch
+                // identity; a non-bond marker has no branch identity and is
+                // treated as a burn (it is only written while applying a
+                // confirmed block).
+                Boolean visible = burnChecked.get(outpoint);
+                if (visible == null) {
+                    visible = burnVisibleOnAncestry(outpoint, beaconPrevRewardHash, store);
+                    burnChecked.put(outpoint, visible);
+                }
+                if (visible) {
+                    return false;
+                }
+                continue;
+            }
+            if (byHash.containsKey(spender) || confirmedOnAncestry.contains(spender)) {
+                return false;
+            }
+        }
+
+        // The store's single spender row is an index, not the branch truth: a
+        // node that saw a different spender must still reject a block whose
+        // output was spent by a block THIS ancestry confirmed. Re-scan the
+        // confirmed block content for the same outpoints.
+        Map<Sha256Hash, Boolean> scanned = new HashMap<>();
+        for (Sha256Hash confirmed : confirmedOnAncestry) {
+            if (confirmed == null || confirmed.equals(beaconHash)
+                    || scanned.put(confirmed, Boolean.TRUE) != null) {
+                continue;
+            }
+            BlockWrap wrap = store.getBlockWrap(confirmed);
+            if (wrap == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "ancestry-confirmed block unavailable " + confirmed);
+            }
+            Block block = wrap.getBlock();
+            if (block == null || block.getTransactions() == null) {
+                continue;
+            }
+            for (Transaction tx : block.getTransactions()) {
+                if (tx.isCoinBase() || tx.getInputs() == null) {
+                    continue;
+                }
+                for (TransactionInput input : tx.getInputs()) {
+                    TransactionOutPoint outpoint = input.getOutpoint();
+                    if (outpoint == null) {
+                        continue;
+                    }
+                    Sha256Hash owner = claimed.get(outpoint);
+                    if (owner != null && !owner.equals(confirmed)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * True when {@code blockHash} was confirmed by a beacon on (or is itself)
+     * {@code anchorHash}'s reward ancestry. Pure chain content: the walk parses
+     * {@code RewardInfo} only, so this node's {@code confirmed} flag and local
+     * chainlength never decide it. Missing chain data is retryable.
+     */
+    public static boolean confirmedOnAncestry(Sha256Hash blockHash, Sha256Hash anchorHash,
+            BlockStoreInterface store) throws BlockStoreException {
+        if (blockHash == null || anchorHash == null || store == null) {
+            return false;
+        }
+        if (blockHash.equals(anchorHash)) {
+            return true;
+        }
+        Block candidate = store.get(blockHash);
+        if (candidate == null) {
+            throw new VerificationException.MissingDependencyException(
+                    "ancestry candidate block unavailable " + blockHash);
+        }
+        if (candidate.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            return beaconOnAncestry(blockHash, anchorHash, store);
+        }
+        return confirmedBlocksOnAncestry(anchorHash, store, Integer.MAX_VALUE).contains(blockHash);
+    }
+
+    /**
+     * The hashes of blocks the beacons on {@code anchorHash}'s reward ancestry
+     * (including the anchor itself) confirmed. Each beacon's
+     * {@code RewardInfo.blocks} is the only input, so the answer is a chain
+     * fact. {@code maxBeacons} bounds the walk; reaching the bound is clean
+     * termination (references outside the settlement window cannot conflict).
+     */
+    public static Set<Sha256Hash> confirmedBlocksOnAncestry(Sha256Hash anchorHash, BlockStoreInterface store,
+            int maxBeacons) throws BlockStoreException {
+        Set<Sha256Hash> confirmed = new LinkedHashSet<>();
+        if (anchorHash == null || store == null || maxBeacons <= 0) {
+            return confirmed;
+        }
+        Sha256Hash cursor = anchorHash;
+        Set<Sha256Hash> visited = new LinkedHashSet<>();
+        int walked = 0;
+        while (cursor != null && visited.add(cursor) && walked < maxBeacons) {
+            walked++;
+            Block beacon = store.get(cursor);
+            if (beacon == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry block unavailable " + cursor);
+            }
+            if (beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                break;
+            }
+            RewardInfo reward;
+            try {
+                reward = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+            } catch (Exception e) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry header unreadable " + cursor);
+            }
+            if (reward == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry header unreadable " + cursor);
+            }
+            // Only blocks this ancestry CONFIRMED. The beacon itself is not a
+            // settlement reference (beacon-on-ancestry has its own walk).
+            if (reward.getBlocks() != null) {
+                confirmed.addAll(reward.getBlocks());
+            }
+            cursor = reward.getPrevRewardHash();
+        }
+        if (walked >= maxBeacons && cursor != null && !visited.contains(cursor)) {
+            // Bound reached before genesis: that is the intended window edge.
+            // Do not treat it as missing data.
+            return confirmed;
+        }
+        return confirmed;
+    }
+
+    /** True when {@code candidateBeacon} is {@code anchor}'s reward ancestor (content walk). */
+    static boolean beaconOnAncestry(Sha256Hash candidateBeacon, Sha256Hash anchor, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (candidateBeacon == null || anchor == null) {
+            return false;
+        }
+        Sha256Hash cursor = anchor;
+        Set<Sha256Hash> visited = new LinkedHashSet<>();
+        while (cursor != null && visited.add(cursor)) {
+            if (cursor.equals(candidateBeacon)) {
+                return true;
+            }
+            Block beacon = store.get(cursor);
+            if (beacon == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry block unavailable " + cursor);
+            }
+            if (beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return false;
+            }
+            RewardInfo reward;
+            try {
+                reward = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+            } catch (Exception e) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry header unreadable " + cursor);
+            }
+            if (reward == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry header unreadable " + cursor);
+            }
+            cursor = reward.getPrevRewardHash();
+            if (visited.size() > 200_000) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry walk exceeded its bound for " + candidateBeacon);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the burn marker on this outpoint is visible on {@code anchor}'s
+     * ancestry. A bond records the burning block in {@code burned_by}; a burn
+     * on a competing branch is not visible here. Non-bond markers carry no
+     * branch identity and are treated as visible (they are written only while
+     * applying a confirmed block).
+     */
+    private static boolean burnVisibleOnAncestry(TransactionOutPoint outpoint, Sha256Hash anchor,
+            BlockStoreInterface store) throws BlockStoreException {
+        net.bigtai.core.StakeBond bond = store.getStakeBondByOutput(outpoint.getBlockHash(),
+                outpoint.getTxHash(), outpoint.getIndex());
+        if (bond == null || bond.getBurnedBy() == null) {
+            return true;
+        }
+        for (Sha256Hash burnedBy : net.bigtai.server.service.StakeService.burnAncestry(bond, store)) {
+            if (burnedBy.equals(anchor) || beaconOnAncestry(burnedBy, anchor, store)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -81,6 +398,19 @@ public final class SettlementReferences {
      */
     public static List<Sha256Hash> select(Set<Sha256Hash> refs, BlockStoreInterface store, long beaconChainlength)
             throws BlockStoreException {
+        return select(refs, store, beaconChainlength, null);
+    }
+
+    /**
+     * C1/H-b (latest review): the same selection, scoped to the beacon's own
+     * reward ancestry. With an {@code anchorHash} the "already confirmed" and
+     * "funding confirmed earlier" facts come from the {@code RewardInfo.blocks}
+     * of the beacons walked back from the anchor, never from this node's
+     * {@code confirmed}/{@code chainlength} columns. Every node therefore
+     * settles the same ORDER subset for the same beacon.
+     */
+    public static List<Sha256Hash> select(Set<Sha256Hash> refs, BlockStoreInterface store, long beaconChainlength,
+            Sha256Hash anchorHash) throws BlockStoreException {
         if (refs == null || refs.isEmpty()) {
             return List.of();
         }
@@ -89,6 +419,8 @@ public final class SettlementReferences {
 
         LinkedHashSet<Sha256Hash> accepted = new LinkedHashSet<>();
         Caches caches = new Caches();
+        AncestryIndex ancestry = anchorHash == null ? null
+                : AncestryIndex.build(anchorHash, store, NetworkParameters.CHAINLENGTH_CUTOFF);
 
         // Walk references in deterministic hash order and take eligible blocks
         // until the bound is full. A deferred order does NOT consume a slot:
@@ -100,7 +432,7 @@ public final class SettlementReferences {
             if (accepted.size() >= MAX_PER_CYCLE) {
                 break;
             }
-            if (isConfirmed(hash, store, caches)) {
+            if (isConfirmed(hash, store, caches, ancestry)) {
                 // Historical reward reference. Re-confirming it would write
                 // this beacon's height over the original one and invalidate the
                 // strict "funding confirmed earlier" proof for its dependents.
@@ -111,7 +443,7 @@ public final class SettlementReferences {
             // event, stake/exit, transfer or order all may carry inputs whose
             // value must be final. A genuinely inputless block naturally has
             // no funding dependency and keeps its issuance rules.
-            if (!fundingConfirmedBefore(hash, store, beaconChainlength, caches)) {
+            if (!fundingConfirmedBefore(hash, store, beaconChainlength, caches, ancestry)) {
                 continue;
             }
             accepted.add(hash);
@@ -127,9 +459,9 @@ public final class SettlementReferences {
      * earlier than this one. An inputless block has no funding dependency.
      */
     private static boolean fundingConfirmedBefore(Sha256Hash block, BlockStoreInterface store, long beaconChainlength,
-            Caches caches) throws BlockStoreException {
+            Caches caches, AncestryIndex ancestry) throws BlockStoreException {
         for (Sha256Hash dependency : fundingDependencies(block, store, caches.dependencies)) {
-            if (!confirmedEarlier(dependency, store, beaconChainlength, caches)) {
+            if (!confirmedEarlier(dependency, store, beaconChainlength, caches, ancestry)) {
                 return false;
             }
         }
@@ -137,15 +469,21 @@ public final class SettlementReferences {
     }
 
     /** True when the block row says confirmed, at any height. */
-    private static boolean isConfirmed(Sha256Hash hash, BlockStoreInterface store, Caches caches)
-            throws BlockStoreException {
+    private static boolean isConfirmed(Sha256Hash hash, BlockStoreInterface store, Caches caches,
+            AncestryIndex ancestry) throws BlockStoreException {
+        if (ancestry != null) {
+            return ancestry.isConfirmed(hash);
+        }
         BlockEvaluation evaluation = evaluation(hash, store, caches);
         return evaluation != null && evaluation.isConfirmed();
     }
 
     /** Confirmed by a beacon with a strictly lower reward chainlength. */
     private static boolean confirmedEarlier(Sha256Hash hash, BlockStoreInterface store, long beaconChainlength,
-            Caches caches) throws BlockStoreException {
+            Caches caches, AncestryIndex ancestry) throws BlockStoreException {
+        if (ancestry != null) {
+            return ancestry.confirmedEarlier(hash, beaconChainlength);
+        }
         BlockEvaluation evaluation = evaluation(hash, store, caches);
         return evaluation != null && evaluation.isConfirmed() && evaluation.getChainlength() >= 0
                 && evaluation.getChainlength() < beaconChainlength;
@@ -197,6 +535,72 @@ public final class SettlementReferences {
         List<Sha256Hash> result = new ArrayList<>(dependencies);
         cache.put(hash, result);
         return result;
+    }
+
+    /**
+     * Chain-derived confirmation facts for a beacon's reward ancestry. A block
+     * maps to the LOWEST reward chainlength of a beacon that confirmed it, so
+     * "confirmed by an earlier beacon" is a pure content comparison.
+     */
+    private static final class AncestryIndex {
+        private final Map<Sha256Hash, Long> confirmedAt;
+
+        private AncestryIndex(Map<Sha256Hash, Long> confirmedAt) {
+            this.confirmedAt = confirmedAt;
+        }
+
+        boolean isConfirmed(Sha256Hash hash) {
+            return hash != null && confirmedAt.containsKey(hash);
+        }
+
+        boolean confirmedEarlier(Sha256Hash hash, long beaconChainlength) {
+            Long at = confirmedAt.get(hash);
+            return at != null && at >= 0 && at < beaconChainlength;
+        }
+
+        static AncestryIndex build(Sha256Hash anchorHash, BlockStoreInterface store, int maxBeacons)
+                throws BlockStoreException {
+            Map<Sha256Hash, Long> confirmedAt = new HashMap<>();
+            if (anchorHash == null || store == null || maxBeacons <= 0) {
+                return new AncestryIndex(confirmedAt);
+            }
+            Sha256Hash cursor = anchorHash;
+            Set<Sha256Hash> visited = new LinkedHashSet<>();
+            int walked = 0;
+            while (cursor != null && visited.add(cursor) && walked < maxBeacons) {
+                walked++;
+                Block beacon = store.get(cursor);
+                if (beacon == null) {
+                    throw new VerificationException.MissingDependencyException(
+                            "reward ancestry block unavailable " + cursor);
+                }
+                if (beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    break;
+                }
+                RewardInfo reward;
+                try {
+                    reward = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+                } catch (Exception e) {
+                    throw new VerificationException.MissingDependencyException(
+                            "reward ancestry header unreadable " + cursor);
+                }
+                if (reward == null) {
+                    throw new VerificationException.MissingDependencyException(
+                            "reward ancestry header unreadable " + cursor);
+                }
+                long at = reward.getChainlength();
+                confirmedAt.merge(cursor, at, Math::min);
+                if (reward.getBlocks() != null) {
+                    for (Sha256Hash block : reward.getBlocks()) {
+                        if (block != null) {
+                            confirmedAt.merge(block, at, Math::min);
+                        }
+                    }
+                }
+                cursor = reward.getPrevRewardHash();
+            }
+            return new AncestryIndex(confirmedAt);
+        }
     }
 
     /** Per-selection read caches: one DB read per hash, never a re-rank. */

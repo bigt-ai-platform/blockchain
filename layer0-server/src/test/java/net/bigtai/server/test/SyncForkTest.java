@@ -452,21 +452,13 @@ public class SyncForkTest extends AbstractIntegrationTest {
     }
 
     /**
-     * A node whose justified checkpoint is BEHIND the supermajority's must still
-     * count the supermajority's votes when their SOURCE checkpoint is a canonical
-     * ANCESTOR of the target — even though this node never justified that source
-     * itself.
-     *
-     * <p>Reproduces the 2026-09-26 L0 stall: eu1/eu2 justified at epoch 7994
-     * (the shared finalized anchor, after their branch-local justified
-     * checkpoints were demoted) while eu3 justified at 8194. eu2/eu3's votes for
-     * 8194 carried source=8193, which eu1/eu2 had not justified, so the
-     * chain-read vote sum counted only their own 32M of the 64M needed and
-     * finality stayed frozen. The source must count as an ancestor of the
-     * target, not only as a locally justified checkpoint.
+     * C4 (2026-12-06 review): a canonical ancestor is NOT automatically a
+     * countable source. The source epoch must be justified on the target's
+     * ancestry. Counting any ancestor let a 1/3 coalition manufacture
+     * justification without leaving a slashable surround proof.
      */
     @Test
-    public void laggingNodeCountsVotesSourcedFromCanonicalAncestor() throws Exception {
+    public void laggingNodeDoesNotCountAnUnjustifiedCanonicalAncestor() throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
         // Anchor A (epoch-1 boundary): the source the supermajority votes from
         // and a block this node has NOT justified.
@@ -492,9 +484,8 @@ public class SyncForkTest extends AbstractIntegrationTest {
         casperService.ensureCheckpoint(targetEpoch, target.getHash());
         casperService.finalizeCheckpoint(targetEpoch, store);
 
-        assertTrue(casperService.isCheckpointJustified(targetEpoch),
-                "votes whose source is a canonical ancestor must count even though this node "
-                        + "never justified that source (lagging-node finality recovery)");
+        assertFalse(casperService.isCheckpointJustified(targetEpoch),
+                "an unjustified canonical ancestor is not a countable source under C4");
     }
 
     /** Persists and confirms a BEACON, optionally carrying SlotData attestations. */

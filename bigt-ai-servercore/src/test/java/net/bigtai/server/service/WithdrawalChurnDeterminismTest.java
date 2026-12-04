@@ -145,6 +145,9 @@ class WithdrawalChurnDeterminismTest {
             switch (method.getName()) {
                 case "getAllStakeDeposits":
                     return new ArrayList<>(deposits);
+                case "getStakeBonds":
+                    return new ArrayList<net.bigtai.core.StakeBond>();
+                case "markStakeBondBurned":
                 case "deleteStakeBondsByPubkey":
                     return null;
                 case "deleteStakeDeposit":

@@ -167,6 +167,35 @@ class SettlementReferencesTest {
     }
 
     @Test
+    void selectionWithAnchorUsesRewardInfoNotLocalConfirmation() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("content-confirmed-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+        // This node's own evaluation says "unconfirmed".
+        when(store.getBlockEvaluationsByhashs(dep))
+                .thenReturn(BlockEvaluation.build(dep, 1, -1, 0, 0, 0, false));
+
+        Block genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);
+        Block anchor = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction anchorTx = new Transaction(params);
+        anchorTx.setData(new net.bigtai.core.RewardInfo(genesis.getHash(),
+                new HashSet<>(Set.of(dep)), BEACON - 1).toByteArray());
+        anchor.addTransaction(anchorTx);
+        when(store.get(anchor.getHash())).thenReturn(anchor);
+        when(store.get(genesis.getHash())).thenReturn(genesis);
+
+        // Legacy (no anchor) is node-local, so it defers.
+        assertTrue(SettlementReferences.select(Set.of(order), store, BEACON).isEmpty());
+        // The beacon's own reward content proves the funding was confirmed by
+        // an earlier beacon, so every node settles the order.
+        assertEquals(List.of(order),
+                SettlementReferences.select(Set.of(order), store, BEACON, anchor.getHash()));
+    }
+
+    @Test
     void anOrderFundedByTheSameBeaconIsDeferredEvenAfterItConfirms() throws Exception {
         TestParams params = new TestParams();
         Sha256Hash dep = Sha256Hash.of("same-beacon-funding".getBytes(StandardCharsets.UTF_8));

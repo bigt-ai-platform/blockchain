@@ -3329,24 +3329,67 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	@Override
 	public void markStakeBondBurned(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex,
-			long burnedAt) throws BlockStoreException {
+			long burnedAt, Sha256Hash burnedBy) throws BlockStoreException {
 		try (PreparedStatement s = getConnection().prepareStatement(
-				"UPDATE stake_bonds SET burned_at = ? WHERE blockhash = ? AND txhash = ? AND outputindex = ?")) {
+				"UPDATE stake_bonds SET burned_at = ?, burned_by = ? "
+						+ "WHERE blockhash = ? AND txhash = ? AND outputindex = ?")) {
 			s.setLong(1, burnedAt);
-			s.setBytes(2, blockHash.getBytes());
-			s.setBytes(3, txHash.getBytes());
-			s.setLong(4, outputIndex);
+			s.setBytes(2, burnedBy == null ? null : burnedBy.getBytes());
+			s.setBytes(3, blockHash.getBytes());
+			s.setBytes(4, txHash.getBytes());
+			s.setLong(5, outputIndex);
 			s.executeUpdate();
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
+		if (burnedBy != null) {
+			// C2: keep every branch's burn, not just the newest writer.
+			try (PreparedStatement s = getConnection().prepareStatement(
+					"INSERT INTO stake_bond_burns (blockhash, txhash, outputindex, burned_by, burned_at) "
+							+ "VALUES (?, ?, ?, ?, ?) ON CONFLICT "
+							+ "(blockhash, txhash, outputindex, burned_by) DO NOTHING")) {
+				s.setBytes(1, blockHash.getBytes());
+				s.setBytes(2, txHash.getBytes());
+				s.setLong(3, outputIndex);
+				s.setBytes(4, burnedBy.getBytes());
+				s.setLong(5, burnedAt);
+				s.executeUpdate();
+			} catch (SQLException e) {
+				throw new BlockStoreException(e);
+			}
+		}
+	}
+
+	@Override
+	public List<Sha256Hash> getStakeBondBurns(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
+			throws BlockStoreException {
+		List<Sha256Hash> burns = new ArrayList<>();
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"SELECT burned_by FROM stake_bond_burns "
+						+ "WHERE blockhash = ? AND txhash = ? AND outputindex = ? ORDER BY burned_at ASC")) {
+			s.setBytes(1, blockHash.getBytes());
+			s.setBytes(2, txHash.getBytes());
+			s.setLong(3, outputIndex);
+			try (ResultSet rs = s.executeQuery()) {
+				while (rs.next()) {
+					byte[] burnedBy = rs.getBytes(1);
+					if (burnedBy != null) {
+						burns.add(Sha256Hash.wrap(burnedBy));
+					}
+				}
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+		return burns;
 	}
 
 	@Override
 	public void clearStakeBondBurned(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
 			throws BlockStoreException {
 		try (PreparedStatement s = getConnection().prepareStatement(
-				"UPDATE stake_bonds SET burned_at = NULL WHERE blockhash = ? AND txhash = ? AND outputindex = ?")) {
+				"UPDATE stake_bonds SET burned_at = NULL, burned_by = NULL "
+						+ "WHERE blockhash = ? AND txhash = ? AND outputindex = ?")) {
 			s.setBytes(1, blockHash.getBytes());
 			s.setBytes(2, txHash.getBytes());
 			s.setLong(3, outputIndex);
@@ -3354,6 +3397,65 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"DELETE FROM stake_bond_burns WHERE blockhash = ? AND txhash = ? AND outputindex = ?")) {
+			s.setBytes(1, blockHash.getBytes());
+			s.setBytes(2, txHash.getBytes());
+			s.setLong(3, outputIndex);
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void clearStakeBondBurnedBy(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex,
+			Sha256Hash burnedBy) throws BlockStoreException {
+		clearStakeBondBurnRow(blockHash, txHash, outputIndex, burnedBy);
+	}
+
+	/** Removes ONE branch's burn history row; other branches' burns remain. */
+	private void clearStakeBondBurnRow(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex,
+			Sha256Hash burnedBy) throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"DELETE FROM stake_bond_burns WHERE blockhash = ? AND txhash = ? AND outputindex = ? "
+						+ "AND burned_by = ?")) {
+			s.setBytes(1, blockHash.getBytes());
+			s.setBytes(2, txHash.getBytes());
+			s.setLong(3, outputIndex);
+			s.setBytes(4, burnedBy == null ? null : burnedBy.getBytes());
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+		// If the newest writer was this branch, fall back to any remaining
+		// branch's burn so stake_bonds.burned_by is still a real burn marker.
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"SELECT burned_at, burned_by FROM stake_bond_burns "
+						+ "WHERE blockhash = ? AND txhash = ? AND outputindex = ? "
+						+ "ORDER BY burned_at DESC LIMIT 1")) {
+			s.setBytes(1, blockHash.getBytes());
+			s.setBytes(2, txHash.getBytes());
+			s.setLong(3, outputIndex);
+			try (ResultSet rs = s.executeQuery()) {
+				if (rs.next()) {
+					try (PreparedStatement u = getConnection().prepareStatement(
+							"UPDATE stake_bonds SET burned_at = ?, burned_by = ? "
+									+ "WHERE blockhash = ? AND txhash = ? AND outputindex = ?")) {
+						u.setLong(1, rs.getLong(1));
+						u.setBytes(2, rs.getBytes(2));
+						u.setBytes(3, blockHash.getBytes());
+						u.setBytes(4, txHash.getBytes());
+						u.setLong(5, outputIndex);
+						u.executeUpdate();
+					}
+					return;
+				}
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+		clearStakeBondBurned(blockHash, txHash, outputIndex);
 	}
 
 	@Override
@@ -3470,6 +3572,12 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			bond.setBurnedAt(rs.wasNull() ? -1L : burnedAt);
 		} catch (SQLException missing) {
 			bond.setBurnedAt(-1L);
+		}
+		try {
+			byte[] burnedBy = rs.getBytes("burned_by");
+			bond.setBurnedBy(burnedBy == null ? null : Sha256Hash.wrap(burnedBy));
+		} catch (SQLException missing) {
+			bond.setBurnedBy(null);
 		}
 		return bond;
 	}
@@ -3832,9 +3940,9 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				if (bond == null || bond.getBlockHash() == null) {
 					continue;
 				}
-				if (bond.getBurnedAt() >= 0 && anchorChainlength >= 0
-						&& bond.getBurnedAt() <= anchorChainlength) {
-					continue; // burned at/behind this anchor: no longer weight
+				if (net.bigtai.server.service.StakeService.burnVisibleOnAncestry(bond, anchorHash,
+						anchorChainlength, this)) {
+					continue; // burned on this anchor's branch: no longer weight
 				}
 				if (net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), anchorHash,
 						anchorChainlength, this)) {

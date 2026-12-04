@@ -2,10 +2,13 @@ package net.bigtai.server.service.schedule;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 /**
  * F-11 (2026-11-29 review): finality used to be evaluated exactly once per
@@ -27,6 +30,21 @@ class FinalityRetryWindowTest {
                 SlotTickService.finalityRetryEpochs(15));
         assertEquals(List.of(0L, 1L, 2L, 3L), SlotTickService.finalityRetryEpochs(5));
         assertEquals(List.of(0L), SlotTickService.finalityRetryEpochs(2));
+    }
+
+    @Test
+    void theTickEvaluatesTheRetryWindowAndTheNewestEpochInAscendingOrder() throws Exception {
+        net.bigtai.server.service.SlotService slot =
+                mock(net.bigtai.server.service.SlotService.class);
+        net.bigtai.store.BlockStoreInterface store =
+                mock(net.bigtai.store.BlockStoreInterface.class);
+        new SlotTickService().evaluateFinalityForTick(slot, 15, store);
+
+        InOrder order = inOrder(slot);
+        for (long e : SlotTickService.finalityRetryEpochs(15)) {
+            order.verify(slot).reevaluateFinality(e, store);
+        }
+        order.verify(slot).processEpoch(14, store);
     }
 
     @Test

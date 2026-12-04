@@ -742,13 +742,39 @@ public interface BlockStoreInterface {
 	/** B0/H5: mark a bond burned at a chain position instead of deleting it. */
 	default void markStakeBondBurned(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex,
 			long burnedAt) throws BlockStoreException {
+		markStakeBondBurned(blockHash, txHash, outputIndex, burnedAt, null);
+	}
+
+	/**
+	 * C2: mark a bond burned at a chain position by a specific block. The block
+	 * identifies the branch that burned it (a leak beacon, a SLASHING container)
+	 * so a competing branch can still weigh the bond.
+	 */
+	default void markStakeBondBurned(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex,
+			long burnedAt, Sha256Hash burnedBy) throws BlockStoreException {
 		deleteStakeBond(blockHash, txHash, outputIndex);
+	}
+
+	/**
+	 * C2 (latest review): every burning block recorded for one bond. A bond can
+	 * be burned on more than one branch, so the single {@code burned_by} column
+	 * is only the newest writer; the durable burn history is the branch fact.
+	 */
+	default List<Sha256Hash> getStakeBondBurns(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
+			throws BlockStoreException {
+		return List.of();
 	}
 
 	/** B0/H5: undo a burn (a reorg restored the bond). */
 	default void clearStakeBondBurned(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
 			throws BlockStoreException {
 		// no-op for stores without burn positions
+	}
+
+	/** C2: undo one branch's burn, leaving other branches' burn evidence intact. */
+	default void clearStakeBondBurnedBy(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex,
+			Sha256Hash burnedBy) throws BlockStoreException {
+		clearStakeBondBurned(blockHash, txHash, outputIndex);
 	}
 
 	/** Every bond created by one STAKE block (reorg revert). */

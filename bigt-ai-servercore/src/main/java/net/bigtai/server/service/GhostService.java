@@ -548,28 +548,63 @@ public class GhostService {
         } catch (Exception ignore) {
             beaconSlot = -1L;
         }
+        List<AttestationData> raw = CasperService.rawEmbeddedAttestationsOf(b);
+        // H-d: bound the proposer-supplied list BEFORE any signature work.
+        if (raw.isEmpty() || raw.size() > CasperService.MAX_ATTESTATIONS_PER_BEACON) {
+            return;
+        }
+        long slotBound = SlotService.slotUpperBound();
+        java.util.Set<Sha256Hash> seenMessages = new java.util.HashSet<>();
         boolean changed = false;
-        for (AttestationData att : embeddedAttestationsOf(b)) {
-            if (att == null || att.getValidatorPubkey() == null || att.getBeaconBlockHash() == null) {
-                continue;
-            }
-            // H9 (2026-12-04 review): a junk beacon carrying a FAR-FUTURE
-            // attestation slot used to pin observedMaxSlot and make every real
-            // vote look older than the lookback cutoff, wiping the observed
-            // view. An embedded vote cannot be for a slot after the beacon that
-            // carries it.
-            if (beaconSlot >= 0 && att.getSlot() > beaconSlot) {
-                continue;
-            }
-            String pk = net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey());
-            if (equivocatingValidators.contains(pk)) {
-                continue;
-            }
-            observedMaxSlot.accumulateAndGet(att.getSlot(), Math::max);
-            AttestationData cur = observedLatestVotes.get(pk);
-            if (cur == null || att.getSlot() > cur.getSlot()) {
+        BlockStoreInterface store = null;
+        try {
+            store = storeService.getStore();
+            for (AttestationData att : raw) {
+                // Cheap checks first: identity, slot, freshness, stake and
+                // de-duplication before the expensive PQ verification.
+                if (att == null || att.getValidatorPubkey() == null || att.getBeaconBlockHash() == null
+                        || att.getMessageHash() == null || att.getSlot() < 0) {
+                    continue;
+                }
+                if (beaconSlot >= 0 && att.getSlot() > beaconSlot) {
+                    continue;
+                }
+                if (att.getSlot() > slotBound || att.getTargetEpoch() < 0) {
+                    continue;
+                }
+                if (!seenMessages.add(att.getMessageHash())) {
+                    continue;
+                }
+                String pk = net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey());
+                if (equivocatingValidators.contains(pk)) {
+                    continue;
+                }
+                if (stakeService.getEffectiveStake(att.getValidatorPubkey(), store) <= 0) {
+                    continue;
+                }
+                AttestationData cur = observedLatestVotes.get(pk);
+                if (cur != null && att.getSlot() <= cur.getSlot()) {
+                    continue; // older/duplicate: no signature work needed
+                }
+                // Finally the signature. Only a checked vote may move the
+                // observed slot / fork-choice view.
+                if (CasperService.signatureValid(List.of(att)).isEmpty()) {
+                    continue;
+                }
+                observedMaxSlot.accumulateAndGet(att.getSlot(), Math::max);
                 observedLatestVotes.put(pk, att);
                 changed = true;
+            }
+        } catch (Exception e) {
+            log.debug("observeBeacon failed: {}", e.getMessage());
+            return;
+        } finally {
+            if (store != null) {
+                try {
+                    store.close();
+                } catch (Exception ignore) {
+                    // best effort
+                }
             }
         }
         // Evict entries that fell out of the lookback window so memory stays
@@ -651,18 +686,19 @@ public class GhostService {
         int curTally = 0;
         java.util.Set<String> all = new java.util.HashSet<>(cur.keySet());
         all.addAll(cand.keySet());
-        // R6/C-8 (2026-12-04 review): only CHAIN-VISIBLE equivocation may exclude
-        // a validator from a fork-choice count. The gossip-fed registry is not a
-        // chain fact: two nodes that heard different gossip then weighted the
-        // same branches differently. `equivocatorsForEpoch` is filled by
-        // processVote (gossip), so it must not be used here; ask the durable
-        // chain-derived marker for each (validator, target epoch) instead.
+        // H-e (2026-12-06 review): equivocation is a property of the TWO
+        // branches being compared, not of a durable marker this node happened
+        // to write on an older branch. A validator that carries the same target
+        // epoch with a different target checkpoint on the two branches is
+        // excluded; after a reorg the answer is identical to a node that never
+        // saw the abandoned branch because no marker is consulted.
         java.util.Set<String> chainEquivocators = new java.util.HashSet<>();
         for (String pk : all) {
             AttestationData c = cand.get(pk);
             AttestationData u = cur.get(pk);
-            long targetEpoch = c != null ? c.getTargetEpoch() : (u != null ? u.getTargetEpoch() : -1L);
-            if (targetEpoch >= 0 && CasperService.isChainEquivocator(targetEpoch, pk, store)) {
+            if (c != null && u != null && c.getTargetEpoch() == u.getTargetEpoch()
+                    && c.getTargetCheckpoint() != null && u.getTargetCheckpoint() != null
+                    && !c.getTargetCheckpoint().equals(u.getTargetCheckpoint())) {
                 chainEquivocators.add(pk);
             }
         }
@@ -875,6 +911,11 @@ public class GhostService {
                     : net.bigtai.server.service.SlotService.SLOTS_PER_EPOCH_DEFAULT;
             long epoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(tipBlock, store,
                     slotsPerEpoch);
+            if (epoch < 0) {
+                // Unknown anchor epoch: an empty branch weight is correct (the
+                // caller cannot establish a majority and does not adopt).
+                return new BranchStake(weights, total);
+            }
             List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, tip);
             if (active != null) {
                 for (StakeRecord record : active) {
@@ -1600,14 +1641,21 @@ public class GhostService {
         if (children == null || children.isEmpty()) {
             return new ArrayList<>();
         }
-        // C1 follow-up / H1 (2026-12-04 review): do NOT filter on solid < 2.
-        // Every unconfirmed side-branch beacon that passed the full check is
-        // stored with solid=1, so that filter hid exactly the legitimate
-        // branches fork choice exists to compare (it never caught the
-        // unproven-proposer case either: such a beacon gets NO reward row, so
-        // it is already absent from getRewardChainChildren). Reward-row
-        // presence is the durable "proposer proven" marker.
-        return new ArrayList<>(children);
+        // C3 (2026-12-06 review): solid < 0 is a PROVEN invalid verdict and can
+        // never be a head. The previous pass stopped filtering solid < 2
+        // entirely; that was right for merely deferred side branches (solid=1),
+        // but it also let an Invalid beacon into GHOST if a reward row survived
+        // from before the verdict. Deferred/unproven beacons have no reward row
+        // at all; only a real (non-negative) invalid row is filtered here.
+        List<Sha256Hash> usable = new ArrayList<>(children.size());
+        for (Sha256Hash child : children) {
+            net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(child);
+            if (evaluation != null && evaluation.getSolid() < 0) {
+                continue;
+            }
+            usable.add(child);
+        }
+        return usable;
     }
 
     private void collectSubtree(Sha256Hash root, Set<Sha256Hash> out, BlockStoreInterface store) throws Exception {

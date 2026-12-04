@@ -1433,11 +1433,14 @@ public class CasperService {
         // node), never by directly mutating local UTXO state.
         AttestationData evidence = slashingService.checkDoubleVote(att);
         if (evidence == null) {
-            // K1 (2026-12-04 review): do not PROPOSE a surround slashing block
-            // either. Block validation/apply no longer accept strict epoch
-            // containment as an offence, because an honest post-reorg source
-            // regression produces the same pattern. Surround returns with the
-            // source-binding rule (K3/C3).
+            // C4 (latest review): surround slashing must actually be PROPOSED,
+            // not just accepted by the verifier. The signing guard now refuses
+            // both surround directions and the source is ancestry-bound, so a
+            // pure epoch-containment pair is equivocation, not a reorg
+            // regression.
+            evidence = slashingService.checkSurroundVote(att);
+        }
+        if (evidence == null) {
             evidence = slashingService.checkRandaoWithholding(att);
         }
         if (evidence == null) {
@@ -2419,8 +2422,8 @@ public class CasperService {
                 if (source == null || target == null) {
                     continue;
                 }
-                if (isEpochFinalized(epoch, source, target, beacon.getHash(), scan.included, equivocators,
-                        store)) {
+                if (isEpochFinalized(epoch, source, target, beacon.getHash(), beaconChainlength,
+                        slotsPerEpoch, scan.included, equivocators, store)) {
                     scan.highestFinalizedEpoch = epoch;
                     return new AncestryFinality(epoch, scan.complete);
                 }
@@ -2453,7 +2456,8 @@ public class CasperService {
         if (source == null || target == null) {
             return false;
         }
-        return isEpochFinalized(epoch, source, target, beacon.getHash(), included, equivocators, store);
+        return isEpochFinalized(epoch, source, target, beacon.getHash(), beaconChainlength, slotsPerEpoch,
+                included, equivocators, store);
     }
 
     /**
@@ -2462,7 +2466,8 @@ public class CasperService {
      * single ancestry walk.
      */
     private static boolean isEpochFinalized(long epoch, Sha256Hash source, Sha256Hash target,
-            Sha256Hash ancestryTip, Map<String, AttestationData> included,
+            Sha256Hash ancestryTip, long ancestryChainlength, long slotsPerEpoch,
+            Map<String, AttestationData> included,
             Map<Long, Set<String>> equivocators, BlockStoreInterface store) throws Exception {
         List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, ancestryTip);
         if (active == null || active.isEmpty()) {
@@ -2481,12 +2486,14 @@ public class CasperService {
         Set<String> sourceExcluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
         Set<String> targetExcluded = equivocators.getOrDefault(epoch + 1,
                 java.util.Collections.emptySet());
+        Set<Long> justified = justifiedOnAncestry(ancestryTip, ancestryChainlength, included,
+                slotsPerEpoch, store);
         BigInteger sourceVotes = votesForCheckpoint(epoch, source, null, included, sourceExcluded,
-                stakeByPubkey, store);
+                stakeByPubkey, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
         BigInteger targetVotes = votesForCheckpoint(epoch + 1, target, null, included, targetExcluded,
-                stakeByPubkey, store);
+                stakeByPubkey, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
         BigInteger link = votesForCheckpoint(epoch + 1, target, source, included, targetExcluded,
-                stakeByPubkey, store);
+                stakeByPubkey, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
         return isSupermajority(sourceVotes, total)
                 && isSupermajority(targetVotes, total)
                 && isSupermajority(link, total);
@@ -2499,8 +2506,10 @@ public class CasperService {
      */
     private static BigInteger votesForCheckpoint(long targetEpoch, Sha256Hash target, Sha256Hash requiredSource,
             Map<String, AttestationData> included, Set<String> excluded,
-            Map<String, BigInteger> stakeByPubkey, BlockStoreInterface store) {
+            Map<String, BigInteger> stakeByPubkey, Sha256Hash ancestryTip, long ancestryChainlength,
+            long slotsPerEpoch, Set<Long> justified, BlockStoreInterface store) {
         BigInteger votes = BigInteger.ZERO;
+        Map<Long, Sha256Hash> boundaries = new HashMap<>();
         for (AttestationData att : included.values()) {
             if (att == null || att.getTargetEpoch() != targetEpoch || att.getTargetCheckpoint() == null) {
                 continue;
@@ -2514,7 +2523,14 @@ public class CasperService {
                 continue;
             }
             Sha256Hash source = att.getSourceCheckpoint();
-            if (source == null || !descendsFrom(att.getTargetCheckpoint(), source, store)) {
+            long sourceEpoch = att.getSourceEpoch();
+            if (source == null || sourceEpoch < 0 || sourceEpoch >= targetEpoch
+                    || !justified.contains(sourceEpoch)) {
+                continue;
+            }
+            Sha256Hash boundary = boundaryCached(sourceEpoch, ancestryTip, ancestryChainlength,
+                    slotsPerEpoch, store, boundaries);
+            if (boundary == null || !boundary.equals(source)) {
                 continue;
             }
             if (!target.equals(att.getTargetCheckpoint())) {
@@ -3282,8 +3298,12 @@ public class CasperService {
             total = total.add(weight);
         }
         Set<String> excluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
+        long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
+        Set<Long> justifiedEpochs = justifiedOnAncestry(boundaryBeacon.getHash(), boundaryChainlength,
+                included, slotsPerEpoch, store);
         BigInteger voted = BigInteger.ZERO;
         BigInteger link = BigInteger.ZERO;
+        Map<Long, Sha256Hash> boundaries = new HashMap<>();
         for (AttestationData att : included.values()) {
             if (att == null || att.getTargetEpoch() != epoch) {
                 continue;
@@ -3296,33 +3316,37 @@ public class CasperService {
                 continue; // chain-visible equivocation never certifies
             }
             Sha256Hash source = att.getSourceCheckpoint();
-            if (source == null) {
+            long sourceEpoch = att.getSourceEpoch();
+            if (source == null || sourceEpoch < 0 || sourceEpoch >= epoch
+                    || !justifiedEpochs.contains(sourceEpoch)) {
+                continue;
+            }
+            Sha256Hash boundary = boundaryCached(sourceEpoch, boundaryBeacon.getHash(), boundaryChainlength,
+                    slotsPerEpoch, store, boundaries);
+            if (boundary == null || !boundary.equals(source)) {
                 continue;
             }
             BigInteger weight = stakeByPubkey.getOrDefault(pubkeyHex, BigInteger.ZERO);
             if (weight.signum() <= 0) {
                 continue;
             }
-            if (descendsFrom(target, source, store)) {
-                voted = voted.add(weight);
-            }
-            if (previous.blockHash != null && previous.blockHash.equals(source)) {
+            voted = voted.add(weight);
+            if (justifiedEpochs.contains(epoch - 1) && previous.blockHash != null
+                    && previous.blockHash.equals(source)) {
                 link = link.add(weight);
             }
         }
-        boolean justified = total.signum() > 0 && isSupermajority(voted, total);
+        boolean justified = total.signum() > 0 && isSupermajority(voted, total)
+                && justifiedEpochs.contains(epoch);
         boolean finalized = false;
         long finalizedEpoch = previous.finalizedEpoch;
-        if (justified) {
-            if (previous.finalized) {
-                finalized = true;
-                finalizedEpoch = epoch;
-            } else if (previous.justified && previous.blockHash != null
-                    && isSupermajority(link, total)) {
-                // Consecutive-epoch link: finalizes the parent and the target.
-                finalized = true;
-                finalizedEpoch = epoch;
-            }
+        if (justified && justifiedEpochs.contains(epoch - 1) && previous.blockHash != null
+                && isSupermajority(link, total)) {
+            // C4: the old shortcut marked an epoch finalized merely because its
+            // parent was already finalized. Finality ALWAYS needs the
+            // consecutive-epoch supermajority link.
+            finalized = true;
+            finalizedEpoch = epoch;
         }
         return new LeakFinality(finalizedEpoch, justified, finalized, target);
     }
@@ -3388,12 +3412,262 @@ public class CasperService {
         if (cl >= 0) {
             return cl;
         }
+        // Callers may hold the parsed block even when the store's synthetic
+        // fixture key is not the block's content hash; its own reward header is
+        // still the authoritative position. ONLY a beacon carries RewardInfo in
+        // transaction 0 — parsing a genesis/action block here read garbage.
+        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            try {
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(block.getTransactions().get(0).getData());
+                if (ri != null && ri.getChainlength() >= 0) {
+                    return ri.getChainlength();
+                }
+            } catch (Exception ignored) {
+                // fall through to the evaluation row
+            }
+        }
         try {
             net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
             return evaluation != null ? evaluation.getChainlength() : -1;
         } catch (Exception e) {
             return -1;
         }
+    }
+
+    // C4: the ancestry-justified set is a pure function of (tip, chain view).
+    // Memoize it per tip/store; a confirmation batch asks for the same view
+    // from finality, the bootstrap window and the leak evaluator.
+    private static final Object JUSTIFIED_CACHE_LOCK = new Object();
+    private static volatile BlockStoreInterface justifiedCacheStore;
+    private static volatile Sha256Hash justifiedCacheTip;
+    private static volatile long justifiedCacheChainlength = -1L;
+    private static volatile long justifiedCacheSlots = -1L;
+    /**
+     * C4 (latest review): the cache must be keyed by the inclusion SET, not just
+     * the tip. `includedAttestations(store)` and
+     * `includedAttestationsFrom(tip)` can pass different sets for one tip, and
+     * one caller's result must never answer the other's.
+     */
+    private static volatile byte[] justifiedCacheIncluded;
+    private static volatile Set<Long> justifiedCache = Set.of();
+
+    /** Test/chain-reset hook. */
+    public static void clearJustifiedOnAncestryCache() {
+        synchronized (JUSTIFIED_CACHE_LOCK) {
+            justifiedCacheStore = null;
+            justifiedCacheTip = null;
+            justifiedCacheChainlength = -1L;
+            justifiedCacheSlots = -1L;
+            justifiedCacheIncluded = null;
+            justifiedCache = Set.of();
+        }
+    }
+
+    /**
+     * C4 (2026-12-06 review): the epochs justified on {@code tipHash}'s reward
+     * ancestry, evaluated in ASCENDING epoch order. A target counts only when
+     * its source is the canonical epoch boundary on that same ancestry and the
+     * source epoch is already in this set. Genesis (epoch 0) is justified by
+     * definition. This is the single source rule used by finality, the
+     * bootstrap-window counter and the inactivity-leak evaluator.
+     */
+    static Set<Long> justifiedOnAncestry(Sha256Hash tipHash, long tipChainlength,
+            Map<String, AttestationData> included, long slotsPerEpoch, BlockStoreInterface store) {
+        if (tipHash == null || store == null || included == null || slotsPerEpoch <= 0) {
+            return Set.of(0L);
+        }
+        byte[] includedDigest = digestIncludedAttestations(included);
+        Set<Long> cached = justifiedCache;
+        if (store == justifiedCacheStore && tipHash.equals(justifiedCacheTip)
+                && justifiedCacheChainlength == tipChainlength && justifiedCacheSlots == slotsPerEpoch
+                && includedDigest != null && java.util.Arrays.equals(includedDigest, justifiedCacheIncluded)) {
+            return cached;
+        }
+        java.util.TreeSet<Long> candidates = new java.util.TreeSet<>();
+        candidates.add(0L);
+        for (AttestationData att : included.values()) {
+            if (att == null) {
+                continue;
+            }
+            if (att.getTargetEpoch() >= 0) {
+                candidates.add(att.getTargetEpoch());
+            }
+            if (att.getSourceEpoch() >= 0) {
+                candidates.add(att.getSourceEpoch());
+            }
+        }
+        Map<Long, Sha256Hash> boundaries = new HashMap<>();
+        Map<Long, Set<String>> equivocators = chainEquivocators(included);
+        Set<Long> justified = new HashSet<>();
+        justified.add(0L);
+        for (Long epoch : candidates) {
+            if (epoch == null || epoch <= 0 || epoch * slotsPerEpoch > tipChainlength) {
+                continue;
+            }
+            Sha256Hash target = boundaryCached(epoch, tipHash, tipChainlength, slotsPerEpoch, store, boundaries);
+            if (target == null) {
+                continue;
+            }
+            List<StakeRecord> active;
+            try {
+                active = store.getActiveStakeDepositsOnAncestry(epoch, tipHash);
+            } catch (Exception e) {
+                // Unreadable chain state: never treat it as "no voters".
+                throw new TransientCheckException(
+                        "justified ancestry stake read failed at epoch " + epoch, e);
+            }
+            if (active == null || active.isEmpty()) {
+                continue;
+            }
+            Map<String, BigInteger> stakeByPubkey = new HashMap<>();
+            BigInteger total = BigInteger.ZERO;
+            for (StakeRecord v : active) {
+                BigInteger weight = StakeService.effectiveBalance(v);
+                stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), weight);
+                total = total.add(weight);
+            }
+            if (total.signum() <= 0) {
+                continue;
+            }
+            Set<String> excluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
+            BigInteger votes = BigInteger.ZERO;
+            for (AttestationData att : included.values()) {
+                if (att == null || att.getTargetEpoch() != epoch
+                        || att.getTargetCheckpoint() == null || !target.equals(att.getTargetCheckpoint())) {
+                    continue;
+                }
+                String voter = Utils.HEX.encode(att.getValidatorPubkey());
+                if (excluded.contains(voter)) {
+                    continue;
+                }
+                BigInteger weight = stakeByPubkey.getOrDefault(voter, BigInteger.ZERO);
+                if (weight.signum() <= 0) {
+                    continue;
+                }
+                long sourceEpoch = att.getSourceEpoch();
+                if (sourceEpoch < 0 || sourceEpoch >= epoch || !justified.contains(sourceEpoch)) {
+                    continue;
+                }
+                Sha256Hash source = boundaryCached(sourceEpoch, tipHash, tipChainlength, slotsPerEpoch,
+                        store, boundaries);
+                if (source == null || !source.equals(att.getSourceCheckpoint())) {
+                    continue;
+                }
+                // The boundary equality is stronger than a declared-epoch
+                // comparison: boundary(sourceEpoch) IS the canonical block at
+                // that epoch on this ancestry.
+                votes = votes.add(weight);
+            }
+            if (isSupermajority(votes, total)) {
+                justified.add(epoch);
+            }
+        }
+        Set<Long> result = java.util.Collections.unmodifiableSet(new HashSet<>(justified));
+        synchronized (JUSTIFIED_CACHE_LOCK) {
+            justifiedCacheStore = store;
+            justifiedCacheTip = tipHash;
+            justifiedCacheChainlength = tipChainlength;
+            justifiedCacheSlots = slotsPerEpoch;
+            justifiedCacheIncluded = includedDigest;
+            justifiedCache = result;
+        }
+        return result;
+    }
+
+    /**
+     * Canonical digest of an inclusion set, used as part of the justification
+     * cache key. Sorted so map iteration order cannot change it; covers every
+     * field the justification rule reads.
+     */
+    private static byte[] digestIncludedAttestations(Map<String, AttestationData> included) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            java.util.List<String> keys = new java.util.ArrayList<>(included.keySet());
+            java.util.Collections.sort(keys);
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(Long.BYTES * 3);
+            for (String key : keys) {
+                AttestationData att = included.get(key);
+                md.update(key == null ? new byte[0] : key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                md.update((byte) 0);
+                if (att == null) {
+                    md.update((byte) 0);
+                    continue;
+                }
+                md.update((byte) 1);
+                Sha256Hash message = att.getMessageHash();
+                if (message != null) {
+                    md.update(message.getBytes());
+                }
+                buf.clear();
+                buf.putLong(att.getSourceEpoch());
+                buf.putLong(att.getTargetEpoch());
+                buf.putLong(att.getSlot());
+                md.update(buf.array());
+                Sha256Hash source = att.getSourceCheckpoint();
+                Sha256Hash target = att.getTargetCheckpoint();
+                if (source != null) {
+                    md.update(source.getBytes());
+                }
+                if (target != null) {
+                    md.update(target.getBytes());
+                }
+            }
+            return md.digest();
+        } catch (Exception e) {
+            // Fail safe: an unusable digest must cause a cache MISS, never a
+            // stale hit.
+            return null;
+        }
+    }
+
+    private static Sha256Hash boundaryCached(long epoch, Sha256Hash tipHash, long tipChainlength,
+            long slotsPerEpoch, BlockStoreInterface store, Map<Long, Sha256Hash> cache) {
+        if (cache.containsKey(epoch)) {
+            return cache.get(epoch);
+        }
+        Sha256Hash boundary = epochBoundaryHash(epoch, tipHash, tipChainlength, slotsPerEpoch, store);
+        cache.put(epoch, boundary);
+        return boundary;
+    }
+
+    /** The highest epoch justified on {@code tip}'s ancestry, or 0. */
+    public long highestJustifiedEpochOnAncestry(Block tip, BlockStoreInterface store) {
+        return highestJustifiedEpochOnAncestry(tip, Long.MAX_VALUE, store);
+    }
+
+    /** The highest epoch strictly below {@code below} justified on the ancestry. */
+    public long highestJustifiedEpochOnAncestry(Block tip, long below, BlockStoreInterface store) {
+        if (tip == null || store == null) {
+            return 0L;
+        }
+        long tipChainlength = chainlengthOfBlock(tip, store);
+        if (tipChainlength < 0) {
+            return 0L;
+        }
+        Set<Long> justified = justifiedOnAncestry(tip.getHash(), tipChainlength,
+                includedAttestationsFrom(tip.getHash(), store, networkParameters.getSlotsPerEpoch()),
+                networkParameters.getSlotsPerEpoch(), store);
+        long best = 0L;
+        for (Long epoch : justified) {
+            if (epoch != null && epoch < below && epoch > best) {
+                best = epoch;
+            }
+        }
+        return best;
+    }
+
+    /** The canonical epoch boundary for {@code epoch} on {@code tip}'s ancestry. */
+    public Sha256Hash boundaryOnAncestry(Block tip, long epoch, BlockStoreInterface store) {
+        if (tip == null || store == null) {
+            return null;
+        }
+        long tipChainlength = chainlengthOfBlock(tip, store);
+        if (tipChainlength < 0) {
+            return null;
+        }
+        return epochBoundaryHash(epoch, tip.getHash(), tipChainlength,
+                networkParameters.getSlotsPerEpoch(), store);
     }
 
     /** Chain-visible equivocators: two distinct non-zero targets for one epoch. */
@@ -3857,18 +4131,17 @@ public class CasperService {
             return;
         }
         long position = mintBlock != null ? chainlengthOfBlock(mintBlock, store) : -1L;
+        Sha256Hash burnedBy = mintBlock != null ? mintBlock.getHash() : null;
         for (net.bigtai.core.StakeBond bond : swap.burned) {
-            // B0/C-9 (2026-12-04 review): the original bond is DELETED below, but
-            // an anchor BEFORE this burn must still weigh it. Keep a durable
-            // burn ledger entry (pubkey|amount|position) so branchBondAmount can
-            // reconstruct the pre-burn weight instead of falling back to this
-            // node's aggregate.
+            // C2 (2026-12-06 review): DO NOT delete the row. An anchor before
+            // the burn must still weigh it, and an anchor on a competing branch
+            // must not see the burn. Keep the position + burning beacon on the
+            // row; historicalBondWeight applies both ancestry rules.
             recordLeakBurn(bond, position, store);
             store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
                     bond.getOutputIndex(), true, Sha256Hash.ZERO_HASH);
-        }
-        for (net.bigtai.core.StakeBond bond : swap.burned) {
-            store.deleteStakeBond(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex());
+            store.markStakeBondBurned(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex(),
+                    position, burnedBy);
         }
         store.saveStakeBond(new net.bigtai.core.StakeBond(swap.mintBlockHash, swap.mintTxHash,
                 LEAK_MINT_OUTPUT_INDEX, swap.burned.get(0).getPubkey(), swap.minted,
@@ -4016,7 +4289,10 @@ public class CasperService {
         for (net.bigtai.core.StakeBond bond : swap.burned) {
             store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
                     bond.getOutputIndex(), false, null);
-            store.clearStakeBondBurned(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex());
+            // C2: undo only this leak's burn; a burn of the same bond on a
+            // competing branch is a chain fact of that branch.
+            store.clearStakeBondBurnedBy(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex(),
+                    swap.mintBlockHash);
             if (store.getStakeBondByOutput(bond.getBlockHash(), bond.getTxHash(),
                     bond.getOutputIndex()) == null) {
                 store.saveStakeBond(bond); // legacy store that deleted on burn
@@ -4432,10 +4708,25 @@ public class CasperService {
         Sha256Hash countedParentHash = parent != null ? parent.blockHash : null;
 
         if (!target.justified) {
-            // Store-aware source: a justified checkpoint this node no longer
-            // confirms is not a valid base for the next justification step.
-            Checkpoint justifySource = getJustifiedCheckpoint(store);
-            if (justifySource != null && justifySource.epoch < target.epoch) {
+            // C4 (latest review): the source base is the highest epoch JUSTIFIED
+            // ON THE TARGET'S ANCESTRY, never this node's checkpoint map. A node
+            // whose local map lagged or ran ahead then reaches the same verdict
+            // as `isEpochFinalized` and the leak evaluator.
+            Block targetBlock = store.get(target.blockHash);
+            long targetChainlength = targetBlock == null ? -1L : chainlengthOfBlock(targetBlock, store);
+            Set<Long> ancestryJustified = targetChainlength < 0 ? Set.of(0L)
+                    : justifiedOnAncestry(target.blockHash, targetChainlength, included,
+                            networkParameters.getSlotsPerEpoch(), store);
+            long sourceEpoch = -1L;
+            for (Long justifiedEpoch : ancestryJustified) {
+                if (justifiedEpoch != null && justifiedEpoch < target.epoch && justifiedEpoch > sourceEpoch) {
+                    sourceEpoch = justifiedEpoch;
+                }
+            }
+            Sha256Hash sourceHash = sourceEpoch < 0 ? null : epochBoundaryHash(sourceEpoch,
+                    target.blockHash, targetChainlength, networkParameters.getSlotsPerEpoch(), store);
+            Checkpoint justifySource = sourceHash == null ? null : new Checkpoint(sourceHash, sourceEpoch);
+            if (justifySource != null) {
                 // A vote for the target counts if it came from ANY justified
                 // source, so an advancing justified checkpoint cannot orphan
                 // pending votes. Counting is per (validator, target-epoch):
@@ -4455,7 +4746,7 @@ public class CasperService {
                     persistCheckpoint(target, store);
                 } else {
                     log.debug("Checkpoint not justified: epoch={}, votedStake={}/{} (need {})",
-                            epoch, votedStake, totalStake, twoThirds);
+                            epoch, target.blockHash, votedStake, totalStake, twoThirds);
                 }
             }
         }
@@ -4734,12 +5025,20 @@ public class CasperService {
 
     /** The attestations embedded in a beacon's SlotData, or empty. */
     static List<AttestationData> embeddedAttestationsOf(Block b) {
+        return signatureValid(rawEmbeddedAttestationsOf(b));
+    }
+
+    /** The raw embedded attestations, BEFORE any signature verification. */
+    static List<AttestationData> rawEmbeddedAttestationsOf(Block b) {
+        if (b == null || b.getTransactions() == null) {
+            return List.of();
+        }
         for (Transaction tx : b.getTransactions()) {
             if (net.bigtai.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
                 try {
                     net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.decode(tx);
                     if (sd != null && sd.getAttestations() != null) {
-                        return signatureValid(sd.getAttestations());
+                        return sd.getAttestations();
                     }
                 } catch (Exception e) {
                     return List.of();
@@ -4812,7 +5111,21 @@ public class CasperService {
         BigInteger voted = BigInteger.ZERO;
         Set<String> chainEq = chainEquivocators(included).getOrDefault(target.epoch,
         		java.util.Collections.emptySet());
-        Map<Sha256Hash, Boolean> countableSource = new HashMap<>();
+        // C4: one ancestry-justified set for every vote in this sum.
+        long targetChainlength = -1L;
+        Block targetBlock = store.get(target.blockHash);
+        if (targetBlock != null) {
+            targetChainlength = chainlengthOfBlock(targetBlock, store);
+        }
+        long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+        Set<Long> justified = targetChainlength < 0 ? Set.of(0L)
+                : new HashSet<>(justifiedOnAncestry(target.blockHash, targetChainlength, included,
+                        slotsPerEpoch, store));
+        // C4 (latest review): the justified set is a pure function of the
+        // target's ancestry. The old local-checkpoint top-up made this counter
+        // disagree with `isEpochFinalized`/`evaluateLeakEpoch` on a node whose
+        // own checkpoint map was ahead, so it is gone.
+        Map<String, Boolean> countableSource = new HashMap<>();
         for (AttestationData att : included.values()) {
             if (att.getTargetEpoch() != target.epoch) {
                 continue;
@@ -4850,15 +5163,21 @@ public class CasperService {
                 if (src == null) {
                     continue;
                 }
-                // C-3: a justification link must come from a LOWER justified
-                // checkpoint. A self-source (or a future source) proves nothing.
-                if (att.getSourceEpoch() < 0 || att.getSourceEpoch() >= target.epoch) {
+                // C-3/C4: a justification link must come from a LOWER justified
+                // epoch whose checkpoint is the canonical boundary on THIS
+                // target's ancestry. The cache key includes the source epoch:
+                // the same hash can be re-rooted at a different epoch.
+                long sourceEpoch = att.getSourceEpoch();
+                if (sourceEpoch < 0 || sourceEpoch >= target.epoch || !justified.contains(sourceEpoch)) {
                 	continue;
                 }
-                Boolean ok = countableSource.get(src);
+                String cacheKey = src + "|" + sourceEpoch;
+                Boolean ok = countableSource.get(cacheKey);
                 if (ok == null) {
-                    ok = isCountableJustificationSource(target, src, att.getSourceEpoch(), store);
-                    countableSource.put(src, ok);
+                    Sha256Hash boundary = targetChainlength < 0 ? null : epochBoundaryHash(sourceEpoch,
+                            target.blockHash, targetChainlength, slotsPerEpoch, store);
+                    ok = boundary != null && boundary.equals(src);
+                    countableSource.put(cacheKey, ok);
                 }
                 if (!ok) {
                     continue;
@@ -4902,18 +5221,35 @@ public class CasperService {
      */
     boolean isCountableJustificationSource(Checkpoint target, Sha256Hash source,
             long sourceEpoch, BlockStoreInterface store) {
-        if (source == null || target == null || target.blockHash == null) {
+        if (source == null || target == null || target.blockHash == null || sourceEpoch < 0) {
             return false;
         }
-        // Chain-derived, never the local checkpoint map: the source must be on
-        // the TARGET's ancestry and its declared epoch must be its own chain
-        // epoch. The local-justified shortcut let a source bind a target it does
-        // not actually sit under on this branch.
-        if (!descendsFrom(target.blockHash, source, store)) {
+        Block targetBlock;
+        try {
+            targetBlock = store.get(target.blockHash);
+        } catch (Exception e) {
             return false;
         }
-        long actual = chainEpochOfCheckpoint(source, store);
-        return actual >= 0 && (sourceEpoch < 0 || sourceEpoch == actual);
+        if (targetBlock == null) {
+            return false;
+        }
+        long targetChainlength = chainlengthOfBlock(targetBlock, store);
+        if (targetChainlength < 0) {
+            return false;
+        }
+        long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+        // C4 (latest review): no local-checkpoint top-up. All three counters
+        // must use exactly `justifiedOnAncestry` on the target, or they can
+        // disagree about the same chain.
+        Set<Long> justified = justifiedOnAncestry(target.blockHash, targetChainlength,
+                includedAttestationsFrom(target.blockHash, store, slotsPerEpoch), slotsPerEpoch, store);
+        if (!justified.contains(sourceEpoch)) {
+            return false;
+        }
+        Sha256Hash boundary = epochBoundaryHash(sourceEpoch, target.blockHash, targetChainlength,
+                slotsPerEpoch, store);
+        return boundary != null && boundary.equals(source)
+                && sourceEpochMatches(sourceEpoch, chainEpochOfCheckpoint(source, store));
     }
 
     private boolean isJustifiedCheckpointHash(Sha256Hash hash) {

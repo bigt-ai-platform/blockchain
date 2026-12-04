@@ -537,7 +537,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// chain without an order book keeps the historical L0 selection.
 		final boolean orderSettlement = networkParameters.orderSettlementChain();
 		final List<Sha256Hash> settlementReferences = orderSettlement
-				? SettlementReferences.select(referrencedBlocks, store, chainlength)
+				? SettlementReferences.select(referrencedBlocks, store, chainlength,
+						currRewardInfo.getPrevRewardHash())
 				: SettlementReferences.selectOldest(referrencedBlocks, store);
 		for (Sha256Hash hash : settlementReferences) {
 			BlockWrap blockWrap = getBlockWrap(hash, store);

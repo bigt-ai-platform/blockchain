@@ -34,6 +34,27 @@ public class AttestationStreamHandler extends AbstractStreamHandler {
     @Autowired
     private net.bigtai.server.service.StoreService storeService;
 
+    /**
+     * H-d (latest review): at-least-once delivery means the same signed vote
+     * arrives repeatedly. The key MUST include the signature: a copy with an
+     * invalid signature is rejected by `processVote` by returning normally, so a
+     * hash-only key would let an attacker suppress the real signed vote by
+     * publishing the forged copy first. Bounded; a thrown transient failure
+     * removes the key so a retry still works.
+     */
+    private static final java.util.Set<String> PROCESSED_VOTES =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Message hash + signature bytes: two copies of one vote are one key; a forged copy is not. */
+    private static String voteKey(AttestationData att) {
+        if (att == null || att.getMessageHash() == null) {
+            return null;
+        }
+        byte[] sig = att.getSignature();
+        return att.getMessageHash().toString() + ":"
+                + (sig == null ? "" : java.util.HexFormat.of().formatHex(sig));
+    }
+
     @Override
     protected String topic() {
         return kafkaConfiguration.getAttestationTopic();
@@ -44,11 +65,24 @@ public class AttestationStreamHandler extends AbstractStreamHandler {
         stream.foreach((key, bytes) -> {
             if (foreignChainRecord(key)) return;
             BlockStoreInterface store = null;
+            String voteKey = null;
             try {
                 AttestationData att = Json.jsonmapper().readValue(bytes, AttestationData.class);
+                voteKey = voteKey(att);
+                if (voteKey != null) {
+                    if (PROCESSED_VOTES.size() > 200_000) {
+                        PROCESSED_VOTES.clear();
+                    }
+                    if (!PROCESSED_VOTES.add(voteKey)) {
+                        return;
+                    }
+                }
                 store = storeService.getStore();
                 casperService.processVote(att, store);
             } catch (Exception e) {
+                if (voteKey != null) {
+                    PROCESSED_VOTES.remove(voteKey); // retry transient failures
+                }
                 log.debug("attestation consume failed: {}", e.getMessage());
             } finally {
                 if (store != null) {

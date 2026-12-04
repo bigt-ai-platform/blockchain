@@ -1,7 +1,6 @@
 package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -20,23 +19,18 @@ import net.bigtai.params.TestParams;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
- * K3 (2026-12-05 review), decided: a counted vote's SOURCE must be an ancestor
- * of the TARGET and its declared epoch must be the source block's chain epoch.
- * The local "this node justified it" shortcut is gone, so a source can no
- * longer bind a target it does not sit under on this branch.
- *
- * <p>The stricter "must be the unique highest block at the epoch" walk was
- * rejected: the justified checkpoint is a DERIVED object, and the project's
- * clean-vote fixtures show a legitimate source that is not the highest block at
- * that epoch. Requiring exact canonicality would reject honest votes and, with
- * surround enabled, false-slash them. Surround therefore stays disabled.
+ * C4/K3 (2026-12-06 review): a counted vote's SOURCE must be the canonical
+ * epoch boundary on the TARGET's ancestry AND that epoch must be justified on
+ * the same ancestry. Merely being an ancestor with a matching epoch is not
+ * enough.
  */
 class SourceBindingTest {
 
     @Test
-    void anAncestorWithTheMatchingEpochCounts() throws Exception {
+    void anUnjustifiedAncestorDoesNotCount() throws Exception {
         Fixture f = new Fixture();
-        assertTrue(f.casper.isCountableJustificationSource(f.target, f.a.getHash(), 1L, f.store));
+        assertFalse(f.casper.isCountableJustificationSource(f.target, f.a.getHash(), 1L, f.store),
+                "an ancestor is not a source unless its epoch is justified on this ancestry");
     }
 
     @Test

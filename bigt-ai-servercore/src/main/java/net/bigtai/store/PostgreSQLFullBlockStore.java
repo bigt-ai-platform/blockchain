@@ -328,11 +328,26 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    amount bigint NOT NULL,\n"
             + "    activated_epoch bigint NOT NULL DEFAULT -1,\n"
             + "    burned_at bigint DEFAULT NULL,\n"
+            + "    burned_by bytea DEFAULT NULL,\n"
             + "    PRIMARY KEY (blockhash, txhash, outputindex)\n"
             + ")";
 
     private static final String CREATE_STAKE_BONDS_PUBKEY_INDEX =
             "CREATE INDEX IF NOT EXISTS stake_bonds_pubkey_idx ON stake_bonds (pubkey)";
+
+    /**
+     * C2 (latest review): every branch that burned one bond. The single
+     * {@code stake_bonds.burned_by} column can only hold the newest writer, so
+     * a burn on a competing branch would otherwise be lost.
+     */
+    private static final String CREATE_STAKE_BOND_BURNS_TABLE = "CREATE TABLE IF NOT EXISTS stake_bond_burns (\n"
+            + "    blockhash BYTEA NOT NULL,\n"
+            + "    txhash BYTEA NOT NULL,\n"
+            + "    outputindex bigint NOT NULL,\n"
+            + "    burned_by BYTEA NOT NULL,\n"
+            + "    burned_at bigint NOT NULL,\n"
+            + "    PRIMARY KEY (blockhash, txhash, outputindex, burned_by)\n"
+            + ")";
 
     private static final String CREATE_BATCHBLOCK_TABLE = "CREATE TABLE batchblock (\n"
     		+ "    hash BYTEA NOT NULL,\n"
@@ -511,6 +526,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add(CREATE_STAKE_DEPOSITS_TABLE);
         sqlStatements.add(CREATE_STAKE_BONDS_TABLE);
         sqlStatements.add(CREATE_STAKE_BONDS_PUBKEY_INDEX);
+        sqlStatements.add(CREATE_STAKE_BOND_BURNS_TABLE);
         sqlStatements.add(CREATE_ATTESTATION_VOTES_TABLE);
         sqlStatements.add(CREATE_POS_STATE_TABLE);
         sqlStatements.add(CREATE_BATCHBLOCK_TABLE);
@@ -581,8 +597,18 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         // B0/H5: the burn position column is added AFTER the table exists, or a
         // fresh database fails the ALTER before the CREATE.
         ensureColumn("stake_bonds", "burned_at", "bigint");
+        // C2: the burning block identifies the branch the burn belongs to.
+        ensureColumn("stake_bonds", "burned_by", "bytea");
+        ensureStakeBondBurnsTable();
 
      }
+
+    /** C2: additive burn history table (one row per burning branch). */
+    protected void ensureStakeBondBurnsTable() throws BlockStoreException, SQLException {
+        List<String> sqlStatements = new ArrayList<String>();
+        sqlStatements.add(CREATE_STAKE_BOND_BURNS_TABLE);
+        updateTables(sqlStatements);
+    }
 
     /**
      * C6: create the additive {@code stake_bonds} table on an existing database.

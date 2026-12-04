@@ -436,13 +436,28 @@ public final class PosTransitionService {
                 log.warn("Could not load pending PoS transition {}: {}", entry.getKey(), e.getMessage());
                 continue;
             }
-            if (block == null || !appliesAt(block)) {
-                // The block left the store (pruned/reverted): the retry has no
+            boolean staleBeacon = block == null || beacon == null;
+            if (block != null && beacon != null) {
+                try {
+                    // H-f: the confirming beacon must still be on the CURRENT
+                    // branch. A row written before a reorg must not apply its
+                    // transition from a branch the chain no longer has.
+                    staleBeacon = !stillConfirmed(block, store)
+                            || !stillConfirmed(beacon, store);
+                } catch (Exception e) {
+                    // Unreadable chain state: keep the row for a later retry.
+                    log.warn("Could not verify pending PoS transition {}: {}", entry.getKey(), e.getMessage());
+                    continue;
+                }
+            }
+            if (block == null || staleBeacon || !appliesAt(block)) {
+                // The block left the store (pruned/reverted), is unconfirmed,
+                // or its beacon is off the current branch: the retry has no
                 // meaning. Drop the row so it cannot accumulate forever.
                 try {
                     store.deletePosState(SERVICE, entry.getKey());
                 } catch (Exception e) {
-                    log.debug("Could not drop stale pending transition {}: {}", entry.getKey(), e.getMessage());
+                    log.warn("Could not drop stale pending transition {}: {}", entry.getKey(), e.getMessage());
                 }
                 continue;
             }
@@ -470,7 +485,10 @@ public final class PosTransitionService {
                 }
             }
         } catch (Exception e) {
-            log.debug("Could not clear pending transitions for beacon {}: {}", beaconHash, e.getMessage());
+            // H-f: a failed clear must abort the unwind (and be retried), not
+            // leave a marker that can apply a transition from a dead branch.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "pending transition markers could not be cleared for beacon " + beaconHash, e);
         }
     }
 
@@ -486,6 +504,13 @@ public final class PosTransitionService {
     /** M5: persists the chain facts a failed transition needs for its retry. */
     private static void recordPendingTransition(Block block, long chainEpoch, Block confirmingBeacon,
             BlockStoreInterface store) {
+        if (block == null || confirmingBeacon == null) {
+            // H-f: never record a zero beacon. Without a branch identity the
+            // drain path cannot tell whether the retry belongs to this chain.
+            log.warn("Not recording a pending PoS transition without a confirming beacon for {}",
+                    block == null ? "null" : block.getHashAsString());
+            return;
+        }
         String key = PENDING_PREFIX + Utils.HEX.encode(block.getHash().getBytes());
         byte[] payload = java.nio.ByteBuffer.allocate(PENDING_PAYLOAD_BYTES)
                 .putLong(chainlengthOf(block, store))

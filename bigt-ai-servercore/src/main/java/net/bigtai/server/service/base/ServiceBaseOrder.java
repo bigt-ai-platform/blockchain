@@ -313,7 +313,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			collectedBlocks = new java.util.LinkedHashSet<>(recorded);
 		} else if (networkParameters.orderSettlementChain()) {
 			collectedBlocks = new java.util.LinkedHashSet<>(
-					SettlementReferences.select(rewardInfo.getBlocks(), blockStore, beaconChainlength));
+					SettlementReferences.select(rewardInfo.getBlocks(), blockStore, beaconChainlength,
+							rewardInfo.getPrevRewardHash()));
 		} else {
 			collectedBlocks = rewardInfo.getBlocks();
 		}

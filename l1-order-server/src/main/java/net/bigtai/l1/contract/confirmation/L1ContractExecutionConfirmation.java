@@ -204,7 +204,8 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
             // overwrite the height that proves its funding.
             Set<Sha256Hash> accepted = base.settlementReferences(blockWrap.getBlockHash(), store);
             if (accepted == null) {
-                accepted = new TreeSet<>(SettlementReferences.select(rewardInfo.getBlocks(), store, chainlength));
+                accepted = new TreeSet<>(SettlementReferences.select(rewardInfo.getBlocks(), store, chainlength,
+                        rewardInfo.getPrevRewardHash()));
             }
             Set<Sha256Hash> referencedBlocks = new TreeSet<>();
             for (Sha256Hash h : rewardInfo.getBlocks()) {

@@ -73,6 +73,22 @@ class GhostSolidChildTest {
     }
 
     @Test
+    void anInvalidChildIsNeverAWalkedHead() throws Exception {
+        Sha256Hash root = Sha256Hash.of("root".getBytes());
+        Sha256Hash invalid = Sha256Hash.of("invalid-child".getBytes());
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getMaxConfirmedReward()).thenReturn(null);
+        when(store.getPosState(anyString(), anyString())).thenReturn(null);
+        when(store.getRewardChainChildren(root)).thenReturn(List.of(invalid));
+        when(store.getRewardChainChildren(invalid)).thenReturn(List.of());
+        when(store.getBlockEvaluationsByhashs(invalid)).thenReturn(evaluation(invalid, -1));
+
+        assertEquals(root, ghost().executeGhost(root, store),
+                "C3: a proven Invalid (solid<0) beacon is excluded from GHOST");
+    }
+
+    @Test
     void aSolidChildIsStillWalked() throws Exception {
         Sha256Hash root = Sha256Hash.of("root".getBytes());
         Sha256Hash child = Sha256Hash.of("solid-child".getBytes());

@@ -110,7 +110,7 @@ public class EquivocationExclusionTest {
         // cast a clean vote in the same beacon window AND signed at least one
         // other target for the same epoch.
         List<PQKey> validators = withFiveValidatorStakes();
-        setUpJustifiableEpoch3OnChain("eqall");
+        setUpJustifiableEpoch3OnChain("eqall", validators);
         Sha256Hash source = cp2().getBlockHash();
         SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
         List<AttestationData> atts = new ArrayList<>();
@@ -132,7 +132,7 @@ public class EquivocationExclusionTest {
     @Test
     public void partialEquivocationFallsBelowThreshold() throws Exception {
         List<PQKey> validators = withFiveValidatorStakes();
-        setUpJustifiableEpoch3OnChain("eqpart");
+        setUpJustifiableEpoch3OnChain("eqpart", validators);
         Sha256Hash source = cp2().getBlockHash();
         SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
         List<AttestationData> atts = new ArrayList<>();
@@ -233,7 +233,7 @@ public class EquivocationExclusionTest {
     @Test
     public void chainPathExcludesEquivocatorsFromJustification() throws Exception {
         List<PQKey> validators = withFiveValidatorStakes();
-        setUpJustifiableEpoch3OnChain("ceq");
+        setUpJustifiableEpoch3OnChain("ceq", validators);
         Sha256Hash source = cp2().getBlockHash();
 
         SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
@@ -260,7 +260,7 @@ public class EquivocationExclusionTest {
     @Test
     public void chainPathJustifiesWhenVotesAreClean() throws Exception {
         List<PQKey> validators = withFiveValidatorStakes();
-        setUpJustifiableEpoch3OnChain("cclean");
+        setUpJustifiableEpoch3OnChain("cclean", validators);
         Sha256Hash source = cp2().getBlockHash();
 
         SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
@@ -281,10 +281,33 @@ public class EquivocationExclusionTest {
 
     // ---- fixture -------------------------------------------------------------
 
-    /** Epoch 2 justified on a uniquely named branch (the inclusion cache is keyed by tip hash). */
-    private void setUpJustifiableEpoch3OnChain(String branch) {
+    /**
+     * Epoch 2 justified by ON-CHAIN votes on a uniquely named branch. The old
+     * fixture wrote {@code cp2().justified = true} directly; that node-local
+     * shortcut is gone (C4 latest review), so the justification is embedded in
+     * the ancestry the counters actually read.
+     */
+    private void setUpJustifiableEpoch3OnChain(String branch, List<PQKey> validators) throws Exception {
         store.useBranch(branch, 2 * spe, 4 * spe);
-        cp2().justified = true;
+        Sha256Hash epoch0Boundary = Sha256Hash.of(("parent-of-" + (2 * spe)).getBytes());
+        // Epoch 1: target and source are both the epoch-0/1 floor (the branch
+        // starts at 2*spe, so the walk stops there).
+        embedJustificationVotes(branch, 2 * spe, validators, 1, 0, epoch0Boundary, epoch0Boundary);
+        // Epoch 2: target is the 2*spe boundary, source is the epoch-1 floor.
+        embedJustificationVotes(branch, 3 * spe, validators, 2, 1, hashOf(branch, 2 * spe), epoch0Boundary);
+    }
+
+    private void embedJustificationVotes(String branch, long carrierChainlength, List<PQKey> validators,
+            long targetEpoch, long sourceEpoch, Sha256Hash target, Sha256Hash source) throws Exception {
+        long slot = targetEpoch * spe + 1;
+        SlotData sd = new SlotData(slot, slot / Math.max(1, spe), 0, h(1));
+        List<AttestationData> atts = new ArrayList<>();
+        for (PQKey key : validators) {
+            atts.add(signedVoteWithSource(key, slot, targetEpoch, sourceEpoch, h(41), target, source));
+        }
+        sd.setAttestations(atts);
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(atts));
+        embedSlotData(hashOf(branch, carrierChainlength), sd);
     }
 
     private CasperService.Checkpoint cp2() {
@@ -316,7 +339,7 @@ public class EquivocationExclusionTest {
     /** Five validators' clean embedded votes for the epoch-3 boundary on a fresh branch. */
     private List<PQKey> embedCleanVotes(String branch) throws Exception {
         List<PQKey> validators = withFiveValidatorStakes();
-        setUpJustifiableEpoch3OnChain(branch);
+        setUpJustifiableEpoch3OnChain(branch, validators);
         Sha256Hash source = cp2().getBlockHash();
         SlotData sd = new SlotData(3 * spe - 1, 2, 0, h(1));
         List<AttestationData> atts = new ArrayList<>();
@@ -342,10 +365,15 @@ public class EquivocationExclusionTest {
 
     private AttestationData signedVote(PQKey key, long slot, long targetEpoch,
             Sha256Hash head, Sha256Hash target, Sha256Hash source) {
+        return signedVoteWithSource(key, slot, targetEpoch, 2, head, target, source);
+    }
+
+    private AttestationData signedVoteWithSource(PQKey key, long slot, long targetEpoch, long sourceEpoch,
+            Sha256Hash head, Sha256Hash target, Sha256Hash source) {
         AttestationData a = new AttestationData();
         a.setSlot(slot);
         a.setEpoch(slot / Math.max(1, spe));
-        a.setSourceEpoch(2);
+        a.setSourceEpoch(sourceEpoch);
         a.setTargetEpoch(targetEpoch);
         a.setBeaconBlockHash(head);
         a.setTargetCheckpoint(target);

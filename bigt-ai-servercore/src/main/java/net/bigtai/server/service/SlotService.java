@@ -363,7 +363,10 @@ public class SlotService {
                 return declared / slotsPerEpoch;
             }
         }
-        return currentChainEpoch(store, slotsPerEpoch);
+        // M-2 (2026-12-06 review): an unknown anchor is NOT this node's tip
+        // epoch. Falling back to the local tip made two nodes derive different
+        // epochs for the same block; -1 is explicitly unknown/deferrable.
+        return -1L;
     }
 
     /**
@@ -618,9 +621,11 @@ public class SlotService {
             // same set.
             long fallbackEpoch = chainEpochOfAnchor(resolved, store, slotsPerEpoch);
             // Chain-only bootstrap set: no local confirmation flags and no
-            // unconfirmed fallback. With no anchor there is no chain fact to
-            // read, so the caller sees an empty set (bootstrap handles it).
-            validators = activeStakeDepositsAtAnchor(fallbackEpoch, resolved, store);
+            // unconfirmed fallback. With no anchor — or an unknown anchor
+            // epoch (-1) — there is no chain fact to read, so the caller sees
+            // an empty set (bootstrap handles it) instead of a set at -1.
+            validators = fallbackEpoch < 0 ? new java.util.ArrayList<>()
+                    : activeStakeDepositsAtAnchor(fallbackEpoch, resolved, store);
         }
         return validators;
     }
@@ -1482,7 +1487,14 @@ public class SlotService {
             java.util.Set<Sha256Hash> candidateRefs = serviceBase.getHashSet(blocks);
             java.util.List<Sha256Hash> selectedRefs;
             try {
-                selectedRefs = SettlementReferences.selectOldest(candidateRefs, store);
+                // H-b: an ORDER chain must use the funding-aware selection, or
+                // the same 40 deferred blocks are referenced forever and no
+                // order behind them ever settles. L0 keeps the historical
+                // oldest-first rule.
+                selectedRefs = networkParameters.orderSettlementChain()
+                        ? SettlementReferences.select(candidateRefs, store, rewardInfo.getChainlength(),
+                                rewardInfo.getPrevRewardHash())
+                        : SettlementReferences.selectOldest(candidateRefs, store);
             } catch (Exception e) {
                 // A missing evaluation row must not empty the whole reference
                 // set (that starves confirmation). Fall back to the same

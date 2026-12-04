@@ -50,6 +50,14 @@ class LeakRevertRestoresBondTest {
         StakeBond replacement = fixture.bondsOf(validator.getPubKey()).get(0);
         assertFalse(replacement.getBlockHash().equals(original.getBlockHash()),
                 "the pre-leak bond row was replaced");
+        StakeBond durableOriginal = fixture.bondsIncludingBurnedOf(validator.getPubKey()).stream()
+                .filter(b -> b.getBlockHash().equals(original.getBlockHash())
+                        && b.getTxHash().equals(original.getTxHash()))
+                .findFirst().orElse(null);
+        assertNotNull(durableOriginal, "C2: the original row is marked burned, not deleted");
+        assertTrue(durableOriginal.getBurnedAt() >= 0);
+        assertEquals(fixture.boundary.getHash(), durableOriginal.getBurnedBy(),
+                "C2: the leak boundary identifies the branch that burned it");
 
         casper.revertInactivityLeak(fixture.boundary, fixture.proxy());
 

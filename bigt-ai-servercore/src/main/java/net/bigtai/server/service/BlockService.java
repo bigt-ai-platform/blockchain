@@ -415,7 +415,7 @@ public class BlockService {
 							}
 						}
 						blockgraph.addBlock(block, allowUnsolid, store);
-						observeBeaconSafely(block);
+						observeBeaconSafely(block, store);
 						// removeBlockPrototype(block,store);
 						return Optional.of(block);
 					} catch (UnsolidException e) {
@@ -437,7 +437,7 @@ public class BlockService {
 						if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
 							try {
 								blockgraph.addFromSync(block, allowUnsolid, store);
-								observeBeaconSafely(block);
+								observeBeaconSafely(block, store);
 								return Optional.of(block);
 							} catch (Exception e2) {
 								logger.debug(" cannot queue beacon for contextual validation: Blockhash={} {}",
@@ -495,15 +495,27 @@ public class BlockService {
 		return Optional.empty();
 	}
 
-	/** Gossip fork-choice observation; failures must never affect ingest. */
-	private void observeBeaconSafely(Block block) {
+	/**
+	 * Gossip fork-choice observation; failures must never affect ingest. H-d:
+	 * an unverified beacon must not feed GHOST. The proposer signature is the
+	 * admission gate, so a far-future junk beacon cannot pin observedMaxSlot or
+	 * win a tie-break before validation.
+	 */
+	private void observeBeaconSafely(Block block, BlockStoreInterface store) {
 		net.bigtai.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
-		if (ghost != null) {
-			try {
-				ghost.observeBeacon(block);
-			} catch (Exception e1) {
-				logger.debug("observeBeacon failed: {}", e1.getMessage());
+		if (ghost == null) {
+			return;
+		}
+		try {
+			net.bigtai.server.service.base.ServiceBaseCheck check =
+					new net.bigtai.server.service.base.ServiceBaseCheck(serverConfiguration, networkParameters,
+							cacheBlockService, jsonmapper);
+			if (!check.verifyProposerSignature(block, store)) {
+				return;
 			}
+			ghost.observeBeacon(block);
+		} catch (Exception e1) {
+			logger.debug("observeBeacon failed: {}", e1.getMessage());
 		}
 	}
 

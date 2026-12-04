@@ -42,10 +42,9 @@ public class PosConsensusHardeningTest {
         assertTrue(duty.reserveAttestation(original, store.proxy()));
         assertTrue(duty.reserveAttestation(original, store.proxy()));
         assertFalse(duty.reserveAttestation(signingVote(100, 1, 3, 7), store.proxy()));
-        // H8 (2026-12-03): a LOWER source is legal when the target strictly
-        // advances (the justified checkpoint can be demoted by a reorg). The
-        // old rule refused this and could stall finality forever.
-        assertTrue(duty.reserveAttestation(signingVote(101, 1, 4, 8), store.proxy()));
+        // C4: a lower source with a higher target is one direction of a
+        // surround, so the guard must refuse it (the H8 allowance is reversed).
+        assertFalse(duty.reserveAttestation(signingVote(101, 1, 4, 8), store.proxy()));
         assertFalse(duty.reserveAttestation(signingVote(101, 2, 2, 8), store.proxy()));
         assertFalse(duty.reserveAttestation(signingVote(99, 2, 3, 7), store.proxy()));
     }

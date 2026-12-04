@@ -76,9 +76,17 @@ public class SlotTickService {
         if (chainEpoch <= 0) {
             return;
         }
-        slotService.processEpoch(chainEpoch - 1, store);
-        for (long e : finalityRetryEpochs(chainEpoch)) {
-            slotService.reevaluateFinality(e, store);
+        // H-a: evaluate the retry window and the just-completed epoch as ONE
+        // ascending range. The old code processed chainEpoch-1 first, so an
+        // older epoch could still become permanently ineligible when E-1
+        // justified in the same tick.
+        long oldest = Math.max(0L, chainEpoch - 1 - FINALITY_RETRY_EPOCHS);
+        for (long e = oldest; e <= chainEpoch - 1; e++) {
+            if (e == chainEpoch - 1) {
+                slotService.processEpoch(e, store);
+            } else {
+                slotService.reevaluateFinality(e, store);
+            }
         }
     }
 

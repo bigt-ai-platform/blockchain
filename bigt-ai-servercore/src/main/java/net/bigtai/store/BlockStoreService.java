@@ -2350,7 +2350,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// REWARD-CHAINLENGTH order so the epoch snapshot boundary is
 			// deterministic (the first beacon of the following epoch in chain
 			// order freezes it) and identical on every node.
-			java.util.Set<Long> finalityEpochs = new java.util.HashSet<>();
+			// H-a: sorted so ascending finality evaluation is deterministic.
+			java.util.Set<Long> finalityEpochs = new java.util.TreeSet<>();
 			{
 				List<Object[]> chainBeacons = new ArrayList<>(); // {chainlength, beacon}
 				for (BlockWrap b : blocks) {

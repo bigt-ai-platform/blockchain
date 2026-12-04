@@ -42,7 +42,7 @@ class FfgAccountableSafetyTest {
     }
 
     @Test
-    void aReorgRegressionIsNotASurroundButACrossBranchPairIs() throws Exception {
+    void surroundIsAPureEpochComparison() throws Exception {
         NetworkParameters params = TestParams.get();
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block a = beacon(params, genesis.getHash(), 10L, "a");
@@ -56,21 +56,22 @@ class FfgAccountableSafetyTest {
         org.mockito.Mockito.when(store.get(sibling.getHash())).thenReturn(sibling);
 
         SlashingService slashing = new SlashingService();
-        // Later vote regressed its source from b to a (a is b's parent): an
-        // honest reorg, NOT a slashable surround.
+        // C4: strict epoch containment is slashable with no store access. The
+        // signer now refuses to produce such a pair, so an ancestor-related
+        // source regression is no longer an honest legacy shape.
         AttestationData earlier = vote(b.getHash(), 5L, 5L);
         AttestationData later = vote(a.getHash(), 3L, 6L);
         assertTrue(SlashingService.isSurroundVote(earlier, later), "strict containment holds");
-        assertFalse(slashing.isSurroundProof(earlier, later, store),
-                "an ancestor-related source pair is a reorg regression");
+        assertTrue(SlashingService.isSlashableAttestationPair(earlier, later),
+                "surround is a pure epoch comparison");
 
-        // Sources on incompatible branches: genuine equivocation.
+        // Sources on incompatible branches: the same offence.
         AttestationData other = vote(sibling.getHash(), 3L, 6L);
-        assertTrue(slashing.isSurroundProof(earlier, other, store));
+        assertTrue(SlashingService.isSlashableAttestationPair(earlier, other));
     }
 
     @Test
-    void aSurroundPairIsNotSlashableButADoubleVoteIs() {
+    void aSurroundPairIsSlashableAndSoIsADoubleVote() {
         byte[] key = new byte[] { 1, 2, 3 };
         AttestationData earlier = vote(Sha256Hash.of("branch-b".getBytes()), 5L, 5L);
         earlier.setSlot(1);
@@ -79,8 +80,8 @@ class FfgAccountableSafetyTest {
         later.setSlot(2);
         later.setValidatorPubkey(key);
         assertTrue(SlashingService.isSurroundVote(earlier, later), "strict containment holds");
-        assertFalse(SlashingService.isSlashableAttestationPair(earlier, later),
-                "K1: a post-reorg source regression must never be slashable");
+        assertTrue(SlashingService.isSlashableAttestationPair(earlier, later),
+                "C4: the signing guard forbids producing a surrounding pair");
 
         AttestationData sameSlot = vote(Sha256Hash.of("other".getBytes()), 3L, 6L);
         sameSlot.setSlot(2);

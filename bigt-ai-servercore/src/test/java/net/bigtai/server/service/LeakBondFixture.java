@@ -214,7 +214,8 @@ final class LeakBondFixture implements InvocationHandler {
     BigInteger bondTotal(byte[] pubkey) {
         BigInteger sum = BigInteger.ZERO;
         for (StakeBond bond : bonds) {
-            if (java.util.Arrays.equals(bond.getPubkey(), pubkey)) {
+            // C2: the durable row survives a burn; only the LIVE set is value.
+            if (java.util.Arrays.equals(bond.getPubkey(), pubkey) && bond.getBurnedAt() < 0) {
                 sum = sum.add(bond.getAmount());
             }
         }
@@ -222,6 +223,16 @@ final class LeakBondFixture implements InvocationHandler {
     }
 
     List<StakeBond> bondsOf(byte[] pubkey) {
+        List<StakeBond> out = new ArrayList<>();
+        for (StakeBond bond : bonds) {
+            if (java.util.Arrays.equals(bond.getPubkey(), pubkey) && bond.getBurnedAt() < 0) {
+                out.add(bond);
+            }
+        }
+        return out;
+    }
+
+    List<StakeBond> bondsIncludingBurnedOf(byte[] pubkey) {
         List<StakeBond> out = new ArrayList<>();
         for (StakeBond bond : bonds) {
             if (java.util.Arrays.equals(bond.getPubkey(), pubkey)) {
@@ -329,6 +340,7 @@ final class LeakBondFixture implements InvocationHandler {
                     if (bond.getBlockHash().equals(arguments[0]) && bond.getTxHash().equals(arguments[1])
                             && bond.getOutputIndex() == (Long) arguments[2]) {
                         bond.setBurnedAt((Long) arguments[3]);
+                        bond.setBurnedBy(arguments.length > 4 ? (Sha256Hash) arguments[4] : null);
                     }
                 }
                 return null;
@@ -338,6 +350,20 @@ final class LeakBondFixture implements InvocationHandler {
                     if (bond.getBlockHash().equals(arguments[0]) && bond.getTxHash().equals(arguments[1])
                             && bond.getOutputIndex() == (Long) arguments[2]) {
                         bond.setBurnedAt(-1L);
+                        bond.setBurnedBy(null);
+                    }
+                }
+                return null;
+            }
+            case "clearStakeBondBurnedBy": {
+                // C2: only the named branch's burn is undone.
+                Sha256Hash burnedBy = (Sha256Hash) arguments[3];
+                for (StakeBond bond : bonds) {
+                    if (bond.getBlockHash().equals(arguments[0]) && bond.getTxHash().equals(arguments[1])
+                            && bond.getOutputIndex() == (Long) arguments[2]
+                            && (bond.getBurnedBy() == null || bond.getBurnedBy().equals(burnedBy))) {
+                        bond.setBurnedAt(-1L);
+                        bond.setBurnedBy(null);
                     }
                 }
                 return null;

@@ -1019,42 +1019,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * beacon cannot claim epoch start and mint rewards. Reward minting is only
 	 * permitted here.
 	 */
-	/**
-	 * K2/C2: true when a transaction input of {@code referenced} is already spent
-	 * by a different block. That reference can never confirm, so paying its fee
-	 * is inflation and the beacon must be rejected at validation.
-	 */
-	private boolean hasConflictingInput(Block referenced, Block beacon, BlockStoreInterface store) {
-		if (referenced == null || referenced.getTransactions() == null) {
-			return false;
-		}
-		for (Transaction tx : referenced.getTransactions()) {
-			if (tx.isCoinBase() || tx.getInputs() == null) {
-				continue;
-			}
-			for (TransactionInput in : tx.getInputs()) {
-				try {
-					UTXO out = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
-							in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
-					if (out == null) {
-						continue; // missing dependency is handled by the solidity state
-					}
-					Sha256Hash spender = out.getSpenderBlockHash();
-					if (spender == null || Sha256Hash.ZERO_HASH.equals(spender)) {
-						continue;
-					}
-					if (spender.equals(referenced.getHash()) || spender.equals(beacon.getHash())) {
-						continue;
-					}
-					return true;
-				} catch (Exception e) {
-					return false; // unreadable: defer elsewhere, do not invent Invalid
-				}
-			}
-		}
-		return false;
-	}
-
 	private boolean isBeaconAtEpochStart(Block block) {
 		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON || block.getTransactions() == null
 				|| block.getTransactions().isEmpty()) {
@@ -1468,22 +1432,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// allow the positive to be cached.
 		final boolean[] electionStateComplete = { false };
 		return cachedCheck(EMBEDDED_ATT_CACHE, sd.getMessageHash(), () -> {
+			if (sd.getAttestations() == null) {
+				return true;
+			}
+			// M2/H-d: bound the proposer-supplied set BEFORE hashing or any
+			// signature verification.
+			if (sd.getAttestations().size() > net.bigtai.server.service.CasperService.MAX_ATTESTATIONS_PER_BEACON) {
+				return false;
+			}
 			net.bigtai.core.Sha256Hash committed = sd.getAttestationRoot();
 			net.bigtai.core.Sha256Hash actual = net.bigtai.server.service.CasperService
 					.computeAttestationRoot(sd.getAttestations());
 			if (!actual.equals(committed != null ? committed : net.bigtai.core.Sha256Hash.ZERO_HASH)) {
-				return false;
-			}
-			if (sd.getAttestations() == null) {
-				return true;
-			}
-			// M2 (2026-12-03 review): the embedded set is proposer-supplied.
-			// Bound its size, require the votes to belong to the beacon's
-			// active set (once one is derivable), and reject a target epoch
-			// beyond the chain-clock bound. Without these, one beacon could
-			// force thousands of PQ verifications, grow the validator registry
-			// and skew fork-choice counts.
-			if (sd.getAttestations().size() > net.bigtai.server.service.CasperService.MAX_ATTESTATIONS_PER_BEACON) {
 				return false;
 			}
 			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
@@ -1516,8 +1476,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				active.clear();
 				electionStateComplete[0] = false;
 			}
+			java.util.Set<Sha256Hash> seenMessages = new java.util.HashSet<>();
 			for (AttestationData a : sd.getAttestations()) {
-				if (a == null || !a.authentic(networkParameters)) {
+				// H-d: cheap structural/membership checks BEFORE the PQ verify.
+				if (a == null || a.getValidatorPubkey() == null || a.getMessageHash() == null) {
 					return false;
 				}
 				// C6 (2026-12-05 review): a vote cannot be cast at a slot AFTER
@@ -1532,8 +1494,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					return false;
 				}
 				if (!active.isEmpty()
-						&& (a.getValidatorPubkey() == null
-								|| !active.contains(Utils.HEX.encode(a.getValidatorPubkey())))) {
+						&& !active.contains(Utils.HEX.encode(a.getValidatorPubkey()))) {
+					return false;
+				}
+				if (!seenMessages.add(a.getMessageHash())) {
+					return false; // duplicate embedded copy: payload DoS / double count
+				}
+				if (!a.authentic(networkParameters)) {
 					return false;
 				}
 			}
@@ -1724,10 +1691,20 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// fallback).
 			long fallbackEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
 					slotsPerEpoch);
+			if (fallbackEpoch < 0) {
+				// Unknown anchor epoch: a stake-set lookup at -1 would return a
+				// wrong validator set. This is missing chain state, so defer.
+				throw new TransientCheckException(
+						"validator set epoch is not derivable from the beacon ancestry");
+			}
 			return net.bigtai.server.service.SlotService.activeStakeDepositsAtAnchor(fallbackEpoch,
 					anchor, store);
+		} catch (TransientCheckException e) {
+			throw e;
 		} catch (Exception e) {
-			return new java.util.ArrayList<>();
+			// H-c: an unreadable election snapshot is missing chain state. The
+			// caller defers; returning an empty list looked like "no validators".
+			throw new TransientCheckException("validator set for epoch is not derivable", e);
 		}
 	}
 
@@ -1805,6 +1782,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
 			long chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
 					slotsPerEpoch);
+			if (chainEpoch < 0) {
+				return true; // fail closed: unknown epoch must not reopen membership
+			}
 			long recent = net.bigtai.server.service.CasperService.finalizedEpochOnAncestry(anchor, store,
 					slotsPerEpoch, chainEpoch, BOOTSTRAP_FINALITY_LAG_EPOCHS);
 			if (recent > 0) {
@@ -1933,6 +1913,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					? net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
 							networkParameters.getSlotsPerEpoch())
 					: sourceEpoch;
+			if (anchor != null && eligibilityEpoch < 0) {
+				// Unknown anchor epoch: never authenticate from a set read at -1.
+				throw new TransientCheckException(
+						"bootstrap eligibility epoch is not derivable from the beacon ancestry");
+			}
 			eligible = anchor != null
 					? net.bigtai.server.service.SlotService.activeStakeDepositsAtAnchor(eligibilityEpoch,
 							anchor, store)
@@ -2209,7 +2194,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// of running (and caching) a verdict derived from an empty set.
 		Block __rewardParent = net.bigtai.server.service.SlotService.storedRewardParent(block, store);
 		if (__rewardParent == null) {
-			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+			// C3: this deferral precedes the proposer and SlotData checks, so the
+			// beacon is not proven. Do not give it a reward row.
+			return SolidityState.fromUnprovenProposer(block.getPrevBlockHash());
 		}
 
 		// C2 (2026-12-03 review): the block HEIGHT is a chain fact. It used to
@@ -2250,7 +2237,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			net.bigtai.core.SlotData __sd = net.bigtai.core.SlotDataCodec.of(block);
 			if (__sd != null && __sd.getSlot() > net.bigtai.server.service.SlotService.slotUpperBound()) {
 				FUTURE_SLOTS_REFUSED.incrementAndGet();
-				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+				// C3: a far-future beacon that has not passed the proposer check
+				// must never acquire a GHOST reward row.
+				return SolidityState.fromUnprovenProposer(block.getPrevBlockHash());
 			}
 		} catch (java.io.IOException e) {
 			// A malformed SlotData is decided by the integrity check below.
@@ -2304,7 +2293,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// mesh for a block every other node accepted.
 			logger.warn("beacon {} proposer check could not read chain state: {}",
 					block.getHashAsString(), e.getMessage());
-			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+			return SolidityState.fromUnprovenProposer(block.getPrevBlockHash());
 		}
 		__sigMs = System.currentTimeMillis() - __rsStart;
 		if (!__psok) {
@@ -2338,7 +2327,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		} catch (TransientCheckException e) {
 			logger.warn("beacon {} SlotData check could not read chain state: {}",
 					block.getHashAsString(), e.getMessage());
-			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+			return SolidityState.fromUnprovenProposer(block.getPrevBlockHash());
 		}
 		__slotDataMs = System.currentTimeMillis() - __rdStart;
 		if (!__rok) {
@@ -2348,8 +2337,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// C-8: same rule as the proposer signature above — authentic
 				// authorship does not authorize a reorg to adopt a beacon that
 				// the winning branch's election did not select. Defer, never
-				// accept under reorg leniency.
-				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+				// accept under reorg leniency. C3: the SlotData check has not
+				// passed, so no reward row may be created.
+				return SolidityState.fromUnprovenProposer(block.getPrevBlockHash());
 			} else {
 				return SolidityState.getFailState();
 			}
@@ -2373,6 +2363,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// exception is allowed to reach the outer catch below.
 			long __chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(__rewardParent,
 					store, networkParameters.getSlotsPerEpoch());
+			if (__chainEpoch < 0) {
+				// Unknown epoch: reading the set at -1 would authorize a
+				// different validator set. Defer via the catch below.
+				throw new TransientCheckException(
+						"reward recipient epoch is not derivable from the beacon ancestry");
+			}
 			__eligible = store.getActiveStakeDepositsOnAncestry(__chainEpoch, __rewardParent.getHash());
 			if (__eligible == null || __eligible.isEmpty()) {
 				__eligible = genesisSeedDeposits(store, __rewardParent);
@@ -2436,6 +2432,22 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 		}
 		try {
+			// C1 (2026-12-06 review): validate the DECLARED set against the
+			// beacon's own reward ancestry. The old check read this node's
+			// spend state, so a valid beacon from a competing branch was marked
+			// Invalid forever. Missing chain data defers; only a conflict that
+			// is a fact of the beacon's branch is Invalid.
+			if (!SettlementReferences.validateDeclared(rewardInfo.getBlocks(), rewardInfo.getPrevRewardHash(),
+					block.getHash(), store)) {
+				throw new InvalidTransactionException(
+						"Epoch reward beacon declares conflicting settlement references");
+			}
+			// H-b (latest review): the "declared set equals the deterministic
+			// selection" comparison was dropped. Selection is a function of the
+			// PRODUCER's candidate pool, which a validator cannot reconstruct;
+			// comparing select(declared) with declared is a tautology at the
+			// size bound and, on ORDER, re-read node-local confirmation flags.
+			// Conflicts and the size bound above remain the validation rules.
 			java.math.BigInteger activeStake = java.math.BigInteger.ZERO;
 			// L0-5: the cap is the active stake of THIS beacon's chain epoch on
 			// its own ancestry, not of this node's local tip with its mutable
@@ -2567,16 +2579,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							throw new InvalidTransactionException(
 									"Epoch reward beacon references a block at or above its own height");
 						}
-						// K2/C2 (2026-12-05 review): a referenced block whose
-						// input was already spent by a DIFFERENT block cannot be
-						// confirmed, so its fee cannot be paid. Decide it here,
-						// as a validation verdict, instead of letting it fail at
-						// confirm (where it would be a non-retryable surprise).
-						if (hasConflictingInput(referenced, block, store)) {
-							throw new InvalidTransactionException(
-									"Epoch reward beacon references a block that conflicts with a confirmed spend: "
-											+ h);
-						}
 					try {
 						expectedFromBlocks = expectedFromBlocks.add(
 								net.bigtai.server.service.SlotService.computeFeeSurplus(referenced, store, networkParameters));
@@ -2664,6 +2666,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// C-5: a DB error during mint validation is not a consensus verdict.
 			if (throwExceptions)
 				throw new MissingDependencyException("Epoch reward mint check could not read chain state");
+			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+		} catch (MissingDependencyException e) {
+			// C1: a missing reference/output/spend fact is retryable, never Invalid.
+			if (throwExceptions)
+				throw e;
 			return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
 		} catch (InvalidTransactionException e) {
 			if (throwExceptions)
@@ -3985,6 +3992,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				throw new VerificationException("Referenced block set exceeds the per-cycle limit of "
 						+ SettlementReferences.MAX_PER_CYCLE);
 			}
+			// C1: the declared set must be conflict-free on the beacon's own
+			// reward ancestry. Intra-set conflicts and ancestry-confirmed spends
+			// are a chain fact; a spend on a competing branch is not.
+			if (!SettlementReferences.validateDeclared(rewardInfo.getBlocks(), prevRewardHash,
+					rewardBlock.getHash(), store)) {
+				throw new VerificationException("Referenced block set has a conflicting spend");
+			}
+			// H-b (latest review): selection equality is not checkable from a
+			// declared set alone (see the matching note in rewardSolidity). The
+			// size bound and the ancestry-scoped conflict rule are enforced.
 
 			Block prevRewardBlock = store.get(prevRewardHash);
 			if (prevRewardBlock == null)
@@ -4011,6 +4028,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					throw new VerificationException("Referenced blocks are below cutoff height.");
 			}
 
+		} catch (BlockStoreException e) {
+			throw e;
+		} catch (MissingDependencyException e) {
+			throw e;
+		} catch (TransientCheckException e) {
+			throw e;
 		} catch (Exception e) {
 			throw new VerificationException("checkRewardReferencedBlocks not completed:", e);
 		}

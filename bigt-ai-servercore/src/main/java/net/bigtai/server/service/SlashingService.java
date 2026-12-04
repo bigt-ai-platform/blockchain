@@ -300,15 +300,10 @@ public class SlashingService {
 
     /**
      * Ethereum's surround-vote slashable pattern (strict epoch containment).
-     * DISABLED: it assumes a validator's (source, target) epoch pairs advance
-     * monotonically. In this chain the SOURCE is the local justified-checkpoint
-     * epoch, which can REGRESS after a reorg invalidates the justified
-     * checkpoint, while the TARGET is the monotonic wall-clock epoch — so an
-     * honest validator's later vote (higher target) can carry a lower source,
-     * which the strict containment test reads as a surround and falsely slashes
-     * it (reproduced in the 4-node prodsim). K10 enables only form (b), the
-     * same-target-epoch double vote; surround stays disabled because it is a
-     * separate rule with its own false-positive surface.
+     * C4 (2026-12-06 review) re-enables this as a PURE epoch comparison: the
+     * signer binds its source to the target's ancestry-justified checkpoint and
+     * the signing guard refuses both surround directions, so a containment pair
+     * is evidence of equivocation again. No store read is involved.
      */
     public static boolean isSurroundVote(AttestationData a, AttestationData b) {
         if (a == null || b == null) {
@@ -325,19 +320,17 @@ public class SlashingService {
     }
 
     /**
-     * K1 (2026-12-04 review): the only attestation pairs this chain can safely
-     * slash. Strict epoch containment (surround) is deliberately excluded: an
-     * honest validator whose justified checkpoint regressed after a reorg signs
-     * exactly that pattern (the H8 signing guard permits it), so accepting a
-     * surround proof would let anyone slash an honest validator. Surround can
-     * return once the vote's source is bound to the target's chain-derived
-     * justified checkpoint (K3/C3).
+     * C4: double vote, surround vote (pure epoch containment) or a proven
+     * missing RANDAO reveal. Surround has no store dependency: the signing
+     * guard now refuses a surrounding pair, so an honest validator cannot
+     * produce one after a reorg regression.
      */
     public static boolean isSlashableAttestationPair(AttestationData a, AttestationData b) {
         if (a == null || b == null) {
             return false;
         }
         return isDoubleVote(a, b)
+                || isSurroundVote(a, b)
                 || RandaoService.isWithholding(a, b)
                 || RandaoService.isWithholding(b, a);
     }
@@ -406,9 +399,9 @@ public class SlashingService {
     }
 
     /**
-     * C-2: store-aware detection. With a store, a containment pair only slashes
-     * when its two source checkpoints are on incompatible branches; without one
-     * (tests/legacy) the structural test is used.
+     * C4: surround detection is a pure epoch comparison. The old store-aware
+     * variant never slashed the normal same-chain surround and treated a
+     * missing block as proof; it is intentionally not used here.
      */
     public AttestationData checkSurroundVote(AttestationData att, BlockStoreInterface store) {
         if (att.getValidatorPubkey() == null) {
@@ -419,9 +412,7 @@ public class SlashingService {
         if (history != null) {
             synchronized (history) {
                 for (AttestationData prev : history) {
-                    boolean surround = store == null ? isSurroundVote(prev, att)
-                            : isSurroundProof(prev, att, store);
-                    if (surround) {
+                    if (isSurroundVote(prev, att)) {
                         log.warn("SLASHING: surround vote by pubkey={}", key);
                         recordVote(att);
                         return prev;

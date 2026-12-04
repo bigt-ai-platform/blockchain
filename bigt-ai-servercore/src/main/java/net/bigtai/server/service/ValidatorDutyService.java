@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 
 import jakarta.annotation.PostConstruct;
 import net.bigtai.core.AttestationData;
+import net.bigtai.core.Block;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
@@ -312,6 +313,10 @@ public class ValidatorDutyService {
         return !java.util.Arrays.equals(previous.getValidatorPubkey(), att.getValidatorPubkey())
                 || att.getSlot() < previous.getSlot()
                 || att.getTargetEpoch() < previous.getTargetEpoch()
+                // C4: BOTH surround directions are slashable now. The H8
+                // "source may regress when the target advances" allowance is
+                // exactly one half of a surround pair and must be refused.
+                || net.bigtai.server.service.SlashingService.isSurroundVote(previous, att)
                 || (!targetAdvanced && att.getSourceEpoch() < previous.getSourceEpoch())
                 || sameSourceEpochConflict(previous, att)
                 || sameEpochConflict(previous, att)
@@ -708,6 +713,25 @@ public class ValidatorDutyService {
             // boundary).
             targetEpoch = casperService.highestConfirmableEpoch(store, targetEpoch);
 
+            // C4: derive BOTH the target and the source from the target's
+            // ancestry. The local justified checkpoint is node-local and may be
+            // stale after a reorg; it is no longer what the signer publishes.
+            Sha256Hash targetCheckpoint = casperService.ensureCheckpoint(targetEpoch, store).getBlockHash();
+            Block targetBlock = store.get(targetCheckpoint);
+            Sha256Hash sourceCheckpoint = null;
+            if (targetBlock != null) {
+                long ancestrySource = casperService.highestJustifiedEpochOnAncestry(targetBlock,
+                        targetEpoch, store);
+                sourceCheckpoint = casperService.boundaryOnAncestry(targetBlock, ancestrySource, store);
+                if (sourceCheckpoint != null) {
+                    sourceEpoch = ancestrySource;
+                }
+            }
+            if (sourceCheckpoint == null) {
+                sourceCheckpoint = casperService.ensureCheckpoint(0, store).getBlockHash();
+                sourceEpoch = 0L;
+            }
+
             // DEGENERATE LINK: after a finality catch-up the justified epoch can
             // reach the chain-top epoch (source == target). A vote must link two
             // distinct checkpoints; signing this one is refused by the guard
@@ -724,7 +748,6 @@ public class ValidatorDutyService {
                 }
                 return;
             }
-            Sha256Hash targetCheckpoint = casperService.ensureCheckpoint(targetEpoch, store).getBlockHash();
 
             // ABSTAIN when the epoch boundary is not yet derivable: the fallback
             // target above is a node-local transient (this node's confirmed head)
@@ -751,8 +774,7 @@ public class ValidatorDutyService {
             att.setSourceEpoch(sourceEpoch);
             att.setTargetEpoch(targetEpoch);
             att.setBeaconBlockHash(beaconHead);
-            att.setSourceCheckpoint(justified != null ? justified.getBlockHash()
-                    : casperService.ensureCheckpoint(0, store).getBlockHash());
+            att.setSourceCheckpoint(sourceCheckpoint);
             att.setTargetCheckpoint(targetCheckpoint);
             att.setValidatorPubkey(validatorKey.getPubKey());
 

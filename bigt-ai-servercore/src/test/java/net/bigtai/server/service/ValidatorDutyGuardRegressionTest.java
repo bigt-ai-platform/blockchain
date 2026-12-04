@@ -9,12 +9,11 @@ import net.bigtai.core.AttestationData;
 import net.bigtai.core.Sha256Hash;
 
 /**
- * H8 (2026-12-03 review): after a reorg demotes the justified checkpoint, an
- * honest validator's next vote may carry a LOWER source epoch as long as the
- * target strictly advances. Refusing that vote made the validator abstain
- * forever while the inactivity leak kept burning its bond.
+ * C4 (2026-12-06 review): the H8 "lower source with a higher target" allowance
+ * is one half of a surround pair and is now REFUSED. The signer derives its
+ * source from the target's ancestry, so it never needs to regress the source.
  *
- * <p>Same-target and same-slot conflicts must still be refused.
+ * <p>Same-target, same-source and same-slot conflicts are still refused.
  */
 class ValidatorDutyGuardRegressionTest {
 
@@ -34,11 +33,11 @@ class ValidatorDutyGuardRegressionTest {
     }
 
     @Test
-    void aLowerSourceIsAllowedWhenTheTargetStrictlyAdvances() {
+    void aLowerSourceWithAHigherTargetIsRefusedAsASurround() {
         AttestationData previous = vote(11, 10, 11, "source-10", "target-11", "head-11");
         AttestationData next = vote(12, 8, 12, "source-8", "target-12", "head-12");
-        assertFalse(ValidatorDutyService.guardWouldRefuse(previous, next),
-                "H8: 8->12 must be signable after the justified checkpoint was demoted to 8");
+        assertTrue(ValidatorDutyService.guardWouldRefuse(previous, next),
+                "C4: 8->12 surrounds 10->11 and must never be signed");
     }
 
     @Test
