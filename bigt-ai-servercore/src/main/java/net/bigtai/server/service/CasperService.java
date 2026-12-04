@@ -1421,7 +1421,7 @@ public class CasperService {
      * the winning branch. Keying by the evidence pair lets a different
      * conflict be proposed while still deduping the same one.
      */
-    private boolean slashIfConflicting(AttestationData att, String vkey, BlockStoreInterface store)
+    boolean slashIfConflicting(AttestationData att, String vkey, BlockStoreInterface store)
             throws Exception {
         if (noteVoteTarget(att.getTargetEpoch(), vkey, att.getTargetCheckpoint(), store)) {
             ghostService.markEquivocating(att.getValidatorPubkey());

@@ -3193,6 +3193,13 @@ public class StakeService {
         }
         try {
             store.updateTransactionOutputSpent(stake.getBlockHash(), txHash, 0, true, Sha256Hash.ZERO_HASH);
+            // C2 gap (2026-12-06): the legacy fallback has no bonded row, so the
+            // ZERO_HASH marker carried no branch identity. Record a burn row on
+            // the burning branch (the burn table is outpoint-keyed, not bond-only).
+            if (slashingBlock != null) {
+                store.markStakeBondBurned(stake.getBlockHash(), txHash, 0,
+                        chainPositionOf(slashingBlock, store), slashingBlock.getHash());
+            }
             seized = stake.getAmount() == null ? BigInteger.ZERO : stake.getAmount();
             log.info("Confiscated bonded stake output for pubkey={}", Utils.HEX.encode(pubkey));
         } catch (Exception e) {

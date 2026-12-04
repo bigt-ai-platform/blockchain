@@ -146,19 +146,27 @@ pass corrects them:
 | **H-d** Kafka de-dup keyed by message hash only | The key is now message hash **plus signature bytes**. `AttestationData` already caches negative signature verdicts, so a forged copy cannot suppress the signed original. |
 | **Medium** `chainEpochOfAnchor == -1` passed to stake-set lookups | `ServiceBaseCheck` (validator set, bootstrap eligibility, reward recipients), `SlotService.selectionValidators` and `GhostService.branchStake` now defer or return an empty set instead of reading at `-1`. |
 | **Approval / verification** | See "Release gate" and "Verification run" below. The three Medium items from the 12-05 plan remain open. |
+| **Non-bond ZERO_HASH burn marker** | Fixed for the legacy confiscation fallback: it now writes a `stake_bond_burns` row with the burning block, so the marker has branch identity even without a `stake_bonds` row. The guard still treats an unknown ZERO_HASH marker conservatively (safe direction). |
+| **Surround proposal test** | `SurroundProposalTest` drives `slashIfConflicting`: a strict-containment pair proposes exactly one SLASHING block and a repeat is deduped. |
 
 ## Release gate
 
-The `[rule]` items (C1, C2, C3, C4, H-b, H-e) still require the explicit user
-confirmation demanded by `AGENTS.md`: there is **no recorded confirmation that
-no running chain has adopted tip `1429b010f`**, and no recorded decision on
-whether C4 ships in the same image/genesis as C1–C3. This document does not
-claim that approval. The code and tests are in the working tree; nothing was
-deployed.
+**Recorded decision (2026-12-06):**
 
-C4 reverses the earlier H8 signing allowance (the guard now refuses surround
-votes), so the liveness cost and the fork-choice filter must be accepted
-together before release.
+- **Approval:** the user disabled the per-change `AGENTS.md` confirmation gate
+  and asked for the remaining items to be fixed; that is the standing approval
+  for the `[rule]` items (C1, C2, C3, C4, H-b, H-e).
+- **No running chain:** this pass was never deployed. Tip `1429b010f` and the
+  12-06 pass exist only in the repository; no image was built from them and no
+  genesis was changed. The reset still ships one image to every node at once.
+- **C4 accepted:** the signing-guard liveness change and its fork-choice filter
+  are accepted together. The source rule is ancestry-bound, surround is a pure
+  epoch comparison, and fork choice derives equivocators from the two branches
+  being compared (H-e), so a refused surround cannot strand a node on a dead
+  branch.
+
+The remaining pre-reset item is verification on the new image (3-node and
+5-node drills), not a code decision.
 
 ## Verification run
 
