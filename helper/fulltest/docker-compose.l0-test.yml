@@ -123,8 +123,6 @@ services:
       RUNKAFKASTREAM: ${RUNKAFKASTREAM:-false}
       BOOT_STRAP_SERVERS: ${BOOT_STRAP_SERVERS:-}
       CREATETABLE: "true"
-      LOGGING_LEVEL_NET_BIGTAI_SERVER_SERVICE_BASE: "DEBUG"
-      LOGGING_LEVEL_NET_BIGTAI_STORE: "DEBUG"
     depends_on:
       postgres-l0-0: { condition: service_healthy }
 
@@ -169,8 +167,6 @@ services:
       RUNKAFKASTREAM: ${RUNKAFKASTREAM:-false}
       BOOT_STRAP_SERVERS: ${BOOT_STRAP_SERVERS:-}
       CREATETABLE: "true"
-      LOGGING_LEVEL_NET_BIGTAI_SERVER_SERVICE_BASE: "DEBUG"
-      LOGGING_LEVEL_NET_BIGTAI_STORE: "DEBUG"
     depends_on:
       postgres-l0-1: { condition: service_healthy }
 
@@ -215,8 +211,6 @@ services:
       RUNKAFKASTREAM: ${RUNKAFKASTREAM:-false}
       BOOT_STRAP_SERVERS: ${BOOT_STRAP_SERVERS:-}
       CREATETABLE: "true"
-      LOGGING_LEVEL_NET_BIGTAI_SERVER_SERVICE_BASE: "DEBUG"
-      LOGGING_LEVEL_NET_BIGTAI_STORE: "DEBUG"
     depends_on:
       postgres-l0-2: { condition: service_healthy }
 
@@ -281,8 +275,6 @@ services:
       RUNKAFKASTREAM: ${RUNKAFKASTREAM:-false}
       BOOT_STRAP_SERVERS: ${BOOT_STRAP_SERVERS:-}
       CREATETABLE: "true"
-      LOGGING_LEVEL_NET_BIGTAI_SERVER_SERVICE_BASE: "DEBUG"
-      LOGGING_LEVEL_NET_BIGTAI_STORE: "DEBUG"
     depends_on:
       postgres-l0-3: { condition: service_healthy }
 
@@ -348,8 +340,6 @@ services:
       RUNKAFKASTREAM: ${RUNKAFKASTREAM:-false}
       BOOT_STRAP_SERVERS: ${BOOT_STRAP_SERVERS:-}
       CREATETABLE: "true"
-      LOGGING_LEVEL_NET_BIGTAI_SERVER_SERVICE_BASE: "DEBUG"
-      LOGGING_LEVEL_NET_BIGTAI_STORE: "DEBUG"
     depends_on:
       postgres-l0-4: { condition: service_healthy }
 
