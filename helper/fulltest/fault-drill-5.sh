@@ -148,12 +148,15 @@ done
 # observe it: a restarted node can lag one checkpoint behind for a few seconds.
 converged=0
 hashes=""
+detail=""
 target_epoch=$((pre_fin + 1))
 for _ in $(seq 1 200); do
     hashes=""
+    detail=""
     ok=1
     for port in "${PORTS[@]}"; do
         read -r cl ep head fin <<<"$(finality "$port")"
+        detail="${detail}:${port}=cl${cl}/ep${ep}/${fin:0:10} "
         [ -n "$fin" ] && [ "$fin" != "None" ] || { ok=0; break; }
         [ "$ep" -ge "$target_epoch" ] 2>/dev/null || { ok=0; break; }
         if [ -z "$hashes" ]; then hashes="$fin"; else [ "$hashes" = "$fin" ] || { ok=0; break; }; fi
@@ -161,6 +164,6 @@ for _ in $(seq 1 200); do
     if [ "$ok" = 1 ]; then converged=1; break; fi
     sleep 3
 done
-[ "$converged" = 1 ] || fail "finalized hash did not converge across all 5 nodes: ${hashes:0:16}..."
+[ "$converged" = 1 ] || fail "finality did not converge (target epoch ${target_epoch}): ${detail}"
 log "finality resumed (epoch ${pre_fin} -> $(finality 8081 | awk '{print $2}')) and all 5 nodes agree on ${hashes:0:16}..."
 log "5-node fault drill passed"
