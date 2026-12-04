@@ -2101,10 +2101,17 @@ public class StakeService {
      */
     private static List<StakeRecord> evidenceSnapshot(Block container, long epoch, long slot,
             BlockStoreInterface store, long slotsPerEpoch) {
-        if (container != null) {
+        // C4 (2026-12-09 review): a SLASHING/STAKE container carries no SlotData.
+        // Passing it to boundaryHashForSnapshot made the walk treat the container
+        // itself as the boundary (its slot epoch is unknowable), so
+        // chainDomainBoundary failed and the evidence fell back to the shared
+        // validators_<E-2> row — which a reorg unwind deliberately leaves stale.
+        // Resolve the boundary from the container's chain parent instead.
+        Block anchor = evidenceSnapshotAnchor(container, store);
+        if (anchor != null) {
             try {
                 Sha256Hash boundary = net.bigtai.server.service.RandaoService
-                        .boundaryHashForSnapshot(container, slot, slotsPerEpoch, store);
+                        .boundaryHashForSnapshot(anchor, slot, slotsPerEpoch, store);
                 if (boundary != null && SlotService.chainDomainBoundary(boundary, store, slotsPerEpoch)) {
                     List<StakeRecord> keyed = SlotService.getValidatorSnapshot(epoch - 2, boundary, store,
                             slotsPerEpoch);
@@ -2120,6 +2127,25 @@ public class StakeService {
             }
         }
         return SlotService.getValidatorSnapshot(epoch - 2, store);
+    }
+
+    /**
+     * C4: the ancestry anchor for evidence. A beacon carries its own SlotData;
+     * a SLASHING/STAKE/EXIT container must use its chain parent, whose SlotData
+     * names the branch position (the container itself has no slot).
+     */
+    private static Block evidenceSnapshotAnchor(Block container, BlockStoreInterface store) {
+        if (container == null) {
+            return null;
+        }
+        if (hasSlotData(container)) {
+            return container;
+        }
+        try {
+            return container.getPrevBlockHash() != null ? store.get(container.getPrevBlockHash()) : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** True when the block carries (and can be keyed by) a signed SlotData. */

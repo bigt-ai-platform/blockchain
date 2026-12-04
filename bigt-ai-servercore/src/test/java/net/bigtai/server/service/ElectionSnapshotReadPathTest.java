@@ -207,6 +207,40 @@ class ElectionSnapshotReadPathTest {
                 "the verdict must not depend on a stale shared row");
     }
 
+    /**
+     * C4 (2026-12-09 review): evidence is carried by a SLASHING container, which
+     * has no SlotData. boundaryHashForSnapshot(container) therefore treated the
+     * container itself as the boundary, chainDomainBoundary failed, and the
+     * evidence fell back to the shared validators_&lt;E-2&gt; row — a row a reorg
+     * unwind deliberately leaves stale. The snapshot must be resolved from the
+     * container's chain parent.
+     */
+    @Test
+    void evidenceFromASlashingContainerUsesItsParentsBoundaryRow() throws Exception {
+        FakeStore node = new FakeStore(params);
+        node.active.clear();
+        node.active.add(new StakeRecord(new byte[] { 2 }, BigInteger.TEN, null));
+
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block winner = beacon(genesis, 3 * spe, 3 * spe, 61);
+        Block container = Block.createBlock(params, winner, winner);
+        container.setBlockType(BlockType.BLOCKTYPE_SLASHING);
+        node.put(genesis);
+        node.put(winner);
+        node.put(container);
+
+        long snapshotEpoch = 2L;
+        SlotService.snapshotValidatorsForEpoch(snapshotEpoch, winner.getHash(), node.proxy(), spe, 2L);
+        // The shared row is stale and names a different validator.
+        node.pos.put("posvalidators/validators_" + snapshotEpoch,
+                "01:10".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        byte[] elected = StakeService.expectedProposerPubkeyForEvidence(container, 4 * spe, node.proxy(), spe);
+        assertNotNull(elected);
+        assertEquals("02", Utils.HEX.encode(elected),
+                "the container's parent boundary row must authenticate the evidence, not the stale shared row");
+    }
+
     private Block beacon(Block parent, long slot, long chainlength, int discriminator) throws Exception {
         Block b = Block.createBlock(params, parent, parent);
         b.setBlockType(BlockType.BLOCKTYPE_BEACON);
