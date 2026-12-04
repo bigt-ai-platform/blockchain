@@ -86,9 +86,18 @@ All `[local]` Phase 2 items are now done.
   the reward-chainlength vs `RewardInfo` mismatch is already rejected.
 - **H8** design document written: `plan/randao-mandatory-reveal-2026-12-09.md`
   (design only; no code, not approved).
-- `[rule]` (coordinated image + new genesis, not approved): `fstate_`
-  freeze-block key; epoch-bound stake in the justification fold; unifying
-  local and chain-derived finality rules.
+- `[rule]` pass (needs the coordinated image + new genesis; code is in, mesh
+  not run):
+  - `fstate_` freeze-block key — **done** (`b96276e8d`),
+    `LeakFinalityBranchKeyTest`.
+  - epoch-bound stake in the justification fold — **verified already fixed** by
+    the store's `activeSetPositionBound` clamp (12-07 K1),
+    `FinalityCheckpointStakeSetDbTest`.
+  - unifying local and chain-derived finality — **remaining**. The local
+    `finalizeCheckpointLocked` already uses the chain-derived stake set and
+    justified source, but the `ceq_` equivocation markers are still epoch-keyed
+    rather than branch-keyed; the full predicate unification needs its own
+    pass.
 - H7 remains deferred.
 
 Each remaining ID needs its own failing-first test, and the `[rule]` items need
@@ -98,13 +107,13 @@ the real-PostgreSQL two-store determinism check before the image/genesis gate.
 
 Run in this tree:
 
-- `mvn -o -pl bigt-ai-servercore test` — **pass: 670 tests, 0 failures,
+- `mvn -o -pl bigt-ai-servercore test` — **pass: 671 tests, 0 failures,
   0 errors, 0 skipped** (645 baseline + the new tests, including the
   real-PostgreSQL `SpentBondNotConfiscatedDbTest` and the extended
   `TwoNodeConvergenceDbTest`).
 - `mvn -q -o -DskipTests package` — **pass** (exit 0).
 - `helper/check-layer-deps.sh` — **pass** (`layer-dependency guard: OK`).
-- `mvn -B verify -fae` — core (478, 0F, 8 skipped), servercore (670, 0F),
+- `mvn -B verify -fae` — core (478, 0F, 8 skipped), servercore (671, 0F),
   bridge (17, 0F), evm (27, 0F), l1-payment (3, 0F) and l1-social (60, 0F)
   **pass**. `layer0-server` reports **18 failures + 1 error (19 total)**, the
   known environment-dependent baseline, with `SyncForkTest` passing 9/9.
