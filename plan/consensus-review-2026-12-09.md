@@ -29,21 +29,18 @@ boundary. The 5-node and drill gates have **not** been run for this pass.
 | **C5** | `[local]` | **Fixed.** The root-vs-list check now runs before the embedded-attestation memo lookup, so two SlotData values that share a message hash cannot share a cached positive for different lists. | `EmbeddedAttestationListCollisionTest` (seeds the cached positive; the pre-fix tree returns `true` for the mismatching list) | `814375f18` |
 | **C1** | `[rule]` | **Fixed.** A `checkSolidity` exception on the gossip/sync/Kafka/batch (`allowUnsolid`) path is no longer swallowed and stored as `Success`. The failure propagates, so the block is retried/deferred instead of stored solid=2. Missing-state results are still returned as `SolidityState`, not thrown, so first-sync ordering is unchanged. | `BlockCheckExceptionIsNotSuccessTest` (forces the checker to throw; asserts the call fails and the block is never `put`/solid=2) | `12a0cbe0a` |
 | **C2** | `[rule]` | **Fixed.** A bond spent in the withdrawable-but-not-yet-released gap is no longer counted as seized, and a real spender is never overwritten by the `ZERO_HASH` confiscation marker. Applies to both the bond-model and legacy paths, so a revert cannot re-open the confirmed spend. | `SpentBondNotConfiscatedDbTest` (real PostgreSQL: spend, slash, unconfirm; asserts zero seizure, no refund/reporter mint, and the spender survives) | `30c052813` |
+| **C4** | `[rule]` | **Fixed.** Evidence carried by a SLASHING/STAKE container (no SlotData) now resolves its snapshot from the container's chain parent. Before, `boundaryHashForSnapshot` treated the container itself as the boundary, so the read fell back to the stale shared `validators_<E-2>` row. | `ElectionSnapshotReadPathTest.evidenceFromASlashingContainerUsesItsParentsBoundaryRow` | `0fd6f9e33` |
+| **C3** | `[rule]` | **Fixed.** Reverting the key's last bond deletes the reverted deposit (unless it is a genesis seed) instead of leaving a released row with the old credentials. A later STAKE with new credentials is no longer silently dropped on the node that saw the losing branch. | `TwoNodeConvergenceDbTest.revertedStakeDoesNotPoisonALaterDepositWithNewCredentials` (two real PostgreSQL stores: S1 confirm→unconfirm→S2 vs S2 only) | `9adb3335b` |
+| **C6** | `[local]` | **Fixed.** `proposeBeaconBlock` filters the inclusion list with the same predicate validation uses (own epoch, at/before the beacon slot, future-target slack, inclusion window, E-2 membership, duplicate, authenticity), so a newly activated validator's vote or a too-old vote cannot invalidate the whole beacon. | `EmbeddableAttestationsTest` (drops the newly activated and out-of-window votes, keeps the in-window member) | `e9b8680ba` |
 
-Each new test fails on the pre-fix tree and passes after the fix. A
+The C5/C1/C2/C4/C3 tests fail on the pre-fix tree and pass after the fix.
+C6 pins a new predicate — the pre-fix proposer embedded the unfiltered pool —
+so its regression test is written against the new filter. A
 `newSolidityChecker()` seam was added to `BlockStoreService` to make the C1
 failure injectable; it mirrors the existing seam in `ServiceBase`.
 
 ## Remaining, in the approved order
 
-- **C6** `[local]` — proposer-side filter so newly activated validators and
-  votes outside the inclusion window are not embedded into a beacon that
-  validation then rejects.
-- **C3** `[rule]` — a reverted STAKE leaves a released row behind with the old
-  credentials, so a later STAKE with new credentials is rejected on only some
-  nodes.
-- **C4** `[rule]` — equivocation evidence is checked against the shared
-  `validators_<E-2>` row instead of the block's branch snapshot.
 - **H1** — read errors turned into verdicts; the RANDAO and validator-set
   fallbacks are `[rule]`, the rest `[local]`.
 - **H2** `[local]` — leak apply/revert swallow every exception; rethrow and keep
@@ -64,9 +61,10 @@ the real-PostgreSQL two-store determinism check before the image/genesis gate.
 
 Run in this tree:
 
-- `mvn -o -pl bigt-ai-servercore test` — **pass: 648 tests, 0 failures,
-  0 errors, 0 skipped** (645 baseline + the three new tests, including the
-  real-PostgreSQL `SpentBondNotConfiscatedDbTest`).
+- `mvn -o -pl bigt-ai-servercore test` — **pass: 652 tests, 0 failures,
+  0 errors, 0 skipped** (645 baseline + the new tests, including the
+  real-PostgreSQL `SpentBondNotConfiscatedDbTest` and the extended
+  `TwoNodeConvergenceDbTest`).
 - `mvn -q -o -DskipTests package` — **pass** (exit 0).
 - `helper/check-layer-deps.sh` — **pass** (`layer-dependency guard: OK`).
 
