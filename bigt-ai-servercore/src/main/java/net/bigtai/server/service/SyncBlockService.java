@@ -262,7 +262,16 @@ public class SyncBlockService {
 				// node is ready; in steady state the driver owns it.
 				if (!Boolean.TRUE.equals(serverConfiguration.checkService())) {
 					try {
-						blockgraph.processChainConnected(store, true, false);
+						// K3: connecting blocks mutates the confirmed reward chain,
+						// so it must hold the SAME persisted chain lock the chain
+						// driver uses. Without it a sync connect and the update
+						// loop could both confirm a sibling beacon at one
+						// chainlength, breaking the single-path assumption in
+						// descendsFrom.
+						BlockStoreService.runWithChainLock(store, BlockStoreService.CHAIN_LOCK_ID,
+								BlockStoreService.CHAIN_LOCK_LEASE_MS,
+								BlockStoreService.chainLockHeartbeat(storeService),
+								() -> blockgraph.processChainConnected(store, true, false));
 					} catch (Exception e) {
 						log.debug("init-sync connect pass failed: {}", e.getMessage());
 					}
@@ -297,7 +306,8 @@ public class SyncBlockService {
 			// history pull unprotected. The lock covers the per-page connects
 			// too; the nested updateChain() below is reentrant.
 			BlockStoreService.runWithChainLock(store, BlockStoreService.CHAIN_LOCK_ID,
-					BlockStoreService.CHAIN_LOCK_TIME_MS, () -> {
+					BlockStoreService.CHAIN_LOCK_LEASE_MS,
+					BlockStoreService.chainLockHeartbeat(storeService), () -> {
 				log.debug(" Start SyncBlockService startInit: ");
 				cleanupChainBlockQueue(store);
 				// BULK NON-CHAIN REPAIR FIRST (same ordering as

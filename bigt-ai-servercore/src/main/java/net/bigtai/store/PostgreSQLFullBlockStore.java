@@ -470,6 +470,16 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
     private static final String CREATE_BLOCKS_HEIGHT_INDEX = "CREATE INDEX blocks_height_idx ON blocks (height)   ";
     private static final String CREATE_BLOCKS_SOLID_HEIGHT_INDEX = "CREATE INDEX blocks_solid_height_idx ON blocks (solid, height)   ";
     private static final String CREATE_TXREARD_CHAINLENGTH_INDEX = "CREATE INDEX txreard_chainlength_idx ON txreward (chainlength, confirmed)  ";
+    /**
+     * K3 (2026-12-07 review): a chain position can have at most ONE confirmed
+     * reward block. Two confirmed siblings at the same chainlength break the
+     * single-path assumption in {@code descendsFrom}; the sync worker and the
+     * chain driver both connect, so the invariant is also enforced here.
+     * Partial on {@code confirmed} so parallel (unconfirmed) branches may share
+     * a chainlength, as they legitimately do before fork choice decides.
+     */
+    private static final String CREATE_TXREWARD_CANONICAL_UNIQ_INDEX =
+            "CREATE UNIQUE INDEX IF NOT EXISTS txreward_chainlength_confirmed_uniq ON txreward (chainlength) WHERE confirmed";
     private static final String CREATE_TXREWARD_PREVBLOCKHASH_INDEX = "CREATE INDEX IF NOT EXISTS txreward_prevblockhash_idx ON txreward (prevblockhash, blockhash)  ";
     private static final String CREATE_ORDERS_SPENT_TABLE_INDEX = "CREATE INDEX orders_spent_idx ON orders (confirmed, spent) ";
     private static final String CREATE_MATCHING_TOKEN_TABLE_INDEX = "CREATE INDEX matching_inserttime_idx ON matching (inserttime) ";
@@ -591,6 +601,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         ensureOutputsUniqueIndex();
         ensureAdditiveColumns();
         ensureMoneyColumns();
+        // K3: at most one confirmed reward block per chainlength.
+        ensureTxRewardCanonicalIndex();
         // C6: additive table, so it must also be created on an EXISTING database.
         // getCreateTablesSQL() only runs when `settings` is absent.
         ensureStakeBondsTable();
@@ -766,6 +778,32 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
                 + "outputs_hash_outputindex_blockhash_uniq");
     }
 
+    /**
+     * K3: guard the canonical-chain invariant {@code txreward(chainlength)
+     * WHERE confirmed} is unique. Idempotent and probed by index name.
+     *
+     * <p>On a database that already contains two confirmed siblings the index
+     * build fails. That pre-existing corruption must not abort startup (the
+     * node still needs to run and repair), so it is reported loudly and the
+     * application-level chain lock remains the primary guard; the next clean
+     * start retries the index.
+     */
+    protected void ensureTxRewardCanonicalIndex() throws BlockStoreException, SQLException {
+        if (indexExists("txreward_chainlength_confirmed_uniq")) {
+            return;
+        }
+        List<String> sql = new ArrayList<String>();
+        sql.add(CREATE_TXREWARD_CANONICAL_UNIQ_INDEX);
+        try {
+            updateTables(sql);
+            log.info("schema: ensured unique confirmed txreward chainlength index");
+        } catch (SQLException e) {
+            log.error("schema: could not create txreward_chainlength_confirmed_uniq; "
+                    + "existing database already has two confirmed reward rows at one chainlength. "
+                    + "The chain lock still serialises connect passes; resolve the duplicate and restart.", e);
+        }
+    }
+
     protected boolean indexExists(String indexName) throws SQLException {
         try (PreparedStatement ps = getConnection().prepareStatement(
                 "SELECT 1 FROM pg_indexes WHERE indexname = ?")) {
@@ -844,6 +882,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
 
         sqlStatements.add(CREATE_ORDERS_COLLECTINGHASH_TABLE_INDEX);
         sqlStatements.add(CREATE_TXREARD_CHAINLENGTH_INDEX);
+        sqlStatements.add(CREATE_TXREWARD_CANONICAL_UNIQ_INDEX);
         sqlStatements.add(CREATE_TXREWARD_PREVBLOCKHASH_INDEX);
 
         return sqlStatements;

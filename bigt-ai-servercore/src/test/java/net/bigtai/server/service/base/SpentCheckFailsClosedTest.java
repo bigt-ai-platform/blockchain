@@ -47,7 +47,7 @@ import net.bigtai.utils.Json;
 class SpentCheckFailsClosedTest {
 
     @Test
-    void aStoreErrorDuringTheSpentCheckIsAConflictNotAPermit() throws Exception {
+    void aStoreErrorDuringTheSpentCheckIsRetryableNotAPermit() throws Exception {
         NetworkParameters params = TestParams.get();
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block spender = Block.createBlock(params, genesis, genesis);
@@ -88,8 +88,13 @@ class SpentCheckFailsClosedTest {
         when(store.getOutputSpentStatus(any())).thenThrow(new BlockStoreException("store unavailable"));
 
         BlockWrap wrap = new BlockWrap(spender, net.bigtai.core.BlockEvaluation.buildInitial(spender), params);
-        assertTrue(service.hasSpentInputs(new HashSet<>(List.of(wrap)), false, store),
-                "M7: a spent-input check that cannot read the store must REFUSE the block, not allow it");
+        // H5/K6 (2026-12-07): a store error is missing chain state, not a
+        // conflict. It must stay RETRYABLE; the old "treat as spent" answer
+        // invalidated the block and dropped its references permanently.
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> service.hasSpentInputs(new HashSet<>(List.of(wrap)), false, store),
+                "a spent-input check that cannot read the store must defer, not decide");
     }
 
     @Test

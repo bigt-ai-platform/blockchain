@@ -419,6 +419,18 @@ public class EquivocationExclusionTest {
             branchName = branch;
             confirmed.clear();
             Sha256Hash prev = Sha256Hash.of(("parent-of-" + from).getBytes());
+            // The justification walk now defers on a missing reward parent
+            // instead of accepting a partial answer. Model the branch floor as
+            // an INITIAL block (the same boundary epochBoundaryHash derives
+            // when it cannot read the parent).
+            Block floor = Block.setBlock7(params, Sha256Hash.ZERO_HASH,
+                    Sha256Hash.of(branch.getBytes()), BlockType.BLOCKTYPE_INITIAL.name(), 0, 0);
+            Transaction floorTx = new Transaction(params);
+            floorTx.setDataClassName("RewardInfo");
+            floorTx.setData(new RewardInfo(Sha256Hash.ZERO_HASH, new HashSet<>(), from).toByteArray());
+            floor.addTransaction(floorTx);
+            blocks.put(prev, floor);
+            blocks.put(floor.getHash(), floor);
             for (long cl = from; cl <= to; cl++) {
                 Sha256Hash self = hashOf(branch, cl);
                 Block b = Block.setBlock7(params, prev, Sha256Hash.of(branch.getBytes()),

@@ -26,6 +26,7 @@ import net.bigtai.server.service.StoreService;
 import net.bigtai.server.service.base.ServiceBaseConnect;
 import net.bigtai.server.service.base.ServiceVerifyReward;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.BlockStoreService;
 import net.bigtai.utils.Json;
 import net.bigtai.utils.OkHttp3Util;
 
@@ -184,7 +185,20 @@ public class AnchorWatcherService {
         return jsonmapper.readValue(resp, new TypeReference<List<AnchorRecord>>() {});
     }
 
-    private boolean reorgToAnchoredTip(AnchorRecord anchor, BlockStoreInterface store) throws Exception {
+    boolean reorgToAnchoredTip(AnchorRecord anchor, BlockStoreInterface store) throws Exception {
+        // H6 (2026-12-07 review): the anchor reorg mutates the confirmed reward
+        // chain. Run it under the persisted chain lock (no competing connect
+        // pass) and adopt through the owned-batch helper so an aborted unwind
+        // leaves the old head and its txreward rows intact.
+        boolean[] result = new boolean[] { false };
+        BlockStoreService.runWithChainLock(store, BlockStoreService.CHAIN_LOCK_ID,
+                BlockStoreService.CHAIN_LOCK_LEASE_MS,
+                BlockStoreService.chainLockHeartbeat(storeService),
+                () -> result[0] = reorgToAnchoredTipLocked(anchor, store));
+        return result[0];
+    }
+
+    boolean reorgToAnchoredTipLocked(AnchorRecord anchor, BlockStoreInterface store) throws Exception {
         logger.info("Reorging L1 to follow L0-anchored tip at height {}", anchor.getL1Height());
 
         ServiceBaseConnect connect = new ServiceBaseConnect(serverConfiguration, networkParameters,
@@ -218,20 +232,12 @@ public class AnchorWatcherService {
             }
         }
 
-        if (!networkParameters.orderSettlementChain()) {
-            // L0 keeps its historical anchor-reorg call.
-            verifyReward.handleNewBestChain(anchoredHead, store);
-            if (!anchorIsCanonical(anchor, store)) {
-                logger.warn("Anchor at height {} was not adopted as the canonical reward hash",
-                        anchor.getL1Height());
-                return false;
-            }
-            logger.info("Reorg complete: L1 now following anchored tip at height {}", anchor.getL1Height());
-            return true;
-        }
+        // Both chain kinds adopt through the SAME ordered-batch helper: a
+        // reconnect failure then rolls the unwind back instead of leaving a
+        // half-applied reorg (H6). ORDER gets a transaction; L0 keeps its
+        // historical transaction boundary.
         try {
-            ServiceVerifyReward.ReorgOutcome outcome = net.bigtai.store.BlockStoreService
-                    .adoptBranchInOwnedBatch(store, networkParameters, verifyReward, anchoredHead, null);
+            ServiceVerifyReward.ReorgOutcome outcome = adoptAnchoredBranch(store, verifyReward, anchoredHead);
             if (outcome == null || !outcome.adopted()) {
                 logger.warn("Anchored tip {} was observed but not adopted (deferred); will retry",
                         anchor.getL1RewardHeadHash());
@@ -249,6 +255,17 @@ public class AnchorWatcherService {
         }
         logger.info("Reorg complete: L1 now following anchored tip at height {}", anchor.getL1Height());
         return true;
+    }
+
+    /**
+     * Seam for the ordered-batch adoption. Both chain kinds use the same
+     * transaction contract (H4/H6, 2026-12-07 review); the test overrides this
+     * to prove an L0 anchor reorg takes the adoption path and the chain lock.
+     */
+    protected ServiceVerifyReward.ReorgOutcome adoptAnchoredBranch(BlockStoreInterface store,
+            ServiceVerifyReward verifyReward, Block anchoredHead) throws Exception {
+        return BlockStoreService.adoptBranchInOwnedBatch(store, networkParameters, verifyReward,
+                anchoredHead, null);
     }
 
     /**

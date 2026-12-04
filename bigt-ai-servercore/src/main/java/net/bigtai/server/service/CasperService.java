@@ -834,8 +834,12 @@ public class CasperService {
                 return null;
             }
             return epochBoundaryHash(epoch, tip.getBlockHash(), tip.getChainLength(), store);
+        } catch (TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return null;
+            // K6/H5: an unreadable store is missing chain state, not "no
+            // boundary". Returning null made the node silently drop its vote.
+            throw new TransientCheckException("epoch boundary is not derivable at epoch " + epoch, e);
         }
     }
 
@@ -911,8 +915,12 @@ public class CasperService {
                 // deterministic epoch checkpoint.
                 return cursor;
             }
+        } catch (TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return null;
+            // K6/H5: a store failure must not become "the boundary is absent".
+            throw new TransientCheckException(
+                    "epoch boundary is not derivable at epoch " + epoch, e);
         }
         return null;
     }
@@ -2487,7 +2495,7 @@ public class CasperService {
         Set<String> targetExcluded = equivocators.getOrDefault(epoch + 1,
                 java.util.Collections.emptySet());
         Set<Long> justified = justifiedOnAncestry(ancestryTip, ancestryChainlength, included,
-                slotsPerEpoch, store);
+                ancestryTip, slotsPerEpoch, store);
         BigInteger sourceVotes = votesForCheckpoint(epoch, source, null, included, sourceExcluded,
                 stakeByPubkey, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
         BigInteger targetVotes = votesForCheckpoint(epoch + 1, target, null, included, targetExcluded,
@@ -3300,7 +3308,7 @@ public class CasperService {
         Set<String> excluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
         long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
         Set<Long> justifiedEpochs = justifiedOnAncestry(boundaryBeacon.getHash(), boundaryChainlength,
-                included, slotsPerEpoch, store);
+                included, boundaryBeacon.getHash(), slotsPerEpoch, store);
         BigInteger voted = BigInteger.ZERO;
         BigInteger link = BigInteger.ZERO;
         Map<Long, Sha256Hash> boundaries = new HashMap<>();
@@ -3438,30 +3446,53 @@ public class CasperService {
     // C4: the ancestry-justified set is a pure function of (tip, chain view).
     // Memoize it per tip/store; a confirmation batch asks for the same view
     // from finality, the bootstrap window and the leak evaluator.
-    private static final Object JUSTIFIED_CACHE_LOCK = new Object();
-    private static volatile BlockStoreInterface justifiedCacheStore;
-    private static volatile Sha256Hash justifiedCacheTip;
-    private static volatile long justifiedCacheChainlength = -1L;
-    private static volatile long justifiedCacheSlots = -1L;
-    /**
-     * C4 (latest review): the cache must be keyed by the inclusion SET, not just
-     * the tip. `includedAttestations(store)` and
-     * `includedAttestationsFrom(tip)` can pass different sets for one tip, and
-     * one caller's result must never answer the other's.
-     */
-    private static volatile byte[] justifiedCacheIncluded;
-    private static volatile Set<Long> justifiedCache = Set.of();
+    //
+    // K/H4 (2026-12-07 review): the key and the value MUST be one immutable
+    // object. With separate volatile fields a reader could combine one caller's
+    // tip with another caller's result when two threads refreshed the cache
+    // between its field reads — returning the justified set for a DIFFERENT
+    // key. One volatile reference makes key+value atomic.
+    private static final class JustifiedCacheEntry {
+        final BlockStoreInterface store;
+        final Sha256Hash tip;
+        final long chainlength;
+        final long slots;
+        final byte[] includedDigest;
+        final Sha256Hash inclusionTip;
+        final Set<Long> justified;
+
+        JustifiedCacheEntry(BlockStoreInterface store, Sha256Hash tip, long chainlength, long slots,
+                byte[] includedDigest, Sha256Hash inclusionTip, Set<Long> justified) {
+            this.store = store;
+            this.tip = tip;
+            this.chainlength = chainlength;
+            this.slots = slots;
+            this.includedDigest = includedDigest;
+            this.inclusionTip = inclusionTip;
+            this.justified = justified;
+        }
+
+        boolean matches(BlockStoreInterface store, Sha256Hash tip, long chainlength, long slots,
+                byte[] includedDigest, Sha256Hash inclusionTip) {
+            if (this.store != store || this.tip == null || !this.tip.equals(tip)
+                    || this.chainlength != chainlength || this.slots != slots) {
+                return false;
+            }
+            if (this.inclusionTip == null ? inclusionTip != null
+                    : !this.inclusionTip.equals(inclusionTip)) {
+                return false;
+            }
+            // A null digest (unavailable) must be a MISS, never a match.
+            return this.includedDigest != null && includedDigest != null
+                    && java.util.Arrays.equals(this.includedDigest, includedDigest);
+        }
+    }
+
+    private static volatile JustifiedCacheEntry justifiedCache;
 
     /** Test/chain-reset hook. */
     public static void clearJustifiedOnAncestryCache() {
-        synchronized (JUSTIFIED_CACHE_LOCK) {
-            justifiedCacheStore = null;
-            justifiedCacheTip = null;
-            justifiedCacheChainlength = -1L;
-            justifiedCacheSlots = -1L;
-            justifiedCacheIncluded = null;
-            justifiedCache = Set.of();
-        }
+        justifiedCache = null;
     }
 
     /**
@@ -3474,38 +3505,189 @@ public class CasperService {
      */
     static Set<Long> justifiedOnAncestry(Sha256Hash tipHash, long tipChainlength,
             Map<String, AttestationData> included, long slotsPerEpoch, BlockStoreInterface store) {
-        if (tipHash == null || store == null || included == null || slotsPerEpoch <= 0) {
+        // The legacy entry point has no explicit inclusion tip; the caller's
+        // included map is rooted at the tip it passed, so use it as the view.
+        return justifiedOnAncestry(tipHash, tipChainlength, included, tipHash, slotsPerEpoch, store);
+    }
+
+    /**
+     * C1: the justified set of {@code tipHash} using {@code inclusionTipHash} as
+     * the upper bound for the chain votes that may be counted. The inclusion tip
+     * is normally the confirmed tip (finality/bootstrap) or the confirming
+     * beacon (inactivity leak); it is a chain fact, never local checkpoint
+     * bookkeeping.
+     */
+    static Set<Long> justifiedOnAncestry(Sha256Hash tipHash, long tipChainlength,
+            Map<String, AttestationData> included, Sha256Hash inclusionTipHash,
+            long slotsPerEpoch, BlockStoreInterface store) {
+        if (tipHash == null || store == null || slotsPerEpoch <= 0) {
             return Set.of(0L);
         }
-        byte[] includedDigest = digestIncludedAttestations(included);
-        Set<Long> cached = justifiedCache;
-        if (store == justifiedCacheStore && tipHash.equals(justifiedCacheTip)
-                && justifiedCacheChainlength == tipChainlength && justifiedCacheSlots == slotsPerEpoch
-                && includedDigest != null && java.util.Arrays.equals(includedDigest, justifiedCacheIncluded)) {
-            return cached;
+        // The digest remains part of the cache key for callers that explicitly
+        // pass a different inclusion view for the same tip.
+        byte[] includedDigest = included == null ? null : digestIncludedAttestations(included);
+        JustifiedCacheEntry cached = justifiedCache;
+        if (cached != null && cached.matches(store, tipHash, tipChainlength, slotsPerEpoch,
+                includedDigest, inclusionTipHash)) {
+            return cached.justified;
         }
-        java.util.TreeSet<Long> candidates = new java.util.TreeSet<>();
-        candidates.add(0L);
-        for (AttestationData att : included.values()) {
-            if (att == null) {
-                continue;
-            }
-            if (att.getTargetEpoch() >= 0) {
-                candidates.add(att.getTargetEpoch());
-            }
-            if (att.getSourceEpoch() >= 0) {
-                candidates.add(att.getSourceEpoch());
-            }
+        Set<Long> result = java.util.Collections.unmodifiableSet(new HashSet<>(
+                chainJustificationState(tipHash, tipChainlength,
+                        inclusionTipHash == null ? tipHash : inclusionTipHash,
+                        included, slotsPerEpoch, store)));
+        justifiedCache = new JustifiedCacheEntry(store, tipHash, tipChainlength, slotsPerEpoch,
+                includedDigest, inclusionTipHash, result);
+        return result;
+    }
+
+    /**
+     * C1 (2026-12-07 review): justification must be carried by the chain, not
+     * by this node's {@code casper/ckpt_<epoch>} bookkeeping.
+     *
+     * <p>The seed is derived ONLY from votes embedded in the reward chain and
+     * persisted as {@code casper/jstate_<epoch>_<freezeHash>}, where
+     * {@code freezeHash} is the reward block at
+     * {@code (epoch + W) * slotsPerEpoch} on this ancestry. A stored state is
+     * usable only when its freeze hash IS this ancestry's freeze block, so a
+     * sibling branch's row is refused even when the two branches share
+     * {@code boundary(epoch)}.
+     *
+     * <p>With no usable state the chain is walked to derive the set from its
+     * embedded votes. If that walk cannot reach the earliest needed epoch, the
+     * answer is deferred with {@link TransientCheckException} instead of
+     * guessing genesis-only justification.
+     *
+     * <p>A saved state is a snapshot at the block where its epoch becomes
+     * FROZEN: the reward block at {@code (epoch + W) * slotsPerEpoch}. The seed
+     * is keyed by that block's hash, not by {@code boundary(epoch)}. Two
+     * branches can share {@code boundary(epoch)} and still carry different
+     * votes in epochs {@code epoch..epoch+W}; using the boundary as the key made
+     * the last writer win and let one branch inherit the other branch's
+     * finality (the C-B follow-up finding).
+     *
+     * <p>The value contains the same freeze hash plus the justified epoch set.
+     * A stored state is usable only when its freeze hash IS this ancestry's
+     * freeze block, so a sibling branch's row can never be read. Every vote that
+     * passes validation is embedded at or below the freeze block, so the set is
+     * a pure function of that prefix.
+     */
+    static final int JUSTIFICATION_SEED_PROBES = 16;
+
+    /**
+     * P1 (2026-12-08 review): a vote may only be embedded for this many epochs
+     * after its target. The validation rule in
+     * {@code ServiceBaseCheck.verifyEmbeddedAttestations} enforces the same
+     * bound, so the justified set of a frozen epoch is a pure function of the
+     * chain at its boundary.
+     */
+    static final int JUSTIFICATION_INCLUSION_WINDOW_EPOCHS = ATTESTATION_LOOKBACK_EPOCHS;
+
+    /**
+     * The ONE inclusion-age predicate shared by block validation
+     * ({@code ServiceBaseCheck.verifyEmbeddedAttestations}) and the
+     * justification fold ({@link #scanJustificationChain}).
+     *
+     * <p>A vote for {@code targetEpoch} may only be embedded in a reward block
+     * whose chainlength is at or below
+     * {@code (targetEpoch + W) * slotsPerEpoch}. Validation must test the
+     * EMBEDDING block's chainlength, not the parent's epoch: the parent can be
+     * up to one epoch behind the embedding block, so a parent-epoch check
+     * accepts votes the fold then drops (finality weight is lost and nodes can
+     * disagree). An unknown position is not a valid vote position.
+     */
+    public static boolean voteEmbeddingWithinInclusionWindow(long embeddingChainlength,
+            long targetEpoch, long slotsPerEpoch) {
+        if (embeddingChainlength < 0 || targetEpoch < 0 || slotsPerEpoch <= 0) {
+            return false;
         }
+        long latestEpoch;
+        try {
+            latestEpoch = Math.addExact(targetEpoch,
+                    (long) JUSTIFICATION_INCLUSION_WINDOW_EPOCHS);
+        } catch (ArithmeticException overflow) {
+            return false;
+        }
+        long latest = safeMultiply(latestEpoch, slotsPerEpoch);
+        return latest >= 0 && embeddingChainlength <= latest;
+    }
+
+    private static final String JUSTIFICATION_SERVICE = "casper";
+    private static final String JUSTIFICATION_STATE_PREFIX = "jstate_";
+
+    private static final class JustificationSeed {
+        final long epoch;
+        final Set<Long> justified;
+
+        JustificationSeed(long epoch, Set<Long> justified) {
+            this.epoch = epoch;
+            this.justified = justified;
+        }
+
+        static final JustificationSeed EMPTY = new JustificationSeed(-1L, Set.of(0L));
+    }
+
+    /** One chain read used to carry justification forward. */
+    private static final class JustificationScan {
+        final Map<Long, Sha256Hash> boundaries = new HashMap<>();
+        final Map<String, AttestationData> votes = new HashMap<>();
+    }
+
+    /**
+     * The chain tip whose embedded votes may be counted for a finality decision
+     * on an older checkpoint. Reading the confirmed tip is a chain fact; a read
+     * failure defers rather than silently using the older target tip.
+     */
+    private static Sha256Hash currentInclusionTip(BlockStoreInterface store, Sha256Hash fallback) {
+        try {
+            TXReward tip = store.getMaxConfirmedReward();
+            return tip != null ? tip.getBlockHash() : fallback;
+        } catch (Exception e) {
+            throw new TransientCheckException("confirmed inclusion tip is not readable", e);
+        }
+    }
+
+    static Set<Long> chainJustificationState(Sha256Hash tipHash, long tipChainlength,
+            Sha256Hash inclusionTipHash, Map<String, AttestationData> included,
+            long slotsPerEpoch, BlockStoreInterface store) {
+        Set<Long> genesis = new HashSet<>();
+        genesis.add(0L);
+        if (tipHash == null || store == null || slotsPerEpoch <= 0 || tipChainlength <= 0) {
+            return genesis;
+        }
+        long lastEpoch = (tipChainlength - 1) / slotsPerEpoch;
+        if (lastEpoch < 1) {
+            return genesis;
+        }
+        // Only an epoch older than the inclusion window is frozen. Its votes
+        // can no longer be embedded by any valid block, so its state is a pure
+        // function of the ancestry and can be keyed without an inclusion tip.
+        long frozenEpoch = lastEpoch - JUSTIFICATION_INCLUSION_WINDOW_EPOCHS;
         Map<Long, Sha256Hash> boundaries = new HashMap<>();
-        Map<Long, Set<String>> equivocators = chainEquivocators(included);
-        Set<Long> justified = new HashSet<>();
+        JustificationSeed seed = readJustificationSeed(tipHash, tipChainlength, lastEpoch,
+                frozenEpoch, slotsPerEpoch, store, boundaries);
+        Set<Long> justified = new HashSet<>(seed.justified);
         justified.add(0L);
-        for (Long epoch : candidates) {
-            if (epoch == null || epoch <= 0 || epoch * slotsPerEpoch > tipChainlength) {
+        long firstEpoch = seed.epoch >= 0 ? seed.epoch + 1 : 1L;
+
+        // One forward pass from the frozen seed (or genesis) to the tip. Votes
+        // embedded above the target epoch's inclusion window are ignored, so a
+        // late/old vote can never invalidate or stall the fold.
+        JustificationScan scan = scanJustificationChain(tipHash, tipChainlength, inclusionTipHash,
+                lastEpoch, firstEpoch - 1, slotsPerEpoch, store);
+        // The scan may only FILL missing boundaries. Rows already computed by
+        // readJustificationSeed are canonical for a freeze block that may be
+        // above the start of this walk, and the scan must never replace them
+        // with a boundary derived from a shorter prefix.
+        for (Map.Entry<Long, Sha256Hash> entry : scan.boundaries.entrySet()) {
+            boundaries.putIfAbsent(entry.getKey(), entry.getValue());
+        }
+        Map<Long, Set<String>> equivocators = chainEquivocators(scan.votes);
+        for (long epoch = firstEpoch; epoch <= lastEpoch; epoch++) {
+            if (justified.contains(epoch)) {
                 continue;
             }
-            Sha256Hash target = boundaryCached(epoch, tipHash, tipChainlength, slotsPerEpoch, store, boundaries);
+            Sha256Hash target = boundaryCached(epoch, tipHash, tipChainlength, slotsPerEpoch,
+                    store, boundaries);
             if (target == null) {
                 continue;
             }
@@ -3513,9 +3695,8 @@ public class CasperService {
             try {
                 active = store.getActiveStakeDepositsOnAncestry(epoch, tipHash);
             } catch (Exception e) {
-                // Unreadable chain state: never treat it as "no voters".
                 throw new TransientCheckException(
-                        "justified ancestry stake read failed at epoch " + epoch, e);
+                        "justification stake read failed at epoch " + epoch, e);
             }
             if (active == null || active.isEmpty()) {
                 continue;
@@ -3532,7 +3713,7 @@ public class CasperService {
             }
             Set<String> excluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
             BigInteger votes = BigInteger.ZERO;
-            for (AttestationData att : included.values()) {
+            for (AttestationData att : scan.votes.values()) {
                 if (att == null || att.getTargetEpoch() != epoch
                         || att.getTargetCheckpoint() == null || !target.equals(att.getTargetCheckpoint())) {
                     continue;
@@ -3549,30 +3730,390 @@ public class CasperService {
                 if (sourceEpoch < 0 || sourceEpoch >= epoch || !justified.contains(sourceEpoch)) {
                     continue;
                 }
-                Sha256Hash source = boundaryCached(sourceEpoch, tipHash, tipChainlength, slotsPerEpoch,
-                        store, boundaries);
+                Sha256Hash source = boundaryCached(sourceEpoch, tipHash, tipChainlength,
+                        slotsPerEpoch, store, boundaries);
                 if (source == null || !source.equals(att.getSourceCheckpoint())) {
                     continue;
                 }
-                // The boundary equality is stronger than a declared-epoch
-                // comparison: boundary(sourceEpoch) IS the canonical block at
-                // that epoch on this ancestry.
                 votes = votes.add(weight);
             }
             if (isSupermajority(votes, total)) {
                 justified.add(epoch);
             }
+            // Only a frozen epoch may be persisted. A row for an epoch that can
+            // still receive votes would freeze one node's early view and make
+            // the same chain answer differently on another node.
+            if (epoch <= frozenEpoch) {
+                // Key by the block where this epoch becomes frozen, not by
+                // boundary(epoch): two branches can share the boundary and
+                // still carry different votes inside the inclusion window.
+                long freezeEpoch = epoch + JUSTIFICATION_INCLUSION_WINDOW_EPOCHS;
+                Sha256Hash freeze = boundaryCached(
+                        freezeEpoch, tipHash, tipChainlength, slotsPerEpoch, store, boundaries);
+                // Only a freeze block the walk actually covered can be a
+                // snapshot: persisting a higher block's hash would make the
+                // row look usable on this branch while its vote set is
+                // incomplete.
+                if (freeze != null && scan.boundaries.containsKey(freezeEpoch)) {
+                    persistJustificationState(epoch, freeze, justified, store);
+                }
+            }
         }
-        Set<Long> result = java.util.Collections.unmodifiableSet(new HashSet<>(justified));
-        synchronized (JUSTIFIED_CACHE_LOCK) {
-            justifiedCacheStore = store;
-            justifiedCacheTip = tipHash;
-            justifiedCacheChainlength = tipChainlength;
-            justifiedCacheSlots = slotsPerEpoch;
-            justifiedCacheIncluded = includedDigest;
-            justifiedCache = result;
+        return justified;
+    }
+
+    /**
+     * The newest persisted frozen justification state that is valid for this
+     * ancestry, or an epoch {@code -1} seed containing only genesis.
+     *
+     * <p>A state is keyed by epoch AND the hash of the reward block at
+     * {@code (epoch + W) * slotsPerEpoch} on this ancestry (the freeze block).
+     * That block is the last position at which a valid vote for the epoch can
+     * appear. Sharing {@code boundary(epoch)} is NOT enough: two branches can
+     * diverge inside the inclusion window and carry different late votes. Rows
+     * without a freeze hash (the older {@code jstate_<epoch>} form) are ignored,
+     * and rows written by the earlier boundary-keyed form do not match the
+     * required freeze hash, so they are ignored too. Neither can be shown to
+     * describe this branch.
+     */
+    private static JustificationSeed readJustificationSeed(Sha256Hash tipHash, long tipChainlength,
+            long lastEpoch, long frozenEpoch, long slotsPerEpoch,
+            BlockStoreInterface store, Map<Long, Sha256Hash> boundaries) {
+        Map<String, byte[]> rows;
+        try {
+            rows = store.getPosStateByServicePrefix(JUSTIFICATION_SERVICE, JUSTIFICATION_STATE_PREFIX);
+        } catch (UnsupportedOperationException notSupported) {
+            return JustificationSeed.EMPTY;
+        } catch (Exception e) {
+            throw new TransientCheckException("justification state ledger is not readable", e);
         }
-        return result;
+        if (rows == null || rows.isEmpty() || frozenEpoch < 1) {
+            return JustificationSeed.EMPTY;
+        }
+        List<JustificationRow> candidates = new ArrayList<>();
+        for (Map.Entry<String, byte[]> entry : rows.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !key.startsWith(JUSTIFICATION_STATE_PREFIX)) {
+                continue;
+            }
+            String suffix = key.substring(JUSTIFICATION_STATE_PREFIX.length());
+            int sep = suffix.indexOf('_');
+            if (sep <= 0) {
+                // Legacy row without a freeze hash. It cannot be validated for
+                // this branch; deriving from chain data is always correct.
+                continue;
+            }
+            long epoch;
+            Sha256Hash freeze;
+            try {
+                epoch = Long.parseLong(suffix.substring(0, sep));
+                freeze = Sha256Hash.wrap(Utils.HEX.decode(suffix.substring(sep + 1)));
+            } catch (Exception ignore) {
+                continue; // malformed key
+            }
+            if (epoch <= 0 || epoch > frozenEpoch) {
+                continue;
+            }
+            candidates.add(new JustificationRow(epoch, freeze, entry.getValue()));
+        }
+        candidates.sort((left, right) -> Long.compare(right.epoch, left.epoch));
+        int probes = 0;
+        for (JustificationRow row : candidates) {
+            if (probes++ >= JUSTIFICATION_SEED_PROBES) {
+                break;
+            }
+            Sha256Hash expected = boundaryCached(
+                    row.epoch + JUSTIFICATION_INCLUSION_WINDOW_EPOCHS,
+                    tipHash, tipChainlength, slotsPerEpoch, store, boundaries);
+            if (expected == null || !expected.equals(row.freeze)) {
+                continue;
+            }
+            StoredJustification stored = parseJustificationState(row.raw);
+            if (stored == null || stored.freeze == null || !expected.equals(stored.freeze)) {
+                continue;
+            }
+            Set<Long> justified = new HashSet<>();
+            justified.add(0L);
+            for (Long e : stored.justified) {
+                if (e != null && e >= 0 && e <= row.epoch) {
+                    justified.add(e);
+                }
+            }
+            return new JustificationSeed(row.epoch, justified);
+        }
+        return JustificationSeed.EMPTY;
+    }
+
+    private static final class JustificationRow {
+        final long epoch;
+        final Sha256Hash freeze;
+        final byte[] raw;
+
+        JustificationRow(long epoch, Sha256Hash freeze, byte[] raw) {
+            this.epoch = epoch;
+            this.freeze = freeze;
+            this.raw = raw;
+        }
+    }
+
+    private static final class StoredJustification {
+        final Sha256Hash freeze;
+        final Set<Long> justified;
+
+        StoredJustification(Sha256Hash freeze, Set<Long> justified) {
+            this.freeze = freeze;
+            this.justified = justified;
+        }
+    }
+
+    private static StoredJustification parseJustificationState(byte[] raw) {
+        if (raw == null) {
+            return null;
+        }
+        try {
+            String text = new String(raw, StandardCharsets.UTF_8);
+            int comma = text.indexOf(',');
+            String freezeText = comma >= 0 ? text.substring(0, comma) : text;
+            String csv = comma >= 0 ? text.substring(comma + 1) : "";
+            Sha256Hash freeze = freezeText.isEmpty() ? null
+                    : Sha256Hash.wrap(Utils.HEX.decode(freezeText));
+            Set<Long> justified = new HashSet<>();
+            if (!csv.isEmpty()) {
+                for (String token : csv.split(",")) {
+                    try {
+                        justified.add(Long.parseLong(token.trim()));
+                    } catch (NumberFormatException ignore) {
+                        // skip malformed token
+                    }
+                }
+            }
+            return new StoredJustification(freeze, justified);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void persistJustificationState(long epoch, Sha256Hash freeze,
+            Set<Long> justified, BlockStoreInterface store) {
+        if (epoch <= 0 || freeze == null) {
+            return;
+        }
+        java.util.TreeSet<Long> sorted = new java.util.TreeSet<>(justified);
+        StringBuilder csv = new StringBuilder();
+        for (Long e : sorted) {
+            if (e == null || e > epoch) {
+                continue;
+            }
+            if (csv.length() > 0) {
+                csv.append(',');
+            }
+            csv.append(e);
+        }
+        String value = freeze.toString() + "," + csv;
+        try {
+            store.savePosState(JUSTIFICATION_SERVICE,
+                    JUSTIFICATION_STATE_PREFIX + epoch + "_" + freeze,
+                    value.getBytes(StandardCharsets.UTF_8));
+        } catch (UnsupportedOperationException notSupported) {
+            // test / read-only store
+        } catch (Exception e) {
+            // Persisting the seed is an optimization; the walk still derives the
+            // same state. Never turn a write failure into a consensus verdict.
+            log.debug("Could not persist justification state at epoch {}: {}", epoch, e.getMessage());
+        }
+    }
+
+    /**
+     * One walk from the inclusion tip down to the seed boundary collecting the
+     * votes that may still count. A vote is ignored when it was embedded more
+     * than {@link #JUSTIFICATION_INCLUSION_WINDOW_EPOCHS} after its target:
+     * validation rejects such a vote, and ignoring it here makes a historical
+     * bad inclusion harmless instead of forcing every node into a full,
+     * permanently incomplete walk.
+     *
+     * <p>The walk ALWAYS starts at the descendant of the target and the
+     * inclusion tip. The inclusion tip is normally the confirmed reward tip,
+     * which is a strict ancestor of the target when the checkpoint beacon (the
+     * target) is not confirmed yet. Starting at that ancestor used to record it
+     * as {@code boundary(e)} for every epoch above its chainlength and to skip
+     * every vote embedded between it and the target, so the justified set
+     * depended on how far behind this node's confirmed tip was. Both anchors are
+     * on the same reward ancestry; a different branch is deferred, never folded.
+     */
+    private static JustificationScan scanJustificationChain(Sha256Hash tipHash, long tipChainlength,
+            Sha256Hash inclusionTipHash, long lastEpoch, long startEpoch,
+            long slotsPerEpoch, BlockStoreInterface store) {
+        JustificationScan scan = new JustificationScan();
+        Sha256Hash cursor = justificationWalkStart(tipHash, tipChainlength, inclusionTipHash, store);
+        long stopChainlength = startEpoch > 0 ? startEpoch * slotsPerEpoch : 0L;
+        long nextEpoch = lastEpoch;
+        Set<Sha256Hash> visited = new HashSet<>();
+        boolean sawTarget = tipHash == null || tipHash.equals(cursor);
+        while (cursor != null) {
+            if (!visited.add(cursor)) {
+                throw new TransientCheckException(
+                        "justification walk cycle at " + cursor);
+            }
+            Block b;
+            try {
+                b = store.get(cursor);
+            } catch (Exception e) {
+                throw new TransientCheckException("justification walk read failed at " + cursor, e);
+            }
+            if (b == null) {
+                throw new TransientCheckException("justification walk is missing block " + cursor);
+            }
+            if (cursor.equals(tipHash)) {
+                sawTarget = true;
+            }
+            if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                for (long epoch = nextEpoch; epoch >= 1; epoch--) {
+                    scan.boundaries.putIfAbsent(epoch, cursor);
+                }
+                break;
+            }
+            net.bigtai.core.RewardInfo ri;
+            try {
+                ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(b.getTransactions().get(0).getData());
+            } catch (Exception e) {
+                throw new TransientCheckException(
+                        "justification reward header is unreadable at " + cursor, e);
+            }
+            if (ri == null) {
+                throw new TransientCheckException(
+                        "justification reward header is missing at " + cursor);
+            }
+            long cl = ri.getChainlength();
+            for (AttestationData att : embeddedAttestationsOf(b)) {
+                if (att == null) {
+                    continue;
+                }
+                long targetEpoch = att.getTargetEpoch();
+                if (targetEpoch < 0 || targetEpoch > lastEpoch || targetEpoch <= startEpoch) {
+                    continue;
+                }
+                // Use the SAME predicate as block validation. An unknown
+                // embedding position is not a valid vote position, so the vote
+                // is ignored rather than counted at a guessed height.
+                if (!voteEmbeddingWithinInclusionWindow(cl, targetEpoch, slotsPerEpoch)) {
+                    continue;
+                }
+                String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
+                        + ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
+                AttestationData existing = scan.votes.get(key);
+                if (existing == null || att.getSlot() > existing.getSlot()) {
+                    scan.votes.put(key, att);
+                }
+            }
+            if (cl >= 0) {
+                while (nextEpoch >= 1 && nextEpoch * slotsPerEpoch >= cl) {
+                    // Use the chain KEY we walked to (the child's prev-reward
+                    // pointer), matching epochBoundaryHash. A test/relay store
+                    // may key a block differently from getHash(); consensus uses
+                    // the reward-chain hash, never the local row identity.
+                    scan.boundaries.putIfAbsent(nextEpoch, cursor);
+                    nextEpoch--;
+                }
+                if (cl <= stopChainlength) {
+                    // Below the seed boundary: no vote for an epoch after the
+                    // seed can still be embedded here.
+                    break;
+                }
+            }
+            cursor = ri.getPrevRewardHash();
+        }
+        if (!sawTarget) {
+            // The start was validated as on the target's ancestry (at or
+            // below/above it), so failing to reach the target means the reward
+            // links are broken. Defer instead of returning boundaries derived
+            // from a prefix that never included the target.
+            throw new TransientCheckException(
+                    "justification walk did not reach target " + tipHash);
+        }
+        return scan;
+    }
+
+    /**
+     * The block the justification fold must start from: the descendant of
+     * {@code {tipHash, inclusionTipHash}} on the target's reward ancestry.
+     *
+     * <p>If the inclusion tip is at/below the target it contributes nothing the
+     * target does not already cover (and starting there loses votes embedded
+     * above it). If it is above the target it is the intended upper bound for
+     * countable votes. The two must be on one ancestry; anything else is a
+     * missing or competing chain view and is deferred.
+     */
+    private static Sha256Hash justificationWalkStart(Sha256Hash tipHash, long tipChainlength,
+            Sha256Hash inclusionTipHash, BlockStoreInterface store) {
+        if (inclusionTipHash == null || inclusionTipHash.equals(tipHash)) {
+            return tipHash;
+        }
+        // Compare reward heights first: it avoids a full ancestry walk on the
+        // common path (confirmed tip at or above an older checkpoint beacon).
+        long inclusionChainlength;
+        try {
+            inclusionChainlength = store.getRewardChainLength(inclusionTipHash);
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "inclusion tip height is not readable at " + inclusionTipHash, e);
+        }
+        if (inclusionChainlength >= 0 && tipChainlength >= 0
+                && inclusionChainlength != tipChainlength) {
+            if (inclusionChainlength < tipChainlength) {
+                // Inclusion tip is below the target: it must be an ancestor;
+                // the target is the descendant and the only correct start.
+                if (isOnRewardAncestry(inclusionTipHash, tipHash, store)) {
+                    return tipHash;
+                }
+            } else {
+                // Inclusion tip is above the target on the same ancestry.
+                if (isOnRewardAncestry(tipHash, inclusionTipHash, store)) {
+                    return inclusionTipHash;
+                }
+            }
+            throw new TransientCheckException(
+                    "inclusion tip " + inclusionTipHash + " is not on " + tipHash);
+        }
+        // Equal or unknown heights: only the same block can be an ancestor, and
+        // the equality case was handled above.
+        if (isOnRewardAncestry(inclusionTipHash, tipHash, store)) {
+            return tipHash;
+        }
+        if (isOnRewardAncestry(tipHash, inclusionTipHash, store)) {
+            return inclusionTipHash;
+        }
+        throw new TransientCheckException(
+                "inclusion tip " + inclusionTipHash + " is not on " + tipHash);
+    }
+
+    private static long safeMultiply(long left, long right) {
+        try {
+            return Math.multiplyExact(left, right);
+        } catch (ArithmeticException overflow) {
+            return -1L;
+        }
+    }
+
+    /**
+     * Chain-anchored ancestry check that defers on an unreadable store instead
+     * of treating a missing block as "different branch".
+     */
+    private static boolean isOnRewardAncestry(Sha256Hash candidate, Sha256Hash anchor,
+            BlockStoreInterface store) {
+        if (candidate == null || anchor == null) {
+            return false;
+        }
+        if (candidate.equals(anchor)) {
+            return true;
+        }
+        try {
+            return net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(
+                    candidate, anchor, store);
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "justification ancestry check failed for " + candidate, e);
+        }
     }
 
     /**
@@ -3647,7 +4188,7 @@ public class CasperService {
         }
         Set<Long> justified = justifiedOnAncestry(tip.getHash(), tipChainlength,
                 includedAttestationsFrom(tip.getHash(), store, networkParameters.getSlotsPerEpoch()),
-                networkParameters.getSlotsPerEpoch(), store);
+                tip.getHash(), networkParameters.getSlotsPerEpoch(), store);
         long best = 0L;
         for (Long epoch : justified) {
             if (epoch != null && epoch < below && epoch > best) {
@@ -4716,6 +5257,7 @@ public class CasperService {
             long targetChainlength = targetBlock == null ? -1L : chainlengthOfBlock(targetBlock, store);
             Set<Long> ancestryJustified = targetChainlength < 0 ? Set.of(0L)
                     : justifiedOnAncestry(target.blockHash, targetChainlength, included,
+                            currentInclusionTip(store, target.blockHash),
                             networkParameters.getSlotsPerEpoch(), store);
             long sourceEpoch = -1L;
             for (Long justifiedEpoch : ancestryJustified) {
@@ -4785,9 +5327,14 @@ public class CasperService {
                 && countedHash.equals(cp.blockHash);
     }
 
-    private void persistCheckpoint(Checkpoint cp, BlockStoreInterface store) {        String val = cp.blockHash.toString() + "," + cp.justified + "," + cp.finalized;
+    private void persistCheckpoint(Checkpoint cp, BlockStoreInterface store) {
+        String val = cp.blockHash.toString() + "," + cp.justified + "," + cp.finalized;
         if (store != null) {
             try {
+                // M-2: this is an autocommit write after the confirm batch. If
+                // the caller still owns the chain lock and it was lost, refuse
+                // the write instead of letting a stale owner advance finality.
+                net.bigtai.store.BlockStoreService.assertChainLockStillHeldForWrite(store);
                 store.savePosState("casper", "ckpt_" + cp.epoch, val.getBytes(StandardCharsets.UTF_8));
                 if (cp.finalized && cp.blockHash != null) {
                     persistFinalizedSelectionSeed(cp, store);
@@ -5120,7 +5667,7 @@ public class CasperService {
         long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
         Set<Long> justified = targetChainlength < 0 ? Set.of(0L)
                 : new HashSet<>(justifiedOnAncestry(target.blockHash, targetChainlength, included,
-                        slotsPerEpoch, store));
+                        currentInclusionTip(store, target.blockHash), slotsPerEpoch, store));
         // C4 (latest review): the justified set is a pure function of the
         // target's ancestry. The old local-checkpoint top-up made this counter
         // disagree with `isEpochFinalized`/`evaluateLeakEpoch` on a node whose
@@ -5242,7 +5789,8 @@ public class CasperService {
         // must use exactly `justifiedOnAncestry` on the target, or they can
         // disagree about the same chain.
         Set<Long> justified = justifiedOnAncestry(target.blockHash, targetChainlength,
-                includedAttestationsFrom(target.blockHash, store, slotsPerEpoch), slotsPerEpoch, store);
+                includedAttestationsFrom(target.blockHash, store, slotsPerEpoch),
+                target.blockHash, slotsPerEpoch, store);
         if (!justified.contains(sourceEpoch)) {
             return false;
         }

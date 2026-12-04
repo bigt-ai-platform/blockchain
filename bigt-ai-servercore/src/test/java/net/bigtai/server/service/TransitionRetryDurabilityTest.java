@@ -156,11 +156,72 @@ public class TransitionRetryDurabilityTest {
                 "M5: a repeated drain must not duplicate the bond");
     }
 
+    @Test
+    public void aFailedSlashRetryKeepsTheOriginalConfirmingEpoch() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block beacon = beacon(genesis, 64L);
+        Block slash = Block.createBlock(params, beacon, beacon);
+        slash.setBlockType(BlockType.BLOCKTYPE_SLASHING);
+        slash.setHeight(10L);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(StakeService.SLASHING_DATA_CLASS);
+        tx.setData("{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        slash.addTransaction(tx);
+        slash.invalidateTransactionHashes();
+        store.put(slash);
+        store.updateBlockEvaluationChainlength(slash.getHash(), 10L);
+        store.updateBlockEvaluationConfirmed(slash.getHash(), true);
+
+        FailingSlashService failing = new FailingSlashService();
+        setStakeField(failing, "networkParameters", params);
+        setStakeField(failing, "serverConfiguration", null);
+        PosTransitionService.applyConfirmed(failing,
+                List.of(new BlockWrap(slash, BlockEvaluation.buildInitial(slash), params)),
+                7L, params.getSlotsPerEpoch(), -1L, beacon, store);
+
+        RecordingSlashService retry = new RecordingSlashService();
+        setStakeField(retry, "networkParameters", params);
+        setStakeField(retry, "serverConfiguration", null);
+        PosTransitionService.applyConfirmed(retry, List.of(),
+                100L, params.getSlotsPerEpoch(), -1L, null, store);
+
+        assertEquals(7L, retry.confirmingEpoch,
+                "a retry must use the original confirming epoch, not the parent or the new batch");
+    }
+
     /** Fails the transition once, as a broken store/service would. */
     private static final class FailingStakeService extends StakeService {
         @Override
         public void applyStakeBlock(Block block, BlockStoreInterface store) throws Exception {
             throw new IllegalStateException("simulated PoS transition failure");
+        }
+    }
+
+    /** Slash apply fails once; the retry records the confirming epoch it was given. */
+    private static class FailingSlashService extends StakeService {
+        @Override
+        public void applySlashingBlock(Block block, BlockStoreInterface store, long burnPosition) {
+            // no bond fixture needed for this epoch-carry test
+        }
+
+        @Override
+        public void applySlashingConfirmed(Block block, long chainEpoch, BlockStoreInterface store)
+                throws Exception {
+            throw new IllegalStateException("simulated slash confirmation failure");
+        }
+    }
+
+    private static final class RecordingSlashService extends StakeService {
+        long confirmingEpoch = -1L;
+
+        @Override
+        public void applySlashingBlock(Block block, BlockStoreInterface store, long burnPosition) {
+            // no-op
+        }
+
+        @Override
+        public void applySlashingConfirmed(Block block, long chainEpoch, BlockStoreInterface store) {
+            confirmingEpoch = chainEpoch;
         }
     }
 

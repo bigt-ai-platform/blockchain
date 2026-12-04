@@ -634,7 +634,49 @@ public interface BlockStoreInterface {
 
 	LockObject selectLockobject(String lockobjectid) throws BlockStoreException;
 
+	/**
+	 * Read the lock row in the CALLER'S current transaction and hold a row lock
+	 * until that transaction commits/aborts. This is the true commit fence: a
+	 * reaper's compare-and-swap either happens before this read (we see the new
+	 * token and refuse) or blocks until our commit (our write was still under
+	 * the lease). Stores without transactional rows fall back to a plain read;
+	 * tests that do not model transactions keep their old behaviour.
+	 */
+	default LockObject selectLockobjectForUpdate(String lockobjectid) throws BlockStoreException {
+		return selectLockobject(lockobjectid);
+	}
+
 	void deleteLockobject(String lockobjectid) throws BlockStoreException;
+
+	/**
+	 * Delete the lock row only when its token still matches. This is the
+	 * atomic form: a read-then-delete lets an in-flight renewal (or a new
+	 * owner) slip between the two statements and be deleted by a stale
+	 * releaser. Stores that cannot express the comparison fall back to the
+	 * read/delete sequence.
+	 *
+	 * @return true when this call deleted the row
+	 */
+	default boolean deleteLockobject(String lockobjectid, long expectedTime)
+			throws BlockStoreException {
+		LockObject row = selectLockobject(lockobjectid);
+		if (row == null || row.getLocktime() == null
+				|| row.getLocktime().longValue() != expectedTime) {
+			return false;
+		}
+		deleteLockobject(lockobjectid);
+		return true;
+	}
+
+	/**
+	 * True when {@link #deleteLockobject(String, long)} is implemented as one
+	 * atomic conditional delete. Legacy/test proxies that only record method
+	 * names must keep using the read/delete fallback so their call expectations
+	 * stay meaningful.
+	 */
+	default boolean supportsConditionalLockDelete() {
+		return false;
+	}
 
 	void deleteAllLockobject() throws BlockStoreException;
 
@@ -763,6 +805,19 @@ public interface BlockStoreInterface {
 	default List<Sha256Hash> getStakeBondBurns(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
 			throws BlockStoreException {
 		return List.of();
+	}
+
+	/**
+	 * C2 (2026-12-07 review): the chain position at which one branch burned a
+	 * bond, recorded on the {@code stake_bond_burns} row itself. A SLASHING
+	 * container has no {@code txreward} row, so its position cannot be recovered
+	 * with {@code getRewardChainLength(burnedBy)}. Returns {@code -1} when the
+	 * row is absent; callers that need the position must treat that as a
+	 * retryable read, never as "no burn".
+	 */
+	default long getStakeBondBurnPosition(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex,
+			Sha256Hash burnedBy) throws BlockStoreException {
+		return -1L;
 	}
 
 	/** B0/H5: undo a burn (a reorg restored the bond). */

@@ -71,7 +71,7 @@ class ForkChoiceDenominatorDeterminismTest {
     }
 
     @Test
-    void anUnreadableBranchIsUnknownNotALocalCount() throws Exception {
+    void anUnreadableBranchDefersInsteadOfUsingALocalCount() throws Exception {
         NetworkParameters params = TestParams.get();
         Sha256Hash a = Sha256Hash.of("a".getBytes());
         Sha256Hash b = Sha256Hash.of("b".getBytes());
@@ -81,8 +81,10 @@ class ForkChoiceDenominatorDeterminismTest {
         BlockStoreService service = new BlockStoreService();
         set(service, "networkParameters", params);
 
-        assertEquals(-1L, service.forkChoiceDenominator(store, a, b),
-                "an unreadable branch must not fall back to the local table");
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> service.forkChoiceDenominator(store, a, b),
+                "an unreadable branch must defer, not fall back to the local table");
     }
 
     private static StakeRecord record(String seed, long amount) {

@@ -93,6 +93,14 @@ public class VoteDirectionReconcileTest extends AbstractIntegrationTest {
         }
         store.put(b);
         store.insertReward(b.getHash(), prevRewardHash, chainlength);
+        // K3/C4: the canonical reward chain holds at most ONE confirmed row per
+        // chainlength. This fixture builds parallel branches, so stand the
+        // previous sibling down first, exactly as the reorg unwind does.
+        net.bigtai.core.TXReward existing = store.getRewardConfirmedAtHeight(chainlength);
+        if (existing != null && existing.getBlockHash() != null
+                && !existing.getBlockHash().equals(b.getHash())) {
+            store.updateRewardConfirmed(existing.getBlockHash(), false);
+        }
         store.updateRewardConfirmed(b.getHash(), true);
         return b;
     }

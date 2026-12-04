@@ -692,10 +692,11 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         exit.setBlockType(BlockType.BLOCKTYPE_EXIT);
         exit.setHeight(parent.getHeight() + 1);
         byte[] pub = validator.getPubKey();
-        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(pub.length + 8);
-        buf.put(pub);
-        buf.putLong(nonce);
-        byte[] signature = validator.sign(Sha256Hash.of(buf.array())).serialize();
+        // The EXIT message is domain- and chain-bound (StakeService.buildExitMessage).
+        // A bare pubkey+nonce digest is the pre-binding form and no longer verifies.
+        byte[] signature = validator
+                .sign(Sha256Hash.of(StakeService.buildExitMessage(pub, nonce, networkParameters)))
+                .serialize();
         java.util.Map<String, Object> data = new java.util.HashMap<>();
         data.put("pubkey", net.bigtai.core.Utils.HEX.encode(pub));
         data.put("signature", net.bigtai.core.Utils.HEX.encode(signature));
@@ -1191,7 +1192,9 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     /**
      * Position regression: STAKE/SLASHING/EXIT blocks carry no RewardInfo, so
      * the state-transition epoch must be read from the PARENT's reward
-     * chainlength. Parsing the block's OWN tx 0 yields -1 for every such block.
+     * chainlength. The F3 fix made {@code evaluationChainlength} do exactly
+     * that for every non-beacon type; this test pins the corrected answer (the
+     * old beacon-only expression returned -1 for these containers).
      */
     @Test
     public void stateTransitionUsesTheParentPositionOfANonBeaconBlock() throws Exception {
@@ -1202,8 +1205,8 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
 
         long parentChainlength = store.getRewardChainLength(parent.getHash());
         assertTrue(parentChainlength > 0, "precondition: the parent beacon has a reward chainlength");
-        assertEquals(-1L, StakeService.evaluationChainlength(stake, store),
-                "the beacon-only expression cannot position a STAKE block (the original defect)");
+        assertEquals(parentChainlength, StakeService.evaluationChainlength(stake, store),
+                "a non-beacon block is positioned by its parent beacon");
         assertEquals(parentChainlength, StakeService.chainPositionOf(stake, store),
                 "the gate position is the parent beacon's reward chainlength");
 

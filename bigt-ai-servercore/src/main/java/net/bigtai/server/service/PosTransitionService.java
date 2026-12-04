@@ -48,7 +48,15 @@ public final class PosTransitionService {
      * would have: chainlength, chain epoch, block hash and confirming beacon.
      */
     static final String PENDING_PREFIX = "p_";
-    private static final int PENDING_PAYLOAD_BYTES = 8 + 8 + 32 + 32;
+    /**
+     * P3 (2026-12-08 review): a retry must reproduce BOTH epochs of the
+     * original batch — the transition/deferral epoch and the CONFIRMING
+     * beacon's chain epoch — plus whether the row was a churn deferral. The
+     * old payload kept only one epoch, so a failed slash/exit retried with the
+     * container's parent epoch and changed its withdrawable epoch.
+     */
+    private static final int PENDING_PAYLOAD_BYTES = 8 + 8 + 8 + 32 + 32 + 1;
+    private static final int LEGACY_PENDING_PAYLOAD_BYTES = 8 + 8 + 32 + 32;
 
     private PosTransitionService() {
     }
@@ -105,6 +113,8 @@ public final class PosTransitionService {
             // pos_state, so it runs at most once.
             try {
                 stakeService.ensureBondSetSeeded(store);
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
             } catch (Exception e) {
                 log.warn("Bond-set seeding failed (will retry): {}", e.getMessage());
             }
@@ -239,6 +249,10 @@ public final class PosTransitionService {
                 }
                 store.deletePosState(SERVICE, key);
                 net.bigtai.server.service.base.ConsensusFixMetrics.notePosTransitionReverted();
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                // H-4 (2026-12-08 review): a retryable store failure must abort
+                // the unwind, not commit a half-reverted slash/stake state.
+                throw e;
             } catch (Exception e) {
                 // Keep the marker: the next unwind retries the revert rather than
                 // leaving state applied on a branch that is already gone.
@@ -292,6 +306,8 @@ public final class PosTransitionService {
             // therefore still record the same per-epoch release sets
             // (second-review K2 residual).
             stakeService.processWithdrawalsThrough(epoch, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
             // Idempotent: re-executed by the next confirm batch.
             log.warn("Withdrawal processing failed at chain epoch {}: {}", epoch, e.getMessage());
@@ -357,7 +373,7 @@ public final class PosTransitionService {
                 if (block.getBlockType() == BlockType.BLOCKTYPE_STAKE
                         || block.getBlockType() == BlockType.BLOCKTYPE_SLASHING
                         || block.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
-                    ops.add(new PosOperation(chainlength, block, -1L));
+                    ops.add(new PosOperation(chainlength, block, -1L, -1L, chainEpoch, null));
                 }
             }
         }
@@ -381,6 +397,8 @@ public final class PosTransitionService {
             if (op.leakEpoch >= 0) {
                 try {
                     casperService.applyInactivityLeak(op.leakEpoch, op.block, store);
+                } catch (net.bigtai.server.data.TransientCheckException e) {
+                    throw e;
                 } catch (Exception e) {
                     // Idempotent: the next confirm batch retries the same epoch.
                     log.warn("Skipping confirm-time inactivity leak for epoch {}: {}",
@@ -389,11 +407,14 @@ public final class PosTransitionService {
                 continue;
             }
             long transitionEpoch = op.chainEpoch >= 0 ? op.chainEpoch : chainEpoch;
+            long confirmingEpoch = op.confirmingChainEpoch >= 0 ? op.confirmingChainEpoch : chainEpoch;
             Block transitionBeacon = op.confirmingBeacon != null ? op.confirmingBeacon : confirmingBeacon;
-            // F9: a stored epoch means this is a churn/retry deferral, so the
-            // activation override must run from the later epoch.
-            applyTransition(stakeService, op.block, transitionEpoch, slotsPerEpoch, transitionBeacon,
-                    op.chainEpoch >= 0, store);
+            // F9: a stored epoch means this is a churn deferral, so the
+            // activation override must run from the later epoch. A failure
+            // retry keeps -1 and re-derives the original epoch, while still
+            // carrying the original CONFIRMING epoch separately.
+            applyTransition(stakeService, op.block, transitionEpoch, confirmingEpoch, slotsPerEpoch,
+                    transitionBeacon, op.deferred(), store);
         }
     }
 
@@ -409,22 +430,37 @@ public final class PosTransitionService {
         try {
             pending = store.getPosStateByServicePrefix(SERVICE, PENDING_PREFIX);
         } catch (Exception e) {
-            log.warn("Could not read pending PoS transitions: {}", e.getMessage());
-            return;
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "pending PoS transitions are not readable", e);
         }
         for (Map.Entry<String, byte[]> entry : pending.entrySet()) {
             byte[] payload = entry.getValue();
-            if (payload == null || payload.length != PENDING_PAYLOAD_BYTES) {
+            boolean legacy = payload != null && payload.length == LEGACY_PENDING_PAYLOAD_BYTES;
+            if (payload == null || (!legacy && payload.length != PENDING_PAYLOAD_BYTES)) {
                 log.warn("Ignoring malformed pending PoS transition {}", entry.getKey());
                 continue;
             }
             java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(payload);
             long chainlength = buffer.getLong();
             long transitionEpoch = buffer.getLong();
+            long confirmingEpoch;
+            boolean deferred;
+            if (legacy) {
+                // Old rows kept a single epoch and always replayed it as a
+                // deferral. Fresh genesis means these are test/migration only.
+                confirmingEpoch = transitionEpoch;
+                deferred = transitionEpoch >= 0;
+            } else {
+                confirmingEpoch = buffer.getLong();
+                deferred = false; // read after the hashes; the flag is the last byte
+            }
             byte[] blockBytes = new byte[32];
             buffer.get(blockBytes);
             byte[] beaconBytes = new byte[32];
             buffer.get(beaconBytes);
+            if (!legacy) {
+                deferred = buffer.get() != 0;
+            }
             Block block;
             Block beacon = null;
             try {
@@ -461,7 +497,8 @@ public final class PosTransitionService {
                 }
                 continue;
             }
-            ops.add(new PosOperation(chainlength, block, -1L, transitionEpoch, beacon));
+            ops.add(new PosOperation(chainlength, block, -1L,
+                    deferred ? transitionEpoch : -1L, confirmingEpoch, beacon));
         }
     }
 
@@ -476,10 +513,18 @@ public final class PosTransitionService {
             byte[] wanted = beaconHash.getBytes();
             for (Map.Entry<String, byte[]> entry : pending.entrySet()) {
                 byte[] payload = entry.getValue();
-                if (payload == null || payload.length != PENDING_PAYLOAD_BYTES) {
+                if (payload == null) {
                     continue;
                 }
-                byte[] stored = java.util.Arrays.copyOfRange(payload, 48, 80);
+                int beaconOffset;
+                if (payload.length == PENDING_PAYLOAD_BYTES) {
+                    beaconOffset = 56;
+                } else if (payload.length == LEGACY_PENDING_PAYLOAD_BYTES) {
+                    beaconOffset = 48;
+                } else {
+                    continue;
+                }
+                byte[] stored = java.util.Arrays.copyOfRange(payload, beaconOffset, beaconOffset + 32);
                 if (!isAllZero(stored) && java.util.Arrays.equals(stored, wanted)) {
                     store.deletePosState(SERVICE, entry.getKey());
                 }
@@ -501,9 +546,17 @@ public final class PosTransitionService {
         return true;
     }
 
-    /** M5: persists the chain facts a failed transition needs for its retry. */
-    private static void recordPendingTransition(Block block, long chainEpoch, Block confirmingBeacon,
-            BlockStoreInterface store) {
+    /**
+     * M5/P3: persists the chain facts a failed transition needs for its retry.
+     *
+     * @param deferredEpoch the churn-deferral epoch, or {@code -1} for a
+     *                      failure retry that must re-derive the block's own
+     *                      epoch exactly as a clean apply would
+     * @param confirmingChainEpoch the original CONFIRMING beacon's chain
+     *                      epoch (used by slash/exit withdrawable state)
+     */
+    private static void recordPendingTransition(Block block, long deferredEpoch,
+            long confirmingChainEpoch, Block confirmingBeacon, BlockStoreInterface store) {
         if (block == null || confirmingBeacon == null) {
             // H-f: never record a zero beacon. Without a branch identity the
             // drain path cannot tell whether the retry belongs to this chain.
@@ -514,15 +567,20 @@ public final class PosTransitionService {
         String key = PENDING_PREFIX + Utils.HEX.encode(block.getHash().getBytes());
         byte[] payload = java.nio.ByteBuffer.allocate(PENDING_PAYLOAD_BYTES)
                 .putLong(chainlengthOf(block, store))
-                .putLong(chainEpoch)
+                .putLong(deferredEpoch)
+                .putLong(confirmingChainEpoch)
                 .put(block.getHash().getBytes())
-                .put(confirmingBeacon != null ? confirmingBeacon.getHash().getBytes() : new byte[32])
+                .put(confirmingBeacon.getHash().getBytes())
+                .put((byte) (deferredEpoch >= 0 ? 1 : 0))
                 .array();
         try {
             store.savePosState(SERVICE, key, payload);
         } catch (Exception e) {
-            log.warn("Could not record durable retry for PoS transition {}: {}",
-                    block.getHashAsString(), e.getMessage());
+            // H-4: if the retry marker cannot be written, the confirmation must
+            // abort rather than commit a partially-applied transition.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "could not record durable retry for PoS transition "
+                            + block.getHashAsString(), e);
         }
     }
 
@@ -648,8 +706,13 @@ public final class PosTransitionService {
                 }
                 seen.add(identity);
             }
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return 0L;
+            // K6: an unreadable churn ledger is missing chain state, not "no
+            // churn was used". Returning 0 applied transitions past the cap.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "churn usage is not derivable", e);
         }
         return seen.size();
     }
@@ -665,29 +728,44 @@ public final class PosTransitionService {
                     epoch, block.getPrevBlockHash());
             active = set == null ? 0L : set.size();
         } catch (Exception e) {
-            return -1L;
+            // K6: a failed active-set read is not "no churn used".
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "active set for churn is not derivable", e);
         }
         return churnUsedByOthers(block, epoch, slotsPerEpoch, store) - churnCap(active);
     }
 
     private static void applyTransition(StakeService stakeService, Block block, long chainEpoch,
-            long slotsPerEpoch, Block confirmingBeacon, boolean deferred, BlockStoreInterface store) {
+            long confirmingChainEpoch, long slotsPerEpoch, Block confirmingBeacon, boolean deferred,
+            BlockStoreInterface store) {
         if (!appliesAt(block)) {
             return;
         }
         String key = key(block);
+        // K6: derive the block's own epoch OUTSIDE the retry sink. A store
+        // failure here must retry the confirmation, never be recorded as a
+        // churn deferral at a different epoch.
+        long applyEpoch;
+        try {
+            applyEpoch = deferred ? chainEpoch : epochOf(block, store, slotsPerEpoch);
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "transition epoch is not derivable for " + block.getHashAsString(), e);
+        }
+        // P3: slash/exit withdrawable state always uses the ORIGINAL confirming
+        // beacon's epoch, both on a clean apply and on a failure retry.
+        long confirmationEpoch = confirmingChainEpoch >= 0 ? confirmingChainEpoch : applyEpoch;
         try {
             if (store.getPosState(SERVICE, key) != null) {
                 return; // already applied — idempotent per block hash
             }
             boolean joinOrLeave = block.getBlockType() == BlockType.BLOCKTYPE_STAKE
                     || block.getBlockType() == BlockType.BLOCKTYPE_EXIT;
-            long applyEpoch = deferred ? chainEpoch : epochOf(block, store, slotsPerEpoch);
             if (joinOrLeave && churnCapReachedUsed(block, applyEpoch, slotsPerEpoch, store) >= 0) {
                 // F9: the epoch's join/leave slots are taken. Queue this block for
                 // the next epoch; its activation/withdrawable epoch is derived
                 // from the LATER apply epoch, so deferral is real.
-                recordPendingTransition(block, applyEpoch + 1, confirmingBeacon, store);
+                recordPendingTransition(block, applyEpoch + 1, confirmationEpoch, confirmingBeacon, store);
                 log.info("Churn cap reached at epoch {}; deferring {} to epoch {}",
                         applyEpoch, block.getHashAsString(), applyEpoch + 1);
                 return;
@@ -704,15 +782,26 @@ public final class PosTransitionService {
                     // every confirmed STAKE block, independent of this gate.
                     break;
                 case BLOCKTYPE_SLASHING:
-                    stakeService.applySlashingBlock(block, store);
-                    stakeService.applySlashingConfirmed(block, chainEpoch, store);
+                    // C2 (latest review): a slash burns at the position of the
+                    // beacon that CONFIRMS it, never at the container's parent
+                    // position. A late confirmation must not lower an earlier
+                    // epoch's weight.
+                    long confirmationPosition = confirmingBeacon != null
+                            ? chainlengthOf(confirmingBeacon, store) : -1L;
+                    if (confirmingBeacon != null && confirmationPosition < 0) {
+                        throw new net.bigtai.server.data.TransientCheckException(
+                                "confirming beacon position is not derivable for "
+                                        + confirmingBeacon.getHashAsString());
+                    }
+                    stakeService.applySlashingBlock(block, store, confirmationPosition);
+                    stakeService.applySlashingConfirmed(block, confirmationEpoch, store);
                     if (confirmingBeacon != null) {
                         stakeService.recordSlashConfirmation(block, confirmingBeacon, store);
                     }
                     break;
                 case BLOCKTYPE_EXIT:
                     stakeService.applyExitBlock(block, store);
-                    stakeService.applyExitConfirmed(block, chainEpoch, store);
+                    stakeService.applyExitConfirmed(block, confirmationEpoch, store);
                     if (confirmingBeacon != null) {
                         StakeService.recordExitConfirmation(block, confirmingBeacon, store);
                     }
@@ -733,13 +822,23 @@ public final class PosTransitionService {
             // failed attempt (re-delivery, takeover or restart) is obsolete.
             clearPendingTransition(block, store);
             net.bigtai.server.service.base.ConsensusFixMetrics.notePosTransitionApplied();
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            // K6: a store failure must retry the whole confirmation at the
+            // SAME epoch facts; recording a deferral here changed the epoch.
+            throw e;
+        } catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
+            // P3: a missing dependency inside a transition is chain state not
+            // yet present, not a verdict. Retry the whole confirmation.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "transition dependency is not available for " + block.getHashAsString(), e);
         } catch (Exception e) {
             // M5: a failed transition must survive this batch. The next confirm
             // batch — on this process or after a restart — drains the durable
             // marker and retries the same chain facts. One inapplicable block
             // must not abort the whole confirmation; a genuinely broken store
             // still fails at the enclosing commit.
-            recordPendingTransition(block, chainEpoch, confirmingBeacon, store);
+            recordPendingTransition(block, deferred ? applyEpoch : -1L, confirmationEpoch,
+                    confirmingBeacon, store);
             log.warn("Skipping confirm-time PoS transition for {} (recorded for retry): {}",
                     block.getHashAsString(), e.getMessage());
         }
@@ -750,21 +849,29 @@ public final class PosTransitionService {
         final long chainlength;
         final Block block;
         final long leakEpoch; // >= 0 for a leak, -1 for a transition
-        /** Stored chain epoch for a durable retry; -1 means use the batch's. */
+        /** Stored churn/deferral epoch for a durable retry; -1 means none. */
         final long chainEpoch;
+        /** The CONFIRMING beacon's chain epoch for slashing/exit. */
+        final long confirmingChainEpoch;
         /** Stored confirming beacon for a durable retry; null means the batch's. */
         final Block confirmingBeacon;
 
         PosOperation(long chainlength, Block block, long leakEpoch) {
-            this(chainlength, block, leakEpoch, -1L, null);
+            this(chainlength, block, leakEpoch, -1L, -1L, null);
         }
 
-        PosOperation(long chainlength, Block block, long leakEpoch, long chainEpoch, Block confirmingBeacon) {
+        PosOperation(long chainlength, Block block, long leakEpoch, long chainEpoch,
+                long confirmingChainEpoch, Block confirmingBeacon) {
             this.chainlength = chainlength;
             this.block = block;
             this.leakEpoch = leakEpoch;
             this.chainEpoch = chainEpoch;
+            this.confirmingChainEpoch = confirmingChainEpoch;
             this.confirmingBeacon = confirmingBeacon;
+        }
+
+        boolean deferred() {
+            return chainEpoch >= 0;
         }
     }
 

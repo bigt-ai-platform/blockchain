@@ -174,6 +174,12 @@ public class BlockStoreService {
 			}
 			action.run();
 			if (ownBatch) {
+				// C3: the commit is the point of no return. Refuse it when the
+				// lease heartbeat has lost the chain lock, so a stale owner
+				// cannot keep writing after another driver took over. The row
+				// is locked FOR UPDATE in THIS transaction, so a reaper cannot
+				// slip between the check and the commit.
+				assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
 				store.commitDatabaseBatchWrite();
 				ownBatch = false;
 			}
@@ -284,7 +290,7 @@ public class BlockStoreService {
 	}
 
 	/** Gated entry used by {@link #updateChainConnected}; honors the interval. */
-	private void maybeReconcileParallelBranches(BlockStoreInterface store) {
+	private void maybeReconcileParallelBranches(BlockStoreInterface store) throws BlockStoreException {
 		if (reconcileMinIntervalMs <= 0) {
 			return;
 		}
@@ -518,8 +524,27 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 	/** Persisted lock row that serialises every chain-driver pass. */
 	public static final String CHAIN_LOCK_ID = "chain";
-	/** A chain lock older than this is stale and may be replaced. */
-	public static final long CHAIN_LOCK_TIME_MS = 6 * 60 * 60 * 1000L;
+
+	/**
+	 * K2 (2026-12-07 review): the lease is short and renewed by a heartbeat.
+	 *
+	 * <p>The previous 6-hour lease was a crash-recovery dead end: a row left by
+	 * a kill -9 / OOM / docker stop kept every chain pass skipped for up to six
+	 * hours, and when the whole mesh restarted at once the chain stalled. The
+	 * row now expires 60 s after its owner stops renewing it. A live owner
+	 * renews it every 15 s from a dedicated connection, so a long initial sync
+	 * is still protected. A restarted node re-acquires within one lease.
+	 */
+	public static final long CHAIN_LOCK_LEASE_MS = 60_000L;
+
+	/**
+	 * Backwards-compatible name for the lease. Kept because external callers
+	 * and tests refer to it; it no longer means "six hours".
+	 */
+	public static final long CHAIN_LOCK_TIME_MS = CHAIN_LOCK_LEASE_MS;
+
+	/** How often a held lease is renewed. Must be well below the lease. */
+	static final long CHAIN_LOCK_RENEW_MS = 15_000L;
 
 	/**
 	 * Chain locks held by THIS thread. The persisted row is not reentrant, but
@@ -527,22 +552,125 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 * {@link #updateChain()} (which takes it again) inside; without this the
 	 * nested pass would silently skip and the cold node would never connect.
 	 *
-	 * <p>Each entry also carries the OWNER TOKEN written to the row (the lease
-	 * timestamp). Release only deletes a row whose token still matches, so an
-	 * operation whose lease was reaped and replaced by another owner can never
-	 * delete the new owner's lock.
+	 * <p>Each entry carries the lease object whose token is renewed in place by
+	 * the heartbeat. Release reads the CURRENT token, so a renewal never makes
+	 * the owner's own release a no-op.
 	 */
 	private static final ThreadLocal<java.util.Map<String, HeldChainLock>> HELD_CHAIN_LOCKS =
 			ThreadLocal.withInitial(java.util.HashMap::new);
 
+	/** Supplies a store on its own connection for the lease heartbeat. */
+	@FunctionalInterface
+	public interface HeartbeatStoreSupplier {
+		BlockStoreInterface get() throws Exception;
+	}
+
+	/** One persisted lease held by this JVM. Token changes on every renewal. */
+	private static final class ChainLease {
+		final String lockId;
+		volatile long token;
+		volatile boolean lost;
+		/** M-1: set under the monitor before release; a late heartbeat must stop. */
+		volatile boolean released;
+		/** Null for test/static callers: lease expires instead of heartbeating. */
+		final HeartbeatStoreSupplier heartbeatStore;
+
+		ChainLease(String lockId, long token, HeartbeatStoreSupplier heartbeatStore) {
+			this.lockId = lockId;
+			this.token = token;
+			this.heartbeatStore = heartbeatStore;
+		}
+	}
+
+	/** Every lease this JVM must keep alive, renewed by one daemon thread. */
+	private static final java.util.Set<ChainLease> ACTIVE_LEASES =
+			java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+	private static final java.util.concurrent.ScheduledExecutorService LEASE_HEARTBEAT =
+			java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+				Thread t = new Thread(r, "chain-lock-heartbeat");
+				t.setDaemon(true);
+				return t;
+			});
+
+	static {
+		LEASE_HEARTBEAT.scheduleWithFixedDelay(BlockStoreService::renewActiveLeases,
+				CHAIN_LOCK_RENEW_MS, CHAIN_LOCK_RENEW_MS, TimeUnit.MILLISECONDS);
+	}
+
+	/**
+	 * Renew every lease that has a heartbeat supplier. A renewal that loses the
+	 * compare-and-swap means another owner reaped the lease: mark it lost so the
+	 * stale owner's release cannot delete the new owner's row. A transient store
+	 * error is NOT a lost lease; the next tick retries.
+	 */
+	private static void renewActiveLeases() {
+		for (ChainLease lease : ACTIVE_LEASES) {
+			if (lease.lost || lease.released || lease.heartbeatStore == null) {
+				continue;
+			}
+			BlockStoreInterface store = null;
+			try {
+				store = lease.heartbeatStore.get();
+				long now = System.currentTimeMillis();
+				boolean renewedOk = true;
+				boolean skip = false;
+				// Serialize the token update with the commit fence and with
+				// release, so a renewal can never race a release's token read.
+				synchronized (lease) {
+					if (lease.released || lease.lost) {
+						skip = true;
+					} else {
+						long expected = lease.token;
+						long renewed = now;
+						if (renewed <= expected) {
+							renewed = expected + 1;
+						}
+						renewedOk = store.updateLockobject(lease.lockId, expected, renewed);
+						if (renewedOk) {
+							lease.token = renewed;
+						} else {
+							lease.lost = true;
+						}
+					}
+				}
+				if (skip) {
+					ACTIVE_LEASES.remove(lease);
+					continue;
+				}
+				if (!renewedOk) {
+					ACTIVE_LEASES.remove(lease);
+					log.warn("chain lock '{}' was reaped by another owner; this process no longer holds it",
+							lease.lockId);
+				}
+			} catch (Throwable e) {
+				// M-4: never let one thrown Error kill the scheduled heartbeat
+				// forever. A transient DB failure keeps the lease for the next tick.
+				log.debug("chain lock heartbeat failed for '{}': {}", lease.lockId, e.getMessage());
+			} finally {
+				if (store != null) {
+					try {
+						store.close();
+					} catch (Throwable ignored) {
+						// best effort
+					}
+				}
+			}
+		}
+	}
+
 
 	private static final class HeldChainLock {
-		long token;
+		final ChainLease lease;
 		int depth;
 
-		HeldChainLock(long token) {
-			this.token = token;
+		HeldChainLock(ChainLease lease) {
+			this.lease = lease;
 			this.depth = 1;
+		}
+
+		long token() {
+			return lease.token;
 		}
 	}
 
@@ -554,18 +682,27 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 */
 	static long acquireChainLockToken(BlockStoreInterface store, String lockId, long lockTimeMs)
 			throws BlockStoreException {
+		return acquireChainLockToken(store, lockId, lockTimeMs, null);
+	}
+
+	/**
+	 * Acquire with a heartbeat supplier. {@code heartbeatStore} (when non-null)
+	 * opens the connection used to renew the lease while the action runs.
+	 */
+	static long acquireChainLockToken(BlockStoreInterface store, String lockId, long lockTimeMs,
+			HeartbeatStoreSupplier heartbeatStore) throws BlockStoreException {
 		java.util.Map<String, HeldChainLock> held = HELD_CHAIN_LOCKS.get();
 		HeldChainLock current = held.get(lockId);
 		if (current != null) {
 			current.depth++;
-			return current.token;
+			return current.token();
 		}
 		LockObject lock = store.selectLockobject(lockId);
 		long now = System.currentTimeMillis();
 		if (lock == null) {
 			try {
 				store.insertLockobject(new LockObject(lockId, now));
-				held.put(lockId, new HeldChainLock(now));
+				held.put(lockId, registerLease(lockId, now, heartbeatStore));
 				return now;
 			} catch (Exception e) {
 				// Another driver inserted it first — that driver owns it.
@@ -594,7 +731,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					if (!store.updateLockobject(lockId, stored.longValue(), token)) {
 						return -1L; // another driver took over first
 					}
-					held.put(lockId, new HeldChainLock(token));
+					held.put(lockId, registerLease(lockId, token, heartbeatStore));
 					return token;
 				} catch (UnsupportedOperationException unsupported) {
 					// Non-CAS store (test fake): fall through to the legacy path.
@@ -602,19 +739,30 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			}
 			store.deleteLockobject(lockId);
 			store.insertLockobject(new LockObject(lockId, token));
-			held.put(lockId, new HeldChainLock(token));
+			held.put(lockId, registerLease(lockId, token, heartbeatStore));
 			return token;
 		}
 		return -1L;
 	}
 
+	private static HeldChainLock registerLease(String lockId, long token,
+			HeartbeatStoreSupplier heartbeatStore) {
+		ChainLease lease = new ChainLease(lockId, token, heartbeatStore);
+		if (heartbeatStore != null) {
+			ACTIVE_LEASES.add(lease);
+		}
+		return new HeldChainLock(lease);
+	}
+
 	/**
-	 * R4 (2026-12-04 review): renews the lease this thread holds. A long
-	 * initial sync (hours) runs inside one lock acquisition; without renewal
-	 * the row ages past {@link #CHAIN_LOCK_TIME_MS} and a second driver takes
-	 * it while the first is still connecting. Returns false when the lease was
-	 * lost (this caller must stop).
+	 * Turns a stale lease into a fresh one without a driver change. Used by
+	 * callers that only need the "is it free?" answer.
 	 */
+	static void stopLeaseHeartbeat(HeldChainLock heldLock) {
+		if (heldLock != null && heldLock.lease != null) {
+			ACTIVE_LEASES.remove(heldLock.lease);
+		}
+	}
 
 	/** Boolean form for callers that only need to know whether they now own it. */
 	static boolean acquireChainLock(BlockStoreInterface store, String lockId, long lockTimeMs)
@@ -633,29 +781,67 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		if (current == null) {
 			return false; // this operation does not own the lock
 		}
-		// R4: the persisted token advances on renewal, so the DB compare must
-		// use the CURRENT held token, not the value captured at acquisition.
-		long ownedToken = current.token;
 		if (current.depth > 1) {
 			current.depth--;
 			return true;
 		}
 		held.remove(lockId);
+		ChainLease lease = current.lease;
 		if (store == null) {
+			lease.released = true;
+			ACTIVE_LEASES.remove(lease);
 			return true;
 		}
-		try {
-			LockObject row = store.selectLockobject(lockId);
-			if (row != null && row.getLocktime() != null && row.getLocktime().longValue() == ownedToken) {
-				store.deleteLockobject(lockId);
-			} else if (row != null) {
-				// Our lease was reaped and another owner wrote a new one. Leave
-				// it alone; deleting it would release a lock we no longer own.
-				log.warn("chain lock '{}' was re-acquired by another owner; this release is a no-op",
-						lockId);
+		// M-1: perform the whole release under the lease monitor and mark it
+		// released first. A heartbeat that was already selected by the scheduler
+		// re-checks the flag inside the same monitor and cannot renew a token we
+		// have decided to release.
+		synchronized (lease) {
+			lease.released = true;
+			ACTIVE_LEASES.remove(lease);
+			if (lease.lost) {
+				// Another owner reaped and replaced the row; never delete it.
+				log.warn("chain lock '{}' was lost to another owner; this release is a no-op", lockId);
+				return true;
 			}
-		} catch (Exception e) {
-			log.warn("chain lock release failed: {}", e.getMessage());
+			long ownedToken = lease.token;
+			try {
+				// Delete atomically only when the row still holds OUR token. A
+				// read followed by an unconditional delete could remove a new
+				// owner's row after an in-flight renewal. Test proxies that do not
+				// implement the capability keep the read/delete path.
+				boolean conditional = false;
+				try {
+					conditional = store.supportsConditionalLockDelete();
+				} catch (UnsupportedOperationException notSupported) {
+					// legacy/test store
+				}
+				if (conditional && store.deleteLockobject(lockId, ownedToken)) {
+					return true;
+				}
+				LockObject row = store.selectLockobject(lockId);
+				if (row != null && row.getLocktime() != null
+						&& row.getLocktime().longValue() == ownedToken) {
+					store.deleteLockobject(lockId);
+					return true;
+				}
+				if (row != null) {
+					// Our lease was reaped and another owner wrote a new one. Leave
+					// it alone; deleting it would release a lock we no longer own.
+					log.warn("chain lock '{}' was re-acquired by another owner; this release is a no-op",
+							lockId);
+				}
+			} catch (Exception e) {
+				log.warn("chain lock release failed: {}", e.getMessage());
+				// K2: a failed delete must not strand the row until the lease
+				// expires. Expire it in place (CAS on our own token) so the next
+				// pass reaps it immediately instead of waiting a whole lease.
+				try {
+					store.updateLockobject(lockId, ownedToken, 0L);
+				} catch (Exception ignored) {
+					// The lease is short; the next owner will still recover it.
+				}
+			}
 		}
 		return true;
 	}
@@ -664,7 +850,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	static void releaseChainLock(BlockStoreInterface store, String lockId) {
 		HeldChainLock current = HELD_CHAIN_LOCKS.get().get(lockId);
 		if (current != null) {
-			releaseChainLock(store, lockId, current.token);
+			releaseChainLock(store, lockId, current.token());
 		}
 	}
 
@@ -680,8 +866,24 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 */
 	public static void runWithChainLock(BlockStoreInterface store, String lockId, long lockTimeMs,
 			BlockStoreAction action) throws BlockStoreException {
-		long token = acquireChainLockToken(store, lockId, lockTimeMs);
+		runWithChainLock(store, lockId, lockTimeMs, null, action);
+	}
+
+	/**
+	 * Same as {@link #runWithChainLock(BlockStoreInterface, String, long,
+	 * BlockStoreAction)} but keeps the short lease alive through
+	 * {@code heartbeatStore}. Production callers pass a supplier that opens a
+	 * dedicated pooled connection; tests and short static passes pass null.
+	 */
+	public static void runWithChainLock(BlockStoreInterface store, String lockId, long lockTimeMs,
+			HeartbeatStoreSupplier heartbeatStore, BlockStoreAction action) throws BlockStoreException {
+		long token = heartbeatStore == null
+				? acquireChainLockToken(store, lockId, lockTimeMs)
+				: acquireChainLockToken(store, lockId, lockTimeMs, heartbeatStore);
 		if (token < 0) {
+			// K2: never skip silently. A held lock is normal contention, but an
+			// operator must be able to see that a pass did nothing.
+			log.info("chain pass skipped: lock '{}' is held by another owner", lockId);
 			return;
 		}
 		try {
@@ -697,12 +899,171 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		}
 	}
 
+	/**
+	 * Heartbeat supplier for production passes. Returns null when the service is
+	 * used without a {@link StoreService} (unit tests); the short lease then
+	 * simply expires instead of being renewed.
+	 */
+	private HeartbeatStoreSupplier chainLockHeartbeat() {
+		return chainLockHeartbeat(storeService);
+	}
+
+	/**
+	 * M-3: the shared heartbeat supplier. Every chain-lock holder (driver,
+	 * sync, anchor watcher) must draw from the dedicated consensus pool, not the
+	 * submit/API pool, which can be exhausted under load and has a 30 s acquire
+	 * timeout longer than the lease.
+	 */
+	public static HeartbeatStoreSupplier chainLockHeartbeat(
+			net.bigtai.server.service.StoreService storeService) {
+		if (storeService == null) {
+			return null;
+		}
+		return () -> {
+			net.bigtai.server.service.StoreService.enterPosContext();
+			try {
+				return storeService.getStore();
+			} finally {
+				net.bigtai.server.service.StoreService.exitPosContext();
+			}
+		};
+	}
+
+	/** Thrown when a pass discovers that its chain-lock lease was reaped. */
+	public static final class ChainLockLostException extends BlockStoreException {
+		private static final long serialVersionUID = 1L;
+
+		public ChainLockLostException(String message) {
+			super(message);
+		}
+	}
+
+	/**
+	 * C3 fencing inside the committing transaction: the lock row is read
+	 * {@code FOR UPDATE}, so the reaper's compare-and-swap either happened
+	 * before this read (the token differs and the commit is refused) or waits
+	 * for our commit. This closes the check-then-commit window of
+	 * {@link #assertChainLockStillHeld}. Call only while a database batch is
+	 * open; stores without transactional rows fall back to a plain read.
+	 */
+	static void assertChainLockStillHeldInTransaction(BlockStoreInterface store, String lockId)
+			throws BlockStoreException {
+		HeldChainLock current = HELD_CHAIN_LOCKS.get().get(lockId);
+		if (current == null || store == null) {
+			return;
+		}
+		ChainLease lease = current.lease;
+		if (lease.heartbeatStore == null) {
+			// Static/test lease without a heartbeat: the row is authoritative,
+			// and these callers do not model a concurrent reaper.
+			return;
+		}
+		synchronized (lease) {
+			if (lease.lost) {
+				throw new ChainLockLostException("chain lock '" + lockId
+						+ "' was lost before commit; refusing to write");
+			}
+			LockObject row;
+			try {
+				row = store.selectLockobjectForUpdate(lockId);
+			} catch (UnsupportedOperationException notTransactional) {
+				// Test/legacy store without a transactional lock row: keep the
+				// old read-only fence rather than failing the commit.
+				try {
+					row = store.selectLockobject(lockId);
+				} catch (Exception e) {
+					throw new net.bigtai.server.data.TransientCheckException(
+							"chain-lock commit fence could not be verified", e);
+				}
+			} catch (Exception e) {
+				throw new net.bigtai.server.data.TransientCheckException(
+						"chain-lock commit fence could not be verified", e);
+			}
+			if (row == null || row.getLocktime() == null
+					|| row.getLocktime().longValue() != lease.token) {
+				lease.lost = true;
+				ACTIVE_LEASES.remove(lease);
+				throw new ChainLockLostException("chain lock '" + lockId
+						+ "' is now owned by another driver; refusing to commit");
+			}
+		}
+	}
+
+	/**
+	 * M-2: fence an AUTOCOMMIT write (a checkpoint row written after the
+	 * owned batch committed). If this thread holds the chain lock, a lost lease
+	 * refuses the write; outside a lock this is a no-op. Callers persist only
+	 * after this returns.
+	 */
+	public static void assertChainLockStillHeldForWrite(BlockStoreInterface store)
+			throws BlockStoreException {
+		assertChainLockStillHeld(store, CHAIN_LOCK_ID);
+	}
+
+	/**
+	 * C3 fencing: if this thread holds the chain lock, verify the persisted row
+	 * still contains OUR token before allowing a commit. A lease reaped by
+	 * another driver fails closed (the transaction is aborted by the caller).
+	 * Calls outside a held lock are a no-op so legacy paths keep their old
+	 * transaction boundary.
+	 */
+	static void assertChainLockStillHeld(BlockStoreInterface store, String lockId)
+			throws BlockStoreException {
+		HeldChainLock current = HELD_CHAIN_LOCKS.get().get(lockId);
+		if (current == null || store == null) {
+			return;
+		}
+		ChainLease lease = current.lease;
+		if (lease.heartbeatStore == null) {
+			// Static/test lease without a heartbeat: the row is authoritative,
+			// but there is no long-running owner to protect here.
+			return;
+		}
+		synchronized (lease) {
+			if (lease.lost) {
+				throw new ChainLockLostException("chain lock '" + lockId
+						+ "' was lost before commit; refusing to write");
+			}
+			// Read through a FRESH consensus-pool session, not the caller's
+			// possibly-still-open batch transaction (which may not see a
+			// concurrent renewal at a stronger isolation level).
+			BlockStoreInterface checkStore = store;
+			boolean closeCheck = false;
+			LockObject row;
+			try {
+				if (lease.heartbeatStore != null) {
+					checkStore = lease.heartbeatStore.get();
+					closeCheck = true;
+				}
+				row = checkStore.selectLockobject(lockId);
+			} catch (Exception e) {
+				throw new net.bigtai.server.data.TransientCheckException(
+						"chain-lock fence could not be verified", e);
+			} finally {
+				if (closeCheck && checkStore != null) {
+					try {
+						checkStore.close();
+					} catch (Exception ignored) {
+						// best effort
+					}
+				}
+			}
+			if (row == null || row.getLocktime() == null
+					|| row.getLocktime().longValue() != lease.token) {
+				lease.lost = true;
+				ACTIVE_LEASES.remove(lease);
+				throw new ChainLockLostException("chain lock '" + lockId
+						+ "' is now owned by another driver; refusing to commit");
+			}
+		}
+	}
+
 	public void updateChainConnected() throws BlockStoreException {
 		String LOCKID = CHAIN_LOCK_ID;
-		long LockTime = CHAIN_LOCK_TIME_MS;
+		long LockTime = CHAIN_LOCK_LEASE_MS;
 		BlockStoreInterface store = storeService.getStore();
 		try {
-			runWithChainLock(store, LOCKID, LockTime, () -> {
+			runWithChainLock(store, LOCKID, LockTime, chainLockHeartbeat(), () -> {
 				Stopwatch watch = Stopwatch.createStarted();
 				// PoS mode — updateUnConfirmedDo (which scans and updates
 				// every unconfirmed block) is skipped because block
@@ -930,18 +1291,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					// deferral count climbed 118→945 of 1000 as the tip passed
 					// 3867). Archive the bytes (they are still referenced) and
 					// evict the row so the window reaches the live entries.
-					Block stale = networkParameters.getDefaultSerializer()
-							.makeBlock(chainBlockQueue.getBlock());
-					long tipChainlength = maxConfirmedReward.getChainLength();
-					long staleChainlength = stale.getLastMiningRewardBlock();
-					if (staleChainlength >= 0
-							&& staleChainlength < tipChainlength - NetworkParameters.CHAINLENGTH_CUTOFF) {
-						archiveQueueBytes(chainBlockQueue, store);
-						deleteChainQueue(chainBlockQueue, store);
+					if (evictDeferredBelowCutoff(chainBlockQueue, store, maxConfirmedReward)) {
 						evictedStale++;
-						log.info("chain-connect evicted stale parallel beacon {} (cl={} < tip {} - {})",
-								stale.getHash(), staleChainlength, tipChainlength,
-								NetworkParameters.CHAINLENGTH_CUTOFF);
 						continue;
 					}
 					deferred++;
@@ -949,8 +1300,46 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						log.info("chain-connect deferral sample {}: {}", Sha256Hash.wrap(chainBlockQueue.getHash()),
 								e.getMessage());
 					}
+				} catch (net.bigtai.server.data.TransientCheckException e) {
+					// Medium/K6: a transient store read is NOT a bad block. Keep
+					// the row queued so the next pass retries it; dropping it
+					// archived the bytes and lost the winner.
+					// H-6 (2026-12-08 review): a row that is already below the
+					// chainlength cutoff can never become canonical. Evict it so a
+					// permanently deferred row cannot occupy the whole window.
+					if (evictDeferredBelowCutoff(chainBlockQueue, store, maxConfirmedReward)) {
+						evictedStale++;
+						continue;
+					}
+					deferred++;
+					if (deferred <= 3) {
+						log.info("chain-connect transient deferral {}: {}",
+								Sha256Hash.wrap(chainBlockQueue.getHash()), e.getMessage());
+					}
+				} catch (ChainLockLostException e) {
+					// C3 (latest review): losing the lease is not a verdict on
+					// this entry OR on any later one. Abort the whole pass, leave
+					// every queue row in place, and let the next owner connect
+					// them. The old generic path archived and deleted each row.
+					log.warn("chain-connect aborted: {} (all queued rows retained)", e.getMessage());
+					throw e;
 				} catch (Exception e) {
-					// ONE bad beacon must NEVER abort the whole connect pass.
+					// C4 (2026-12-07 review): a dropped connection / deadlock /
+					// serialization failure / statement timeout says nothing about
+					// the block. Keep it queued and retry; only a genuine
+					// verification failure may be archived below.
+					if (connectFailureDisposition(e) == ConnectFailureDisposition.DEFER) {
+						if (evictDeferredBelowCutoff(chainBlockQueue, store, maxConfirmedReward)) {
+							evictedStale++;
+							continue;
+						}
+						deferred++;
+						if (deferred <= 3) {
+							log.info("chain-connect retryable store failure {}: {}",
+									Sha256Hash.wrap(chainBlockQueue.getHash()), e.getMessage());
+						}
+						continue;
+					}
 					// A single queue entry whose referenced blocks were purged or
 					// fall below the cutoff (e.g. a wrapped
 					// "checkRewardReferencedBlocks not completed") is re-delivered
@@ -973,6 +1362,61 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			log.info("saveChainConnected time {} ms.", watch.elapsed(TimeUnit.MILLISECONDS));
 		}
 
+	}
+
+	/**
+	 * True when a failure is a temporary database condition, not a verdict on
+	 * the block: connection loss (08xxx), serialization/deadlock (40001 /
+	 * 40P01) or statement timeout (57014). Those entries must stay queued.
+	 */
+	static boolean isRetryableStoreFailure(Throwable failure) {
+		Throwable current = failure;
+		for (int depth = 0; current != null && depth < 8; depth++) {
+			if (current instanceof java.sql.SQLException sql) {
+				String state = sql.getSQLState();
+				if (state != null && (state.startsWith("08") || "40001".equals(state)
+						|| "40P01".equals(state) || "57014".equals(state))) {
+					return true;
+				}
+			}
+			current = current.getCause();
+		}
+		return false;
+	}
+
+	/** How a failed queue entry must be handled by the connect loop. */
+	enum ConnectFailureDisposition {
+		/** Keep the row queued and retry on the next pass. */
+		DEFER,
+		/** Stop the whole pass; every remaining row stays queued. */
+		ABORT_PASS,
+		/** A genuine verdict: archive the bytes, then drop the row. */
+		ARCHIVE
+	}
+
+	static ConnectFailureDisposition connectFailureDisposition(Throwable failure) {
+		// H-7 (2026-12-08 review): inspect the whole cause chain, not only the
+		// outer wrapper. A wrapped lock-loss must abort the pass, and a wrapped
+		// transient read must keep the row queued. Test lock-loss FIRST so a
+		// wrapper carrying both is not archived as a bad block.
+		Throwable current = failure;
+		for (int depth = 0; current != null && depth < 8; depth++) {
+			if (current instanceof ChainLockLostException) {
+				return ConnectFailureDisposition.ABORT_PASS;
+			}
+			current = current.getCause();
+		}
+		current = failure;
+		for (int depth = 0; current != null && depth < 8; depth++) {
+			if (current instanceof net.bigtai.server.data.TransientCheckException) {
+				return ConnectFailureDisposition.DEFER;
+			}
+			current = current.getCause();
+		}
+		if (isRetryableStoreFailure(failure)) {
+			return ConnectFailureDisposition.DEFER;
+		}
+		return ConnectFailureDisposition.ARCHIVE;
 	}
 
 	private void saveChainConnected(Block block, BlockStoreInterface store)
@@ -1037,6 +1481,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			}
 
 			if (solidityState.isFailState()) {
+				// M-2: even the no-op early return must not delete the queue row
+				// after the lease was lost. Fence, then abort this pass's batch.
+				assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
+				store.abortDatabaseBatchWrite();
 				log.warn("Block isFailState. remove it from ChainBlockQueue.{}", block);
 				return;
 			}
@@ -1056,12 +1504,17 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 			// Sanity check
 			if (solidityState.isFailState() || solidityState.getState() == State.MissingPredecessor) {
+				assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
+				store.abortDatabaseBatchWrite();
 				log.debug("Block isFailState. remove it from ChainBlockQueue.{}", block);
 				return;
 			}
 			long connectStart = System.currentTimeMillis();
 			ServiceVerifyReward.ReorgOutcome adoption = connectRewardBlock(block, solidityState, store);
 			long connectRewardMs = System.currentTimeMillis() - connectStart;
+			// C3: fence the commit against a lease that was reaped while this
+			// pass was connecting. FOR UPDATE holds the row to the commit.
+			assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
 			store.commitDatabaseBatchWrite();
 			if (adoption != null) {
 				// Mempool re-admission of the abandoned branch's transactions is
@@ -1119,6 +1572,40 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			log.debug("archive before queue delete failed: {}", e.getMessage());
 		}
 		deleteChainQueue(chainBlockQueue, store);
+	}
+
+	/**
+	 * H-6: evict a row that can no longer become canonical. A deferred row whose
+	 * reward chainlength is more than {@link NetworkParameters#CHAINLENGTH_CUTOFF}
+	 * below the confirmed tip may stay deferred forever; because the work window
+	 * is ordered ascending, a few such rows freeze the whole connect pass.
+	 * The bytes are archived before the row is dropped, exactly as for a stale
+	 * missing-dependency row.
+	 */
+	private boolean evictDeferredBelowCutoff(ChainBlockQueue chainBlockQueue,
+			BlockStoreInterface store, TXReward maxConfirmedReward) {
+		if (chainBlockQueue == null || maxConfirmedReward == null) {
+			return false;
+		}
+		try {
+			Block stale = networkParameters.getDefaultSerializer()
+					.makeBlock(chainBlockQueue.getBlock());
+			long tipChainlength = maxConfirmedReward.getChainLength();
+			long staleChainlength = stale.getLastMiningRewardBlock();
+			if (staleChainlength >= 0
+					&& staleChainlength < tipChainlength - NetworkParameters.CHAINLENGTH_CUTOFF) {
+				archiveQueueBytes(chainBlockQueue, store);
+				deleteChainQueue(chainBlockQueue, store);
+				log.info("chain-connect evicted stale deferred beacon {} (cl={} < tip {} - {})",
+						stale.getHash(), staleChainlength, tipChainlength,
+						NetworkParameters.CHAINLENGTH_CUTOFF);
+				return true;
+			}
+		} catch (Exception e) {
+			// Cannot identify the row as stale: keep it queued.
+			log.debug("stale deferred queue check failed: {}", e.getMessage());
+		}
+		return false;
 	}
 
 	/** Preserves a queue entry's bytes without deleting the row. */
@@ -1378,6 +1865,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						haveNewBestChain = true;
 						reconciled = true;
 					}
+				} catch (net.bigtai.server.data.TransientCheckException e) {
+					// H-5 (2026-12-08 review): an unreadable denominator is not
+					// "the candidate loses". Propagate so the queue row is kept
+					// and the same fork choice is retried.
+					throw e;
 				} catch (Exception e) {
 					log.debug("branch-weight reconciliation failed: {}", e.getMessage());
 				}
@@ -1406,6 +1898,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 									head.getHash());
 						}
 					}
+				} catch (net.bigtai.server.data.TransientCheckException e) {
+					// H-5: keep the winning block queued instead of deleting its
+					// row after a one-sided, unreadable symmetry check.
+					throw e;
 				} catch (Exception e) {
 					// A failed symmetry check must not adopt on a one-sided view.
 					haveNewBestChain = false;
@@ -1504,7 +2000,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				log.info("fork branch: adopting shorter justified canonical branch (incoming cl={} < tip cl={})",
 						incomingCl, tipCl);
 			}
-			boolean orderChain = networkParameters != null && networkParameters.orderSettlementChain();
 			ServiceVerifyReward.ReorgOutcome adoptionOutcome = null;
 			if (haveNewBestChain) {
 				log.info("Block is causing a re-organize");
@@ -1549,9 +2044,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					}
 				}
 				boolean adoptedAfterUnwind = adoptionOutcome != null && adoptionOutcome.adopted();
-				// ORDER gates cleanup on a real adoption. L0 keeps its historical
-				// reconcile/connect checkpoint behaviour.
-				boolean cleanupAbandoned = orderChain ? (adoptedAfterUnwind && reconciled) : reconciled;
+				// H1/Medium: only a REAL adoption may drop the abandoned
+				// branch's checkpoints — on L0 as well as ORDER. A deferred or
+				// rejected attempt left the old branch in place; invalidating
+				// in-memory checkpoints there wrote them back over the restored
+				// rows on the next pass.
+				boolean cleanupAbandoned = adoptedAfterUnwind && reconciled;
 				if (cleanupAbandoned) {
 					// The abandoned minority branch may carry cached/persisted
 					// checkpoints above the justified anchor. Drop only those —
@@ -1585,8 +2083,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// justified checkpoint (material lead / fork-order adoption). Demote
 			// it now so validators stop voting from an off-chain source; the
 			// finalized anchor below it survives and is shared by both sides.
-			boolean repairCheckpoints = orderChain ? (adoptionOutcome != null && adoptionOutcome.adopted())
-					: haveNewBestChain;
+			boolean repairCheckpoints = adoptionOutcome != null && adoptionOutcome.adopted();
 			if (repairCheckpoints && casper != null) {
 				try {
 					// The adopted chain may have changed WHICH sibling sits at
@@ -1622,7 +2119,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 * At most one adoption per pass. All failures are swallowed — the next
 	 * interval retries. Public so tests can invoke a pass without the gate.
 	 */
-	public void reconcileParallelBranches(BlockStoreInterface store) {
+	public void reconcileParallelBranches(BlockStoreInterface store) throws BlockStoreException {
 		// H-2: the sweep mutates chain state (adoption unwinds/reconnects and
 		// invalidates abandoned checkpoints), so it runs under the persisted
 		// chain lock. The scheduled caller already holds it (reentrant); a
@@ -1631,7 +2128,13 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// returns early.
 		try {
 			BlockStoreService.runWithChainLock(store, BlockStoreService.CHAIN_LOCK_ID,
-					BlockStoreService.CHAIN_LOCK_TIME_MS, () -> reconcileParallelBranchesDo(store));
+					BlockStoreService.CHAIN_LOCK_LEASE_MS, chainLockHeartbeat(),
+					() -> reconcileParallelBranchesDo(store));
+		} catch (ChainLockLostException e) {
+			// M-2 (2026-12-08 review): a lost lease is not a harmless reconcile
+			// no-op. Propagate it so the caller aborts its pass instead of
+			// continuing to write after another driver owns the chain.
+			throw e;
 		} catch (Exception e) {
 			log.debug("reconcile chain-lock pass failed: {}", e.getMessage());
 		}
@@ -1866,30 +2369,28 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// (or a winner that cannot reconnect) is rolled back atomically;
 				// an enclosing transaction (sync path) is left to its owner and
 				// L0 keeps its historical transaction boundary.
-				boolean orderChain = networkParameters != null && networkParameters.orderSettlementChain();
 				try {
 					ServiceVerifyReward.ReorgOutcome outcome = adoptBranchInOwnedBatch(store,
 							networkParameters, serviceVerifyReward, candBlock, prewarmStores);
-					if (orderChain) {
-						if (outcome == null || outcome.deferred()) {
-							// A missing parent / unsolid winner / veto unwound
-							// nothing. Do not run abandoned-branch checkpoint
-							// cleanup or claim an adoption; the current head is
-							// still authoritative.
-							log.debug("reconcile: adoption deferred for {}; keeping current head", candidate);
-							continue;
-						}
-						if (!outcome.adopted()) {
-							// ORDER throws out of the helper on a reconnect
-							// failure; this guards any future non-throwing path.
-							if (outcome.rejected() != null) {
-								ghost.rejectBlock(outcome.rejected());
-							}
-							log.warn("reconcile: reconnect failed for {}; keeping the current head", candidate);
-							continue;
-						}
+					// H1 (2026-12-07 review): a DEFERRED adoption did NOT change
+					// the head, on L0 as well as ORDER. Treating it as success
+					// dropped checkpoints, logged an adoption and skipped the
+					// seed advance, leaving the node on a minority branch and
+					// returning to the same seed forever.
+					if (outcome == null || outcome.deferred()) {
+						log.debug("reconcile: adoption deferred for {}; keeping current head", candidate);
+						continue;
 					}
-					Sha256Hash rejectedBlock = outcome == null ? null : outcome.rejected();
+					if (!outcome.adopted()) {
+						// The helper throws on a reconnect failure; this covers
+						// any future non-throwing reject path.
+						if (outcome.rejected() != null) {
+							ghost.rejectBlock(outcome.rejected());
+						}
+						log.warn("reconcile: reconnect failed for {}; keeping the current head", candidate);
+						continue;
+					}
+					Sha256Hash rejectedBlock = outcome.rejected();
 					if (rejectedBlock != null) {
 						ghost.rejectBlock(rejectedBlock);
 						log.warn("reconcile: quarantined invalid block {} (reward reconnect failed); "
@@ -2007,6 +2508,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				return false;
 			}
 			return ghost.shouldAdoptBranch(store, currentTip, candidateTip, totalValidators);
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			// H3: an unreadable fork-point denominator is retryable, not a
+			// "candidate loses" verdict.
+			throw e;
 		} catch (Exception e) {
 			log.debug("shorter-branch vote check failed: {}", e.getMessage());
 			return false;
@@ -2048,14 +2553,47 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
 			long aLen = store.getRewardChainLength(a);
 			long bLen = store.getRewardChainLength(b);
-			long position = Math.max(0L, Math.min(aLen < 0 ? 0L : aLen, bLen < 0 ? 0L : bLen));
+			// H2 (2026-12-07 review): anchor the denominator at the FORK POINT,
+			// not at one of the two tips. With equal-length siblings the old
+			// `aLen <= bLen ? a : b` picked whichever tip the caller passed
+			// first, so the two nodes in the reconcile compared different
+			// stake sets. The fork point is a pure function of the two branches
+			// both sides hold.
+			Sha256Hash anchor = null;
+			long position;
+			net.bigtai.server.service.GhostService.ForkPoint fp =
+					net.bigtai.server.service.GhostService.findForkPoint(a, b,
+							h -> safeRewardChainLength(store, h),
+							h -> previousRewardHash(store, h),
+							net.bigtai.server.service.GhostService.FORK_POINT_MAX_STEPS);
+			if (fp != null && fp.getSplit() != null) {
+				anchor = fp.getSplit();
+				long splitLen = store.getRewardChainLength(anchor);
+				position = splitLen >= 0 ? splitLen
+						: Math.max(0L, Math.min(Math.max(aLen, 0L), Math.max(bLen, 0L)));
+			} else if (a != null && a.equals(b)) {
+				anchor = a;
+				position = Math.max(0L, aLen);
+			} else if (aLen >= 0 && bLen >= 0 && aLen != bLen) {
+				// One tip is an ancestor of the other: the ancestor IS the
+				// common point, identical for both call orders.
+				anchor = aLen < bLen ? a : b;
+				position = Math.min(aLen, bLen);
+			} else {
+				// Unknown / equal without a derivable split: make the choice
+				// depend on the hashes, never on the argument order.
+				anchor = compareHashes(a, b) <= 0 ? a : b;
+				position = Math.max(0L, Math.min(Math.max(aLen, 0L), Math.max(bLen, 0L)));
+			}
+			if (anchor == null) {
+				return -1L;
+			}
 			long epoch = slotsPerEpoch > 0 ? position / slotsPerEpoch : 0L;
 			// R2 (2026-12-04 review): the denominator is the active set on the
 			// BRANCH at the common position, not this node's local table (which
 			// differs between nodes and made the supermajority threshold
 			// node-local). Count only keys with non-zero weight: a zero-weight
 			// key must not raise the bar.
-			Sha256Hash anchor = aLen <= bLen ? a : b;
 			java.util.List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, anchor);
 			long count = 0L;
 			if (active != null) {
@@ -2067,12 +2605,50 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				}
 			}
 			return count;
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			// H3 (2026-12-07 review): an unreadable branch means the threshold is
+			// UNKNOWN. Passing the retry up lets the connect pass defer instead
+			// of adopting/refusing with a denominator that only this node saw.
+			throw e;
 		} catch (Exception e) {
-			// R2: an unreadable branch means the threshold is UNKNOWN. Never fall
-			// back to the local table — that is exactly the divergence this fixes.
-			log.debug("fork-choice denominator failed: {}", e.getMessage());
-			return -1L;
+			throw new net.bigtai.server.data.TransientCheckException(
+					"fork-choice denominator could not be derived", e);
 		}
+	}
+
+	private static long safeRewardChainLength(BlockStoreInterface store, Sha256Hash hash) {
+		try {
+			return store.getRewardChainLength(hash);
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"fork-point chainlength is not readable for " + hash, e);
+		}
+	}
+
+	private static Sha256Hash previousRewardHash(BlockStoreInterface store, Sha256Hash hash) {
+		try {
+			Block b = store.get(hash);
+			if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL
+					|| b.getTransactions() == null || b.getTransactions().isEmpty()) {
+				return null;
+			}
+			RewardInfo ri = new RewardInfo().parseChecked(b.getTransactions().get(0).getData());
+			Sha256Hash prev = ri != null ? ri.getPrevRewardHash() : null;
+			return prev == null || Sha256Hash.ZERO_HASH.equals(prev) ? null : prev;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"fork-point reward parent is not readable for " + hash, e);
+		}
+	}
+
+	private static int compareHashes(Sha256Hash a, Sha256Hash b) {
+		if (a == null) {
+			return b == null ? 0 : -1;
+		}
+		if (b == null) {
+			return 1;
+		}
+		return java.util.Arrays.compareUnsigned(a.getBytes(), b.getBytes());
 	}
 
 	private boolean ghostWinsForkChoice(Block block, BlockStoreInterface store) throws BlockStoreException {
@@ -2470,6 +3046,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				}
 			}
 
+			// C3: the chain lock is fenced at commit; a lost lease rolls the
+			// whole confirmation back instead of letting a stale owner write.
+			// The row lock is held to the commit (FOR UPDATE).
+			assertChainLockStillHeldInTransaction(blockStore, CHAIN_LOCK_ID);
 			blockStore.commitDatabaseBatchWrite();
 
 			// Chain-driven finality AFTER commit: checkpoint justified/finalized
@@ -2765,7 +3345,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 	public void updateConfirmed() throws BlockStoreException {
 		String LOCKID = CHAIN_LOCK_ID;
-		long LockTime = CHAIN_LOCK_TIME_MS;
+		long LockTime = CHAIN_LOCK_LEASE_MS;
 		BlockStoreInterface store = storeService.getStore();
 		boolean acquired = false;
 		try {
@@ -2774,7 +3354,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					&& lock.getLocktime() < System.currentTimeMillis() - 2000) {
 				log.info("updateConfirmed running start = {}", Utils.dateTimeFormat(lock.getLocktime()));
 			}
-			acquired = acquireChainLock(store, LOCKID, LockTime);
+			acquired = acquireChainLockToken(store, LOCKID, LockTime, chainLockHeartbeat()) >= 0;
 			if (acquired) {
 				Stopwatch watch = Stopwatch.createStarted();
 				confirmDo(store);

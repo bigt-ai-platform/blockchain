@@ -13,13 +13,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
-import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
-import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.TXReward;
-import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.server.service.StakeService;
 
@@ -98,49 +95,6 @@ public class ReorgFinalityGuardIT extends AbstractIntegrationTest {
     }
 
     /**
-     * Builds a beacon the way pre-0.6.13 proposers did: DAG height from the
-     * trunk/branch tips ONLY, without the prevReward height term the current
-     * builder adds. Built on a stale tip, the block's DAG height lags its
-     * reward chainlength — the production shape behind the L0 wedge, where the
-     * reward-split block sat at cl 2272 with DAG height 2263 while finLen was
-     * 2264. Mirrors RewardService.createMiningRewardBlock minus that one term;
-     * the block otherwise goes through the normal save/connect path.
-     */
-    private Block makeLegacyHeightRewardBlock(Sha256Hash prevRewardHash, Sha256Hash staleTip) throws Exception {
-        net.bigtai.server.core.BlockWrap trunkWrap = blockService.getBlockWrap(staleTip, store);
-        net.bigtai.server.core.BlockWrap branchWrap = blockService.getBlockWrap(staleTip, store);
-        assertNotNull(trunkWrap, "stale tip must resolve");
-        Block r1 = trunkWrap.getBlock();
-        Block r2 = branchWrap.getBlock();
-        Block prevRewardBlock = store.get(prevRewardHash);
-        assertNotNull(prevRewardBlock, "prevReward must resolve");
-        long currentTime = Math.max(System.currentTimeMillis() / 1000,
-                Math.max(prevRewardBlock.getTimeSeconds(), Math.max(r1.getTimeSeconds(), r2.getTimeSeconds())));
-        Block block = Block.createBlock(networkParameters, r1, r2);
-        block.setBlockType(BlockType.BLOCKTYPE_BEACON);
-        // NOTE: deliberately DAG-only height. The current builder adds
-        // Math.max(prevRewardBlock.getHeight(), ...) here, which forces test
-        // heights to track chainlengths and makes the wedge unreproducible.
-        net.bigtai.server.service.base.ServiceBaseReward serviceBase =
-                new net.bigtai.server.service.base.ServiceBaseReward(
-                        serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
-        net.bigtai.server.service.base.ServiceBaseConnect.RewardBuilderResult result =
-                serviceBase.calcRewardInfo(trunkWrap, branchWrap, prevRewardHash, currentTime, store);
-        Transaction tx = result.getTx();
-        RewardInfo currRewardInfo = new RewardInfo().parseChecked(tx.getData());
-        block.setLastMiningRewardBlock(currRewardInfo.getChainlength());
-        block.setTime(currentTime);
-        block.addTransaction(tx);
-        tx.setData(currRewardInfo.toByteArray());
-        // Every beacon must carry a signed SlotData; keep the legacy DAG
-        // height while satisfying the proposer-authentication rule.
-        rewardService.addSignedSlotData(block, prevRewardBlock, r1, store);
-        blockSaveService.saveBlock(block, store);
-        blockGraph.updateChain(false);
-        return block;
-    }
-
-    /**
      * Builds a beacon object WITHOUT saving it (no bytes, no rows) — like a
      * block just received from a peer before addFromSync. The caller must
      * queue + drain it (connectBranchStep) before building its successor,
@@ -170,27 +124,32 @@ public class ReorgFinalityGuardIT extends AbstractIntegrationTest {
      * monotone-finality guard compared the split block's DAG height against the
      * finalized reward chainlength. A reorg splitting ABOVE finality in reward
      * terms (split cl 5 &gt; finLen 4) was refused because the split block's DAG
-     * height (~1, built on stale tips) sat below finLen — every later reorg
-     * refused, canonical chain frozen while the winning branch grew
-     * unconfirmable. The guard must compare reward-chainlength to
-     * reward-chainlength.
+     * height sat below finLen — every later reorg refused, canonical chain
+     * frozen while the winning branch grew unconfirmable. The guard must compare
+     * reward-chainlength to reward-chainlength.
+     *
+     * <p>The C2 height rule (2026-12-03) now requires a beacon's height to be
+     * max(DAG parents, reward parent) + 1, so the old "DAG height below finLen"
+     * fixture is no longer a legal block. The split block is still built on the
+     * stale genesis DAG tips while carrying reward chainlength 5; only its
+     * height follows the rule. That preserves the reward-vs-finality shape this
+     * test exists to protect.
      */
     @Test
-    public void testReorgAboveFinalityAllowedDespiteLowSplitDagHeight() throws Exception {
+    public void testReorgAboveFinalityIsAllowed() throws Exception {
         Sha256Hash genesis = UtilGeneseBlock.createGenesis(networkParameters).getHash();
-        // Canonical chain A, confirmed to cl 6. A at CL 5 is built the legacy
-        // way on the stale genesis tips, so the reward-split block sits at
-        // DAG height ~1 while carrying chainlength 5.
+        // Canonical chain A, confirmed to cl 6. A at CL 5 is built on the stale
+        // genesis tips, so it forks in DAG terms while carrying chainlength 5.
         List<Block> chainA = new ArrayList<>();
         buildChain(4, chainA);
-        Block a5 = makeLegacyHeightRewardBlock(chainA.get(3).getHash(), genesis);
+        Block a5 = makeRewardBlock(chainA.get(3).getHash(), genesis, genesis);
+        assertNotNull(a5, "split beacon must be created");
         chainA.add(a5);
         Block aHead = makeRewardBlock();
         chainA.add(aHead);
         blockGraph.updateChain(false);
         assertEquals(6L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
                 "precondition: canonical chain confirmed at cl 6");
-        assertTrue(a5.getHeight() < 4, "precondition: split block DAG height below finLen");
 
         // Finalize epoch 5 on A at chainlength 4.
         persistFinalizedCheckpoint(5, chainA.get(3).getHash());

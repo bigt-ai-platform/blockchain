@@ -611,18 +611,36 @@ public class StakeService {
         record.setBlockHash(block.getHash());
         record.setTxHash(tx.getHash());
         long depositEpoch = 0L;
+        Block parent;
         try {
-            Block parent = store.get(block.getPrevBlockHash());
-            if (parent != null && parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
-                    && parent.getTransactions() != null && !parent.getTransactions().isEmpty()) {
-                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
-                        .parseChecked(parent.getTransactions().get(0).getData());
-                if (ri != null && params.getSlotsPerEpoch() > 0) {
-                    depositEpoch = ri.getChainlength() / params.getSlotsPerEpoch();
-                }
-            }
+            parent = store.get(block.getPrevBlockHash());
         } catch (Exception e) {
-            depositEpoch = 0L;
+            // K6/H5: an unreadable parent is missing chain state, not "epoch 0".
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "STAKE parent is not readable for activation", e);
+        }
+        if (parent == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "STAKE parent is not present for activation");
+        }
+        if (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                && parent.getTransactions() != null && !parent.getTransactions().isEmpty()) {
+            net.bigtai.core.RewardInfo ri;
+            try {
+                ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(parent.getTransactions().get(0).getData());
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "STAKE parent reward header is unreadable", e);
+            }
+            if (ri == null || ri.getChainlength() < 0 || params.getSlotsPerEpoch() <= 0) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "STAKE parent position is not derivable");
+            }
+            depositEpoch = ri.getChainlength() / params.getSlotsPerEpoch();
+        } else if (parent.getBlockType() != BlockType.BLOCKTYPE_INITIAL) {
+            // K4: only a beacon (or genesis) parent carries a position.
+            return null;
         }
         long activation = depositEpoch <= 0 ? 0L : depositEpoch + MAX_SEED_LOOKAHEAD + 1;
         record.setActivatedEpoch(activation);
@@ -1114,25 +1132,86 @@ public class StakeService {
      */
     public static boolean burnVisibleOnAncestry(net.bigtai.core.StakeBond bond, Sha256Hash anchorHash,
             long anchorChainlength, BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
-        if (bond == null || bond.getBurnedAt() < 0) {
+        if (bond == null) {
             return false;
         }
         if (anchorHash == null) {
-            return anchorChainlength >= 0 && bond.getBurnedAt() <= anchorChainlength;
+            return bond.getBurnedAt() >= 0 && anchorChainlength >= 0
+                    && bond.getBurnedAt() <= anchorChainlength;
+        }
+        // P2 (2026-12-08 review): do NOT trust the stored burn position. It is
+        // written by whichever confirmation this node saw first, so two nodes
+        // with the same branch could disagree after a re-reference or a second
+        // confirmation. The position bound is a chain fact: take the beacon at
+        // the requested position on THIS anchor's ancestry, then ask whether
+        // the burning block is confirmed on that beacon's ancestry.
+        Sha256Hash visibilityAnchor = anchorChainlength >= 0
+                ? blockAtChainlengthOnAncestry(anchorHash, anchorChainlength, store)
+                : anchorHash;
+        if (visibilityAnchor == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "burn visibility anchor is not derivable at " + anchorChainlength);
         }
         for (Sha256Hash burnedBy : burnAncestry(bond, store)) {
             if (burnedBy == null) {
                 continue;
             }
-            if (burnedBy.equals(anchorHash)
+            if (burnedBy.equals(visibilityAnchor)
                     || net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(burnedBy,
-                            anchorHash, store)) {
+                            visibilityAnchor, store)) {
                 return true;
             }
         }
         // A legacy/withdrawal burn has no beacon identity. Its position is the
         // only chain fact available, so keep the old fallback for that row only.
-        return bond.getBurnedBy() == null && anchorChainlength >= 0 && bond.getBurnedAt() <= anchorChainlength;
+        return bond.getBurnedBy() == null && bond.getBurnedAt() >= 0
+                && anchorChainlength >= 0 && bond.getBurnedAt() <= anchorChainlength;
+    }
+
+    /**
+     * The first reward-chain block at or below {@code chainlength} on
+     * {@code anchorHash}'s ancestry. This is the chain position a historical
+     * weight read is evaluated against; every node walking the same branch
+     * derives the same block.
+     */
+    private static Sha256Hash blockAtChainlengthOnAncestry(Sha256Hash anchorHash, long chainlength,
+            BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
+        if (anchorHash == null || store == null || chainlength < 0) {
+            return anchorHash;
+        }
+        Sha256Hash cursor = anchorHash;
+        java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
+        while (cursor != null) {
+            if (!visited.add(cursor)) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "burn visibility ancestry cycle at " + cursor);
+            }
+            Block block = store.get(cursor);
+            if (block == null) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "burn visibility ancestry is missing " + cursor);
+            }
+            if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return cursor;
+            }
+            net.bigtai.core.RewardInfo ri;
+            try {
+                ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(block.getTransactions().get(0).getData());
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "burn visibility reward header is unreadable at " + cursor, e);
+            }
+            if (ri == null) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "burn visibility reward header is missing at " + cursor);
+            }
+            if (ri.getChainlength() <= chainlength) {
+                return cursor;
+            }
+            cursor = ri.getPrevRewardHash();
+        }
+        return null;
     }
 
     /**
@@ -1161,6 +1240,25 @@ public class StakeService {
             }
         }
         return out;
+    }
+
+    /**
+     * P2 (2026-12-08 review): does {@code container} own this bond's burn? The
+     * branch-keyed rows are authoritative. Only a bond with no row at all (a
+     * legacy row written before the burn table existed) falls back to the
+     * single {@code burned_by} column.
+     */
+    private static boolean burnOwnedByContainer(net.bigtai.core.StakeBond bond, Sha256Hash container,
+            BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
+        if (bond == null || container == null) {
+            return false;
+        }
+        List<Sha256Hash> rows = store == null ? null
+                : store.getStakeBondBurns(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex());
+        if (rows != null && !rows.isEmpty()) {
+            return rows.contains(container);
+        }
+        return bond.getBurnedBy() == null || container.equals(bond.getBurnedBy());
     }
 
     /**
@@ -2419,6 +2517,16 @@ public class StakeService {
      * that accepts the block, so the UTXO-set change is consensus-driven.
      */
     public void applySlashingBlock(Block block, BlockStoreInterface store) throws Exception {
+        applySlashingBlock(block, store, -1L);
+    }
+
+    /**
+     * Confirm-time variant: {@code burnPosition} is the confirming beacon's
+     * reward-chain position. The burn record must use it, never the slashing
+     * container's parent, or a late slash rewrites an earlier epoch's weight.
+     */
+    public void applySlashingBlock(Block block, BlockStoreInterface store, long burnPosition)
+            throws Exception {
         if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING || block.getTransactions().isEmpty()) {
             return;
         }
@@ -2500,7 +2608,7 @@ public class StakeService {
             // H-10: the penalty is bounded by the value actually seized. A
             // genesis/config seed has no bonded UTXO, so nothing is taken and
             // no penalty/refund/reporter value may be minted.
-            BigInteger seized = confiscateBond(proposer, stake, block, store);
+            BigInteger seized = confiscateBond(proposer, stake, block, burnPosition, store);
             BigInteger penalty = seized.signum() <= 0 ? BigInteger.ZERO
                     : slashingPenalty(stake, block, store);
             if (penalty.compareTo(seized) > 0) {
@@ -2536,7 +2644,7 @@ public class StakeService {
         if (stake == null || stake.isSlashed()) {
             return;
         }
-        BigInteger seized = confiscateBond(pubkey, stake, block, store);
+        BigInteger seized = confiscateBond(pubkey, stake, block, burnPosition, store);
         BigInteger penalty = seized.signum() <= 0 ? BigInteger.ZERO
                 : slashingPenalty(stake, block, store);
         if (penalty.compareTo(seized) > 0) {
@@ -2663,9 +2771,10 @@ public class StakeService {
             if (!bonds.isEmpty()) {
                 for (net.bigtai.core.StakeBond bond : bonds) {
                     // Only a burn this container owns is undone; a leak or
-                    // withdrawal burn on another branch must stay.
-                    boolean ownedByThisSlash = bond.getBurnedBy() == null
-                            || block.getHash().equals(bond.getBurnedBy());
+                    // withdrawal burn on another branch must stay. Ownership is
+                    // read from the branch-keyed burn rows, so a stale
+                    // burned_by value cannot revert another branch's burn.
+                    boolean ownedByThisSlash = burnOwnedByContainer(bond, block.getHash(), store);
                     if (!ownedByThisSlash) {
                         continue;
                     }
@@ -2886,7 +2995,9 @@ public class StakeService {
 
     /** Applies a promoted container and, if it took effect, its confirm-time half. */
     private void applyCandidate(Block candidate, long chainlength, BlockStoreInterface store) throws Exception {
-        applySlashingBlock(candidate, store);
+        // This container is already CONFIRMED at `chainlength`; that is its
+        // confirmation position (C2 latest review).
+        applySlashingBlock(candidate, store, chainlength);
         if (isAppliedContainer(candidate, slashingData(candidate), store)) {
             applySlashingConfirmed(candidate, chainlength / networkParameters.getSlotsPerEpoch(), store);
         }
@@ -3139,14 +3250,29 @@ public class StakeService {
      */
     public BigInteger confiscateBond(byte[] pubkey, StakeRecord stake, Block slashingBlock, BlockStoreInterface store)
             throws Exception {
+        return confiscateBond(pubkey, stake, slashingBlock, -1L, store);
+    }
+
+    /**
+     * C2 (latest review): {@code burnPosition} is the reward-chain position of
+     * the CONFIRMING beacon, not the slashing container's parent. A slash
+     * created on an epoch-e parent but confirmed in e+2 must burn at e+2 so it
+     * cannot retroactively change epoch e's weight. A negative value asks the
+     * caller that has no confirmation context to derive it from the container
+     * (legacy promotion/test paths); an underivable position is retryable and
+     * never stored as {@code -1} ("not burned").
+     */
+    public BigInteger confiscateBond(byte[] pubkey, StakeRecord stake, Block slashingBlock,
+            long burnPosition, BlockStoreInterface store) throws Exception {
         BigInteger seized = BigInteger.ZERO;
         if (slashingBlock != null && stateTransitionActive(slashingBlock, store)) {
             List<net.bigtai.core.StakeBond> all = store.getStakeBondsIncludingBurned(pubkey);
             List<net.bigtai.core.StakeBond> live = new ArrayList<>();
             if (all != null) {
                 for (net.bigtai.core.StakeBond bond : all) {
-                    boolean burnedByThisSlash = bond.getBurnedBy() != null
-                            && slashingBlock.getHash().equals(bond.getBurnedBy());
+                    // P2: ownership is a fact of the burn ledger, not of the
+                    // single burned_by column (which may name another branch).
+                    boolean burnedByThisSlash = burnOwnedByContainer(bond, slashingBlock.getHash(), store);
                     if (bond.getBurnedAt() >= 0 && !burnedByThisSlash) {
                         continue; // leak/withdrawal burn on another branch
                     }
@@ -3159,7 +3285,11 @@ public class StakeService {
                 }
             }
             if (!live.isEmpty() || seized.signum() > 0) {
-                long position = chainPositionOf(slashingBlock, store);
+                long position = burnPosition >= 0 ? burnPosition : chainPositionOf(slashingBlock, store);
+                if (position < 0) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "bond burn position is not derivable for " + slashingBlock.getHashAsString());
+                }
                 for (net.bigtai.core.StakeBond bond : live) {
                     try {
                         store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
@@ -3197,8 +3327,13 @@ public class StakeService {
             // ZERO_HASH marker carried no branch identity. Record a burn row on
             // the burning branch (the burn table is outpoint-keyed, not bond-only).
             if (slashingBlock != null) {
-                store.markStakeBondBurned(stake.getBlockHash(), txHash, 0,
-                        chainPositionOf(slashingBlock, store), slashingBlock.getHash());
+                long position = burnPosition >= 0 ? burnPosition : chainPositionOf(slashingBlock, store);
+                if (position < 0) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "bond burn position is not derivable for " + slashingBlock.getHashAsString());
+                }
+                store.markStakeBondBurned(stake.getBlockHash(), txHash, 0, position,
+                        slashingBlock.getHash());
             }
             seized = stake.getAmount() == null ? BigInteger.ZERO : stake.getAmount();
             log.info("Confiscated bonded stake output for pubkey={}", Utils.HEX.encode(pubkey));

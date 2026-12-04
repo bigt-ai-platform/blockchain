@@ -531,6 +531,18 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			preparedStatement.setBytes(2, hash.getBytes());
 			preparedStatement.executeUpdate();
 		} catch (SQLException e) {
+			// C4 (2026-12-07 review): a sibling already confirmed at this
+			// chainlength is a DEFERRAL, not a bad block. The connect loop must
+			// keep the winner queued and let a reorg unconfirm the old row on
+			// the next pass; archiving it lost the winning block forever.
+			if (getDuplicateKeyErrorCode().equals(e.getSQLState())
+					&& e.getMessage() != null
+					&& e.getMessage().contains("txreward_chainlength_confirmed_uniq")) {
+				log.warn("Confirmed reward chain already has a block at this chainlength; deferring {}",
+						hash);
+				throw new net.bigtai.server.data.TransientCheckException(
+						"another confirmed reward row occupies this chainlength", e);
+			}
 			throw new BlockStoreException(e);
 		}
 
@@ -2515,6 +2527,24 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public boolean supportsConditionalLockDelete() {
+		return true;
+	}
+
+	@Override
+	public boolean deleteLockobject(String lockobjectid, long expectedTime)
+			throws BlockStoreException {
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(
+				" delete from lockobject where lockobjectid = ? and locktime = ? ")) {
+			preparedStatement.setString(1, lockobjectid);
+			preparedStatement.setLong(2, expectedTime);
+			return preparedStatement.executeUpdate() == 1;
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public void deleteAllLockobject() throws BlockStoreException {
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(" delete from lockobject ")) {
 			preparedStatement.execute();
@@ -2755,6 +2785,21 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			throw new BlockStoreException(e);
 		}
 
+	}
+
+	@Override
+	public LockObject selectLockobjectForUpdate(String lockobjectid) throws BlockStoreException {
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(
+				" select lockobjectid, locktime from lockobject where lockobjectid = ? for update")) {
+			preparedStatement.setString(1, lockobjectid);
+			ResultSet resultSet = preparedStatement.executeQuery();
+			if (resultSet.next()) {
+				return new LockObject(lockobjectid, resultSet.getLong("locktime"));
+			}
+			return null;
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
 	}
 
 	@Override
@@ -3385,6 +3430,31 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public long getStakeBondBurnPosition(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex,
+			Sha256Hash burnedBy) throws BlockStoreException {
+		if (blockHash == null || txHash == null || burnedBy == null) {
+			return -1L;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"SELECT burned_at FROM stake_bond_burns "
+						+ "WHERE blockhash = ? AND txhash = ? AND outputindex = ? AND burned_by = ?")) {
+			s.setBytes(1, blockHash.getBytes());
+			s.setBytes(2, txHash.getBytes());
+			s.setLong(3, outputIndex);
+			s.setBytes(4, burnedBy.getBytes());
+			try (ResultSet rs = s.executeQuery()) {
+				if (rs.next()) {
+					long position = rs.getLong(1);
+					return rs.wasNull() ? -1L : position;
+				}
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+		return -1L;
+	}
+
+	@Override
 	public void clearStakeBondBurned(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex)
 			throws BlockStoreException {
 		try (PreparedStatement s = getConnection().prepareStatement(
@@ -3712,6 +3782,13 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			}
 		}
 		List<StakeRecord> list = new ArrayList<>();
+		// C-7 (2026-12-04 review): the active set for epoch E must be the set
+		// as it stood at E's BOUNDARY, not at this anchor's tip. Otherwise an
+		// exit or slash applied LATER removes the validator from every earlier
+		// epoch too, the recomputed finality at those epochs drops below 2/3,
+		// and the bootstrap window reopens on a chain that already finalized.
+		long positionBound = activeSetPositionBound(anchorChainlength, currentEpoch,
+				params.getSlotsPerEpoch());
 		for (StakeRecord r : candidates) {
 			if (r.getPubkey() == null) {
 				continue;
@@ -3754,8 +3831,6 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			// exit or slash applied LATER removes the validator from every earlier
 			// epoch too, the recomputed finality at those epochs drops below 2/3,
 			// and the bootstrap window reopens on a chain that already finalized.
-			long positionBound = activeSetPositionBound(anchorChainlength, currentEpoch,
-					params.getSlotsPerEpoch());
 			if (net.bigtai.server.service.StakeService.isSlashedOnAncestry(r.getPubkey(), anchor.getHash(),
 					positionBound, this)) {
 				continue;
@@ -3767,8 +3842,13 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			// Finding 3: weights must be the bonds confirmed on the anchor's
 			// branch, not this node's combined main-chain aggregate. A replaced
 			// seed whose STAKE is off this branch weighs its genesis amount.
+			//
+			// K1 (2026-12-07 review): the WEIGHT is read at the same epoch-end
+			// position as membership. Reading it at the anchor tip let a slash
+			// or burn two epochs later reduce the weight used to re-derive an
+			// already-justified epoch, un-justifying it on some nodes only.
 			r.setAmount(seedFallbackAmount != null ? seedFallbackAmount
-					: branchBondAmount(r, anchor.getHash(), anchorChainlength));
+					: branchBondAmount(r, anchor.getHash(), positionBound));
 			list.add(r);
 		}
 		// Deterministic order: the election index is computed over this list, so
@@ -3808,8 +3888,17 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		try {
 			ledger = getPosStateByServicePrefix(
 					net.bigtai.server.service.StakeService.STAKE_CONFIRMATION_SERVICE, "");
-		} catch (Exception e) {
+		} catch (UnsupportedOperationException notSupported) {
+			// Store implementation without the ledger: there is nothing to add,
+			// and this is a stable property of that implementation, not a read
+			// failure that could shrink a real validator set.
 			return;
+		} catch (Exception e) {
+			// H2 (2026-12-07 review): returning quietly made the election set,
+			// and therefore the fork-choice denominator, depend on this node's
+			// DB health. Surface a retryable read instead.
+			throw new net.bigtai.server.data.TransientCheckException(
+					"stake confirmation ledger is not readable", e);
 		}
 		java.util.TreeSet<String> stakeHashes = new java.util.TreeSet<>();
 		for (String key : ledger.keySet()) {

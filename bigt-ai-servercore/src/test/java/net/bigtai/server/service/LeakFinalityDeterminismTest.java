@@ -146,7 +146,11 @@ class LeakFinalityDeterminismTest {
             lateVotes.add(vote(v1, e, late.blockAt(e), late.blockAt(e - 1)));
             lateVotes.add(vote(v2, e, late.blockAt(e), late.blockAt(e - 1)));
         }
-        Block later = beacon(late.beacon, (LEAK_EPOCH + 1) * slotsPerEpoch + 1, lateVotes);
+        // Embed the replay far enough after the target epochs that the
+        // inclusion-age rule rejects it (the same shape an attacker would use).
+        Block later = beacon(late.beacon,
+                (LEAK_EPOCH + 1 + CasperService.ATTESTATION_LOOKBACK_EPOCHS + 1) * slotsPerEpoch + 1,
+                lateVotes);
         late.put(later);
         CasperService lateCasper = newCasper(late, FINALIZED_EPOCH);
         lateCasper.applyInactivityLeak(LEAK_EPOCH, later, late.proxy());
@@ -191,24 +195,23 @@ class LeakFinalityDeterminismTest {
         Block prev = UtilGeneseBlock.createGenesis(params);
         store.genesis = prev;
         store.put(prev);
-        List<AttestationData> votes = new ArrayList<>();
+        // Votes for epoch e are embedded in the NEXT beacon, inside the 10-epoch
+        // inclusion window. ALL three validators vote: strict finality needs
+        // strictly more than 2/3 of stake, and 2-of-3 is exactly 2/3.
+        List<AttestationData> pendingVotes = new ArrayList<>();
         for (long e = 1; e <= 11; e++) {
-            Block b = beacon(prev, e * slots, List.of());
+            Block b = beacon(prev, e * slots, pendingVotes);
             store.put(b);
             store.blocksByEpoch.put(e, b);
             prev = b;
+            pendingVotes = new ArrayList<>();
+            if (e <= FINALIZED_EPOCH) {
+                pendingVotes.add(vote(v1, e, store.blockAt(e), store.blockAt(e - 1)));
+                pendingVotes.add(vote(v2, e, store.blockAt(e), store.blockAt(e - 1)));
+                pendingVotes.add(vote(v3, e, store.blockAt(e), store.blockAt(e - 1)));
+            }
         }
-        // Votes for epochs 1..4 target the boundary block of their epoch and
-        // name the previous boundary as source; they are all included in the
-        // confirming beacon below.
-        // ALL three validators vote: strict finality needs strictly more than
-        // 2/3 of stake, and 2-of-3 is exactly 2/3 (not enough).
-        for (long e = 1; e <= FINALIZED_EPOCH; e++) {
-            votes.add(vote(v1, e, store.blockAt(e), store.blockAt(e - 1)));
-            votes.add(vote(v2, e, store.blockAt(e), store.blockAt(e - 1)));
-            votes.add(vote(v3, e, store.blockAt(e), store.blockAt(e - 1)));
-        }
-        Block beacon = beacon(prev, 12 * slots, votes);
+        Block beacon = beacon(prev, 12 * slots, pendingVotes);
         store.put(beacon);
         store.beacon = beacon;
         if (persistFinality) {

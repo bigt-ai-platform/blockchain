@@ -86,22 +86,28 @@ final class LeakBondFixture implements InvocationHandler {
         Block prev = UtilGeneseBlock.createGenesis(params);
         genesis = prev;
         put(prev);
-        List<AttestationData> votes = new ArrayList<>();
+        // A vote must be embedded within the attestation inclusion window of
+        // its target. Carry epoch e's votes in the NEXT beacon (e+1), never in
+        // one boundary block many epochs later.
+        List<AttestationData> pendingVotes = new ArrayList<>();
         for (long e = 1; e <= LEAK_EPOCH; e++) {
-            Block b = beacon(prev, e * slots, List.of());
+            Block b = beacon(prev, e * slots, pendingVotes);
             put(b);
             blocksByEpoch.put(e, b);
             prev = b;
-        }
-        for (long e = 1; e <= FINALIZED_EPOCH; e++) {
-            for (PQKey voter : finalityVoters) {
-                votes.add(vote(voter, e, blockAt(e), blockAt(e - 1)));
+            pendingVotes = new ArrayList<>();
+            if (e <= FINALIZED_EPOCH) {
+                for (PQKey voter : finalityVoters) {
+                    pendingVotes.add(vote(voter, e, blockAt(e), blockAt(e - 1)));
+                }
             }
         }
+        List<AttestationData> boundaryVotes = new ArrayList<>();
         if (onlineValidator != null) {
-            votes.add(vote(onlineValidator, LEAK_EPOCH, blockAt(LEAK_EPOCH), blockAt(LEAK_EPOCH - 1)));
+            boundaryVotes.add(vote(onlineValidator, LEAK_EPOCH, blockAt(LEAK_EPOCH),
+                    blockAt(LEAK_EPOCH - 1)));
         }
-        Block b = beacon(prev, (LEAK_EPOCH + 1) * slots, votes);
+        Block b = beacon(prev, (LEAK_EPOCH + 1) * slots, boundaryVotes);
         put(b);
         boundary = b;
         pos.put("casper/ckpt_0", (genesis.getHash().toString() + ",true,true")
@@ -331,6 +337,27 @@ final class LeakBondFixture implements InvocationHandler {
                     BlockEvaluation evaluation = evaluations.get(bond.getBlockHash());
                     if (includeBurned || (evaluation != null && evaluation.isConfirmed())) {
                         out.add(bond);
+                    }
+                }
+                return out;
+            }
+            case "getStakeBondBurnPosition": {
+                for (StakeBond bond : bonds) {
+                    if (bond.getBlockHash().equals(arguments[0]) && bond.getTxHash().equals(arguments[1])
+                            && bond.getOutputIndex() == (Long) arguments[2]
+                            && java.util.Objects.equals(bond.getBurnedBy(), arguments[3])) {
+                        return bond.getBurnedAt();
+                    }
+                }
+                return -1L;
+            }
+            case "getStakeBondBurns": {
+                List<Sha256Hash> out = new ArrayList<>();
+                for (StakeBond bond : bonds) {
+                    if (bond.getBlockHash().equals(arguments[0]) && bond.getTxHash().equals(arguments[1])
+                            && bond.getOutputIndex() == (Long) arguments[2]
+                            && bond.getBurnedBy() != null) {
+                        out.add(bond.getBurnedBy());
                     }
                 }
                 return out;

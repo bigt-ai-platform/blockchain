@@ -1284,6 +1284,25 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 	}
 
+	/**
+	 * The reward chainlength declared by the block's own reward header, or -1
+	 * when it cannot be read. This is the EMBEDDING position used by the
+	 * inclusion-age rule; the parent epoch lags it by up to one epoch.
+	 */
+	private static long declaredRewardChainlength(Block block) {
+		try {
+			if (block == null || block.getTransactions() == null
+					|| block.getTransactions().isEmpty()) {
+				return -1L;
+			}
+			net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+					.parseChecked(block.getTransactions().get(0).getData());
+			return ri == null ? -1L : ri.getChainlength();
+		} catch (Exception e) {
+			return -1L;
+		}
+	}
+
 	private static final java.util.concurrent.atomic.AtomicLong FUTURE_SLOTS_REFUSED =
 			new java.util.concurrent.atomic.AtomicLong();
 
@@ -1448,6 +1467,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
 			long chainEpoch = -1L;
+			// The inclusion-age rule is a function of the EMBEDDING block's
+			// chainlength (what the justification fold reads), never the parent
+			// epoch. Reading the header here also keeps the rule active when the
+			// reward parent is not local yet (chainEpoch == -1).
+			long embeddingChainlength = declaredRewardChainlength(block);
 			java.util.Set<String> active = new java.util.HashSet<>();
 			try {
 				Block parent = net.bigtai.server.service.SlotService.storedRewardParent(block, store);
@@ -1491,6 +1515,31 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 				if (chainEpoch >= 0 && a.getTargetEpoch() > chainEpoch
 						+ net.bigtai.server.service.CasperService.FAR_FUTURE_TARGET_SLACK_EPOCHS) {
+					return false;
+				}
+				// P1 (2026-12-08 review) and follow-up: a vote may not be
+				// embedded arbitrarily long after its target. This is the SAME
+				// predicate the justification fold uses, evaluated on the
+				// EMBEDDING block's chainlength. Using the parent epoch here let
+				// valid-looking votes pass validation and then be dropped by the
+				// fold for up to one epoch, losing finality weight.
+				if (embeddingChainlength >= 0) {
+					if (!net.bigtai.server.service.CasperService
+							.voteEmbeddingWithinInclusionWindow(embeddingChainlength,
+									a.getTargetEpoch(), slotsPerEpoch)) {
+						return false;
+					}
+				} else if (chainEpoch >= 0 && a.getTargetEpoch() < chainEpoch
+						- net.bigtai.server.service.CasperService.ATTESTATION_LOOKBACK_EPOCHS) {
+					// Legacy fallback only when the block's own header is
+					// unreadable; the normal path above is authoritative.
+					return false;
+				}
+				// The vote's epoch must be its own slot's epoch, exactly as the
+				// observe path requires. A signed payload cannot claim epoch 1
+				// while carrying a slot from epoch 100.
+				if (a.getSlot() < 0
+						|| a.getEpoch() != networkParameters.getEpochForSlot(a.getSlot())) {
 					return false;
 				}
 				if (!active.isEmpty()
@@ -1934,9 +1983,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				eligible = genesisSeedDeposits(store, anchor);
 				BOOTSTRAP_ACTIVE_SET_EMPTY.incrementAndGet();
 			}
+			// Medium (12-07): a junk beacon must not force one PQ check per
+			// eligible deposit without bound. The cap is deterministic (the
+			// active set is derived in a stable order); a network larger than
+			// this needs the snapshot election window, not the bootstrap path.
+			int signatureChecks = 0;
 			for (net.bigtai.core.StakeRecord dep : eligible) {
 				if (dep == null || dep.getPubkey() == null || dep.isRefundLock()) {
 					continue;
+				}
+				if (++signatureChecks > BOOTSTRAP_MAX_PROPOSER_SIGNATURE_CHECKS) {
+					logger.warn("Bootstrap proposer check capped at {} deposits; beacon {} not authenticated "
+							+ "in this pass", BOOTSTRAP_MAX_PROPOSER_SIGNATURE_CHECKS, block.getHash());
+					break;
 				}
 				if (verifySlotDataSignature(dep.getPubkey(), block, sd)) {
 					boolean ok = verifyEmbeddedAttestations(block, sd, store);
@@ -2040,6 +2099,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			new java.util.concurrent.atomic.AtomicLong();
 
 	/**
+	 * Medium (12-07): upper bound on proposer-signature checks for one beacon
+	 * during the bootstrap window. Prevents a junk beacon from doing one PQ
+	 * verification per historical deposit.
+	 */
+	static final int BOOTSTRAP_MAX_PROPOSER_SIGNATURE_CHECKS = 1024;
+
+	/**
 	 * C3: times the bootstrap window had to fall back to "any deposit" because
 	 * the epoch's active set was empty. Should only be non-zero during cold start.
 	 */
@@ -2059,6 +2125,32 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (throwExceptions)
 				throw new BlockStoreException("STAKE block has no transactions");
 			return SolidityState.getFailState();
+		}
+		// K4 (2026-12-07 review): a STAKE deposit is only well-defined against a
+		// beacon parent (or genesis). With any other parent the activation epoch
+		// derived from the parent position collapses to 0 and the per-epoch churn
+		// cap is skipped, so two nodes can derive different validator sets for the
+		// same block. EXIT and SLASHING already require a beacon parent; STAKE
+		// must too. The formal path (store == null) cannot see the parent and only
+		// checks structure; the full chain check below is authoritative.
+		if (store != null) {
+			Block parent;
+			try {
+				parent = store.get(block.getPrevBlockHash());
+			} catch (Exception e) {
+				// A store read failure is missing chain state, never a verdict.
+				throw new net.bigtai.server.data.TransientCheckException(
+						"STAKE parent is not readable", e);
+			}
+			if (parent == null) {
+				return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+			}
+			if (parent.getBlockType() != BlockType.BLOCKTYPE_BEACON
+					&& parent.getBlockType() != BlockType.BLOCKTYPE_INITIAL) {
+				if (throwExceptions)
+					throw new BlockStoreException("STAKE block parent is not a beacon");
+				return SolidityState.getFailState();
+			}
 		}
 		Transaction tx = block.getTransactions().get(0);
 		if (!net.bigtai.server.service.StakeService.STAKE_DATA_CLASS.equals(tx.getDataClassName())

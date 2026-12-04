@@ -6,6 +6,7 @@ package net.bigtai.server.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -289,13 +290,14 @@ public class SyncForkTest extends AbstractIntegrationTest {
     }
 
     /**
-     * A FOREIGN chain's INITIAL block (cross-chain anchor — e.g. the L0 genesis
-     * that social beacons reference) must be persisted by addFromSync: connect
-     * needs it as a predecessor, but it is never on the local reward chain.
-     * Reproduces the fixture behind the 2026-09-28 social cold-start wedge.
+     * R7 (2026-12-04 review): a FOREIGN chain's INITIAL block must not be
+     * installed as this chain's root. Only the configured genesis may be stored
+     * with solid=2/confirmed=true; a cross-chain root that a bridge genuinely
+     * needs must go through an explicit allow-list as an unconfirmed non-chain
+     * block (see plan/consensus-review-2026-12-04.md residuals).
      */
     @Test
-    public void foreignInitialBlockFromSyncIsStored() throws Exception {
+    public void foreignInitialBlockFromSyncIsRefused() throws Exception {
         Block foreign = UtilGeneseBlock.createGenesis(net.bigtai.params.MainNetParams.get());
         if (foreign.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters).getHash())) {
             foreign = UtilGeneseBlock.createGenesis(net.bigtai.params.TestParams.get());
@@ -305,11 +307,8 @@ public class SyncForkTest extends AbstractIntegrationTest {
         assertEquals(BlockType.BLOCKTYPE_INITIAL, foreign.getBlockType());
 
         blockGraph.addFromSync(foreign, true, store);
-        assertNotNull(store.get(foreign.getHash()), "foreign INITIAL from sync must be stored");
-        assertEquals(2, getBlockEvaluation(foreign.getHash(), store).getSolid(),
-                "foreign INITIAL must be marked solid=2");
-        assertTrue(getBlockEvaluation(foreign.getHash(), store).isConfirmed(),
-                "foreign INITIAL must be confirmed");
+        assertNull(store.get(foreign.getHash()),
+                "R7: a foreign INITIAL from sync must not be stored as a chain root");
     }
 
     /**

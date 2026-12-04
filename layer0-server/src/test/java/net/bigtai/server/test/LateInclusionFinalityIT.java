@@ -87,6 +87,53 @@ public class LateInclusionFinalityIT extends AbstractIntegrationTest {
                 "late inclusion must justify the epoch on a later tick");
     }
 
+    @Test
+    public void aVoteEmbeddedAfterTheInclusionWindowDoesNotJustifyItsEpoch() throws Exception {
+        List<PQKey> validators = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            PQKey k = PQKey.createNew();
+            store.saveStakeDeposit(new StakeRecord(k.getPubKey(), StakeService.MIN_STAKE, k.getPubKeyHash()));
+            stakeService.activateValidator(k.getPubKey(), 0, store);
+            validators.add(k);
+        }
+
+        long spe = networkParameters.getSlotsPerEpoch();
+        long targetEpoch = 1L;
+        long lastEpoch = targetEpoch + CasperService.ATTESTATION_LOOKBACK_EPOCHS + 1L;
+        CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
+
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        store.put(genesis);
+        Block prev = genesis;
+        Block target = null;
+        Block tip = null;
+        for (long epoch = 1; epoch <= lastEpoch; epoch++) {
+            SlotData sd = null;
+            if (epoch == lastEpoch) {
+                // A quorum of valid votes for epoch 1, embedded one epoch after
+                // (1 + W) * slots - worth of positions. Validation rejects
+                // this, and the fold must ignore it too.
+                List<AttestationData> votes = new ArrayList<>();
+                for (PQKey key : validators) {
+                    votes.add(vote(key, targetEpoch, base, target.getHash()));
+                }
+                sd = new SlotData(votes.get(0).getSlot(), targetEpoch, 0L, target.getHash());
+                sd.setAttestations(votes);
+                sd.setAttestationRoot(CasperService.computeAttestationRoot(votes));
+            }
+            Block b = beacon(prev, epoch * spe, sd);
+            if (epoch == targetEpoch) {
+                target = b;
+            }
+            prev = b;
+            tip = b;
+        }
+
+        long highest = casperService.highestJustifiedEpochOnAncestry(tip, Long.MAX_VALUE, store);
+        assertTrue(highest < targetEpoch,
+                "a vote embedded beyond (target + W) * slotsPerEpoch must not justify the epoch");
+    }
+
     private Block beacon(Block parent, long chainlength, SlotData sd) throws Exception {
         Block b = Block.createBlock(networkParameters, parent, parent);
         b.setBlockType(BlockType.BLOCKTYPE_BEACON);

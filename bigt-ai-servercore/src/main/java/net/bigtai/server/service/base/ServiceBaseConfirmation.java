@@ -683,7 +683,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		}
 		int newRefs = 0;
 		int skipExisting = 0, skipConfirmed = 0, skipNullWrap = 0, skipType = 0, skipConflict = 0, skipChain = 0,
-				skipMissing = 0;
+				skipMissing = 0, skipTransient = 0;
 		int lastBeaconReprocess = 0;
 		// Sibling batch blocks that carry the same spends (each node drains the
 		// shared kafka mempool, so 2+ nodes can emit near-identical batch
@@ -726,33 +726,40 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// blocks must remain eligible so the next beacon can re-include and
 			// confirm them (re-referencing a confirmed block is harmless — the
 			// epoch-start reward path already handles already-confirmed refs).
-			if (alreadyReferenced != null && alreadyReferenced.contains(hash)) {
-				BlockWrap prior = getCachedBlockWrap(hash, store);
-				if (prior != null && prior.getBlockEvaluation() != null
-						&& prior.getBlockEvaluation().isConfirmed()) {
-					skipped++;
-					skipConfirmed++;
+			try {
+				if (alreadyReferenced != null && alreadyReferenced.contains(hash)) {
+					BlockWrap prior = getCachedBlockWrap(hash, store);
+					if (prior != null && prior.getBlockEvaluation() != null
+							&& prior.getBlockEvaluation().isConfirmed()) {
+						skipped++;
+						skipConfirmed++;
+						continue;
+					}
+					lastBeaconReprocess++;
+				}
+				BlockWrap wrap = getCachedBlockWrap(hash, store);
+				if (wrap == null) {
+					skipNullWrap++;
 					continue;
 				}
-				lastBeaconReprocess++;
+				if (!matchType(wrap, blocktypes)) {
+					skipType++;
+					continue;
+				}
+				// A beacon referencing a block whose dependency no node holds fails
+				// checkReferencedBlockRequirements on every node, every slot: the chain halts.
+				if (hasMissingDependency(wrap, store)) {
+					skipMissing++;
+					continue;
+				}
+				loadMs += System.currentTimeMillis() - t;
+				referable.put(hash, wrap);
+			} catch (net.bigtai.server.data.TransientCheckException | BlockStoreException e) {
+				// H1 (2026-12-07 review): one unreadable candidate must not
+				// cancel the whole proposal. Skip it; the next slot retries.
+				skipTransient++;
+				logger.debug("addAllUnconfirmedBlocks skipped unreadable candidate {}", hash, e);
 			}
-			BlockWrap wrap = getCachedBlockWrap(hash, store);
-			if (wrap == null) {
-				skipNullWrap++;
-				continue;
-			}
-			if (!matchType(wrap, blocktypes)) {
-				skipType++;
-				continue;
-			}
-			// A beacon referencing a block whose dependency no node holds fails
-			// checkReferencedBlockRequirements on every node, every slot: the chain halts.
-			if (hasMissingDependency(wrap, store)) {
-				skipMissing++;
-				continue;
-			}
-			loadMs += System.currentTimeMillis() - t;
-			referable.put(hash, wrap);
 		}
 
 		// PASS 2: ONE batched conflict prefetch for every referable candidate,
@@ -796,7 +803,16 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					skipConflict++;
 				} else {
 					// Resolves from the bulk prefetch cache — no DB round-trip.
-					checked = !hasSpentInputs(java.util.Collections.singleton(wrap), checkChainlength, store);
+					try {
+						checked = !hasSpentInputs(java.util.Collections.singleton(wrap), checkChainlength, store);
+					} catch (net.bigtai.server.data.TransientCheckException e) {
+						// H1: a temporary conflict-read failure is not a verdict.
+						// Skip this candidate and keep building the proposal.
+						skipTransient++;
+						logger.debug("addAllUnconfirmedBlocks skipped candidate {} after a retryable read",
+								hash, e);
+						continue;
+					}
 					if (!checked) {
 						// Conflict with a spender that is already on a reward
 						// chain (chainlength>0 / confirmed): the outpoints are
@@ -813,7 +829,14 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					}
 				}
 				if (checkChainlength) {
-					checked = checked && checkBestExecutionChain(wrap.getBlock(), store);
+					try {
+						checked = checked && checkBestExecutionChain(wrap.getBlock(), store);
+					} catch (net.bigtai.server.data.TransientCheckException | BlockStoreException e) {
+						skipTransient++;
+						logger.debug("addAllUnconfirmedBlocks skipped candidate {} after a retryable chain read",
+								hash, e);
+						continue;
+					}
 					if (!checked) {
 						skipChain++;
 						// A block already on a dead branch will never be
@@ -889,9 +912,9 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// is invisible from outside (all counters zero while refs=0).
 			logger.info("addAllUnconfirmedBlocks breakdown: scanned={} added={} skipExisting={} "
 					+ "skipConfirmed={} skipNullWrap={} skipType={} skipConflict={} skipChain={} skipMissing={} "
-					+ "lastBeaconReprocess={}",
+					+ "skipTransient={} lastBeaconReprocess={}",
 					scanned, newRefs, skipExisting, skipConfirmed, skipNullWrap, skipType,
-					skipConflict, skipChain, skipMissing, lastBeaconReprocess);
+					skipConflict, skipChain, skipMissing, skipTransient, lastBeaconReprocess);
 		}
 		if (skipMissing > 0) {
 			logger.info("addAllUnconfirmedBlocks: {} candidate(s) skipped for a locally missing dependency",
@@ -984,7 +1007,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		return PARSED_BLOCK_CACHE.get(hash);
 	}
 
-	private BlockWrap getCachedBlockWrap(Sha256Hash hash, BlockStoreInterface store) throws BlockStoreException {
+	protected BlockWrap getCachedBlockWrap(Sha256Hash hash, BlockStoreInterface store) throws BlockStoreException {
 		try {
 			Block block = PARSED_BLOCK_CACHE.get(hash);
 			if (block == null) {
@@ -1138,17 +1161,23 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 							}
 								return re;
 						} catch (BlockStoreException e) {
-							logger.debug("hasSpentInputs exception", e);
-							return true;
+							// H5/K6: an unreadable dependency is missing chain
+							// state, not proof that the input was spent. Retry the
+							// confirm instead of dropping the block.
+							throw new net.bigtai.server.data.TransientCheckException(
+									"spent-input dependency is not readable", e);
 						}
 					});
 			breakdown[1] += System.currentTimeMillis() - loopStart;
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
 		} catch (Exception e) {
-			// M7: a spent-input check that could not run is NOT a pass. The
-			// caller uses this answer to decide whether a block may be
-			// confirmed; an error must refuse (and be retried), never allow.
-			logger.warn("hasSpentInputs could not complete; failing closed: {}", e.toString());
-			result = true;
+			// M7: a spent-input check that could not run is NOT a pass, and it
+			// must not become a permanent "spent" verdict either. A retryable
+			// error keeps the references and the block for the next pass.
+			logger.warn("hasSpentInputs could not complete; retrying: {}", e.toString());
+			throw new net.bigtai.server.data.TransientCheckException(
+					"spent-input check could not complete", e);
 		}
 		return result;
 	}
@@ -2415,6 +2444,34 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	public void confirmReward(BlockWrap block, boolean confirm, BlockStoreInterface blockStore)
 			throws BlockStoreException {
+		// C4 (2026-12-07 review): refuse a sibling confirm BEFORE any write.
+		// The unique canonical index is the last line of defence, but by then
+		// the previous reward is already marked spent; checking here keeps the
+		// batch free of partial writes and reports a retryable deferral.
+		if (confirm) {
+			Sha256Hash hash = block.getBlock().getHash();
+			long chainlength = blockStore.getRewardChainLength(hash);
+			if (chainlength < 0) {
+				try {
+					RewardInfo ri = new RewardInfo()
+							.parseChecked(block.getBlock().getTransactions().get(0).getData());
+					chainlength = ri != null ? ri.getChainlength() : -1L;
+				} catch (Exception e) {
+					throw new net.bigtai.server.data.TransientCheckException(
+							"reward position is not derivable for " + hash, e);
+				}
+			}
+			if (chainlength >= 0) {
+				net.bigtai.core.TXReward existing = blockStore.getRewardConfirmedAtHeight(chainlength);
+				if (existing != null && existing.getBlockHash() != null
+						&& !existing.getBlockHash().equals(hash)) {
+					logger.warn("Canonical reward chain already holds {} at chainlength {}; "
+							+ "deferring confirm of {}", existing.getBlockHash(), chainlength, hash);
+					throw new net.bigtai.server.data.TransientCheckException(
+							"another confirmed reward row occupies this chainlength");
+				}
+			}
+		}
 		// Set virtual reward tx outputs confirmed
 		syncVirtualOutputConfirmation(block.getBlock(), confirm, blockStore);
 
