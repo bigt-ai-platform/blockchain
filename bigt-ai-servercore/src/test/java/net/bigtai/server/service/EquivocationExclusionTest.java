@@ -1,5 +1,6 @@
 package net.bigtai.server.service;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -160,9 +161,14 @@ public class EquivocationExclusionTest {
         // CHAIN-EVIDENCE markers persisted by a previous run (no in-memory
         // detection this time). Gossip (`eq_`) markers must not exclude here.
         for (int i = 0; i < 3; i++) {
-            store.posState.put("casper/" + CasperService.chainEquivocatorKey(3, vkey(validators.get(i))),
+            String hex = vkey(validators.get(i));
+            // Production writes the branch-keyed row (used by the vote count)
+            // and the legacy epoch-only row (used by the non-finality reader).
+            store.posState.put("casper/" + CasperService.chainEquivocatorKey(3, targetBoundary3(), hex),
                     "chain".getBytes(StandardCharsets.UTF_8));
-            store.posState.put("casper/" + CasperService.equivocatorKey(3, vkey(validators.get(i))),
+            store.posState.put("casper/" + CasperService.chainEquivocatorKey(3, hex),
+                    "chain".getBytes(StandardCharsets.UTF_8));
+            store.posState.put("casper/" + CasperService.equivocatorKey(3, hex),
                     "[gossip-only]".getBytes(StandardCharsets.UTF_8));
         }
         CasperService.resetEquivocationState();
@@ -175,6 +181,25 @@ public class EquivocationExclusionTest {
 
         assertFalse(casper.ensureCheckpoint(3L, bs).justified,
                 "store-loaded CHAIN exclusions must apply to counting after a restart");
+    }
+
+    /**
+     * 2026-12-09 review: chain-equivocation evidence is keyed by the branch
+     * anchor, so a losing sibling's marker cannot exclude a validator here.
+     */
+    @Test
+    public void chainEvidenceIsScopedToItsBranch() {
+        Sha256Hash branchA = Sha256Hash.of("branch-a".getBytes());
+        Sha256Hash branchB = Sha256Hash.of("branch-b".getBytes());
+        String vA = "validator-a";
+        String vB = "validator-b";
+        store.posState.put("casper/" + CasperService.chainEquivocatorKey(3, branchA, vA),
+                "chain".getBytes(StandardCharsets.UTF_8));
+        store.posState.put("casper/" + CasperService.chainEquivocatorKey(3, branchB, vB),
+                "chain".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(java.util.Set.of(vA), CasperService.chainEquivocatorsForBranch(3, branchA, bs));
+        assertEquals(java.util.Set.of(vB), CasperService.chainEquivocatorsForBranch(3, branchB, bs));
     }
 
     /**

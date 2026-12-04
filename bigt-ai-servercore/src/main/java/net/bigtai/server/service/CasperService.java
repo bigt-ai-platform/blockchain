@@ -1695,7 +1695,18 @@ public class CasperService {
 
     /** Durable key for CHAIN-VISIBLE equivocation (M1 consensus exclusion). */
     static String chainEquivocatorKey(long epoch, String vkey) {
-        return CHAIN_EQ_PREFIX + String.format("%010d", epoch) + "_" + vkey;
+        return chainEquivocatorKey(epoch, null, vkey);
+    }
+
+    /**
+     * 2026-12-09 review: branch-keyed form. Evidence seen while confirming one
+     * branch must not exclude a validator from another branch's count; the
+     * epoch-only key let a losing sibling's marker reduce the winning branch's
+     * stake.
+     */
+    static String chainEquivocatorKey(long epoch, Sha256Hash anchor, String vkey) {
+        String prefix = CHAIN_EQ_PREFIX + String.format("%010d", epoch) + "_";
+        return anchor == null ? prefix + vkey : prefix + anchor + "_" + vkey;
     }
 
     /**
@@ -1850,7 +1861,7 @@ public class CasperService {
 
     /** Record the chain-visible equivocators of one ancestry view durably. */
     static void recordChainEquivocators(Map<Long, Set<String>> chainEquivocators,
-            BlockStoreInterface store) {
+            Sha256Hash anchor, BlockStoreInterface store) {
         if (chainEquivocators == null || chainEquivocators.isEmpty()) {
             return;
         }
@@ -1867,6 +1878,10 @@ public class CasperService {
                     continue;
                 }
                 try {
+                    // Branch-keyed row (the consensus read) plus the legacy
+                    // epoch-only row for non-finality readers.
+                    store.savePosState("casper", chainEquivocatorKey(epoch, anchor, vkey),
+                            "chain".getBytes(StandardCharsets.UTF_8));
                     store.savePosState("casper", chainEquivocatorKey(epoch, vkey),
                             "chain".getBytes(StandardCharsets.UTF_8));
                 } catch (Exception ex) {
@@ -1874,6 +1889,35 @@ public class CasperService {
                             epoch, vkey, ex);
                 }
             }
+        }
+    }
+
+    /**
+     * The chain-visible equivocators recorded for {@code epoch} on the branch
+     * identified by {@code anchor}. A store failure defers rather than silently
+     * shrinking the count.
+     */
+    static Set<String> chainEquivocatorsForBranch(long epoch, Sha256Hash anchor,
+            BlockStoreInterface store) {
+        if (store == null || anchor == null) {
+            return java.util.Collections.emptySet();
+        }
+        String prefix = CHAIN_EQ_PREFIX + String.format("%010d", epoch) + "_" + anchor + "_";
+        try {
+            Map<String, byte[]> rows = store.getPosStateByServicePrefix("casper", prefix);
+            if (rows == null || rows.isEmpty()) {
+                return java.util.Collections.emptySet();
+            }
+            Set<String> out = new java.util.HashSet<>();
+            for (String key : rows.keySet()) {
+                if (key != null && key.startsWith(prefix)) {
+                    out.add(key.substring(prefix.length()));
+                }
+            }
+            return out;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "chain equivocation markers are not readable", e);
         }
     }
 
@@ -5333,7 +5377,7 @@ public class CasperService {
         // this evidence may exclude stake from a consensus count; the marker is
         // durable so a restart beyond the lookback keeps the exclusion without
         // reading the gossip-fed registry.
-        recordChainEquivocators(chainEquivocators(included), store);
+        recordChainEquivocators(chainEquivocators(included), target.blockHash, store);
 
         // C-3: an equivocation that exists only INSIDE confirmed blocks (never
         // gossiped) must still be slashable. Scan the chain-visible latest vote
@@ -5345,7 +5389,7 @@ public class CasperService {
         // any vote sum below, so an apparent supermajority resting on them
         // simply fails the 2/3 gate — but the operator must see WHY finality
         // refuses instead of an unexplained stake shortfall. Once per epoch.
-        Set<String> excludedEquivocators = equivocatorsForEpoch(epoch, store);
+        Set<String> excludedEquivocators = chainEquivocatorsForBranch(epoch, target.blockHash, store);
         if (!excludedEquivocators.isEmpty() && stateFor(store).loggedEpochs.add(epoch)) {
             log.error("Finality EXCLUDES {} equivocating validator(s) at epoch {}: "
                     + "conflicting target votes cannot certify a checkpoint",
@@ -5775,6 +5819,8 @@ public class CasperService {
         BigInteger voted = BigInteger.ZERO;
         Set<String> chainEq = chainEquivocators(included).getOrDefault(target.epoch,
         		java.util.Collections.emptySet());
+        // 2026-12-09 review: only evidence recorded for THIS branch may exclude.
+        Set<String> persistedBranchEq = chainEquivocatorsForBranch(target.epoch, target.blockHash, store);
         // C4: one ancestry-justified set for every vote in this sum.
         long targetChainlength = -1L;
         Block targetBlock = store.get(target.blockHash);
@@ -5806,7 +5852,7 @@ public class CasperService {
         // the gossip-fed registry/durable `eq_` marker, so a conflict seen only
         // on this node's receive path removed stake from the count and made two
         // nodes disagree about the same checkpoint.
-        if (chainEq.contains(voterHex) || isChainEquivocator(target.epoch, voterHex, store)) {
+        if (chainEq.contains(voterHex) || persistedBranchEq.contains(voterHex)) {
         	continue;
         }
             // C-2 (2026-12-04 review): the DECLARED source epoch must be the
