@@ -28,8 +28,9 @@ boundary. The 5-node and drill gates have **not** been run for this pass.
 |---|---|---|---|---|
 | **C5** | `[local]` | **Fixed.** The root-vs-list check now runs before the embedded-attestation memo lookup, so two SlotData values that share a message hash cannot share a cached positive for different lists. | `EmbeddedAttestationListCollisionTest` (seeds the cached positive; the pre-fix tree returns `true` for the mismatching list) | `814375f18` |
 | **C1** | `[rule]` | **Fixed.** A `checkSolidity` exception on the gossip/sync/Kafka/batch (`allowUnsolid`) path is no longer swallowed and stored as `Success`. The failure propagates, so the block is retried/deferred instead of stored solid=2. Missing-state results are still returned as `SolidityState`, not thrown, so first-sync ordering is unchanged. | `BlockCheckExceptionIsNotSuccessTest` (forces the checker to throw; asserts the call fails and the block is never `put`/solid=2) | `12a0cbe0a` |
+| **C2** | `[rule]` | **Fixed.** A bond spent in the withdrawable-but-not-yet-released gap is no longer counted as seized, and a real spender is never overwritten by the `ZERO_HASH` confiscation marker. Applies to both the bond-model and legacy paths, so a revert cannot re-open the confirmed spend. | `SpentBondNotConfiscatedDbTest` (real PostgreSQL: spend, slash, unconfirm; asserts zero seizure, no refund/reporter mint, and the spender survives) | `30c052813` |
 
-Both tests fail on the pre-fix tree and pass after the fix. A
+Each new test fails on the pre-fix tree and passes after the fix. A
 `newSolidityChecker()` seam was added to `BlockStoreService` to make the C1
 failure injectable; it mirrors the existing seam in `ServiceBase`.
 
@@ -38,8 +39,6 @@ failure injectable; it mirrors the existing seam in `ServiceBase`.
 - **C6** `[local]` — proposer-side filter so newly activated validators and
   votes outside the inclusion window are not embedded into a beacon that
   validation then rejects.
-- **C2** `[rule]` — a bond becomes spendable before its stake row is released;
-  `confiscateBond` then seizes the spent bond and overwrites the spender.
 - **C3** `[rule]` — a reverted STAKE leaves a released row behind with the old
   credentials, so a later STAKE with new credentials is rejected on only some
   nodes.
@@ -65,8 +64,9 @@ the real-PostgreSQL two-store determinism check before the image/genesis gate.
 
 Run in this tree:
 
-- `mvn -o -pl bigt-ai-servercore test` — **pass: 647 tests, 0 failures,
-  0 errors, 0 skipped** (645 baseline + the two new tests).
+- `mvn -o -pl bigt-ai-servercore test` — **pass: 648 tests, 0 failures,
+  0 errors, 0 skipped** (645 baseline + the three new tests, including the
+  real-PostgreSQL `SpentBondNotConfiscatedDbTest`).
 - `mvn -q -o -DskipTests package` — **pass** (exit 0).
 - `helper/check-layer-deps.sh` — **pass** (`layer-dependency guard: OK`).
 
