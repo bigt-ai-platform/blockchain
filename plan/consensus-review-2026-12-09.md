@@ -49,9 +49,31 @@ failure injectable; it mirrors the existing seam in `ServiceBase`.
 
 ## Remaining, in the approved order
 
-None of the approved items remain.
+The approved Phase 0/Phase 1 set is complete.
 
-Deferred: **H7**, **H8**. Phase 2 remains unapproved.
+Deferred: **H7**, **H8**.
+
+## Phase 2 follow-up
+
+Implemented as `[local]` fixes after the approved set:
+
+- **P2-1** `ServiceBaseConfirmation.unconfirm` rethrows a plain
+  `MissingDependencyException` on every chain. User-authorized L0 behaviour
+  change. Commit `40a34cde5`.
+- **P2-2** `BlockStoreService.reconcileParallelBranchesDo` propagates a lost
+  chain lease instead of logging it. Commit `26d63a995`.
+- **P2-3** finalized-anchor quorum dedups by peer, and adoption is refused when
+  the node has no local justified/finalized checkpoint. Commit `7904580a8`.
+
+Still open:
+
+- `[local]`: finality-monitor release vs reorg commit; failed-transition retry
+  ordering; re-queue of a locally rejected beacon; proposer inputs derived from
+  the chosen parent; side-table/cache pruning; the two 12-07 carry-overs.
+- `[rule]` (coordinated image + new genesis, not approved): `fstate_`
+  freeze-block key; epoch-bound stake in the justification fold; unifying
+  local and chain-derived finality rules.
+- H7 and H8 remain deferred.
 
 Each remaining ID needs its own failing-first test, and the `[rule]` items need
 the real-PostgreSQL two-store determinism check before the image/genesis gate.
@@ -60,13 +82,13 @@ the real-PostgreSQL two-store determinism check before the image/genesis gate.
 
 Run in this tree:
 
-- `mvn -o -pl bigt-ai-servercore test` — **pass: 666 tests, 0 failures,
+- `mvn -o -pl bigt-ai-servercore test` — **pass: 667 tests, 0 failures,
   0 errors, 0 skipped** (645 baseline + the new tests, including the
   real-PostgreSQL `SpentBondNotConfiscatedDbTest` and the extended
   `TwoNodeConvergenceDbTest`).
 - `mvn -q -o -DskipTests package` — **pass** (exit 0).
 - `helper/check-layer-deps.sh` — **pass** (`layer-dependency guard: OK`).
-- `mvn -B verify -fae` — core (478, 0F, 8 skipped), servercore (666, 0F),
+- `mvn -B verify -fae` — core (478, 0F, 8 skipped), servercore (667, 0F),
   bridge (17, 0F), evm (27, 0F), l1-payment (3, 0F) and l1-social (60, 0F)
   **pass**. `layer0-server` reports **18 failures + 1 error (19 total)**, the
   known environment-dependent baseline, with `SyncForkTest` passing 9/9.
