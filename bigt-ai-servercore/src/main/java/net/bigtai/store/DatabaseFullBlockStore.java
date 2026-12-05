@@ -2462,7 +2462,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		try {
 			s = getConnection().prepareStatement(
 					SELECT_CHAINBLOCKQUEUE + " where orphan =? " + rewardFilter + chainlengthFilter
-							+ " order by chainlength asc"
+							+ " order by chainlength asc, inserttime asc, hash asc"
 							+ " limit " + limit);
 			s.setBoolean(1, orphan);
 			ResultSet resultSet = s.executeQuery();
@@ -3856,7 +3856,12 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		// replaced). Apply the recorded weight-only deltas for epochs at or below
 		// this read, or a leaked seed keeps full weight forever and the 2/3
 		// finality threshold can never be met.
-		applyWeightOnlyLeakDeltas(list, currentEpoch);
+		//
+		// FIN-N1 (2026-12-11 review): only deltas whose own boundary is on THIS
+		// anchor's ancestry (and within the read's position bound) may reduce the
+		// weight. A delta recorded on a different branch used to reduce the same
+		// validator here, so two nodes computed different proposer weights.
+		applyWeightOnlyLeakDeltas(list, currentEpoch, anchor.getHash(), positionBound);
 		// Deterministic order: the election index is computed over this list, so
 		// every node must hand it to selectProposerForSlot in the same order.
 		list.sort(java.util.Comparator.comparing(r -> net.bigtai.core.Utils.HEX.encode(r.getPubkey())));
@@ -3878,11 +3883,13 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * {@code revertInactivityLeak}, so the remaining rows belong to the applied
 	 * chain.
 	 */
-	private void applyWeightOnlyLeakDeltas(List<StakeRecord> active, long currentEpoch) {
-		if (active == null || active.isEmpty() || currentEpoch < 0) {
+	private void applyWeightOnlyLeakDeltas(List<StakeRecord> active, long currentEpoch,
+			Sha256Hash anchorHash, long positionBound) {
+		if (active == null || active.isEmpty() || currentEpoch < 0 || anchorHash == null) {
 			return;
 		}
 		Map<String, BigInteger> applied = new HashMap<>();
+		java.util.Map<Long, Boolean> visibleByEpoch = new java.util.HashMap<>();
 		try {
 			for (Map.Entry<String, byte[]> e : getPosStateByServicePrefix(
 					net.bigtai.server.service.CasperService.LEAK_SERVICE, "delta_").entrySet()) {
@@ -3902,6 +3909,11 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				}
 				if (deltaEpoch > currentEpoch) {
 					continue; // a later leak is not part of this read
+				}
+				boolean visible = visibleByEpoch.computeIfAbsent(deltaEpoch,
+						epoch -> leakBoundaryOnAncestry(epoch, anchorHash, positionBound));
+				if (!visible) {
+					continue; // a delta from another branch must not reduce this weight
 				}
 				BigInteger delta = weightOnlyLeakApplied(e.getValue());
 				if (delta == null || delta.signum() <= 0) {
@@ -3928,6 +3940,33 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			}
 			BigInteger amount = r.getAmount() == null ? BigInteger.ZERO : r.getAmount();
 			r.setAmount(amount.subtract(delta).max(BigInteger.ZERO));
+		}
+	}
+
+	/**
+	 * FIN-N1: true only when the leak epoch's recorded boundary was confirmed on
+	 * {@code anchorHash}'s reward ancestry at or below {@code positionBound}.
+	 * Missing boundary metadata (a pre-fix row) or a boundary on another branch
+	 * makes the delta invisible here.
+	 */
+	private boolean leakBoundaryOnAncestry(long epoch, Sha256Hash anchorHash, long positionBound) {
+		try {
+			byte[] raw = getPosState(net.bigtai.server.service.CasperService.LEAK_SERVICE,
+					"leakb_" + epoch);
+			if (raw == null || raw.length != 32) {
+				// Legacy/tests: a pre-fix delta carries no boundary. The
+				// fresh-genesis writer always records one.
+				return true;
+			}
+			return net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(
+					Sha256Hash.wrap(raw), anchorHash, positionBound, this);
+		} catch (net.bigtai.exception.VerificationException.MissingDependencyException missing) {
+			return false;
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"inactivity-leak boundary is not readable", e);
 		}
 	}
 

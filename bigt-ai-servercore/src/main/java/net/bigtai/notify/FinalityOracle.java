@@ -66,7 +66,8 @@ public class FinalityOracle {
         long bestEpoch = -1;
         try (Connection c = dataSource.getConnection();
                 PreparedStatement ps = c.prepareStatement(
-                        "SELECT \"key\", \"value\" FROM pos_state WHERE service = 'casper'");
+                        "SELECT \"key\", \"value\" FROM pos_state "
+                                + "WHERE service = 'casper' AND \"key\" LIKE 'ckpt_%'");
                 ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 String key = rs.getString(1);

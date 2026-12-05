@@ -1,10 +1,13 @@
 package net.bigtai.server.service.base;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.HashSet;
 
 import org.junit.jupiter.api.AfterEach;
@@ -16,6 +19,7 @@ import net.bigtai.core.RewardInfo;
 import net.bigtai.core.SlotData;
 import net.bigtai.core.SlotDataCodec;
 import net.bigtai.core.Transaction;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.SlotService;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -60,6 +64,44 @@ class BeaconTimeWindowConsensusTest {
         ServiceBaseCheck check = s.check();
         assertTrue(windowValid(check, inside, store), "the network window admits an honest one-slot beacon");
         assertFalse(windowValid(check, outside, store), "and still bounds it, independent of local settings");
+    }
+
+    @Test
+    void aWindowReadFailureDefersInsteadOfRejecting() throws Exception {
+        // VAL-N3 (2026-12-11 review): a store failure while reading the reward
+        // parent used to be swallowed into `false`, so one node permanently
+        // rejected a beacon every other node accepted.
+        BootstrapWindowTestSupport s = new BootstrapWindowTestSupport();
+        long parentTime = 1_700_000_000L;
+        Block parent = beacon(s, s.genesis, 10, 1, parentTime);
+        Block child = beacon(s, parent, 11, 2, parentTime + 1);
+        BlockStoreInterface failing = storeThatThrowsOnGet();
+
+        InvocationTargetException thrown = assertThrows(InvocationTargetException.class,
+                () -> windowValid(s.check(), child, failing));
+        assertTrue(thrown.getCause() instanceof TransientCheckException,
+                "a read failure must surface as a deferral, not a false verdict");
+    }
+
+    private static BlockStoreInterface storeThatThrowsOnGet() {
+        return (BlockStoreInterface) Proxy.newProxyInstance(
+                BeaconTimeWindowConsensusTest.class.getClassLoader(),
+                new Class<?>[] { BlockStoreInterface.class },
+                (proxy, method, args) -> {
+                    if (method.getName().equals("get")) {
+                        throw new net.bigtai.exception.BlockStoreException("injected read failure");
+                    }
+                    if (method.getName().equals("toString")) {
+                        return "failing-store";
+                    }
+                    if (method.getName().equals("hashCode")) {
+                        return System.identityHashCode(proxy);
+                    }
+                    if (method.getName().equals("equals")) {
+                        return proxy == args[0];
+                    }
+                    return null;
+                });
     }
 
     private static Block beacon(BootstrapWindowTestSupport s, Block parent, long slot, long chainlength,

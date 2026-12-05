@@ -59,7 +59,11 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	private final java.util.List<Block> deferredMempool = new java.util.ArrayList<>();
 
 	private boolean defersMempoolToCommit() {
-		return networkParameters != null && networkParameters.orderSettlementChain();
+		// The reorg/confirm batch holds a database transaction; re-admitting a
+		// transaction into the in-memory pool inside it can leave the pool on a
+		// branch that then rolls back. Defer on EVERY chain, not only ORDER; the
+		// confirm and reorg callers both drain the action after COMMIT.
+		return true;
 	}
 
 	/**
@@ -595,24 +599,23 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				: SettlementReferences.selectOldest(referrencedBlocks, store);
 		for (Sha256Hash hash : settlementReferences) {
 			BlockWrap blockWrap = getBlockWrap(hash, store);
-			if (blockWrap != null
-					&& blockWrap.getBlockEvaluation() != null
-					&& blockWrap.getBlockEvaluation().getSolid() < 0) {
-				// P2 fix: solidifyBlocks() just re-marked this
-				// reference Invalid — typically a block rehabilitateInvalidBlocks()
-				// put back to solid=0 without re-checking it (gossip can carry a
-				// TRANSFER with a garbage signature that spends a victim's
-				// output). Confirming it anyway marked the victim's output spent
-				// and moved its value into the fee surplus. Leave it out; it is
-				// re-offered by a later beacon if it becomes valid again.
-				logger.warn("beacon {}: referenced block {} is invalid (solid) and will not be confirmed",
-						newChainlengthBlock.getHash(), hash);
-				continue;
+			// VAL-N2 (2026-12-11 review): the accepted set is built from CHAIN
+			// facts only. The old `solid < 0` gate consulted this node's local
+			// parked flag, so after a reorg one node dropped a reference while a
+			// peer kept it and the fee totals (checked against this set) parted
+			// ways. A node-local verdict never decides membership here: the
+			// signature check below and the spender scan / conflict marker after
+			// this loop are the deterministic gates.
+			if (blockWrap == null) {
+				// A reference this node has not stored is a MISSING DEPENDENCY, not
+				// an implicit "drop". Dropping it changed the accepted set (and the
+				// fee total) on whichever node happened to lag.
+				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+						"reward reference " + hash + " is not stored");
 			}
-			if (blockWrap != null
-					&& !new net.bigtai.server.service.base.ServiceBaseCheck(serverConfiguration,
-							networkParameters, cacheBlockService, jsonmapper)
-							.transactionSignaturesValid(blockWrap.getBlock(), store)) {
+			if (!new net.bigtai.server.service.base.ServiceBaseCheck(serverConfiguration,
+					networkParameters, cacheBlockService, jsonmapper)
+					.transactionSignaturesValid(blockWrap.getBlock(), store)) {
 				// N1/M4b: a batch save takes the producer shortcut and is
 				// remembered as validated, so the confirmation sweep normally
 				// never runs the script check. Re-check the signatures here,
@@ -622,17 +625,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 						+ "and will not be confirmed", newChainlengthBlock.getHash(), hash);
 				continue;
 			}
-			if (blockWrap != null) {
-				allApprovedNewBlocks.add(blockWrap);
-			} else {
-				// Never add a null wrap: it used to NPE hasSpentInputs and the
-				// conflict stream below. A block that is unreadable here is
-				// simply confirmed by a later beacon (bounded-confirm design
-				// above); nulls used to appear when a blocksCache miss cached
-				// before the row existed was served forever (see unless on
-				// CacheBlockService.getBlock).
-				logger.debug("referenced block {} unreadable at confirm; left for a later beacon", hash);
-			}
+			allApprovedNewBlocks.add(blockWrap);
 		}
 
 		// The beacon itself is in hand — never re-read it through the cache for

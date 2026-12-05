@@ -9,7 +9,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import jakarta.annotation.PostConstruct;
+import net.bigtai.core.Sha256Hash;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.config.ServerConfiguration;
 import net.bigtai.server.service.CasperService;
 import net.bigtai.server.service.StoreService;
@@ -34,6 +37,17 @@ public class BlockPruneService {
     /** Floor for the keep margin: covers the reward cutoff walk, Casper lookback and sync restarts. */
     public static final long MIN_KEEP_CHAINLENGTH = 1000;
 
+    /**
+     * FIN-N2 (2026-12-11 review): the inactivity-leak / finality history walk
+     * can descend up to {@code EVER_FINALIZED_MAX_STEPS} reward blocks. Pruning
+     * inside that window makes the walk stop early on a {@code fullpruned} node,
+     * so the leak never applies there and its stake weights drift from the full
+     * nodes. The keep window must therefore cover the walk cap, the vote
+     * lookback, and a restart margin.
+     */
+    public static final long FINALITY_WALK_STEPS = 4096;
+    public static final long PRUNE_KEEP_MARGIN = 512;
+
     /** Chain lengths pruned per pass, so one pass stays a short write. */
     static final long STEP = 100;
 
@@ -43,8 +57,37 @@ public class BlockPruneService {
     @Autowired
     private StoreService storeService;
 
+    @Autowired(required = false)
+    private NetworkParameters networkParameters;
+
     @Autowired
     private ObjectProvider<CasperService> casperServiceProvider;
+
+    /** The smallest safe keep window for this chain. */
+    public static long requiredKeepChainLength(NetworkParameters params) {
+        long slotsPerEpoch = params != null ? params.getSlotsPerEpoch() : 32L;
+        long voteLookback = (long) CasperService.ATTESTATION_LOOKBACK_EPOCHS * slotsPerEpoch;
+        return FINALITY_WALK_STEPS + voteLookback + PRUNE_KEEP_MARGIN;
+    }
+
+    /**
+     * Refuse to start {@code fullpruned} with a keep window that would prune the
+     * history the leak/finality walk needs. A silently under-pruned node applies
+     * a different set of inactivity leaks than its peers and forks.
+     */
+    @PostConstruct
+    void validatePruneConfiguration() {
+        if (serverConfiguration == null || !serverConfiguration.isPrunedServermode()) {
+            return;
+        }
+        long required = requiredKeepChainLength(networkParameters);
+        long configured = serverConfiguration.getPruneKeepChainLength();
+        if (configured < required) {
+            throw new IllegalStateException("fullpruned requires server.pruneKeepChainLength >= "
+                    + required + " (finality walk " + FINALITY_WALK_STEPS + " + vote lookback + margin) but was "
+                    + configured + "; raise it before starting, or the inactivity leak cannot be applied");
+        }
+    }
 
     @Scheduled(fixedDelayString = "${server.pruneIntervalMs:10000}")
     public void prune() {
@@ -64,7 +107,8 @@ public class BlockPruneService {
             }
             long finalizedChainLength = store.getRewardChainLength(finalized.getBlockHash());
             pruneStep(store, finalizedChainLength,
-                    Math.max(MIN_KEEP_CHAINLENGTH, serverConfiguration.getPruneKeepChainLength()));
+                    Math.max(requiredKeepChainLength(networkParameters),
+                            serverConfiguration.getPruneKeepChainLength()));
         } catch (Exception e) {
             log.warn("block prune pass failed: {}", e.toString());
         } finally {
@@ -82,6 +126,13 @@ public class BlockPruneService {
     public static long pruneStep(BlockStoreInterface store, long finalizedChainLength, long keep)
             throws BlockStoreException {
         long target = finalizedChainLength - keep;
+        // FIN-N2: never prune a pending inactivity leak's boundary. The leak is
+        // re-read and re-applied from that block's ancestry; pruning its bytes
+        // makes the epoch permanently "incomplete" on this node only.
+        long pendingLeakBoundary = oldestPendingLeakChainlength(store);
+        if (pendingLeakBoundary >= 0) {
+            target = Math.min(target, pendingLeakBoundary);
+        }
         long from = prunedChainLength(store);
         if (finalizedChainLength <= 0 || target <= from) {
             return from;
@@ -91,6 +142,37 @@ public class BlockPruneService {
         store.savePosState(STATE_SERVICE, STATE_KEY, ByteBuffer.allocate(8).putLong(to).array());
         log.info("pruned block bytes of {} blocks with chainlength in [{}, {})", rows, from, to);
         return to;
+    }
+
+    /**
+     * Reward chainlength of the OLDEST boundary named by a {@code leak/pending_}
+     * row, or {@code -1} when there is none (or it cannot be resolved).
+     */
+    static long oldestPendingLeakChainlength(BlockStoreInterface store) {
+        try {
+            java.util.Map<String, byte[]> rows = store.getPosStateByServicePrefix(
+                    CasperService.LEAK_SERVICE, "pending_");
+            if (rows == null || rows.isEmpty()) {
+                return -1L;
+            }
+            long oldest = Long.MAX_VALUE;
+            for (java.util.Map.Entry<String, byte[]> entry : rows.entrySet()) {
+                byte[] hash = entry.getValue();
+                if (hash == null || hash.length != 32) {
+                    continue;
+                }
+                long cl = store.getRewardChainLength(Sha256Hash.wrap(hash));
+                if (cl >= 0 && cl < oldest) {
+                    oldest = cl;
+                }
+            }
+            return oldest == Long.MAX_VALUE ? -1L : oldest;
+        } catch (UnsupportedOperationException notSupported) {
+            return -1L;
+        } catch (Exception e) {
+            log.debug("pending leak boundary read failed: {}", e.getMessage());
+            return -1L;
+        }
     }
 
     /** Chain length below which block bytes may be pruned; 1 when nothing was pruned (genesis is kept). */

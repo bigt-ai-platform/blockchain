@@ -258,14 +258,22 @@ public class DispatcherController extends BaseDispatcherController {
 			return true;
 		}
 		case processWithdrawal: {
-			// Review finding C10: the epoch is NOT taken from the caller. A
-			// caller-chosen epoch (e.g. 9e18) released and deactivated stake rows
-			// on that node only, which is a silent multi-node state split.
-			// Withdrawals always run for this node's current CHAIN epoch (the
-			// same domain the confirm path uses).
-			long epoch = net.bigtai.server.service.SlotService.currentChainEpoch(store,
-					networkParameters.getSlotsPerEpoch());
-			stakeService.processWithdrawals(epoch, store);
+			// STK-N3 (2026-12-11 review): never release at the unfinalized
+			// tip. A withdrawal deletes the stake row and writes the
+			// authoritative rel_<epoch> marker, so releasing a reorgable epoch
+			// moved this node only. Run the SAME finalized-bounded path the
+			// confirm pipeline uses, under the shared chain-state lock.
+			net.bigtai.server.service.CasperService.Checkpoint finalized =
+					casperService.getLastFinalizedCheckpoint(store);
+			if (finalized != null && finalized.getBlockHash() != null) {
+				Block finalizedBlock = store.get(finalized.getBlockHash());
+				if (finalizedBlock != null) {
+					synchronized (net.bigtai.server.service.ChainStateLock.get()) {
+						stakeService.processWithdrawalsThrough(finalized.getEpoch(),
+								casperService, finalizedBlock, store);
+					}
+				}
+			}
 			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
 			return true;
 		}

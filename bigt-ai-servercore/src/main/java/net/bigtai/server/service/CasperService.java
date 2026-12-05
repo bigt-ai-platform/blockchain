@@ -746,6 +746,38 @@ public class CasperService {
     }
 
     /**
+     * Lock-free variant for the attestation duty's fallback. Reading the cached
+     * checkpoints and the chain-derived boundary does not need the chain-state
+     * monitor, and the duty must not miss a slot behind a long reorg. It never
+     * caches or repairs, so it cannot write outside the lock.
+     */
+    public Checkpoint ensureCheckpointWithoutChainLock(long epoch, BlockStoreInterface store) {
+        Checkpoint existing = checkpoints.get(epoch);
+        if (existing != null) {
+            return existing;
+        }
+        Sha256Hash boundaryHash = epochBoundaryHash(epoch, store);
+        if (boundaryHash != null) {
+            Checkpoint cp = new Checkpoint(boundaryHash, epoch);
+            if (epoch == 0) {
+                cp.justified = true;
+                cp.finalized = true;
+            }
+            return cp;
+        }
+        Checkpoint prev = epoch > 0 ? checkpoints.get(epoch - 1) : null;
+        if (prev != null && prev.blockHash != null) {
+            return new Checkpoint(prev.blockHash, epoch);
+        }
+        Checkpoint transientCp = new Checkpoint(confirmedHeadOrGenesis(store), epoch);
+        if (epoch == 0) {
+            transientCp.justified = true;
+            transientCp.finalized = true;
+        }
+        return transientCp;
+    }
+
+    /**
      * Repairs a cached checkpoint whose block this node's CONFIRMED reward
      * chain no longer contains, by re-rooting it to the chain-derived boundary
      * for the same epoch (which is always on the confirmed chain).
@@ -1076,9 +1108,13 @@ public class CasperService {
                 if (store.getRewardConfirmed(cp.blockHash)) {
                     best = cp;
                 }
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
             } catch (Exception e) {
-                log.debug("justified checkpoint liveness check failed for epoch {}: {}",
-                        cp.epoch, e.getMessage());
+                // A read failure must not silently LOWER the justified anchor:
+                // validators would vote from a source peers cannot justify.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "justified checkpoint liveness read failed for epoch " + cp.epoch, e);
             }
         }
         return best;
@@ -2960,6 +2996,7 @@ public class CasperService {
             return active;
         }
         java.util.Map<String, BigInteger> deducted = new java.util.HashMap<>();
+        java.util.Map<Long, Boolean> visibleByEpoch = new java.util.HashMap<>();
         for (String key : store.getPosStateKeysByServicePrefix(LEAK_SERVICE, "delta_")) {
             int sep = key.indexOf('_', "delta_".length());
             if (sep < 0) {
@@ -2973,6 +3010,13 @@ public class CasperService {
             }
             if (deltaEpoch > epoch) {
                 continue; // a leak after the checkpoint is not part of its stake set
+            }
+            // FIN-N1: only a reduction whose boundary is on THIS checkpoint's
+            // ancestry may reduce its stake set.
+            boolean visible = visibleByEpoch.computeIfAbsent(deltaEpoch,
+                    e -> leakBoundaryVisibleOnStore(deltaEpoch, checkpointHash, store));
+            if (!visible) {
+                continue;
             }
             byte[] raw = store.getPosState(LEAK_SERVICE, key);
             if (isValueRealLeakRecord(raw)) {
@@ -3001,6 +3045,27 @@ public class CasperService {
             r.setAmount(amount.subtract(delta).max(BigInteger.ZERO));
         }
         return active;
+    }
+
+    /**
+     * FIN-N1: true only when the leak epoch's recorded boundary is on
+     * {@code anchorHash}'s ancestry. Missing boundary metadata is not visible.
+     */
+    private static boolean leakBoundaryVisibleOnStore(long epoch, Sha256Hash anchorHash,
+            BlockStoreInterface store) {
+        try {
+            byte[] raw = store.getPosState(LEAK_SERVICE, "leakb_" + epoch);
+            if (raw == null || raw.length != 32) {
+                // Legacy/tests: a pre-fix delta carries no boundary.
+                return true;
+            }
+            return net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(
+                    Sha256Hash.wrap(raw), anchorHash, -1L, store);
+        } catch (net.bigtai.exception.VerificationException.MissingDependencyException missing) {
+            return false;
+        } catch (Exception e) {
+            throw new TransientCheckException("inactivity-leak boundary is not readable", e);
+        }
     }
 
     /**
@@ -3265,6 +3330,10 @@ public class CasperService {
                                 + swap.minted : " (no bonded value)");
             }
             store.savePosState(LEAK_SERVICE, appliedKey, new byte[] { 1 });
+            // FIN-N1: record which boundary this reduction belongs to, so a
+            // reader on another branch can refuse to subtract it.
+            store.savePosState(LEAK_SERVICE, "leakb_" + epoch,
+                    boundaryBeacon.getHash().getBytes());
             store.deletePosState(LEAK_SERVICE, "pending_" + epoch);
             deleteLeakBasis(epoch, boundaryBeacon, store);
             deleteLeakBasis(epoch, basisAnchor, store);
@@ -4092,6 +4161,10 @@ public class CasperService {
                 }
             }
         }
+        // FIN-N3: keep the ledger bounded. Every persisted row at or below the
+        // current frozen floor is superseded by the state this fold just wrote;
+        // older rows can only slow the next miss down.
+        pruneJustificationStatesBelow(frozenEpoch, store);
         return justified;
     }
 
@@ -4112,20 +4185,24 @@ public class CasperService {
     private static JustificationSeed readJustificationSeed(Sha256Hash tipHash, long tipChainlength,
             long lastEpoch, long frozenEpoch, long slotsPerEpoch,
             BlockStoreInterface store, Map<Long, Sha256Hash> boundaries) {
-        Map<String, byte[]> rows;
+        Set<String> keys;
         try {
-            rows = store.getPosStateByServicePrefix(JUSTIFICATION_SERVICE, JUSTIFICATION_STATE_PREFIX);
+            keys = store.getPosStateKeysByServicePrefix(JUSTIFICATION_SERVICE,
+                    JUSTIFICATION_STATE_PREFIX);
         } catch (UnsupportedOperationException notSupported) {
             return JustificationSeed.EMPTY;
         } catch (Exception e) {
             throw new TransientCheckException("justification state ledger is not readable", e);
         }
-        if (rows == null || rows.isEmpty() || frozenEpoch < 1) {
+        if (keys == null || keys.isEmpty() || frozenEpoch < 1) {
             return JustificationSeed.EMPTY;
         }
+        // FIN-N3 (2026-12-11 review): read KEYS only, sort newest-first and
+        // fetch at most JUSTIFICATION_SEED_PROBES values. Reading every
+        // jstate_ value on each cache miss made finality slow down quadratically
+        // with chain age.
         List<JustificationRow> candidates = new ArrayList<>();
-        for (Map.Entry<String, byte[]> entry : rows.entrySet()) {
-            String key = entry.getKey();
+        for (String key : keys) {
             if (key == null || !key.startsWith(JUSTIFICATION_STATE_PREFIX)) {
                 continue;
             }
@@ -4147,7 +4224,7 @@ public class CasperService {
             if (epoch <= 0 || epoch > frozenEpoch) {
                 continue;
             }
-            candidates.add(new JustificationRow(epoch, freeze, entry.getValue()));
+            candidates.add(new JustificationRow(epoch, freeze, key));
         }
         candidates.sort((left, right) -> Long.compare(right.epoch, left.epoch));
         int probes = 0;
@@ -4155,13 +4232,24 @@ public class CasperService {
             if (probes++ >= JUSTIFICATION_SEED_PROBES) {
                 break;
             }
+            byte[] raw;
+            try {
+                raw = store.getPosState(JUSTIFICATION_SERVICE, row.key);
+            } catch (UnsupportedOperationException notSupported) {
+                return JustificationSeed.EMPTY;
+            } catch (Exception e) {
+                throw new TransientCheckException("justification state row is not readable", e);
+            }
+            if (raw == null) {
+                continue;
+            }
             Sha256Hash expected = boundaryCached(
                     row.epoch + JUSTIFICATION_INCLUSION_WINDOW_EPOCHS,
                     tipHash, tipChainlength, slotsPerEpoch, store, boundaries);
             if (expected == null || !expected.equals(row.freeze)) {
                 continue;
             }
-            StoredJustification stored = parseJustificationState(row.raw);
+            StoredJustification stored = parseJustificationState(raw);
             if (stored == null || stored.freeze == null || !expected.equals(stored.freeze)) {
                 continue;
             }
@@ -4180,12 +4268,12 @@ public class CasperService {
     private static final class JustificationRow {
         final long epoch;
         final Sha256Hash freeze;
-        final byte[] raw;
+        final String key;
 
-        JustificationRow(long epoch, Sha256Hash freeze, byte[] raw) {
+        JustificationRow(long epoch, Sha256Hash freeze, String key) {
             this.epoch = epoch;
             this.freeze = freeze;
-            this.raw = raw;
+            this.key = key;
         }
     }
 
@@ -4269,6 +4357,46 @@ public class CasperService {
             // Persisting the seed is an optimization; the walk still derives the
             // same state. Never turn a write failure into a consensus verdict.
             log.debug("Could not persist justification state at epoch {}: {}", epoch, e.getMessage());
+        }
+    }
+
+    /**
+     * FIN-N3: drop {@code jstate_} rows older than the current frozen floor.
+     * Bounded and idempotent; a read/delete failure only leaves extra rows
+     * (never changes a verdict).
+     */
+    private static void pruneJustificationStatesBelow(long floorEpoch, BlockStoreInterface store) {
+        if (floorEpoch <= 0 || store == null) {
+            return;
+        }
+        try {
+            Set<String> keys = store.getPosStateKeysByServicePrefix(JUSTIFICATION_SERVICE,
+                    JUSTIFICATION_STATE_PREFIX);
+            if (keys == null || keys.isEmpty()) {
+                return;
+            }
+            for (String key : keys) {
+                if (key == null || !key.startsWith(JUSTIFICATION_STATE_PREFIX)) {
+                    continue;
+                }
+                String suffix = key.substring(JUSTIFICATION_STATE_PREFIX.length());
+                int sep = suffix.indexOf('_');
+                if (sep <= 0) {
+                    continue; // legacy/malformed: left for the reader to ignore
+                }
+                try {
+                    long epoch = Long.parseLong(suffix.substring(0, sep));
+                    if (epoch < floorEpoch) {
+                        store.deletePosState(JUSTIFICATION_SERVICE, key);
+                    }
+                } catch (NumberFormatException ignore) {
+                    // malformed key: leave it
+                }
+            }
+        } catch (UnsupportedOperationException notSupported) {
+            // test / read-only store
+        } catch (Exception e) {
+            log.debug("Could not prune justification state below epoch {}: {}", floorEpoch, e.getMessage());
         }
     }
 
@@ -5368,6 +5496,7 @@ public class CasperService {
                 store.deletePosState(LEAK_SERVICE, doneKey);
             }
             store.deletePosState(LEAK_SERVICE, appliedKey);
+            store.deletePosState(LEAK_SERVICE, "leakb_" + epoch);
             store.deletePosState(LEAK_SERVICE, ownerKey);
             store.deletePosState(LEAK_SERVICE, "pending_" + epoch);
             // Sixth-review finding 2: the basis is boundary-keyed, so a losing

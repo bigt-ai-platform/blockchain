@@ -1076,8 +1076,18 @@ public class SyncBlockService {
 		return chooseQuorum(votes, MIN_ANCHOR_RESPONDERS);
 	}
 
-	/** C4: at least this many peers must answer before any anchor is adopted. */
-	public static final int MIN_ANCHOR_RESPONDERS = 3;
+	/**
+	 * C4: at least this many peers must answer before any anchor is adopted.
+	 *
+	 * <p>Hardened 2026-12-11: three cooperating peers must not be able to
+	 * finalize a DEEP anchor on their own. On a five-validator L0 mesh this
+	 * requires four agreeing of five responders (2/3), so a trio that is the
+	 * only set still answering cannot steer the anchor. A genuine cold start
+	 * with fewer reachable peers keeps its existing finality state instead of
+	 * adopting an unsupported anchor.
+	 */
+	public static final int MIN_ANCHOR_RESPONDERS =
+			Integer.getInteger("pos.anchorMinResponders", 5);
 
 	public GetTXRewardResponse getBestPeerFinalizedCheckpoint() {
 		long best = -1;

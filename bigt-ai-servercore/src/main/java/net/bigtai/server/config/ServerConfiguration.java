@@ -267,7 +267,7 @@ public class ServerConfiguration {
     private String servermode="fullnode";
 
     /** In fullpruned mode: chain lengths below the finalized checkpoint whose block bytes are kept. */
-    private long pruneKeepChainLength = 2000;
+    private long pruneKeepChainLength = 8192;
     
 
     

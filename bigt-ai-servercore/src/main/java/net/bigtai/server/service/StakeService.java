@@ -2641,7 +2641,7 @@ public class StakeService {
      * that accepts the block, so the UTXO-set change is consensus-driven.
      */
     public void applySlashingBlock(Block block, BlockStoreInterface store) throws Exception {
-        applySlashingBlock(block, store, -1L);
+        applySlashing(block, store, -1L, null, false);
     }
 
     /**
@@ -2651,6 +2651,33 @@ public class StakeService {
      */
     public void applySlashingBlock(Block block, BlockStoreInterface store, long burnPosition)
             throws Exception {
+        applySlashing(block, store, burnPosition, null, false);
+    }
+
+    /**
+     * STK-N2: confirmation-time variant that also knows the confirming beacon.
+     * The correlated penalty is computed at that position (not the container's
+     * parent), so evidence packed into a genesis-parent container cannot buy
+     * the 1/16 floor.
+     */
+    public void applySlashingBlock(Block block, BlockStoreInterface store, long burnPosition,
+            Sha256Hash confirmingAnchor) throws Exception {
+        applySlashing(block, store, burnPosition, confirmingAnchor, false);
+    }
+
+    /**
+     * STK-N2 save-time variant used by the production ingest paths: confiscate
+     * the bond and mark the offender, but DEFER the refund/reporter mint until
+     * confirmation, when the penalty can be computed at the confirming
+     * position. A direct/test caller of {@link #applySlashingBlock(Block,
+     * BlockStoreInterface)} keeps the legacy immediate mint.
+     */
+    public void applySlashingBlockDeferred(Block block, BlockStoreInterface store) throws Exception {
+        applySlashing(block, store, -1L, null, true);
+    }
+
+    private void applySlashing(Block block, BlockStoreInterface store, long burnPosition,
+            Sha256Hash confirmingAnchor, boolean deferMints) throws Exception {
         if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING || block.getTransactions().isEmpty()) {
             return;
         }
@@ -2722,24 +2749,11 @@ public class StakeService {
             }
             StakeRecord stake = store.getStakeDeposit(proposer);
             SlashProgress progress = readSlashProgress(block, store);
-            if (progress != null) {
-                completeSlash(block, proposer, stake, progress, data, evidence, store);
-                return;
-            }
-            if (stake == null || stake.isSlashed()) {
-                return;
-            }
             // H-10: the penalty is bounded by the value actually seized. A
             // genesis/config seed has no bonded UTXO, so nothing is taken and
             // no penalty/refund/reporter value may be minted.
-            BigInteger seized = confiscateBond(proposer, stake, block, burnPosition, store);
-            BigInteger penalty = seized.signum() <= 0 ? BigInteger.ZERO
-                    : slashingPenalty(stake, block, store);
-            if (penalty.compareTo(seized) > 0) {
-                penalty = seized;
-            }
-            SlashProgress created = saveSlashProgress(block, seized, penalty, store);
-            completeSlash(block, proposer, stake, created, data, evidence, store);
+            finishSlash(block, proposer, stake, progress, data, evidence, burnPosition,
+                    confirmingAnchor, deferMints, store);
             log.info("Validator slashed for proposal equivocation via consensus block {}: slot={}",
                     block.getHashAsString(), sd1.getSlot());
             return;
@@ -2761,23 +2775,58 @@ public class StakeService {
         byte[] pubkey = att1.getValidatorPubkey();
         StakeRecord stake = store.getStakeDeposit(pubkey);
         SlashProgress progress = readSlashProgress(block, store);
-        if (progress != null) {
-            completeSlash(block, pubkey, stake, progress, data, evidence, store);
-            return;
-        }
-        if (stake == null || stake.isSlashed()) {
-            return;
-        }
-        BigInteger seized = confiscateBond(pubkey, stake, block, burnPosition, store);
-        BigInteger penalty = seized.signum() <= 0 ? BigInteger.ZERO
-                : slashingPenalty(stake, block, store);
-        if (penalty.compareTo(seized) > 0) {
-            penalty = seized;
-        }
-        SlashProgress created = saveSlashProgress(block, seized, penalty, store);
-        completeSlash(block, pubkey, stake, created, data, evidence, store);
+        finishSlash(block, pubkey, stake, progress, data, evidence, burnPosition,
+                confirmingAnchor, deferMints, store);
         log.info("Validator slashed via consensus block {}: pubkey={} (withdrawable set at confirmation)",
                 block.getHashAsString(), Utils.HEX.encode(pubkey));
+    }
+
+    /**
+     * Creates or resumes the slash. At SAVE time the production path defers the
+     * penalty and the refund/reporter mint; the first CONFIRMATION (a non-null
+     * {@code confirmingAnchor}) computes the penalty at that position and mints.
+     * A direct caller with {@code deferMints=false} keeps the legacy immediate
+     * mint.
+     */
+    private void finishSlash(Block block, byte[] pubkey, StakeRecord stake, SlashProgress progress,
+            Map<String, Object> data, Sha256Hash evidence, long burnPosition,
+            Sha256Hash confirmingAnchor, boolean deferMints, BlockStoreInterface store)
+            throws Exception {
+        if (progress == null) {
+            if (stake == null || stake.isSlashed()) {
+                return;
+            }
+            BigInteger seized = confiscateBond(pubkey, stake, block, burnPosition, store);
+            if (deferMints) {
+                // STK-N2: the penalty (and therefore the mint value) is only
+                // known once the confirming position is known.
+                SlashProgress created = saveSlashProgress(block, seized, BigInteger.ZERO, false, store);
+                completeSlash(block, pubkey, stake, created, data, evidence, store, false);
+                return;
+            }
+            BigInteger penalty = seized.signum() <= 0 ? BigInteger.ZERO
+                    : (confirmingAnchor != null
+                            ? slashingPenaltyAt(stake, block, store, confirmingAnchor, burnPosition)
+                            : slashingPenalty(stake, block, store));
+            if (penalty.compareTo(seized) > 0) {
+                penalty = seized;
+            }
+            SlashProgress created = saveSlashProgress(block, seized, penalty, true, store);
+            completeSlash(block, pubkey, stake, created, data, evidence, store, true);
+            return;
+        }
+        if (!progress.minted() && confirmingAnchor != null) {
+            BigInteger penalty = stake == null ? BigInteger.ZERO
+                    : slashingPenaltyAt(stake, block, store, confirmingAnchor, burnPosition);
+            if (penalty.compareTo(progress.seized()) > 0) {
+                penalty = progress.seized();
+            }
+            SlashProgress finalized = saveSlashProgress(block, progress.seized(), penalty, true, store);
+            completeSlash(block, pubkey, stake, finalized, data, evidence, store, true);
+            return;
+        }
+        // Retry / already-minted / still-deferred: re-assert state, never mint twice.
+        completeSlash(block, pubkey, stake, progress, data, evidence, store, false);
     }
 
     /**
@@ -2788,7 +2837,7 @@ public class StakeService {
      */
     private static final String SLASH_PROGRESS_SERVICE = "slashprogress";
 
-    private record SlashProgress(BigInteger seized, BigInteger penalty) {
+    private record SlashProgress(BigInteger seized, BigInteger penalty, boolean minted) {
     }
 
     private static SlashProgress readSlashProgress(Block block, BlockStoreInterface store) {
@@ -2798,10 +2847,11 @@ public class StakeService {
                 return null;
             }
             String[] parts = new String(raw, java.nio.charset.StandardCharsets.UTF_8).split("\\|", -1);
-            if (parts.length != 2) {
+            if (parts.length < 2) {
                 return null;
             }
-            return new SlashProgress(new BigInteger(parts[0]), new BigInteger(parts[1]));
+            boolean minted = parts.length < 3 || Boolean.parseBoolean(parts[2]);
+            return new SlashProgress(new BigInteger(parts[0]), new BigInteger(parts[1]), minted);
         } catch (Exception e) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "slash progress is unreadable for " + block.getHashAsString(), e);
@@ -2809,13 +2859,14 @@ public class StakeService {
     }
 
     private static SlashProgress saveSlashProgress(Block block, BigInteger seized, BigInteger penalty,
-            BlockStoreInterface store) {
+            boolean minted, BlockStoreInterface store) {
         SlashProgress progress = new SlashProgress(
                 seized == null ? BigInteger.ZERO : seized,
-                penalty == null ? BigInteger.ZERO : penalty);
+                penalty == null ? BigInteger.ZERO : penalty,
+                minted);
         try {
             store.savePosState(SLASH_PROGRESS_SERVICE, block.getHash().toString(),
-                    (progress.seized + "|" + progress.penalty)
+                    (progress.seized + "|" + progress.penalty + "|" + progress.minted)
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (Exception e) {
             throw new net.bigtai.server.data.TransientCheckException(
@@ -2825,15 +2876,18 @@ public class StakeService {
     }
 
     private void completeSlash(Block block, byte[] pubkey, StakeRecord stake, SlashProgress progress,
-            Map<String, Object> data, Sha256Hash evidence, BlockStoreInterface store) throws Exception {
+            Map<String, Object> data, Sha256Hash evidence, BlockStoreInterface store, boolean mint)
+            throws Exception {
         if (stake == null) {
             return;
         }
         recordLifecyclePreimage(block, stake, store);
         store.updateStakeSlashing(pubkey, -1L);
         recordSlashAt(pubkey, slashLedgerPosition(block, store), store);
-        mintSlashingRefund(block, pubkey, stake, progress.seized, progress.penalty, store);
-        mintWhistleblowerReward(block, data, progress.penalty, store);
+        if (mint) {
+            mintSlashingRefund(block, pubkey, stake, progress.seized(), progress.penalty(), store);
+            mintWhistleblowerReward(block, data, progress.penalty(), store);
+        }
         markEvidenceApplied(block, evidence, store);
     }
 
@@ -2886,52 +2940,53 @@ public class StakeService {
         }
         // Restore the confiscated bond(s): every bonded output was burned, so
         // every one comes back.
+        // STK-N1 (2026-12-11 review): read the bonds REGARDLESS of whether the
+        // stake row still exists. A validator that withdrew after the slash has
+        // no live stake row, but its burned bond rows are still in the table;
+        // gating the restore on getStakeDeposit left those bonds burned on this
+        // node (spendable on peers) and forked the chain.
         StakeRecord stake = store.getStakeDeposit(pubkey);
-        if (stake != null) {
-            // C2: burned rows stay in the table, so the revert must restore the
-            // live set from the FULL row set, not from getStakeBonds (live only).
-            List<net.bigtai.core.StakeBond> bonds = bondModel
-                    ? store.getStakeBondsIncludingBurned(pubkey) : List.of();
-            if (!bonds.isEmpty()) {
-                for (net.bigtai.core.StakeBond bond : bonds) {
-                    // Only a burn this container owns is undone; a leak or
-                    // withdrawal burn on another branch must stay. Ownership is
-                    // read from the branch-keyed burn rows, so a stale
-                    // burned_by value cannot revert another branch's burn.
-                    boolean ownedByThisSlash = burnOwnedByContainer(bond, block.getHash(), store);
-                    if (!ownedByThisSlash) {
-                        continue;
-                    }
-                    // C-6: only un-spend what the slash itself spent (ZERO_HASH);
-                    // a genuinely spent output must stay spent. C2: the BURN
-                    // marker is cleared for every row this container owns even if
-                    // the output row is already gone — otherwise the bond never
-                    // returns to the live set and the validator is deactivated.
-                    net.bigtai.core.UTXO spent = store.getTransactionOutput(bond.getBlockHash(),
-                            bond.getTxHash(), bond.getOutputIndex());
-                    if (spent != null && spent.getSpenderBlockHash() != null
-                            && net.bigtai.core.Sha256Hash.ZERO_HASH.equals(spent.getSpenderBlockHash())) {
-                        store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
-                                bond.getOutputIndex(), false, null);
-                    }
-                    if (bond.getBurnedAt() >= 0) {
-                        // C2: remove only THIS container's burn; a burn recorded
-                        // for the same bond on another branch must stay visible.
-                        store.clearStakeBondBurnedBy(bond.getBlockHash(), bond.getTxHash(),
-                                bond.getOutputIndex(), block.getHash());
-                    }
+        List<net.bigtai.core.StakeBond> bonds = bondModel
+                ? store.getStakeBondsIncludingBurned(pubkey) : List.of();
+        if (!bonds.isEmpty()) {
+            for (net.bigtai.core.StakeBond bond : bonds) {
+                // Only a burn this container owns is undone; a leak or
+                // withdrawal burn on another branch must stay. Ownership is
+                // read from the branch-keyed burn rows, so a stale
+                // burned_by value cannot revert another branch's burn.
+                boolean ownedByThisSlash = burnOwnedByContainer(bond, block.getHash(), store);
+                if (!ownedByThisSlash) {
+                    continue;
                 }
-            } else if (stake.getBlockHash() != null) {
-                Sha256Hash txHash = stake.getTxHash();
-                if (txHash == null) {
-                    Block stakeBlock = store.get(stake.getBlockHash());
-                    if (stakeBlock != null && !stakeBlock.getTransactions().isEmpty()) {
-                        txHash = stakeBlock.getTransactions().get(0).getHash();
-                    }
+                // C-6: only un-spend what the slash itself spent (ZERO_HASH);
+                // a genuinely spent output must stay spent. C2: the BURN
+                // marker is cleared for every row this container owns even if
+                // the output row is already gone — otherwise the bond never
+                // returns to the live set and the validator is deactivated.
+                net.bigtai.core.UTXO spent = store.getTransactionOutput(bond.getBlockHash(),
+                        bond.getTxHash(), bond.getOutputIndex());
+                if (spent != null && spent.getSpenderBlockHash() != null
+                        && net.bigtai.core.Sha256Hash.ZERO_HASH.equals(spent.getSpenderBlockHash())) {
+                    store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
+                            bond.getOutputIndex(), false, null);
                 }
-                if (txHash != null) {
-                    store.updateTransactionOutputSpent(stake.getBlockHash(), txHash, 0, false, null);
+                if (bond.getBurnedAt() >= 0) {
+                    // C2: remove only THIS container's burn; a burn recorded
+                    // for the same bond on another branch must stay visible.
+                    store.clearStakeBondBurnedBy(bond.getBlockHash(), bond.getTxHash(),
+                            bond.getOutputIndex(), block.getHash());
                 }
+            }
+        } else if (stake != null && stake.getBlockHash() != null) {
+            Sha256Hash txHash = stake.getTxHash();
+            if (txHash == null) {
+                Block stakeBlock = store.get(stake.getBlockHash());
+                if (stakeBlock != null && !stakeBlock.getTransactions().isEmpty()) {
+                    txHash = stakeBlock.getTransactions().get(0).getHash();
+                }
+            }
+            if (txHash != null) {
+                store.updateTransactionOutputSpent(stake.getBlockHash(), txHash, 0, false, null);
             }
         }
         store.clearStakeSlashing(pubkey);
@@ -3148,7 +3203,14 @@ public class StakeService {
                 return sd1 != null ? expectedProposerPubkeyForEvidence(block, sd1.getSlot(), store,
                         networkParameters.getSlotsPerEpoch()) : null;
             }
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.BlockStoreException
+                    || e.getCause() instanceof net.bigtai.exception.BlockStoreException) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "slashing evidence pubkey could not be resolved", e);
+            }
             return null;
         }
         return null;
@@ -3163,6 +3225,16 @@ public class StakeService {
      * beacon is corrected on the next confirmation instead of becoming permanent.
      */
     public void applySlashingConfirmed(Block block, long chainEpoch, BlockStoreInterface store) throws Exception {
+        applySlashingConfirmed(block, chainEpoch, store, null, -1L);
+    }
+
+    /**
+     * STK-N2 confirm-time half with the confirming beacon's ancestry/position.
+     * If the save path deferred the penalty, this is where it is decided and the
+     * refund/reporter mints are created at that position.
+     */
+    public void applySlashingConfirmed(Block block, long chainEpoch, BlockStoreInterface store,
+            Sha256Hash confirmingAnchor, long confirmingPosition) throws Exception {
         if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING || block.getTransactions().isEmpty()) {
             return;
         }
@@ -3190,6 +3262,20 @@ public class StakeService {
         // value, not a stored flag.
         if (stake == null) {
             return;
+        }
+        // STK-N2: the save path may have confiscated the bond but deferred the
+        // penalty/mint to this confirmation. Decide it at the confirming
+        // position (never the container's parent) and mint once.
+        SlashProgress progress = readSlashProgress(block, store);
+        if (progress != null && !progress.minted() && confirmingAnchor != null) {
+            Sha256Hash evidence = stateTransitionActive(block, store)
+                    ? evidenceHashOf(data, block.getParams()) : null;
+            BigInteger penalty = slashingPenaltyAt(stake, block, store, confirmingAnchor, confirmingPosition);
+            if (penalty.compareTo(progress.seized()) > 0) {
+                penalty = progress.seized();
+            }
+            SlashProgress finalized = saveSlashProgress(block, progress.seized(), penalty, true, store);
+            completeSlash(block, pubkey, stake, finalized, data, evidence, store, true);
         }
         recordLifecyclePreimage(block, stake, store);
         store.updateStakeSlashing(pubkey, chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
@@ -3538,22 +3624,59 @@ public class StakeService {
      * threshold where an attack becomes possible loses the entire bond.
      */
     public BigInteger slashingPenalty(StakeRecord stake, Block block, BlockStoreInterface store) {
+        try {
+            long currentEpoch = chainEpochOf(block, store);
+            long evalChainlength = chainPositionOf(block, store);
+            return slashingPenaltyAt(stake, block, store, block.getPrevBlockHash(),
+                    evalChainlength, currentEpoch);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slash position is not derivable for " + block.getHashAsString(), e);
+        }
+    }
+
+    /**
+     * STK-N2: the correlated penalty evaluated at an explicit chain position —
+     * the CONFIRMING beacon's ancestry/position — instead of the slashing
+     * container's parent. A container packed under a genesis parent therefore
+     * cannot buy the 1/16 floor.
+     */
+    public BigInteger slashingPenaltyAt(StakeRecord stake, Block block, BlockStoreInterface store,
+            Sha256Hash anchorHash, long evalChainlength) {
+        try {
+            long slotsPerEpoch = Math.max(1L, networkParameters.getSlotsPerEpoch());
+            long currentEpoch = evalChainlength >= 0
+                    ? evalChainlength / slotsPerEpoch
+                    : chainEpochOf(block, store);
+            return slashingPenaltyAt(stake, block, store, anchorHash, evalChainlength, currentEpoch);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slash position is not derivable for " + block.getHashAsString(), e);
+        }
+    }
+
+    private BigInteger slashingPenaltyAt(StakeRecord stake, Block block, BlockStoreInterface store,
+            Sha256Hash anchorHash, long evalChainlength, long currentEpoch) {
         if (stake == null || stake.getAmount() == null || stake.getAmount().signum() <= 0) {
             return BigInteger.ZERO;
         }
         BigInteger bond = stake.getAmount();
         BigInteger basePenalty = bond.divide(BigInteger.valueOf(SLASH_PENALTY_DIVISOR));
-        if (!isCorrelationSlashingActive(chainEpochOrZero(block, store))) {
+        if (!isCorrelationSlashingActive(currentEpoch)) {
             return basePenalty;
         }
         try {
-            long currentEpoch = chainEpochOf(block, store);
+            Sha256Hash anchor = anchorHash != null ? anchorHash : block.getPrevBlockHash();
             BigInteger totalEffective = BigInteger.ZERO;
             // L0-5: the denominator is the active set ON THIS BLOCK'S CHAIN (its
             // parent beacon), like the C5 numerator. getActiveStakeDeposits read
             // this node's slashed/exiting/confirmed columns, so two nodes could
             // mint different refund/whistleblower values for one slashing.
-            for (StakeRecord v : store.getActiveStakeDepositsOnAncestry(currentEpoch, block.getPrevBlockHash())) {
+            for (StakeRecord v : store.getActiveStakeDepositsOnAncestry(currentEpoch, anchor)) {
                 totalEffective = totalEffective.add(effectiveWeight(v));
             }
             if (totalEffective.signum() <= 0) {
@@ -3567,7 +3690,6 @@ public class StakeService {
                 // position. `isSlashed()`/`withdrawableEpoch` are this node's
                 // applied state, so two nodes replaying at different speeds
                 // computed different penalties for the same block.
-                long evalChainlength = chainPositionOf(block, store);
                 long windowChainlength = CORRELATION_PENALTY_WINDOW_EPOCHS * networkParameters.getSlotsPerEpoch();
                 for (StakeRecord s : store.getAllStakeDeposits()) {
                     if (s.isRefundLock()) {
@@ -3582,13 +3704,13 @@ public class StakeService {
                     }
                     // F6 (2026-12-04 review): the numerator is the branch weight
                     // at the slash position, not this node's current aggregate.
-                    slashedWeight = slashedWeight.add(historicalOrSeedWeight(s, block.getPrevBlockHash(),
+                    slashedWeight = slashedWeight.add(historicalOrSeedWeight(s, anchor,
                             evalChainlength, store));
                 }
                 // The validator being slashed right now is not in the ledger
                 // yet (the penalty is derived before recordSlashAt).
                 if (slashChainlengthOf(stake.getPubkey(), store) < 0) {
-                    slashedWeight = slashedWeight.add(historicalOrSeedWeight(stake, block.getPrevBlockHash(),
+                    slashedWeight = slashedWeight.add(historicalOrSeedWeight(stake, anchor,
                             evalChainlength, store));
                 }
             } else {

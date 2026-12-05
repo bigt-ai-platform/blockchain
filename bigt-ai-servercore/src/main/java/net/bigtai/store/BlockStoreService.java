@@ -145,6 +145,16 @@ public class BlockStoreService {
 	private volatile long lastReconcileMs = 0L;
 
 	/**
+	 * FC-N2 (2026-12-11 review): consecutive connect deferrals per queued hash.
+	 * A row whose parent never arrives must not occupy the work window forever;
+	 * once it crosses the bound it is archived (bytes preserved) and dropped.
+	 */
+	private final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Integer> connectDeferrals =
+			new java.util.concurrent.ConcurrentHashMap<>();
+	private static final int CONNECT_DEFERRAL_EVICT =
+			Integer.getInteger("pos.chainQueueDeferralEvict", 240);
+
+	/**
 	 * Rotating start index into the reconcile seed list so a work-budgeted
 	 * pass still covers every divergent seed over successive intervals.
 	 */
@@ -1206,7 +1216,16 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// them never reached tip+1 (ORDER ordereu2, 2026-10-28: 2585 at cl 12760).
 		List<ChainBlockQueue> cbs = new ArrayList<>(
 				store.selectChainblockqueueUnrewarded(false, Math.max(1, limit / 2), tip, false));
-		cbs.addAll(store.selectChainblockqueueUnrewarded(false, Math.max(1, limit - cbs.size()), tip, true));
+		int aboveLimit = Math.max(1, limit - cbs.size());
+		// FC-N2 (2026-12-11 review): self-signed tip+1 beacons share the
+		// honest beacon's chainlength and, ordered only by chainlength, can fill
+		// the whole above-tip window forever. Fetch a wider window and put rows
+		// whose parent is ALREADY stored first, with a deterministic tie-break,
+		// so a connectable honest beacon is always in the first page.
+		List<ChainBlockQueue> above = new ArrayList<>(
+				store.selectChainblockqueueUnrewarded(false, aboveLimit * 2, tip, true));
+		prioritizeConnectable(above, store);
+		cbs.addAll(above.subList(0, Math.min(aboveLimit, above.size())));
 		if (!cbs.isEmpty()) {
 			Stopwatch watch = Stopwatch.createStarted();
 			log.info("selectChainblockqueue with size  {}", cbs.size());
@@ -1656,8 +1675,70 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		}
 	}
 
+	/**
+	 * FC-N2: order the above-tip work window so a row whose parent block is
+	 * already stored comes first. Same-chainlength junk (self-signed beacons
+	 * excluded only by missing state) then cannot starve the connectable honest
+	 * row. The remaining keys are deterministic so every node scans the same
+	 * order.
+	 */
+	private void prioritizeConnectable(List<ChainBlockQueue> rows, BlockStoreInterface store) {
+		if (rows == null || rows.size() < 2) {
+			return;
+		}
+		java.util.Map<ChainBlockQueue, Boolean> parentKnown = new java.util.HashMap<>();
+		for (ChainBlockQueue row : rows) {
+			boolean known = false;
+			try {
+				Block b = networkParameters.getDefaultSerializer().makeBlock(row.getBlock());
+				Sha256Hash parent = rewardParentOf(b);
+				known = parent != null && store.get(parent) != null;
+			} catch (Exception ignore) {
+				// malformed / unreadable row: sorts last, isolated by the loop
+			}
+			parentKnown.put(row, known);
+		}
+		rows.sort((a, b) -> {
+			boolean ka = Boolean.TRUE.equals(parentKnown.get(a));
+			boolean kb = Boolean.TRUE.equals(parentKnown.get(b));
+			if (ka != kb) {
+				return ka ? -1 : 1;
+			}
+			int c = Long.compare(a.getChainlength(), b.getChainlength());
+			if (c != 0) {
+				return c;
+			}
+			c = Long.compare(a.getInserttime(), b.getInserttime());
+			if (c != 0) {
+				return c;
+			}
+			return java.util.Arrays.compareUnsigned(a.getHash(), b.getHash());
+		});
+	}
+
+	/** The parent a queued block must connect to: a beacon's reward parent, else prevBlock. */
+	private Sha256Hash rewardParentOf(Block block) {
+		if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+				&& block.getTransactions() != null && !block.getTransactions().isEmpty()) {
+			try {
+				RewardInfo ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+				if (ri != null && ri.getPrevRewardHash() != null) {
+					return ri.getPrevRewardHash();
+				}
+			} catch (Exception ignore) {
+				// fall through to the DAG parent
+			}
+		}
+		return block.getPrevBlockHash();
+	}
+
 	private void deleteChainQueue(ChainBlockQueue chainBlockQueue, BlockStoreInterface store)
 			throws BlockStoreException {
+		try {
+			connectDeferrals.remove(Sha256Hash.wrap(chainBlockQueue.getHash()));
+		} catch (Exception ignore) {
+			// non-32-byte hash: nothing was tracked
+		}
 		List<ChainBlockQueue> l = new ArrayList<>();
 		l.add(chainBlockQueue);
 		store.deleteChainBlockQueue(l);
@@ -1697,9 +1778,16 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		if (chainBlockQueue == null || maxConfirmedReward == null) {
 			return false;
 		}
+		Block stale;
 		try {
-			Block stale = networkParameters.getDefaultSerializer()
+			stale = networkParameters.getDefaultSerializer()
 					.makeBlock(chainBlockQueue.getBlock());
+		} catch (Exception e) {
+			// Cannot identify the row: keep it queued.
+			log.debug("stale deferred queue check failed: {}", e.getMessage());
+			return false;
+		}
+		try {
 			long tipChainlength = maxConfirmedReward.getChainLength();
 			long staleChainlength = stale.getLastMiningRewardBlock();
 			if (staleChainlength >= 0
@@ -1709,6 +1797,28 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				log.info("chain-connect evicted stale deferred beacon {} (cl={} < tip {} - {})",
 						stale.getHash(), staleChainlength, tipChainlength,
 						NetworkParameters.CHAINLENGTH_CUTOFF);
+				return true;
+			}
+			// FC-N2: a beacon whose parent never arrives (junk tip+1 evidence)
+			// is deferred on every pass and would otherwise occupy the window
+			// forever. Archive its bytes and drop the row after repeated
+			// deferrals. Connected rows and rows with a known parent are never
+			// counted.
+			Sha256Hash parent = rewardParentOf(stale);
+			boolean parentKnown = parent == null || store.get(parent) != null;
+			Sha256Hash h = Sha256Hash.wrap(chainBlockQueue.getHash());
+			if (parentKnown) {
+				connectDeferrals.remove(h);
+				return false;
+			}
+			int deferrals = connectDeferrals.merge(h, 1, Integer::sum);
+			if (deferrals >= CONNECT_DEFERRAL_EVICT) {
+				archiveQueueBytes(chainBlockQueue, store);
+				deleteChainQueue(chainBlockQueue, store);
+				connectDeferrals.remove(h);
+				log.info("chain-connect evicted deferred beacon {} after {} passes "
+								+ "(parent {} never arrived)",
+						h, deferrals, parent);
 				return true;
 			}
 		} catch (Exception e) {
@@ -2023,12 +2133,23 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						if (totalValidators <= 0) {
 							haveNewBestChain = false;
 						} else {
-							boolean forward = ghost.shouldAdoptBranch(store, head.getHash(),
-									block.getHash(), totalValidators);
-							boolean reverse = ghost.shouldAdoptBranch(store, block.getHash(),
-									head.getHash(), totalValidators);
-							haveNewBestChain = symmetricPreference(forward, reverse, block.getHash(),
-									head.getHash());
+							net.bigtai.server.service.GhostService.AdoptDecision forward =
+									ghost.decideAdoptBranch(store, head.getHash(),
+											block.getHash(), totalValidators);
+							net.bigtai.server.service.GhostService.AdoptDecision reverse =
+									ghost.decideAdoptBranch(store, block.getHash(),
+											head.getHash(), totalValidators);
+							if (forward == net.bigtai.server.service.GhostService.AdoptDecision.UNKNOWN
+									|| reverse == net.bigtai.server.service.GhostService.AdoptDecision.UNKNOWN) {
+								// FC-N1: an incomplete/read-failed walk is not a
+								// one-sided win. Keep the block queued.
+								haveNewBestChain = false;
+							} else {
+								haveNewBestChain = symmetricPreference(
+										forward == net.bigtai.server.service.GhostService.AdoptDecision.ADOPT,
+										reverse == net.bigtai.server.service.GhostService.AdoptDecision.ADOPT,
+										block.getHash(), head.getHash());
+							}
 						}
 					}
 				} catch (net.bigtai.server.data.TransientCheckException e) {
@@ -2463,17 +2584,18 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// safe: pass N may adopt the GHOST head while order elects the
 				// current tip, then pass N+1 adopts by order — a permanent
 				// oscillation. GHOST only breaks ties when order is inconclusive.
-				boolean adoptedViaShouldAdoptBranch = ghost.shouldAdoptBranch(
-						store, head.getHash(), candidate, totalValidators);
+				boolean adoptedViaShouldAdoptBranch = ghost.decideAdoptBranch(
+						store, head.getHash(), candidate, totalValidators)
+						== net.bigtai.server.service.GhostService.AdoptDecision.ADOPT;
 				boolean adopt = adoptedViaShouldAdoptBranch;
 				if (!adopt && candidate.equals(ghostHead)) {
 					// GHOST names the candidate but order/tallies did not elect
-					// it. Adopt only when order does NOT elect the current tip
-					// over the candidate (reverse check): if it does, keep the
-					// tip — that is the deterministic order winner.
-					boolean orderKeepsCurrent = ghost.shouldAdoptBranch(
-							store, candidate, head.getHash(), totalValidators);
-					adopt = !orderKeepsCurrent;
+					// it. Adopt only when the reverse decision DEFINITIVELY keeps
+					// the candidate: if the reverse check is unknown (incomplete
+					// ancestry or a read failure), adopt nothing this pass.
+					net.bigtai.server.service.GhostService.AdoptDecision reverse =
+							ghost.decideAdoptBranch(store, candidate, head.getHash(), totalValidators);
+					adopt = reverse == net.bigtai.server.service.GhostService.AdoptDecision.KEEP;
 				}
 				if (!adopt) {
 					continue;
@@ -2968,7 +3090,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				if (block.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
 					stakeService.applyStakeBlock(block, store);
 				} else if (block.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
-					stakeService.applySlashingBlock(block, store);
+					// STK-N2: replay the save half only; the mint waits for confirmation.
+					stakeService.applySlashingBlockDeferred(block, store);
 				} else if (block.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
 					stakeService.applyExitBlock(block, store);
 				}
@@ -3245,7 +3368,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						}
 						try {
 							if (refBlock.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
-								stakeService.applySlashingConfirmed(refBlock, epoch, blockStore);
+								stakeService.applySlashingConfirmed(refBlock, epoch, blockStore,
+										beacon.getHash(), ri.getChainlength());
 							} else if (refBlock.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
 								stakeService.applyExitConfirmed(refBlock, epoch, blockStore);
 							}

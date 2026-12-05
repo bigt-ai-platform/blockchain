@@ -915,8 +915,11 @@ public final class PosTransitionService {
                                 "confirming beacon position is not derivable for "
                                         + confirmingBeacon.getHashAsString());
                     }
-                    stakeService.applySlashingBlock(block, store, confirmationPosition);
-                    stakeService.applySlashingConfirmed(block, confirmationEpoch, store);
+                    stakeService.applySlashingBlock(block, store, confirmationPosition,
+                            confirmingBeacon != null ? confirmingBeacon.getHash() : null);
+                    stakeService.applySlashingConfirmed(block, confirmationEpoch, store,
+                            confirmingBeacon != null ? confirmingBeacon.getHash() : null,
+                            confirmationPosition);
                     if (confirmingBeacon != null) {
                         stakeService.recordSlashConfirmation(block, confirmingBeacon, store);
                     }

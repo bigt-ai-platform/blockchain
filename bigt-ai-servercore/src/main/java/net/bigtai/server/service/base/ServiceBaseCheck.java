@@ -1069,6 +1069,28 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		return null;
 	}
 
+	/**
+	 * VAL-N1 (2026-12-11 review): the SlotData transaction must be the exact
+	 * canonical encoding of the decoded SlotData. {@link
+	 * net.bigtai.core.BeaconCommitment#compute} rebuilds the transaction from the
+	 * decoded object, so non-canonical wire bytes (an altered lock time, a hash
+	 * flag byte of 0x02, extra framing) would otherwise keep the proposer
+	 * signature valid while changing the block hash.
+	 */
+	private boolean slotDataTransactionCanonical(Block block, Transaction slotTx,
+			net.bigtai.core.SlotData sd) {
+		if (slotTx == null || sd == null) {
+			return false;
+		}
+		try {
+			Transaction canonical = net.bigtai.core.SlotDataCodec.toTransaction(block.getParams(), sd);
+			return java.util.Arrays.equals(canonical.unsafeBitcoinSerialize(),
+					slotTx.unsafeBitcoinSerialize());
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
 	/** The beacon's SlotData (from its SlotData transaction), or null if absent/unparseable. */
 	private net.bigtai.core.SlotData slotDataOf(Block block) {
 		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON || block.getTransactions() == null) {
@@ -1206,6 +1228,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			for (Transaction tx : block.getTransactions()) {
 				if (net.bigtai.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
 					sd = net.bigtai.core.SlotDataCodec.decode(tx);
+					if (sd != null && !slotDataTransactionCanonical(block, tx, sd)) {
+						return false;
+					}
 					break;
 				}
 			}
@@ -1390,6 +1415,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						return false;
 					}
 					sd = net.bigtai.core.SlotDataCodec.decode(tx);
+					if (!slotDataTransactionCanonical(block, tx, sd)) {
+						return false;
+					}
 				}
 			}
 			if (sd == null) {
@@ -1731,7 +1759,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					.subtract(java.math.BigInteger.valueOf(skewMs));
 			java.math.BigInteger t = java.math.BigInteger.valueOf(timeMs);
 			return t.compareTo(lower) >= 0 && t.compareTo(upper) <= 0;
+		} catch (TransientCheckException e) {
+			// VAL-N3 (2026-12-11 review): a store read failure is missing chain
+			// state, not an invalid window. Swallowing it here used to turn a
+			// transient DB error into a permanent per-node rejection.
+			throw e;
 		} catch (Exception e) {
+			if (isTransientFailure(e)) {
+				throw new TransientCheckException("beacon time-window read failed", e);
+			}
 			return false;
 		}
 	}
@@ -2452,6 +2488,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					throw new BlockStoreException("Beacon SlotData does not match its parent or slot window");
 				return SolidityState.getFailState();
 			}
+		} catch (TransientCheckException e) {
+			// VAL-N3 (2026-12-11 review): the window/binding check could not
+			// read chain state. Defer, exactly like the proposer and SlotData
+			// checks below; a read failure must never become a FailState.
+			logger.warn("beacon {} slot binding could not read chain state: {}",
+					block.getHashAsString(), e.getMessage());
+			return SolidityState.fromUnprovenProposer(block.getPrevBlockHash());
 		} catch (java.io.IOException e) {
 			// malformed SlotData is decided by the integrity check below
 		}

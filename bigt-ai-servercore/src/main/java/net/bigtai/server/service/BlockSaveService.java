@@ -364,7 +364,8 @@ public class BlockSaveService {
 		if (block.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_STAKE) {
 			stakeService.applyStakeBlock(block, store);
 		} else if (block.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_SLASHING) {
-			stakeService.applySlashingBlock(block, store);
+			// STK-N2: confiscate at save, decide the penalty and mint at confirmation.
+			stakeService.applySlashingBlockDeferred(block, store);
 		} else if (block.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_EXIT) {
 			stakeService.applyExitBlock(block, store);
 		}

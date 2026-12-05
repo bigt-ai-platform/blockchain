@@ -188,8 +188,15 @@ public final class SlotDataCodec {
     }
 
     private static Sha256Hash readHash(DataInputStream in) throws IOException {
-        if (!in.readBoolean()) {
+        // VAL-N1 (2026-12-11 review): only 0/1 are canonical. readBoolean()
+        // accepts 0x02 and re-encodes it as 0x01, so a relayer could change the
+        // wire bytes without changing the proposer commitment.
+        int flag = in.readUnsignedByte();
+        if (flag == 0) {
             return null;
+        }
+        if (flag != 1) {
+            throw new IOException("non-canonical SlotData hash flag " + flag);
         }
         byte[] b = new byte[32];
         in.readFully(b);

@@ -730,7 +730,8 @@ public class ValidatorDutyService {
                 }
             }
             if (sourceCheckpoint == null) {
-                sourceCheckpoint = casperService.ensureCheckpoint(0, store).getBlockHash();
+                // Lock-free fallback: the duty must not block behind a reorg.
+                sourceCheckpoint = casperService.ensureCheckpointWithoutChainLock(0, store).getBlockHash();
                 sourceEpoch = 0L;
             }
 

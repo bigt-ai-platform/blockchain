@@ -46,6 +46,14 @@ public class GhostService {
     // choice entirely (Ethereum PR #2845), so their weight can't tip the balance
     // between two forks (the "balancing attack, LMD edition").
     private final java.util.Set<String> equivocatingValidators = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /**
+     * Bumped whenever an equivocation verdict is added, so the memoized
+     * fork-choice weights (keyed by tip + observation version) are recomputed.
+     * Without it a validator marked equivocating AFTER a cache fill kept its
+     * weight until the tip or the observation version changed.
+     */
+    private final java.util.concurrent.atomic.AtomicLong equivocationVersion =
+            new java.util.concurrent.atomic.AtomicLong();
 
     // Blocks proven INVALID: a reorg reconnect threw a verification error
     // (checkSolidity / checkRewardReferencedBlocks), so the block can never be
@@ -56,10 +64,18 @@ public class GhostService {
     // In-memory: after one node confirms the valid sibling the heavier canonical
     // branch wins anyway, and a restart re-evaluates from the chain.
     private final java.util.Set<Sha256Hash> rejectedBlocks = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Bound on quarantined hashes; a long-lived node must not accumulate them forever. */
+    private static final int REJECTED_BLOCKS_MAX =
+            Integer.getInteger("pos.rejectedBlocksMax", 8192);
 
     /** Quarantine a block that failed reward verification from fork choice. */
     public void rejectBlock(Sha256Hash hash) {
         if (hash != null) {
+            if (rejectedBlocks.size() >= REJECTED_BLOCKS_MAX) {
+                // In-memory quarantine: dropping the oldest verdicts is safe
+                // (they are re-derived if the block is ever re-delivered).
+                rejectedBlocks.clear();
+            }
             rejectedBlocks.add(hash);
         }
     }
@@ -233,6 +249,7 @@ public class GhostService {
     public void markEquivocating(byte[] pubkey) {
         String pk = net.bigtai.core.Utils.HEX.encode(pubkey);
         if (equivocatingValidators.add(pk)) {
+            equivocationVersion.incrementAndGet();
             // Rebuild the memoized chain-read weights without this validator.
             synchronized (chainVotesLock) {
                 chainVotesTip = null;
@@ -474,7 +491,16 @@ public class GhostService {
             long w = 0;
             try {
                 w = stakeService.getEffectiveStake(att.getValidatorPubkey(), store);
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
             } catch (Exception e) {
+                if (isTransientReadFailure(e)) {
+                    // FC-N1 (2026-12-11 review): a failed stake read is missing
+                    // data, not zero weight. Zeroing it silently under-counts a
+                    // branch and can hand the fork choice to the other side.
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "fork-choice stake read failed", e);
+                }
                 w = 0;
             }
             if (w <= 0) {
@@ -483,6 +509,26 @@ public class GhostService {
             weights.merge(att.getBeaconBlockHash(), w, Long::sum);
         }
         return weights;
+    }
+
+    /**
+     * FC-N1: true when a caught failure is a store/key read failure rather than
+     * a malformed value. Walks the cause chain so a wrapped
+     * {@link net.bigtai.exception.BlockStoreException} or
+     * {@link net.bigtai.core.PubkeyLookupException} is retryable.
+     */
+    private static boolean isTransientReadFailure(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            if (c instanceof net.bigtai.server.data.TransientCheckException
+                    || c instanceof net.bigtai.exception.BlockStoreException
+                    || c instanceof net.bigtai.core.PubkeyLookupException) {
+                return true;
+            }
+            if (c.getCause() == c) {
+                break;
+            }
+        }
+        return false;
     }
 
     /**
@@ -503,7 +549,7 @@ public class GhostService {
             log.debug("Failed to read confirmed tip", e);
         }
         String key = (tipHash == null ? "null" : tipHash.toString())
-                + "#" + observedVersion.get();
+                + "#" + observedVersion.get() + "#" + equivocationVersion.get();
         synchronized (effLock) {
             if (key.equals(effCacheKey)) {
                 return effCache;
@@ -660,7 +706,31 @@ public class GhostService {
 	 *         or neither side has a supermajority and the candidate wins the
 	 *         deterministic fork order.
 	 */
+    public enum AdoptDecision {
+        /** Replace the current branch with the candidate. */
+        ADOPT,
+        /** Definitively keep the current branch. */
+        KEEP,
+        /** The evidence is incomplete or unreadable: adopt nothing. */
+        UNKNOWN
+    }
+
     public boolean shouldAdoptBranch(BlockStoreInterface store, Sha256Hash currentTip,
+            Sha256Hash candidateTip, long totalValidators) {
+        return decideAdoptBranch(store, currentTip, candidateTip, totalValidators)
+                == AdoptDecision.ADOPT;
+    }
+
+    /**
+     * FC-N1 (2026-12-11 review): the fork-choice decision with an explicit
+     * "unknown" value. The boolean {@link #shouldAdoptBranch} callers are
+     * FORWARD decisions, where {@code unknown} must mean "do not adopt" and
+     * collapsing it to {@code false} is safe. The REVERSE decision (should the
+     * current tip replace the candidate?) is the mirror image: only a
+     * definitive {@link AdoptDecision#KEEP} proves the candidate wins, so an
+     * unknown must never be read as {@code !reverse == adopt}.
+     */
+    public AdoptDecision decideAdoptBranch(BlockStoreInterface store, Sha256Hash currentTip,
             Sha256Hash candidateTip, long totalValidators) {
         // K9 (2026-12-01 review): fork choice and finality must not disagree.
         // A branch that does not descend from the finalized checkpoint can never
@@ -670,11 +740,12 @@ public class GhostService {
         if (!descendsFromFinalizedAnchor(store, candidateTip)) {
             log.info("branch reconciliation check: candidate={} does not descend from the "
                     + "finalized checkpoint → adopt=false", candidateTip);
-            return false;
+            return AdoptDecision.KEEP;
         }
         boolean[] currentWalkComplete = new boolean[1];
+        boolean[] candidateWalkComplete = new boolean[1];
         Map<String, AttestationData> cur = latestEmbeddedVotes(currentTip, store, currentWalkComplete);
-        Map<String, AttestationData> cand = latestEmbeddedVotes(candidateTip, store);
+        Map<String, AttestationData> cand = latestEmbeddedVotes(candidateTip, store, candidateWalkComplete);
         // K9: effective stake per branch, read from each branch's own ancestry
         // (H12 reader), never from a node-local stake total or gossip weight.
         BranchStake candBranch = branchStake(store, candidateTip);
@@ -813,11 +884,12 @@ public class GhostService {
         // candidate that holds even a one-dimensional majority must still pass
         // the hybrid gate below, where every non-consensus case is resolved by
         // the deterministic branch order (not by "the current majority keeps").
-        if (materialLead && !curValidatorMajority && !curStakeMajority
+        if (materialLead && currentWalkComplete[0] && candidateWalkComplete[0]
+                && !curValidatorMajority && !curStakeMajority
                 && !candValidatorMajority && !candStakeMajority) {
             log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt=true (material length lead {} → {}, neither branch has a majority)",
                     candTally, curTally, totalValidators, preferred, curLen, candLen);
-            return true;
+            return AdoptDecision.ADOPT;
         }
         // MATERIAL SHORTFALL — the symmetric side of materialLead above. A
         // candidate at least forkOrderLengthLead blocks behind the confirmed
@@ -833,9 +905,9 @@ public class GhostService {
         if (curLen >= 0 && candLen >= 0 && (curLen - candLen) >= forkOrderLengthLead()) {
             log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt=false (material length shortfall {} → {})",
                     candTally, curTally, totalValidators, preferred, curLen, candLen);
-            return false;
+            return AdoptDecision.KEEP;
         }
-        if (!currentWalkComplete[0]) {
+        if (!currentWalkComplete[0] || !candidateWalkComplete[0]) {
             // The current tip's ancestry walk stopped early (a missing ancestor
             // while syncing). Its tally is then an UNDER-count — observed as a
             // bare zero right after a restart — and a zero tally makes ANY
@@ -843,9 +915,9 @@ public class GhostService {
             // would roll its confirmed chain onto a branch it cannot weigh.
             // Defer to the next pass, when the walk reaches genesis or the
             // finalized anchor and the comparison is meaningful again.
-            log.info("branch reconciliation check: candidate={} current={} → adopt=false (current-tip ancestry incomplete at {})",
-                    candTally, curTally, currentTip);
-            return false;
+            log.info("branch reconciliation check: candidate={} current={} → adopt=unknown (ancestry incomplete current={} candidate={})",
+                    candTally, curTally, currentWalkComplete[0], candidateWalkComplete[0]);
+            return AdoptDecision.UNKNOWN;
         }
         // K9 (2026-12-01 review) — HYBRID GATE. A branch is adopted only when
         // BOTH a strict majority of validators AND a strict majority of the
@@ -863,7 +935,7 @@ public class GhostService {
                         + "candStake={}/{} curStake={}/{} forkOrder={} → adopt={}",
                 candTally, curTally, totalValidators, candStake, candBranch.total,
                 curStake, curBranch.total, forkOrder, wins);
-        return wins;
+        return wins ? AdoptDecision.ADOPT : AdoptDecision.KEEP;
     }
 
     /** True when {@code votes} is a strict majority of {@code total} stake. */
@@ -1487,7 +1559,16 @@ public class GhostService {
                 RewardInfo ri = new RewardInfo().parseChecked(b.getTransactions().get(0).getData());
                 cursor = ri != null ? ri.getPrevRewardHash() : null;
             }
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
+            if (isTransientReadFailure(e)) {
+                // FC-N1 (2026-12-11 review): a read failure part-way through the
+                // lookback is missing chain state, not a short vote list. A
+                // partial walk must defer, never become a fork-choice decision.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "embedded-vote lineage read failed", e);
+            }
             log.debug("Failed to collect embedded votes", e);
         }
         if (complete) {

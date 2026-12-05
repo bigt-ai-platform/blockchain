@@ -13,7 +13,14 @@ public class RewardHandler implements BlockTypeHandler {
 	@Override
 	public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
 		ServiceBaseCheck base = (ServiceBaseCheck) ctx.base();
-		return base.checkFullRewardSolidity(ctx.block(), null, null, ctx.height(),
+		// Pass the actual DAG parents. Passing null skipped the beacon height
+		// rule (height must be max(parents, reward parent) + 1) on the L0
+		// handler path while the in-class path enforced it.
+		BlockWrap prev = ctx.block().getPrevBlockHash() == null ? null
+				: base.getBlockWrap(ctx.block().getPrevBlockHash(), ctx.store());
+		BlockWrap prevBranch = ctx.block().getPrevBranchBlockHash() == null ? null
+				: base.getBlockWrap(ctx.block().getPrevBranchBlockHash(), ctx.store());
+		return base.checkFullRewardSolidity(ctx.block(), prev, prevBranch, ctx.height(),
 				ctx.throwExceptions(), ctx.store());
 	}
 
