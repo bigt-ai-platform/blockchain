@@ -127,11 +127,15 @@ notes.
 
 - `mvn -q -DskipTests package` — pass.
 - `mvn -B -pl bigt-ai-servercore -am test` — pass: core 481 (8 skipped),
-  servercore 695, 0 failures/errors.
+  servercore 697, 0 failures/errors.
 - `mvn -B verify` — core, servercore, bridge and evm pass; `layer0-server`
-  ends at **18 failures + 1 error**, exactly the known environment baseline
-  (no regression). `SyncForkTest` 9/9 and `ValidatorDutyTest` 4/4 pass inside
-  that run.
+  ends at the known environment baseline (19 failing tests; 18F+1E without a
+  database, 17F+2E with the local PostgreSQL). `SyncForkTest` 9/9 and
+  `ValidatorDutyTest` 4/4 pass inside that run.
+- PostgreSQL two-store determinism: `WithdrawalBranchDeterminismDbTest` — two
+  stores with the same finalized chain but different local
+  `withdrawableEpoch` values (100 vs 3) release the same deposit and record the
+  same `rel_<epoch>` set. Run against the local PostgreSQL (root/test1234).
 - Second-batch regression tests: `BlockTest.aDuplicatedTransactionIsRejected`,
   `MultipleSlotDataRejectedTest`, `ReadFailureIsNotAVerdictTest` (6),
   `AdoptAnchorTest` (4), `LeakDeferralOrderTest` (10),
