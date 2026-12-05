@@ -87,6 +87,37 @@ Third batch:
 | **VAL-6 (local half)** | local | A missing CROSSTANGLE input is a `MissingDependencyException`, and `L0AnchorHandler` maps transient/missing state to a deferral instead of `FailState`. (Config-driven signer/quorum sets remain an operator-consistency requirement.) | layer0 build |
 | **VAL-4/H7 (key half)** | local | On an index miss, `ValidatorPubkeyStore` scans the confirmed-STAKE ledger and resolves the attester key from the stored STAKE block, so a branch this node never applied can still authenticate its votes. | `ValidatorPubkeyLedgerResolutionTest` |
 
+## Review of the pushed commit `d843bc856`
+
+Three read-only reviews of the pushed commit found regressions in it. Fixed:
+
+| Finding | Fix | Test |
+|---|---|---|
+| C-10 invalidation lost on the same-slot/same-chainlength supersession paths | `unconfirmBlocks` records epochs into `deferredCheckpointEpochs`; `deferredMempoolAction` (the after-commit hook every adoption path already settles) runs them; a failed reconnect drops them | existing reorg tests |
+| R4 `lock_timeout` applied to every batch write (mempool, API, sync) | new `BlockStoreInterface.boundChainWriteLockWait()`; only chain-connect and owned reorg batches set it | existing store tests |
+| FC-2 disabled parallel solidify on the normal connect path | only during the reorg reconnect (`inReorgReconnect`) | existing reconnect tests |
+| FC-4 failure before a candidate exists repeated the same seed; back-off map unbounded | next offset set before `walkBranchTip`; expired entries pruned | `ReconcileLockLossTest` |
+| FIN-2 fast/slow leak paths could compute different amounts | incremental fast path removed: every node derives from the boundary's ancestry; a truncated walk counts only when it stopped at the shared step cap | `LeakDeferralOrderTest` |
+| FIN-1 a stale cached checkpoint could be signed | the derived boundary is authoritative; a cached hash counts only when underivable AND still reward-confirmed | `FinalizedAnchorChainLockTest` |
+| FIN-3 adoption refused for epochs deeper than the vote lookback | an epoch at least a lookback below our own chain epoch whose boundary is our confirmed block is adoptable | `AdoptAnchorTest` |
+| FinalityOracle fallback bypassed the F8 canonical check | with a reward row, only the canonical check decides; two confirmed rows at one height are not canonical | `FinalityOracleTest` |
+| STK-3 refund locks never released | lock rows pass through with their stored epoch | `WithdrawalBranchDerivationTest.aRefundLockIsStillReleasedOnTheBranchDerivedPath` |
+| STK-3 same-key re-deposit inherited the old exit/slash | ledger records below the deposit's confirmation position are ignored | (logic) |
+| STK-3 duplicate SLASHING pushed the release back; walks to genesis | earliest event per kind; walks bounded by the event's own position; a missing dependency now aborts instead of silently stalling the cursor | `WithdrawalBranchDerivationTest` |
+| STK-2 node-local failure-retry marker guarded bonds | only the churn-deferral flag (last byte = 1) guards | `PendingStakeBondGuardTest` |
+| VAL-7 parsed a non-beacon spender's tx 0 as `RewardInfo` (deferred forever / author-chosen branch); unbounded walk | anchor = parent beacon/genesis (`spendRewardAnchor`); walk bounded by the container's own position | `ConfirmationPositionOnAncestryTest` |
+| VAL-4 key-lookup failure dropped votes in GHOST/justification | `PubkeyLookupException` → `TransientCheckException` in both readers; recognised by `isTransientFailure` | `ValidatorPubkeyIndexMissCacheTest` |
+| VAL-4 per-miss ledger scan was a DoS amplifier | scan removed; the deposit key is indexed when a STAKE is confirmed | `ValidatorPubkeyLedgerResolutionTest` |
+| VAL-1 merged batch blocks could repeat a tx / double-spend and wedge the queue | `admitToMergedBatch` first-wins de-duplication | `BlockSaveServiceBatchShapeTest.aMergedBatchDropsRepeatedTransactionsAndDoubleSpends` |
+
+Not changed (reviewed and accepted, or deferred): 25P02 can retry a
+deterministic swallowed SQL error while the row stays the next canonical beacon
+(bounded only by cutoff eviction); the BlockEvaluation cache is still fully
+cleared on every deferred row (correctness over performance); FC-1 is a no-op
+because the cached reward lookup is a self-invocation; `leakMintSuperseded`
+treats any burn as superseding (low, unlikely path); a leak stall longer than
+the 4096-step cap with nothing found still defers.
+
 Open from this pass: the full H7 branch-derived membership/election set
 (`plan/h7-branch-membership-2026-12-09.md`), the config-to-chain-parameter move
 for VAL-6's anchor signer/quorum/disabled-chain sets, and the FC lower-priority
@@ -96,7 +127,7 @@ notes.
 
 - `mvn -q -DskipTests package` — pass.
 - `mvn -B -pl bigt-ai-servercore -am test` — pass: core 481 (8 skipped),
-  servercore 694, 0 failures/errors.
+  servercore 695, 0 failures/errors.
 - `mvn -B verify` — core, servercore, bridge and evm pass; `layer0-server`
   ends at **18 failures + 1 error**, exactly the known environment baseline
   (no regression). `SyncForkTest` 9/9 and `ValidatorDutyTest` 4/4 pass inside

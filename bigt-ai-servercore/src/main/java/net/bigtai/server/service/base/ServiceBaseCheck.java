@@ -163,7 +163,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 */
 	private static boolean isTransientFailure(Throwable t) {
 		for (Throwable c = t; c != null; c = c.getCause()) {
-			if (c instanceof TransientCheckException || c instanceof BlockStoreException) {
+			if (c instanceof TransientCheckException || c instanceof BlockStoreException
+					|| c instanceof net.bigtai.core.PubkeyLookupException) {
 				return true;
 			}
 			if (c.getCause() == c) {
@@ -431,14 +432,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							// confirmed the container, not this node's
 							// blocks.chainlength. A local re-reference could move
 							// it and make the same spend valid on one node only.
-							Block rewardParent = net.bigtai.server.service.SlotService
-									.storedRewardParent(block, store);
+							// The anchor is the spending block's parent BEACON (or
+							// genesis), like evaluationChainlength. A non-beacon's
+							// tx 0 is user data and must never name the branch.
+							Block rewardParent = spendRewardAnchor(block, store);
 							if (rewardParent == null) {
 								return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
 							}
+							long containerPosition = net.bigtai.server.service.StakeService
+									.chainPositionOf(slashing, store);
 							long confirmedChainlength = net.bigtai.server.service.base.SettlementReferences
 									.confirmationChainlengthOnAncestry(slashing.getHash(),
-											rewardParent.getHash(), store);
+											rewardParent.getHash(), containerPosition, store);
 							if (confirmedChainlength < 0) {
 								return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
 							}
@@ -1043,6 +1048,25 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		} catch (Exception e) {
 			return false;
 		}
+	}
+
+	/**
+	 * VAL-7: the reward anchor of an arbitrary spending block — its parent
+	 * beacon (or genesis), else its branch parent. Null when neither is a
+	 * stored beacon/genesis yet (the caller defers).
+	 */
+	private static Block spendRewardAnchor(Block block, BlockStoreInterface store) throws BlockStoreException {
+		for (Sha256Hash parentHash : new Sha256Hash[] { block.getPrevBlockHash(), block.getPrevBranchBlockHash() }) {
+			if (parentHash == null) {
+				continue;
+			}
+			Block parent = store.get(parentHash);
+			if (parent != null && (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
+					|| parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL)) {
+				return parent;
+			}
+		}
+		return null;
 	}
 
 	/** The beacon's SlotData (from its SlotData transaction), or null if absent/unparseable. */

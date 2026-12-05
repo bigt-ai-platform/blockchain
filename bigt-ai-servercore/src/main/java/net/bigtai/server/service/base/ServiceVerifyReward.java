@@ -67,17 +67,45 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 * null when there is nothing to re-admit.
 	 */
 	public Runnable deferredMempoolAction(BlockStoreInterface store) {
-		if (deferredMempool.isEmpty()) {
-			return null;
-		}
 		java.util.List<Block> blocks = new java.util.ArrayList<>(deferredMempool);
 		deferredMempool.clear();
+		java.util.Set<Long> epochs = new java.util.TreeSet<>(deferredCheckpointEpochs);
+		deferredCheckpointEpochs.clear();
+		if (blocks.isEmpty() && epochs.isEmpty()) {
+			return null;
+		}
+		net.bigtai.server.service.CasperService casper =
+				casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null;
 		return () -> {
 			for (Block block : blocks) {
 				reMempool(block, store);
 			}
+			if (casper != null && !epochs.isEmpty()) {
+				synchronized (net.bigtai.server.service.ChainStateLock.get()) {
+					for (long epoch : epochs) {
+						try {
+							casper.invalidateCheckpointsFrom(epoch, store);
+						} catch (Exception e) {
+							logger.warn("Failed to invalidate checkpoints from epoch {} after unconfirm: {}",
+									epoch, e.getMessage());
+						}
+					}
+				}
+			}
 		};
 	}
+
+	/** FC-2: true while handleNewBestChain re-confirms the winning branch. */
+	private boolean inReorgReconnect;
+
+	/**
+	 * C-10 (review 2026-12-05): epochs whose cached checkpoints must be dropped
+	 * because an unconfirm removed their boundary. Collected by every
+	 * {@code unconfirmBlocks} caller (reorg unwind AND the same-slot /
+	 * same-chainlength supersession gates) and applied only after commit by
+	 * {@link #deferredMempoolAction}.
+	 */
+	private final java.util.Set<Long> deferredCheckpointEpochs = new java.util.HashSet<>();
 
 	/**
 	 * Lazily-resolved CasperService for the monotone-finality guard; optional
@@ -476,17 +504,12 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 
 		// Solidify referenced blocks
 		t = System.currentTimeMillis();
-		// FC-2 (review 2026-12-05): inside an open chain-write batch a pooled
-		// connection sees the still-committed old branch, so a parallel
-		// solidify would judge referenced blocks against state the reorg has
-		// already changed. Stay on the batch connection for the reconnect.
-		boolean inChainWriteBatch = false;
-		try {
-			inChainWriteBatch = store.isDatabaseBatchWrite();
-		} catch (Exception ignore) {
-			inChainWriteBatch = true; // unknown: take the serial, same-connection path
-		}
-		solidifyBlocks(currRewardInfo, store, inChainWriteBatch ? null : getSolidifyStoreSupplier());
+		// FC-2 (review 2026-12-05): during a reorg RECONNECT a pooled connection
+		// sees the still-committed old branch, so a parallel solidify would judge
+		// referenced blocks against state the unwind has already changed. Stay
+		// on the batch connection there. The ordinary extend-head path keeps the
+		// parallel path (its parity guard covers state pooled readers can't see).
+		solidifyBlocks(currRewardInfo, store, inReorgReconnect ? null : getSolidifyStoreSupplier());
 
 		// Sanity check: No reward blocks are approved
 		checkContainsNoRewardBlocks(newChainlengthBlock, store);
@@ -1145,6 +1168,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			java.util.List<BlockStoreInterface> prewarmWorkerStores, boolean atomicReconnect)
 			throws BlockStoreException, VerificationException {
 		deferredMempool.clear();
+		deferredCheckpointEpochs.clear();
 		// C-8: reorg adoption no longer relaxes the elected-proposer check. The
 		// winning branch's beacons must be signed by the proposer elected under
 		// THAT branch's ancestry; an authentic-but-unelected signer is deferred,
@@ -1500,7 +1524,6 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				.comparingLong((Block w) -> w.getHeight()).reversed()
 				.thenComparing(w -> w.getHash().toString()));
 		fireReconnectHook("unwind-start");
-		java.util.Set<Long> checkpointEpochsToInvalidate = new java.util.HashSet<>();
 		for (Block oldBlock : oldBlocks) {
 			// Sanity check:
 			if (!oldBlock.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters ).getHash())) {
@@ -1511,8 +1534,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				// all conflicts to this chainlength will reset to initial
 				store.resetChainlengthSolid(chainlength);
 				// Unconfirm anything in chainlength
-				checkpointEpochsToInvalidate.addAll(
-						unconfirmBlocks(store, blocksInChainlengthInterval));
+				unconfirmBlocks(store, blocksInChainlengthInterval);
 			}
 			// store.commitDatabaseBatchWrite();
 			// store.beginDatabaseBatchWrite();
@@ -1520,6 +1542,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		Block cursor = null;
 		boolean reconnectFailed = false;
 		// Walk in ascending chronological order.
+		inReorgReconnect = true;
 		try {
 			for (Iterator<Block> it = newBlocks.descendingIterator(); it.hasNext();) {
 				cursor = it.next();
@@ -1577,36 +1600,23 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				&& !(t instanceof net.bigtai.exception.VerificationException.MissingDependencyException)) {
 			rejected = cursor != null ? cursor.getHash() : newChainHead.getHash();
 		}
+		} finally {
+			inReorgReconnect = false;
 		}
 
 		// Update the pointer to the best known block.
 		// setChainHead(storedNewHead);
-		Runnable afterCommit = reconnectFailed ? null : deferredMempoolAction(store);
-		// C-10/FIN-5 (review 2026-12-05): invalidate abandoned checkpoints only
-		// after the adoption commits. A rolled-back batch must keep the restored
-		// branch's checkpoints.
-		if (!reconnectFailed && !checkpointEpochsToInvalidate.isEmpty()) {
-			net.bigtai.server.service.CasperService invalidationCasper =
-					casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null;
-			if (invalidationCasper != null) {
-				Runnable invalidate = () -> {
-					synchronized (net.bigtai.server.service.ChainStateLock.get()) {
-						for (long epoch : checkpointEpochsToInvalidate) {
-							try {
-								invalidationCasper.invalidateCheckpointsFrom(epoch, store);
-							} catch (Exception e) {
-								logger.warn("Failed to invalidate checkpoints from epoch {} after unconfirm: {}",
-										epoch, e.getMessage());
-							}
-						}
-					}
-				};
-				final Runnable existing = afterCommit;
-				afterCommit = existing == null ? invalidate : () -> {
-					existing.run();
-					invalidate.run();
-				};
-			}
+		// C-10/FIN-5 (review 2026-12-05): checkpoint invalidation and mempool
+		// re-admission run only after the adoption commits. A failed reconnect
+		// drops both: the rolled-back batch keeps the restored branch's
+		// checkpoints.
+		Runnable afterCommit;
+		if (reconnectFailed) {
+			deferredMempool.clear();
+			deferredCheckpointEpochs.clear();
+			afterCommit = null;
+		} else {
+			afterCommit = deferredMempoolAction(store);
 		}
 		return new ReorgOutcome(rejected,
 				reconnectFailed ? ReorgStatus.RECONNECT_FAILED : ReorgStatus.ADOPTED, afterCommit);
@@ -1662,9 +1672,10 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		}
 		unconfirmBlocksSorted(store, blocksToRemoveBlocks, new HashSet<>());
 		// C-10 (2026-12-05 review): invalidation is IN-MEMORY and survives a
-		// rolled-back batch. The caller runs it only after the adoption commits
-		// (FIN-5/FC-5). Keep the capture here, where the reward row is still
-		// readable.
+		// rolled-back batch, so it runs only after commit, through
+		// deferredMempoolAction. Every caller (reorg unwind and the
+		// supersession gates) is covered by recording here.
+		deferredCheckpointEpochs.addAll(checkpointEpochsToInvalidate);
 		deleteValidatorSnapshots(blocksToRemoveBlocks, store);
 		// C1b: revert exactly the transitions confirmation applied on this
 		// branch, in reverse chainlength order. Without this the live unwind path

@@ -567,11 +567,21 @@ public class CasperService {
         if (hash == null) {
             return false;
         }
-        if (isCanonicalCheckpoint(epoch, hash)) {
-            return true;
-        }
+        // Review of d843bc856: the chain-derived boundary is authoritative. A
+        // cached entry that a reorg made stale must not be signed: the vote is
+        // on a dead branch and slashing protection then blocks the real one.
         Sha256Hash derived = epochBoundaryHash(epoch, store);
-        return derived != null && derived.equals(hash);
+        if (derived != null) {
+            return derived.equals(hash);
+        }
+        if (!isCanonicalCheckpoint(epoch, hash)) {
+            return false;
+        }
+        try {
+            return store.getRewardConfirmed(hash);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /**
@@ -1236,6 +1246,23 @@ public class CasperService {
         // or above the claimed epoch, or chain-derived justification for it on
         // our own confirmed ancestry.
         boolean localEvidence = justified.epoch >= epoch;
+        // Review of d843bc856: votes older than the lookback are no longer on
+        // the chain, so an epoch that deep cannot be justified locally — the
+        // very case adoption exists for. Its boundary is already a confirmed
+        // block on OUR chain (checked above), so adopting it only stops a reorg
+        // more than a lookback deep, it cannot move this node to another branch.
+        long ownChainEpoch = -1L;
+        try {
+            TXReward head = store.getMaxConfirmedReward();
+            if (head != null && networkParameters != null && networkParameters.getSlotsPerEpoch() > 0) {
+                ownChainEpoch = head.getChainLength() / networkParameters.getSlotsPerEpoch();
+            }
+        } catch (Exception ignore) {
+            ownChainEpoch = -1L;
+        }
+        if (!localEvidence && ownChainEpoch >= 0 && epoch <= ownChainEpoch - ATTESTATION_LOOKBACK_EPOCHS) {
+            localEvidence = true;
+        }
         if (!localEvidence) {
             try {
                 TXReward tip = store.getMaxConfirmedReward();
@@ -2573,10 +2600,17 @@ public class CasperService {
     public static final class AncestryFinality {
         public final long highestFinalizedEpoch;
         public final boolean complete;
+        /** True when the ONLY reason the walk is incomplete is the shared step cap. */
+        public final boolean truncatedAtCap;
 
         public AncestryFinality(long highestFinalizedEpoch, boolean complete) {
+            this(highestFinalizedEpoch, complete, false);
+        }
+
+        public AncestryFinality(long highestFinalizedEpoch, boolean complete, boolean truncatedAtCap) {
             this.highestFinalizedEpoch = highestFinalizedEpoch;
             this.complete = complete;
+            this.truncatedAtCap = truncatedAtCap;
         }
     }
 
@@ -2585,6 +2619,7 @@ public class CasperService {
         long highestFinalizedEpoch = -1L;
         /** False when the walk stopped early (cap, missing block, bad header). */
         boolean complete = true;
+        boolean truncatedAtCap = false;
         final Map<String, AttestationData> included = new HashMap<>();
         final Map<Long, Sha256Hash> boundaries = new HashMap<>();
     }
@@ -2622,6 +2657,7 @@ public class CasperService {
                 }
                 if (steps++ >= EVER_FINALIZED_MAX_STEPS) {
                     scan.complete = false; // cap hit with ancestry still uncovered
+                    scan.truncatedAtCap = true;
                     break;
                 }
                 Block b = store.get(cursor);
@@ -2670,7 +2706,7 @@ public class CasperService {
                 cursor = ri.getPrevRewardHash();
             }
             if (scan.included.isEmpty()) {
-                return new AncestryFinality(-1L, scan.complete);
+                return new AncestryFinality(-1L, scan.complete, scan.truncatedAtCap);
             }
             Map<Long, Set<String>> equivocators = chainEquivocators(scan.included);
             java.util.TreeSet<Long> candidates = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
@@ -2693,10 +2729,10 @@ public class CasperService {
                 if (isEpochFinalized(epoch, source, target, beacon.getHash(), beaconChainlength,
                         slotsPerEpoch, scan.included, equivocators, store)) {
                     scan.highestFinalizedEpoch = epoch;
-                    return new AncestryFinality(epoch, scan.complete);
+                    return new AncestryFinality(epoch, scan.complete, scan.truncatedAtCap);
                 }
             }
-            return new AncestryFinality(scan.highestFinalizedEpoch, scan.complete);
+            return new AncestryFinality(scan.highestFinalizedEpoch, scan.complete, scan.truncatedAtCap);
         } catch (Exception e) {
             log.debug("Ancestry-derived ever-finalized scan failed for beacon {}: {}",
                     beacon.getHashAsString(), e.getMessage());
@@ -3479,10 +3515,13 @@ public class CasperService {
                 persistLeakFinality(0, state, boundaryBeacon, store);
                 return state;
             }
-            // Fast path: the previous boundary's chain-anchored state. Validated
-            // against THIS beacon's ancestry so a reorg cannot reuse a dead
-            // branch's state.
-            LeakFinality state = readLeakFinality(epoch - 1, boundaryBeacon, store);
+            // Review of d843bc856: no incremental fast path. A persisted
+            // fstate_ row was computed with the votes visible at ITS boundary,
+            // while a re-derivation sees later votes and seeds with a different
+            // finality convention; a node that missed the row (reorg sibling,
+            // rebuilt pos_state) would compute a different leak amount. Every
+            // node derives this from the boundary's own ancestry instead.
+            LeakFinality state = null;
             long startEpoch;
             if (state != null) {
                 startEpoch = epoch - 1;
@@ -3499,6 +3538,12 @@ public class CasperService {
                 long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
                 AncestryFinality ancestryFinality = finalityOnAncestry(boundaryBeacon, store,
                         slotsPerEpoch, epoch - 1);
+                // Review of d843bc856: a walk cut short by a block missing on
+                // THIS node is node-local; only the shared step cap is a common
+                // truncation point every node reaches identically.
+                if (!ancestryFinality.complete && !ancestryFinality.truncatedAtCap) {
+                    return null;
+                }
                 if (!ancestryFinality.complete && ancestryFinality.highestFinalizedEpoch < 0) {
                     // Absence of finality is unproven (capped walk / read
                     // failure) and nothing at all was found: defer instead of
@@ -5902,6 +5947,11 @@ public class CasperService {
                     if (sd != null && sd.getAttestations() != null) {
                         return sd.getAttestations();
                     }
+                } catch (net.bigtai.core.PubkeyLookupException e) {
+                    // VAL-4: a failed key lookup is missing state. Returning
+                    // empty dropped this beacon's votes from justification and
+                    // fork choice on this node only.
+                    throw new TransientCheckException("embedded attestation key lookup failed", e);
                 } catch (Exception e) {
                     return List.of();
                 }

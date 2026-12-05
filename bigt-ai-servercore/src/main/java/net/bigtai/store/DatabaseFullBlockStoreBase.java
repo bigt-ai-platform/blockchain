@@ -1703,10 +1703,23 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 
 		try {
 			getConnection().setAutoCommit(false);
-			// R4 (2026-12-05 review): a chain write must never wait forever for a
-			// row lock while it holds the chain-state monitor. A bound turns a
-			// lock-order inversion into the retryable 55P03/lock-timeout path
-			// instead of a permanent hang. SET LOCAL scopes it to this batch.
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void boundChainWriteLockWait() throws BlockStoreException {
+		// R4 (2026-12-05 review): a chain write must never wait forever for a
+		// row lock while it holds the chain-state monitor. A bound turns a
+		// lock-order inversion into the retryable 55P03/lock-timeout path
+		// instead of a permanent hang. SET LOCAL scopes it to this batch, and
+		// only chain-connect/reorg batches call it; other writers keep the
+		// default unbounded wait (L0 deployment behaviour unchanged for them).
+		try {
+			if (getConnection().getAutoCommit()) {
+				return; // no open batch: nothing to scope
+			}
 			long timeoutMs = Long.getLong("pos.db.lockTimeoutMs", 5_000L);
 			try (Statement st = getConnection().createStatement()) {
 				st.execute("SET LOCAL lock_timeout = " + Math.max(1L, timeoutMs));

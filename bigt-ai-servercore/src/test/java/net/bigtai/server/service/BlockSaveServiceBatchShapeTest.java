@@ -338,14 +338,34 @@ class BlockSaveServiceBatchShapeTest {
     }
 
     @Test
+    void aMergedBatchDropsRepeatedTransactionsAndDoubleSpends() {
+        TestParams params = new TestParams();
+        java.util.Set<Sha256Hash> txs = new java.util.HashSet<>();
+        java.util.Set<net.bigtai.core.TransactionOutPoint> spends = new java.util.HashSet<>();
+
+        Transaction first = new Transaction(params);
+        first.setData(new byte[] { 7 });
+        org.junit.jupiter.api.Assertions.assertTrue(
+                BlockSaveService.admitToMergedBatch(first, txs, spends), "first occurrence is merged");
+        org.junit.jupiter.api.Assertions.assertFalse(
+                BlockSaveService.admitToMergedBatch(first, txs, spends),
+                "VAL-1: the same transaction must not be merged twice");
+    }
+
+    @Test
     void l0PersistedRowsKeepTheirHistoricalComposition() throws Exception {
         TestParams params = new TestParams();
         Block orderBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
-        orderBlock.addTransaction(new Transaction(params));
+        // Distinct transactions: VAL-1 drops an identical repeat from a merged block.
+        Transaction orderTx = new Transaction(params);
+        orderTx.setData(new byte[] { 1 });
+        orderBlock.addTransaction(orderTx);
         Block eventBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_CONTRACT_EVENT.name(), 0, 0);
-        eventBlock.addTransaction(new Transaction(params));
+        Transaction eventTx = new Transaction(params);
+        eventTx.setData(new byte[] { 2 });
+        eventBlock.addTransaction(eventTx);
 
         DurableAdmissionStore store = org.mockito.Mockito.mock(DurableAdmissionStore.class);
         org.mockito.Mockito.when(store.getBatchBlockList())

@@ -86,6 +86,41 @@ class WithdrawalBranchDerivationTest {
         verify(store, never()).deleteStakeDeposit(any());
     }
 
+    /**
+     * Review of d843bc856: a slashing-refund lock is not a validator deposit.
+     * Skipping it on the branch-derived path left the lock row (and the
+     * mempool's refund-spend refusal) forever. It must still be released at its
+     * stored withdrawable epoch.
+     */
+    @Test
+    void aRefundLockIsStillReleasedOnTheBranchDerivedPath() throws Exception {
+        NetworkParameters params = TestParams.get();
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block anchor = Block.createBlock(params, genesis, genesis);
+        anchor.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction rtx = new Transaction(params);
+        rtx.setData(new RewardInfo(genesis.getHash(), new java.util.HashSet<>(),
+                4 * params.getSlotsPerEpoch()).toByteArray());
+        anchor.addTransaction(rtx);
+
+        StakeRecord lock = new StakeRecord(new byte[] { 9, 9, 9 }, BigInteger.valueOf(1000), null);
+        lock.setRefundLock(true);
+        lock.setWithdrawableEpoch(3);
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getAllStakeDeposits()).thenReturn(List.of(lock));
+        when(store.get(anchor.getHash())).thenReturn(anchor);
+        when(store.getRewardChainLength(anchor.getHash())).thenReturn(4L * params.getSlotsPerEpoch());
+        when(store.getPosStateByServicePrefix(anyString(), anyString())).thenReturn(new HashMap<>());
+        when(store.getPosState(anyString(), anyString())).thenReturn(null);
+
+        StakeService service = new StakeService();
+        set(service, "networkParameters", params);
+        service.processWithdrawals(5L, anchor.getHash(), store);
+
+        verify(store).deleteStakeDeposit(lock.getPubkey());
+    }
+
     private static void set(Object target, String name, Object value) throws Exception {
         Field f = target.getClass().getDeclaredField(name);
         f.setAccessible(true);

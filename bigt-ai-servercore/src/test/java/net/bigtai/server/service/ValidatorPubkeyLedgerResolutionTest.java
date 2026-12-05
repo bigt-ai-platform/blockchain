@@ -1,34 +1,42 @@
 package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
-import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
+import net.bigtai.core.ValidatorPubkeyIndex;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
- * VAL-4/H7 (review 2026-12-05): attester keys must be resolvable from a branch's
- * confirmed STAKE blocks even when this node never applied that branch, so its
- * local stake table is not the source of identity.
+ * VAL-4 (review of d843bc856): a confirmed STAKE's deposit key is indexed at
+ * confirmation, so attestations resolve without a per-miss ledger scan that
+ * junk gossip could force for every random hash.
  */
 class ValidatorPubkeyLedgerResolutionTest {
 
+    @AfterEach
+    void tearDown() {
+        ValidatorPubkeyIndex.clear();
+        ValidatorPubkeyIndex.setFallback(null);
+    }
+
     @Test
-    void aConfirmedStakeBlockResolvesItsAttesterKeyWithoutALocalRow() throws Exception {
+    void aConfirmedStakeKeyIsIndexedAtConfirmation() throws Exception {
         NetworkParameters params = TestParams.get();
         Block genesis = UtilGeneseBlock.createGenesis(params);
         PQKey validator = PQKey.createNew();
@@ -45,36 +53,34 @@ class ValidatorPubkeyLedgerResolutionTest {
         tx.setData(bytes.toByteArray());
         stake.addTransaction(tx);
 
-        Map<String, byte[]> ledger = new HashMap<>();
-        ledger.put(stake.getHash() + ":" + Sha256Hash.of("confirming-beacon".getBytes()), new byte[] { 1 });
-
+        Map<String, byte[]> pos = new HashMap<>();
         BlockStoreInterface store = (BlockStoreInterface) java.lang.reflect.Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[] { BlockStoreInterface.class },
                 (proxy, method, args) -> {
-                    if (method.getName().equals("getPosStateKeysByServicePrefix")) {
-                        return ledger.keySet();
+                    switch (method.getName()) {
+                        case "getPosState":
+                            return pos.get(args[0] + "/" + args[1]);
+                        case "savePosState":
+                            pos.put(args[0] + "/" + args[1], (byte[]) args[2]);
+                            return null;
+                        case "toString":
+                            return "pos-store";
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        case "equals":
+                            return proxy == args[0];
+                        default:
+                            return null;
                     }
-                    if (method.getName().equals("get")) {
-                        return stake.getHash().equals(args[0]) ? stake : null;
-                    }
-                    if (method.getName().equals("toString")) {
-                        return "ledger-store";
-                    }
-                    if (method.getName().equals("hashCode")) {
-                        return System.identityHashCode(proxy);
-                    }
-                    if (method.getName().equals("equals")) {
-                        return proxy == args[0];
-                    }
-                    return null;
                 });
 
+        Method remember = PosTransitionService.class.getDeclaredMethod("rememberStakeKey",
+                Block.class, BlockStoreInterface.class);
+        remember.setAccessible(true);
+        remember.invoke(null, stake, store);
+
         assertArrayEquals(validator.getPubKey(),
-                ValidatorPubkeyStore.lookupConfirmedStakeKey(store,
-                        net.bigtai.core.Utils.sha256hash160(validator.getPubKey())),
-                "the branch's STAKE block names the attester key");
-        assertNull(ValidatorPubkeyStore.lookupConfirmedStakeKey(store,
-                net.bigtai.core.Utils.sha256hash160(new byte[] { 1, 2, 3 })),
-                "a different hash does not resolve");
+                ValidatorPubkeyIndex.resolve(Utils.sha256hash160(validator.getPubKey())),
+                "the confirmed STAKE key must resolve without a fallback scan");
     }
 }

@@ -598,6 +598,26 @@ public class BlockSaveService {
 		}
 	}
 
+	/** VAL-1: first-wins admission of a transaction into a merged batch block. */
+	static boolean admitToMergedBatch(Transaction transaction, java.util.Set<Sha256Hash> mergedTx,
+			java.util.Set<net.bigtai.core.TransactionOutPoint> mergedSpends) {
+		if (mergedTx.contains(transaction.getHash())) {
+			return false;
+		}
+		if (!transaction.isCoinBase()) {
+			for (net.bigtai.core.TransactionInput input : transaction.getInputs()) {
+				if (mergedSpends.contains(input.getOutpoint())) {
+					return false;
+				}
+			}
+			for (net.bigtai.core.TransactionInput input : transaction.getInputs()) {
+				mergedSpends.add(input.getOutpoint());
+			}
+		}
+		mergedTx.add(transaction.getHash());
+		return true;
+	}
+
 	public void batchBlocks() throws BlockStoreException, Exception {
 		BlockStoreInterface store = storeService.getStore();
 		try {
@@ -614,10 +634,21 @@ public class BlockSaveService {
 			// addNonChain/saveBatchBlock then applies to this path too.
 			Block crosstangle = null;
 			List<PendingAction> actionBlocks = new ArrayList<>();
+			// VAL-1 (review of d843bc856): merged blocks must not repeat a
+			// transaction or spend one outpoint twice, or verifyTransactions now
+			// rejects the merged block and every later run rebuilds it. Keep the
+			// first occurrence; a conflicting later one stays in the mempool path.
+			java.util.Set<Sha256Hash> mergedTx = new java.util.HashSet<>();
+			java.util.Set<net.bigtai.core.TransactionOutPoint> mergedSpends = new java.util.HashSet<>();
 			for (BatchBlock batchBlock : batchBlocks) {
 				byte[] payloadBytes = batchBlock.getBlock();
 				Block putBlock = this.networkParameters.getDefaultSerializer().makeBlock(payloadBytes);
 				for (Transaction transaction : putBlock.getTransactions()) {
+					if (!admitToMergedBatch(transaction, mergedTx, mergedSpends)) {
+						logger.info("batchBlocks: skipping duplicate/conflicting transaction {}",
+								transaction.getHashAsString());
+						continue;
+					}
 					if (net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE == putBlock.getBlockType()
 							|| "LayerAnchor".equals(transaction.getDataClassName())) {
 						if (crosstangle == null) {

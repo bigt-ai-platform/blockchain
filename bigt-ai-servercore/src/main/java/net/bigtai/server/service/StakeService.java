@@ -1672,9 +1672,13 @@ public class StakeService {
             return false;
         }
         try {
-            return store.getPosState(net.bigtai.server.service.PosTransitionService.SERVICE,
+            byte[] marker = store.getPosState(net.bigtai.server.service.PosTransitionService.SERVICE,
                     net.bigtai.server.service.PosTransitionService.PENDING_PREFIX
-                            + Utils.HEX.encode(blockHash.getBytes())) != null;
+                            + Utils.HEX.encode(blockHash.getBytes()));
+            // Review of d843bc856: only a CHURN deferral (last byte 1) is a chain
+            // fact every node shares. A failure-retry marker is node-local; using
+            // it would make the same spend valid on one node and not another.
+            return marker != null && marker.length > 0 && marker[marker.length - 1] == 1;
         } catch (Exception e) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "pending stake transition state is not readable for " + blockHash, e);
@@ -4559,17 +4563,30 @@ public class StakeService {
         long delay = withdrawalDelayEpochs(slots);
         List<StakeRecord> out = new java.util.ArrayList<>();
         for (StakeRecord row : allDeposits) {
-            if (row == null || row.getPubkey() == null || row.isRefundLock()) {
+            if (row == null || row.getPubkey() == null) {
+                continue;
+            }
+            if (row.isRefundLock()) {
+                // Review of d843bc856: a slashing-refund lock is not a
+                // validator deposit, and its withdrawable epoch was fixed at
+                // the slashing container's confirmation. Skipping it left the
+                // lock row (and the mempool's refund-spend refusal) forever.
+                out.add(copyOf(row));
                 continue;
             }
             if (row.getBlockHash() != null && !stakeConfirmedOnAncestry(row.getBlockHash(), anchorHash,
                     anchorChainlength, store)) {
                 continue; // deposit is not on this finalized branch
             }
+            // Review of d843bc856: branch exit/slash records survive a completed
+            // withdrawal. A same-key re-deposit must not inherit them, so only
+            // events positioned at/after this deposit's confirmation count.
+            long depositPosition = row.getBlockHash() != null
+                    ? earliestStakeConfirmationPosition(row.getBlockHash(), store) : -1L;
             long exitEpoch = ledgerConfirmationEpochOnAncestry(EXIT_LEDGER_SERVICE, row.getPubkey(),
-                    anchorHash, slots, store);
+                    anchorHash, depositPosition, slots, store);
             long slashEpoch = ledgerConfirmationEpochOnAncestry(SLASH_LEDGER_SERVICE, row.getPubkey(),
-                    anchorHash, slots, store);
+                    anchorHash, depositPosition, slots, store);
             StakeRecord copy = copyOf(row);
             if (exitEpoch == NO_BRANCH_RECORD && slashEpoch == NO_BRANCH_RECORD) {
                 // Legacy/migration row: no branch ledger exists yet. Keep the
@@ -4591,17 +4608,25 @@ public class StakeService {
      * ledger has no record at all.
      */
     private static long ledgerConfirmationEpochOnAncestry(String service, byte[] pubkey,
-            Sha256Hash anchorHash, long slotsPerEpoch, BlockStoreInterface store) throws Exception {
+            Sha256Hash anchorHash, long notBeforePosition, long slotsPerEpoch,
+            BlockStoreInterface store) throws Exception {
         String prefix = Utils.HEX.encode(pubkey) + ":";
         Map<String, byte[]> rows = store.getPosStateByServicePrefix(service, prefix);
         if (rows == null || rows.isEmpty()) {
             return NO_BRANCH_RECORD;
         }
+        // Earliest event on this branch: a later duplicate SLASHING container
+        // (a no-op for the stake) must not keep pushing the release back.
         long best = -1L;
-        for (String key : rows.keySet()) {
+        for (Map.Entry<String, byte[]> row : rows.entrySet()) {
+            String key = row.getKey();
             String beaconHex = key.substring(prefix.length());
             if (beaconHex.isEmpty()) {
                 continue;
+            }
+            long position = parsePosition(row.getValue());
+            if (notBeforePosition >= 0 && position >= 0 && position < notBeforePosition) {
+                continue; // an earlier generation's exit/slash
             }
             Sha256Hash beacon;
             try {
@@ -4609,7 +4634,10 @@ public class StakeService {
             } catch (Exception ignore) {
                 continue;
             }
-            if (!blockOnAncestry(beacon, anchorHash, store)) {
+            // Bounded: the confirming beacon sits at or above the event's own
+            // position, so the walk stops there instead of at genesis.
+            if (!net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(beacon, anchorHash,
+                    position, store)) {
                 continue;
             }
             long chainlength = store.getRewardChainLength(beacon);
@@ -4627,7 +4655,8 @@ public class StakeService {
                 throw new net.bigtai.server.data.TransientCheckException(
                         "withdrawal confirming beacon position is not derivable: " + beacon);
             }
-            best = Math.max(best, chainlength / slotsPerEpoch);
+            long epoch = chainlength / slotsPerEpoch;
+            best = best < 0 ? epoch : Math.min(best, epoch);
         }
         return best;
     }

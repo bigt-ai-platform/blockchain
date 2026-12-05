@@ -123,12 +123,14 @@ public class FinalityOracle {
 
     private long rewardChainLength(String blockHash) {
         long chainLength = -1;
+        boolean hasRewardRow = false;
         try (Connection c = dataSource.getConnection();
                 PreparedStatement ps = c.prepareStatement(
                         "SELECT chainlength, confirmed FROM txreward WHERE blockhash = ?")) {
             ps.setBytes(1, Utils.HEX.decode(blockHash));
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
+                    hasRewardRow = true;
                     long v = rs.getLong(1);
                     boolean confirmed = rs.getBoolean(2);
                     if (confirmed && !rs.wasNull() && v > 0) {
@@ -138,9 +140,12 @@ public class FinalityOracle {
             }
         } catch (SQLException e) {
             log.debug("finality read failed (txreward): {}", e.getMessage());
+            return -1; // unreadable: never announce finality on a guess
         }
-        if (chainLength > 0 && isCanonicalConfirmed(blockHash, chainLength)) {
-            return chainLength;
+        if (hasRewardRow) {
+            // Review of d843bc856: a reward row exists, so the F8 canonical check
+            // is authoritative. Falling back to blocks.confirmed bypassed it.
+            return chainLength > 0 && isCanonicalConfirmed(blockHash, chainLength) ? chainLength : -1;
         }
         try (Connection c = dataSource.getConnection();
                 PreparedStatement ps = c.prepareStatement(
@@ -177,6 +182,9 @@ public class FinalityOracle {
                     return false;
                 }
                 byte[] canonical = rs.getBytes(1);
+                if (rs.next()) {
+                    return false; // two confirmed rows at one height: not canonical yet
+                }
                 return canonical != null
                         && Utils.HEX.encode(canonical).equalsIgnoreCase(blockHash);
             }

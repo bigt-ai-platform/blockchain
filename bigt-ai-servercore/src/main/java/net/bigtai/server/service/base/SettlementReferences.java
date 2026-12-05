@@ -273,6 +273,16 @@ public final class SettlementReferences {
      */
     public static long confirmationChainlengthOnAncestry(Sha256Hash blockHash, Sha256Hash anchorHash,
             BlockStoreInterface store) throws BlockStoreException {
+        return confirmationChainlengthOnAncestry(blockHash, anchorHash, -1L, store);
+    }
+
+    /**
+     * Bounded variant: a block positioned at {@code blockPosition} can only be
+     * confirmed by a beacon ABOVE it, so the walk stops once the cursor drops to
+     * or below that position (a negative bound keeps the unbounded walk).
+     */
+    public static long confirmationChainlengthOnAncestry(Sha256Hash blockHash, Sha256Hash anchorHash,
+            long blockPosition, BlockStoreInterface store) throws BlockStoreException {
         if (blockHash == null || anchorHash == null || store == null) {
             return -1L;
         }
@@ -301,6 +311,9 @@ public final class SettlementReferences {
             if (blockHash.equals(cursor)
                     || (reward.getBlocks() != null && reward.getBlocks().contains(blockHash))) {
                 return reward.getChainlength();
+            }
+            if (blockPosition >= 0 && reward.getChainlength() >= 0 && reward.getChainlength() <= blockPosition) {
+                return -1L; // below the block's own position: nothing lower can confirm it
             }
             cursor = reward.getPrevRewardHash();
         }

@@ -173,6 +173,15 @@ public interface BlockStoreInterface {
 	 */
 	void beginDatabaseBatchWrite() throws BlockStoreException;
 
+	/**
+	 * R4 (review 2026-12-05): bound row-lock waits for the CURRENT batch only.
+	 * Called by the chain-connect and reorg batches, which hold the chain-state
+	 * monitor and must not wait forever. Other writers (mempool, API, sync)
+	 * keep the default unbounded wait. No-op for stores without row locks.
+	 */
+	default void boundChainWriteLockWait() throws BlockStoreException {
+	}
+
 	/** True when the connection is already inside an enclosing batch/transaction. */
 	boolean isDatabaseBatchWrite() throws BlockStoreException;
 

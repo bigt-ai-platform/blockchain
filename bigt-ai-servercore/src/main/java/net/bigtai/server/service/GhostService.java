@@ -1514,6 +1514,10 @@ public class GhostService {
                         // validators' votes into its own branch's evidence.
                         return CasperService.signatureValid(sd.getAttestations());
                     }
+                } catch (net.bigtai.core.PubkeyLookupException e) {
+                    // VAL-4: missing key state must defer, not drop the votes.
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "embedded attestation key lookup failed", e);
                 } catch (Exception e) {
                     return List.of();
                 }

@@ -106,6 +106,10 @@ public final class PosTransitionService {
             // Finding 3: the record names the CONFIRMING beacon, so an ancestry
             // read can reject a confirmation that lives on a different branch.
             StakeService.recordStakeConfirmation(confirmed, confirmingBeacon, position, store);
+            // VAL-4: index the deposit key as soon as its STAKE is confirmed, so
+            // attestations resolve without a per-miss ledger scan (which junk
+            // gossip could force for every random hash).
+            rememberStakeKey(confirmed, store);
         }
         if (!blocks.isEmpty()) {
             // C6: before applying transitions, derive the bond set from the
@@ -333,6 +337,12 @@ public final class PosTransitionService {
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.VerificationException.MissingDependencyException) {
+                // Review of d843bc856: missing ancestry is not a reason to skip
+                // the release silently; the cursor would never advance.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "withdrawal ancestry is incomplete at chain epoch " + epoch, e);
+            }
             if (e instanceof net.bigtai.exception.BlockStoreException) {
                 // FC-7 (review 2026-12-05): a store failure may have released
                 // only some rows. Committing the partial release made this node
@@ -589,6 +599,24 @@ public final class PosTransitionService {
             }
         }
         return true;
+    }
+
+    private static void rememberStakeKey(Block stake, BlockStoreInterface store) {
+        try {
+            if (stake.getTransactions() == null || stake.getTransactions().isEmpty()
+                    || stake.getTransactions().get(0).getData() == null) {
+                return;
+            }
+            byte[][] parts = StakeService.parseStakeDepositData(stake.getTransactions().get(0).getData());
+            if (parts.length > 0 && parts[0] != null && parts[0].length > 0) {
+                ValidatorPubkeyStore.remember(parts[0], store);
+            }
+        } catch (java.io.IOException e) {
+            // Malformed deposit: no key to index; validation decides the block.
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "could not index the confirmed STAKE key for " + stake.getHashAsString(), e);
+        }
     }
 
     /**

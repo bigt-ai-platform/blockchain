@@ -208,6 +208,7 @@ public class BlockStoreService {
 		try {
 			if (ownBatch) {
 				store.beginDatabaseBatchWrite();
+				store.boundChainWriteLockWait();
 			}
 			action.run();
 			if (ownBatch) {
@@ -1504,6 +1505,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			throws VerificationException, BlockStoreException {
 		try {
 			store.beginDatabaseBatchWrite();
+			store.boundChainWriteLockWait();
 			long phaseStart = System.currentTimeMillis();
 
 			// Check the block is formally valid
@@ -2422,6 +2424,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				Sha256Hash seed = seedList.get((seedBegin + seedIdx) % seedCount);
 				seedsProcessed++;
 				reconcileInFlightCandidate = null;
+				// FC-4: advance past this seed even when walkBranchTip itself fails.
+				reconcileInFlightNextOffset = (seedBegin + seedIdx + 1) % seedCount;
 				Sha256Hash candidate = walkBranchTip(seed, store, ghost);
 				if (candidate == null || candidate.equals(head.getHash())) {
 					continue;
@@ -2641,12 +2645,17 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	/** FC-4: the shared retryable-abort handling for a failure outside the owned batch. */
 	void backOffInFlightReconcileCandidate(Exception e) {
 		Sha256Hash candidate = reconcileInFlightCandidate;
+		long nowMs = System.currentTimeMillis();
+		// Bound the back-off map: expired entries are dropped here.
+		reconcileBackoffUntil.values().removeIf(until -> until <= nowMs);
 		if (candidate == null) {
+			if (reconcileInFlightNextOffset >= 0) {
+				reconcileSeedOffset = reconcileInFlightNextOffset;
+			}
 			log.debug("reconcileParallelBranches failed: {}", e.getMessage());
 			return;
 		}
 		evictChainCachesAfterWrite(true);
-		long nowMs = System.currentTimeMillis();
 		Long until = reconcileBackoffUntil.get(candidate);
 		if (until == null || until <= nowMs) {
 			reconcileBackoffUntil.put(candidate, nowMs + Math.max(1_000L, RECONCILE_RETRY_BACKOFF_MS));

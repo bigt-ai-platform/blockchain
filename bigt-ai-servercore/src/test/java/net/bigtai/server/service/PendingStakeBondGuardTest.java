@@ -67,7 +67,7 @@ class PendingStakeBondGuardTest {
                                     && (PosTransitionService.PENDING_PREFIX
                                             + net.bigtai.core.Utils.HEX.encode(stake.getHash().getBytes()))
                                             .equals(args[1])) {
-                                return new byte[] { 1 };
+                                return new byte[] { 0, 0, 1 }; // churn-deferred flag
                             }
                             return null;
                         case "toString":
