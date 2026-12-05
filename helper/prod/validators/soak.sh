@@ -11,9 +11,11 @@
 #   3d-reuse   same soak against an ALREADY-RUNNING mesh (old soak3d-reuse.sh).
 #
 # Unlike the old wrappers this one is AUTHORITATIVE: it uses `set -euo
-# pipefail`, runs a 30-second strict health sampler, aborts after two
-# consecutive bad samples, aggregates every wave and attack verdict, and
-# returns non-zero if any wave, the monitor, or the final leave/join gate fails.
+# pipefail`, runs a 30-second strict health sampler (finalized-root agreement,
+# canonical-hash agreement at a COMMON chainlength, per-node monotonicity and a
+# stall bound), aborts after two consecutive bad samples, runs the MeshLoad V46
+# endurance lane for the soak window, aggregates every wave/attack/V46 verdict,
+# and returns non-zero if any of them or the final leave/join gate fails.
 #
 # Common env knobs (all optional):
 #   MODE/NNODES/WAVE_SIZE/CLIENTS/BATCH/CYCLES/INTERVAL/CONFIRM_TIMEOUT/RATE
@@ -75,6 +77,8 @@ WORKDIR="${WORKDIR:-/tmp/bt4test}"
 HEALTH_SEC="${HEALTH_SEC:-30}"; STALL_SEC="${STALL_SEC:-600}"
 WAVE_MIN_CONFIRM="${WAVE_MIN_CONFIRM:-1}"
 FAIL_FAST="${FAIL_FAST:-1}"; DRY_RUN="${DRY_RUN:-0}"
+V46="${V46:-1}"; V46_SAMPLE_SEC="${V46_SAMPLE_SEC:-300}"; V46_MAX_LAG="${V46_MAX_LAG:-128}"
+V46_PID=""
 
 # Attack wallet index base matches testnodes.sh: NNODES+1+BENCH_WALLETS.
 ATTACK_START="${ATTACK_START:-$((NNODES + 1 + BENCH_WALLETS))}"
@@ -87,6 +91,7 @@ SOAK_LOG="${SOAK_LOG:-${WORKDIR}/soak-${MODE}_waves.log}"
 ATTACK_LOG="${ATTACK_LOG:-${WORKDIR}/soak-${MODE}_attacks.log}"
 HEALTH_TSV="${HEALTH_TSV:-${WORKDIR}/soak-${MODE}_health.tsv}"
 BREACH_FILE="${WORKDIR}/.soak-${MODE}.breach"
+V46_LOG="${V46_LOG:-${WORKDIR}/soak-${MODE}_v46.log}"
 mkdir -p "${WORKDIR}"
 
 log() { echo "[soak:${MODE} $(date -u +%F\ %H:%M:%S)] $*"; }
@@ -99,6 +104,7 @@ provision=$PROVISION baseline=$BASELINE leave_join=$LEAVE_JOIN
 attack_every=$ATTACK_EVERY attack_first=$ATTACK_FIRST attack_scale=$ATTACK_SCALE
 attack_wallets_per_run=$ATTACK_WALLETS_PER_RUN image=$IMAGE per_node_pg=$PER_NODE_PG
 report=$REPORT health=${HEALTH_SEC}s stall=${STALL_SEC}s fail_fast=$FAIL_FAST
+v46=$V46 v46_sample=${V46_SAMPLE_SEC}s v46_max_lag=$V46_MAX_LAG
 EOF
   exit 0
 fi
@@ -126,6 +132,10 @@ cleanup() {
     kill "$MON_PID" 2>/dev/null || true
     wait "$MON_PID" 2>/dev/null || true
   fi
+  if [ -n "$V46_PID" ]; then
+    kill "$V46_PID" 2>/dev/null || true
+    wait "$V46_PID" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 
@@ -151,9 +161,28 @@ LAST_PROGRESS_TS=$(date +%s)
 LAST_MAX_CL=-1
 BAD_STREAK=0
 
+# Canonical block hash(es) at exactly <cl>, sorted, or "" when unavailable.
+# The block hash is sha256d of the first NetworkParameters.HEADER_SIZE (72) bytes,
+# reversed; Jackson sends byte[] as base64.
+common_hash_at() {
+  local port=$1 cl=$2
+  curl -sf -m 8 -X POST -H 'Content-Type: application/json' \
+    -d "{\"start\":\"$cl\",\"end\":\"$((cl + 1))\"}" \
+    "http://127.0.0.1:${port}/blocksFromChainLength" 2>/dev/null \
+  | python3 -c 'import sys,json,base64,hashlib
+try:
+    d=json.load(sys.stdin); bl=d.get("blockbytelist") or []
+    hs=[]
+    for b in bl:
+        raw=bytes(b) if isinstance(b,list) else base64.b64decode(b)
+        hs.append(hashlib.sha256(hashlib.sha256(raw[:72]).digest()).digest()[::-1].hex())
+    hs.sort(); print(",".join(hs))
+except Exception: print("")' 2>/dev/null
+}
+
 sample_once() {
   local now; now=$(date +%s)
-  local bad=0 maxcl=-1 hashes="" line=""
+  local bad=0 maxcl=-1 mincl=999999999 hashes="" line=""
   local i port resp cl ep fh
   for i in $(seq 0 $((NNODES - 1))); do
     port=$((8281 + i))
@@ -179,6 +208,7 @@ except Exception:
     fi
     PREV_CL[$port]=$cl; PREV_FE[$port]=$ep
     [ "$cl" -gt "$maxcl" ] && maxcl=$cl
+    [ "$cl" -lt "$mincl" ] && mincl=$cl
     [ "$fh" != "-" ] && [ -n "$fh" ] && hashes+="$fh "
   done
   if [ -n "$hashes" ]; then
@@ -186,6 +216,23 @@ except Exception:
     if [ "$distinct" -gt 1 ]; then
       log "health: finalized roots disagree ($line)"; bad=1
     fi
+  fi
+  # Common-chainlength hash: compare the canonical block at the LOWEST head, so
+  # one node's tip lag cannot look like a fork.
+  if [ "$bad" -eq 0 ] && [ "$mincl" -gt 0 ]; then
+    local expected="" h
+    for i in $(seq 0 $((NNODES - 1))); do
+      h=$(common_hash_at $((8281 + i)) "$mincl")
+      if [ -z "$h" ]; then
+        log "health: no canonical block at cl $mincl on node $((8281 + i))"; bad=1; break
+      fi
+      if [ -z "$expected" ]; then
+        expected="$h"
+      elif [ "$expected" != "$h" ]; then
+        log "health: hash mismatch at common cl $mincl (node $((8281 + i))): $h != $expected"
+        bad=1; break
+      fi
+    done
   fi
   if [ "$maxcl" -gt "$LAST_MAX_CL" ]; then
     LAST_MAX_CL=$maxcl; LAST_PROGRESS_TS=$now
@@ -227,6 +274,38 @@ sleep_monitored() {
     remaining=$((remaining - s))
   done
   check_breach || exit 1
+}
+
+# ---- V46 endurance lane -----------------------------------------------------
+start_v46() {
+  [ "$V46" = "1" ] || { log "V46 disabled"; return 0; }
+  local minutes=$(( CYCLES * INTERVAL / 60 )); [ "$minutes" -lt 1 ] && minutes=1
+  log "starting V46 endurance lane: ${minutes}min, sample ${V46_SAMPLE_SEC}s"
+  "$J" -Dload.enduranceMin="$minutes" -Dload.sampleSec="$V46_SAMPLE_SEC" \
+    -Dload.maxFinalityLagEpochs="$V46_MAX_LAG" -Dload.maxSpread=32 \
+    -cp "$CP" "${VALSRC}/MeshLoad.java" run 0 1 "$NNODES" "http://127.0.0.1:" 1.0 V46 \
+    >"$V46_LOG" 2>&1 &
+  V46_PID=$!
+}
+
+wait_v46() {
+  [ -n "$V46_PID" ] || return 0
+  local waited=0 cap=$(( INTERVAL + 300 ))
+  while kill -0 "$V46_PID" 2>/dev/null && [ "$waited" -lt "$cap" ]; do
+    sleep 5; waited=$(( waited + 5 ))
+  done
+  if kill -0 "$V46_PID" 2>/dev/null; then
+    log "V46 did not finish within ${cap}s — killing"
+    kill "$V46_PID" 2>/dev/null || true
+    wait "$V46_PID" 2>/dev/null || true
+    V46_PID=""
+    return 1
+  fi
+  local rc=0
+  wait "$V46_PID" || rc=$?
+  V46_PID=""
+  grep -E 'V46 endurance|ALL_LOAD_DEFLECTED|LOAD_BREACH_DETECTED' "$V46_LOG" >>"$LOG" 2>&1 || true
+  [ "$rc" -eq 0 ] && grep -q 'ALL_LOAD_DEFLECTED' "$V46_LOG"
 }
 
 # ---- benchmark / attack runners --------------------------------------------
@@ -291,6 +370,7 @@ rm -f "$BREACH_FILE"
 monitor_loop &
 MON_PID=$!
 log "health monitor pid ${MON_PID} (${HEALTH_SEC}s, stall ${STALL_SEC}s)"
+start_v46
 
 {
   echo -e "iteration\twaveStart\tsubmitted\tdropped\tconfirmed\tsubmitTps\tconfirmTps\tpeakTps\tp50Ms\tp95Ms\tp99Ms\tattack\tverdict"
@@ -330,8 +410,13 @@ wait "$MON_PID" 2>/dev/null || true
 MON_PID=""
 log "soak waves finished — report ${REPORT}"
 
+if ! wait_v46; then
+  log "V46 endurance lane FAILED"
+  FAILED=1
+fi
+
 if [ "$FAILED" = "1" ]; then
-  log "SOAK FAILED: at least one wave/attack verdict was FAIL"
+  log "SOAK FAILED: at least one wave/attack/V46 verdict was FAIL"
   exit 1
 fi
 

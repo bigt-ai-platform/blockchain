@@ -1,5 +1,6 @@
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,7 @@ import net.bigtai.core.Utils;
 import net.bigtai.params.MainNetParams;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.response.GetOutputsResponse;
+import net.bigtai.response.GetBlockListResponse;
 import net.bigtai.response.GetTransactionStatusResponse;
 import net.bigtai.utils.Json;
 import net.bigtai.utils.OkHttp3Util;
@@ -205,8 +207,11 @@ public class MeshLoad {
                 + " scale=" + scale + (only == null ? "" : " only=" + only));
 
         // ---- fetch genesis-funded UTXOs (deterministic wallets) ----
+        // V46 is a read-only endurance watch (it never spends), so a soak entry
+        // point can invoke it without funding a bench wallet slice.
+        boolean readOnlyWatch = only != null && only.size() == 1 && only.contains("V46");
         Map<String, UTXO> utxos = new HashMap<>();
-        {
+        if (!readOnlyWatch) {
             List<String> pubKeyHashes = new ArrayList<>();
             Map<String, String> addrOf = new HashMap<>();
             for (long i = 0; i < totalWallets; i++) {
@@ -230,11 +235,13 @@ public class MeshLoad {
                     }
                 }
             }
-        }
-        System.out.println("MESHLOAD funded UTXOs fetched: " + utxos.size() + "/" + totalWallets);
-        if (utxos.isEmpty()) {
-            System.err.println("NO_FUNDED_UTXOS: load genesis funding not visible");
-            System.exit(2);
+            System.out.println("MESHLOAD funded UTXOs fetched: " + utxos.size() + "/" + totalWallets);
+            if (utxos.isEmpty()) {
+                System.err.println("NO_FUNDED_UTXOS: load genesis funding not visible");
+                System.exit(2);
+            }
+        } else {
+            System.out.println("MESHLOAD V46 read-only: skipping wallet fetch");
         }
 
         // Wallet cursor: each vector consumes a slice; never reuse (single-spend).
@@ -681,11 +688,16 @@ public class MeshLoad {
             try {
                 int sampleSec = Integer.getInteger("load.sampleSec", 300);
                 if (sampleSec < 20) sampleSec = 20;
+                long maxLag = Long.getLong("load.maxFinalityLagEpochs", 128L);
+                long spe = Math.max(1L, params.getSlotsPerEpoch());
                 long samples = Math.max(2, enduranceMin * 60 / sampleSec);
                 long worstSpread = 0;
+                long worstLag = 0;
                 long stalls = 0;
                 long prevMin = -1;
                 int errors = 0;
+                int hashMismatches = 0;
+                java.util.Map<String, Long> prevFinalized = new HashMap<>();
                 boolean ok = true;
                 String detail = "";
                 for (long s = 0; s < samples; s++) {
@@ -693,10 +705,28 @@ public class MeshLoad {
                     boolean anyErr = false;
                     for (String u : nodeUrls) {
                         long cl = chainLength(u);
-                        if (cl < 0) { anyErr = true; continue; }
+                        long fe = finalizedEpoch(u);
+                        if (cl < 0 || fe < 0) {
+                            anyErr = true;
+                            continue;
+                        }
                         min = Math.min(min, cl);
                         max = Math.max(max, cl);
+                        long lag = Math.max(0L, cl / spe - fe);
+                        worstLag = Math.max(worstLag, lag);
+                        if (lag > maxLag) {
+                            ok = false;
+                            detail = "finality lag " + lag + " > " + maxLag + " at sample " + s;
+                            break;
+                        }
+                        Long pf = prevFinalized.put(u, fe);
+                        if (pf != null && fe < pf) {
+                            ok = false;
+                            detail = "finalized epoch regressed " + pf + " -> " + fe + " at sample " + s;
+                            break;
+                        }
                     }
+                    if (!ok) break;
                     if (anyErr) {
                         errors++;
                         if (errors >= 3) {
@@ -726,11 +756,39 @@ public class MeshLoad {
                             break;
                         }
                         prevMin = min;
+                        // Common-chainlength hash: compare the canonical block at
+                        // the LOWEST head, so a lagging tip cannot look like a fork.
+                        if (min > 0) {
+                            String expectedHash = null;
+                            for (String u : nodeUrls) {
+                                String h = canonicalHashAt(u, min);
+                                if (h.isEmpty()) {
+                                    anyErr = true;
+                                    break;
+                                }
+                                if (expectedHash == null) {
+                                    expectedHash = h;
+                                } else if (!expectedHash.equals(h)) {
+                                    hashMismatches++;
+                                    ok = false;
+                                    detail = "hash mismatch at common cl " + min + " (sample " + s + ")";
+                                    break;
+                                }
+                            }
+                            if (!ok || anyErr) {
+                                if (!ok) break;
+                                errors++;
+                            }
+                        }
                     }
                     if (s < samples - 1) Thread.sleep(sampleSec * 1000L);
                 }
-                if (detail.isEmpty()) detail = samples + " samples, worst spread " + worstSpread;
-                verdict("V46 endurance (" + enduranceMin + "min)", ok, detail);
+                if (detail.isEmpty()) {
+                    detail = samples + " samples, worst spread " + worstSpread
+                            + ", worst finality lag " + worstLag + " epochs"
+                            + ", hash mismatches " + hashMismatches + ", errors " + errors;
+                }
+                verdict("V46 endurance (" + enduranceMin + "min)", ok && hashMismatches == 0, detail);
             } catch (Exception e) {
                 verdict("V46 endurance", false, "error: " + shortMsg(e));
             }
@@ -1751,6 +1809,46 @@ public class MeshLoad {
             Map<?, ?> m = Json.jsonmapper().readValue(chainNumberJson(hostPort), Map.class);
             Object fh = m.get("finalizedBlockHash");
             return fh == null ? "" : String.valueOf(fh);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** finalizedEpoch from getChainNumber, or -1 when unreadable. */
+    static long finalizedEpoch(String hostPort) {
+        try {
+            Map<?, ?> m = Json.jsonmapper().readValue(chainNumberJson(hostPort), Map.class);
+            Object fe = m.get("finalizedEpoch");
+            if (fe == null) return -1;
+            return fe instanceof Number ? ((Number) fe).longValue()
+                    : Long.parseLong(String.valueOf(fe));
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /**
+     * Sorted canonical block hash(es) at exactly {@code chainlength}, or "" when
+     * the node cannot answer. Comparing this at a COMMON height avoids a fake
+     * fork caused only by one node's tip lagging.
+     */
+    static String canonicalHashAt(String hostPort, long chainlength) {
+        try {
+            String base = (hostPort.startsWith("http") ? hostPort : "http://" + hostPort)
+                    .replaceAll("/+$", "");
+            Map<String, String> req = new HashMap<>();
+            req.put("start", String.valueOf(chainlength));
+            req.put("end", String.valueOf(chainlength + 1));
+            byte[] r = OkHttp3Util.postString(base + "/blocksFromChainLength",
+                    Json.jsonmapper().writeValueAsString(req));
+            GetBlockListResponse resp = Json.jsonmapper().readValue(r, GetBlockListResponse.class);
+            if (resp.getBlockbytelist() == null || resp.getBlockbytelist().isEmpty()) return "";
+            List<String> hashes = new ArrayList<>();
+            for (byte[] data : resp.getBlockbytelist()) {
+                hashes.add(params.getDefaultSerializer().makeBlock(data).getHashAsString());
+            }
+            Collections.sort(hashes);
+            return String.join(",", hashes);
         } catch (Exception e) {
             return "";
         }

@@ -155,7 +155,7 @@ log errors also need their actual messages; counts alone are not a diagnosis.
 | `testnodes.sh forkrate` and `meshmon.sh` | Print/store diagnostic snapshots.                                                   | Neither is a required gate in `testnodes.sh all`; `meshmon.sh` never exits on a breach. Logs are collected but not judged.                                                                                                                                                                               |
 | `FullAttackSuite` V8                     | One spread snapshot and 30 seconds of chain advancement on one selected node.       | It has no per-node finality-delta assertion and is too short to expose an asynchronous reconnect loop that develops later.                                                                                                                                                                               |
 | `MeshLoad` V46                           | Implemented code samples chainlength spread and minimum-head movement.              | No normal soak script invokes V46. Its advertised finality-lag, RSS, row-count, and pool-wait checks are not implemented in V46. The recorded run is 45 minutes while the 72-hour run remains open.                                                                                                      |
-| `helper/prod/validators/soak.sh`         | One authoritative load/attack driver (`load` / `attack` / `3d` / `3d-reuse`); old wrappers delegate. | Fixed: `set -euo pipefail`, every wave/attack verdict aggregated, non-zero exit on any FAIL, 30s strict health sampler with two-consecutive abort, monitor killed cleanly, per-node finalized-epoch/chainlength regression and stall gate. Still open: V46 invocation, hash comparison at a common chainlength, and the CI/nightly lanes. |
+| `helper/prod/validators/soak.sh`         | One authoritative load/attack driver (`load` / `attack` / `3d` / `3d-reuse`); old wrappers delegate. | Fixed: `set -euo pipefail`, every wave/attack/V46 verdict aggregated, non-zero exit on any FAIL, 30s strict health sampler with two-consecutive abort, canonical-hash agreement at a common chainlength, per-node finalized-epoch/chainlength regression and stall gate. V46 runs as the endurance lane with progress/lag/common-hash/error oracles. Still open: RSS/row-count/pool-wait oracles (not exposed remotely) and the CI/nightly lanes. |
 | Maven CI                                 | Runs one-process unit/integration tests.                                            | `.github/workflows/maven.yml` uses `-DskipTests`; `integration-test.yml` does not run for the `ordermatch` branch and its Spring tests do not create three independent processes/databases/transports.                                                                                                   |
 
 The environment also lacks production parity. `testnodes.sh` hardcodes an L0
@@ -284,19 +284,19 @@ refused`, connection-leak warnings, or repeated quarantine of one hash.
 
 ### P1 - Make soak and CI results authoritative
 
-- [ ] Invoke V46 from a real soak entry point and implement every advertised
-      oracle: per-node chain progress, finality delta/lag, common-height hash,
-      RSS slope, `pos_state`/orphan rows, DB pool wait/leak count, and error rate.
+- [x] Invoke V46 from the consolidated soak as its endurance lane. Implemented
+      there: per-node chain progress, finality delta/lag, common-height hash and
+      error rate. Still open (no remote node API exposes them): RSS slope,
+      `pos_state`/orphan row counts and DB pool wait/leak count.
 - [x] Consolidate the soak scripts into one driver (`soak.sh` modes `load` /
       `attack` / `3d` / `3d-reuse`; the old wrappers delegate). It uses
-      `set -euo pipefail`, aggregates every attack/load verdict, terminates the
-      monitor cleanly, and returns non-zero if any wave, monitor, or final
+      `set -euo pipefail`, aggregates every attack/load/V46 verdict, terminates
+      the monitor cleanly, and returns non-zero if any of them or the final
       health gate fails.
 - [x] Replace hourly tip-hash sampling with a 30-second strict health sampler
       that requires two consecutive bad samples before aborting, and asserts
-      per-node chainlength/finalized-epoch monotonicity plus a stall bound.
-      Still open: compare tip hashes at a common chainlength (today the gate
-      compares finalized roots).
+      per-node chainlength/finalized-epoch monotonicity, a stall bound, and
+      canonical-hash agreement at a COMMON chainlength (V46 uses the same).
 - [ ] Add a short deterministic reorg smoke lane to pull requests, a 6-hour
       ordermatch lane nightly, and the full 72-hour lane before release. Upload
       logs, health TSV, image digest, and fault schedule even on failure.
