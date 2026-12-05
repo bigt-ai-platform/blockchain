@@ -16,6 +16,26 @@ correct.
 Every 12 seconds, one validator is chosen to create a **beacon block**. This
 beacon confirms all recent transaction activity and makes it irreversible.
 
+### Post-quantum security and key transitions
+
+Bigt-ai is post-quantum from genesis, and migration does not require a flag day.
+
+- **ML-DSA-87 (FIPS 204) is mandatory** for every PQ-owned input and proposer
+  signature. Signatures are ~4.6 KB and verify in ~1 ms.
+- **SLH-DSA-SHA2-256s (FIPS 205) is an optional backstop.** It is verified
+  whenever present but never required, and there is no activation height. A
+  dual key is authentic only when both signatures verify, so breaking the
+  lattice scheme alone is not enough.
+- **Legacy EC keys stay valid.** Migration is a normal spend-and-send: the EC
+  input is signed with ECDSA and the output is owned by a PQ key. There is no
+  special transaction type and no chain-wide cutover.
+- **Deterministic policy.** The signature requirement is code, not node-local
+  configuration, so two nodes cannot disagree about whether SLH-DSA is
+  required. Genesis and domain-permission roots are ML-DSA-only; validators
+  load either a 64-hex ML-DSA seed or a 128-hex dual seed.
+
+See [Post-Quantum Security](#post-quantum-security) below for the full design.
+
 ---
 
 ## Why Bigt-ai
