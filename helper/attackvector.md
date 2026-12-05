@@ -7,8 +7,9 @@ Copyright 2018 Inasset GmbH.
 > have guards that still rely on operator discipline; the rest remain open.
 > Consensus hardening status lives in `plan/pos-production-readiness.md`. The
 > automated attack harness is split by runtime profile: `MeshAttack` implements
-> V1-V36 (single-shot PoS/consensus attacks) and is exercised by the `soak10` /
-> `soak3d` meshes; `MeshLoad` implements V37-V50 in a separate sustained-load /
+> V1-V36 (single-shot PoS/consensus attacks) and is exercised by the consolidated
+> `soak.sh` driver (`attack` / `3d` modes); `MeshLoad` implements V37-V50 in a
+> separate sustained-load /
 > long-run lane. V51-V70 below are the next PROPOSED tranche: PoS state-machine
 > races, composite consensus-under-load failures, and disruptive recovery
 > drills. "Implemented" means a harness oracle exists; it does not close an
@@ -422,8 +423,9 @@ isolation) and the kafka watchdog/restart paths exercised by V67.
 attack driver that runs against the hermetic `testnodes.sh` mesh. Attack
 wallets are funded AT GENESIS (the `/fundAddresses` faucet is removed), keys are
 re-derived from the same seed formula, so every vector below is executed over
-the real node API and asserted against its expected defence. `soak10.sh` fires
-the full suite every cycle; soak3d does it hourly. Exit 0 = all deflected.
+the real node API and asserted against its expected defence. The consolidated
+`soak.sh` driver fires the full suite every cycle in `attack` mode and hourly in
+`3d` mode. Exit 0 = all deflected and the health gate passed.
 
 | Vec | Attack                                                                                                                   | Expectation (defence)                                                                                     | Status (current tree, 2026-09-04)                                                                                                                                                                                                                                                                                                  |
 | --- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
