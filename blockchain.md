@@ -253,6 +253,36 @@ funds.
 
 ---
 
+## Measured performance
+
+These are the best measured results from `docs/performance.md`, not targets.
+Single-node runs used PostgreSQL 16 and the local harness
+(`helper/fulltest/benchmarklocal.sh` / `ConfirmedPaymentBenchmark`) and
+confirmed every submitted transaction. Mesh runs used `MeshBench` over HTTP
+and are bounded by mempool admission.
+
+| Setup | Offered load | Submit rate | Confirmed rate |
+| --- | --- | --- | --- |
+| Single node, 8-core host | 200,000 tx, 1 s slots | 1,626 tx/s | 1,094.8 tx/s |
+| **Single node, Aliyun `g8i.16xlarge` (64 vCPU)** | **200,000 tx, 1 s slots** | **13,880 tx/s** | **2,756.5 tx/s** |
+| Single node, 8-core, tuned | 60,000–100,000 tx, 500 tx/block, 4 s slots | 1,511 tx/s | **726.8 tx/s sustained** (749.6 tx/s peak) |
+| Multi-node mesh, 1/3/5 nodes | HTTP load through `MeshBench` | 400–650 tx/s offered | ~500 tx/s peak confirm slope |
+
+What the numbers show:
+
+- **Confirmation is bursty.** The first beacon after assembly can absorb the
+  whole pending reference set in one connect; observed waves reached
+  ~1,587 tx/s. Sustained throughput depends on keeping per-beacon connect
+  volume small, which is why the tuned configuration uses ~500 tx/block.
+- **More nodes add resilience, not slot throughput.** The 1-, 3- and 5-node
+  mesh all confirmed at roughly the same ~500 tx/s; consensus does not get
+  faster just by adding replicas.
+- **PostgreSQL was not the bottleneck** in these runs (peaked around 26 %
+  CPU); host CPU and per-beacon connect cost were.
+- Numbers are sensitive to host size, slot cadence, backlog depth and database
+  state. Recreate the benchmark database between campaigns; a shared database
+  with a large `outputs` table and lagging autovacuum can halve the result.
+
 ## Comparison
 
 | Metric             | Bigt-ai          | Solana              | Ethereum L1    | Visa        |
@@ -261,8 +291,8 @@ funds.
 | Consensus          | GHOST + Casper FFG | PoH + Tower BFT     | Gasper         | Authority   |
 | Slot time          | 12s                | 400ms               | 12s            | —           |
 | Finality           | ~3.2 min\*\*       | ~12.8s              | ~6.4 min       | Instant     |
-| Peak tx/s          | ~100,000 (target)  | ~50,000\*           | ~30            | 24,000      |
-| Observed tx/s      | ~2,750 confirmed   | ~2,000–3,000        | ~15–30         | ~1,700      |
+| Peak submitted tx/s | 13,880 measured (100,000 target) | ~50,000\* | ~30 | 24,000 |
+| Peak confirmed tx/s | 2,756.5 measured; ~727 stable on 8 cores | ~2,000–3,000 | ~15–30 | ~1,700 |
 | Parallel execution | DAG-native         | Sealevel (analysis) | Sequential EVM | Sharded DB  |
 
 \*Vendor-reported laboratory peak; observed mainnet throughput is

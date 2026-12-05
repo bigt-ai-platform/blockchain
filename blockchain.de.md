@@ -259,6 +259,38 @@ vorhandene Guthaben ungültig zu machen.
 
 ---
 
+## Gemessene Leistung
+
+Dies sind die besten gemessenen Ergebnisse aus `docs/performance.md`, keine
+Ziele. Einzelknoten-Läufe nutzten PostgreSQL 16 und den lokalen Harness
+(`helper/fulltest/benchmarklocal.sh` / `ConfirmedPaymentBenchmark`) und
+bestätigten jede eingereichte Transaktion. Mesh-Läufe nutzten `MeshBench` über
+HTTP und sind durch die Mempool-Aufnahme begrenzt.
+
+| Aufbau | Angebotene Last | Einreichrate | Bestätigte Rate |
+| --- | --- | --- | --- |
+| Einzelknoten, 8-Kern-Host | 200.000 Tx, 1-s-Slots | 1.626 Tx/s | 1.094,8 Tx/s |
+| **Einzelknoten, Aliyun `g8i.16xlarge` (64 vCPU)** | **200.000 Tx, 1-s-Slots** | **13.880 Tx/s** | **2.756,5 Tx/s** |
+| Einzelknoten, 8 Kerne, getunt | 60.000–100.000 Tx, 500 Tx/Block, 4-s-Slots | 1.511 Tx/s | **726,8 Tx/s dauerhaft** (749,6 Tx/s Spitze) |
+| Multi-Node-Mesh, 1/3/5 Knoten | HTTP-Last über `MeshBench` | 400–650 Tx/s angeboten | ~500 Tx/s Spitzen-Bestätigungsrate |
+
+Was die Zahlen zeigen:
+
+- **Bestätigung erfolgt stoßweise.** Das erste Beacon nach der Zusammenstellung
+  kann den gesamten ausstehenden Referenzsatz in einem Connect aufnehmen;
+  beobachtete Wellen erreichten ~1.587 Tx/s. Dauerhafter Durchsatz hängt davon
+  ab, das Connect-Volumen pro Beacon klein zu halten — daher ~500 Tx/Block in
+  der getunten Konfiguration.
+- **Mehr Knoten bringen Ausfallsicherheit, nicht Slot-Durchsatz.** Das Mesh mit
+  1, 3 und 5 Knoten bestätigte jeweils etwa ~500 Tx/s; der Konsens wird durch
+  zusätzliche Replikate nicht schneller.
+- **PostgreSQL war in diesen Läufen nicht der Engpass** (Spitze ~26 % CPU);
+  Host-CPU und die Connect-Kosten pro Beacon waren es.
+- Die Werte hängen stark von Host-Größe, Slot-Kadenz, Backlog-Tiefe und
+  Datenbankzustand ab. Die Benchmark-Datenbank zwischen Kampagnen neu anlegen;
+  eine geteilte Datenbank mit großer `outputs`-Tabelle und verzögerndem
+  Autovacuum kann das Ergebnis halbieren.
+
 ## Vergleich
 
 | Metrik | Bigt-ai | Solana | Ethereum L1 | Visa |
@@ -267,8 +299,8 @@ vorhandene Guthaben ungültig zu machen.
 | Konsens | GHOST + Casper FFG | PoH + Tower BFT | Gasper | Autorität |
 | Slot-Zeit | 12s | 400ms | 12s | — |
 | Finalität | ~3,2 Min.** | ~12,8s | ~6,4 Min. | Sofort |
-| Spitzen-Tx/s | ~100.000 (Ziel) | ~50.000* | ~30 | 24.000 |
-| Beobachtete Tx/s | ~2.750 bestätigt | ~2.000–3.000 | ~15–30 | ~1.700 |
+| Spitzen-Einreichung Tx/s | 13.880 gemessen (100.000 Ziel) | ~50.000* | ~30 | 24.000 |
+| Spitzen-Bestätigung Tx/s | 2.756,5 gemessen; ~727 stabil auf 8 Kernen | ~2.000–3.000 | ~15–30 | ~1.700 |
 | Parallele Ausführung | DAG-nativ | Sealevel (Analyse) | Sequentielles EVM | Sharded DB |
 
 \*Vom Anbieter gemeldeter Laborspitzenwert; der beobachtete Mainnet-Durchsatz

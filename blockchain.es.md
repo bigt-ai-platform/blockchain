@@ -253,6 +253,37 @@ existentes.
 
 ---
 
+## Rendimiento medido
+
+Estos son los mejores resultados medidos en `docs/performance.md`, no objetivos.
+Las ejecuciones de un solo nodo usaron PostgreSQL 16 y el harness local
+(`helper/fulltest/benchmarklocal.sh` / `ConfirmedPaymentBenchmark`) y
+confirmaron todas las transacciones enviadas. Las ejecuciones en malla usaron
+`MeshBench` por HTTP y están limitadas por la admisión en el mempool.
+
+| Configuración | Carga ofrecida | Tasa de envío | Tasa confirmada |
+| --- | --- | --- | --- |
+| Un nodo, host de 8 núcleos | 200.000 tx, slots de 1 s | 1.626 tx/s | 1.094,8 tx/s |
+| **Un nodo, Aliyun `g8i.16xlarge` (64 vCPU)** | **200.000 tx, slots de 1 s** | **13.880 tx/s** | **2.756,5 tx/s** |
+| Un nodo, 8 núcleos, ajustado | 60.000–100.000 tx, 500 tx/bloque, slots de 4 s | 1.511 tx/s | **726,8 tx/s sostenidas** (pico de 749,6 tx/s) |
+| Malla multi-nodo, 1/3/5 nodos | Carga HTTP con `MeshBench` | 400–650 tx/s ofrecidas | ~500 tx/s de pico confirmado |
+
+Qué muestran las cifras:
+
+- **La confirmación es a ráfagas.** El primer beacon tras el ensamblaje puede
+  absorber todo el conjunto de referencias pendiente en un solo connect; se
+  observaron ráfagas de ~1.587 tx/s. El rendimiento sostenido depende de
+  mantener pequeño el volumen por beacon, por eso la configuración ajustada usa
+  ~500 tx/bloque.
+- **Más nodos aportan resiliencia, no throughput por slot.** Las mallas de 1, 3
+  y 5 nodos confirmaron a ~500 tx/s; añadir réplicas no acelera el consenso.
+- **PostgreSQL no fue el cuello de botella** en estas ejecuciones (pico ~26 %
+  de CPU); lo fueron la CPU del host y el coste de connect por beacon.
+- Las cifras dependen del tamaño del host, la cadencia de slots, la profundidad
+  del backlog y el estado de la base de datos. Recrear la base de datos entre
+  campañas; una base compartida con una tabla `outputs` grande y autovacuum
+  retrasado puede reducir el resultado a la mitad.
+
 ## Comparación
 
 | Métrica | Bigt-ai | Solana | Ethereum L1 | Visa |
@@ -261,8 +292,8 @@ existentes.
 | Consenso | GHOST + Casper FFG | PoH + Tower BFT | Gasper | Autoridad |
 | Tiempo de ranura | 12s | 400ms | 12s | — |
 | Finalidad | ~3.2 min** | ~12.8s | ~6.4 min | Instantánea |
-| Pico tx/s | ~100,000 (objetivo) | ~50,000* | ~30 | 24,000 |
-| Tx/s observadas | ~2,750 confirmadas | ~2,000–3,000 | ~15–30 | ~1,700 |
+| Pico de envío tx/s | 13.880 medidos (objetivo 100.000) | ~50.000* | ~30 | 24.000 |
+| Pico confirmadas tx/s | 2.756,5 medidos; ~727 estables en 8 núcleos | ~2.000–3.000 | ~15–30 | ~1.700 |
 | Ejecución en paralelo | Nativo DAG | Sealevel (análisis) | EVM secuencial | BD fragmentada |
 
 \*Pico de laboratorio reportado por el proveedor; el rendimiento observado en mainnet es

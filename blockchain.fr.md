@@ -253,6 +253,37 @@ fonds existants.
 
 ---
 
+## Performance mesurée
+
+Voici les meilleurs résultats mesurés dans `docs/performance.md`, pas des
+objectifs. Les exécutions mono-nœud ont utilisé PostgreSQL 16 et le harness local
+(`helper/fulltest/benchmarklocal.sh` / `ConfirmedPaymentBenchmark`) et ont
+confirmé toutes les transactions soumises. Les exécutions en maillage ont utilisé
+`MeshBench` via HTTP et sont limitées par l'admission au mempool.
+
+| Configuration | Charge offerte | Débit de soumission | Débit confirmé |
+| --- | --- | --- | --- |
+| Mono-nœud, hôte 8 cœurs | 200 000 tx, slots de 1 s | 1 626 tx/s | 1 094,8 tx/s |
+| **Mono-nœud, Aliyun `g8i.16xlarge` (64 vCPU)** | **200 000 tx, slots de 1 s** | **13 880 tx/s** | **2 756,5 tx/s** |
+| Mono-nœud, 8 cœurs, réglé | 60 000–100 000 tx, 500 tx/bloc, slots de 4 s | 1 511 tx/s | **726,8 tx/s durables** (pic à 749,6 tx/s) |
+| Maillage multi-nœuds, 1/3/5 nœuds | Charge HTTP via `MeshBench` | 400–650 tx/s offertes | ~500 tx/s de pic confirmé |
+
+Ce que montrent les chiffres :
+
+- **La confirmation est en rafales.** Le premier beacon après l'assemblage peut
+  absorber tout l'ensemble de références en attente en un seul connect ; des
+  rafales de ~1 587 tx/s ont été observées. Le débit durable dépend du maintien
+  d'un volume par beacon faible, d'où ~500 tx/bloc dans la configuration réglée.
+- **Plus de nœuds apportent de la résilience, pas du débit par slot.** Les
+  maillages à 1, 3 et 5 nœuds confirment à ~500 tx/s ; ajouter des répliques
+  n'accélère pas le consensus.
+- **PostgreSQL n'était pas le goulot d'étranglement** dans ces exécutions (pic
+  ~26 % CPU) ; le CPU de l'hôte et le coût du connect par beacon l'étaient.
+- Les chiffres dépendent de la taille de l'hôte, de la cadence des slots, de la
+  profondeur du backlog et de l'état de la base. Recréer la base entre les
+  campagnes ; une base partagée avec une grande table `outputs` et un autovacuum
+  en retard peut diviser le résultat par deux.
+
 ## Comparaison
 
 | Métrique | Bigt-ai | Solana | Ethereum L1 | Visa |
@@ -261,8 +292,8 @@ fonds existants.
 | Consensus | GHOST + Casper FFG | PoH + Tower BFT | Gasper | Autorité |
 | Temps de slot | 12s | 400ms | 12s | — |
 | Finalité | ~3,2 min** | ~12,8s | ~6,4 min | Instantané |
-| Tx/s de pointe | ~100 000 (objectif) | ~50 000* | ~30 | 24 000 |
-| Tx/s observées | ~2 750 confirmées | ~2 000–3 000 | ~15–30 | ~1 700 |
+| Tx/s d'envoi de pointe | 13 880 mesurés (objectif 100 000) | ~50 000* | ~30 | 24 000 |
+| Tx/s confirmées de pointe | 2 756,5 mesurés ; ~727 stables sur 8 cœurs | ~2 000–3 000 | ~15–30 | ~1 700 |
 | Exécution parallèle | DAG-natif | Sealevel (analyse) | EVM séquentiel | DB fragmentée |
 
 \*Pointe déclarée en laboratoire ; le débit observé sur le mainnet est
