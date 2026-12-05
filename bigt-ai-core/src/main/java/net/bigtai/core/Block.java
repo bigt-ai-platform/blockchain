@@ -659,11 +659,29 @@ public class Block extends Message {
 		checkSigOps();
 		if (transactions == null)
 			return;
+		// VAL-1 (review 2026-12-05): the merkle tree duplicates an odd last
+		// leaf, so [t1..t5] and [t1..t5,t5] share a hash, and the tx list is not
+		// part of the header. Reject duplicate transaction hashes so no block can
+		// have a same-hash twin with different content (CVE-2012-2459), and
+		// reject an outpoint spent twice inside one block.
+		java.util.Set<Sha256Hash> txHashes = new java.util.HashSet<>();
+		java.util.Set<TransactionOutPoint> spentHere = new java.util.HashSet<>();
 		for (Transaction transaction : transactions) {
 			if (!allowCoinbaseTransaction() && transaction.isCoinBase()) {
 				throw new CoinbaseDisallowedException();
 			}
-
+			if (!txHashes.add(transaction.getHash())) {
+				throw new VerificationException("duplicate transaction hash "
+						+ transaction.getHashAsString());
+			}
+			if (!transaction.isCoinBase()) {
+				for (TransactionInput input : transaction.getInputs()) {
+					if (!spentHere.add(input.getOutpoint())) {
+						throw new VerificationException(
+								"outpoint spent twice in one block " + input.getOutpoint());
+					}
+				}
+			}
 			transaction.verify();
 		}
 	}

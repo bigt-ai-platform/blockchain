@@ -94,6 +94,21 @@ class ChainLockCrashRecoveryTest {
                         new java.sql.SQLException("bad block", "23514"))));
     }
 
+    /**
+     * FC-3 (2026-12-05 review): after a swallowed lock timeout the next
+     * statement fails with 25P02 and no 55P03 cause. That must keep the winning
+     * beacon queued, not archive it.
+     */
+    @Test
+    void anAbortedTransactionAfterASwallowedLockTimeoutIsDeferred() {
+        assertEquals(BlockStoreService.ConnectFailureDisposition.DEFER,
+                BlockStoreService.connectFailureDisposition(new net.bigtai.exception.BlockStoreException(
+                        new java.sql.SQLException("current transaction is aborted", "25P02"))));
+        assertEquals(BlockStoreService.ConnectFailureDisposition.DEFER,
+                BlockStoreService.connectFailureDisposition(new net.bigtai.exception.BlockStoreException(
+                        new java.sql.SQLException("lock timeout", "55P03"))));
+    }
+
     @Test
     void aCommitAfterAnotherOwnerReapsTheLeaseIsRefused() throws Exception {
         FakeLockStore store = new FakeLockStore();

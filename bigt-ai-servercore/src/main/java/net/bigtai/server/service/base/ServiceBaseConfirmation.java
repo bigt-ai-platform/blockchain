@@ -2805,6 +2805,13 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				} catch (BlockStoreException resetFailure) {
 					logger.error("Failed to reset batch mode after beacon unconfirmation", resetFailure);
 				}
+				// R1 (2026-12-05 review): the reward cache is evicted inside the
+				// batch, so a read after that eviction (or an abort that writes
+				// nothing) can leave a value from the pre-unwind view. Clear it
+				// again once the batch is durable or rolled back.
+				if (cacheBlockService != null) {
+					cacheBlockService.evictMaxConfirmedReward();
+				}
 			}
 		}
 		checkSum(store);

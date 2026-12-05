@@ -716,7 +716,9 @@ public class ValidatorDutyService {
             // C4: derive BOTH the target and the source from the target's
             // ancestry. The local justified checkpoint is node-local and may be
             // stale after a reorg; it is no longer what the signer publishes.
-            Sha256Hash targetCheckpoint = casperService.ensureCheckpoint(targetEpoch, store).getBlockHash();
+            // R6 (2026-12-05 review): read-only derivation — the duty must not
+            // block on the reorg monitor.
+            Sha256Hash targetCheckpoint = casperService.attestationCheckpoint(targetEpoch, store).getBlockHash();
             Block targetBlock = store.get(targetCheckpoint);
             Sha256Hash sourceCheckpoint = null;
             if (targetBlock != null) {
@@ -755,7 +757,7 @@ public class ValidatorDutyService {
             // permanently uncountable votes and fragments quorum (observed:
             // justification pinned at 3/5 while one voter named divergent
             // targets). A canonical boundary appears within a slot or two.
-            if (!casperService.isCanonicalCheckpoint(targetEpoch, targetCheckpoint)) {
+            if (!casperService.isCanonicalCheckpoint(targetEpoch, targetCheckpoint, store)) {
                 log.debug("Abstaining from attestation slot {}: epoch-{} boundary not derivable yet "
                         + "(transient target {})", slot, targetEpoch,
                         Utils.HEX.encode(targetCheckpoint.getBytes()));

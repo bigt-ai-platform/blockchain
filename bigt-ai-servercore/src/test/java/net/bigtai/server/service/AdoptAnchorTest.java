@@ -71,7 +71,7 @@ class AdoptAnchorTest {
     }
 
     @Test
-    void aVerifiableBoundaryIsStillAdopted() throws Exception {
+    void aVerifiableBoundaryWithLocalJustificationIsStillAdopted() throws Exception {
         Fixture f = new Fixture();
         long slots = f.params.getSlotsPerEpoch();
         f.chainTo(slots + 1);
@@ -79,11 +79,30 @@ class AdoptAnchorTest {
         assertEquals(f.store.hashAt(slots), expected,
                 "precondition: epoch 1's boundary is the chainlength-" + slots + " beacon");
 
+        // FIN-3 (review 2026-12-05): a peer claim needs LOCAL justification too.
+        f.casper.ensureCheckpoint(1L, f.store.proxy()).justified = true;
+
         boolean adopted = f.casper.adoptFinalizedAnchor(1L, expected, f.store.proxy());
 
-        assertTrue(adopted, "a boundary this node can derive is adoptable");
+        assertTrue(adopted, "a boundary this node can derive and locally justify is adoptable");
         assertTrue(f.casper.isCheckpointFinalized(1L));
         assertEquals(expected, f.casper.getLastFinalizedCheckpoint().getBlockHash());
+    }
+
+    /**
+     * FIN-3 (review 2026-12-05): genesis is always justified, so the old
+     * `justified.epoch > 0` exemption adopted any derivable peer claim with no
+     * local evidence. A derivable boundary alone must not be enough.
+     */
+    @Test
+    void aDerivableBoundaryWithoutLocalJustificationIsNotAdopted() throws Exception {
+        Fixture f = new Fixture();
+        long slots = f.params.getSlotsPerEpoch();
+        f.chainTo(slots + 1);
+        Sha256Hash expected = f.casper.epochBoundaryHash(1L, f.store.proxy());
+        assertFalse(f.casper.adoptFinalizedAnchor(1L, expected, f.store.proxy()),
+                "a peer claim with only genesis justified is not local evidence");
+        assertFalse(f.casper.isCheckpointFinalized(1L));
     }
 
     // ---- fixture -------------------------------------------------------------

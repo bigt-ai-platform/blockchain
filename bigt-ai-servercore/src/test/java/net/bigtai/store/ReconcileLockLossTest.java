@@ -44,6 +44,39 @@ class ReconcileLockLossTest {
         assertInstanceOf(BlockStoreService.ChainLockLostException.class, thrown.getCause());
     }
 
+    /**
+     * FC-4 (2026-12-05 review): a failure that escapes the owned batch (an
+     * unwind TransientCheckException, a store error) must back the candidate off
+     * and advance the seed, like a ReorgAbortedException, instead of re-running
+     * the same failing unwind first on every pass.
+     */
+    @Test
+    void aFailureOutsideTheOwnedBatchBacksOffAndAdvancesTheSeed() throws Exception {
+        BlockStoreService service = new BlockStoreService();
+        net.bigtai.core.Sha256Hash candidate = net.bigtai.core.Sha256Hash.of("candidate".getBytes());
+        set(service, "reconcileInFlightCandidate", candidate);
+        set(service, "reconcileInFlightNextOffset", 3);
+
+        service.backOffInFlightReconcileCandidate(
+                new net.bigtai.server.data.TransientCheckException("unwind leak revert failed"));
+
+        java.lang.reflect.Field backoff = BlockStoreService.class.getDeclaredField("reconcileBackoffUntil");
+        backoff.setAccessible(true);
+        java.util.Map<?, ?> until = (java.util.Map<?, ?>) backoff.get(service);
+        org.junit.jupiter.api.Assertions.assertTrue(until.containsKey(candidate),
+                "the failing candidate must be backed off");
+        java.lang.reflect.Field offset = BlockStoreService.class.getDeclaredField("reconcileSeedOffset");
+        offset.setAccessible(true);
+        org.junit.jupiter.api.Assertions.assertEquals(3, offset.getInt(service),
+                "the next pass must start after the failing seed");
+    }
+
+    private static void set(Object target, String name, Object value) throws Exception {
+        java.lang.reflect.Field f = BlockStoreService.class.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+
     private static <T> ObjectProvider<T> provider(T value) {
         ObjectProvider<T> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(value);

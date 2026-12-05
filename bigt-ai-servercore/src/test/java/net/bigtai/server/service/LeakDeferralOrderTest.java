@@ -232,6 +232,142 @@ class LeakDeferralOrderTest {
                 "a thrown revert failure must not be swallowed");
     }
 
+    /**
+     * F2/S5 (2026-12-05 review): the LIVE unwind calls revertInactivityLeak
+     * through applyUnconfirmed. A store failure there must abort the batch, not
+     * be logged and skipped: a partially reverted leak committed on one node
+     * leaves its stake weights different from every peer.
+     */
+    @Test
+    void applyUnconfirmedAbortsWhenTheLeakRevertFailsPartWay() throws Exception {
+        ChainStore store = new ChainStore();
+        CasperService casper = newCasper(store);
+        long epoch = DEFERRED_EPOCH;
+        Block boundary = store.blockAt(epoch + 1);
+        casper.applyInactivityLeak(epoch, boundary, store.proxy());
+        assertNotNull(store.pos.get(CasperService.LEAK_SERVICE + "/applied_epoch_" + epoch),
+                "precondition: the leak applied");
+
+        // Fail the first stake update the revert performs.
+        BigInteger reduced = store.amount();
+        store.failOnUpdateCall = store.updateCalls + 1;
+        net.bigtai.server.core.BlockWrap wrap = new net.bigtai.server.core.BlockWrap(boundary,
+                store.evaluation(boundary), params);
+
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> PosTransitionService.applyUnconfirmed(stakeService, casper, List.of(wrap),
+                        slots, store.proxy()),
+                "applyUnconfirmed must propagate the failed leak revert, not continue");
+
+        assertEquals(reduced, store.amount(),
+                "a failed revert must not leave a different (partially restored) bond on this node");
+        assertNotNull(store.pos.get(CasperService.LEAK_SERVICE + "/applied_epoch_" + epoch),
+                "the applied marker must survive so the retry can finish the revert");
+    }
+
+    /**
+     * FIN-2 (review 2026-12-05): key `fstate_` by the beacon that evaluates the
+     * epoch (boundary(e+1)), so a later pass can read the state persisted by
+     * this one. The old lookback freeze key fell back to the caller's beacon,
+     * so the fast path never hit and every epoch re-ran the expensive scan.
+     */
+    @Test
+    void leakFinalityKeyIsStableAcrossEvaluationBeacons() throws Exception {
+        ChainStore store = new ChainStore();
+        CasperService casper = newCasper(store);
+        String atBoundary12 = casper.leakFinalityKey(FIRST_LEAK_EPOCH, store.blockAt(12), store.proxy());
+        String atBoundary13 = casper.leakFinalityKey(FIRST_LEAK_EPOCH, store.blockAt(13), store.proxy());
+        assertEquals(atBoundary12, atBoundary13,
+                "the same epoch's fstate key must not depend on which later beacon evaluates it");
+    }
+
+    /**
+     * FIN-2: a stall longer than the vote lookback must still reach the leak.
+     * The old slow path returned null once epoch - seed > 10, which is exactly
+     * the stall the leak exists to break.
+     */
+    @Test
+    void aStallLongerThanTheVoteLookbackStillAppliesTheLeak() throws Exception {
+        ChainStore store = new ChainStore();
+        for (long e = 14; e <= 31; e++) {
+            Block b = store.beacon(store.blockAt(e - 1), e * slots, null);
+            store.put(b);
+            store.byEpoch.put(e, b);
+            store.epochByHash.put(b.getHash(), e);
+        }
+        CasperService casper = newCasper(store);
+        long epoch = 30;
+        casper.applyInactivityLeak(epoch, store.blockAt(epoch + 1), store.proxy());
+
+        assertNotNull(store.pos.get(CasperService.LEAK_SERVICE + "/applied_epoch_" + epoch),
+                "a stalled epoch beyond the vote lookback must apply, not defer forever");
+        assertTrue(store.amount().compareTo(PRE) < 0, "the leak must reduce the bond");
+    }
+
+    /**
+     * STK-1 (2026-12-05 review): the unwind clears the stored chainlength to -1
+     * before applyUnconfirmed orders the blocks. The order must still be the
+     * chain order (from RewardInfo), not hash order, or an earlier leak epoch is
+     * reverted before a later one.
+     */
+    @Test
+    void unwindOrderUsesTheBeaconPositionAfterTheUnconfirmClearedIt() throws Exception {
+        ChainStore store = new ChainStore();
+        List<net.bigtai.server.core.BlockWrap> wraps = new ArrayList<>();
+        for (long e = 1; e <= 13; e++) {
+            Block b = store.blockAt(e);
+            store.evaluation(b).setChainlength(-1);
+            wraps.add(new net.bigtai.server.core.BlockWrap(b, store.evaluation(b), params));
+        }
+        java.util.Collections.shuffle(wraps, new java.util.Random(7));
+        Method ordered = PosTransitionService.class.getDeclaredMethod("ordered",
+                java.util.Collection.class, BlockStoreInterface.class, boolean.class);
+        ordered.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        List<Block> out = (List<Block>) ordered.invoke(null, wraps, store.proxy(), true);
+        for (int i = 0; i < out.size(); i++) {
+            assertEquals(store.blockAt(13 - i).getHash(), out.get(i).getHash(),
+                    "unwind must be in descending chain position");
+        }
+    }
+
+    /** STK-1: a burned (not deleted) mint bond means a newer leak superseded it. */
+    @Test
+    void aBurnedLeakMintCountsAsSuperseded() {
+        net.bigtai.core.StakeBond live = new net.bigtai.core.StakeBond(
+                Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, 0, validator.getPubKey(), PRE, 0);
+        assertEquals(false, CasperService.leakMintSuperseded(live), "a live mint is not superseded");
+        assertTrue(CasperService.leakMintSuperseded(null), "a missing mint is superseded");
+        live.setBurnedAt(5);
+        assertTrue(CasperService.leakMintSuperseded(live),
+                "a burned mint row must count as superseded since burns no longer delete the row");
+    }
+
+    /**
+     * STK-4 (2026-12-05 review): a pending row whose boundary was unwound must be
+     * dropped, not applied to the live chain from the dead branch.
+     */
+    @Test
+    void aPendingLeakOnAnUnwoundBoundaryIsDropped() throws Exception {
+        ChainStore store = new ChainStore();
+        CasperService casper = newCasper(store);
+        long epoch = DEFERRED_EPOCH;
+        Block boundary = store.blockAt(epoch + 1);
+        store.pos.put(CasperService.LEAK_SERVICE + "/pending_" + epoch, boundary.getHash().getBytes());
+        store.evaluations.put(boundary.getHash(), net.bigtai.core.BlockEvaluation.build(
+                boundary.getHash(), 0, 0, 0, 0, 0, false));
+
+        Method drain = PosTransitionService.class.getDeclaredMethod("drainPendingLeaks",
+                CasperService.class, BlockStoreInterface.class, long.class, Set.class, List.class);
+        drain.setAccessible(true);
+        List<Object> ops = new ArrayList<>();
+        drain.invoke(null, casper, store.proxy(), slots, new HashSet<Long>(), ops);
+
+        assertTrue(ops.isEmpty(), "an unwound boundary must not schedule its leak");
+        assertNull(store.pos.get(CasperService.LEAK_SERVICE + "/pending_" + epoch),
+                "the stale pending row must be dropped so it cannot block later epochs");
+    }
+
     private CasperService newCasper(ChainStore store) throws Exception {
         CasperService casper = new CasperService();
         set(casper, "networkParameters", params);

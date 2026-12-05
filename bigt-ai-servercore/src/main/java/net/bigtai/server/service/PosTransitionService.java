@@ -91,7 +91,7 @@ public final class PosTransitionService {
         if (stakeService == null || blocks == null) {
             return;
         }
-        applyWithdrawals(stakeService, chainEpoch, withdrawalEpochLimit, store);
+        applyWithdrawals(stakeService, casperService, confirmingBeacon, chainEpoch, withdrawalEpochLimit, store);
         // Finding 3: this method is called ONLY for blocks the confirming beacon
         // actually confirmed. Record each STAKE block's confirming reward
         // position here so the ancestry reader has a positive confirmation fact.
@@ -155,7 +155,22 @@ public final class PosTransitionService {
                 }
                 try {
                     casperService.revertInactivityLeak(block, store);
+                } catch (net.bigtai.server.data.TransientCheckException e) {
+                    // F2/S5 (2026-12-05 review): a half-reverted leak must abort
+                    // the unwind. Logging and continuing committed a partial
+                    // revert on the node that hit the failure, leaving its stake
+                    // weights different from every peer for good.
+                    throw e;
                 } catch (Exception e) {
+                    if (e instanceof net.bigtai.exception.BlockStoreException) {
+                        // F2/S5 (2026-12-05 review): a store failure may have
+                        // written only part of the revert. Abort the unwind so
+                        // the retry sees the same half-applied state and can
+                        // complete it, rather than committing the partial revert.
+                        throw new net.bigtai.server.data.TransientCheckException(
+                                "unconfirm-time inactivity-leak revert failed in the store for "
+                                        + block.getHashAsString(), e);
+                    }
                     log.warn("Skipping unconfirm-time inactivity-leak revert for {}: {}",
                             block.getHashAsString(), e.getMessage());
                 }
@@ -253,6 +268,10 @@ public final class PosTransitionService {
                 // H-4 (2026-12-08 review): a retryable store failure must abort
                 // the unwind, not commit a half-reverted slash/stake state.
                 throw e;
+            } catch (net.bigtai.exception.BlockStoreException e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "unconfirm-time PoS revert could not read/write the store for "
+                                + block.getHashAsString(), e);
             } catch (Exception e) {
                 // Keep the marker: the next unwind retries the revert rather than
                 // leaving state applied on a branch that is already gone.
@@ -294,7 +313,8 @@ public final class PosTransitionService {
      * epoch means no release this batch — the failure mode is a delayed
      * withdrawal, never an unrevertible one.
      */
-    private static void applyWithdrawals(StakeService stakeService, long chainEpoch, long withdrawalEpochLimit,
+    private static void applyWithdrawals(StakeService stakeService, CasperService casperService,
+            Block confirmingBeacon, long chainEpoch, long withdrawalEpochLimit,
             BlockStoreInterface store) {
         if (withdrawalEpochLimit < 0) {
             return;
@@ -309,10 +329,17 @@ public final class PosTransitionService {
             // processed in order. Two nodes whose local finality heights differ
             // therefore still record the same per-epoch release sets
             // (second-review K2 residual).
-            stakeService.processWithdrawalsThrough(epoch, store);
+            stakeService.processWithdrawalsThrough(epoch, casperService, confirmingBeacon, store);
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.BlockStoreException) {
+                // FC-7 (review 2026-12-05): a store failure may have released
+                // only some rows. Committing the partial release made this node
+                // free bonds its peers still guard.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "withdrawal processing failed in the store at chain epoch " + epoch, e);
+            }
             // Idempotent: re-executed by the next confirm batch.
             log.warn("Withdrawal processing failed at chain epoch {}: {}", epoch, e.getMessage());
         }
@@ -399,6 +426,20 @@ public final class PosTransitionService {
 
         for (PosOperation op : ops) {
             if (op.leakEpoch >= 0) {
+                if (hasEarlierPendingLeak(op.leakEpoch, store)) {
+                    // F6: keep this epoch pending behind the earlier one. The
+                    // next drain applies them in ascending epoch order.
+                    try {
+                        store.savePosState(CasperService.LEAK_SERVICE,
+                                "pending_" + op.leakEpoch, op.block.getHash().getBytes());
+                    } catch (Exception e) {
+                        throw new net.bigtai.server.data.TransientCheckException(
+                                "could not defer inactivity leak epoch " + op.leakEpoch, e);
+                    }
+                    log.info("Inactivity leak epoch {} deferred behind an earlier pending epoch",
+                            op.leakEpoch);
+                    continue;
+                }
                 try {
                     casperService.applyInactivityLeak(op.leakEpoch, op.block, store);
                 } catch (net.bigtai.server.data.TransientCheckException e) {
@@ -607,6 +648,9 @@ public final class PosTransitionService {
         try {
             Map<String, byte[]> pending = store.getPosStateByServicePrefix(
                     CasperService.LEAK_SERVICE, "pending_");
+            if (pending == null || pending.isEmpty()) {
+                return;
+            }
             for (Map.Entry<String, byte[]> e : pending.entrySet()) {
                 long epoch;
                 try {
@@ -634,6 +678,15 @@ public final class PosTransitionService {
                 if (anchor != null) {
                     beacon = anchor;
                 }
+                // STK-4 (review 2026-12-05): a row deferred on a branch that was
+                // since unwound must not apply that branch's leak to the live
+                // chain. The live branch schedules its own boundary for the epoch.
+                if (!stillConfirmed(beacon, store)) {
+                    store.deletePosState(CasperService.LEAK_SERVICE, e.getKey());
+                    log.info("Dropped pending inactivity leak epoch {}: its boundary {} is no longer confirmed",
+                            epoch, beacon.getHashAsString());
+                    continue;
+                }
                 long chainlength = chainlengthOf(beacon, store);
                 if (chainlength <= 0) {
                     // The boundary's evaluation row is gone; place the retry at
@@ -643,8 +696,43 @@ public final class PosTransitionService {
                 }
                 ops.add(new PosOperation(chainlength, beacon, epoch));
             }
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.warn("Could not read pending inactivity leaks: {}", e.getMessage());
+            // F6 (2026-12-05 review): an unreadable pending set is not "none
+            // pending". Abort the batch so the same epoch cannot be skipped and
+            // a later epoch applied ahead of it.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "pending inactivity leaks are not readable", e);
+        }
+    }
+
+    /**
+     * F6: true when a strictly earlier leak epoch is still recorded as pending.
+     * The leak is cumulative, so a later epoch must not be applied while an
+     * earlier one is unresolved.
+     */
+    private static boolean hasEarlierPendingLeak(long epoch, BlockStoreInterface store) {
+        try {
+            Map<String, byte[]> keys = store.getPosStateByServicePrefix(
+                    CasperService.LEAK_SERVICE, "pending_");
+            if (keys == null || keys.isEmpty()) {
+                return false;
+            }
+            for (String key : keys.keySet()) {
+                try {
+                    long pendingEpoch = Long.parseLong(key.substring("pending_".length()));
+                    if (pendingEpoch < epoch) {
+                        return true;
+                    }
+                } catch (NumberFormatException ignore) {
+                    // malformed key: ignore
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "pending inactivity leaks are not readable", e);
         }
     }
 
@@ -923,6 +1011,19 @@ public final class PosTransitionService {
             } catch (Exception e) {
                 // Unknown position sorts first on apply / last on unwind; the
                 // marker still makes the operation idempotent.
+            }
+            if (chainlength <= 0 && block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+                // STK-1 (review 2026-12-05): the unwind clears the stored
+                // chainlength (-1) before this runs, which reduced the order to
+                // hash order and could revert an earlier leak epoch before a
+                // later one. The beacon's own RewardInfo carries its position.
+                try {
+                    chainlength = new net.bigtai.core.RewardInfo()
+                            .parseChecked(block.getTransactions().get(0).getData()).getChainlength();
+                } catch (Exception e) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "chain position is not derivable for " + block.getHashAsString(), e);
+                }
             }
             chainlengths.put(block, chainlength);
         }

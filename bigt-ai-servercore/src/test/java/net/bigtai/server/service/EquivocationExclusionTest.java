@@ -72,6 +72,21 @@ public class EquivocationExclusionTest {
     // ---- detection: two distinct targets for one epoch condemn the validator
 
     @Test
+    public void theSameValidatorIsRecordedForEveryBranchAnchor() {
+        String vkey = Utils.HEX.encode(new byte[] { 7, 7, 7 });
+        Sha256Hash branchA = h(101);
+        Sha256Hash branchB = h(202);
+        Map<Long, Set<String>> evidence = Map.of(3L, Set.of(vkey));
+
+        CasperService.recordChainEquivocators(evidence, branchA, bs);
+        CasperService.recordChainEquivocators(evidence, branchB, bs);
+
+        assertEquals(Set.of(vkey), CasperService.chainEquivocatorsForBranch(3, branchA, bs));
+        assertEquals(Set.of(vkey), CasperService.chainEquivocatorsForBranch(3, branchB, bs),
+                "F7: the per-epoch dedup must not suppress a second branch's row");
+    }
+
+    @Test
     public void conflictingTargetMarksEquivocatorAndPersistsMarker() {
         Sha256Hash first = h(11);
         Sha256Hash second = h(22);

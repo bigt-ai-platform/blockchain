@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
+import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.NetworkParameters;
@@ -80,6 +81,61 @@ public class L0ReorgAtomicDbTest {
                 // best effort
             }
         }
+    }
+
+    @Test
+    public void aFailedReorgLeavesTheTipUnchangedAndTheRetryConfirmsOnlyTheNewBranch() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.put(genesis);
+        Sha256Hash oldHead = Sha256Hash.of("old-head".getBytes());
+        Sha256Hash newHead = Sha256Hash.of("new-head".getBytes());
+        store.insertReward(oldHead, genesis.getHash(), 1L);
+        store.updateRewardConfirmed(oldHead, true);
+        store.insertReward(newHead, genesis.getHash(), 1L);
+
+        TXReward before = store.getMaxConfirmedReward();
+        assertNotNull(before);
+        assertEquals(oldHead.toString(), before.getBlockHash().toString());
+
+        java.util.concurrent.atomic.AtomicInteger calls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        ServiceVerifyReward verifier = mock(ServiceVerifyReward.class);
+        when(verifier.handleNewBestChainAttempt(any(), any(), any(), anyBoolean())).thenAnswer(inv -> {
+            BlockStoreInterface target = inv.getArgument(1);
+            // A reorg writes both sides in one batch: old unconfirmed, new
+            // confirmed. The first attempt then reports a retryable failure.
+            target.updateRewardConfirmed(oldHead, false);
+            target.updateRewardConfirmed(newHead, true);
+            if (calls.incrementAndGet() == 1) {
+                return new ServiceVerifyReward.ReorgOutcome(newHead,
+                        ServiceVerifyReward.ReorgStatus.RECONNECT_FAILED);
+            }
+            return new ServiceVerifyReward.ReorgOutcome(null,
+                    ServiceVerifyReward.ReorgStatus.ADOPTED);
+        });
+
+        assertThrows(BlockStoreService.ReorgAbortedException.class,
+                () -> BlockStoreService.adoptBranchInOwnedBatch(store, params, verifier, genesis,
+                        List.of()));
+
+        // R1: the aborted batch must not leave the cached/read tip on a row the
+        // database rolled back.
+        TXReward afterFailure = store.getMaxConfirmedReward();
+        assertNotNull(afterFailure);
+        assertEquals(before.getBlockHash().toString(), afterFailure.getBlockHash().toString(),
+                "an aborted reorg must keep the confirmed tip where it was");
+        assertEquals(true, store.getRewardConfirmed(oldHead));
+        assertEquals(false, store.getRewardConfirmed(newHead));
+
+        ServiceVerifyReward.ReorgOutcome retried = BlockStoreService.adoptBranchInOwnedBatch(
+                store, params, verifier, genesis, List.of());
+        assertEquals(true, retried.adopted());
+        assertEquals(newHead.toString(),
+                String.valueOf(store.getMaxConfirmedReward().getBlockHash()),
+                "the retry must confirm the new branch exactly once");
+        assertEquals(false, store.getRewardConfirmed(oldHead),
+                "the old branch is unconfirmed only after the new branch commits");
+        assertEquals(true, store.getRewardConfirmed(newHead));
     }
 
     @Test

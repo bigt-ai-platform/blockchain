@@ -426,10 +426,22 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						// normal output.
 						if (slashing != null
 								&& slashing.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
-							net.bigtai.core.BlockEvaluation eval = store
-									.getBlockEvaluationsByhashs(in.getOutpoint().getBlockHash());
-							long confirmedChainlength = eval != null && eval.isConfirmed()
-									? eval.getChainlength() : -1L;
+							// VAL-7 (review 2026-12-05): the release epoch must be
+							// the position where THIS spending block's ancestry
+							// confirmed the container, not this node's
+							// blocks.chainlength. A local re-reference could move
+							// it and make the same spend valid on one node only.
+							Block rewardParent = net.bigtai.server.service.SlotService
+									.storedRewardParent(block, store);
+							if (rewardParent == null) {
+								return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+							}
+							long confirmedChainlength = net.bigtai.server.service.base.SettlementReferences
+									.confirmationChainlengthOnAncestry(slashing.getHash(),
+											rewardParent.getHash(), store);
+							if (confirmedChainlength < 0) {
+								return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+							}
 							long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
 							long releaseEpoch = net.bigtai.server.service.StakeService
 									.slashingRefundReleaseEpoch(confirmedChainlength, slotsPerEpoch);
@@ -1045,6 +1057,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 		} catch (Exception e) {
+			// VAL-4: an unresolved attester is missing state, not a null SlotData.
+			if (isTransientFailure(e)) {
+				throw new TransientCheckException("beacon SlotData could not be decoded", e);
+			}
 			return null;
 		}
 		return null;
@@ -1065,6 +1081,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 		} catch (Exception e) {
+			if (isTransientFailure(e)) {
+				throw new TransientCheckException("beacon fee-pool SlotData could not be decoded", e);
+			}
 			return null;
 		}
 		return null;
@@ -1339,8 +1358,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			net.bigtai.core.SlotData sd = null;
 			for (Transaction tx : block.getTransactions()) {
 				if (net.bigtai.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+					if (sd != null) {
+						// VAL-2 (review 2026-12-05): the fork-choice and
+						// justification readers take the first non-null SlotData;
+						// a second one here is never validated, so it could carry
+						// unchecked votes.
+						return false;
+					}
 					sd = net.bigtai.core.SlotDataCodec.decode(tx);
-					break;
 				}
 			}
 			if (sd == null) {
@@ -1470,7 +1495,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return false;
 		}
 		final boolean[] electionStateComplete = { false };
-		return cachedCheck(EMBEDDED_ATT_CACHE, sd.getMessageHash(), () -> {
+		// VAL-3 (review 2026-12-05): the list/root checks above do not cover the
+		// embedding chainlength or the reward-parent membership set, so a
+		// message-hash key let a second beacon reuse the first one's verdict.
+		// A block hash names exactly one beacon and one reward header.
+		return cachedCheck(EMBEDDED_ATT_CACHE, block.getHash(), () -> {
 			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
 			long chainEpoch = -1L;
 			// The inclusion-age rule is a function of the EMBEDDING block's
@@ -2289,9 +2318,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// no inputs, no data, only freshly minted outputs. The SlotData tx
 		// (which carries slot/fee-pool info) is exempt.
 		boolean hasRewardOutputs = false;
+		boolean slotDataSeen = false;
 		for (int i = 1; i < transactions.size(); i++) {
 			Transaction rewardTx = transactions.get(i);
 			if (net.bigtai.core.SlotDataCodec.isSlotData(rewardTx.getDataClassName())) {
+				// VAL-2: exactly one SlotData carrier per beacon.
+				if (slotDataSeen) {
+					if (throwExceptions)
+						throw new IncorrectTransactionCountException();
+					return SolidityState.getFailState();
+				}
+				slotDataSeen = true;
 				// C-7: the SlotData carrier is data-only.
 				if (!rewardTx.getInputs().isEmpty() || !rewardTx.getOutputs().isEmpty()) {
 					if (throwExceptions)
@@ -3610,9 +3647,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// Reward-output transactions (epoch reward block) must be coinbase-like:
 		// no inputs, no data, only freshly minted outputs. The SlotData tx is
 		// data-only (C-7).
+		boolean slotDataSeen = false;
 		for (int i = 1; i < transactions.size(); i++) {
 			Transaction rewardTx = transactions.get(i);
 			if (net.bigtai.core.SlotDataCodec.isSlotData(rewardTx.getDataClassName())) {
+				// VAL-2: exactly one SlotData carrier per beacon.
+				if (slotDataSeen) {
+					if (throwExceptions)
+						throw new IncorrectTransactionCountException();
+					return SolidityState.getFailState();
+				}
+				slotDataSeen = true;
 				if (!rewardTx.getInputs().isEmpty() || !rewardTx.getOutputs().isEmpty()) {
 					if (throwExceptions)
 						throw new IncorrectTransactionCountException();

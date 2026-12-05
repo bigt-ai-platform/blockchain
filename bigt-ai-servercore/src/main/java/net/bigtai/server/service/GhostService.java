@@ -1147,13 +1147,16 @@ public class GhostService {
         try {
             return store.getRewardChainLength(hash);
         } catch (Exception e) {
-            return -1L;
+            // R5 (2026-12-05 review): a read failure is not a chainlength.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "fork-point chainlength is not readable for " + hash, e);
         }
     }
 
     /**
      * Store-backed reward-parent lookup for {@link #findForkPoint}: the previous
-     * reward-chain block, or {@code null} at genesis / on a read failure.
+     * reward-chain block, or {@code null} at genesis / when the block is absent.
+     * A read failure propagates instead of becoming "no parent".
      */
     private static Sha256Hash prevRewardOf(BlockStoreInterface store, Sha256Hash hash) {
         try {
@@ -1167,8 +1170,11 @@ public class GhostService {
                 return null;
             }
             return prev;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return null;
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "fork-point reward parent is not readable for " + hash, e);
         }
     }
 
@@ -1347,6 +1353,9 @@ public class GhostService {
                 return candStake.compareTo(curStake) > 0;
             }
             return fp.candidateSibling.toString().compareTo(fp.currentSibling.toString()) > 0;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            // R5: an unreadable fork-point/length is a retry, not a tie.
+            throw e;
         } catch (Exception e) {
             log.debug("fork-order preference failed: {}", e.getMessage());
             return null;

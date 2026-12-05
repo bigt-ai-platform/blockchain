@@ -265,6 +265,49 @@ public final class SettlementReferences {
     }
 
     /**
+     * VAL-7 (review 2026-12-05): the reward-chainlength of the beacon on
+     * {@code anchorHash}'s ancestry that confirmed {@code blockHash} (or the
+     * block itself when it is a beacon on that ancestry), or {@code -1} when
+     * this ancestry never confirmed it. This is a chain fact; the local
+     * {@code blocks.chainlength}/confirmed row is not consulted.
+     */
+    public static long confirmationChainlengthOnAncestry(Sha256Hash blockHash, Sha256Hash anchorHash,
+            BlockStoreInterface store) throws BlockStoreException {
+        if (blockHash == null || anchorHash == null || store == null) {
+            return -1L;
+        }
+        Sha256Hash cursor = anchorHash;
+        Set<Sha256Hash> visited = new LinkedHashSet<>();
+        while (cursor != null && visited.add(cursor)) {
+            Block beacon = store.get(cursor);
+            if (beacon == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry block unavailable " + cursor);
+            }
+            if (beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return blockHash.equals(cursor) ? 0L : -1L;
+            }
+            RewardInfo reward;
+            try {
+                reward = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+            } catch (Exception e) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry header unreadable " + cursor);
+            }
+            if (reward == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry header unreadable " + cursor);
+            }
+            if (blockHash.equals(cursor)
+                    || (reward.getBlocks() != null && reward.getBlocks().contains(blockHash))) {
+                return reward.getChainlength();
+            }
+            cursor = reward.getPrevRewardHash();
+        }
+        return -1L;
+    }
+
+    /**
      * The hashes of blocks the beacons on {@code anchorHash}'s reward ancestry
      * (including the anchor itself) confirmed. Each beacon's
      * {@code RewardInfo.blocks} is the only input, so the answer is a chain

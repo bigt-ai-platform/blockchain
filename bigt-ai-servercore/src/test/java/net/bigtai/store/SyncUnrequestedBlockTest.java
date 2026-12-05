@@ -90,6 +90,27 @@ class SyncUnrequestedBlockTest {
         verify(store).updateBlockEvaluationConfirmed(genesis.getHash(), true);
     }
 
+    @Test
+    void aTamperedBeaconBodyIsRejectedBeforeItCanTakeAQueueSlot() throws Exception {
+        NetworkParameters params = TestParams.get();
+        BlockStoreService service = new BlockStoreService();
+        set(service, "networkParameters", params);
+        ServerConfiguration cfg = mock(ServerConfiguration.class);
+        when(cfg.isPrunedServermode()).thenReturn(false);
+        set(service, "serverConfiguration", cfg);
+
+        Block beacon = Block.setBlock7(params, Sha256Hash.of("parent".getBytes()),
+                Sha256Hash.of("parent".getBytes()), BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        beacon.addTransaction(new net.bigtai.core.Transaction(params));
+        set(beacon, "merkleRoot", Sha256Hash.of("tampered".getBytes()));
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.exception.VerificationException.MerkleRootMismatchException.class,
+                () -> service.addFromSync(beacon, true, store));
+        verify(store, never()).put(any(Block.class));
+    }
+
     private static void set(Object target, String name, Object value) throws Exception {
         Class<?> c = target.getClass();
         while (c != null) {

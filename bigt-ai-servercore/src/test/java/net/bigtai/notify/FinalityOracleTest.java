@@ -37,8 +37,10 @@ public class FinalityOracleTest {
         try (Connection c = dataSource.getConnection(); Statement st = c.createStatement()) {
             st.execute("CREATE TABLE pos_state (service VARCHAR(64), \"key\" VARCHAR(255),"
                     + " \"value\" VARBINARY(4096))");
-            st.execute("CREATE TABLE txreward (blockhash VARBINARY(32), chainlength BIGINT)");
-            st.execute("CREATE TABLE blocks (hash VARBINARY(32), chainlength BIGINT)");
+            st.execute("CREATE TABLE txreward (blockhash VARBINARY(32), chainlength BIGINT,"
+                    + " confirmed BOOLEAN)");
+            st.execute("CREATE TABLE blocks (hash VARBINARY(32), chainlength BIGINT,"
+                    + " confirmed BOOLEAN)");
         }
     }
 
@@ -86,7 +88,7 @@ public class FinalityOracleTest {
     private void reward(byte[] blockHash, long chainLength) throws Exception {
         try (Connection c = dataSource.getConnection();
                 PreparedStatement ps = c.prepareStatement(
-                        "INSERT INTO txreward (blockhash, chainlength) VALUES (?, ?)")) {
+                        "INSERT INTO txreward (blockhash, chainlength, confirmed) VALUES (?, ?, TRUE)")) {
             ps.setBytes(1, blockHash);
             ps.setLong(2, chainLength);
             ps.executeUpdate();
@@ -96,7 +98,7 @@ public class FinalityOracleTest {
     private void block(byte[] blockHash, long chainLength) throws Exception {
         try (Connection c = dataSource.getConnection();
                 PreparedStatement ps = c.prepareStatement(
-                        "INSERT INTO blocks (hash, chainlength) VALUES (?, ?)")) {
+                        "INSERT INTO blocks (hash, chainlength, confirmed) VALUES (?, ?, TRUE)")) {
             ps.setBytes(1, blockHash);
             ps.setLong(2, chainLength);
             ps.executeUpdate();

@@ -122,9 +122,29 @@ public class FinalityOracle {
     }
 
     private long rewardChainLength(String blockHash) {
+        long chainLength = -1;
         try (Connection c = dataSource.getConnection();
                 PreparedStatement ps = c.prepareStatement(
-                        "SELECT chainlength FROM txreward WHERE blockhash = ?")) {
+                        "SELECT chainlength, confirmed FROM txreward WHERE blockhash = ?")) {
+            ps.setBytes(1, Utils.HEX.decode(blockHash));
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    long v = rs.getLong(1);
+                    boolean confirmed = rs.getBoolean(2);
+                    if (confirmed && !rs.wasNull() && v > 0) {
+                        chainLength = v;
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("finality read failed (txreward): {}", e.getMessage());
+        }
+        if (chainLength > 0 && isCanonicalConfirmed(blockHash, chainLength)) {
+            return chainLength;
+        }
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT chainlength FROM blocks WHERE hash = ? AND confirmed = true")) {
             ps.setBytes(1, Utils.HEX.decode(blockHash));
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
@@ -135,21 +155,35 @@ public class FinalityOracle {
                 }
             }
         } catch (SQLException e) {
-            log.debug("finality read failed (txreward): {}", e.getMessage());
-        }
-        try (Connection c = dataSource.getConnection();
-                PreparedStatement ps = c.prepareStatement(
-                        "SELECT chainlength FROM blocks WHERE hash = ?")) {
-            ps.setBytes(1, Utils.HEX.decode(blockHash));
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    return rs.getLong(1);
-                }
-            }
-        } catch (SQLException e) {
             log.debug("finality read failed (blocks): {}", e.getMessage());
         }
         return -1;
+    }
+
+    /**
+     * F8 (2026-12-05 review): a finalized checkpoint row is a claim, not proof
+     * that the named block is on the confirmed canonical chain. Require the
+     * reward row to be confirmed AND to be the only confirmed row at that
+     * chainlength, so a rolled-back/off-chain checkpoint can never make the
+     * notifier announce finality early.
+     */
+    private boolean isCanonicalConfirmed(String blockHash, long chainLength) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT blockhash FROM txreward WHERE confirmed = true AND chainlength = ?")) {
+            ps.setLong(1, chainLength);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return false;
+                }
+                byte[] canonical = rs.getBytes(1);
+                return canonical != null
+                        && Utils.HEX.encode(canonical).equalsIgnoreCase(blockHash);
+            }
+        } catch (SQLException e) {
+            log.debug("finality canonical check failed: {}", e.getMessage());
+            return false;
+        }
     }
 
     /** Visible for diagnostics / the health endpoint. */

@@ -1502,7 +1502,16 @@ public class StakeService {
             net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
                     .parseChecked(parent.getTransactions().get(0).getData());
             return ri == null ? -1L : ri.getChainlength();
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.BlockStoreException) {
+                // VAL-8 (review 2026-12-05): a store failure is not "no
+                // position". Returning -1 turned it into epoch 0 and then into
+                // a guarded/invalid verdict on this node only.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "stake chain position parent is not readable", e);
+            }
             return -1L;
         }
     }
@@ -1631,6 +1640,15 @@ public class StakeService {
         // guarded.
         net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(blockHash);
         if (evaluation != null && evaluation.isConfirmed()) {
+            // STK-2 (review 2026-12-05): a STAKE deferred by the churn cap is
+            // confirmed but has no bond row yet. Releasing its output here let
+            // the owner spend it before the deferred apply ran; the apply then
+            // saw a spent output and wrote no bond, leaving full election weight
+            // with nothing slashable. Keep it guarded while the transition is
+            // still owed.
+            if (stakeTransitionPending(blockHash, store)) {
+                return true;
+            }
             return false;
         }
         // A reverted deposit keeps its row but deactivates it: the bond was
@@ -1642,6 +1660,25 @@ public class StakeService {
         net.bigtai.core.UTXO bondedUtxo = store.getTransactionOutput(blockHash, txHash, index);
         return bondedUtxo == null || bondedUtxo.getSpenderBlockHash() == null
                 || net.bigtai.core.Sha256Hash.ZERO_HASH.equals(bondedUtxo.getSpenderBlockHash());
+    }
+
+    /**
+     * STK-2: true when this block's transition is still queued for a later
+     * apply-epoch (churn deferral / retry). A store failure must defer, never
+     * release the bond.
+     */
+    static boolean stakeTransitionPending(Sha256Hash blockHash, BlockStoreInterface store) {
+        if (blockHash == null) {
+            return false;
+        }
+        try {
+            return store.getPosState(net.bigtai.server.service.PosTransitionService.SERVICE,
+                    net.bigtai.server.service.PosTransitionService.PENDING_PREFIX
+                            + Utils.HEX.encode(blockHash.getBytes())) != null;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "pending stake transition state is not readable for " + blockHash, e);
+        }
     }
 
     /**
@@ -1717,7 +1754,13 @@ public class StakeService {
             Sha256Hash prev = new net.bigtai.core.RewardInfo()
                     .parseChecked(block.getTransactions().get(0).getData()).getPrevRewardHash();
             return store.getRewardChainLength(prev);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.BlockStoreException) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "stake chain position is not readable", e);
+            }
             return -1L;
         }
     }
@@ -2102,7 +2145,15 @@ public class StakeService {
                 return null;
             }
             return validators.get((int) idx).getPubkey();
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            // VAL-5 (review 2026-12-05): a read failure must defer the evidence,
+            // not authenticate against a different proposer than a peer.
+            throw e;
         } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.BlockStoreException) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "slashing-evidence proposer is not derivable", e);
+            }
             return null;
         }
     }
@@ -2150,7 +2201,15 @@ public class StakeService {
                     // can hold a losing branch's set.
                     return keyed != null ? keyed : new java.util.ArrayList<>();
                 }
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
             } catch (Exception e) {
+                if (e instanceof net.bigtai.exception.BlockStoreException) {
+                    // VAL-5 (review 2026-12-05): an unreadable boundary must
+                    // defer, not fall back to the node-local shared row.
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "evidence boundary snapshot is not readable", e);
+                }
                 // Fall through to the shared row only when no chain boundary
                 // could be resolved at all (cold bootstrap).
             }
@@ -2172,7 +2231,13 @@ public class StakeService {
         }
         try {
             return container.getPrevBlockHash() != null ? store.get(container.getPrevBlockHash()) : null;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.BlockStoreException) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "evidence container parent is not readable", e);
+            }
             return null;
         }
     }
@@ -4221,12 +4286,29 @@ public class StakeService {
     }
 
     public void processWithdrawals(long currentEpoch, BlockStoreInterface store) throws Exception {
+        processWithdrawals(currentEpoch, null, store);
+    }
+
+    /**
+     * STK-3 (review 2026-12-05): when {@code anchorHash} names the finalized
+     * boundary of {@code currentEpoch}, the release decision is a function of
+     * that ancestry: the deposit must be confirmed there, and the withdrawable
+     * epoch is re-derived from the branch-keyed SLASHING/EXIT ledgers. The
+     * stored row value is only a legacy fallback when no branch record exists at
+     * all, so a slash seen only on a losing branch cannot move the release on
+     * one node and not another.
+     */
+    public void processWithdrawals(long currentEpoch, Sha256Hash anchorHash,
+            BlockStoreInterface store) throws Exception {
         List<StakeRecord> allDeposits = store.getAllStakeDeposits();
         // Exit queue: at most churnLimit validators withdraw per epoch (bounds
         // validator-set churn). Withdrawable deposits are processed in a
         // deterministic order (withdrawable epoch, then pubkey).
         long churn = churnLimit(allDeposits.size());
-        List<StakeRecord> withdrawable = recordedWithdrawalSet(currentEpoch, allDeposits, churn, store);
+        List<StakeRecord> releaseCandidates = anchorHash != null
+                ? branchDerivedCandidates(allDeposits, currentEpoch, anchorHash, store)
+                : allDeposits;
+        List<StakeRecord> withdrawable = recordedWithdrawalSet(currentEpoch, releaseCandidates, churn, store);
         // The recorded set is authoritative: a replay must not be re-capped by a
         // churn value that shrank as rows were deleted (which would leave part
         // of the epoch's set unreleased on one node but not another).
@@ -4366,6 +4448,17 @@ public class StakeService {
      *                  derived from that beacon's own ancestry — H2)
      */
     public void processWithdrawalsThrough(long safeEpoch, BlockStoreInterface store) throws Exception {
+        processWithdrawalsThrough(safeEpoch, null, null, store);
+    }
+
+    /**
+     * STK-3: when the confirming beacon is known, each epoch's release set is
+     * read from that epoch's finalized boundary on the beacon's ancestry. A
+     * boundary that is not derivable yet defers the whole batch instead of
+     * falling back to the tip table.
+     */
+    public void processWithdrawalsThrough(long safeEpoch, CasperService casperService,
+            Block confirmingBeacon, BlockStoreInterface store) throws Exception {
         if (safeEpoch < 0) {
             return;
         }
@@ -4375,7 +4468,15 @@ public class StakeService {
             return;
         }
         for (long epoch = from; epoch <= safeEpoch; epoch++) {
-            processWithdrawals(epoch, store);
+            Sha256Hash anchor = null;
+            if (casperService != null && confirmingBeacon != null) {
+                anchor = casperService.boundaryOnAncestry(confirmingBeacon, epoch, store);
+                if (anchor == null) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "withdrawal boundary is not derivable at epoch " + epoch);
+                }
+            }
+            processWithdrawals(epoch, anchor, store);
             store.savePosState(WITHDRAW_SERVICE, WITHDRAW_CURSOR_KEY,
                     Long.toString(epoch).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
@@ -4428,6 +4529,121 @@ public class StakeService {
      * build is still accepted, with the same epoch/amount guard. A crash after
      * recording can only delay the deletes, never over-release.
      */
+    /** STK-3: no branch record at all (legacy row, migration fallback). */
+    private static final long NO_BRANCH_RECORD = Long.MIN_VALUE;
+
+    /**
+     * STK-3: release candidates as of the finalized anchor. Membership must be
+     * confirmed on that ancestry, and the withdrawable epoch comes from the
+     * branch-keyed EXIT/SLASH ledgers (the confirming beacon's epoch), not this
+     * node's applied row.
+     */
+    private List<StakeRecord> branchDerivedCandidates(List<StakeRecord> allDeposits, long epoch,
+            Sha256Hash anchorHash, BlockStoreInterface store) throws Exception {
+        Block anchor = store.get(anchorHash);
+        if (anchor == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "withdrawal anchor is not stored: " + anchorHash);
+        }
+        long anchorChainlength = store.getRewardChainLength(anchorHash);
+        if (anchorChainlength < 0) {
+            net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                    .parseChecked(anchor.getTransactions().get(0).getData());
+            anchorChainlength = ri != null ? ri.getChainlength() : -1L;
+        }
+        if (anchorChainlength < 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "withdrawal anchor position is not derivable: " + anchorHash);
+        }
+        long slots = networkParameters.getSlotsPerEpoch();
+        long delay = withdrawalDelayEpochs(slots);
+        List<StakeRecord> out = new java.util.ArrayList<>();
+        for (StakeRecord row : allDeposits) {
+            if (row == null || row.getPubkey() == null || row.isRefundLock()) {
+                continue;
+            }
+            if (row.getBlockHash() != null && !stakeConfirmedOnAncestry(row.getBlockHash(), anchorHash,
+                    anchorChainlength, store)) {
+                continue; // deposit is not on this finalized branch
+            }
+            long exitEpoch = ledgerConfirmationEpochOnAncestry(EXIT_LEDGER_SERVICE, row.getPubkey(),
+                    anchorHash, slots, store);
+            long slashEpoch = ledgerConfirmationEpochOnAncestry(SLASH_LEDGER_SERVICE, row.getPubkey(),
+                    anchorHash, slots, store);
+            StakeRecord copy = copyOf(row);
+            if (exitEpoch == NO_BRANCH_RECORD && slashEpoch == NO_BRANCH_RECORD) {
+                // Legacy/migration row: no branch ledger exists yet. Keep the
+                // stored epoch rather than blocking every old withdrawal.
+            } else {
+                long eventEpoch = Math.max(exitEpoch == NO_BRANCH_RECORD ? -1L : exitEpoch,
+                        slashEpoch == NO_BRANCH_RECORD ? -1L : slashEpoch);
+                copy.setWithdrawableEpoch(eventEpoch >= 0 ? eventEpoch + delay : -1L);
+            }
+            out.add(copy);
+        }
+        return out;
+    }
+
+    /**
+     * The latest epoch at which {@code service}'s branch ledger confirms an
+     * event for {@code pubkey} on the anchor's ancestry, or -1 when records
+     * exist but none is on this branch, or {@link #NO_BRANCH_RECORD} when the
+     * ledger has no record at all.
+     */
+    private static long ledgerConfirmationEpochOnAncestry(String service, byte[] pubkey,
+            Sha256Hash anchorHash, long slotsPerEpoch, BlockStoreInterface store) throws Exception {
+        String prefix = Utils.HEX.encode(pubkey) + ":";
+        Map<String, byte[]> rows = store.getPosStateByServicePrefix(service, prefix);
+        if (rows == null || rows.isEmpty()) {
+            return NO_BRANCH_RECORD;
+        }
+        long best = -1L;
+        for (String key : rows.keySet()) {
+            String beaconHex = key.substring(prefix.length());
+            if (beaconHex.isEmpty()) {
+                continue;
+            }
+            Sha256Hash beacon;
+            try {
+                beacon = Sha256Hash.wrap(beaconHex);
+            } catch (Exception ignore) {
+                continue;
+            }
+            if (!blockOnAncestry(beacon, anchorHash, store)) {
+                continue;
+            }
+            long chainlength = store.getRewardChainLength(beacon);
+            if (chainlength < 0) {
+                Block b = store.get(beacon);
+                if (b == null || b.getTransactions() == null || b.getTransactions().isEmpty()) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "withdrawal confirming beacon is not readable: " + beacon);
+                }
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(b.getTransactions().get(0).getData());
+                chainlength = ri != null ? ri.getChainlength() : -1L;
+            }
+            if (chainlength < 0 || slotsPerEpoch <= 0) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "withdrawal confirming beacon position is not derivable: " + beacon);
+            }
+            best = Math.max(best, chainlength / slotsPerEpoch);
+        }
+        return best;
+    }
+
+    private static StakeRecord copyOf(StakeRecord row) {
+        StakeRecord copy = new StakeRecord(row.getPubkey(), row.getAmount(), row.getWithdrawalCredentials());
+        copy.setActivatedEpoch(row.getActivatedEpoch());
+        copy.setSlashed(row.isSlashed());
+        copy.setExiting(row.isExiting());
+        copy.setWithdrawableEpoch(row.getWithdrawableEpoch());
+        copy.setRefundLock(row.isRefundLock());
+        copy.setBlockHash(row.getBlockHash());
+        copy.setTxHash(row.getTxHash());
+        return copy;
+    }
+
     private List<StakeRecord> recordedWithdrawalSet(long epoch, List<StakeRecord> allDeposits, long churn,
             BlockStoreInterface store) throws Exception {
         String key = "rel_" + epoch;

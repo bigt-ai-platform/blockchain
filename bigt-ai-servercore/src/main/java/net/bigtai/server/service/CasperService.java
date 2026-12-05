@@ -558,6 +558,23 @@ public class CasperService {
     }
 
     /**
+     * Read-only variant for the attestation duty: canonical when cached, or
+     * when {@code hash} IS the boundary derivable from the confirmed chain.
+     * The duty no longer caches the chain epoch's checkpoint (R6), so the
+     * cache-only check would abstain for every epoch the tick has not cached.
+     */
+    public boolean isCanonicalCheckpoint(long epoch, Sha256Hash hash, BlockStoreInterface store) {
+        if (hash == null) {
+            return false;
+        }
+        if (isCanonicalCheckpoint(epoch, hash)) {
+            return true;
+        }
+        Sha256Hash derived = epochBoundaryHash(epoch, store);
+        return derived != null && derived.equals(hash);
+    }
+
+    /**
      * The highest epoch with a canonical (cached, chain-derived) checkpoint,
      * or -1 when none exists. Duty callers use this as a vote-target fallback
      * when the live chain epoch's boundary is not yet derivable (stale reward
@@ -608,6 +625,58 @@ public class CasperService {
         } catch (Exception e) {
             return 0;
         }
+    }
+
+    /**
+     * R6 (2026-12-05 review): the attestation duty must not wait behind a reorg
+     * that holds the chain-state monitor. Checkpoints live in a concurrent map
+     * and the chain boundary is a pure function of the confirmed store, so a
+     * read-only derivation can produce the same target without the monitor.
+     * Nothing is cached or persisted here: the epoch/finality path owns writes.
+     */
+    public Checkpoint attestationCheckpoint(long epoch, BlockStoreInterface store) {
+        Checkpoint existing = checkpoints.get(epoch);
+        if (existing != null) {
+            if (epoch <= 0 || existing.blockHash == null) {
+                return existing;
+            }
+            try {
+                if (store.getRewardConfirmed(existing.blockHash)) {
+                    return existing;
+                }
+            } catch (Exception e) {
+                // Cannot prove it stale; use the cached chain-derived value.
+                return existing;
+            }
+            try {
+                Sha256Hash derived = epochBoundaryHash(epoch, store);
+                if (derived != null) {
+                    return new Checkpoint(derived, epoch);
+                }
+            } catch (Exception ignore) {
+                // fall through to the cached value
+            }
+            return existing;
+        }
+        Sha256Hash boundaryHash = epochBoundaryHash(epoch, store);
+        if (boundaryHash == null) {
+            Checkpoint prev = epoch > 0 ? checkpoints.get(epoch - 1) : null;
+            if (prev != null && prev.blockHash != null) {
+                return new Checkpoint(prev.blockHash, epoch);
+            }
+            Checkpoint transientCp = new Checkpoint(confirmedHeadOrGenesis(store), epoch);
+            if (epoch == 0) {
+                transientCp.justified = true;
+                transientCp.finalized = true;
+            }
+            return transientCp;
+        }
+        Checkpoint cp = new Checkpoint(boundaryHash, epoch);
+        if (epoch == 0) {
+            cp.justified = true;
+            cp.finalized = true;
+        }
+        return cp;
     }
 
     /**
@@ -1080,7 +1149,16 @@ public class CasperService {
      * resumes from the anchor with live votes (~2 epochs to the next
      * finalization via the consecutive-epoch link rule).
      */
-    public synchronized boolean adoptFinalizedAnchor(long epoch, Sha256Hash blockHash, BlockStoreInterface store) {
+    public boolean adoptFinalizedAnchor(long epoch, Sha256Hash blockHash, BlockStoreInterface store) {
+        // F5 (2026-12-05 review): this writes the finalized checkpoint and is
+        // reachable from the slot tick. It must serialise with the reorg path
+        // under the same chain-state monitor, not only on this service instance.
+        synchronized (net.bigtai.server.service.ChainStateLock.get()) {
+            return adoptFinalizedAnchorLocked(epoch, blockHash, store);
+        }
+    }
+
+    private boolean adoptFinalizedAnchorLocked(long epoch, Sha256Hash blockHash, BlockStoreInterface store) {
         if (epoch <= 0 || blockHash == null) {
             return false;
         }
@@ -1152,8 +1230,26 @@ public class CasperService {
             log.warn("anchor adoption refused: epoch {} has no local justification", epoch);
             return false;
         }
-        if (justified.epoch > 0 && epoch > justified.epoch) {
-            log.warn("anchor adoption refused: epoch {} is above the locally justified {}",
+        // FIN-3 (review 2026-12-05): genesis is always justified, so the old
+        // `justified.epoch > 0` exemption let a cold node adopt a peer claim
+        // with NO local evidence at all. Require either a local checkpoint at
+        // or above the claimed epoch, or chain-derived justification for it on
+        // our own confirmed ancestry.
+        boolean localEvidence = justified.epoch >= epoch;
+        if (!localEvidence) {
+            try {
+                TXReward tip = store.getMaxConfirmedReward();
+                Block tipBlock = tip != null ? store.get(tip.getBlockHash()) : null;
+                localEvidence = tipBlock != null
+                        && highestJustifiedEpochOnAncestry(tipBlock, epoch + 1L, store) >= epoch;
+            } catch (Exception e) {
+                // Unreadable ancestry is not evidence; refuse (the peer claim can
+                // be re-offered on the next pass).
+                localEvidence = false;
+            }
+        }
+        if (!localEvidence) {
+            log.warn("anchor adoption refused: epoch {} has no local justification (checkpoint {} )",
                     epoch, justified.epoch);
             return false;
         }
@@ -1874,7 +1970,15 @@ public class CasperService {
             Set<String> inMemory = state.chainEquivocators.computeIfAbsent(epoch,
                     k -> ConcurrentHashMap.newKeySet());
             for (String vkey : e.getValue()) {
-                if (vkey == null || !inMemory.add(vkey) || store == null) {
+                if (vkey == null) {
+                    continue;
+                }
+                // F7 (2026-12-05 review): deduplicate on (epoch, anchor, vkey),
+                // not on (epoch, vkey). Branch-keyed rows must be written for
+                // every ancestry view; the epoch-only set only suppresses the
+                // legacy marker write.
+                boolean firstForEpoch = inMemory.add(vkey);
+                if (store == null) {
                     continue;
                 }
                 try {
@@ -1882,8 +1986,10 @@ public class CasperService {
                     // epoch-only row for non-finality readers.
                     store.savePosState("casper", chainEquivocatorKey(epoch, anchor, vkey),
                             "chain".getBytes(StandardCharsets.UTF_8));
-                    store.savePosState("casper", chainEquivocatorKey(epoch, vkey),
-                            "chain".getBytes(StandardCharsets.UTF_8));
+                    if (firstForEpoch) {
+                        store.savePosState("casper", chainEquivocatorKey(epoch, vkey),
+                                "chain".getBytes(StandardCharsets.UTF_8));
+                    }
                 } catch (Exception ex) {
                     log.warn("Failed to persist chain equivocation marker for epoch {} pubkey={}",
                             epoch, vkey, ex);
@@ -2407,7 +2513,16 @@ public class CasperService {
                 }
             }
             return best;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            // FIN-4 (review 2026-12-05): an unreadable ancestry is missing chain
+            // state, not "nothing finalized". Swallowing it released withdrawals
+            // at a different height on this node than on its peers.
+            throw e;
         } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.BlockStoreException) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "ancestry-derived finality is not readable for " + beacon.getHashAsString(), e);
+            }
             log.debug("Ancestry-derived finality failed for beacon {}: {}", beacon.getHashAsString(),
                     e.getMessage());
             return -1L;
@@ -3384,34 +3499,42 @@ public class CasperService {
                 long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
                 AncestryFinality ancestryFinality = finalityOnAncestry(boundaryBeacon, store,
                         slotsPerEpoch, epoch - 1);
-                if (!ancestryFinality.complete) {
+                if (!ancestryFinality.complete && ancestryFinality.highestFinalizedEpoch < 0) {
                     // Absence of finality is unproven (capped walk / read
-                    // failure): defer instead of seeding at genesis, which
-                    // would leak the whole history.
+                    // failure) and nothing at all was found: defer instead of
+                    // seeding at genesis, which would leak the whole history.
+                    // FIN-2 (review 2026-12-05): a truncated walk that DID find
+                    // a finalized epoch is usable evidence; rejecting it made
+                    // the leak impossible on every chain past the cap.
                     return null;
                 }
                 long seedEpoch = Math.max(0L, ancestryFinality.highestFinalizedEpoch);
                 long seedFinalizedEpoch = seedEpoch;
-                // Without an incremental chain-anchored state, only epochs inside
-                // the vote lookback can be re-derived from votes. A store with no
-                // persisted checkpoint (or one far behind the boundary) must
-                // DEFER rather than assume finality never advanced and leak the
-                // whole history. A node replaying with G4 already active has
-                // fstate_<epoch-1> and never takes this branch. A fresh store
-                // that later persists the checkpoint retries the deferred epoch
-                // (leak/pending_<epoch>) and then derives the SAME answer as its
-                // peers — the deferral is transient, never a frozen split.
+                // FIN-2 (review 2026-12-05): once the gap exceeds the vote
+                // lookback the old code deferred forever — exactly when a stall
+                // is long enough for the leak to matter. Votes in the gap are
+                // not derivable from this boundary anyway; carry the last
+                // finalized epoch forward and evaluate only this epoch, so the
+                // leak delay keeps growing deterministically. A later pass
+                // continues from the persisted fstate_<epoch>.
                 if (epoch - seedEpoch > ATTESTATION_LOOKBACK_EPOCHS) {
-                    return null;
+                    Sha256Hash previousBoundary = epochBoundaryHash(epoch - 1,
+                            boundaryBeacon.getHash(), boundaryChainlength, store);
+                    if (previousBoundary == null) {
+                        return null;
+                    }
+                    state = new LeakFinality(seedFinalizedEpoch, false, false, previousBoundary);
+                    startEpoch = epoch - 1;
+                } else {
+                    Sha256Hash seedHash = epochBoundaryHash(seedEpoch, boundaryBeacon.getHash(),
+                            boundaryChainlength, store);
+                    if (seedHash == null) {
+                        return null;
+                    }
+                    state = new LeakFinality(seedFinalizedEpoch, true,
+                            seedEpoch == seedFinalizedEpoch, seedHash);
+                    startEpoch = seedEpoch;
                 }
-                Sha256Hash seedHash = epochBoundaryHash(seedEpoch, boundaryBeacon.getHash(),
-                        boundaryChainlength, store);
-                if (seedHash == null) {
-                    return null;
-                }
-                state = new LeakFinality(seedFinalizedEpoch, true, seedEpoch == seedFinalizedEpoch,
-                        seedHash);
-                startEpoch = seedEpoch;
             }
             Map<Long, Set<String>> equivocators = chainEquivocators(included);
             for (long e = startEpoch + 1; e <= epoch; e++) {
@@ -3530,7 +3653,13 @@ public class CasperService {
         try {
             long chainlength = chainlengthOfBlock(boundaryBeacon, store);
             if (chainlength >= 0) {
-                freeze = epochBoundaryHash(epoch + ATTESTATION_LOOKBACK_EPOCHS,
+                // FIN-2 (review 2026-12-05): key by the beacon that EVALUATES
+                // this epoch, boundary(epoch+1). Every later caller derives the
+                // same block from its own ancestry, so the fast path actually
+                // hits. The old lookback freeze block (epoch+10) is in the
+                // future for the epoch's own evaluation, so it always fell back
+                // to the caller's beacon hash and no later pass could read it.
+                freeze = epochBoundaryHash(epoch + 1,
                         boundaryBeacon.getHash(), chainlength, store);
             }
         } catch (Exception ignore) {
@@ -3912,7 +4041,8 @@ public class CasperService {
                 // snapshot: persisting a higher block's hash would make the
                 // row look usable on this branch while its vote set is
                 // incomplete.
-                if (freeze != null && scan.boundaries.containsKey(freezeEpoch)) {
+                if (freeze != null && scan.boundaries.containsKey(freezeEpoch)
+                        && !storeInBatchWrite(store)) {
                     persistJustificationState(epoch, freeze, justified, store);
                 }
             }
@@ -4048,6 +4178,22 @@ public class CasperService {
             return new StoredJustification(freeze, justified);
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /**
+     * R4 (2026-12-05 review): a validation/check path runs inside a chain-write
+     * batch. Writing a justification seed there adds a row lock to a read path
+     * and lengthens the window in which the batch holds the monitor. The epoch
+     * finality path (outside a batch) owns those writes.
+     */
+    private static boolean storeInBatchWrite(BlockStoreInterface store) {
+        try {
+            return store.isDatabaseBatchWrite();
+        } catch (Exception e) {
+            // Unknown batch state: skip the optional seed write rather than add
+            // a lock to a check path.
+            return true;
         }
     }
 
@@ -5061,6 +5207,14 @@ public class CasperService {
      * epoch still needs the leak applied, and deleting {@code applied_epoch_}
      * would make it unrecoverable because siblings are idempotent no-ops.
      */
+    /**
+     * STK-1 (review 2026-12-05): a later burn marks the mint bond instead of
+     * deleting it (C2), so "row missing" alone never detected a newer leak.
+     */
+    static boolean leakMintSuperseded(net.bigtai.core.StakeBond mint) {
+        return mint == null || mint.getBurnedAt() >= 0 || mint.getBurnedBy() != null;
+    }
+
     public void revertInactivityLeak(Block boundaryBeacon, BlockStoreInterface store) {
         if (boundaryBeacon == null) {
             return;
@@ -5120,8 +5274,8 @@ public class CasperService {
                     log.info("Reorg: leak epoch {} for {} cannot restore a withdrawn bond",
                             epoch, pubkeyHex);
                 } else if (swap != null && swap.valueReal()
-                        && store.getStakeBondByOutput(swap.mintBlockHash, swap.mintTxHash,
-                                LEAK_MINT_OUTPUT_INDEX) == null) {
+                        && leakMintSuperseded(store.getStakeBondByOutput(swap.mintBlockHash, swap.mintTxHash,
+                                LEAK_MINT_OUTPUT_INDEX))) {
                     // A NEWER leak already replaced this epoch's mint (an
                     // out-of-order revert; the live unwind path reverts in
                     // descending chainlength, so this is defensive only).

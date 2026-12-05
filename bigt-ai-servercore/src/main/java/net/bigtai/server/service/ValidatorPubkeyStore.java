@@ -41,6 +41,38 @@ public class ValidatorPubkeyStore {
         }
     }
 
+    /**
+     * Scan the confirmed-STAKE ledger for a stored STAKE block whose deposit
+     * pubkey hashes to {@code hash160}. Pure block content, so it resolves keys
+     * for a branch this node never applied. A store failure throws
+     * {@link net.bigtai.core.PubkeyLookupException} (defer), never null.
+     */
+    static byte[] lookupConfirmedStakeKey(BlockStoreInterface store, byte[] hash160) throws Exception {
+        for (String key : store.getPosStateKeysByServicePrefix(
+                StakeService.STAKE_CONFIRMATION_SERVICE, "")) {
+            int sep = key.indexOf(':');
+            String hex = sep > 0 ? key.substring(0, sep) : key;
+            net.bigtai.core.Sha256Hash stakeHash;
+            try {
+                stakeHash = net.bigtai.core.Sha256Hash.wrap(hex);
+            } catch (Exception ignore) {
+                continue;
+            }
+            net.bigtai.core.Block block = store.get(stakeHash);
+            if (block == null || block.getBlockType() != net.bigtai.core.BlockType.BLOCKTYPE_STAKE
+                    || block.getTransactions() == null || block.getTransactions().isEmpty()
+                    || block.getTransactions().get(0).getData() == null) {
+                continue;
+            }
+            byte[][] parts = StakeService.parseStakeDepositData(block.getTransactions().get(0).getData());
+            if (parts.length > 0 && parts[0] != null
+                    && java.util.Arrays.equals(Utils.sha256hash160(parts[0]), hash160)) {
+                return parts[0];
+            }
+        }
+        return null;
+    }
+
     private byte[] lookup(byte[] hash160) {
         BlockStoreInterface store = null;
         try {
@@ -58,8 +90,23 @@ public class ValidatorPubkeyStore {
                     return s.getPubkey();
                 }
             }
+            // VAL-4/H7 (review 2026-12-05): a node that never APPLIED a branch
+            // still holds that branch's confirmed STAKE blocks. Resolve the
+            // attester key from the branch-keyed confirmation ledger, so the
+            // local stake table is not the source of truth for identity.
+            byte[] fromLedger = lookupConfirmedStakeKey(store, hash160);
+            if (fromLedger != null) {
+                remember(fromLedger, store);
+                return fromLedger;
+            }
+        } catch (net.bigtai.core.PubkeyLookupException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("validator key lookup failed for {}: {}", Utils.HEX.encode(hash160), e.getMessage());
+            // VAL-4 (review 2026-12-05): a failed lookup is not "unknown key".
+            // The index must not memoize it as a miss; the caller defers.
+            throw new net.bigtai.core.PubkeyLookupException(
+                    "validator key lookup failed for " + Utils.HEX.encode(hash160), e);
         } finally {
             if (store != null) {
                 try {

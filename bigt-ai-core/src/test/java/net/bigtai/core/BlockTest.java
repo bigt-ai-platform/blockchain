@@ -73,6 +73,27 @@ public class BlockTest {
 		}
 	}
 
+	/**
+	 * VAL-1 (review 2026-12-05): the merkle tree duplicates an odd last leaf, so
+	 * two tx lists can share a root. A duplicated transaction must be rejected
+	 * by the formal check, before any same-hash twin can be stored.
+	 */
+	@Test
+	public void aDuplicatedTransactionIsRejected() {
+		Block genesis = UtilGeneseBlock.createGenesis(PARAMS);
+		Block block = Block.createBlock(PARAMS, genesis, genesis);
+		Transaction tx = FakeTxBuilder.createFakeTx(PARAMS);
+		block.addTransaction(tx);
+		block.addTransaction(tx);
+		try {
+			block.verifyTransactions();
+			fail("a block with a duplicate transaction hash must be rejected");
+		} catch (VerificationException expected) {
+			assertTrue(expected.getMessage().contains("duplicate transaction hash"),
+					"the verdict must name the duplicate, got: " + expected.getMessage());
+		}
+	}
+
 	@Test
 	public void testHeaderParse() throws Exception {
 		Block block = PARAMS.getDefaultSerializer().makeBlock(blockBytes);

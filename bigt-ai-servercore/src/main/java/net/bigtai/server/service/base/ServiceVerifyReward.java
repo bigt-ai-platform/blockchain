@@ -135,7 +135,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 					confirmingBeacon, store, slotsPerEpoch);
 			return net.bigtai.server.service.SlotService.finalizedEpochNearChainEpoch(
 					confirmingBeacon, store, slotsPerEpoch, chainEpoch, WITHDRAWAL_FINALITY_LAG_EPOCHS);
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			// FIN-4/FC-7 (review 2026-12-05): an unreadable ancestry must abort
+			// the batch. Returning -1 means "no release", which differs from a
+			// peer that could read the same beacon.
+			throw e;
 		} catch (Exception e) {
+			if (e instanceof net.bigtai.exception.BlockStoreException) {
+				throw new net.bigtai.server.data.TransientCheckException(
+						"withdrawal finality is not readable for the confirming beacon", e);
+			}
 			return -1L;
 		}
 	}
@@ -467,7 +476,17 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 
 		// Solidify referenced blocks
 		t = System.currentTimeMillis();
-		solidifyBlocks(currRewardInfo, store, getSolidifyStoreSupplier());
+		// FC-2 (review 2026-12-05): inside an open chain-write batch a pooled
+		// connection sees the still-committed old branch, so a parallel
+		// solidify would judge referenced blocks against state the reorg has
+		// already changed. Stay on the batch connection for the reconnect.
+		boolean inChainWriteBatch = false;
+		try {
+			inChainWriteBatch = store.isDatabaseBatchWrite();
+		} catch (Exception ignore) {
+			inChainWriteBatch = true; // unknown: take the serial, same-connection path
+		}
+		solidifyBlocks(currRewardInfo, store, inChainWriteBatch ? null : getSolidifyStoreSupplier());
 
 		// Sanity check: No reward blocks are approved
 		checkContainsNoRewardBlocks(newChainlengthBlock, store);
@@ -509,7 +528,18 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// unchanged (same token) so the batched prefetch does not re-read the
 		// ~50k UTXOs; a moved confirmed head yields a different token and a
 		// fresh resolution.
-		TXReward confirmed = cacheBlockService.getMaxConfirmedReward(store);
+		// FC-1 (review 2026-12-05): the JVM-wide CacheBlockService key can be
+		// repopulated by another thread/connection from the still-committed old
+		// head while a reorg batch is open, so this lookup must read the batch
+		// connection. Otherwise conflict verdicts from the old branch answer the
+		// new one and the canonical beacon is dropped as invalid.
+		TXReward confirmed = store.getMaxConfirmedReward();
+		if (confirmed == null) {
+			// Fixtures and an empty chain: the batch connection has no head, so
+			// the cache is the only value available. On a real reconnect the
+			// batch read above always answers.
+			confirmed = cacheBlockService.getMaxConfirmedReward(store);
+		}
 		String conflictCacheToken = confirmed.getBlockHash() + ":" + confirmed.getChainLength();
 		// Base state from the token-keyed cache, then overlay the proposal
 		// sweep's resolutions only when they were gathered under the SAME
@@ -1156,6 +1186,10 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// need to examine the
 		// chain from beyond this block to find differences.
 		Block head = getChainHead(store);
+		if (head == null) {
+			logger.info(" reorg deferred: this node has no confirmed reward head yet");
+			return ReorgOutcome.DEFERRED;
+		}
 		final Block splitPoint = findSplit(newChainHead, head, store);
 		if (splitPoint == null) {
 			logger.info(" splitPoint is null, the chain ist not complete: {} ", newChainHead);
@@ -1466,6 +1500,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				.comparingLong((Block w) -> w.getHeight()).reversed()
 				.thenComparing(w -> w.getHash().toString()));
 		fireReconnectHook("unwind-start");
+		java.util.Set<Long> checkpointEpochsToInvalidate = new java.util.HashSet<>();
 		for (Block oldBlock : oldBlocks) {
 			// Sanity check:
 			if (!oldBlock.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters ).getHash())) {
@@ -1476,7 +1511,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				// all conflicts to this chainlength will reset to initial
 				store.resetChainlengthSolid(chainlength);
 				// Unconfirm anything in chainlength
-				unconfirmBlocks(store, blocksInChainlengthInterval);
+				checkpointEpochsToInvalidate.addAll(
+						unconfirmBlocks(store, blocksInChainlengthInterval));
 			}
 			// store.commitDatabaseBatchWrite();
 			// store.beginDatabaseBatchWrite();
@@ -1546,13 +1582,39 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// Update the pointer to the best known block.
 		// setChainHead(storedNewHead);
 		Runnable afterCommit = reconnectFailed ? null : deferredMempoolAction(store);
+		// C-10/FIN-5 (review 2026-12-05): invalidate abandoned checkpoints only
+		// after the adoption commits. A rolled-back batch must keep the restored
+		// branch's checkpoints.
+		if (!reconnectFailed && !checkpointEpochsToInvalidate.isEmpty()) {
+			net.bigtai.server.service.CasperService invalidationCasper =
+					casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null;
+			if (invalidationCasper != null) {
+				Runnable invalidate = () -> {
+					synchronized (net.bigtai.server.service.ChainStateLock.get()) {
+						for (long epoch : checkpointEpochsToInvalidate) {
+							try {
+								invalidationCasper.invalidateCheckpointsFrom(epoch, store);
+							} catch (Exception e) {
+								logger.warn("Failed to invalidate checkpoints from epoch {} after unconfirm: {}",
+										epoch, e.getMessage());
+							}
+						}
+					}
+				};
+				final Runnable existing = afterCommit;
+				afterCommit = existing == null ? invalidate : () -> {
+					existing.run();
+					invalidate.run();
+				};
+			}
+		}
 		return new ReorgOutcome(rejected,
 				reconnectFailed ? ReorgStatus.RECONNECT_FAILED : ReorgStatus.ADOPTED, afterCommit);
 	}
 
-	private void unconfirmBlocks(BlockStoreInterface store, List<Sha256Hash> blocksInChainlengthInterval)
-			throws BlockStoreException {
-		unconfirmBlocks(store, blocksInChainlengthInterval,
+	private java.util.Set<Long> unconfirmBlocks(BlockStoreInterface store,
+			List<Sha256Hash> blocksInChainlengthInterval) throws BlockStoreException {
+		return unconfirmBlocks(store, blocksInChainlengthInterval,
 				defersMempoolToCommit() ? deferredMempool : null);
 	}
 
@@ -1562,7 +1624,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 *        adoption commits, so a failed reconnect leaves the confirmed
 	 *        branch's transactions out of the in-memory pool.
 	 */
-	private void unconfirmBlocks(BlockStoreInterface store, List<Sha256Hash> blocksInChainlengthInterval,
+	private java.util.Set<Long> unconfirmBlocks(BlockStoreInterface store,
+			List<Sha256Hash> blocksInChainlengthInterval,
 			List<Block> deferredMempool) throws BlockStoreException {
 		HashSet<BlockWrap> blocksToRemoveBlocks = new HashSet<>();
 		for (Sha256Hash b : blocksInChainlengthInterval) {
@@ -1598,16 +1661,10 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			}
 		}
 		unconfirmBlocksSorted(store, blocksToRemoveBlocks, new HashSet<>());
-		if (casper != null) {
-			for (long epoch : checkpointEpochsToInvalidate) {
-				try {
-					casper.invalidateCheckpointsFrom(epoch, store);
-				} catch (Exception e) {
-					logger.warn("Failed to invalidate checkpoints from epoch {} after unconfirm: {}",
-							epoch, e.getMessage());
-				}
-			}
-		}
+		// C-10 (2026-12-05 review): invalidation is IN-MEMORY and survives a
+		// rolled-back batch. The caller runs it only after the adoption commits
+		// (FIN-5/FC-5). Keep the capture here, where the reward row is still
+		// readable.
 		deleteValidatorSnapshots(blocksToRemoveBlocks, store);
 		// C1b: revert exactly the transitions confirmation applied on this
 		// branch, in reverse chainlength order. Without this the live unwind path
@@ -1632,6 +1689,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				reMempool(bw.getBlock(), store);
 			}
 		}
+		return checkpointEpochsToInvalidate;
 	}
 
 	/**
@@ -1716,7 +1774,11 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	}
 
 	private Block getChainHead(BlockStoreInterface store) throws BlockStoreException {
-		return store.get(cacheBlockService.getMaxConfirmedReward(store).getBlockHash());
+		// R1 (2026-12-05 review): the confirmed head is a chain fact. A cached
+		// value can name a reward row a rolled-back batch removed, so read the
+		// store directly on the reward path.
+		net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
+		return tip == null || tip.getBlockHash() == null ? null : store.get(tip.getBlockHash());
 	}
 
 }

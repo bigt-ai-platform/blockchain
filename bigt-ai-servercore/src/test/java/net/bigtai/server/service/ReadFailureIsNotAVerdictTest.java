@@ -79,6 +79,138 @@ class ReadFailureIsNotAVerdictTest {
                 () -> RandaoService.boundaryHashForSnapshot(anchor, 4 * spe, spe, store));
     }
 
+    /**
+     * FIN-4 (review 2026-12-05): an unreadable ancestry is not "nothing
+     * finalized"; it must abort the confirming batch.
+     */
+    @Test
+    void ancestryFinalityDefersOnAStoreFailure() throws Exception {
+        NetworkParameters params = TestParams.get();
+        long spe = params.getSlotsPerEpoch();
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Sha256Hash prev = Sha256Hash.of("fin-prev".getBytes());
+        Block beacon = Block.createBlock(params, genesis, genesis);
+        beacon.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction rtx = new Transaction(params);
+        rtx.setData(new RewardInfo(prev, new java.util.HashSet<>(), 4 * spe).toByteArray());
+        beacon.addTransaction(rtx);
+
+        BlockStoreInterface store = (BlockStoreInterface) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { BlockStoreInterface.class },
+                (proxy, method, args) -> {
+                    if (method.getName().equals("get")) {
+                        if (beacon.getHash().equals(args[0])) {
+                            return beacon;
+                        }
+                        if (prev.equals(args[0])) {
+                            throw new net.bigtai.exception.BlockStoreException("injected ancestry failure");
+                        }
+                        return null;
+                    }
+                    if (method.getName().equals("isBlockPruned")) {
+                        return false;
+                    }
+                    if (method.getName().equals("getRewardConfirmed")) {
+                        return true;
+                    }
+                    if (method.getReturnType() == boolean.class) {
+                        return false;
+                    }
+                    if (method.getReturnType() == long.class) {
+                        return 0L;
+                    }
+                    if (method.getReturnType() == int.class) {
+                        return 0;
+                    }
+                    if (method.getReturnType() == java.util.List.class) {
+                        return new java.util.ArrayList<>();
+                    }
+                    if (method.getReturnType() == java.util.Set.class) {
+                        return new java.util.HashSet<>();
+                    }
+                    if (method.getReturnType() == java.util.Map.class) {
+                        return new java.util.HashMap<>();
+                    }
+                    if (method.getName().equals("toString")) {
+                        return "ancestry-failure";
+                    }
+                    if (method.getName().equals("hashCode")) {
+                        return System.identityHashCode(proxy);
+                    }
+                    if (method.getName().equals("equals")) {
+                        return proxy == args[0];
+                    }
+                    return null;
+                });
+        assertThrows(TransientCheckException.class,
+                () -> CasperService.finalizedEpochOnAncestry(beacon, store, spe, 4L, 10L));
+    }
+
+    /**
+     * VAL-8 (review 2026-12-05): a store failure while placing the spending
+     * block must defer, not become epoch 0 and then a guarded verdict.
+     */
+    @Test
+    void stakeChainPositionDefersOnAStoreFailure() throws Exception {
+        NetworkParameters params = TestParams.get();
+        long spe = params.getSlotsPerEpoch();
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Sha256Hash prev = Sha256Hash.of("pos-prev".getBytes());
+        Block beacon = Block.createBlock(params, genesis, genesis);
+        beacon.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction rtx = new Transaction(params);
+        rtx.setData(new RewardInfo(prev, new java.util.HashSet<>(), 4 * spe).toByteArray());
+        beacon.addTransaction(rtx);
+
+        BlockStoreInterface store = blockStoreFailureStore("getRewardChainLength");
+        assertThrows(TransientCheckException.class,
+                () -> StakeService.evaluationChainlength(beacon, store));
+    }
+
+    /** A proxy whose named method throws a BlockStoreException. */
+    private static BlockStoreInterface blockStoreFailureStore(String throwingMethod) {
+        return (BlockStoreInterface) Proxy.newProxyInstance(
+                ReadFailureIsNotAVerdictTest.class.getClassLoader(),
+                new Class<?>[] { BlockStoreInterface.class },
+                (proxy, method, args) -> {
+                    if (method.getName().equals(throwingMethod)) {
+                        throw new net.bigtai.exception.BlockStoreException(
+                                "injected store failure");
+                    }
+                    if (method.getName().equals("get")) {
+                        return null;
+                    }
+                    if (method.getReturnType() == boolean.class) {
+                        return false;
+                    }
+                    if (method.getReturnType() == long.class) {
+                        return 0L;
+                    }
+                    if (method.getReturnType() == int.class) {
+                        return 0;
+                    }
+                    if (method.getReturnType() == java.util.List.class) {
+                        return new java.util.ArrayList<>();
+                    }
+                    if (method.getReturnType() == java.util.Set.class) {
+                        return new java.util.HashSet<>();
+                    }
+                    if (method.getReturnType() == java.util.Map.class) {
+                        return new java.util.HashMap<>();
+                    }
+                    if (method.getName().equals("toString")) {
+                        return "block-store-failure";
+                    }
+                    if (method.getName().equals("hashCode")) {
+                        return System.identityHashCode(proxy);
+                    }
+                    if (method.getName().equals("equals")) {
+                        return proxy == args[0];
+                    }
+                    return null;
+                });
+    }
+
     private static BlockStoreInterface throwingStore(String throwingMethod, Block returned) {
         return throwingStore(throwingMethod, returned, null);
     }

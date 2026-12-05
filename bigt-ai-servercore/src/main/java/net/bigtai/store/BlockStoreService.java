@@ -149,6 +149,43 @@ public class BlockStoreService {
 	 * pass still covers every divergent seed over successive intervals.
 	 */
 	private volatile int reconcileSeedOffset = 0;
+	/**
+	 * FC-4 (review 2026-12-05): the candidate the reconcile pass is working on,
+	 * and the seed offset that follows it. Any failure that escapes the
+	 * candidate (unwind, fork-choice read, store) backs it off and advances the
+	 * seed, so the next pass does not re-run the same failing unwind first.
+	 */
+	private Sha256Hash reconcileInFlightCandidate;
+	private int reconcileInFlightNextOffset = -1;
+
+	/**
+	 * R2 (2026-12-05 review): a retryable reorg abort used to re-enter the same
+	 * failing seed on every pass, holding {@link net.bigtai.server.service.ChainStateLock}
+	 * through a full unwind each time. Back the candidate off and advance the
+	 * rotating seed offset so the next pass makes progress on another branch.
+	 */
+	private final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Long> reconcileBackoffUntil =
+			new java.util.concurrent.ConcurrentHashMap<>();
+
+	private static final long RECONCILE_RETRY_BACKOFF_MS =
+			Long.getLong("pos.reconcileRetryBackoffMs", 30_000L);
+
+	/**
+	 * R1 (2026-12-05 review): the reward/BlockEvaluation caches are populated
+	 * while a batch is still open. An abort rolls the database back but not the
+	 * cache, so a later read can name a reward/block that no longer exists on
+	 * the confirmed chain. Clear them after BOTH commit and rollback.
+	 */
+	private void evictChainCachesAfterWrite(boolean clearEvaluations) {
+		try {
+			cacheBlockService.evictMaxConfirmedReward();
+			if (clearEvaluations) {
+				cacheBlockService.evictBlockEvaluation();
+			}
+		} catch (Exception e) {
+			log.debug("chain cache eviction after write failed: {}", e.getMessage());
+		}
+	}
 
 	/** Test/config hook: {@code <= 0} disables the automatic (gated) sweep. */
 	public void setReconcileMinIntervalMs(long ms) {
@@ -485,6 +522,11 @@ public class BlockStoreService {
 			// decides canonical vs parallel), so queueing unverified is safe
 			// and is what this path's "speedup of sync" contract intends.
 			block.verifyHeader();
+			// V6 (2026-12-05 review): a body-tampered block must not take a
+			// beacon's queue slot ahead of the valid one. verifyTransactions is
+			// body-only (merkle root + transaction structure); it does not need
+			// the local UTXO set, so a legitimate parallel beacon still queues.
+			block.verifyTransactions();
 			saveChainBlockQueue(block, store, false);
 		} else {
 			addNonChain(block, allowUnsolid, store, true);
@@ -1397,8 +1439,13 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		for (int depth = 0; current != null && depth < 8; depth++) {
 			if (current instanceof java.sql.SQLException sql) {
 				String state = sql.getSQLState();
+				// FC-3 (review 2026-12-05): 25P02 is the follow-on of an earlier
+				// statement failure inside the batch (e.g. a swallowed 55P03 under
+				// the R4 lock_timeout); the original cause is not chained, so
+				// treat the aborted transaction itself as temporary.
 				if (state != null && (state.startsWith("08") || "40001".equals(state)
-						|| "40P01".equals(state) || "57014".equals(state))) {
+						|| "40P01".equals(state) || "57014".equals(state)
+						|| "55P03".equals(state) || "25P02".equals(state))) {
 					return true;
 				}
 			}
@@ -1443,6 +1490,17 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	}
 
 	private void saveChainConnected(Block block, BlockStoreInterface store)
+			throws VerificationException, BlockStoreException {
+		// R4 (2026-12-05 review): take the chain-state monitor BEFORE the first
+		// transaction write (solidify/check write checkpoint and state rows), not
+		// just around connectRewardBlock. The other order — row lock first, then
+		// the monitor — is the deadlock the lock-ordering rule forbids.
+		synchronized (net.bigtai.server.service.ChainStateLock.get()) {
+			saveChainConnectedLocked(block, store);
+		}
+	}
+
+	private void saveChainConnectedLocked(Block block, BlockStoreInterface store)
 			throws VerificationException, BlockStoreException {
 		try {
 			store.beginDatabaseBatchWrite();
@@ -1508,6 +1566,21 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// after the lease was lost. Fence, then abort this pass's batch.
 				assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
 				store.abortDatabaseBatchWrite();
+				// FC-6 (review 2026-12-05): a STORED block whose rejection came
+				// from a local stale reward row must stay queued (the 12-09 P2-6
+				// rule). Returning here made the caller delete the row, orphaning
+				// the block and every descendant on this node only.
+				try {
+					if (store.get(block.getHash()) != null) {
+						throw new net.bigtai.server.data.TransientCheckException(
+								"stored block is not confirmable yet: " + block.getHash());
+					}
+				} catch (net.bigtai.server.data.TransientCheckException e) {
+					throw e;
+				} catch (Exception e) {
+					throw new net.bigtai.server.data.TransientCheckException(
+							"could not read the stored block while rejecting it: " + block.getHash(), e);
+				}
 				log.warn("Block isFailState. remove it from ChainBlockQueue.{}", block);
 				return;
 			}
@@ -1544,6 +1617,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
 				store.commitDatabaseBatchWrite();
 			}
+			// R1: reads inside the open batch may have repopulated the reward /
+			// evaluation caches from uncommitted rows. Refresh them only after
+			// the commit is durable.
+			evictChainCachesAfterWrite(adoption != null);
 			long connectRewardMs = System.currentTimeMillis() - connectStart;
 			if (adoption != null) {
 				// Mempool re-admission of the abandoned branch's transactions is
@@ -1564,10 +1641,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// queue keeps it; an invalid one becomes non-retryable and is dropped.
 			store.abortDatabaseBatchWrite();
 			cacheBlockService.evictBlock(block, store);
+			evictChainCachesAfterWrite(true);
 			throw reorgFailureForConnect(e, ghostServiceProvider.getIfAvailable());
 		} catch (Exception e) {
 			store.abortDatabaseBatchWrite();
 			cacheBlockService.evictBlock(block, store);
+			evictChainCachesAfterWrite(true);
 			throw e;
 		} finally {
 
@@ -1789,7 +1868,22 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			connect(block, solidityState, store);
 			return null;
 		}
-		Block head = store.get(cacheBlockService.getMaxConfirmedReward(store).getBlockHash());
+		net.bigtai.core.TXReward confirmedTip = store.getMaxConfirmedReward();
+		if (confirmedTip == null || confirmedTip.getBlockHash() == null) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"confirmed reward parent is not available yet");
+		}
+		Block head = store.get(confirmedTip.getBlockHash());
+		if (head == null) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"confirmed reward parent is not present locally");
+		}
+		if (!store.getRewardConfirmed(head.getHash())) {
+			// R1: a cached tip could name a reward row the database rolled back.
+			// Never build on an unconfirmed parent — that is a permanent fork.
+			throw new net.bigtai.server.data.TransientCheckException(
+					"confirmed reward parent " + head.getHash() + " is not confirmed");
+		}
 		ServiceVerifyReward serviceVerifyReward = new ServiceVerifyReward(serverConfiguration, networkParameters,
 				cacheBlockService, jsonmapper, mempoolService);
 		serviceVerifyReward.setSolidifyStoreSupplier(() -> {
@@ -1840,8 +1934,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// what let a forked node outrun the mesh. See the shorterBranch veto
 			// after the finalized/justified descent guards.
 			long incomingCl = block.getLastMiningRewardBlock();
-			long tipCl = cacheBlockService.getMaxConfirmedReward(store).getChainLength();
-			boolean shorterBranch = incomingCl >= 0 && incomingCl < tipCl;
+			net.bigtai.core.TXReward confirmedTipForComparisons = store.getMaxConfirmedReward();
+			long tipCl = confirmedTipForComparisons != null
+					? confirmedTipForComparisons.getChainLength() : -1L;
+			boolean shorterBranch = incomingCl >= 0 && tipCl >= 0 && incomingCl < tipCl;
 
 			// LOSING-SIBLING SHORT-CIRCUIT. The one-confirmed-beacon-per-
 			// chainlength gate (ServiceVerifyReward.sameChainlengthGateEntry)
@@ -2096,19 +2192,39 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					// justified anchor is valid on the adopted branch and must be
 					// kept; invalidateCheckpointsFrom additionally never drops a
 					// finalized checkpoint.
-					try {
-						net.bigtai.server.service.CasperService casperSvc = casperServiceProvider.getIfAvailable();
-						if (casperSvc != null) {
-							long keepFrom = 1L;
-							net.bigtai.server.service.CasperService.Checkpoint j = casperSvc
-									.getJustifiedCheckpoint();
-							if (j != null) {
-								keepFrom = j.getEpoch() + 1;
-							}
-							casperSvc.invalidateCheckpointsFrom(keepFrom, store);
+					//
+					// R3 (2026-12-05 review): the invalidation is IN-MEMORY and
+					// survives a rolled-back reorg. Run it only after the batch
+					// commits, attached to the adoption outcome's after-commit
+					// work; otherwise a failed reconnect drops checkpoints the
+					// restored branch still needs.
+					net.bigtai.server.service.CasperService casperSvc = casperServiceProvider.getIfAvailable();
+					if (casperSvc != null) {
+						long keepFrom = 1L;
+						net.bigtai.server.service.CasperService.Checkpoint j = casperSvc
+								.getJustifiedCheckpoint();
+						if (j != null) {
+							keepFrom = j.getEpoch() + 1;
 						}
-					} catch (Exception e) {
-						log.debug("checkpoint invalidation after reconciliation failed: {}", e.getMessage());
+						final long cleanupFrom = keepFrom;
+						Runnable cleanup = () -> {
+							try {
+								casperSvc.invalidateCheckpointsFrom(cleanupFrom, store);
+							} catch (Exception e) {
+								log.debug("checkpoint invalidation after reconciliation failed: {}",
+										e.getMessage());
+							}
+						};
+						if (adoptionOutcome != null) {
+							Runnable existing = adoptionOutcome.afterCommit();
+							Runnable combined = existing == null ? cleanup
+									: () -> {
+										existing.run();
+										cleanup.run();
+									};
+							adoptionOutcome = new ServiceVerifyReward.ReorgOutcome(
+									adoptionOutcome.rejected(), adoptionOutcome.status(), combined);
+						}
 					}
 				}
 			} else {
@@ -2120,16 +2236,34 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// finalized anchor below it survives and is shared by both sides.
 			boolean repairCheckpoints = adoptionOutcome != null && adoptionOutcome.adopted();
 			if (repairCheckpoints && casper != null) {
-				try {
-					// The adopted chain may have changed WHICH sibling sits at
-					// an epoch boundary: re-root any checkpoint (including a
-					// finalized one) that now names an orphaned sibling, then
-					// demote the justified ones below it.
-					casper.repairStaleCheckpoints(store);
-					casper.demoteOrphanedJustified(store);
-				} catch (Exception e) {
-					log.debug("justified demotion after reorg failed: {}", e.getMessage());
-				}
+				// The adopted chain may have changed WHICH sibling sits at an
+				// epoch boundary: re-root any checkpoint (including a finalized
+				// one) that now names an orphaned sibling, then demote the
+				// justified ones below it.
+				//
+				// FIN-5/FC-5 (review 2026-12-05): both steps rewrite the
+				// in-memory checkpoint map. Run them only after the batch
+				// commits, like the R3 invalidation; a rolled-back batch must not
+				// leave checkpoints re-rooted to (and demoted for) a branch that
+				// never committed.
+				final net.bigtai.server.service.CasperService repairCasper = casper;
+				Runnable repair = () -> {
+					synchronized (net.bigtai.server.service.ChainStateLock.get()) {
+						try {
+							repairCasper.repairStaleCheckpoints(store);
+							repairCasper.demoteOrphanedJustified(store);
+						} catch (Exception e) {
+							log.debug("justified demotion after reorg failed: {}", e.getMessage());
+						}
+					}
+				};
+				Runnable existing = adoptionOutcome.afterCommit();
+				Runnable combined = existing == null ? repair : () -> {
+					existing.run();
+					repair.run();
+				};
+				adoptionOutcome = new ServiceVerifyReward.ReorgOutcome(adoptionOutcome.rejected(),
+						adoptionOutcome.status(), combined);
 			}
 			return adoptionOutcome;
 		}
@@ -2287,9 +2421,19 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				}
 				Sha256Hash seed = seedList.get((seedBegin + seedIdx) % seedCount);
 				seedsProcessed++;
+				reconcileInFlightCandidate = null;
 				Sha256Hash candidate = walkBranchTip(seed, store, ghost);
 				if (candidate == null || candidate.equals(head.getHash())) {
 					continue;
+				}
+				reconcileInFlightCandidate = candidate;
+				reconcileInFlightNextOffset = (seedBegin + seedIdx + 1) % seedCount;
+				Long backoffUntil = reconcileBackoffUntil.get(candidate);
+				if (backoffUntil != null) {
+					if (backoffUntil > System.currentTimeMillis()) {
+						continue;
+					}
+					reconcileBackoffUntil.remove(candidate);
 				}
 				// Candidate already on the confirmed chain (ancestor/equal): nothing to adopt.
 				if (casper.descendsFrom(head.getHash(), candidate, store)) {
@@ -2435,12 +2579,23 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				} catch (ReorgAbortedException e) {
 					// The owned batch was aborted by runInOwnedBatch, restoring
 					// the unwound order spends, ticker and confirmed head.
+					evictChainCachesAfterWrite(true);
+					Long until = reconcileBackoffUntil.get(candidate);
+					long nowMs = System.currentTimeMillis();
+					if (until == null || until <= nowMs) {
+						reconcileBackoffUntil.put(candidate,
+								nowMs + Math.max(1_000L, RECONCILE_RETRY_BACKOFF_MS));
+					}
+					reconcileSeedOffset = (seedBegin + seedIdx + 1) % seedCount;
 					if (e.rejected() != null) {
 						ghost.rejectBlock(e.rejected());
 						log.warn("reconcile: quarantined invalid block {} (reward reconnect failed)",
 								e.rejected());
+					} else {
+						log.info("reconcile: retryable abort for {}; backing off and advancing the seed",
+								candidate);
 					}
-					throw e;
+					continue;
 				} finally {
 					for (BlockStoreInterface s : prewarmStores) {
 						try {
@@ -2465,6 +2620,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				}
 				log.info("reconcile: adopted divergent tip {} (cl {}) over confirmed {} (cl {})",
 						candidate, candCl, head.getHash(), headCl);
+				reconcileBackoffUntil.remove(candidate);
+				evictChainCachesAfterWrite(true);
 				return; // one adoption per pass
 			}
 			reconcileSeedOffset = (seedBegin + seedsProcessed) % seedCount;
@@ -2474,8 +2631,31 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// writing after another driver owned the chain.
 			throw e;
 		} catch (Exception e) {
-			log.debug("reconcileParallelBranches failed: {}", e.getMessage());
+			backOffInFlightReconcileCandidate(e);
+		} finally {
+			reconcileInFlightCandidate = null;
+			reconcileInFlightNextOffset = -1;
 		}
+	}
+
+	/** FC-4: the shared retryable-abort handling for a failure outside the owned batch. */
+	void backOffInFlightReconcileCandidate(Exception e) {
+		Sha256Hash candidate = reconcileInFlightCandidate;
+		if (candidate == null) {
+			log.debug("reconcileParallelBranches failed: {}", e.getMessage());
+			return;
+		}
+		evictChainCachesAfterWrite(true);
+		long nowMs = System.currentTimeMillis();
+		Long until = reconcileBackoffUntil.get(candidate);
+		if (until == null || until <= nowMs) {
+			reconcileBackoffUntil.put(candidate, nowMs + Math.max(1_000L, RECONCILE_RETRY_BACKOFF_MS));
+		}
+		if (reconcileInFlightNextOffset >= 0) {
+			reconcileSeedOffset = reconcileInFlightNextOffset;
+		}
+		log.info("reconcile: candidate {} failed ({}); backing off and advancing the seed",
+				candidate, e.getMessage());
 	}
 
 	/**

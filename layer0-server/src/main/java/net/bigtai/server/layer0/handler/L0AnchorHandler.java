@@ -45,6 +45,14 @@ public class L0AnchorHandler implements BlockTypeHandler {
                     ? ctx.base().getNetworkParameters().getSlotsPerEpoch() : 0L;
             validateCrosstangle(ctx.block(), ctx.store(), slotsPerEpoch);
             return SolidityState.getSuccessState();
+        } catch (net.bigtai.server.data.TransientCheckException
+                | net.bigtai.exception.VerificationException.MissingDependencyException e) {
+            // VAL-6 (review 2026-12-05): missing chain data is a deferral, not a
+            // verdict. Mapping it to FailState silently dropped the CROSSTANGLE
+            // on this node while peers accepted the beacons that reference it.
+            logger.warn("CROSSTANGLE validation deferred for {}: {}", ctx.blockHash(), e.getMessage());
+            return SolidityState.fromMissingCalculation(ctx.block() != null
+                    ? ctx.block().getPrevBlockHash() : null);
         } catch (Exception e) {
             logger.warn("CROSSTANGLE validation failed for {}: {}", ctx.blockHash(), e.getMessage());
             return SolidityState.getFailState();
@@ -85,7 +93,9 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 UTXO prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
                         in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
                 if (prevOut == null) {
-                    throw new BlockStoreException("CROSSTANGLE input UTXO not found: " + in.getOutpoint());
+                    // VAL-6: the input may simply not be synced yet. Defer.
+                    throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                            "CROSSTANGLE input UTXO not found: " + in.getOutpoint());
                 }
                 if (prevOut.getScript() == null || in.getScriptSig() == null) {
                     throw new BlockStoreException("CROSSTANGLE input has no script or scriptSig");
