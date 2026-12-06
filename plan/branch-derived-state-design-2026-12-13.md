@@ -131,6 +131,11 @@ canonically ordered confirmed STAKE/EXIT stream:
   must become the apply order too**, otherwise the fold cannot reproduce which
   of two same-epoch transitions was deferred.
 
+**Resolved 2026-12-13:** the apply stream already sorts by exactly this key
+(`PosTransitionService.ordered`: position, then block hash). The fold can
+replay the same order without changing apply behaviour; D2 is settled. The
+remaining 6b blocker is pruning (see §13).
+
 This is the one place where the design requires a **behavioural unification**,
 not just a new reader: `applyTransition` currently counts `x_` markers written
 in batch order. Phase 6a must pin a canonical order and make apply and the fold
@@ -265,8 +270,9 @@ freeze block is not on this ancestry.
   in the boundary beacon. **Recommend (a)**: no wire change, and the inputs are
   already on the branch. (b) only if read cost proves unacceptable.
 - **D2 — churn activation:** replay the branch order vs record the deferred
-  apply epoch as a confirmation-ledger fact. **Recommend replay first**; fall
-  back to the fact if 6a cannot prove apply/fold equivalence.
+  apply epoch as a confirmation-ledger fact. **RESOLVED:** `PosTransitionService.ordered`
+  already sorts by `(position, block hash)`, so the fold replays the same order;
+  no apply-order change is needed.
 - **D3 — `ValidatorPubkeyIndex`:** remove for branch validators vs keep as
   read-through cache. **Recommend keep as cache** (already the VAL-4 design).
 - **D4 — very long unadopted branch:** defer at `MAX_ANCESTRY_WALK` vs derive
@@ -278,8 +284,24 @@ freeze block is not on this ancestry.
 
 - **6a — extraction, no behaviour change:** `AncestryFold` + `BranchValidator`,
   plus the equivalence tests. Apply and read still use the old paths.
+  **Implemented** (`AncestryFold`, `AncestryFoldTest`).
 - **6b — identity/activation/slash/exit:** switch the reader and the
   slash/exit predicates to the fold; canonical transition ordering.
+
+  **Status: blocked on the pruning/snapshot decision.** `fullpruned` blanks
+  BEACON bodies (`BlockPruneService` / `pruneBlockBytes`), and the fold needs
+  those bodies to read `RewardInfo.blocks`. The existing reader survives pruning
+  by reading the durable `stakeconf` / slash / exit ledgers. A wholesale switch
+  would make a `fullpruned` node defer forever on a mature chain. 6b therefore
+  needs one of:
+  (a) a finalized-checkpoint **snapshot** that seeds the fold's confirmed set
+      and active validators, so the walk only needs the recent window;
+  (b) an archive fetch for pruned beacon bodies;
+  (c) a temporary fold-first / ledger-fallback, gated on a two-store + mesh
+      equivalence proof that the two answers are identical on a confirmed
+      branch.
+
+  (a) is the design's intended end state; (c) is the smallest safe increment.
 - **6c — leak:** extract the pure leak function; switch the reader.
 - **6d — consumers:** election, finality weight, fork-choice weight,
   correlation denominator.
