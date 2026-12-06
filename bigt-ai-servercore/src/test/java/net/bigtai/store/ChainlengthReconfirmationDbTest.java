@@ -1,0 +1,119 @@
+package net.bigtai.store;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
+
+/**
+ * VAL-N13 (2026-12-13 review): a later epoch-start beacon re-confirming an
+ * already-confirmed block must not move its chainlength into the later beacon's
+ * interval. The old unconditional update let a reorg of that beacon unconfirm
+ * the block on this node only.
+ *
+ * <p>Skipped when no PostgreSQL is reachable, like the other DB suites.
+ */
+public class ChainlengthReconfirmationDbTest {
+
+    private static final String SCRATCH_DB = "bigtangle_chainlength_reconfirm_it";
+    private static final String HOST = System.getenv().getOrDefault("DB_HOSTNAME", "localhost");
+    private static final String PORT = System.getenv().getOrDefault("DB_PORT", "5432");
+    private static final String USER = System.getenv().getOrDefault("DB_USERNAME", "root");
+    private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "test1234");
+
+    private NetworkParameters params;
+    private Connection conn;
+    private PostgreSQLFullBlockStore store;
+
+    @BeforeEach
+    public void setUp() throws Exception {
+        String base = "jdbc:postgresql://" + HOST + ":" + PORT + "/";
+        Connection maintenance = openOrSkip(base);
+        try (Statement s = maintenance.createStatement()) {
+            s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                    + " WHERE datname = '" + SCRATCH_DB + "' AND pid <> pg_backend_pid()");
+            s.execute("DROP DATABASE IF EXISTS " + SCRATCH_DB);
+            s.execute("CREATE DATABASE " + SCRATCH_DB);
+        } finally {
+            try {
+                maintenance.close();
+            } catch (SQLException e) {
+                // best effort
+            }
+        }
+        try {
+            conn = DriverManager.getConnection(base + SCRATCH_DB, USER, PASSWORD);
+        } catch (SQLException e) {
+            Assumptions.abort("cannot open scratch database " + SCRATCH_DB + ": " + e.getMessage());
+        }
+        params = TestParams.get();
+        store = new PostgreSQLFullBlockStore(params, conn);
+        store.create();
+    }
+
+    @AfterEach
+    public void tearDown() throws Exception {
+        if (store != null) {
+            store.close();
+        }
+    }
+
+    @Test
+    public void reConfirmationKeepsTheEarliestChainlength() throws Exception {
+        Sha256Hash hash = Sha256Hash.of("already-confirmed".getBytes());
+        try (PreparedStatement s = conn.prepareStatement(
+                "INSERT INTO blocks (hash, height, block, prevblockhash, prevbranchblockhash,"
+                        + " blocktype, chainlength, chainlengthlastupdate, confirmed, solid, inserttime)"
+                        + " VALUES (?, 0, ?, ?, ?, 'BEACON', 10, 1000, true, 2, 1000)")) {
+            byte[] zero = new byte[32];
+            s.setBytes(1, hash.getBytes());
+            s.setBytes(2, new byte[] { 1 });
+            s.setBytes(3, zero);
+            s.setBytes(4, zero);
+            s.executeUpdate();
+        }
+
+        // The later epoch-start beacon confirms the same block at chainlength 12.
+        store.updateBlockEvaluationConfirmedBatch(List.of(hash), List.of(12L));
+
+        try (PreparedStatement s = conn.prepareStatement(
+                "SELECT chainlength, chainlengthlastupdate, confirmed FROM blocks WHERE hash = ?")) {
+            s.setBytes(1, hash.getBytes());
+            try (ResultSet rs = s.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(10L, rs.getLong("chainlength"),
+                        "a re-confirmation must not move the block into the later beacon's interval");
+                assertEquals(1000L, rs.getLong("chainlengthlastupdate"));
+                assertTrue(rs.getBoolean("confirmed"));
+            }
+        }
+
+        // The interval of the LATER beacon therefore does not contain the block.
+        assertTrue(store.getBlocksInChainlengthInterval(12L, 12L).isEmpty());
+        assertTrue(store.getBlocksInChainlengthInterval(10L, 10L).contains(hash));
+    }
+
+    private static Connection openOrSkip(String base) {
+        try {
+            return DriverManager.getConnection(base + "postgres", USER, PASSWORD);
+        } catch (SQLException e) {
+            Assumptions.abort("PostgreSQL is not reachable: " + e.getMessage());
+            return null;
+        }
+    }
+}

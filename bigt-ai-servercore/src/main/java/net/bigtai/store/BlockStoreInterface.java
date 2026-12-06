@@ -244,6 +244,43 @@ public interface BlockStoreInterface {
 			List<Long> indexes, Sha256Hash spenderBlockHash) throws BlockStoreException;
 	void updateTransactionOutputSpentBatch(List<Sha256Hash> prevBlockHashes, List<Sha256Hash> prevTxHashes,
 			List<Long> indexes, List<Sha256Hash> spenderBlockHashes) throws BlockStoreException;
+
+	/**
+	 * VAL-N12 (2026-12-13 review): durable, branch-scoped record of a confirmed
+	 * spend. {@code outputs.spenderblockhash} is the primary record, but a
+	 * {@code fullpruned} store blanks the spender's bytes and
+	 * {@code prunedHistoryUTXO} can remove the spent output row, so the conflict
+	 * check could no longer see a spend older than the 40-beacon reward window
+	 * and accept a double spend. This index keeps the outpoint-to-spender fact
+	 * (and the position it confirmed at) until the output itself is pruned below
+	 * finality. It is written only from the CONFIRMATION path and removed by the
+	 * matching unconfirm, so it follows the node's confirmed branch exactly.
+	 */
+	record SpendIndexRow(Sha256Hash sourceBlockHash, Sha256Hash sourceTxHash, long index,
+			Sha256Hash spenderBlockHash, long confirmedChainlength) {
+	}
+
+	record SpendIndexEntry(Sha256Hash spenderBlockHash, long confirmedChainlength) {
+	}
+
+	/**
+	 * Records confirmed spends. Implementations that do not keep the index may
+	 * leave the default (no-op) so legacy stores keep their current behaviour;
+	 * the PostgreSQL store persists it.
+	 */
+	default void saveSpendIndexBatch(List<SpendIndexRow> rows) throws BlockStoreException {
+	}
+
+	/** The durable spend record for an outpoint, or {@code null} when none is known. */
+	default SpendIndexEntry getSpendIndex(Sha256Hash sourceBlockHash, Sha256Hash sourceTxHash, long index)
+			throws BlockStoreException {
+		return null;
+	}
+
+	/** Removes the spend record when the matching spender is unconfirmed. */
+	default void deleteSpendIndexBatch(List<SpendIndexRow> rows) throws BlockStoreException {
+	}
+
 	Map<TransactionOutPoint, OutputSpentStatus> getOutputSpentStatus(Collection<TransactionOutPoint> outpoints)
 			throws BlockStoreException;
 	void updateTransactionOutputConfirmed(Sha256Hash blockHash, Sha256Hash txHash, long index, boolean b)

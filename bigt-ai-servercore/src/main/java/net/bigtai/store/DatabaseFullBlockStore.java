@@ -1650,6 +1650,17 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
+		// VAL-N12: the durable spend index follows the output it describes. Below
+		// the same finalized reward floor the output row is gone and can no
+		// longer be spent, so keeping the index would only grow without bound.
+		try (PreparedStatement deleteStatement = getConnection()
+				.prepareStatement(" delete FROM spend_index WHERE spenderblockhash in "
+						+ "(select hash from blocks where chainlength < ? and chainlength > 0 limit 1000 ) ")) {
+			deleteStatement.setLong(1, maxRewardblock);
+			deleteStatement.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
 
 	}
 
@@ -3804,13 +3815,14 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				boolean confirmedOnAnchor = bondConfirmedOnAncestry(r, anchor.getHash(), anchorChainlength,
 						onBranch);
 				if (confirmedOnAnchor) {
-					boolean onWalk = onBranch.contains(r.getBlockHash());
-					long activation = onWalk ? activationEpochOfStakeBlock(r.getBlockHash()) : -1L;
-					if (activation < 0) {
-						// Parent not materialised on this node: the row's value was
-						// derived deterministically when the block was applied.
-						activation = r.getActivatedEpoch();
-					}
+					// STK-N13 (2026-12-13 review): use the ONE stored activation
+					// epoch, which already includes the churn delay (or 0 for a
+					// seed replacement). Re-deriving it from the STAKE block's
+					// parent ignored the churn delay, so a reader that walked the
+					// chain saw a different active set than one that read the row.
+					// A queued (not yet applied) STAKE has no activation and stays
+					// out of the set.
+					long activation = r.getActivatedEpoch();
 					if (activation < 0 || activation > currentEpoch) {
 						continue;
 					}

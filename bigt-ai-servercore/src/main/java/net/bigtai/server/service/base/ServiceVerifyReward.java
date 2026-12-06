@@ -1,6 +1,7 @@
 package net.bigtai.server.service.base;
 
 import java.util.Collection;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -322,9 +323,30 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (cmp > 0 && markerConfirmed) {
 			// Supersede the lower-hash confirmed marker in the SAME batch as our
 			// confirm: never leave two confirmed rows for one slot across a commit.
-			unconfirmBlocks(store, List.of(marker));
+			unconfirmBeaconAndInterval(store, marker);
 		}
 		return mine;
+	}
+
+	/**
+	 * VAL-N18 (2026-12-13 review): when a beacon at the same slot/height is
+	 * replaced, unconfirm the whole chainlength interval it owns, not only the
+	 * beacon. Its referenced blocks were confirmed at that interval too; leaving
+	 * them confirmed kept a branch this node had already abandoned.
+	 */
+	private void unconfirmBeaconAndInterval(BlockStoreInterface store, Sha256Hash marker)
+			throws BlockStoreException {
+		long chainlength = store.getRewardChainLength(marker);
+		if (chainlength < 0) {
+			unconfirmBlocks(store, List.of(marker));
+			return;
+		}
+		List<Sha256Hash> interval = new ArrayList<>(
+				getBlocksInChainlengthInterval(chainlength, chainlength, store));
+		if (!interval.contains(marker)) {
+			interval.add(marker);
+		}
+		unconfirmBlocks(store, interval);
 	}
 
 	/** pos_state service holding the one-confirmed-beacon-per-chainlength markers. */
@@ -392,7 +414,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		case HEIGHT_GATE_SUPERSEDE:
 			// Supersede the lower-hash confirmed marker in the SAME batch as our
 			// confirm: never leave two confirmed rows for one height across a commit.
-			unconfirmBlocks(store, List.of(marker));
+			unconfirmBeaconAndInterval(store, marker);
 			return mine;
 		case HEIGHT_GATE_RECORD:
 			return mine;
@@ -1251,9 +1273,21 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 					splitCl = splitPoint.getHeight();
 				}
 				if (finLen > 0 && splitCl < finLen) {
-					logger.warn("Reorg REFUSED: reward-split at cl {} would unwind finalized checkpoint epoch={} "
-							+ "(block {}, cl={})", splitCl, fin.getEpoch(), fin.getBlockHash(), finLen);
-					return ReorgOutcome.DEFERRED;
+					// FC-N12 (2026-12-13 review): the height alone is not the
+					// question. A node that confirmed a conflicting branch before it
+					// stored the weak-subjectivity checkpoint has a split below the
+					// checkpoint height even when the new branch CONTAINS the
+					// finalized block. Refuse only when that block is on the branch
+					// being unwound (an ancestor of the old head but not of the new
+					// head).
+					boolean finalizedOnUnwindBranch = casper.descendsFrom(head.getHash(),
+							fin.getBlockHash(), store)
+							&& !casper.descendsFrom(newChainHead.getHash(), fin.getBlockHash(), store);
+					if (finalizedOnUnwindBranch) {
+						logger.warn("Reorg REFUSED: reward-split at cl {} would unwind finalized checkpoint epoch={} "
+								+ "(block {}, cl={})", splitCl, fin.getEpoch(), fin.getBlockHash(), finLen);
+						return ReorgOutcome.DEFERRED;
+					}
 				}
 			}
 		} catch (Exception e) {
@@ -1490,6 +1524,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		oldBlocks.sort(Comparator
 				.comparingLong((Block w) -> w.getHeight()).reversed()
 				.thenComparing(w -> w.getHash().toString()));
+		// VAL-N13: a block the WINNING branch still confirms must not be
+		// unconfirmed just because it sits in the losing beacon's chainlength
+		// interval. Collect the winner's reference set before the unwind.
+		java.util.Set<Sha256Hash> winningReferences = new HashSet<>();
+		for (Block winning : newBlocks) {
+			RewardInfo info = getRewardInfo(winning);
+			if (info != null && info.getBlocks() != null) {
+				winningReferences.addAll(info.getBlocks());
+			}
+		}
 		fireReconnectHook("unwind-start");
 		for (Block oldBlock : oldBlocks) {
 			// Sanity check:
@@ -1498,10 +1542,20 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				long chainlength = getRewardInfo(oldBlock).getChainlength();
 				List<Sha256Hash> blocksInChainlengthInterval = getBlocksInChainlengthInterval(chainlength,
 						chainlength, store);
+				List<Sha256Hash> toUnconfirm = new ArrayList<>();
+				for (Sha256Hash candidate : blocksInChainlengthInterval) {
+					if (!candidate.equals(oldBlock.getHash()) && winningReferences.contains(candidate)) {
+						// Another confirmed beacon on the winning chain still
+						// references it: keep it confirmed.
+						continue;
+					}
+					toUnconfirm.add(candidate);
+				}
 				// all conflicts to this chainlength will reset to initial
 				store.resetChainlengthSolid(chainlength);
-				// Unconfirm anything in chainlength
-				unconfirmBlocks(store, blocksInChainlengthInterval);
+				// Unconfirm anything in chainlength that is not still confirmed
+				// by the winning branch.
+				unconfirmBlocks(store, toUnconfirm);
 			}
 			// store.commitDatabaseBatchWrite();
 			// store.beginDatabaseBatchWrite();

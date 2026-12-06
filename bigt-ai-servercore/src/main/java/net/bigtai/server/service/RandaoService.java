@@ -529,8 +529,14 @@ public class RandaoService {
         net.bigtai.core.Block anchor;
         try {
             anchor = net.bigtai.server.service.SlotService.storedAncestryAnchor(boundary, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return null;
+            // VAL-N15: a failed ancestry read must not silently fall back to the
+            // raw boundary hash and then be cached as if it were the complete
+            // commit/reveal seed. Defer the election decision instead.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "commit/reveal ancestry anchor read failed", e);
         }
         if (anchor == null || boundaryHash.equals(anchor.getHash())) {
             return null; // genesis / no pre-boundary ancestry: chain fallback
@@ -544,8 +550,12 @@ public class RandaoService {
         Map<String, AttestationData> included;
         try {
             included = CasperService.includedAttestationsFrom(anchor.getHash(), store, slotsPerEpoch);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return null;
+            // VAL-N15: an incomplete inclusion walk changes the seed. Defer.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "commit/reveal inclusion walk failed", e);
         }
         if (included == null || included.isEmpty()) {
             return null;
@@ -688,7 +698,11 @@ public class RandaoService {
             // bound must use the block's reward chainlength, not its slot epoch.
             long cursorChainlength = rewardChainlength(cursor, store);
             if (cursorChainlength < 0) {
-                return false;
+                // VAL-N15: an unreadable position is missing chain state; treating
+                // it as "incomplete" changed the seed on this node only.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "commit/reveal ancestry position is not derivable for "
+                                + cursor.getHashAsString());
             }
             if (cursorChainlength / slotsPerEpoch < boundaryEpoch - 1) {
                 return true;
@@ -699,8 +713,11 @@ public class RandaoService {
             }
             try {
                 cursor = store.get(prev);
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
             } catch (Exception e) {
-                return false;
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "commit/reveal ancestry walk failed at " + prev, e);
             }
         }
         return false;

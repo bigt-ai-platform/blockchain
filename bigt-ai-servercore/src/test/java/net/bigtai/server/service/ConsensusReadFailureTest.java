@@ -9,6 +9,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -192,6 +193,61 @@ class ConsensusReadFailureTest {
      * leaked amount on that node only.
      */
     @Test
+    void finalityOnAncestryDefersWhenTheBeaconWalkIsUnreadable() {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block beacon = beacon(genesis, genesis.getHash(), 640L);
+        Map<Sha256Hash, Block> blocks = new HashMap<>();
+        blocks.put(beacon.getHash(), beacon);
+        Store store = new Store(blocks);
+        store.failOn.add(beacon.getHash());
+
+        assertThrows(TransientCheckException.class,
+                () -> CasperService.finalityOnAncestry(beacon, store.proxy(), 32L, 5L),
+                "LK-N6: a failed finality walk must abort the leak batch, not freeze partial weights");
+    }
+
+    @Test
+    void currentChainEpochDefersOnATipReadFailure() {
+        Store store = new Store(new HashMap<>());
+        store.failTip = true;
+        assertThrows(TransientCheckException.class,
+                () -> SlotService.currentChainEpoch(store.proxy(), 32L),
+                "STK-N18: a failed tip read is not epoch 0");
+    }
+
+    @Test
+    void depositActivationDefersWhenTheParentPositionIsUnreadable() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block stake = beacon(genesis, genesis.getHash(), 64L);
+        stake.setBlockType(BlockType.BLOCKTYPE_STAKE);
+        Store store = new Store(new HashMap<>()); // parent is not stored
+        StakeService stakeService = new StakeService();
+        set(stakeService, "networkParameters", params);
+
+        Method m = StakeService.class.getDeclaredMethod("depositActivationEpoch", Block.class,
+                BlockStoreInterface.class);
+        m.setAccessible(true);
+        InvocationTargetException thrown = assertThrows(InvocationTargetException.class,
+                () -> m.invoke(stakeService, stake, store.proxy()));
+        assertTrue(thrown.getCause() instanceof TransientCheckException,
+                "STK-N18: a missing parent must defer, not use this node's tip");
+    }
+
+    @Test
+    void transitionEnumerationDefersOnAStoreFailure() {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block beacon = beacon(genesis, genesis.getHash(), 64L);
+        Store store = new Store(new HashMap<>());
+        store.failKeyEnumeration = true;
+        net.bigtai.server.core.BlockWrap wrap = new net.bigtai.server.core.BlockWrap(beacon, null, params);
+
+        assertThrows(TransientCheckException.class,
+                () -> PosTransitionService.applyUnconfirmed(new StakeService(), null, List.of(wrap),
+                        32L, store.proxy()),
+                "STK-N21/FC-N14: a failed enumeration must abort the unwind");
+    }
+
+    @Test
     void canonicalLeakBoundaryDefersWhenTheCanonicalBlockIsUnreadable() {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block canonical = beacon(genesis, genesis.getHash(), 64L);
@@ -279,6 +335,7 @@ class ConsensusReadFailureTest {
         private boolean failKeyEnumeration;
         private boolean failBasisSave;
         private boolean failActiveSet;
+        private boolean failTip;
 
         Store(Map<Sha256Hash, Block> blocks) {
             this.blocks = blocks;
@@ -306,6 +363,9 @@ class ConsensusReadFailureTest {
                     return b == null ? -1L : b.getHeight();
                 }
                 case "getMaxConfirmedReward":
+                    if (failTip) {
+                        throw new BlockStoreException("injected tip read failure");
+                    }
                     return tip;
                 case "getBlockEvaluationsByhashs":
                     if (failEvaluation) {

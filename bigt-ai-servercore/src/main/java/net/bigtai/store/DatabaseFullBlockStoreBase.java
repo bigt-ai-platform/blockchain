@@ -365,6 +365,18 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	protected final String UPDATE_OUTPUTS_SPENDPENDING_SQL = getUpdate()
 			+ " outputs SET spendpending = ?, spendpendingtime=? WHERE hash = ? AND outputindex= ? AND blockhash = ?";
 
+	// VAL-N12: durable spend index. Earliest confirmation wins, so a later
+	// re-confirmation can never move the position.
+	protected static final String INSERT_SPEND_INDEX_SQL = "INSERT INTO spend_index "
+			+ "(hash, outputindex, blockhash, spenderblockhash, confirmedchainlength) VALUES (?, ?, ?, ?, ?) "
+			+ "ON CONFLICT (hash, outputindex, blockhash) DO NOTHING";
+
+	protected static final String SELECT_SPEND_INDEX_SQL = "SELECT spenderblockhash, confirmedchainlength "
+			+ "FROM spend_index WHERE hash = ? AND outputindex = ? AND blockhash = ?";
+
+	protected static final String DELETE_SPEND_INDEX_SQL = "DELETE FROM spend_index "
+			+ "WHERE hash = ? AND outputindex = ? AND blockhash = ? AND spenderblockhash = ?";
+
 	protected final String UPDATE_BLOCKEVALUATION_CHAINLENGTH_SQL = getUpdate()
 			+ " blocks SET chainlength = ?, chainlengthlastupdate= ?  WHERE hash = ?";
 
@@ -372,7 +384,10 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			+ " blocks SET confirmed = ? WHERE hash = ?";
 
 	protected final String UPDATE_BLOCKEVALUATION_CONFIRMED_CHAINLENGTH_SQL = getUpdate()
-			+ " blocks SET confirmed = ?, chainlength = ?, chainlengthlastupdate = ? WHERE hash = ?";
+			+ " blocks SET confirmed = true,"
+			+ " chainlength = CASE WHEN confirmed AND chainlength >= 0 THEN LEAST(chainlength, ?) ELSE ? END,"
+			+ " chainlengthlastupdate = CASE WHEN confirmed AND chainlength >= 0 THEN chainlengthlastupdate ELSE ? END"
+			+ " WHERE hash = ?";
 
 	protected final String UPDATE_BLOCKEVALUATION_SOLID_SQL = getUpdate() + " blocks SET solid = ? WHERE hash = ?";
 	protected final String RESET_CHAINLENGTH_SOLID_SQL = getUpdate() + " blocks SET solid = 0 WHERE chainlength = ?";
@@ -667,6 +682,10 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		sqlStatements.add(DROP_ACCOUNT_TABLE);
 		sqlStatements.add("DROP TABLE IF EXISTS anchor");
 		sqlStatements.add("DROP TABLE IF EXISTS vault");
+		// VAL-N12: the durable spend index is chain state, not a cache; a store
+		// reset must drop it or a later test/replay reuses an outpoint the old
+		// chain already spent.
+		sqlStatements.add("DROP TABLE IF EXISTS spend_index");
 		return sqlStatements;
 	}
 
@@ -2346,8 +2365,13 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		try (PreparedStatement s = getConnection().prepareStatement(UPDATE_BLOCKEVALUATION_CONFIRMED_CHAINLENGTH_SQL)) {
 			long now = System.currentTimeMillis();
 			for (int i = 0; i < blockHashes.size(); i++) {
-				s.setBoolean(1, true);
-				s.setLong(2, chainlengths.get(i));
+				long chainlength = chainlengths.get(i);
+				// VAL-N13: a re-confirmation must keep the EARLIEST position. The
+				// old unconditional overwrite let a later epoch-start beacon move a
+				// mid-epoch-confirmed block into its own chainlength interval, so
+				// unwinding that beacon unconfirmed the block on this node only.
+				s.setLong(1, chainlength);
+				s.setLong(2, chainlength);
 				s.setLong(3, now);
 				s.setBytes(4, blockHashes.get(i).getBytes());
 				s.addBatch();
@@ -2501,6 +2525,78 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			for (Sha256Hash h : blockHashes) {
 				s.setBoolean(1, b);
 				s.setBytes(2, h.getBytes());
+				s.addBatch();
+			}
+			s.executeBatch();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void saveSpendIndexBatch(List<SpendIndexRow> rows) throws BlockStoreException {
+		if (rows == null || rows.isEmpty()) {
+			return;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(INSERT_SPEND_INDEX_SQL)) {
+			for (SpendIndexRow r : rows) {
+				if (r == null || r.sourceBlockHash() == null || r.sourceTxHash() == null
+						|| r.spenderBlockHash() == null) {
+					continue;
+				}
+				s.setBytes(1, r.sourceTxHash().getBytes());
+				s.setLong(2, r.index());
+				s.setBytes(3, r.sourceBlockHash().getBytes());
+				s.setBytes(4, r.spenderBlockHash().getBytes());
+				s.setLong(5, r.confirmedChainlength());
+				s.addBatch();
+			}
+			s.executeBatch();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public SpendIndexEntry getSpendIndex(Sha256Hash sourceBlockHash, Sha256Hash sourceTxHash, long index)
+			throws BlockStoreException {
+		if (sourceBlockHash == null || sourceTxHash == null) {
+			return null;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(SELECT_SPEND_INDEX_SQL)) {
+			s.setBytes(1, sourceTxHash.getBytes());
+			s.setLong(2, index);
+			s.setBytes(3, sourceBlockHash.getBytes());
+			try (ResultSet rs = s.executeQuery()) {
+				if (!rs.next()) {
+					return null;
+				}
+				byte[] spender = rs.getBytes("spenderblockhash");
+				if (spender == null) {
+					return null;
+				}
+				return new SpendIndexEntry(Sha256Hash.wrap(spender), rs.getLong("confirmedchainlength"));
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void deleteSpendIndexBatch(List<SpendIndexRow> rows) throws BlockStoreException {
+		if (rows == null || rows.isEmpty()) {
+			return;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(DELETE_SPEND_INDEX_SQL)) {
+			for (SpendIndexRow r : rows) {
+				if (r == null || r.sourceBlockHash() == null || r.sourceTxHash() == null
+						|| r.spenderBlockHash() == null) {
+					continue;
+				}
+				s.setBytes(1, r.sourceTxHash().getBytes());
+				s.setLong(2, r.index());
+				s.setBytes(3, r.sourceBlockHash().getBytes());
+				s.setBytes(4, r.spenderBlockHash().getBytes());
 				s.addBatch();
 			}
 			s.executeBatch();

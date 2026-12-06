@@ -131,7 +131,11 @@ public class BlockPruneService {
         // makes the epoch permanently "incomplete" on this node only.
         long pendingLeakBoundary = oldestPendingLeakChainlength(store);
         if (pendingLeakBoundary >= 0) {
-            target = Math.min(target, pendingLeakBoundary);
+            // FC-N15/LK-N8: keep the FINALITY_WALK_STEPS ancestry below the
+            // pending boundary too. Stopping AT the boundary still pruned the
+            // blocks the leak/finality walk descends through, so a fullpruned
+            // node deferred forever while full nodes applied the leak.
+            target = Math.min(target, pendingLeakBoundary - FINALITY_WALK_STEPS);
         }
         long from = prunedChainLength(store);
         if (finalizedChainLength <= 0 || target <= from) {
@@ -169,9 +173,14 @@ public class BlockPruneService {
             return oldest == Long.MAX_VALUE ? -1L : oldest;
         } catch (UnsupportedOperationException notSupported) {
             return -1L;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("pending leak boundary read failed: {}", e.getMessage());
-            return -1L;
+            // FC-N15/LK-N8 (2026-12-13 review): ignoring a pending leak boundary
+            // because its read failed pruned bytes the leak walk still needs.
+            // Skip the pass (the caller logs and retries) instead.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "pending leak boundary read failed", e);
         }
     }
 

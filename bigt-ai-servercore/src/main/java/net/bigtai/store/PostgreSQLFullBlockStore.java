@@ -336,6 +336,26 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             "CREATE INDEX IF NOT EXISTS stake_bonds_pubkey_idx ON stake_bonds (pubkey)";
 
     /**
+     * VAL-N12: durable spend index. The outpoint is the primary key; a spend is
+     * recorded once (earliest confirmation wins) and removed only by the
+     * matching unconfirm or by the same below-finality prune that drops the
+     * spent output. It exists so a deep spend stays visible after the spender's
+     * bytes are blanked by {@code fullpruned} and after the 40-beacon reward
+     * window has moved on.
+     */
+    private static final String CREATE_SPEND_INDEX_TABLE = "CREATE TABLE IF NOT EXISTS spend_index (\n"
+            + "    hash BYTEA NOT NULL,\n"
+            + "    outputindex bigint NOT NULL,\n"
+            + "    blockhash BYTEA NOT NULL,\n"
+            + "    spenderblockhash BYTEA NOT NULL,\n"
+            + "    confirmedchainlength bigint NOT NULL,\n"
+            + "    PRIMARY KEY (hash, outputindex, blockhash)\n"
+            + ")";
+
+    private static final String CREATE_SPEND_INDEX_SPENDER_INDEX =
+            "CREATE INDEX IF NOT EXISTS spend_index_spender_idx ON spend_index (spenderblockhash)";
+
+    /**
      * C2 (latest review): every branch that burned one bond. The single
      * {@code stake_bonds.burned_by} column can only hold the newest writer, so
      * a burn on a competing branch would otherwise be lost.
@@ -537,6 +557,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add(CREATE_STAKE_BONDS_TABLE);
         sqlStatements.add(CREATE_STAKE_BONDS_PUBKEY_INDEX);
         sqlStatements.add(CREATE_STAKE_BOND_BURNS_TABLE);
+        sqlStatements.add(CREATE_SPEND_INDEX_TABLE);
+        sqlStatements.add(CREATE_SPEND_INDEX_SPENDER_INDEX);
         sqlStatements.add(CREATE_ATTESTATION_VOTES_TABLE);
         sqlStatements.add(CREATE_POS_STATE_TABLE);
         sqlStatements.add(CREATE_BATCHBLOCK_TABLE);
@@ -612,8 +634,19 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         // C2: the burning block identifies the branch the burn belongs to.
         ensureColumn("stake_bonds", "burned_by", "bytea");
         ensureStakeBondBurnsTable();
+        // VAL-N12: additive spend index (see ensureStakeBondsTable for the
+        // existing-database reasoning).
+        ensureSpendIndexTable();
 
      }
+
+    /** VAL-N12: create the durable {@code spend_index} table on an existing database. */
+    protected void ensureSpendIndexTable() throws BlockStoreException, SQLException {
+        List<String> sqlStatements = new ArrayList<String>();
+        sqlStatements.add(CREATE_SPEND_INDEX_TABLE);
+        sqlStatements.add(CREATE_SPEND_INDEX_SPENDER_INDEX);
+        updateTables(sqlStatements);
+    }
 
     /** C2: additive burn history table (one row per burning branch). */
     protected void ensureStakeBondBurnsTable() throws BlockStoreException, SQLException {

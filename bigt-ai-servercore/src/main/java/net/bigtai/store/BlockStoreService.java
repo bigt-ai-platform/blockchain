@@ -1506,6 +1506,21 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		if (isRetryableStoreFailure(failure)) {
 			return ConnectFailureDisposition.DEFER;
 		}
+		// FC-N13 (2026-12-13 review): a plain RuntimeException is an unexpected
+		// read/programming failure, not a verdict on the block. Archiving it
+		// deleted the only queue copy and left a stored beacon without its reward
+		// row forever. Keep it queued; a genuine VerificationException remains
+		// the verdict that may be archived.
+		Throwable verdictProbe = failure;
+		for (int depth = 0; verdictProbe != null && depth < 8; depth++) {
+			if (verdictProbe instanceof net.bigtai.exception.VerificationException) {
+				return ConnectFailureDisposition.ARCHIVE;
+			}
+			verdictProbe = verdictProbe.getCause();
+		}
+		if (failure instanceof RuntimeException) {
+			return ConnectFailureDisposition.DEFER;
+		}
 		return ConnectFailureDisposition.ARCHIVE;
 	}
 
@@ -2186,6 +2201,15 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// refused.
 				boolean anchorKnown = finalized != null
 						&& store.get(finalized.getBlockHash()) != null;
+				if (finalized != null && !anchorKnown) {
+					// FC-N12 (2026-12-13 review): the pinned finalized checkpoint
+					// belongs to this chain but its block is not stored yet. Treating
+					// it as "no anchor" let this node adopt a conflicting branch it
+					// could never leave. Defer until the checkpoint is available.
+					throw new net.bigtai.server.data.TransientCheckException(
+							"pinned finalized checkpoint is not stored yet: "
+									+ finalized.getBlockHash());
+				}
 				// Walk from the new block's prevRewardHash: the tip itself is not
 				// yet connected (store.put happens in connect below), so starting
 				// at block.getHash() would resolve nothing and refuse every reorg.
@@ -2628,6 +2652,13 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				net.bigtai.server.service.CasperService.Checkpoint finalized = casper
 						.getLastFinalizedCheckpoint(store);
 				boolean anchorKnown = finalized != null && store.get(finalized.getBlockHash()) != null;
+				if (finalized != null && !anchorKnown) {
+					// FC-N12: same rule as the connect path — a pinned checkpoint
+					// whose block is not stored yet is a deferral, not "no anchor".
+					log.debug("reconcile defer {}: pinned finalized checkpoint {} is not stored",
+							candidate, finalized.getBlockHash());
+					continue;
+				}
 				if (anchorKnown && !casper.descendsFrom(candidate, finalized.getBlockHash(), store)) {
 					log.debug("reconcile refuse {}: does not descend from finalized epoch {}",
 							candidate, finalized.getEpoch());
@@ -3363,7 +3394,14 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					if (ri == null || ri.getBlocks() == null) {
 						continue;
 					}
-					long epoch = ri.getChainlength() / networkParameters.getSlotsPerEpoch();
+					// STK-N15 (2026-12-13 review): the slash/exit takes effect at
+					// the CONFIRMING BEACON'S PARENT position, not the container's
+					// submitter-chosen parent and not the beacon itself.
+					long confirmationPosition = ri.getChainlength() > 0 ? ri.getChainlength() - 1 : -1L;
+					if (confirmationPosition < 0 || networkParameters.getSlotsPerEpoch() <= 0) {
+						continue;
+					}
+					long epoch = confirmationPosition / networkParameters.getSlotsPerEpoch();
 					for (Sha256Hash referenced : ri.getBlocks()) {
 						Block refBlock = blockStore.get(referenced);
 						if (refBlock == null) {
@@ -3372,9 +3410,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						try {
 							if (refBlock.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
 								stakeService.applySlashingConfirmed(refBlock, epoch, blockStore,
-										beacon.getHash(), ri.getChainlength());
+										beacon.getHash(), confirmationPosition);
 							} else if (refBlock.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
-								stakeService.applyExitConfirmed(refBlock, epoch, blockStore);
+								stakeService.applyExitConfirmed(refBlock, epoch, beacon, confirmationPosition,
+										blockStore);
 							}
 						} catch (Exception e) {
 							log.warn("Skipping withdrawable at confirmation for block {}: {}",
@@ -3635,7 +3674,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
 						.parseChecked(beacon.getTransactions().get(0).getData());
 				if (ri != null && ri.getBlocks() != null && ri.getBlocks().contains(target)) {
-					return ri.getChainlength() / networkParameters.getSlotsPerEpoch();
+					// STK-N15: the effective position is the confirming beacon's
+					// PARENT, so the recomputed withdrawable epoch is derived the
+					// same way as the confirm-time write.
+					long position = ri.getChainlength() > 0 ? ri.getChainlength() - 1 : 0L;
+					return position / networkParameters.getSlotsPerEpoch();
 				}
 				cursor = ri != null ? ri.getPrevRewardHash() : null;
 			}

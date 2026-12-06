@@ -261,7 +261,11 @@ public class BlockSaveService {
 		if (block.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE) {
 			blockgraph.addNonChain(block, false, store, true, true);
 		} else {
-			blockgraph.addNonChain(block, true, store, true, true);
+			// VAL-N14 (2026-12-13 review): this is the client-submitted token
+			// creation path. Batch mode skipped the UTXO, value-conservation and
+			// script checks, so a validator could store/propose a beacon its peers
+			// reject. Run the full per-transaction check.
+			blockgraph.addNonChain(block, true, store, true, false);
 		}
 		promoteValidatedBlock(block, store);
 		// Mark the spent UTXOs as spend-pending so a wallet does not reuse a

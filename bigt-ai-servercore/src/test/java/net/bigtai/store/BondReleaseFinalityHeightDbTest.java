@@ -27,18 +27,11 @@ import net.bigtai.server.service.StakeService;
  * H2 (2026-12-01 review): bond release must be a chain fact evaluated at the
  * SPENDING block's height, not "is the row still in this node's table".
  *
- * <p>Two nodes confirming the same chain can sit at different tips: one has
- * already run the release tranche and deleted the stake row, the other has not.
- * The old guard read that table, so the same spend below the release height was
- * accepted on the released node and refused on the lagging one. The verdict now
- * comes from the chain-derived release epoch and the spending position:
- *
- * <ul>
- * <li>a release that is valid at the spending height but not yet at the tip is
- * accepted (the row is still present);</li>
- * <li>a release that is valid at the tip but not at the spending height is
- * refused (the row is already gone).</li>
- * </ul>
+ * <p>STK-N20 (2026-12-13 review): the chain fact is the RECORDED RELEASE
+ * TRANCHE, not the nominal withdrawable epoch. A churn-deferred withdrawal is
+ * released in a later tranche; recording the nominal epoch made the bond
+ * spendable before the release queue reached it. The marker is written before
+ * the row delete, so it survives on every node that processed that tranche.
  *
  * <p>Runs against a scratch database and is skipped when PostgreSQL is not
  * reachable (same convention as {@link StakeBondStoreDbTest}).
@@ -89,52 +82,50 @@ public class BondReleaseFinalityHeightDbTest {
     }
 
     @Test
-    public void theReleaseVerdictFollowsTheSpendingHeightNotTheLocalTip() throws Exception {
+    public void theReleaseVerdictFollowsTheRecordedTrancheNotTheNominalEpoch() throws Exception {
         byte[] pubkey = new byte[33];
         pubkey[0] = 7;
         Sha256Hash depositBlock = Sha256Hash.of(new byte[] { 1, 2, 3 });
         Sha256Hash depositTx = Sha256Hash.of(new byte[] { 4, 5, 6 });
         BigInteger amount = StakeService.MIN_STAKE;
-        long releaseEpoch = 5;
+        long nominalWithdrawableEpoch = 5;
         long slotsPerEpoch = params.getSlotsPerEpoch();
 
         StakeRecord record = new StakeRecord(pubkey, amount, new byte[] { 9 });
         record.setBlockHash(depositBlock);
         record.setTxHash(depositTx);
         record.setActivatedEpoch(0);
-        record.setWithdrawableEpoch(releaseEpoch);
+        record.setWithdrawableEpoch(nominalWithdrawableEpoch);
         store.saveStakeDeposit(record);
         store.saveStakeBond(new StakeBond(depositBlock, depositTx, 0, pubkey, amount, 0));
 
-        // The node's tip is still BEHIND the release: the deterministic tranche
-        // has not deleted the row yet.
-        assertEquals(releaseEpoch,
-                StakeService.bondReleaseEpoch(depositBlock, depositTx, 0, store),
-                "the release epoch is the chain-derived withdrawable epoch");
+        // STK-N20: the nominal withdrawable epoch is NOT a release. Until the
+        // tranche is recorded the bond stays guarded, even at/after epoch 5.
+        assertEquals(-1L, StakeService.bondReleaseEpoch(depositBlock, depositTx, 0, store),
+                "an unrecorded release is not a release");
         assertTrue(StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
-                slotsPerEpoch, releaseEpoch - 1),
-                "below the release height the bond is still guarded");
-        assertFalse(StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
-                slotsPerEpoch, releaseEpoch),
-                "at its own release height the chain verdict is releasable, even though this "
-                        + "node's tip has not run the release yet");
+                slotsPerEpoch, nominalWithdrawableEpoch - 1),
+                "below the nominal epoch the bond is guarded");
+        assertTrue(StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
+                slotsPerEpoch, nominalWithdrawableEpoch),
+                "at the nominal epoch the tranche has not been recorded, so the bond is still guarded");
 
-        // The node's tip now passes the release; the deterministic tranche
-        // deletes the stake row and its bond rows.
-        new StakeService().processWithdrawals(releaseEpoch + 1, store);
+        // The release queue processes epoch 6 (a deferred tranche), so the bond
+        // is released in TRANCHE 6, not at its nominal epoch 5.
+        new StakeService().processWithdrawals(nominalWithdrawableEpoch + 1, store);
         assertNull(store.getStakeDeposit(pubkey), "precondition: the released row is gone");
+        assertEquals(nominalWithdrawableEpoch + 1,
+                StakeService.bondReleaseEpoch(depositBlock, depositTx, 0, store),
+                "the marker names the recorded tranche, not the nominal withdrawable epoch");
 
-        // The SAME spend at a height BELOW the release must still be refused:
-        // the local table has already forgotten the bond, but the chain says it
-        // was not releasable there.
         assertTrue(StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
-                slotsPerEpoch, releaseEpoch - 1),
-                "a release reached at the tip must not make a spend below its height valid");
+                slotsPerEpoch, nominalWithdrawableEpoch),
+                "a deferred tranche must not make a spend at the nominal epoch valid");
         assertFalse(StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
-                slotsPerEpoch, releaseEpoch),
-                "at or after the release height the spend is valid on every node");
+                slotsPerEpoch, nominalWithdrawableEpoch + 1),
+                "at the recorded tranche the spend is valid on every node");
         assertFalse(StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
-                slotsPerEpoch, releaseEpoch + 1));
+                slotsPerEpoch, nominalWithdrawableEpoch + 2));
     }
 
     private static Connection openOrSkip(String base) throws SQLException {

@@ -135,12 +135,13 @@ public class SlashConfirmingPositionTwoStoreDbTest {
             slashing[i] = slashingBlock(store, genesis, validator, reporter);
             // Save half: confiscate + mark, mint deferred.
             stakeService.applySlashingBlockDeferred(slashing[i], store);
-            // The confirming beacon references the container at the real
-            // confirmation position.
+            // STK-N15: the confirming beacon is at CONFIRMING_CHAINLENGTH; the
+            // slash takes effect at its PARENT position (one less).
             confirming[i] = beaconReferencing(store, head, CONFIRMING_CHAINLENGTH, slashing[i]);
+            long effectivePosition = CONFIRMING_CHAINLENGTH - 1;
             stakeService.applySlashingConfirmed(slashing[i],
-                    CONFIRMING_CHAINLENGTH / params.getSlotsPerEpoch(), store,
-                    confirming[i].getHash(), CONFIRMING_CHAINLENGTH);
+                    effectivePosition / params.getSlotsPerEpoch(), store,
+                    confirming[i].getHash(), effectivePosition);
             payload[i] = progress(store, slashing[i]);
         }
 
