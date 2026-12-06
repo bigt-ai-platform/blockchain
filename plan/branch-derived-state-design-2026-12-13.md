@@ -288,20 +288,21 @@ freeze block is not on this ancestry.
 - **6b — identity/activation/slash/exit:** switch the reader and the
   slash/exit predicates to the fold; canonical transition ordering.
 
-  **Status: blocked on the pruning/snapshot decision.** `fullpruned` blanks
-  BEACON bodies (`BlockPruneService` / `pruneBlockBytes`), and the fold needs
-  those bodies to read `RewardInfo.blocks`. The existing reader survives pruning
-  by reading the durable `stakeconf` / slash / exit ledgers. A wholesale switch
-  would make a `fullpruned` node defer forever on a mature chain. 6b therefore
-  needs one of:
-  (a) a finalized-checkpoint **snapshot** that seeds the fold's confirmed set
-      and active validators, so the walk only needs the recent window;
-  (b) an archive fetch for pruned beacon bodies;
-  (c) a temporary fold-first / ledger-fallback, gated on a two-store + mesh
-      equivalence proof that the two answers are identical on a confirmed
-      branch.
+  **Status: first increment implemented (fold-first + ledger merge).**
+  `getActiveStakeDepositsOnAncestry` now enumerates the anchor branch's
+  confirmed STAKE blocks through the fold and **also** merges the durable
+  confirmation ledger (known pubkeys are skipped, so a confirmed branch never
+  double-counts). A validator with no local row is visible from the branch
+  itself; a fold-only validator's slash/exit state comes from the fold. A
+  pruned/unreadable ancestry keeps the ledger path unchanged. The local row is
+  still used for a known pubkey (its stored activation is the churn-adjusted
+  one), and the leak deltas are still local (6c).
 
-  (a) is the design's intended end state; (c) is the smallest safe increment.
+  **Remaining 6b:** replay the churn/activation schedule for fold-only
+  validators (today they use the base delay), switch the slash/exit predicates
+  for known rows to the fold, and then proceed to 6c/6d/6e. Tests:
+  `FoldFirstActiveSetDbTest` (fold-only validator visible; confirmed slash
+  excludes it), `AncestryFoldTest`.
 - **6c — leak:** extract the pure leak function; switch the reader.
 - **6d — consumers:** election, finality weight, fork-choice weight,
   correlation denominator.

@@ -183,4 +183,128 @@ public final class AncestryFold {
     public boolean isComplete() {
         return complete;
     }
+
+    /**
+     * STAKE deposits confirmed on this ancestry, keyed by pubkey. Amounts of a
+     * pubkey's top-ups are accumulated; the earliest confirmation fixes the
+     * activation and the generation identity. The caller still uses its stored
+     * row for a pubkey it already applied (that row carries the churn-adjusted
+     * activation); this map is the branch-derived source for a validator this
+     * node has no row for.
+     *
+     * @throws TransientCheckException when a confirmed STAKE body is missing or
+     *                                 undecodable (the caller falls back to the
+     *                                 durable confirmation ledger)
+     */
+    public Map<String, net.bigtai.core.StakeRecord> stakeDeposits(BlockStoreInterface store,
+            NetworkParameters params) throws BlockStoreException {
+        Map<String, net.bigtai.core.StakeRecord> out = new java.util.LinkedHashMap<>();
+        for (Map.Entry<Sha256Hash, Long> e : confirmed.entrySet()) {
+            Block block = store.get(e.getKey());
+            if (block == null) {
+                throw new TransientCheckException("confirmed block body is missing: " + e.getKey());
+            }
+            if (block.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
+                continue;
+            }
+            net.bigtai.core.StakeRecord record = StakeService.stakeRecordFromBlock(block, store, params);
+            if (record == null || record.getPubkey() == null) {
+                // A confirmed malformed STAKE is not a validator; it also has no
+                // bond output the ledger could place.
+                continue;
+            }
+            String key = net.bigtai.core.Utils.HEX.encode(record.getPubkey());
+            net.bigtai.core.StakeRecord existing = out.get(key);
+            if (existing == null) {
+                out.put(key, record);
+            } else {
+                existing.setAmount((existing.getAmount() == null ? java.math.BigInteger.ZERO : existing.getAmount())
+                        .add(record.getAmount() == null ? java.math.BigInteger.ZERO : record.getAmount()));
+            }
+        }
+        return out;
+    }
+
+    /** Pubkey -> earliest confirmed SLASHING position on this ancestry. */
+    public Map<String, Long> slashedPositions(BlockStoreInterface store) throws BlockStoreException {
+        Map<String, Long> out = new java.util.HashMap<>();
+        for (Map.Entry<Sha256Hash, Long> e : confirmed.entrySet()) {
+            Block block = store.get(e.getKey());
+            if (block == null) {
+                throw new TransientCheckException("confirmed block body is missing: " + e.getKey());
+            }
+            if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING) {
+                continue;
+            }
+            byte[] pubkey = slashingPubkey(block, e.getKey());
+            if (pubkey != null) {
+                out.merge(net.bigtai.core.Utils.HEX.encode(pubkey), e.getValue(), Math::min);
+            }
+        }
+        return out;
+    }
+
+    /** Pubkey -> earliest confirmed EXIT position on this ancestry. */
+    public Map<String, Long> exitedPositions(BlockStoreInterface store) throws BlockStoreException {
+        Map<String, Long> out = new java.util.HashMap<>();
+        for (Map.Entry<Sha256Hash, Long> e : confirmed.entrySet()) {
+            Block block = store.get(e.getKey());
+            if (block == null) {
+                throw new TransientCheckException("confirmed block body is missing: " + e.getKey());
+            }
+            if (block.getBlockType() != BlockType.BLOCKTYPE_EXIT) {
+                continue;
+            }
+            byte[] pubkey = exitPubkey(block, e.getKey());
+            if (pubkey != null) {
+                out.merge(net.bigtai.core.Utils.HEX.encode(pubkey), e.getValue(), Math::min);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The slashed validator named by a SLASHING container. Proposal equivocation
+     * derives its pubkey from the election set (not available here), so it
+     * DEFERS and the caller uses the durable ledger path; attestation evidence
+     * names the validator directly.
+     */
+    private static byte[] slashingPubkey(Block block, Sha256Hash hash) {
+        try {
+            if (block.getTransactions() == null || block.getTransactions().isEmpty()
+                    || block.getTransactions().get(0).getData() == null) {
+                return null;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = net.bigtai.utils.Json.jsonmapper()
+                    .readValue(block.getTransactions().get(0).getData(), Map.class);
+            if (Boolean.TRUE.equals(data.get("proposal"))) {
+                throw new TransientCheckException(
+                        "proposal-equivocation slashing needs the ledger path at " + hash);
+            }
+            net.bigtai.core.AttestationData att = net.bigtai.utils.Json.jsonmapper()
+                    .convertValue(data.get("attestation1"), net.bigtai.core.AttestationData.class);
+            return att != null ? att.getValidatorPubkey() : null;
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException("slashing evidence is unreadable at " + hash, e);
+        }
+    }
+
+    private static byte[] exitPubkey(Block block, Sha256Hash hash) {
+        try {
+            if (block.getTransactions() == null || block.getTransactions().isEmpty()
+                    || block.getTransactions().get(0).getData() == null) {
+                return null;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = net.bigtai.utils.Json.jsonmapper()
+                    .readValue(block.getTransactions().get(0).getData(), Map.class);
+            String hex = (String) data.get("pubkey");
+            return hex != null ? net.bigtai.core.Utils.HEX.decode(hex) : null;
+        } catch (Exception e) {
+            throw new TransientCheckException("exit payload is unreadable at " + hash, e);
+        }
+    }
 }
