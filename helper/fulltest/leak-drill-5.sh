@@ -19,6 +19,11 @@ L0_IMAGE="${L0_IMAGE:-layer0-server:review-2026-12-09}"
 export L0_IMAGE
 export RUNKAFKASTREAM=false
 LEAK_MAX_WAIT="${LEAK_MAX_WAIT:-900}"
+# A rejoining node must replay the leaked chain before it can re-finalize the
+# same checkpoint. On a busy/slow host that can take longer than 10 minutes, so
+# the convergence window is explicit: the drill fails only when the finalized
+# hashes still DIFFER at the end, not simply because replay was slow.
+CONVERGE_MAX_WAIT="${CONVERGE_MAX_WAIT:-1200}"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 log()  { echo -e "${GREEN}[OK]${NC} $1"; }
@@ -152,7 +157,7 @@ wait_up 8082 8083
 converged=0
 all_hashes=""
 all_detail=""
-for _ in $(seq 1 200); do
+for i in $(seq 1 $(( CONVERGE_MAX_WAIT / 3 ))); do
     all_hashes=""
     all_detail=""
     ok=1
@@ -163,6 +168,9 @@ for _ in $(seq 1 200); do
         if [ -z "$all_hashes" ]; then all_hashes="$fin"; else [ "$all_hashes" = "$fin" ] || { ok=0; break; }; fi
     done
     if [ "$ok" = 1 ]; then converged=1; break; fi
+    if [ $(( i % 20 )) -eq 0 ]; then
+        info "convergence wait ${i}/$(( CONVERGE_MAX_WAIT / 3 )):${all_detail}"
+    fi
     sleep 3
 done
 [ "$converged" = 1 ] || fail "all five nodes did not converge after rejoin: ${all_detail}"

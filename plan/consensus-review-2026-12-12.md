@@ -11,7 +11,8 @@ Critical rule items VAL-N4/VAL-N5 are fixed in the tree. On 2026-12-06 the user
 explicitly approved deferring every other remaining item and accepted the two
 open spec behaviours; the decisions are recorded below. VAL-N4/VAL-N5 are
 rule-class and still need one coordinated image and a fresh L0/ORDER genesis
-before deployment. No image, genesis or deployment was produced.**
+before deployment. A fresh-genesis test image and the leak/fault drills were
+run; no mainnet genesis or deployment was produced.**
 
 No unrelated working-tree change was present to preserve.
 
@@ -219,6 +220,20 @@ no consensus test appears in the failure set. The extra
 `PoSTest.testDutyProtectionAcrossRestart` skip reported in the earlier run did
 not recur; the skip count now matches clean HEAD exactly.
 
+### Fresh-genesis drill gate (2026-12-06)
+
+Image `layer0-server:review-2026-12-12`, built from this tree, fresh genesis:
+
+- **`run-tests.sh`** — 5/5 nodes healthy; the suite phase hit the same known
+  18+1 environment baseline (same six classes as clean HEAD), so the script
+  stops after the mesh stage.
+- **`leak-drill-5.sh`** — **PASS**. With 2/5 validators offline, finality
+  resumed via the leak; the 3 live nodes agreed, and all five converged on one
+  finalized hash after rejoin. The restarted nodes needed ~14 minutes to replay
+  the leaked chain, so the drill's fixed 10-minute convergence window was too
+  tight; it is now `CONVERGE_MAX_WAIT` (default 1200 s) and logs progress.
+- **`fault-drill-5.sh`** — **PASS** on the same image.
+
 ## Release gate
 
 `LK-N1`, `LK-N2`, `LK-N4`, `STK-N4`, `STK-N12`, `VAL-N2`, `FC-N3`, `FC-N4`,
@@ -240,7 +255,10 @@ Remaining before a fresh-genesis release:
 
 1. `mvn -B verify` must be green. It is currently blocked by the pre-existing
    `layer0-server` environment baseline, not by this change set; the 19 failing
-   methods match the clean-HEAD baseline.
-2. One shared image must pass the 5-node `run-tests.sh`, `leak-drill-5.sh`
-   and `fault-drill-5.sh` on a fresh L0/ORDER genesis.
-3. `VAL-N4` and `VAL-N5` are rule-class and ride that same image/genesis gate.
+   methods match the clean-HEAD baseline. The same baseline is what stops
+   `run-tests.sh` after its (green) mesh stage.
+2. `VAL-N4`/`VAL-N5` are rule-class. The fresh-genesis image and the leak/fault
+   drills passed; deployment still needs explicit release approval.
+3. The wider `leak-drill-5.sh` convergence window (`CONVERGE_MAX_WAIT`, default
+   20 minutes) is part of the harness so a slow rejoin is a wait, not a
+   false split; a real hash divergence still fails.
