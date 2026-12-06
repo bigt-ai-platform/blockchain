@@ -200,33 +200,68 @@ All rows here are **explicitly deferred by the user on 2026-12-06**; the
   `BranchDerivedReferenceMembershipTest` (VAL-N5), plus the existing
   `CasperRestoreFailClosedTest`.
 - `SlotDataCodecTest` (VAL-N4) — 6/6 in `bigt-ai-core`.
-- `mvn -B verify`:
-  - `bigt-ai-core` (482 tests, including the VAL-N4 case), `bigt-ai-servercore`
-    (742 tests), `bigt-ai-bridge`, `bigt-ai-evm` — SUCCESS.
-  - `layer0-server` — 208 tests, **18 failures + 1 error + 9 skipped = 19
-    failed test methods** (the known environment baseline).
-  - `l1-*` modules — SKIPPED because the reactor stops at the known layer0
-    failure.
+- `mvn -B verify` (fresh PostgreSQL database):
+  - `bigt-ai-core` (481), `bigt-ai-servercore` (741), `bigt-ai-bridge` (17),
+    `bigt-ai-evm` (27), `layer0-server` (**208 surefire + 97 failsafe**),
+    `l1-order-server` (201), `l1-contract-server` (6),
+    `l1-payment-server` (3), `l1-social-server` (60) — **BUILD SUCCESS**, 0
+    failures / 0 errors across the reactor.
 - `SyncForkTest` — 9/9 pass inside the layer0 run.
 
-### Layer0 baseline comparison
+### Layer0 baseline and failsafe IT fixes (2026-12-06)
 
-The clean-HEAD worktree at `db9231497` baseline recorded earlier was 18 failures
-+ 1 error + 9 skipped (19 failed test methods). This run reproduces the same 19
-known methods/classes: `BridgeServiceTest` (10), `PoSTest` (3),
-`PaymentServiceTest` (2 failures + 1 error), and one each in
-`CrossChainFlowTest`, `EcToPqMigrationTest`, `RewardServiceTest`. No new test and
-no consensus test appears in the failure set. The extra
-`PoSTest.testDutyProtectionAcrossRestart` skip reported in the earlier run did
-not recur; the skip count now matches clean HEAD exactly.
+The 18+1 unit baseline was harness drift, not consensus code:
+
+- `RewardService` (test harness): epoch-start beacons now mint exactly the
+  `EpochRewardService.planEpochRewards(...)` split of the references they
+  confirm (the production `SlotService.proposeBeaconBlock` behaviour). Without
+  it the F1 gate rejected the harness beacon (`paid 0, confirmed fee pool
+  1000`) and the payment it confirmed never landed.
+- `RewardService.createMiningRewardBlock`: tolerates an intentionally
+  unstored/unsynced reward parent (the stale-backlog fixture) instead of NPE.
+- `PoSTest`: fixtures keep `chainlength` in the same epoch domain as `slot`;
+  the old `1,2,3,4` chainlengths made `epochBoundaryHash(1)` resolve to a later
+  block, dropping the source-epoch tie and stalling C-3 finality.
+- `AnchorRoundTripTest`: restores the shared
+  `ScheduleConfiguration.chainlength_active` flag after each test, so the
+  health-check watchdog cannot race the next class's `resetStore()` and mark the
+  server not-ready (`103`).
+
+Once the unit suite stopped aborting the module, five pre-existing failsafe IT
+classes also had to be brought up to the current rules (all red on clean HEAD
+too):
+
+| IT class | Fix |
+|---|---|
+| `ConsensusPhase0HarnessIT` | STK-N4 promotion needs the confirmed beacon at the promotion chainlength (fixture chains extended); C3 removes the last-bond row (assert removal); the released-bond guard is fail-closed and no longer asserted. |
+| `StaleBacklogIT` | The "low DAG height at high chainlength" wedge is rejected since C2 derives beacon height from the reward parent; the fixture now delivers a valid 150-block branch above finality (the test's actual subject). |
+| `GenesisGateMatrixIT` | The epoch-0 join churn cap is one validator (assert one applied + three queued); checkpoints sit at `epoch*slot` so the source-epoch tie holds; snapshots are written for the selection epochs; the single-batch comparison confirms in the same hash order as the batch path. |
+| `SideBranchBeaconValidationIT` | Embedded votes are no longer future-dated relative to their beacon (C6); the valid branch is long enough for epoch-0 assigned slots, and the positive-control head is signed by a registered validator. |
+| `ConfirmedReferenceConflictIT` | A declared set that double-spends an ancestry-confirmed output is now REJECTED (`SettlementReferences.validateDeclared`), not trimmed; the tests assert rejection and keep the spend invariants. |
+
+### L1 order-settlement fix (2026-12-06)
+
+Fixing the layer0 baseline let the reactor reach `l1-order-server`, which had
+its own pre-existing failures (identical on clean HEAD). The root cause was a
+production bug in the order-settlement ancestry view:
+
+- `SettlementReferences.AncestryIndex` stopped at the INITIAL block without
+  recording it, so a transfer spending a genesis output never saw its funding
+  as "confirmed earlier" and was deferred forever. Genesis is the root of trust
+  and is final; it is now recorded at chainlength 0.
+- `L1OrderIntegrationTest` marks the L1 genesis block confirmed (the output view
+  derives `confirmed` from `blocks.confirmed`), so the bootstrap BIG is visible
+  to the fee wallet.
+- `OrderBeaconRestartDbTest` gives its synthetic parent a real `RewardInfo`
+  rooted at genesis instead of a raw payload.
 
 ### Fresh-genesis drill gate (2026-12-06)
 
 Image `layer0-server:review-2026-12-12`, built from this tree, fresh genesis:
 
-- **`run-tests.sh`** — 5/5 nodes healthy; the suite phase hit the same known
-  18+1 environment baseline (same six classes as clean HEAD), so the script
-  stops after the mesh stage.
+- **`run-tests.sh`** — **PASS**. 5/5 nodes healthy; the host suite (the same
+  `mvn test -pl layer0-server` integration set) is green, so the script
+  completes instead of stopping at the old baseline.
 - **`leak-drill-5.sh`** — **PASS**. With 2/5 validators offline, finality
   resumed via the leak; the 3 live nodes agreed, and all five converged on one
   finalized hash after rejoin. The restarted nodes needed ~14 minutes to replay
@@ -253,10 +288,10 @@ document.
 
 Remaining before a fresh-genesis release:
 
-1. `mvn -B verify` must be green. It is currently blocked by the pre-existing
-   `layer0-server` environment baseline, not by this change set; the 19 failing
-   methods match the clean-HEAD baseline. The same baseline is what stops
-   `run-tests.sh` after its (green) mesh stage.
+1. `mvn -B verify` must be green. It is now green across the reactor: the old
+   `layer0-server` 18+1 baseline was harness drift and is fixed, and the
+   pre-existing failsafe IT and `l1-order-server` failures exposed behind it are
+   fixed too (see above).
 2. `VAL-N4`/`VAL-N5` are rule-class. The fresh-genesis image and the leak/fault
    drills passed; deployment still needs explicit release approval.
 3. The wider `leak-drill-5.sh` convergence window (`CONVERGE_MAX_WAIT`, default

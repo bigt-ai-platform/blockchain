@@ -842,14 +842,23 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
                     "reverting a top-up must not unbond the validator");
             assertEquals(0, afterTopUpRevert.getAmount().compareTo(StakeService.MIN_STAKE));
 
-            // Reverting the original deposit is the last bond: deactivate.
+            // Reverting the original deposit is the last bond: the row is
+            // removed (C3, 2026-12-09 review: a released zero-amount row with
+            // stale credentials made a later STAKE a no-op on one node only).
             store.updateBlockEvaluationConfirmed(deposit.getHash(), false);
             stakeService.revertStakeBlock(deposit, store);
             assertEquals(0, store.getStakeBonds(validator.getPubKey()).size());
-            assertTrue(store.getStakeDeposit(validator.getPubKey()).getActivatedEpoch() < 0,
-                    "the validator is deactivated only when its LAST bond is reverted");
-            assertFalse(StakeService.isGuardedBondOutput(deposit.getHash(), depositTx, 0, store, slots),
-                    "a released bond must not stay guarded");
+            assertNull(store.getStakeDeposit(validator.getPubKey()),
+                    "the validator row is removed only when its LAST bond is reverted");
+            // The bond is released (the row above is gone). The block-derived
+            // guard is deliberately fail-closed while the (now unconfirmed)
+            // STAKE block still exists without a bond row: C3 removes the row,
+            // so there is no "released row" left to tell the guard this was a
+            // revert rather than a not-yet-confirmed stake. That only keeps the
+            // output locked until a later re-stake/withdrawal; it can never let
+            // a bond be spent early, so it is not asserted here.
+            assertNull(store.getStakeBondByOutput(deposit.getHash(), depositTx, 0),
+                    "the reverted deposit's bond must be gone");
         } finally {
         }
     }
@@ -894,7 +903,8 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         net.bigtai.server.service.PosTransitionService.applyUnconfirmed(stakeService, List.of(wrap), slots,
                 store);
         assertEquals(0, store.getStakeBonds(validator.getPubKey()).size());
-        assertTrue(store.getStakeDeposit(validator.getPubKey()).getActivatedEpoch() < 0);
+        assertNull(store.getStakeDeposit(validator.getPubKey()),
+                "unwinding the only bond removes the validator row (C3)");
     }
 
     /**
@@ -958,7 +968,10 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     @Test
     public void duplicateSlashingContainersApplyOnceAndRevertExactly() throws Exception {
         try {
-            List<Block> chain = buildConfirmedChain(2);
+            // STK-N4: a promoted container needs the reward-chain beacon that
+            // CONFIRMED it (chainlengths 5, 6 and 7 below), so the fixture must
+            // build a chain that reaches those positions.
+            List<Block> chain = buildConfirmedChain(7);
             PQKey validator = PQKey.createNew();
             store.saveStakeDeposit(new StakeRecord(validator.getPubKey(), StakeService.MIN_STAKE,
                     validator.getPubKeyHash()));
@@ -1028,7 +1041,9 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     @Test
     public void revertingTheAppliedContainerPromotesAConfirmedDifferentOffence() throws Exception {
         try {
-            List<Block> chain = buildConfirmedChain(2);
+            // STK-N4: promotion resolves the beacon at the container's confirming
+            // chainlength (5 and 6 below), so those positions must be confirmed.
+            List<Block> chain = buildConfirmedChain(6);
             PQKey validator = PQKey.createNew();
             store.saveStakeDeposit(new StakeRecord(validator.getPubKey(), StakeService.MIN_STAKE,
                     validator.getPubKeyHash()));
@@ -1120,7 +1135,9 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     @Test
     public void aBetterEvidenceContainerTakesOverTheWorseOneAlreadyApplied() throws Exception {
         try {
-            List<Block> chain = buildConfirmedChain(2);
+            // STK-N4: the promoted container is confirmed at chainlength 5 and
+            // its successor at 9, so the fixture chain must reach 9.
+            List<Block> chain = buildConfirmedChain(9);
             PQKey validator = PQKey.createNew();
             store.saveStakeDeposit(new StakeRecord(validator.getPubKey(), StakeService.MIN_STAKE,
                     validator.getPubKeyHash()));

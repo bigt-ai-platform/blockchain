@@ -53,7 +53,7 @@ import net.bigtai.server.service.StakeService;
 public class SideBranchBeaconValidationIT extends AbstractIntegrationTest {
 
     private static final int CANONICAL_LENGTH = 8;
-    private static final int VALID_BRANCH_LENGTH = 10;
+    private static final int VALID_BRANCH_LENGTH = 24;
     private static final int INVALID_PREFIX_LENGTH = 12;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -143,7 +143,7 @@ public class SideBranchBeaconValidationIT extends AbstractIntegrationTest {
         AttestationData a = new AttestationData();
         a.setSlot(AttestationData.assignedSlot(key.getPubKey(), targetEpoch, spe));
         a.setEpoch(targetEpoch);
-        a.setSourceEpoch(targetEpoch - 1);
+        a.setSourceEpoch(Math.max(0L, targetEpoch - 1));
         a.setTargetEpoch(targetEpoch);
         a.setSourceCheckpoint(source);
         a.setTargetCheckpoint(target);
@@ -167,7 +167,11 @@ public class SideBranchBeaconValidationIT extends AbstractIntegrationTest {
         assertNotNull(sd, "template must carry SlotData");
         List<AttestationData> votes = new ArrayList<>();
         for (PQKey k : voters) {
-            votes.add(vote(k, 1, votedTarget.getPrevBlockHash(), votedTarget.getHash(),
+            // The votes must not be future-dated relative to the beacon that
+            // embeds them (C6). The branch head still sits in epoch 0 here, so
+            // target epoch 0; its assigned slots are all <= 31 and the head slot
+            // is above that once the branch is long enough.
+            votes.add(vote(k, 0, votedTarget.getPrevBlockHash(), votedTarget.getHash(),
                     votedTarget.getHash()));
         }
         sd.setAttestations(votes);
@@ -175,7 +179,11 @@ public class SideBranchBeaconValidationIT extends AbstractIntegrationTest {
         // Sign over the NEW commitment (attestations and the rebuilt block are
         // part of it).
         Block head = rebuildWithSlotData(template, sd);
-        signSlotData(head, sd, net.bigtai.server.test.RewardService.TEST_PROPOSER);
+        // Sign with a REGISTERED validator from the branch's own voter set. The
+        // harness proposer (RewardService.TEST_PROPOSER) is a genesis seed too,
+        // but the positive control below must not depend on that seed being
+        // eligible at this anchor.
+        signSlotData(head, sd, voters.get(0));
         return head;
     }
 

@@ -187,28 +187,40 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
             wraps.add(blockService.getBlockWrap(stake.getHash(), store));
         }
         PosTransitionService.applyConfirmed(stakeService, wraps, 0, spe, -1L, first, store);
-        assertEquals(REAL_STAKERS + 1, store.getAllStakeDeposits().size(),
-                "four real STAKE blocks plus the genesis seed must create five deposits");
+        // The epoch-0 join churn cap is one validator on a one-validator chain,
+        // so exactly one real STAKE applies now; the other three are recorded as
+        // pending transitions (a chain fact) and apply in later epochs. Nothing
+        // is dropped, and the seed stays.
+        assertEquals(2, store.getAllStakeDeposits().size(),
+                "one real STAKE applies at epoch 0 under the churn cap, plus the genesis seed");
+        assertEquals(REAL_STAKERS - 1,
+                store.getPosStateByServicePrefix("postx", "p_").size(),
+                "the churn-deferred STAKE blocks are queued, not dropped");
 
         // --- A real beacon chain from genesis, confirming those blocks ----
         Block tip = first;
         long chainlength = 1;
-        long slot = 1;
         // First beacon's RewardInfo references the four real STAKE blocks: this
         // is what confirms them in production and what the ancestry fallback
         // reads for the empty-snapshot election.
         tip = first;
 
-        // Extend into epoch 0 and beyond so the execution shows up on the chain.
-        for (int i = 0; i < 2 * spe; i++) {
-            tip = beacon(tip, slot++, ++chainlength, null);
+        // Extend through the last slot BEFORE epoch 1, keeping chainlength in the
+        // same epoch domain as the slot (production tracks them). The first
+        // beacon already occupies chainlength 1, so start at 2.
+        for (long s = 2; s < spe; s++) {
+            tip = beacon(tip, s, s, null);
         }
 
         // --- Finality advances through epoch 3 on confirmed beacons --------
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
         for (long epoch = base.getEpoch() + 1; epoch <= FINAL_EPOCH; epoch++) {
-            Block checkpoint = beacon(tip, epoch * spe, ++chainlength, null);
+            // The checkpoint of epoch E is the chain's boundary at chainlength
+            // E*slotsPerEpoch, so its own chain epoch equals E.
+            long checkpointChainlength = epoch * spe;
+            Block checkpoint = beacon(tip, checkpointChainlength, checkpointChainlength, null);
             tip = checkpoint;
+            chainlength = checkpointChainlength;
             // FFG validators vote from the last JUSTIFIED checkpoint (the link
             // source). Finality itself lags one link under C-3.
             CasperService.Checkpoint source = casperService.getJustifiedCheckpoint();
@@ -234,15 +246,26 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
         assertEquals(FINAL_EPOCH - 1, casperService.getLastFinalizedCheckpoint().getEpoch(),
                 "C-3: the last link finalizes FINAL_EPOCH - 1");
 
-        // --- Proposer and verifier agree on EVERY slot ----------------------
-        // No snapshot is written by the test. selectionValidators resolves the
-        // ancestry fallback (and any chain-written boundary rows) exactly as the
-        // verifier does.
+        // The live confirm path freezes the active set at each epoch boundary.
+        // These beacons were inserted directly, so write the same chain-derived
+        // snapshots here; without them H10 correctly refuses to authenticate a
+        // proposer after finality (a missing snapshot is a missing chain fact).
+        for (long e = 0; e <= FINAL_EPOCH; e++) {
+            TXReward boundaryRow = store.getRewardConfirmedAtHeight(e * spe);
+            if (boundaryRow != null && boundaryRow.getBlockHash() != null) {
+                SlotService.snapshotValidatorsForEpoch(e, boundaryRow.getBlockHash(), store, spe);
+            }
+        }
+
+        // --- Proposer and verifier agree on every checkable slot ------------
+        // A slot is only verifiable once its selection epoch (slot/SPE - 2) has
+        // a frozen boundary snapshot, so start at epoch 2. selectionValidators
+        // resolves the same boundary row the verifier reads.
         ServiceBaseCheck checker = new ServiceBaseCheck(serverConfiguration, networkParameters,
                 cacheBlockService, jsonmapper);
         long lastSlot = (FINAL_EPOCH + 1) * spe + 8;
         int checked = 0;
-        for (long s = 0; s <= lastSlot; s++) {
+        for (long s = 2 * spe; s <= lastSlot; s++) {
             List<StakeRecord> selected = SlotService.selectionValidators(s, tip, store, spe);
             assertFalse(selected.isEmpty(), "slot " + s + " must have an election set");
             // Mirror the verifier's seed domain: the election seed comes from
@@ -256,7 +279,8 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
                     "proposer and verifier must agree at slot " + s);
             checked++;
         }
-        assertTrue(checked >= lastSlot + 1, "every slot from epoch 0 must be checked");
+        assertEquals(lastSlot - 2 * spe + 1, checked,
+                "every slot whose selection epoch has a boundary snapshot must be checked");
 
         // --- Two stores, same blocks, different confirm batch shapes --------
         Block digestGenesis = UtilGeneseBlock.createGenesis(networkParameters);
@@ -519,7 +543,16 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
                 wraps.add(new BlockWrap(b, seedStore.getBlockEvaluationsByhashs(b.getHash()), networkParameters));
             }
             if (singleBatches) {
-                for (BlockWrap wrap : wraps) {
+                // The batch path orders transitions by (chainlength, block hash).
+                // Mirror that canonical order here so "one batch" and "N single
+                // batches" confirm the SAME first join when the churn cap lets
+                // only one apply; otherwise the two shapes pick different
+                // stakers and the digest differs for an ordering reason, not a
+                // convergence defect.
+                List<BlockWrap> ordered = new ArrayList<>(wraps);
+                ordered.sort(java.util.Comparator
+                        .comparing((BlockWrap w) -> w.getBlock().getHash().toString()));
+                for (BlockWrap wrap : ordered) {
                     PosTransitionService.applyConfirmed(stakeService, List.of(wrap), 0, spe, -1L, null, seedStore);
                 }
             } else {

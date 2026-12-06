@@ -2,6 +2,7 @@ package net.bigtai.server.test;
 
 import java.util.Arrays;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockitoTestExecutionListener;
@@ -37,5 +38,17 @@ public abstract class L1OrderIntegrationTest extends AbstractServerIntegrationTe
         System.setProperty(UtilGeneseBlock.L1_BOOTSTRAP_PUB_PROPERTY, Utils.HEX.encode(genesisKey.getPubKey()));
         System.setProperty(UtilGeneseBlock.L1_BOOTSTRAP_SAT_PROPERTY, "33000000000");
         System.clearProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY);
+    }
+
+    @Override
+    @BeforeEach
+    public void setUp() throws Exception {
+        super.setUp();
+        // The output view derives `confirmed` from blocks.confirmed (see
+        // OUTPUTS_CONFIRMED), not from the seeded UTXO row. L1 genesis is not
+        // confirmed by any beacon, so without this the wallet can never see the
+        // bootstrap BIG and every fee payment fails with "outputs size= 0".
+        store.updateBlockEvaluationConfirmed(
+                UtilGeneseBlock.createGenesis(networkParameters).getHash(), true);
     }
 }

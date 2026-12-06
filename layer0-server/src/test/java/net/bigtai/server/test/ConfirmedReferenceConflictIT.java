@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashSet;
@@ -252,10 +253,13 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         blockSaveService.saveBlock(beacon, store);
         blockGraph.updateChain(false);
 
-        // The beacon must actually have come into force; otherwise the gate was
-        // never reached and the invariants below would pass vacuously.
-        assertEquals(beacon.getHash(), cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
-                "the beacon under test must connect as the confirmed head");
+        // The beacon must be REJECTED: a declared reference set that spends an
+        // output already spent on the beacon's ancestry is a conflicting set
+        // (SettlementReferences.validateDeclared), not something the gate trims.
+        assertNotEquals(beacon.getHash(), cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
+                "a beacon declaring a conflicting reference must not connect");
+        assertEquals(confirmBeacon.getHash(), cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
+                "the confirmed head must stay on the pre-beacon chain");
 
         BlockEvaluation loserEval = getBlockEvaluation(loser.getHash(), store);
         UTXO after = getUTXO(op, store);
@@ -322,11 +326,15 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         cacheBlockService.evictAllTransactionOutputs();
         blockSaveService.saveBlock(parkBeacon, store);
         blockGraph.updateChain(false);
-        assertEquals(parkBeacon.getHash(), cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
-                "the park beacon must connect as head");
+        assertNotEquals(parkBeacon.getHash(), cacheBlockService.getMaxConfirmedReward(store).getBlockHash(),
+                "a beacon declaring a conflicting reference must not connect");
         BlockEvaluation loserEval = getBlockEvaluation(loser.getHash(), store);
-        assertTrue(loserEval.getSolid() < 0, "precondition: the conflicted loser is parked");
         assertFalse(loserEval.isConfirmed(), "precondition: the loser is not confirmed");
+        // Park the conflicted loser the way the sweep does, so the P1 child-spend
+        // rule below is exercised on the same state.
+        store.updateBlockEvaluationSolid(loser.getHash(), -1);
+        loserEval = getBlockEvaluation(loser.getHash(), store);
+        assertTrue(loserEval.getSolid() < 0, "precondition: the conflicted loser is parked");
 
         // 3. Spend the parked loser's output. Its row exists because the loser was
         //    saved solid before conflict detection parked it.

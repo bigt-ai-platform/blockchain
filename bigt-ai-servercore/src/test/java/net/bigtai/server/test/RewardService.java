@@ -4,6 +4,7 @@
  *******************************************************************************/
 package net.bigtai.server.test;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -25,6 +26,7 @@ import com.google.common.base.Stopwatch;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.Coin;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
@@ -214,15 +216,22 @@ public class RewardService {
 		Block r1 = prevTrunk.getBlock();
 		Block r2 = prevBranch.getBlock();
 		Block prevRewardBlock = serviceBase.getBlock(prevRewardHash, store);
+		// Callers that deliberately build on an UNSYNCED reward parent (the
+		// stale-backlog harness models a peer branch it has not stored yet) pass
+		// a prevRewardHash this node cannot resolve. That is a missing local
+		// fact, not a reason to NPE: fall back to the branch tips for time and
+		// height, exactly as the block builder does for an unstored parent.
+		long prevTime = prevRewardBlock != null ? prevRewardBlock.getTimeSeconds() : 0L;
+		long prevHeight = prevRewardBlock != null ? prevRewardBlock.getHeight() : 0L;
 		long currentTime = Math.max(System.currentTimeMillis() / 1000,
-				Math.max(prevRewardBlock.getTimeSeconds(), Math.max(r1.getTimeSeconds(), r2.getTimeSeconds())));
+				Math.max(prevTime, Math.max(r1.getTimeSeconds(), r2.getTimeSeconds())));
 		if (timeOverride != null)
 			currentTime = timeOverride;
 
 		Block block = Block.createBlock(networkParameters, r1, r2);
 
 		block.setBlockType(BlockType.BLOCKTYPE_BEACON);
-		block.setHeight(Math.max(prevRewardBlock.getHeight(), Math.max(r1.getHeight(), r2.getHeight())) + 1);
+		block.setHeight(Math.max(prevHeight, Math.max(r1.getHeight(), r2.getHeight())) + 1);
 
 		RewardBuilderResult result = serviceBase.calcRewardInfo(prevTrunk, prevBranch, prevRewardHash, currentTime, store);
 
@@ -242,6 +251,11 @@ public class RewardService {
 		// Mining reward removed — epoch-based via EpochRewardService
 		// miningTx removed; epoch-based rewards
 		tx.setData(currRewardInfo.toByteArray());
+		// The F1 confirm gate requires an epoch-start beacon to pay exactly the
+		// fee surplus of the references it settles. Production mints that in
+		// EpochRewardService; this harness must mirror it or every epoch-start
+		// reward block is rejected and the payment it confirms stays unconfirmed.
+		addEpochFeePayout(block, currRewardInfo, prevRewardHash, prevRewardBlock, store);
 		addSignedSlotData(block, prevRewardBlock, r1, store);
 
 		blockServiceCreate.adjustHeightRequiredBlocks(block, store);
@@ -251,6 +265,66 @@ public class RewardService {
 
 	/** Test beacon proposer; authenticates under the pre-snapshot bootstrap rule. */
 	public static final PQKey TEST_PROPOSER = PQKey.createNew();
+
+	/**
+	 * Mirrors the production epoch-start fee mint for the test harness. The
+	 * confirm-time F1 gate requires an epoch-start beacon to pay exactly the fee
+	 * surplus of the settlement references it confirms; production does this in
+	 * EpochRewardService, which the harness bypasses.
+	 */
+	private void addEpochFeePayout(Block block, RewardInfo ri, Sha256Hash prevRewardHash,
+			Block prevRewardBlock, BlockStoreInterface store) throws BlockStoreException {
+		try {
+			SlotData prev = SlotDataCodec.of(prevRewardBlock);
+			long nextSlot = Math.max(prev != null ? prev.getSlot() + 1 : 0, lastSlot + 1);
+			long spe = networkParameters.getSlotsPerEpoch();
+			if (!SlotService.isEpochStartSlot(nextSlot, spe)) {
+				return;
+			}
+			BigInteger fee = BigInteger.ZERO;
+			for (Sha256Hash hash : ri.getBlocks()) {
+				Block referenced = store.get(hash);
+				if (referenced == null) {
+					throw new BlockStoreException("fee reference not stored " + hash);
+				}
+				fee = fee.add(SlotService.computeFeeSurplus(referenced, store, networkParameters));
+			}
+			if (fee.signum() <= 0) {
+				return;
+			}
+			long parentChainlength = store.getRewardChainLength(prevRewardHash);
+			long splitEpoch = SlotService.rewardVoterEpoch(nextSlot, parentChainlength, spe, true);
+			Block rewardParent = SlotService.storedRewardParent(block, store);
+			java.util.Map<String, BigInteger> plan = java.util.Map.of();
+			if (rewardParent != null && splitEpoch >= 0) {
+				List<StakeRecord> validators = SlotService.selectionValidators(splitEpoch, nextSlot,
+						rewardParent, store, spe);
+				java.util.Set<String> voters = CasperService.votersForEpoch(splitEpoch,
+						rewardParent.getHash(), store, spe);
+				plan = net.bigtai.server.service.EpochRewardService
+						.planEpochRewards(fee, validators, voters, networkParameters);
+			}
+			if (plan.isEmpty()) {
+				// The harness creates no attestations, so there is no voter set
+				// to receive the epoch's fee split. Skip the epoch-boundary slot
+				// instead of creating an epoch-start beacon that owes a payout it
+				// cannot distribute (the chain validation rejects that beacon).
+				lastSlot = nextSlot;
+				return;
+			}
+			for (java.util.Map.Entry<String, BigInteger> e : plan.entrySet()) {
+				Transaction payout = new Transaction(networkParameters);
+				payout.addOutput(new Coin(e.getValue(), NetworkParameters.BIGT_AI_TOKENID),
+						net.bigtai.core.Address.fromBase58(networkParameters, e.getKey()));
+				block.addTransaction(payout);
+			}
+			block.invalidateTransactionHashes();
+		} catch (BlockStoreException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new BlockStoreException(e);
+		}
+	}
 
 	// Distinct slots per test, so sibling beacons never share a slot.
 	private long lastSlot = -1;

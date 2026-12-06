@@ -980,8 +980,13 @@ class OrderBeaconRestartDbTest {
 
         Block prevBeacon = Block.setBlock7(HARDENED, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        // The order-settlement ancestry index reads every ancestor's RewardInfo
+        // header, so the fixture's parent must be a real reward beacon rooted at
+        // genesis (a raw placeholder payload is correctly rejected as unreadable).
+        Block settlementGenesis = net.bigtai.core.UtilGeneseBlock.createGenesis(HARDENED);
+        store.put(settlementGenesis);
         Transaction prevTx = new Transaction(HARDENED);
-        prevTx.setData("previous-reward-activation".getBytes(StandardCharsets.UTF_8));
+        prevTx.setData(new RewardInfo(settlementGenesis.getHash(), Set.of(), 1).toByteArray());
         prevBeacon.addTransaction(prevTx);
         store.put(prevBeacon);
 

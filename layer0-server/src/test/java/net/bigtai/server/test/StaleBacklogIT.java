@@ -112,45 +112,6 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
         ghostService.processAttestation(att, store);
     }
 
-    /**
-     * Builds a beacon the way pre-0.6.13 proposers did: DAG height from the
-     * trunk/branch tips ONLY, without the prevReward height term — its DAG
-     * height lags its reward chainlength (the wedge shape).
-     */
-    private Block makeLegacyHeightRewardBlock(Sha256Hash prevRewardHash, Sha256Hash staleTip) throws Exception {
-        net.bigtai.server.core.BlockWrap trunkWrap = blockService.getBlockWrap(staleTip, store);
-        net.bigtai.server.core.BlockWrap branchWrap = blockService.getBlockWrap(staleTip, store);
-        assertNotNull(trunkWrap, "stale tip must resolve");
-        Block r1 = trunkWrap.getBlock();
-        Block r2 = branchWrap.getBlock();
-        Block prevRewardBlock = store.get(prevRewardHash);
-        assertNotNull(prevRewardBlock, "prevReward must resolve");
-        long currentTime = Math.max(System.currentTimeMillis() / 1000,
-                Math.max(prevRewardBlock.getTimeSeconds(), Math.max(r1.getTimeSeconds(), r2.getTimeSeconds())));
-        Block block = Block.createBlock(networkParameters, r1, r2);
-        block.setBlockType(net.bigtai.core.BlockType.BLOCKTYPE_BEACON);
-        // NOTE: deliberately DAG-only height. The current builder folds the
-        // reward parent's height into the DAG height, which makes the wedge
-        // unreproducible.
-        net.bigtai.server.service.base.ServiceBaseReward serviceBase =
-                new net.bigtai.server.service.base.ServiceBaseReward(
-                        serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
-        net.bigtai.server.service.base.ServiceBaseConnect.RewardBuilderResult result =
-                serviceBase.calcRewardInfo(trunkWrap, branchWrap, prevRewardHash, currentTime, store);
-        Transaction tx = result.getTx();
-        RewardInfo currRewardInfo = new RewardInfo().parseChecked(tx.getData());
-        block.setLastMiningRewardBlock(currRewardInfo.getChainlength());
-        block.setTime(currentTime);
-        block.addTransaction(tx);
-        tx.setData(currRewardInfo.toByteArray());
-        // Every beacon must carry a signed SlotData; keep the legacy DAG
-        // height while satisfying the proposer-authentication rule.
-        rewardService.addSignedSlotData(block, prevRewardBlock, r1, store);
-        blockSaveService.saveBlock(block, store);
-        blockGraph.updateChain(false);
-        return block;
-    }
-
     private boolean isQueued(Sha256Hash hash) throws Exception {
         List<ChainBlockQueue> q = store.selectChainblockqueue(false, 5000);
         for (ChainBlockQueue cb : q) {
@@ -355,12 +316,12 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
      */
     @Test
     public void testDeepBranchReorgAboveFinalityProceedsAtScale() throws Exception {
-        Sha256Hash genesis = UtilGeneseBlock.createGenesis(networkParameters).getHash();
         // Canonical chain A: 40 beacons in ONE build (buildChain roots at
-        // genesis), the split at cl 41 built the legacy way (DAG height ~1).
-        // Finalized checkpoint at cl 20 / epoch 25 — far below the split in
-        // reward terms, ABOVE the split's DAG height: the exact misfire shape
-        // (finLen > split DAG height, split cl > finLen).
+        // genesis). The split is at cl 41, ABOVE the injected finalized
+        // checkpoint at cl 20 / epoch 25, and a 150-block winning branch grows
+        // on top of it. The split must be a VALID beacon: production derives a
+        // beacon's DAG height from its reward parent (C2), so the old synthetic
+        // "low DAG height at high chainlength" wedge can no longer be built.
         List<Block> chainA = new ArrayList<>();
         buildChain(40, chainA);
         Sha256Hash finalizedHash = chainA.get(19).getHash();
@@ -370,17 +331,24 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
         assertEquals(40L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
                 "precondition: canonical chain confirmed at cl 40");
 
-        // Legacy-height split at cl 41 (ABOVE finality in reward terms) and a
-        // 150-block winning branch on top, delivered block-by-block.
-        Block a41 = makeLegacyHeightRewardBlock(chainA.get(39).getHash(), genesis);
-        assertTrue(a41.getHeight() < 20,
-                "precondition: split block DAG height below finLen (the wedge shape)");
+        // Split at cl 41 and a 150-block branch on top, delivered block-by-block.
+        // Keep the pre-snapshot bootstrap election window open from the FIRST
+        // branch block: the injected finalized checkpoint is already at epoch 25,
+        // so strict proposer election would reject the harness signer before the
+        // per-iteration reset below ever runs.
+        store.savePosState("randao",
+                net.bigtai.server.service.RandaoService.FINALIZED_SELECTION_EPOCH_KEY,
+                "0".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Block a41 = makeUnsyncedRewardBlock(chainA.get(39).getHash(), chainA.get(39).getHash());
+        connectBranchStep(a41);
         List<Block> chainB = new ArrayList<>();
         chainB.add(a41);
         Sha256Hash prevReward = a41.getHash();
         Block bHead = a41;
         for (int i = 0; i < 150; i++) {
-            bHead = makeUnsyncedRewardBlock(prevReward, genesis);
+            // DAG parent and reward parent both track the branch tip: the branch
+            // must be a real ancestry chain for the beacon to connect.
+            bHead = makeUnsyncedRewardBlock(prevReward, prevReward);
             chainB.add(bHead);
             connectBranchStep(bHead);
             // This test synthesizes the branch with the harness proposer. Once
@@ -401,7 +369,7 @@ public class StaleBacklogIT extends AbstractIntegrationTest {
 
         TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
         assertEquals(bHead.getHash(), tip.getBlockHash(),
-                "a 150-block branch splitting above finality must be adoptable despite the low split DAG height");
+                "a 150-block branch splitting above finality must be adoptable");
         assertEquals(191L, tip.getChainLength(), "the winning branch must confirm to its full depth");
     }
 

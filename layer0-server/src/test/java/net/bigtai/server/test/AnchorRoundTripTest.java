@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,6 +57,17 @@ public class AnchorRoundTripTest extends AbstractIntegrationTest {
         // Reset any per-chain registry left by a previous test.
         anchorConfiguration.setChainPubKeys(new java.util.HashMap<>());
         anchorConfiguration.setChainSignersRequired(1);
+    }
+
+    @AfterEach
+    public void restoreScheduler() {
+        // The Spring context (and this singleton ScheduleConfiguration) is
+        // shared across the whole suite. Leaving the chainlength schedule on
+        // makes the health-check watchdog race the next class's resetStore():
+        // it can observe the transient "relation settings does not exist" and
+        // mark the server not-ready AFTER the reset re-asserts readiness, so a
+        // later HTTP submit fails with 103 "service is not ready".
+        scheduleConfiguration.setChainlength_active(false);
     }
 
     private void configureAnchorWithKey(PQKey key) {

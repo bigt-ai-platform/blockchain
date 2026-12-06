@@ -558,16 +558,22 @@ public class PoSTest extends AbstractIntegrationTest {
 
         // The source is the highest justified checkpoint (genesis, epoch 0).
         Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
-        Block c1Beacon = chainBeacon(genesis, 1, 32, List.of());
+        // Chainlength tracks the slot in production: the fixture must keep it in
+        // the same epoch domain, otherwise the chain-derived epoch boundary for
+        // epoch 1 resolves to a LATER block and the source-epoch tie fails.
+        Block c1Beacon = chainBeacon(genesis, 32, 32, List.of());
         casperService.ensureCheckpoint(1, c1Beacon.getHash());
         CasperService.Checkpoint source = casperService.getJustifiedCheckpoint();
         assertNotNull(source, "genesis checkpoint must be justified");
         Sha256Hash c1 = c1Beacon.getHash();
 
         // One active validator with the full MIN_STAKE votes source -> c1 (signed).
+        // FFG sequence: the link into epoch 1 is cast in epoch 1, and the link
+        // into epoch 2 in epoch 2. Casting the epoch-2 link with epoch=3 (or a
+        // future slot) makes the finality scan drop it.
         AttestationData att = new AttestationData();
-        att.setSlot(64);
-        att.setEpoch(2);
+        att.setSlot(32);
+        att.setEpoch(1);
         att.setSourceEpoch(source.getEpoch());
         att.setTargetEpoch(1);
         att.setBeaconBlockHash(c1);
@@ -575,7 +581,12 @@ public class PoSTest extends AbstractIntegrationTest {
         att.setTargetCheckpoint(c1);
         att.setValidatorPubkey(validatorKey.getPubKey());
         signAttestation(validatorKey, att);
-        chainBeacon(c1Beacon, 2, 95, List.of(att));
+
+        // Epoch 2's boundary must exist at chainlength 64, and the epoch-1 vote
+        // must be included BEFORE it so it is on the epoch-2 checkpoint's
+        // ancestry (FFG: a justified source must be visible there).
+        Block attBeacon = chainBeacon(c1Beacon, 33, 33, List.of(att));
+        Block b64 = chainBeacon(attBeacon, 64, 64, List.of());
 
         casperService.finalizeCheckpoint(1, store);
 
@@ -585,19 +596,19 @@ public class PoSTest extends AbstractIntegrationTest {
                 "C-3: a link justifies its target; only the SOURCE finalizes");
 
         // The next epoch justifies from checkpoint 1 and finalizes it.
-        Block c2Beacon = chainBeacon(c1Beacon, 3, 96, List.of());
-        CasperService.Checkpoint cp2 = casperService.ensureCheckpoint(2, c2Beacon.getHash());
+        CasperService.Checkpoint cp2 = casperService.ensureCheckpoint(2, b64.getHash());
         AttestationData link = new AttestationData();
-        link.setSlot(192);
-        link.setEpoch(3);
+        // Cast in epoch 2 (the target epoch), embedded in a later beacon.
+        link.setSlot(64);
+        link.setEpoch(2);
         link.setSourceEpoch(1);
         link.setTargetEpoch(2);
-        link.setBeaconBlockHash(c2Beacon.getHash());
+        link.setBeaconBlockHash(b64.getHash());
         link.setSourceCheckpoint(c1);
         link.setTargetCheckpoint(cp2.getBlockHash());
         link.setValidatorPubkey(validatorKey.getPubKey());
         signAttestation(validatorKey, link);
-        chainBeacon(c2Beacon, 4, 127, List.of(link));
+        chainBeacon(b64, 96, 96, List.of(link));
         casperService.finalizeCheckpoint(2, store);
 
         assertTrue(casperService.isCheckpointFinalized(1),
@@ -1424,11 +1435,11 @@ public class PoSTest extends AbstractIntegrationTest {
         assertNotNull(base);
         long e1 = base.getEpoch() + 1, e3 = base.getEpoch() + 3, e4 = base.getEpoch() + 4;
         Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
-        Block b1 = chainBeacon(genesis, 1, e1 * 32, List.of());
+        Block b1 = chainBeacon(genesis, e1 * 32, e1 * 32, List.of());
         CasperService.Checkpoint cp1 = casperService.ensureCheckpoint(e1, b1.getHash());
 
         // Epoch e1 justifies and finalizes (parent = finalized base).
-        Block v1 = chainBeacon(b1, 2, e1 * 32 + 31, List.of(
+        Block v1 = chainBeacon(b1, e1 * 32 + 31, e1 * 32 + 31, List.of(
                 signedVote(e1 * 32, base.getEpoch(), e1, base.getBlockHash(), cp1.getBlockHash())));
         casperService.finalizeCheckpoint(e1, store);
         assertTrue(casperService.isCheckpointJustified(e1));
@@ -1438,9 +1449,9 @@ public class PoSTest extends AbstractIntegrationTest {
         // Epoch e2 NEVER justifies (no votes, no checkpoint). Epoch e3
         // justifies (source = e1), but its parent (epoch e2) is not finalized:
         // with a strict finalized-parent rule, finalization would stall here.
-        Block b3 = chainBeacon(v1, 3, e3 * 32, List.of());
+        Block b3 = chainBeacon(v1, e3 * 32, e3 * 32, List.of());
         CasperService.Checkpoint cp3 = casperService.ensureCheckpoint(e3, b3.getHash());
-        Block v3 = chainBeacon(b3, 4, e3 * 32 + 31, List.of(
+        Block v3 = chainBeacon(b3, e3 * 32 + 31, e3 * 32 + 31, List.of(
                 signedVote(e3 * 32, e1, e3, cp1.getBlockHash(), cp3.getBlockHash())));
         casperService.finalizeCheckpoint(e3, store);
         assertTrue(casperService.isCheckpointJustified(e3));
@@ -1449,9 +1460,9 @@ public class PoSTest extends AbstractIntegrationTest {
 
         // Epoch e4 justifies with source = epoch e3: the consecutive-epoch
         // supermajority link finalizes epoch e3, and epoch e4 follows.
-        Block b4 = chainBeacon(v3, 5, e4 * 32, List.of());
+        Block b4 = chainBeacon(v3, e4 * 32, e4 * 32, List.of());
         CasperService.Checkpoint cp4 = casperService.ensureCheckpoint(e4, b4.getHash());
-        chainBeacon(b4, 6, e4 * 32 + 31, List.of(
+        chainBeacon(b4, e4 * 32 + 31, e4 * 32 + 31, List.of(
                 signedVote(e4 * 32, e3, e4, cp3.getBlockHash(), cp4.getBlockHash())));
         casperService.finalizeCheckpoint(e4, store);
         assertTrue(casperService.isCheckpointJustified(e4));
@@ -1961,23 +1972,23 @@ public class PoSTest extends AbstractIntegrationTest {
 
         Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
 
-        // LIVE finalized anchor: checkpoint 1 over beacon C (chainlength 1),
-        // justified+finalized by an on-chain full-stake vote (beacon V) while
-        // v1 is the ONLY validator (2/3 of total requires full stake here).
-        // The store-view finalized lookup requires a live reward row, and the
-        // genesis checkpoint is pinned at chainlength 0, so it never passes
-        // the filter.
-        Block c = chainBeacon(genesis, 1, 32, List.of());
+        // LIVE finalized anchor: checkpoint 1 over beacon C (chainlength 32,
+        // i.e. epoch 1), justified+finalized by an on-chain full-stake vote
+        // (beacon V) while v1 is the ONLY validator (2/3 of total requires full
+        // stake here). The store-view finalized lookup requires a live reward
+        // row, and the genesis checkpoint is pinned at chainlength 0, so it
+        // never passes the filter.
+        Block c = chainBeacon(genesis, 32, 32, List.of());
         casperService.ensureCheckpoint(1, c.getHash());
         CasperService.Checkpoint source = casperService.getJustifiedCheckpoint();
         assertNotNull(source, "genesis checkpoint must be justified");
-        Block v = chainBeacon(c, 2, 63, List.of(signedVoteFor(v1, 32, source.getEpoch(), 1,
+        Block v = chainBeacon(c, 33, 33, List.of(signedVoteFor(v1, 32, source.getEpoch(), 1,
                 source.getBlockHash(), c.getHash())));
         casperService.finalizeCheckpoint(1, store);
         // C-3: e1 finalizes when e2 links from it.
-        Block c2 = chainBeacon(v, 3, 96, List.of());
+        Block c2 = chainBeacon(v, 64, 64, List.of());
         CasperService.Checkpoint cp2 = casperService.ensureCheckpoint(2, c2.getHash());
-        chainBeacon(c2, 4, 127, List.of(signedVoteFor(v1, 96, 1, 2,
+        chainBeacon(c2, 96, 96, List.of(signedVoteFor(v1, 96, 1, 2,
                 c.getHash(), cp2.getBlockHash())));
         casperService.finalizeCheckpoint(2, store);
         assertTrue(casperService.isCheckpointFinalized(1),

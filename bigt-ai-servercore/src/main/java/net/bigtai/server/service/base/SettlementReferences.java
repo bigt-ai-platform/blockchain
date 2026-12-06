@@ -759,6 +759,11 @@ public final class SettlementReferences {
                             "reward ancestry block unavailable " + cursor);
                 }
                 if (beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    // Genesis is the root of trust and is final by definition. If
+                    // it is not recorded, every transfer that spends a genesis
+                    // output defers forever on an order-settlement chain (its
+                    // funding block never appears "confirmed earlier").
+                    confirmedAt.merge(cursor, 0L, Math::min);
                     break;
                 }
                 RewardInfo reward;
