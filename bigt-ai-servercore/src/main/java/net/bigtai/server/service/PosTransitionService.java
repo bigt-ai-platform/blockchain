@@ -393,7 +393,16 @@ public final class PosTransitionService {
                         && chainlength > 0) {
                     long leakEpoch = chainlength / slotsPerEpoch - 1;
                     if (leakEpoch >= 0) {
-                        Block anchor = casperService.canonicalLeakBoundary(leakEpoch, block, store);
+                        Block anchor;
+                        try {
+                            anchor = casperService.canonicalLeakBoundary(leakEpoch, block, store);
+                        } catch (net.bigtai.server.data.TransientCheckException e) {
+                            // FIN-N7: the canonical boundary is unreadable. Do
+                            // not fall back to this batch's beacon (that froze a
+                            // different leaked amount per node); abort so the
+                            // confirm is retried once the chain is readable.
+                            throw e;
+                        }
                         if (anchor == null) {
                             anchor = block;
                         }
@@ -908,21 +917,26 @@ public final class PosTransitionService {
                     // beacon that CONFIRMS it, never at the container's parent
                     // position. A late confirmation must not lower an earlier
                     // epoch's weight.
-                    long confirmationPosition = confirmingBeacon != null
-                            ? chainlengthOf(confirmingBeacon, store) : -1L;
-                    if (confirmingBeacon != null && confirmationPosition < 0) {
+                    // STK-N2 (2026-12-12 second pass): this is a production
+                    // confirmation path, so it must use the deferred save half.
+                    // The confirming beacon is always present here; without it
+                    // the penalty and refund values cannot be decided, so defer
+                    // instead of minting at the container's parent.
+                    if (confirmingBeacon == null) {
+                        throw new net.bigtai.server.data.TransientCheckException(
+                                "slashing transition has no confirming beacon for "
+                                        + block.getHashAsString());
+                    }
+                    long confirmationPosition = chainlengthOf(confirmingBeacon, store);
+                    if (confirmationPosition < 0) {
                         throw new net.bigtai.server.data.TransientCheckException(
                                 "confirming beacon position is not derivable for "
                                         + confirmingBeacon.getHashAsString());
                     }
-                    stakeService.applySlashingBlock(block, store, confirmationPosition,
-                            confirmingBeacon != null ? confirmingBeacon.getHash() : null);
+                    stakeService.applySlashingBlockDeferred(block, store, confirmationPosition);
                     stakeService.applySlashingConfirmed(block, confirmationEpoch, store,
-                            confirmingBeacon != null ? confirmingBeacon.getHash() : null,
-                            confirmationPosition);
-                    if (confirmingBeacon != null) {
-                        stakeService.recordSlashConfirmation(block, confirmingBeacon, store);
-                    }
+                            confirmingBeacon.getHash(), confirmationPosition);
+                    stakeService.recordSlashConfirmation(block, confirmingBeacon, store);
                     break;
                 case BLOCKTYPE_EXIT:
                     stakeService.applyExitBlock(block, store);
@@ -1010,7 +1024,17 @@ public final class PosTransitionService {
         try {
             net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
             return evaluation != null ? evaluation.getChainlength() : -1L;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
+            // 2026-12-12 review: a read failure is not "no chain position". The
+            // old -1 silently skipped that epoch's leak or recorded the wrong
+            // confirming position, so this node's weights diverged forever.
+            if (e instanceof net.bigtai.exception.BlockStoreException
+                    || e.getCause() instanceof net.bigtai.exception.BlockStoreException) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "chain position is not readable for " + block.getHashAsString(), e);
+            }
             return -1L;
         }
     }

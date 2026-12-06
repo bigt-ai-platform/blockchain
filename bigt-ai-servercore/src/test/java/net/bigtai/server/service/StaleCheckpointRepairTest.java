@@ -299,23 +299,34 @@ public class StaleCheckpointRepairTest {
         /** Installs branch {@code branch} (cl {@code from}..{@code to}) as the confirmed chain. */
         void useBranch(String branch, long from, long to) {
             confirmed.clear();
-            Sha256Hash prev = Sha256Hash.of(("parent-of-" + from).getBytes());
+            // 2026-12-12: materialise the shared prefix down to genesis. The old
+            // fixture stopped at `from` and left the parent hash unstored, so the
+            // old boundary walk fabricated a boundary for earlier epochs. A
+            // pruned/missing block must now defer instead.
+            Sha256Hash prev = Sha256Hash.ZERO_HASH;
+            for (long cl = 0; cl < from; cl++) {
+                prev = putBeacon("base", cl, prev);
+            }
             for (long cl = from; cl <= to; cl++) {
-                Sha256Hash self = hashOf(branch, cl);
-                Block b = Block.setBlock7(params, prev, Sha256Hash.of(branch.getBytes()),
-                        BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
-                RewardInfo ri = new RewardInfo(prev, new HashSet<>(), cl);
-                Transaction tx = new Transaction(params);
-                tx.setDataClassName("RewardInfo");
-                tx.setData(ri.toByteArray());
-                b.addTransaction(tx);
-                blocks.put(self, b);
-                chainLengths.put(self, cl);
-                confirmed.add(self);
-                prev = self;
+                prev = putBeacon(branch, cl, prev);
             }
             tipHash = hashOf(branch, to);
             tipCl = to;
+        }
+
+        private Sha256Hash putBeacon(String branch, long cl, Sha256Hash prev) {
+            Sha256Hash self = hashOf(branch, cl);
+            Block b = Block.setBlock7(params, prev, Sha256Hash.of(branch.getBytes()),
+                    BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+            RewardInfo ri = new RewardInfo(prev, new HashSet<>(), cl);
+            Transaction tx = new Transaction(params);
+            tx.setDataClassName("RewardInfo");
+            tx.setData(ri.toByteArray());
+            b.addTransaction(tx);
+            blocks.put(self, b);
+            chainLengths.put(self, cl);
+            confirmed.add(self);
+            return self;
         }
 
         @Override

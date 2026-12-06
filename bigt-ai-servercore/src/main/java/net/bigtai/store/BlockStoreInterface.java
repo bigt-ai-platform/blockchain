@@ -892,6 +892,26 @@ public interface BlockStoreInterface {
 			throws BlockStoreException;
 
 	/**
+	 * C-7: the reward position at which epoch {@code currentEpoch}'s active set
+	 * is evaluated. An exit/slash applied after this boundary must not remove
+	 * the validator from the epoch.
+	 *
+	 * <p>Shared by the store's ancestry read and the service-side leak-delta
+	 * fold (2026-12-12 review) so both apply the same bound. A service that
+	 * passes {@code -1} here walks the whole ancestry; that is the same answer,
+	 * only slower, but it must not drift from the store's value.
+	 */
+	static long activeSetPositionBound(long anchorChainlength, long currentEpoch, long slotsPerEpoch) {
+		if (currentEpoch < 0 || slotsPerEpoch <= 0) {
+			return anchorChainlength;
+		}
+		// END of the epoch: a transition inside E (including its last position)
+		// must count; one in E+1 must not.
+		long epochEnd = (currentEpoch + 1) * slotsPerEpoch - 1;
+		return anchorChainlength < 0 ? epochEnd : Math.min(anchorChainlength, epochEnd);
+	}
+
+	/**
 	 * H3: true when this store applies the weight-only inactivity-leak deltas in
 	 * {@link #getActiveStakeDepositsOnAncestry}. The PostgreSQL store does;
 	 * lightweight/test stores may not, and the caller then subtracts them.

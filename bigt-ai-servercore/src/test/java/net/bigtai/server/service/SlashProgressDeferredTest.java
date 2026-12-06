@@ -2,6 +2,7 @@ package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Method;
@@ -24,7 +25,8 @@ import net.bigtai.store.BlockStoreInterface;
  * STK-N2 (2026-12-11 review): the save path defers the refund/reporter mint to
  * confirmation so the correlated penalty can be computed at the confirming
  * position. The persisted progress record therefore carries whether the rewards
- * were already minted; a legacy two-field record is treated as minted.
+ * were already minted. A two-field record predates that lifecycle: on the fresh
+ * chain it cannot occur, so it is an error rather than "already minted".
  */
 class SlashProgressDeferredTest {
 
@@ -43,15 +45,17 @@ class SlashProgressDeferredTest {
     }
 
     @Test
-    void aLegacyTwoFieldRecordIsTreatedAsMinted() throws Exception {
+    void aLegacyTwoFieldRecordIsAnErrorNotAlreadyMinted() throws Exception {
         NetworkParameters params = TestParams.get();
         Block slashing = block(params);
         Map<String, byte[]> pos = new HashMap<>();
         pos.put(slashing.getHash().toString(), "100|16".getBytes(StandardCharsets.UTF_8));
 
-        Object progress = read(slashing, store(pos));
-        assertTrue(minted(progress), "a pre-fix record already minted under the old lifecycle");
-        assertEquals(BigInteger.valueOf(16), field(progress, "penalty"));
+        java.lang.reflect.InvocationTargetException thrown = assertThrows(
+                java.lang.reflect.InvocationTargetException.class,
+                () -> read(slashing, store(pos)));
+        assertTrue(thrown.getCause() instanceof net.bigtai.server.data.TransientCheckException,
+                "a two-field row must not silently suppress the deferred mint");
     }
 
     private static Block block(NetworkParameters params) throws Exception {

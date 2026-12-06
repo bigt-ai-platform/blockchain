@@ -1,6 +1,5 @@
 package net.bigtai.server.service.base;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -29,23 +28,16 @@ import net.bigtai.server.service.CacheBlockService;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
- * M6 (2026-12-01 review): an EMPTY accepted reference set is a legitimate
- * beacon state.
- *
- * <p>{@code verifyRewardChainConfirmReferenced} removed every reference the
- * conflict gate flagged and then did {@code if (allApprovedNewBlocks.size() <=
- * 1) return;}. The beacon itself is always in that set, so "empty accepted set"
- * became "return without confirming the beacon": the beacon stayed unconfirmed,
- * the next proposer referenced the same unusable block again, and the reward
- * chain stalled.
- *
- * <p>Fixture: the conflict gate is forced to drop the beacon's only reference
- * (a valid block that the gate flags). The beacon must still confirm.
+ * VAL-N5 (2026-12-12 review): reference membership is a CHAIN fact. The old
+ * confirm gate filtered the accepted set with {@code hasSpentInputs}, which
+ * reads this node's {@code outputs.spenderblockhash}; a reference spent on a
+ * competing branch was dropped here (and the F1 fee check then rejected the
+ * beacon on this node only). The set must come from the beacon's own ancestry.
  */
-class EmptyAcceptedSetBeaconTest {
+class BranchDerivedReferenceMembershipTest {
 
     @Test
-    void anEmptyAcceptedSetStillConfirmsTheBeacon() throws Exception {
+    void aLocallySpentReferenceStaysAcceptedWhenTheAncestryDoesNotConflict() throws Exception {
         NetworkParameters params = TestParams.get();
         Sha256Hash prev = Sha256Hash.of("prev-beacon".getBytes());
         CacheBlockService cache = mock(CacheBlockService.class);
@@ -69,6 +61,10 @@ class EmptyAcceptedSetBeaconTest {
         beacon.addTransaction(rewardTx);
         Sha256Hash beaconHash = beacon.getHash();
 
+        BlockWrap refWrap = new BlockWrap(ref, BlockEvaluation.build(refHash, 0, -1,
+                System.currentTimeMillis(), System.currentTimeMillis(), 0, false), params);
+        when(store.getBlockWrap(refHash)).thenReturn(refWrap);
+
         Set<Sha256Hash> confirmed = new HashSet<>();
         ServiceVerifyReward verifier = new ServiceVerifyReward(mock(ServerConfiguration.class), params,
                 cache, null) {
@@ -84,8 +80,7 @@ class EmptyAcceptedSetBeaconTest {
 
             @Override
             public void solidifyBlocks(RewardInfo info, BlockStoreInterface s) {
-                // The gate under test decides acceptance; solidification is
-                // covered by its own production path.
+                // The membership gate is under test; solidification has its own path.
             }
 
             @Override
@@ -106,8 +101,8 @@ class EmptyAcceptedSetBeaconTest {
             @Override
             public boolean hasSpentInputs(Set<BlockWrap> blocks, boolean checkChainlength,
                     BlockStoreInterface s) {
-                // This is exactly the gate's answer: the reference spends an
-                // output already spent by a confirmed block.
+                // The LOCAL spender row says the reference is already spent (on
+                // a competing branch). Branch-derived membership must ignore it.
                 return true;
             }
 
@@ -122,8 +117,8 @@ class EmptyAcceptedSetBeaconTest {
 
         verifier.verifyRewardChainConfirmReferenced(beacon, store);
 
-        assertFalse(confirmed.contains(refHash), "the conflicting reference is not confirmed");
-        assertTrue(confirmed.contains(beaconHash),
-                "the beacon must confirm with an empty accepted set instead of stalling the chain");
+        assertTrue(confirmed.contains(refHash),
+                "a local spender on another branch must not remove the declared reference");
+        assertTrue(confirmed.contains(beaconHash), "the beacon confirms with its declared reference");
     }
 }

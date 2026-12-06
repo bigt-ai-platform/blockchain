@@ -48,6 +48,8 @@ class LeakRecordDomainTest {
                 "delta_")).thenReturn(java.util.Set.of(deltaKey));
         when(store.getPosState(net.bigtai.server.service.CasperService.LEAK_SERVICE, deltaKey))
                 .thenReturn("v3:100:90:10".getBytes(StandardCharsets.UTF_8));
+        when(store.getPosState(net.bigtai.server.service.CasperService.LEAK_SERVICE, "leakb_5"))
+                .thenReturn(checkpoint.getBytes());
 
         Method m = net.bigtai.server.service.CasperService.class.getDeclaredMethod("checkpointStakeSet",
                 BlockStoreInterface.class, long.class, Sha256Hash.class);
@@ -74,6 +76,8 @@ class LeakRecordDomainTest {
                 "delta_")).thenReturn(java.util.Set.of(deltaKey));
         when(store.getPosState(net.bigtai.server.service.CasperService.LEAK_SERVICE, deltaKey))
                 .thenReturn("v2:100:90:10".getBytes(StandardCharsets.UTF_8));
+        when(store.getPosState(net.bigtai.server.service.CasperService.LEAK_SERVICE, "leakb_5"))
+                .thenReturn(checkpoint.getBytes());
 
         Method m = net.bigtai.server.service.CasperService.class.getDeclaredMethod("checkpointStakeSet",
                 BlockStoreInterface.class, long.class, Sha256Hash.class);

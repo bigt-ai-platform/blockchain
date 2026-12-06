@@ -91,9 +91,12 @@ public class SlotDataCodecTest {
     }
 
     @Test
-    public void unknownAttesterIsRejected() throws IOException {
-        byte[] encoded = SlotDataCodec.encodeCompact(slotData(List.of(attestation(bytes(2592)))));
-        assertThrows(IOException.class, () -> SlotDataCodec.decodeCompact(encoded));
+    public void anUnindexedAttesterDefersInsteadOfRejecting() throws IOException {
+        // VAL-N4: a local index miss is missing state; a peer with the key
+        // accepts the block, so the decoder must signal a deferral.
+        ValidatorPubkeyIndex.clear();
+        byte[] encoded = SlotDataCodec.encodeCompact(slotData(List.of(attestation(bytes(2593)))));
+        assertThrows(PubkeyLookupException.class, () -> SlotDataCodec.decodeCompact(encoded));
     }
 
     @Test

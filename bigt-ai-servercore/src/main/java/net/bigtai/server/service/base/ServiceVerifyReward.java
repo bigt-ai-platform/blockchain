@@ -646,46 +646,20 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// with the rest.  This handles the case where reward blocks are
 		// created faster than UpdateChain processes them — the second reward
 		// block may reference blocks already confirmed by the first.
+		// VAL-N5 (2026-12-12 review): reference membership is a CHAIN fact.
+		// The old gate filtered the accepted set with hasSpentInputs(), which
+		// reads THIS node's outputs.spenderblockhash; a block spent on a
+		// competing branch was dropped here and the F1 fee check then rejected
+		// the beacon as non-retryable on this node only. Decide the set from the
+		// beacon's own ancestry instead: validateDeclared() is false only for a
+		// conflict this ancestry proves, and it raises a dependency for missing
+		// state (never "drop a reference").
 		t = System.currentTimeMillis();
-		if (hasSpentInputs(allApprovedNewBlocks, true, store)) {
-			// P3 fix: drop exactly the references flagged as spending an output
-			// that is already spent by a DIFFERENT, confirmed block. Do not
-			// remove every block with a positive chainlength — that drops the
-			// beacon itself and the already-confirmed references and then
-			// confirms the conflicting loser in their place, reassigning
-			// outputs.spenderblockhash to the double spend.
-			//
-			// Confirmed re-references are legitimate ("the second reward block
-			// may reference blocks already confirmed by the first") and are
-			// never flagged: spentByOther answers NoConflict when the claimant
-			// created the output it spends. The beacon is never dropped either —
-			// removing it from its own reference set would make the check a
-			// silent no-op for every other reference.
-			Set<BlockWrap> flagged = new HashSet<>();
-			for (BlockWrap bw : allApprovedNewBlocks) {
-				if (bw.getBlockHash().equals(newChainlengthBlock.getHash())) {
-					continue;
-				}
-				if (hasSpentInputs(java.util.Collections.singleton(bw), true, store)) {
-					flagged.add(bw);
-				}
-			}
-			if (!flagged.isEmpty()) {
-				logger.warn("beacon {}: {} referenced block(s) spend an output already spent by a "
-								+ "confirmed block; they are not confirmed: {}", newChainlengthBlock.getHash(),
-						flagged.size(), flagged.stream().map(BlockWrap::getBlockHash).collect(Collectors.toList()));
-			}
-			allApprovedNewBlocks.removeAll(flagged);
-			// M6: an empty accepted reference set is legitimate (every reference
-			// was dropped as already-spent). The BEACON itself must still confirm
-			// — the old `if (size <= 1) return` abandoned it, so the reward chain
-			// stalled on the next proposal that referenced the same unusable
-			// block again. Dropping references never makes the beacon invalid.
-			if (allApprovedNewBlocks.size() <= 1) {
-				logger.info("beacon {}: every reference was dropped by the conflict gate; "
-						+ "confirming the beacon with an empty accepted set",
-						newChainlengthBlock.getHash());
-			}
+		if (!SettlementReferences.validateDeclared(currRewardInfo.getBlocks(),
+				currRewardInfo.getPrevRewardHash(), newChainlengthBlock.getHash(), store)) {
+			solidityState = SolidityState.getFailState();
+			throw new VerificationException(
+					"settlement references conflict on the beacon's own ancestry");
 		}
 		perfConflictMs = System.currentTimeMillis() - t;
 		// If any conflicts exist between the current set of

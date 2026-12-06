@@ -3238,7 +3238,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						if (blk.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
 							stakeService.applyStakeBlock(blk, blockStore);
 						} else if (blk.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
-							stakeService.applySlashingBlock(blk, blockStore);
+							// STK-N2 (2026-12-12 review): the deprecated confirm
+							// path must not use the immediate-mint overload. The
+							// beacon loop below mints at the CONFIRMING position.
+							stakeService.applySlashingBlockDeferred(blk, blockStore);
 						} else if (blk.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
 							stakeService.applyExitBlock(blk, blockStore);
 						}

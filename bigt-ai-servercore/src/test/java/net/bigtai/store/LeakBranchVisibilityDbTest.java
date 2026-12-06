@@ -84,8 +84,9 @@ public class LeakBranchVisibilityDbTest {
         seed.setActivatedEpoch(0);
 
         shared = beacon(genesis, 640);
-        // A sibling branch block that is NOT on the shared anchor's ancestry.
-        Block losingBranch = beacon(genesis, 641);
+        // A sibling branch block in the SAME epoch as the leak (bound 191) but
+        // NOT on the shared anchor's ancestry.
+        Block losingBranch = beacon(genesis, 160);
 
         for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
             store.put(genesis);
@@ -98,7 +99,7 @@ public class LeakBranchVisibilityDbTest {
         }
         // X saw the losing branch and recorded its leak; Y never saw it.
         storeX.put(losingBranch);
-        storeX.updateBlockEvaluationChainlength(losingBranch.getHash(), 641);
+        storeX.updateBlockEvaluationChainlength(losingBranch.getHash(), 160);
         storeX.savePosState(CasperService.LEAK_SERVICE,
                 "leakb_" + 5L, losingBranch.getHash().getBytes());
         storeX.savePosState(CasperService.LEAK_SERVICE,
@@ -124,8 +125,61 @@ public class LeakBranchVisibilityDbTest {
                 "a leak recorded on another branch must not reduce this anchor's weight");
     }
 
+    /**
+     * 2026-12-12 review: a node that has not received the leak's boundary block
+     * yet must DEFER, not answer "not visible". The old false verdict skipped
+     * the reduction on the lagging node while peers applied it, so the two
+     * elected different proposers. Once the boundary arrives, both stores must
+     * produce the same weight.
+     */
+    @Test
+    public void aMissingBoundaryBlockDefersUntilBothStoresAgree() throws Exception {
+        // A chain on which the seed's epoch-5 leak boundary (160) sits below the
+        // shared anchor (640) and below that epoch's end (191).
+        Block boundary = beacon(genesis(), 160);
+        Block sharedAnchor = beacon(boundary, 640);
+        for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
+            store.put(sharedAnchor);
+            store.updateBlockEvaluationChainlength(sharedAnchor.getHash(), 640);
+            store.updateBlockEvaluationConfirmed(sharedAnchor.getHash(), true);
+            store.savePosState(CasperService.LEAK_SERVICE,
+                    "delta_" + 5L + "_" + Utils.HEX.encode(pubkey),
+                    "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
+            store.savePosState(CasperService.LEAK_SERVICE,
+                    "leakb_" + 5L, boundary.getHash().getBytes());
+        }
+        // X has the boundary block; Y is still syncing it.
+        storeX.put(boundary);
+        storeX.updateBlockEvaluationChainlength(boundary.getHash(), 160);
+        storeX.updateBlockEvaluationConfirmed(boundary.getHash(), true);
+
+        assertEquals(0, weightAt(storeX, 5L, sharedAnchor.getHash()).compareTo(BigInteger.ZERO),
+                "the fully-synced store applies the reduction");
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> weightAt(storeY, 5L, sharedAnchor.getHash()),
+                "the lagging store must defer, not hide the leak");
+
+        // The sync gap closes: both stores now derive the same weight.
+        storeY.put(boundary);
+        storeY.updateBlockEvaluationChainlength(boundary.getHash(), 160);
+        storeY.updateBlockEvaluationConfirmed(boundary.getHash(), true);
+        assertEquals(0, weightAt(storeX, 5L, sharedAnchor.getHash())
+                .compareTo(weightAt(storeY, 5L, sharedAnchor.getHash())),
+                "two stores with the same chain must reach the same leaked weight");
+    }
+
+    private Block genesis() throws Exception {
+        return UtilGeneseBlock.createGenesis(params);
+    }
+
     private BigInteger weight(PostgreSQLFullBlockStore store, long epoch) throws Exception {
-        List<StakeRecord> set = store.getActiveStakeDepositsOnAncestry(epoch, shared.getHash());
+        return weightAt(store, epoch, shared.getHash());
+    }
+
+    private BigInteger weightAt(PostgreSQLFullBlockStore store, long epoch, Sha256Hash anchor)
+            throws Exception {
+        List<StakeRecord> set = store.getActiveStakeDepositsOnAncestry(epoch, anchor);
         for (StakeRecord r : set) {
             if (java.util.Arrays.equals(r.getPubkey(), pubkey)) {
                 return r.getAmount();

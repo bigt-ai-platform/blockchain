@@ -3721,7 +3721,13 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		}
 		Block anchor = get(anchorHash);
 		if (anchor == null) {
-			return new ArrayList<>();
+			// 2026-12-12 review: an unreadable/missing anchor is missing chain
+			// state, not an empty validator set. Returning empty made the finality
+			// denominator and the slashing correlation denominator collapse — a
+			// slash then burned the WHOLE bond instead of the 1/16 floor on this
+			// node only. Defer instead.
+			throw new net.bigtai.server.data.TransientCheckException(
+					"stake ancestry anchor is not available: " + anchorHash);
 		}
 		long anchorChainlength = anchorChainlength(anchor);
 		List<StakeRecord> candidates = new ArrayList<>();
@@ -3787,7 +3793,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		// exit or slash applied LATER removes the validator from every earlier
 		// epoch too, the recomputed finality at those epochs drops below 2/3,
 		// and the bootstrap window reopens on a chain that already finalized.
-		long positionBound = activeSetPositionBound(anchorChainlength, currentEpoch,
+		long positionBound = BlockStoreInterface.activeSetPositionBound(anchorChainlength, currentEpoch,
 				params.getSlotsPerEpoch());
 		for (StakeRecord r : candidates) {
 			if (r.getPubkey() == null) {
@@ -3944,24 +3950,29 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	/**
-	 * FIN-N1: true only when the leak epoch's recorded boundary was confirmed on
-	 * {@code anchorHash}'s reward ancestry at or below {@code positionBound}.
-	 * Missing boundary metadata (a pre-fix row) or a boundary on another branch
-	 * makes the delta invisible here.
+	 * FIN-N1 (2026-12-11 review, tightened 2026-12-12): true only when the leak
+	 * epoch's recorded boundary was confirmed on {@code anchorHash}'s reward
+	 * ancestry at or below {@code positionBound}. A missing boundary marker is
+	 * NOT visible: every leak applied on the fresh chain records one, so a delta
+	 * with no marker cannot be attributed to this anchor. A boundary block this
+	 * node has not stored yet is a MISSING DEPENDENCY, not "off-branch" — the
+	 * read defers so every node derives the same weight once it has the block.
 	 */
 	private boolean leakBoundaryOnAncestry(long epoch, Sha256Hash anchorHash, long positionBound) {
 		try {
 			byte[] raw = getPosState(net.bigtai.server.service.CasperService.LEAK_SERVICE,
 					"leakb_" + epoch);
 			if (raw == null || raw.length != 32) {
-				// Legacy/tests: a pre-fix delta carries no boundary. The
-				// fresh-genesis writer always records one.
-				return true;
+				return false;
 			}
-			return net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(
-					Sha256Hash.wrap(raw), anchorHash, positionBound, this);
+			return net.bigtai.server.service.base.SettlementReferences
+					.beaconConfirmedOnAncestryAtOrBelow(Sha256Hash.wrap(raw), anchorHash,
+							positionBound, this);
 		} catch (net.bigtai.exception.VerificationException.MissingDependencyException missing) {
-			return false;
+			// The boundary block is not stored yet. Reading "false" here would
+			// make this node skip a reduction its peers apply.
+			throw new net.bigtai.server.data.TransientCheckException(
+					"inactivity-leak boundary block is not available for epoch " + epoch, missing);
 		} catch (net.bigtai.server.data.TransientCheckException e) {
 			throw e;
 		} catch (Exception e) {
@@ -4003,15 +4014,13 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * is evaluated. An exit/slash applied after this boundary must not remove
 	 * the validator from the epoch, or historical finality is recomputed with a
 	 * smaller set and the bootstrap window reopens.
+	 *
+	 * @deprecated use {@link BlockStoreInterface#activeSetPositionBound} so the
+	 *             store read and the service-side leak fold cannot drift.
 	 */
+	@Deprecated
 	static long activeSetPositionBound(long anchorChainlength, long currentEpoch, long slotsPerEpoch) {
-		if (currentEpoch < 0 || slotsPerEpoch <= 0) {
-			return anchorChainlength;
-		}
-		// END of the epoch: a transition inside E (including its last position)
-		// must count; one in E+1 must not.
-		long epochEnd = (currentEpoch + 1) * slotsPerEpoch - 1;
-		return anchorChainlength < 0 ? epochEnd : Math.min(anchorChainlength, epochEnd);
+		return BlockStoreInterface.activeSetPositionBound(anchorChainlength, currentEpoch, slotsPerEpoch);
 	}
 
 	/**

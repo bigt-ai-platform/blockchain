@@ -227,6 +227,58 @@ public final class SettlementReferences {
     }
 
     /**
+     * True when {@code beaconHash} is on {@code anchorHash}'s reward ancestry at
+     * or below {@code positionBound}. {@code positionBound} is the highest
+     * allowed position, so a boundary above it is not visible; the ancestry walk
+     * itself is bounded by the boundary's OWN chainlength. Passing the bound as
+     * the walk's stop-below value instead inverted the answer for every earlier
+     * epoch's leak (2026-12-12 review).
+     *
+     * <p>Resolving the boundary's position and walking the ancestry use the
+     * {@code txreward} link when a beacon's bytes have been pruned, so a
+     * {@code fullpruned} node still reaches a verdict instead of deferring
+     * forever.
+     */
+    public static boolean beaconConfirmedOnAncestryAtOrBelow(Sha256Hash beaconHash,
+            Sha256Hash anchorHash, long positionBound, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (beaconHash == null || anchorHash == null || store == null) {
+            return false;
+        }
+        long beaconChainlength = beaconRewardChainlength(beaconHash, store);
+        if (positionBound >= 0 && beaconChainlength > positionBound) {
+            return false;
+        }
+        return beaconOnAncestry(beaconHash, anchorHash, beaconChainlength, store);
+    }
+
+    /** The beacon's own reward-chainlength, from its header or the txreward row. */
+    private static long beaconRewardChainlength(Sha256Hash beaconHash, BlockStoreInterface store)
+            throws BlockStoreException {
+        Block beacon = store.get(beaconHash);
+        if (beacon != null) {
+            if (beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return 0L;
+            }
+            try {
+                RewardInfo reward = new RewardInfo()
+                        .parseChecked(beacon.getTransactions().get(0).getData());
+                if (reward != null && reward.getChainlength() >= 0) {
+                    return reward.getChainlength();
+                }
+            } catch (Exception ignored) {
+                // fall through to the durable reward row
+            }
+        }
+        long stored = store.getRewardChainLength(beaconHash);
+        if (stored < 0) {
+            throw new VerificationException.MissingDependencyException(
+                    "reward ancestry block unavailable " + beaconHash);
+        }
+        return stored;
+    }
+
+    /**
      * True when {@code blockHash} was confirmed by a beacon on (or is itself)
      * {@code anchorHash}'s reward ancestry. Pure chain content: the walk parses
      * {@code RewardInfo} only, so this node's {@code confirmed} flag and local
@@ -405,36 +457,64 @@ public final class SettlementReferences {
             if (cursor.equals(candidateBeacon)) {
                 return true;
             }
-            Block beacon = store.get(cursor);
-            if (beacon == null) {
-                throw new VerificationException.MissingDependencyException(
-                        "reward ancestry block unavailable " + cursor);
-            }
-            if (beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+            RewardStep step = rewardStep(cursor, store);
+            if (step.terminal()) {
                 return false;
             }
-            RewardInfo reward;
-            try {
-                reward = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
-            } catch (Exception e) {
-                throw new VerificationException.MissingDependencyException(
-                        "reward ancestry header unreadable " + cursor);
-            }
-            if (reward == null) {
-                throw new VerificationException.MissingDependencyException(
-                        "reward ancestry header unreadable " + cursor);
-            }
-            if (stopBelowChainlength >= 0 && reward.getChainlength() >= 0
-                    && reward.getChainlength() < stopBelowChainlength) {
+            if (stopBelowChainlength >= 0 && step.chainlength() >= 0
+                    && step.chainlength() < stopBelowChainlength) {
                 return false; // a lower beacon cannot confirm the candidate
             }
-            cursor = reward.getPrevRewardHash();
+            cursor = step.prevRewardHash();
             if (visited.size() > 200_000) {
                 throw new VerificationException.MissingDependencyException(
                         "reward ancestry walk exceeded its bound for " + candidateBeacon);
             }
         }
         return false;
+    }
+
+    /** One reward-chain step, read from the block header or its durable txreward row. */
+    private record RewardStep(long chainlength, Sha256Hash prevRewardHash, boolean terminal) {
+    }
+
+    /**
+     * Resolves one reward-chain step. A pruned/archived beacon has no block
+     * bytes but keeps its {@code txreward} row, which is the same chain fact;
+     * using it here prevents a {@code fullpruned} node from deferring forever on
+     * a boundary it has deliberately pruned.
+     */
+    private static RewardStep rewardStep(Sha256Hash cursor, BlockStoreInterface store)
+            throws BlockStoreException {
+        Block beacon = store.get(cursor);
+        if (beacon != null) {
+            if (beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return new RewardStep(0L, null, true);
+            }
+            RewardInfo reward = null;
+            try {
+                reward = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+            } catch (Exception ignored) {
+                // fall through to the durable reward row
+            }
+            if (reward != null) {
+                return new RewardStep(reward.getChainlength(), reward.getPrevRewardHash(), false);
+            }
+        }
+        long stored = store.getRewardChainLength(cursor);
+        if (stored < 0) {
+            throw new VerificationException.MissingDependencyException(
+                    "reward ancestry block unavailable " + cursor);
+        }
+        Sha256Hash prev = store.getRewardPrevBlockHash(cursor);
+        if (prev == null) {
+            if (stored == 0L) {
+                return new RewardStep(0L, null, true);
+            }
+            throw new VerificationException.MissingDependencyException(
+                    "reward ancestry link unavailable " + cursor);
+        }
+        return new RewardStep(stored, prev, false);
     }
 
     /**

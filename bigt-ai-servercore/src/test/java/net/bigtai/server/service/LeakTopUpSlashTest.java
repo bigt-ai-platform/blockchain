@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -337,6 +339,62 @@ class LeakTopUpSlashTest {
                 "the leak must exclude a target equivocator so it is drained, like finality does");
     }
 
+    /**
+     * FIN-N7 (2026-12-12 review): the revert must resolve the canonical boundary
+     * before deleting its intent. If it deleted {@code owner_} / {@code
+     * applied_epoch_} first and then deferred, a retry would return early and
+     * leave the stale basis rows behind.
+     */
+    @Test
+    void aDeferredCanonicalBoundaryLeavesTheRevertIntentIntact() throws Exception {
+        long epoch = 10;
+        Block later = Block.createBlock(params, boundary, boundary);
+        later.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction rtx = new Transaction(params);
+        RewardInfo ri = new RewardInfo();
+        ri.setChainlength((epoch + 1) * params.getSlotsPerEpoch() + 1L);
+        ri.setPrevRewardHash(boundary.getHash());
+        ri.setBlocks(new java.util.HashSet<>());
+        rtx.setData(ri.toByteArray());
+        later.addTransaction(rtx);
+        store.put(later);
+
+        String ownerKey = CasperService.LEAK_SERVICE + "/owner_" + later.getHashAsString();
+        String appliedKey = CasperService.LEAK_SERVICE + "/applied_epoch_" + epoch;
+        store.pos.put(ownerKey, String.valueOf(epoch)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        store.pos.put(appliedKey, "x".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        // The walk reaches the canonical crossing block (the boundary) but its
+        // bytes are not readable, so the revert must defer.
+        BlockStoreInterface hiding = storeMissingAt(store.proxy(), boundary.getHash());
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> casper.revertInactivityLeak(later, hiding),
+                "an unreadable canonical boundary must defer the revert");
+
+        assertNotNull(store.pos.get(ownerKey),
+                "the revert intent must survive a deferred canonical read");
+        assertNotNull(store.pos.get(appliedKey),
+                "the applied marker must survive a deferred canonical read");
+    }
+
+    private static BlockStoreInterface storeMissingAt(BlockStoreInterface delegate, Sha256Hash missingHash) {
+        return (BlockStoreInterface) Proxy.newProxyInstance(
+                LeakTopUpSlashTest.class.getClassLoader(),
+                new Class<?>[] { BlockStoreInterface.class },
+                (proxy, method, args) -> {
+                    if (method.getName().equals("get") && args != null && args.length == 1
+                            && missingHash.equals(args[0])) {
+                        return null;
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
     private static Object field(Object target, String name) throws Exception {
         Field f = target.getClass().getDeclaredField(name);
         f.setAccessible(true);
@@ -432,6 +490,10 @@ class LeakTopUpSlashTest {
                     return blocks.get(arguments[0]);
                 case "getMaxConfirmedReward":
                     return null;
+                case "getRewardConfirmed":
+                    // This fixture has no txreward rows; descent is parsed from
+                    // the beacon headers, which is the same chain fact.
+                    return false;
                 case "toString":
                     return "FakeStore";
                 case "hashCode":

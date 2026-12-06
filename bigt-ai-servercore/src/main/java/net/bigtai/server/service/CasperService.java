@@ -460,12 +460,25 @@ public class CasperService {
                     anchor = liveFinalized;
                 }
                 if (candidate.finalized && anchor != null
-                        && !candidate.blockHash.equals(anchor.blockHash)
-                        && !descendsFrom(candidate.blockHash, anchor.blockHash, store)) {
-                    log.error("restore: rejected finalized checkpoint epoch={} block={}: it does not "
-                            + "descend from the accepted finalized anchor epoch={} block={}",
-                            epoch, candidate.blockHash, anchor.epoch, anchor.blockHash);
-                    continue;
+                        && !candidate.blockHash.equals(anchor.blockHash)) {
+                    boolean descends;
+                    try {
+                        descends = descendsFrom(candidate.blockHash, anchor.blockHash, store);
+                    } catch (TransientCheckException e) {
+                        // A read failure is not a verdict. Restore is fail-closed:
+                        // skip this row (keep the accepted anchor) and let the
+                        // next restart verify it once the ancestry is readable.
+                        log.warn("restore: could not verify finalized checkpoint epoch={} block={} "
+                                + "against anchor epoch={} ({}); skipping it",
+                                epoch, candidate.blockHash, anchor.epoch, e.getMessage());
+                        continue;
+                    }
+                    if (!descends) {
+                        log.error("restore: rejected finalized checkpoint epoch={} block={}: it does not "
+                                + "descend from the accepted finalized anchor epoch={} block={}",
+                                epoch, candidate.blockHash, anchor.epoch, anchor.blockHash);
+                        continue;
+                    }
                 }
                 installed.put(epoch, candidate);
                 if (candidate.finalized) {
@@ -1003,10 +1016,17 @@ public class CasperService {
             java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
             while (cursor != null && visited.add(cursor)) {
                 Block b = store.get(cursor);
-                if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                    // Reached genesis (or the end of the stored walk): it is the
-                    // boundary of epoch 0 and the floor for every later epoch's
-                    // walk.
+                if (b == null) {
+                    // A pruned/unstored block is missing chain state, not the
+                    // genesis floor. Returning the cursor here pinned the cached
+                    // checkpoint to a block that is not this epoch's boundary.
+                    throw new TransientCheckException(
+                            "reward block " + cursor + " is unavailable while deriving the boundary of epoch "
+                                    + epoch);
+                }
+                if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    // Reached genesis: it is the boundary of epoch 0 and the
+                    // floor for every later epoch's walk.
                     return cursor;
                 }
                 net.bigtai.core.RewardInfo ri;
@@ -1378,8 +1398,14 @@ public class CasperService {
         try {
             anchorConfirmed = store.getRewardConfirmed(chainAncestor);
             anchorConfirmedCl = anchorConfirmed ? store.getRewardChainLength(chainAncestor) : -1;
+        } catch (TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            anchorConfirmed = false;
+            // A read failure is not "not confirmed": the anchor may be a
+            // confirmed ancestor this node merely cannot read right now.
+            // Returning false here refuses a reorg the peers accept.
+            throw new TransientCheckException(
+                    "descent anchor confirmation is not readable for " + chainAncestor, e);
         }
         Sha256Hash cursor = startHash;
         java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
@@ -1392,21 +1418,38 @@ public class CasperService {
                     return store.getRewardChainLength(cursor) >= anchorConfirmedCl;
                 }
                 Block b = store.get(cursor);
-                if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                if (b == null) {
+                    if (cursor.equals(startHash)) {
+                        // The caller passed a start hash this node has never
+                        // stored. It cannot be an ancestor, and treating it as a
+                        // deferral would let a bogus hash stall fork choice.
+                        return false;
+                    }
+                    // An intermediate ancestry block is not stored (lagging sync
+                    // or a pruned store hole). This is missing chain state, not
+                    // proof that the branch is unrelated.
+                    throw new TransientCheckException(
+                            "reward ancestry block is unavailable while checking descent at " + cursor);
+                }
+                if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     return false;
                 }
                 net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
                         .parseChecked(b.getTransactions().get(0).getData());
                 if (ri == null) {
-                    return false;
+                    throw new TransientCheckException(
+                            "reward ancestry header is unreadable while checking descent at " + cursor);
                 }
                 // At/below the anchor's height the anchor can no longer be met.
                 if (anchorChainlength >= 0 && ri.getChainlength() <= anchorChainlength) {
                     return false;
                 }
                 cursor = ri.getPrevRewardHash();
+            } catch (TransientCheckException e) {
+                throw e;
             } catch (Exception e) {
-                return false;
+                throw new TransientCheckException(
+                        "descent walk is not readable at " + cursor, e);
             }
         }
         return false;
@@ -2945,6 +2988,10 @@ public class CasperService {
         }
         try {
             return descendsFrom(target.blockHash, source.blockHash, store);
+        } catch (TransientCheckException e) {
+            // A read failure is missing chain state, not "does not descend".
+            // Returning false skipped a justification switch on this node only.
+            throw e;
         } catch (Exception e) {
             log.debug("Justification descent check failed: {}", e.getMessage());
             return false;
@@ -2970,9 +3017,15 @@ public class CasperService {
                 total = total.add(StakeService.effectiveBalance(v));
             }
             return total;
+        } catch (TransientCheckException e) {
+            // LK-N2/STK-N5 deferrals must not become "the stake is zero". The
+            // justification caller would then silently return without a verdict,
+            // while a peer that could read the same chain continued.
+            throw e;
         } catch (Exception e) {
             log.debug("Failed to compute leaked total stake", e);
-            return BigInteger.ZERO;
+            throw new TransientCheckException(
+                    "inactivity-leak stake set is not readable at epoch " + epoch, e);
         }
     }
 
@@ -2997,6 +3050,10 @@ public class CasperService {
         }
         java.util.Map<String, BigInteger> deducted = new java.util.HashMap<>();
         java.util.Map<Long, Boolean> visibleByEpoch = new java.util.HashMap<>();
+        // 2026-12-12 review: apply the same position bound the store uses. The
+        // old call passed -1 (walk the whole ancestry); the answer was the same
+        // but it could drift from the store's fold and it walked needlessly.
+        long positionBound = checkpointStakePositionBound(store, epoch, checkpointHash);
         for (String key : store.getPosStateKeysByServicePrefix(LEAK_SERVICE, "delta_")) {
             int sep = key.indexOf('_', "delta_".length());
             if (sep < 0) {
@@ -3014,7 +3071,7 @@ public class CasperService {
             // FIN-N1: only a reduction whose boundary is on THIS checkpoint's
             // ancestry may reduce its stake set.
             boolean visible = visibleByEpoch.computeIfAbsent(deltaEpoch,
-                    e -> leakBoundaryVisibleOnStore(deltaEpoch, checkpointHash, store));
+                    e -> leakBoundaryVisibleOnStore(deltaEpoch, checkpointHash, positionBound, store));
             if (!visible) {
                 continue;
             }
@@ -3048,21 +3105,50 @@ public class CasperService {
     }
 
     /**
-     * FIN-N1: true only when the leak epoch's recorded boundary is on
-     * {@code anchorHash}'s ancestry. Missing boundary metadata is not visible.
+     * The position bound of the checkpoint's active set, matching the store's
+     * {@link BlockStoreInterface#activeSetPositionBound}. A missing anchor block
+     * falls back to the epoch end (the bound never exceeds it).
      */
-    private static boolean leakBoundaryVisibleOnStore(long epoch, Sha256Hash anchorHash,
-            BlockStoreInterface store) {
+    private long checkpointStakePositionBound(BlockStoreInterface store, long epoch,
+            Sha256Hash checkpointHash) throws Exception {
+        Block anchor = checkpointHash == null ? null : store.get(checkpointHash);
+        long anchorChainlength = anchor == null ? -1L : chainlengthOfBlock(anchor, store);
+        long slots = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 1L;
+        return BlockStoreInterface.activeSetPositionBound(anchorChainlength, epoch, slots);
+    }
+
+    /**
+     * FIN-N1 (2026-12-11 review, tightened 2026-12-12): true only when the leak
+     * epoch's recorded boundary is on {@code anchorHash}'s ancestry at or below
+     * {@code positionBound}. Missing boundary metadata is NOT visible: every
+     * leak applied on the fresh chain records {@code leakb_<epoch>}, so a delta
+     * without one cannot be attributed to this anchor.
+     *
+     * <p>A boundary block this node has not stored yet is a MISSING DEPENDENCY,
+     * not "off-branch". Returning {@code false} there made a lagging node skip a
+     * reduction its peers applied, changing the stake weights that decide fork
+     * choice and finality. The read therefore defers (retryable).
+     */
+    static boolean leakBoundaryVisibleOnStore(long epoch, Sha256Hash anchorHash,
+            long positionBound, BlockStoreInterface store) {
         try {
             byte[] raw = store.getPosState(LEAK_SERVICE, "leakb_" + epoch);
             if (raw == null || raw.length != 32) {
-                // Legacy/tests: a pre-fix delta carries no boundary.
-                return true;
+                return false;
             }
-            return net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(
-                    Sha256Hash.wrap(raw), anchorHash, -1L, store);
+            // positionBound is the HIGHEST allowed position. The old call passed
+            // it as the ancestry walk's stop-below value, which inverted the
+            // answer: an earlier epoch's boundary (below the bound) was reported
+            // as off-branch. Resolve the boundary's own chainlength and use that
+            // as the walk bound, rejecting only a boundary above positionBound.
+            return net.bigtai.server.service.base.SettlementReferences
+                    .beaconConfirmedOnAncestryAtOrBelow(Sha256Hash.wrap(raw), anchorHash,
+                            positionBound, store);
         } catch (net.bigtai.exception.VerificationException.MissingDependencyException missing) {
-            return false;
+            throw new TransientCheckException(
+                    "inactivity-leak boundary block is not available for epoch " + epoch, missing);
+        } catch (TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
             throw new TransientCheckException("inactivity-leak boundary is not readable", e);
         }
@@ -3432,12 +3518,26 @@ public class CasperService {
                 long upto = highestAppliedLeakBelow(epoch, store);
                 store.savePosState(LEAK_SERVICE, leakBasisUptoKey(epoch, boundary),
                         String.valueOf(upto).getBytes(StandardCharsets.UTF_8));
-            } catch (Exception unsupported) {
+            } catch (UnsupportedOperationException unsupported) {
                 // A store that cannot enumerate keys leaves baseupto_ absent:
                 // the adjustment is skipped, exactly the legacy behaviour.
+            } catch (TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                // 2026-12-12 review: a transient read/write failure is NOT
+                // "this store cannot enumerate". Assuming the basis already
+                // includes a later leak changes the leaked amount permanently.
+                throw new TransientCheckException(
+                        "inactivity-leak basis mark could not be persisted for epoch " + epoch, e);
             }
+        } catch (TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("Failed to persist inactivity-leak basis for epoch {}", epoch, e);
+            // 2026-12-12 review: applying a leak without its basis made a later
+            // deferred epoch compute its delta from a different amount. Abort
+            // the batch so the apply is retried.
+            throw new TransientCheckException(
+                    "inactivity-leak basis could not be persisted for epoch " + epoch, e);
         }
     }
 
@@ -3452,7 +3552,9 @@ public class CasperService {
         try {
             byte[] raw = store.getPosState(LEAK_SERVICE, leakBasisUptoKey(epoch, boundary));
             if (raw == null) {
-                return; // legacy basis: assume it already reflects prior leaks
+                // A store that cannot enumerate keys never wrote the mark; only
+                // that legacy shape may skip the adjustment.
+                return;
             }
             long from = Long.parseLong(new String(raw, StandardCharsets.UTF_8).trim());
             for (long e = from + 1; e < epoch; e++) {
@@ -3471,8 +3573,13 @@ public class CasperService {
                     }
                 }
             }
+        } catch (TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("Could not adjust the leak basis for epoch {}: {}", epoch, e.getMessage());
+            // 2026-12-12 review: an unreadable/adjustment failure is not "the
+            // basis already reflects prior leaks". Defer the apply.
+            throw new TransientCheckException(
+                    "inactivity-leak basis could not be adjusted for epoch " + epoch, e);
         }
     }
 
@@ -3522,9 +3629,15 @@ public class CasperService {
      * beacon changed one node's delay but not another's. Walking back to the
      * canonical crossing beacon makes the included-attestation view, the FFG
      * replay and the applied amount identical on every node that confirms the
-     * same chain. When the reference has not crossed the boundary yet (or its
-     * reward row is unreadable), the reference is returned so the caller can
-     * still defer rather than guess.
+     * same chain.
+     *
+     * <p>FIN-N7 (2026-12-12 review): an unreadable reference position or an
+     * unstored canonical boundary is <b>missing chain state</b>, not permission
+     * to anchor the leak at whichever beacon this batch happened to contain.
+     * The old fallback permanently froze a different leaked amount on the node
+     * with the read gap. The read now defers; only a reference that has not yet
+     * crossed the target position (derived boundary {@code null}) is itself the
+     * canonical floor.
      */
     Block canonicalLeakBoundary(long leakEpoch, Block reference, BlockStoreInterface store) {
         if (reference == null || store == null || networkParameters == null) {
@@ -3536,18 +3649,29 @@ public class CasperService {
         }
         long referenceChainlength = chainlengthOfBlock(reference, store);
         if (referenceChainlength < 0) {
-            return reference;
+            throw new TransientCheckException(
+                    "inactivity-leak reference position is not readable for epoch " + leakEpoch);
         }
         Sha256Hash hash = epochBoundaryHash(leakEpoch + 1, reference.getHash(),
                 referenceChainlength, store);
         if (hash == null) {
+            // The reference has not crossed the target boundary yet: it is the
+            // highest position at/below it and therefore the canonical floor.
             return reference;
         }
         try {
             Block canonical = store.get(hash);
-            return canonical != null ? canonical : reference;
+            if (canonical == null) {
+                throw new TransientCheckException(
+                        "inactivity-leak canonical boundary " + hash
+                                + " is not stored for epoch " + leakEpoch);
+            }
+            return canonical;
+        } catch (TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return reference;
+            throw new TransientCheckException(
+                    "inactivity-leak canonical boundary is not readable for epoch " + leakEpoch, e);
         }
     }
 
@@ -3746,6 +3870,11 @@ public class CasperService {
         }
         try {
             return descendsFrom(boundaryBeacon.getHash(), hash, store);
+        } catch (TransientCheckException e) {
+            // Used to decide whether a deferred leak basis may be reused. A read
+            // failure is not "not on this ancestry": recomputing the basis from
+            // the current branch would freeze a different leaked amount here.
+            throw e;
         } catch (Exception e) {
             return false;
         }
@@ -4815,6 +4944,11 @@ public class CasperService {
                     applyInactivityLeak(epoch, boundary, store);
                 }
             }
+        } catch (TransientCheckException e) {
+            // FIN-N7: the canonical boundary is not readable yet. Leave the
+            // pending rows in place and let the next drain retry; swallowing it
+            // here would hide a deferred application from the caller.
+            throw e;
         } catch (Exception e) {
             log.debug("Retrying pending inactivity leaks failed: {}", e.getMessage());
         }
@@ -5408,6 +5542,11 @@ public class CasperService {
                         epoch);
                 return;
             }
+            // FIN-N7 (2026-12-12 review): resolve the canonical boundary BEFORE
+            // any destructive write. A deferred read here must abort the whole
+            // revert; doing it after deleting owner_/applied_/pending_ would
+            // leave a partial revert that a retry can no longer finish.
+            Block canonical = canonicalLeakBoundary(epoch, boundaryBeacon, store);
             String appliedKey = "applied_epoch_" + epoch;
             // Capture the deferred anchor BEFORE deleting pending_<epoch> below;
             // otherwise the lookup reads the row this method just removed and the
@@ -5504,7 +5643,6 @@ public class CasperService {
             // the boundary that actually applied can drop its own basis on
             // revert. The legacy epoch-only keys are cleared too so an upgraded
             // store does not keep a misleading row.
-            Block canonical = canonicalLeakBoundary(epoch, boundaryBeacon, store);
             if (canonical != null) {
                 deleteLeakBasis(epoch, canonical, store);
             }
@@ -5516,6 +5654,10 @@ public class CasperService {
             store.deletePosState(LEAK_SERVICE, "baseupto_" + epoch);
             log.info("Reorg: reverted inactivity leak for epoch {} (beacon {})",
                     epoch, boundaryBeacon.getHashAsString());
+        } catch (TransientCheckException e) {
+            // FIN-N7: a leak boundary that cannot be resolved is a retryable
+            // dependency. Abort the revert instead of deleting part of the state.
+            throw e;
         } catch (Exception e) {
             // H2 (2026-12-09 review): a half-applied revert must not commit.
             // Rethrow so the unconfirm batch aborts and retries.

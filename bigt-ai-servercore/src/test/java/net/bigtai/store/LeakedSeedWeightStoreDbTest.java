@@ -48,6 +48,7 @@ public class LeakedSeedWeightStoreDbTest {
     private NetworkParameters params;
     private PostgreSQLFullBlockStore store;
     private Block anchor;
+    private Block leakBoundary;
     private byte[] pubkey;
 
     @BeforeEach
@@ -78,7 +79,14 @@ public class LeakedSeedWeightStoreDbTest {
         store.put(genesis);
         store.updateBlockEvaluationChainlength(genesis.getHash(), 0);
         store.updateBlockEvaluationConfirmed(genesis.getHash(), true);
-        anchor = beacon(genesis, 640);
+        // 2026-12-12 second pass: a leak boundary for epoch 5 must sit at or
+        // below that epoch's end (191), not above it. The old fixture used the
+        // anchor itself, which only passed because the bound was inverted.
+        leakBoundary = beacon(genesis, 160);
+        store.put(leakBoundary);
+        store.updateBlockEvaluationChainlength(leakBoundary.getHash(), 160);
+        store.updateBlockEvaluationConfirmed(leakBoundary.getHash(), true);
+        anchor = beacon(leakBoundary, 640);
         store.put(anchor);
         store.updateBlockEvaluationChainlength(anchor.getHash(), 640);
         store.updateBlockEvaluationConfirmed(anchor.getHash(), true);
@@ -98,6 +106,7 @@ public class LeakedSeedWeightStoreDbTest {
 
     @Test
     public void aWeightOnlyLeakIsSubtractedFromTheAncestryRead() throws Exception {
+        store.savePosState(CasperService.LEAK_SERVICE, "leakb_" + 5L, leakBoundary.getHash().getBytes());
         store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
                 "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
 
@@ -105,8 +114,25 @@ public class LeakedSeedWeightStoreDbTest {
                 "the weight-only leak must reduce the chain-derived weight");
     }
 
+    /**
+     * 2026-12-12 second pass: the position bound is the HIGHEST allowed
+     * position. An earlier epoch's boundary is below a later checkpoint's bound
+     * and must still reduce its weight; passing the bound as the walk's
+     * stop-below value dropped every such leak.
+     */
+    @Test
+    public void anEarlierEpochLeakReducesALaterCheckpointWeight() throws Exception {
+        store.savePosState(CasperService.LEAK_SERVICE, "leakb_" + 5L, leakBoundary.getHash().getBytes());
+        store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
+                "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(0, seedAmount(10L).compareTo(BigInteger.ZERO),
+                "a leak from an earlier epoch is part of a later checkpoint's stake set");
+    }
+
     @Test
     public void aLeakAfterTheReadEpochIsNotApplied() throws Exception {
+        store.savePosState(CasperService.LEAK_SERVICE, "leakb_" + 5L, leakBoundary.getHash().getBytes());
         store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
                 "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
 
@@ -116,11 +142,59 @@ public class LeakedSeedWeightStoreDbTest {
 
     @Test
     public void aValueRealLeakIsNotSubtractedAgain() throws Exception {
+        store.savePosState(CasperService.LEAK_SERVICE, "leakb_" + 5L, leakBoundary.getHash().getBytes());
         store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
                 "v3:40:0:40:aa:bb:0:0:cc:dd:0".getBytes(StandardCharsets.UTF_8));
 
         assertEquals(0, seedAmount(5L).compareTo(BigInteger.valueOf(40)),
                 "a value-real leak already reduced the bonds; do not subtract again");
+    }
+
+    /**
+     * 2026-12-12 review: a delta without its {@code leakb_} marker cannot be
+     * attributed to this anchor. It used to be treated as visible, so a stray
+     * row reduced this node's weight while peers kept the full weight.
+     */
+    @Test
+    public void aDeltaWithoutItsBoundaryMarkerIsNotVisible() throws Exception {
+        store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
+                "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(0, seedAmount(5L).compareTo(BigInteger.valueOf(40)),
+                "no boundary marker: the reduction is not attributable to this anchor");
+    }
+
+    /**
+     * 2026-12-12 review: a boundary block this node has not stored yet is a
+     * missing dependency. The old code answered "not visible", so the lagging
+     * node skipped the reduction its peers applied.
+     */
+    @Test
+    public void anUnavailableBoundaryBlockDefersInsteadOfHidingTheLeak() throws Exception {
+        Sha256Hash unsynced = Sha256Hash.of("unsynced-leak-boundary".getBytes());
+        store.savePosState(CasperService.LEAK_SERVICE, "leakb_" + 5L, unsynced.getBytes());
+        store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
+                "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class, () -> seedAmount(5L),
+                "the read must defer until the boundary block arrives");
+    }
+
+    /**
+     * 2026-12-12 review: a missing ancestry anchor used to return an EMPTY
+     * validator set. The finality and correlation denominators then collapsed
+     * (a slash could burn the whole bond instead of the 1/16 floor) on this
+     * node only.
+     */
+    @Test
+    public void anUnavailableAnchorDefersInsteadOfReturningAnEmptySet() throws Exception {
+        Sha256Hash unsyncedAnchor = Sha256Hash.of("unsynced-stake-anchor".getBytes());
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> store.getActiveStakeDepositsOnAncestry(5L, unsyncedAnchor),
+                "a missing anchor is missing chain state, not an empty validator set");
     }
 
     private BigInteger seedAmount(long epoch) throws Exception {

@@ -2676,6 +2676,17 @@ public class StakeService {
         applySlashing(block, store, -1L, null, true);
     }
 
+    /**
+     * STK-N2 save-time variant with a known confirmation position (used when a
+     * previously-confirmed container is re-promoted after a revert). The bond
+     * burn is recorded at that position; the penalty/refund mint is still
+     * deferred to {@link #applySlashingConfirmed}.
+     */
+    public void applySlashingBlockDeferred(Block block, BlockStoreInterface store, long burnPosition)
+            throws Exception {
+        applySlashing(block, store, burnPosition, null, true);
+    }
+
     private void applySlashing(Block block, BlockStoreInterface store, long burnPosition,
             Sha256Hash confirmingAnchor, boolean deferMints) throws Exception {
         if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING || block.getTransactions().isEmpty()) {
@@ -2847,10 +2858,13 @@ public class StakeService {
                 return null;
             }
             String[] parts = new String(raw, java.nio.charset.StandardCharsets.UTF_8).split("\\|", -1);
-            if (parts.length < 2) {
-                return null;
+            if (parts.length < 3) {
+                // A two-field record predates the deferred-mint lifecycle. On the
+                // fresh chain no such row can be written; treating it as "already
+                // minted" would silently suppress the refund/reporter mint.
+                throw new IllegalStateException("legacy two-field slash progress record");
             }
-            boolean minted = parts.length < 3 || Boolean.parseBoolean(parts[2]);
+            boolean minted = Boolean.parseBoolean(parts[2]);
             return new SlashProgress(new BigInteger(parts[0]), new BigInteger(parts[1]), minted);
         } catch (Exception e) {
             throw new net.bigtai.server.data.TransientCheckException(
@@ -3174,12 +3188,43 @@ public class StakeService {
 
     /** Applies a promoted container and, if it took effect, its confirm-time half. */
     private void applyCandidate(Block candidate, long chainlength, BlockStoreInterface store) throws Exception {
-        // This container is already CONFIRMED at `chainlength`; that is its
-        // confirmation position (C2 latest review).
-        applySlashingBlock(candidate, store, chainlength);
-        if (isAppliedContainer(candidate, slashingData(candidate), store)) {
-            applySlashingConfirmed(candidate, chainlength / networkParameters.getSlotsPerEpoch(), store);
+        // STK-N2 (2026-12-12 review): a promoted container is a per-node timing
+        // event (it happens when THIS node unwinds the previous winner), so it
+        // must not mint from a penalty computed at the container's own parent.
+        // Reuse the production save/confirm lifecycle: create deferred progress,
+        // then decide the penalty at the position that CONFIRMED this container.
+        // The container is already confirmed at `chainlength`; the reward row at
+        // that position is the beacon whose RewardInfo referenced it.
+        Block confirmingBeacon = confirmedBeaconAt(chainlength, store);
+        if (confirmingBeacon == null) {
+            // No local confirmation row yet: this is a missing chain fact, not
+            // "mint nothing". Retry the batch rather than leave the refund
+            // unminted.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirming beacon at chainlength " + chainlength + " is not available for "
+                            + candidate.getHashAsString());
         }
+        applySlashingBlockDeferred(candidate, store, chainlength);
+        if (isAppliedContainer(candidate, slashingData(candidate), store)) {
+            applySlashingConfirmed(candidate, chainlength / networkParameters.getSlotsPerEpoch(), store,
+                    confirmingBeacon.getHash(), chainlength);
+        }
+    }
+
+    /** The reward-chain beacon at {@code chainlength}, or null when not stored. */
+    private Block confirmedBeaconAt(long chainlength, BlockStoreInterface store) throws Exception {
+        if (chainlength < 0) {
+            return null;
+        }
+        TXReward reward = store.getRewardConfirmedAtHeight(chainlength);
+        if (reward == null || reward.getBlockHash() == null) {
+            return null;
+        }
+        Block beacon = store.get(reward.getBlockHash());
+        if (beacon == null || beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+            return null;
+        }
+        return beacon;
     }
 
     /**

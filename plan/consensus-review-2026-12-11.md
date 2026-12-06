@@ -114,12 +114,16 @@ failure set, which reproduces unchanged on clean HEAD and blocks `run-tests.sh`.
 
 ## Release gate for rule items
 
-`VAL-N1`, `VAL-N2` and `FIN-N1` are in the tree. `STK-N2` remains blocked on the
-save-time-minting redesign described above. No deployment until:
+`VAL-N1`, `VAL-N2`, `FIN-N1` and `STK-N2` are in the tree and implemented.
+The earlier "STK-N2 blocked" wording is superseded by
+`plan/consensus-review-2026-12-12.md`: the save path defers, the confirm path
+mints at the confirming position, and the promotion and confirmation-transition
+paths now use the same lifecycle. No deployment until:
 
-1. `STK-N2` is implemented with the confirming-position lifecycle and tests,
-2. `VAL-N2` has its dedicated two-store acceptance case,
-3. `mvn -B verify` is green on PostgreSQL, and
-4. one image passes the 5-node `run-tests.sh`, leak and fault drills on a fresh
+1. the two-store acceptance cases for `VAL-N2` and `STK-N2` pass (now
+   `ValN2AcceptedSetTwoStoreDbTest` and
+   `SlashConfirmingPositionTwoStoreDbTest`),
+2. `mvn -B verify` is green on PostgreSQL, and
+3. one image passes the 5-node `run-tests.sh`, leak and fault drills on a fresh
    L0/ORDER genesis.
 

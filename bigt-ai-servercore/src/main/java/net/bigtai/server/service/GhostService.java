@@ -386,13 +386,17 @@ public class GhostService {
      * confirmed tip (see the cache fields above).
      */
     private Map<Sha256Hash, Long> chainForkChoiceVotes(BlockStoreInterface store) {
-        Sha256Hash tipHash = null;
+        Sha256Hash tipHash;
         try {
             TXReward tip = store.getMaxConfirmedReward();
             tipHash = tip != null ? tip.getBlockHash() : null;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("Failed to read confirmed tip for fork-choice votes", e);
-            return deriveChainForkChoiceVotes(store);
+            // FC-N7 (2026-12-12 review): a failed tip read is missing chain
+            // state, not "there are no confirmed votes".
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "fork-choice confirmed tip is not readable", e);
         }
         if (tipHash == null) {
             return new HashMap<>();
@@ -416,8 +420,13 @@ public class GhostService {
         try {
             TXReward tip = store.getMaxConfirmedReward();
             start = tip != null ? tip.getBlockHash() : null;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            start = null;
+            // FC-N7 (2026-12-12 review): a failed tip read is missing chain
+            // state, not an empty vote set.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "fork-choice confirmed tip is not readable", e);
         }
         if (start == null) {
             return new HashMap<>();
@@ -450,17 +459,34 @@ public class GhostService {
     private Map<String, AttestationData> deriveChainLatestHeadFrom(Sha256Hash startHash,
             BlockStoreInterface store) {
         Map<String, AttestationData> latestHead = new HashMap<>();
-        try {
-            Sha256Hash cursor = startHash;
-            Set<Sha256Hash> visited = new HashSet<>();
-            int count = 0;
-            while (cursor != null && visited.add(cursor)
-                    && count < attestationLookbackSlots()) {
-                count++;
-                Block b = store.get(cursor);
-                if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                    break;
-                }
+        Sha256Hash cursor = startHash;
+        Set<Sha256Hash> visited = new HashSet<>();
+        int count = 0;
+        while (cursor != null && visited.add(cursor)
+                && count < attestationLookbackSlots()) {
+            count++;
+            Block b;
+            try {
+                b = store.get(cursor);
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "fork-choice chain walk is not readable at " + cursor, e);
+            }
+            if (b == null) {
+                // FC-N7 (2026-12-12 review): an intermediate block this node has
+                // not stored is missing chain state, not the end of the reward
+                // chain. Returning the votes collected so far under-counts the
+                // branch and can choose a different head than a peer that has
+                // the block. Defer instead, and never cache a partial map.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "fork-choice chain walk block is unavailable at " + cursor);
+            }
+            if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                break;
+            }
+            try {
                 for (AttestationData att : embeddedAttestationsOf(b)) {
                     String pk = Utils.HEX.encode(att.getValidatorPubkey());
                     AttestationData existing = latestHead.get(pk);
@@ -469,10 +495,20 @@ public class GhostService {
                     }
                 }
                 RewardInfo ri = new RewardInfo().parseChecked(b.getTransactions().get(0).getData());
-                cursor = ri != null ? ri.getPrevRewardHash() : null;
+                if (ri == null) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "fork-choice chain walk header is unreadable at " + cursor);
+                }
+                cursor = ri.getPrevRewardHash();
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                // A walk that stops part-way is not a fair sample of the branch's
+                // votes. Returning it (and caching it in effectiveForkChoiceWeights)
+                // would make the fork choice depend on which read failed.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "fork-choice chain walk is not readable at " + cursor, e);
             }
-        } catch (Exception e) {
-            log.debug("Failed to derive chain fork-choice votes", e);
         }
         return latestHead;
     }
@@ -541,12 +577,18 @@ public class GhostService {
      */
     private Map<Sha256Hash, Long> effectiveForkChoiceWeights(BlockStoreInterface store)
             throws Exception {
-        Sha256Hash tipHash = null;
+        Sha256Hash tipHash;
         try {
             TXReward tip = store.getMaxConfirmedReward();
             tipHash = tip != null ? tip.getBlockHash() : null;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("Failed to read confirmed tip", e);
+            // FC-N7 (2026-12-12 review): a failed tip read is missing chain
+            // state, not "the confirmed chain has no votes". Falling back to the
+            // gossip view alone under-counts the chain on this node only.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "fork-choice confirmed tip is not readable", e);
         }
         String key = (tipHash == null ? "null" : tipHash.toString())
                 + "#" + observedVersion.get() + "#" + equivocationVersion.get();
@@ -557,6 +599,8 @@ public class GhostService {
         }
         Map<String, AttestationData> latest = new HashMap<>();
         if (tipHash != null) {
+            // Throws when the walk hits an unreadable/missing ancestry block, so
+            // the result below is only cached when the whole view was readable.
             latest.putAll(deriveChainLatestHeadFrom(tipHash, store));
         }
         observedLatestVotes.forEach((pk, att) -> {

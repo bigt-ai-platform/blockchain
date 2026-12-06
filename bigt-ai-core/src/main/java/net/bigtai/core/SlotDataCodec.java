@@ -136,7 +136,14 @@ public final class SlotDataCodec {
                 if (keyHash != null) {
                     byte[] key = ValidatorPubkeyIndex.resolve(keyHash);
                     if (key == null) {
-                        throw new IOException("unknown attester " + Utils.HEX.encode(keyHash));
+                        // VAL-N4 (2026-12-12 review): a node-local index miss is
+                        // missing state, not a malformed SlotData. A peer that
+                        // has the attester key accepts the same block, so decode
+                        // defers (PubkeyLookupException is transient to
+                        // validation) instead of throwing IOException and
+                        // making the block Invalid on this node alone.
+                        throw new PubkeyLookupException(
+                                "attester key not indexed yet: " + Utils.HEX.encode(keyHash), null);
                     }
                     a.setValidatorPubkey(key);
                 }
