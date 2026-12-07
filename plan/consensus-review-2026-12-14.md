@@ -54,10 +54,13 @@ No files were edited during the review.
 
 ## Next
 
-1. **N7 → N1** — re-key the index to `(outpoint, confirming beacon)`, then make
-   `validateDeclared` reject a same-branch spend and defer on a spent output
-   with no index row. Acceptance: two-store deep-spend test (41+ beacons), and a
-   sibling-branch spend is not a conflict.
-2. N8, N9, N20, N21, N25 (index correctness/pruning).
-3. Re-enable the fold reader only after N3/N10–N15 and 6c, with the existing
+1. **N9** — winning-branch re-confirmation position (`LEAST` keeps the losing
+   branch's chainlength). Needs a re-confirm-specific write path so the stake
+   interval rules (VAL-N13) stay unchanged.
+2. **N21** — pruned-block unwind: clear spent flags/index rows for a pruned
+   referenced block by hash.
+3. **N25** — a legacy index position of -1 can stall block selection; fresh
+   writes now skip unknown positions, so this is a migration-only path.
+4. **N26 / 6c** — bounded leak replay for an unconfirmed branch.
+5. Re-enable the fold reader only after N3/N10–N15 and 6c, with the existing
    two-store equivalence tests extended.
