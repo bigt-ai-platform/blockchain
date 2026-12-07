@@ -330,10 +330,13 @@ freeze block is not on this ancestry.
   fold-only validator. No separate consumer change is required.
 - **6e — remove node-local fallbacks** for branch reads; gate the whole thing
   on the two-store and mesh drills. Ships with the fresh genesis.
-  **Not started; blocked on the snapshot.** A `fullpruned` node has no BEACON
-  bodies for the fold, and the ledger merge is what keeps it alive today.
-  Removing it requires the finalized-checkpoint snapshot (D4) that seeds the
-  fold's confirmed set/active validators, plus the two-store and mesh drills.
+  **Two-store gate passed (2026-12-13):** `FoldLedgerEquivalenceTwoStoreDbTest`
+  proves (a) the fold-only path and a node's local applied row produce the same
+  active set on a confirmed branch, and (b) an unreadable reward ancestry falls
+  back to the durable confirmation ledger with the same answer.
+  **Remaining:** the finalized-checkpoint snapshot (D4) that seeds the fold's
+  confirmed set/active validators, then remove the ledger merge and run the
+  mesh drill. The two-store half of the gate is in place; the mesh drill is not.
 
 ## 14. Non-goals
 
