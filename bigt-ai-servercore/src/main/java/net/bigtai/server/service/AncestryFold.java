@@ -213,6 +213,13 @@ public final class AncestryFold {
                 // bond output the ledger could place.
                 continue;
             }
+            // Phase 6b: prefer the churn-adjusted activation this node recorded
+            // when it applied the block (a pruned node keeps this fact). A block
+            // this node never applied falls back to the base delay.
+            long appliedActivation = StakeService.stakeActivationOf(block.getHash(), store);
+            if (appliedActivation >= 0) {
+                record.setActivatedEpoch(appliedActivation);
+            }
             String key = net.bigtai.core.Utils.HEX.encode(record.getPubkey());
             net.bigtai.core.StakeRecord existing = out.get(key);
             if (existing == null) {

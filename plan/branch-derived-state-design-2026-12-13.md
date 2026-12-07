@@ -298,11 +298,20 @@ freeze block is not on this ancestry.
   still used for a known pubkey (its stored activation is the churn-adjusted
   one), and the leak deltas are still local (6c).
 
-  **Remaining 6b:** replay the churn/activation schedule for fold-only
-  validators (today they use the base delay), switch the slash/exit predicates
-  for known rows to the fold, and then proceed to 6c/6d/6e. Tests:
+  **Confirmation fact (2026-12-13):** when a STAKE transition is applied
+  (including a churn-deferred apply at a later epoch), the node records the
+  churn-adjusted activation under `stakeact/<stakeBlock>`; `AncestryFold`
+  prefers that fact over the base delay. A pruned node that confirmed the branch
+  keeps the fact even after the beacon bodies are blanked.
+  `StakeActivationFactDbTest` drives the real apply path with two same-epoch
+  joins (cap 1): one applies, one is deferred, and both recorded activations
+  match the fold.
+
+  **Remaining 6b:** a node that never applied the branch has no fact, so the
+  unconfirmed-branch churn replay is still open; then switch the slash/exit
+  predicates for known rows to the fold, and proceed to 6c/6d/6e. Tests:
   `FoldFirstActiveSetDbTest` (fold-only validator visible; confirmed slash
-  excludes it), `AncestryFoldTest`.
+  excludes it), `StakeActivationFactDbTest`, `AncestryFoldTest`.
 - **6c — leak:** extract the pure leak function; switch the reader.
 - **6d — consumers:** election, finality weight, fork-choice weight,
   correlation denominator.

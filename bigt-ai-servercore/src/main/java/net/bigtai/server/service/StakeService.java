@@ -795,6 +795,7 @@ public class StakeService {
                 log.info("Genesis validator seed replaced by its first STAKE block: pubkey={} amount={}",
                         Utils.HEX.encode(pubkey), amount);
                 lockBondedOutput(block, tx, outputIndex, store);
+                recordStakeActivation(block, pubkey, store);
                 return;
             }
             // Top-up: accumulate onto the existing deposit. The activation epoch
@@ -819,6 +820,7 @@ public class StakeService {
         }
 
         lockBondedOutput(block, tx, outputIndex, store);
+        recordStakeActivation(block, pubkey, store);
     }
 
     /**
@@ -903,6 +905,47 @@ public class StakeService {
      * every old beacon.
      */
     public static final String STAKE_CONFIRMATION_SERVICE = "stakeconf";
+
+    /**
+     * Phase 6b confirmation fact: the CHURN-ADJUSTED activation epoch of a STAKE
+     * block, recorded when the block's transition is applied (including a
+     * churn-deferred apply at a later epoch). A pruned node that confirmed the
+     * branch keeps this fact even after the beacon bodies are blanked, so the
+     * fold can use the same activation instead of the base delay.
+     */
+    public static final String STAKE_ACTIVATION_SERVICE = "stakeact";
+
+    /** Records the applied activation of {@code stakeBlock}; best-effort identity is the row. */
+    private static void recordStakeActivation(Block stakeBlock, byte[] pubkey, BlockStoreInterface store) {
+        if (stakeBlock == null || pubkey == null || store == null) {
+            return;
+        }
+        try {
+            StakeRecord row = store.getStakeDeposit(pubkey);
+            if (row == null || row.getActivatedEpoch() < 0) {
+                return;
+            }
+            store.savePosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString(),
+                    Long.toString(row.getActivatedEpoch())
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake activation fact could not be recorded for " + stakeBlock.getHashAsString(), e);
+        }
+    }
+
+    /** The recorded activation of a STAKE block, or {@code -1} when this node never applied it. */
+    public static long stakeActivationOf(Sha256Hash stakeBlockHash, BlockStoreInterface store) {
+        if (stakeBlockHash == null || store == null) {
+            return -1L;
+        }
+        try {
+            return parsePosition(store.getPosState(STAKE_ACTIVATION_SERVICE, stakeBlockHash.toString()));
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake activation fact is not readable for " + stakeBlockHash, e);
+        }
+    }
 
     /**
      * Record the confirming reward chainlength of {@code stakeBlock} (earliest
