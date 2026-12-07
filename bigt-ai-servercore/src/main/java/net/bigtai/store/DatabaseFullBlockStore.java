@@ -3751,17 +3751,16 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				}
 			}
 		}
-		// Snapshot the locally-applied keys before the fold/ledger candidate
-		// enumeration adds to the same set: only a key with NO local row may use
-		// the fold's own slashed/exiting flag (a local row's flags are node-local).
-		java.util.Set<String> localRowPubkeys = new HashSet<>(localPubkeys);
 		// R1 (2026-12-04 review): a validator that staked ONLY on another branch
 		// has no row in THIS node's stake table (applyStakeBlock never ran for
 		// it), so it was invisible and that branch could never win an election.
-		// Phase 6b: enumerate the branch's own confirmed STAKE blocks first
-		// (AncestryFold), and fall back to the durable confirmation ledger when
-		// the beacon bodies are pruned/unreadable.
-		addFoldStakeCandidates(candidates, localPubkeys, anchor, anchorChainlength, currentEpoch);
+		// The confirmation ledger is a chain fact independent of the local
+		// table/confirmed flags: enumerate its STAKE blocks and add any pubkey
+		// the local table does not know.
+		//
+		// 2026-12-14 review (decision): the fold-first reader is switched OFF
+		// until N3/N10-N15 and 6c are fixed. Keep the durable ledger path.
+		addLedgerStakeCandidates(candidates, localPubkeys, anchor, anchorChainlength);
 		if (candidates.isEmpty()) {
 			return new ArrayList<>();
 		}
@@ -3853,18 +3852,14 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			// exit or slash applied LATER removes the validator from every earlier
 			// epoch too, the recomputed finality at those epochs drops below 2/3,
 			// and the bootstrap window reopens on a chain that already finalized.
-			// A local row's slashed/exiting columns are node-local; only the
-			// branch ledger may decide those (H2/STK-3). A FOLD-ONLY candidate has
-			// no local row, so the fold's own confirmed offence is the fact that
-			// marks it.
-			boolean foldOnly = r.getPubkey() != null
-					&& !localRowPubkeys.contains(net.bigtai.core.Utils.HEX.encode(r.getPubkey()));
-			if ((foldOnly && r.isSlashed()) || net.bigtai.server.service.StakeService.isSlashedOnAncestry(
-					r.getPubkey(), anchor.getHash(), positionBound, this)) {
+			if (net.bigtai.server.service.StakeService.isSlashedOnAncestry(r.getPubkey(),
+					net.bigtai.server.service.StakeService.generationOf(r), anchor.getHash(),
+					positionBound, this)) {
 				continue;
 			}
-			if ((foldOnly && r.isExiting()) || net.bigtai.server.service.StakeService.isExitedOnAncestry(
-					r.getPubkey(), anchor.getHash(), positionBound, this)) {
+			if (net.bigtai.server.service.StakeService.isExitedOnAncestry(r.getPubkey(),
+					net.bigtai.server.service.StakeService.generationOf(r), anchor.getHash(),
+					positionBound, this)) {
 				continue;
 			}
 			// Finding 3: weights must be the bonds confirmed on the anchor's
@@ -4109,56 +4104,6 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			candidates.add(e.getValue());
 			knownPubkeys.add(e.getKey());
 		}
-	}
-
-	/**
-	 * Phase 6b (fold-first, ledger fallback): enumerate the anchor branch's own
-	 * confirmed STAKE blocks and add every pubkey this node has no row for. On a
-	 * confirmed branch this is the same candidate set the confirmation ledger
-	 * yields; on a branch this node never confirmed the fold still names the
-	 * validators (the H7/STK-N14 target). A pruned/unreadable ancestry falls back
-	 * to the durable ledger, so a {@code fullpruned} node keeps today's path.
-	 */
-	private void addFoldStakeCandidates(List<StakeRecord> candidates, java.util.Set<String> knownPubkeys,
-			Block anchor, long anchorChainlength, long currentEpoch) throws BlockStoreException {
-		net.bigtai.server.service.AncestryFold fold;
-		Map<String, StakeRecord> stakes;
-		Map<String, Long> slashed;
-		Map<String, Long> exited;
-		try {
-			fold = net.bigtai.server.service.AncestryFold.walk(anchor.getHash(), anchorChainlength, this, params);
-			stakes = fold.stakeDeposits(this, params);
-			slashed = fold.slashedPositions(this);
-			exited = fold.exitedPositions(this);
-		} catch (net.bigtai.server.data.TransientCheckException prunedOrUnreadable) {
-			// A fullpruned node has no beacon bodies to fold; the confirmation
-			// ledger is the durable, branch-keyed equivalent it already keeps.
-			addLedgerStakeCandidates(candidates, knownPubkeys, anchor, anchorChainlength);
-			return;
-		}
-		long positionBound = BlockStoreInterface.activeSetPositionBound(anchorChainlength, currentEpoch,
-				params.getSlotsPerEpoch());
-		for (Map.Entry<String, StakeRecord> e : stakes.entrySet()) {
-			if (knownPubkeys.contains(e.getKey())) {
-				continue;
-			}
-			StakeRecord record = e.getValue();
-			long slashPosition = slashed.getOrDefault(e.getKey(), -1L);
-			if (slashPosition >= 0 && (positionBound < 0 || slashPosition <= positionBound)) {
-				record.setSlashed(true);
-			}
-			long exitPosition = exited.getOrDefault(e.getKey(), -1L);
-			if (exitPosition >= 0 && (positionBound < 0 || exitPosition <= positionBound)) {
-				record.setExiting(true);
-			}
-			candidates.add(record);
-			knownPubkeys.add(e.getKey());
-		}
-		// The confirmation ledger is a chain fact too. Merge it after the fold so
-		// a synthetic/old record the RewardInfo does not encode (and a pruned
-		// node's durable view) still yields the validator; known pubkeys are
-		// skipped, so a confirmed branch never double-counts.
-		addLedgerStakeCandidates(candidates, knownPubkeys, anchor, anchorChainlength);
 	}
 
 	/**

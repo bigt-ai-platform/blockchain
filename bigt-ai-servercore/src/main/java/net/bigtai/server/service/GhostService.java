@@ -973,6 +973,17 @@ public class GhostService {
         // Stake is the H12 chain-derived branch weight: the active set as of
         // the branch tip's own chain epoch, never a node-local total and never
         // a gossip-derived weight.
+        // N23 (2026-12-14 review): when neither branch holds a majority AND the
+        // deterministic branch order is unavailable, the decision would fall to
+        // "KEEP" only by default. That is missing data, not a verdict: defer so
+        // the reconcile and connect paths agree.
+        if (preferred == null && !candValidatorMajority && !curValidatorMajority
+                && !candStakeMajority && !curStakeMajority) {
+            log.info("branch reconciliation check: candidate={} current={} total={} "
+                    + "→ adopt=unknown (no deterministic branch order)",
+                    candTally, curTally, totalValidators);
+            return AdoptDecision.UNKNOWN;
+        }
         boolean wins = decideAdoptHybrid(candValidatorMajority, curValidatorMajority,
                 candStakeMajority, curStakeMajority, forkOrder);
         log.info("branch reconciliation check: candidate={} current={} total={} "

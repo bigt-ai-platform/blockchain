@@ -61,14 +61,19 @@ class PendingStakeBondGuardTest {
                         case "getBlockEvaluationsByhashs":
                             return net.bigtai.core.BlockEvaluation.build(
                                     stake.getHash(), 0, 0, 0, 0, 0, true);
-                        case "getPosState":
-                            if (pending
-                                    && PosTransitionService.SERVICE.equals(args[0])
-                                    && (PosTransitionService.PENDING_PREFIX
-                                            + net.bigtai.core.Utils.HEX.encode(stake.getHash().getBytes()))
-                                            .equals(args[1])) {
-                                return new byte[] { 0, 0, 1 }; // churn-deferred flag
+                        case "getPosStateByServicePrefix": {
+                            java.util.Map<String, byte[]> pendingRows = new java.util.HashMap<>();
+                            if (pending && PosTransitionService.SERVICE.equals(args[0])
+                                    && PosTransitionService.PENDING_PREFIX.equals(args[1])) {
+                                String beaconHex = net.bigtai.core.Utils.HEX.encode(
+                                        Sha256Hash.of("confirming-beacon".getBytes()).getBytes());
+                                String stakeHex = net.bigtai.core.Utils.HEX.encode(stake.getHash().getBytes());
+                                pendingRows.put(PosTransitionService.PENDING_PREFIX + beaconHex + "_" + stakeHex,
+                                        new byte[] { 0, 0, 1 }); // churn-deferred flag
                             }
+                            return pendingRows;
+                        }
+                        case "getPosState":
                             return null;
                         case "toString":
                             return "pending-stake-store";

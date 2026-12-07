@@ -360,6 +360,11 @@ public class BlockSaveService {
 				&& type != net.bigtai.core.BlockType.BLOCKTYPE_EXIT) {
 			return;
 		}
+		if (type == net.bigtai.core.BlockType.BLOCKTYPE_STAKE) {
+			// N19: a valid STAKE block's key must be decodable on a node that
+			// holds the block but has not applied/confirmed the branch yet.
+			StakeService.rememberStakeKey(block, store);
+		}
 		if (stakeService.stateTransitionActive(block, store)) {
 			// C1b: from the activation on, the transition is applied when the
 			// block is CONFIRMED (PosTransitionService), never at save time.

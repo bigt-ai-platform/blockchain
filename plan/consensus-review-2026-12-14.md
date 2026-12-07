@@ -1,0 +1,63 @@
+# Consensus review — 2026-12-14 (code at `9eadb7867`)
+
+Reviewed the four newest areas in parallel: the deep-double-spend index
+(VAL-N12), the branch-derived active-set reader (Phase 6a/6b), staking/slashing
+(STK-N15/N16/N17/N20), and fork choice/finality/RANDAO. Findings N1–N26 below.
+No files were edited during the review.
+
+## User decisions (2026-12-14)
+
+1. **Approve all P0 L0 changes** (`N1/N7`, `N2/N6`, `N18`) for the same
+   not-yet-cut fresh-genesis image.
+2. **Churn N11:** match the replay to the live per-type counters; do not change
+   the live rule.
+3. **Active-set reader:** switch fold-first reading **off** (ledger only) until
+   `N3/N10–N15` and 6c land; fix `N2/N6` regardless.
+4. **Spend index N7:** re-key to `(output, confirming beacon)`.
+
+## Status
+
+| ID | Severity | Status |
+|---|---|---|
+| N1 (VAL-N12-R1) | Critical | **OPEN — next.** `SettlementReferences.validateDeclared` does not read the index; needs the re-key (N7) and a branch-scoped check. |
+| N2 | Critical | **Fixed.** Generation is supplied by the caller (`generationOf(row)`), not the local row; the reader passes the candidate's own STAKE block; genesis seeds use a stable synthetic id. |
+| N3 | Critical | **Mitigated by decision 3:** fold-first reader off; `AncestryFold` order/dedup still to fix before re-enabling. |
+| N4 | High | **Fixed.** Unwind hash order descending within a position. |
+| N5 | High | **Fixed.** `stakeTransitionPending` scans the `p_<beacon>_<block>` suffix (legacy `p_<block>` accepted). Test mock updated. |
+| N6 | High | **Fixed.** Ledger writes require a generation (bare rows are never written and match nothing); old evidence predating the generation is ignored; duplicate containers no longer write the ledger (recording moved to the applying confirm path). |
+| N7 | High | **OPEN — next.** Re-key `spend_index` to `(outpoint, confirming beacon)`. |
+| N8 | High | Open (index spender comparison). |
+| N9 | High | Open (winning-branch re-confirmation position). |
+| N10 | High | Mitigated by decision 3 (fold off); `AncestryFold` L vs L-1 still to fix. |
+| N11 | High | **Partially fixed.** Replay now uses per-type STAKE/EXIT counters; active-set-size and deferred ordering still to align. |
+| N12 | High | Mitigated by decision 3 (the `stakeact` fact is not read by the reader). |
+| N13 | Medium | Mitigated by decision 3. |
+| N14 | Medium | Mitigated by decision 3. |
+| N15 | High | Mitigated by decision 3 (no fold in the live reader). |
+| N16 | High | **Fixed.** Re-promoted slash burns at `L-1`, matching the live path. |
+| N17 | High | **Fixed.** `slashingRefundReleaseEpoch` and the release reader use `L-1`. |
+| N18 | High | **Fixed.** A scheduled release whose tranche is unrecorded throws `TransientCheckException` (defer), not a permanent FAIL. |
+| N19 | High | **Fixed.** A valid STAKE block's key is indexed at block save (`StakeService.rememberStakeKey`). |
+| N20 | Medium | Open (spend-index pruning). |
+| N21 | Medium | Open (pruned-block unwind). |
+| N22 | Medium | **Fixed.** RANDAO pubkey lookup failure defers instead of falling back to the boundary hash. |
+| N23 | Medium | **Fixed.** No branch order + no majority returns UNKNOWN, not KEEP. |
+| N24 | Medium | **Fixed.** Ledger write/delete failures defer (unsupported key enumeration is not a failure). |
+| N25 | Medium | Open (index position -1). |
+| N26 | Medium | Open (6c leak replay; `InactivityLeakMath` extracted). |
+
+## Verification for this batch
+
+- `mvn -B -pl bigt-ai-servercore -am test` — **779 tests, 0 failures / 0 errors / 0 skipped**.
+- `mvn -B verify` — **BUILD SUCCESS** (servercore 779; layer0 208 + 97 failsafe; l1-order 201; all other modules green).
+- `helper/check-layer-deps.sh` — OK; `mvn -q -DskipTests package` — pass.
+
+## Next
+
+1. **N7 → N1** — re-key the index to `(outpoint, confirming beacon)`, then make
+   `validateDeclared` reject a same-branch spend and defer on a spent output
+   with no index row. Acceptance: two-store deep-spend test (41+ beacons), and a
+   sibling-branch spend is not a conflict.
+2. N8, N9, N20, N21, N25 (index correctness/pruning).
+3. Re-enable the fold reader only after N3/N10–N15 and 6c, with the existing
+   two-store equivalence tests extended.

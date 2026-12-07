@@ -957,7 +957,6 @@ public final class PosTransitionService {
                     stakeService.applySlashingBlockDeferred(block, store, confirmationPosition);
                     stakeService.applySlashingConfirmed(block, confirmationEpochAtParent, store,
                             confirmingBeacon.getHash(), confirmationPosition);
-                    stakeService.recordSlashConfirmation(block, confirmingBeacon, confirmationPosition, store);
                     break;
                 case BLOCKTYPE_EXIT:
                     stakeService.applyExitBlock(block, store);
@@ -970,7 +969,6 @@ public final class PosTransitionService {
                         }
                         long exitEpoch = chainEpochAtPosition(exitPosition, slotsPerEpoch, confirmingBeacon);
                         stakeService.applyExitConfirmed(block, exitEpoch, confirmingBeacon, exitPosition, store);
-                        StakeService.recordExitConfirmation(block, confirmingBeacon, exitPosition, store);
                     } else {
                         stakeService.applyExitConfirmed(block, confirmationEpoch, store);
                     }
@@ -1114,7 +1112,7 @@ public final class PosTransitionService {
         out.sort(Comparator
                 .comparingLong((Block b) -> orderChainlength(b, store)).reversed()
                 .thenComparingInt(b -> b.getBlockType() == BlockType.BLOCKTYPE_BEACON ? 0 : 1)
-                .thenComparing(b -> b.getHash().toString()));
+                .thenComparing(Comparator.comparing((Block b) -> b.getHash().toString()).reversed()));
         return out;
     }
 

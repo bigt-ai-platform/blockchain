@@ -688,6 +688,13 @@ public class RandaoService {
             net.bigtai.core.SlotData sd;
             try {
                 sd = net.bigtai.core.SlotDataCodec.of(cursor);
+            } catch (net.bigtai.core.PubkeyLookupException e) {
+                // N22 (2026-12-14 review): a pubkey lookup failure is missing
+                // state, not an incomplete ancestry. Falling back to the
+                // boundary hash changed the grindable seed on this node only.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "commit/reveal ancestry attester key is not indexed at "
+                                + cursor.getHashAsString(), e);
             } catch (Exception e) {
                 return false;
             }

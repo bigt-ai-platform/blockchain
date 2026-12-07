@@ -96,7 +96,7 @@ public class WithdrawalBranchDeterminismDbTest {
                 // The branch exit was confirmed by the anchor itself.
                 store.savePosState(StakeService.EXIT_LEDGER_SERVICE,
                         net.bigtai.core.Utils.HEX.encode(pubkey) + ":" + anchor.getHash(),
-                        "0".getBytes(StandardCharsets.UTF_8));
+                        ("0:" + StakeService.generationOf(row)).getBytes(StandardCharsets.UTF_8));
 
                 StakeService service = new StakeService();
                 set(service, "networkParameters", params);

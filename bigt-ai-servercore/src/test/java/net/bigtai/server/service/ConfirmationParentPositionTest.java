@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
@@ -80,15 +81,20 @@ class ConfirmationParentPositionTest {
 
         byte[] pubkey = new byte[] { 7, 7, 7 };
         Sha256Hash beacon = Sha256Hash.of("confirming-beacon".getBytes());
+        Sha256Hash generation = Sha256Hash.of("generation".getBytes());
+        StakeRecord row = new StakeRecord(pubkey, java.math.BigInteger.ONE, null);
+        row.setBlockHash(generation);
+        when(store.getStakeDeposit(eq(pubkey))).thenReturn(row);
         String legacy = StakeService.SLASH_LEDGER_SERVICE + "/" + net.bigtai.core.Utils.HEX.encode(pubkey);
         // The save-time write used the container's chosen parent (0).
         posState.put(legacy, "0".getBytes());
 
         StakeService.recordSlashConfirmedAt(pubkey, 640L, beacon, store);
 
-        assertEquals("640", new String(posState.get(legacy)),
+        String expected = "640:" + generation;
+        assertEquals(expected, new String(posState.get(legacy)),
                 "the legacy row must be overwritten with the confirming parent position");
-        assertEquals("640", new String(posState.get(
+        assertEquals(expected, new String(posState.get(
                         StakeService.SLASH_LEDGER_SERVICE + "/" + net.bigtai.core.Utils.HEX.encode(pubkey)
                                 + ":" + beacon)),
                 "the branch-keyed row carries the same confirmed position");
