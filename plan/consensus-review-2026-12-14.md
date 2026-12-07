@@ -44,12 +44,12 @@ No files were edited during the review.
 | N23 | Medium | **Fixed.** No branch order + no majority returns UNKNOWN, not KEEP. |
 | N24 | Medium | **Fixed.** Ledger write/delete failures defer (unsupported key enumeration is not a failure). |
 | N25 | Medium | **Mitigated.** New writes skip an unknown position; only a legacy row can carry -1, and a spend with no resolvable position defers rather than guessing. |
-| N26 | Medium | Open (6c leak replay; `InactivityLeakMath` extracted). |
+| N26 | Medium | **Partially fixed.** `InactivityLeakReplay` compounds branch-derived leak epochs in order (tested). Not wired: the live reader is ledger-only (decision 3), so it has no branch-only validators to reduce; wiring belongs to re-enabling the fold after N3/N10–N15. |
 
 ## Verification for this batch
 
-- `mvn -B -pl bigt-ai-servercore -am test` — **783 tests, 0 failures / 0 errors / 0 skipped**.
-- `mvn -B verify` — **BUILD SUCCESS** (servercore 783; layer0 208 + 97 failsafe; l1-order 201; all other modules green).
+- `mvn -B -pl bigt-ai-servercore -am test` — **785 tests, 0 failures / 0 errors / 0 skipped**.
+- `mvn -B verify` — **BUILD SUCCESS** on the N9/N21 tree (servercore 783; layer0 208 + 97 failsafe; l1-order 201). The subsequent additive 6c helper is covered by the 785-test servercore run.
 - `helper/check-layer-deps.sh` — OK; `mvn -q -DskipTests package` — pass.
 
 ## Next
