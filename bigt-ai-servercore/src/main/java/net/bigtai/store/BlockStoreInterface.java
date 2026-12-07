@@ -231,6 +231,17 @@ public interface BlockStoreInterface {
 	void updateBlockEvaluationConfirmedBatch(List<Sha256Hash> blockHashes, List<Long> chainlengths)
 			throws BlockStoreException;
 
+	/**
+	 * N9 (2026-12-14 review): confirmation with the confirming beacon, so a
+	 * reorg re-confirmation on the winning branch takes the new position while a
+	 * same-branch idempotent re-reference keeps the earliest (VAL-N13). A null
+	 * beacon entry keeps the legacy earliest-wins behaviour.
+	 */
+	default void updateBlockEvaluationConfirmedBatch(List<Sha256Hash> blockHashes, List<Long> chainlengths,
+			List<Sha256Hash> confirmingBeacons) throws BlockStoreException {
+		updateBlockEvaluationConfirmedBatch(blockHashes, chainlengths);
+	}
+
 	void updateBlockEvaluationChainlength(Sha256Hash blockhash, long chainlength) throws BlockStoreException;
 
 	void updateBlockEvaluationSolid(Sha256Hash blockhash, long solid) throws BlockStoreException;
@@ -291,6 +302,14 @@ public interface BlockStoreInterface {
 
 	/** Removes the spend record when the matching spender is unconfirmed. */
 	default void deleteSpendIndexBatch(List<SpendIndexRow> rows) throws BlockStoreException {
+	}
+
+	/**
+	 * N21 (2026-12-14 review): a pruned spender block has no body, so the normal
+	 * transaction-driven unconfirm cannot run. Release every output it spent and
+	 * its index rows by hash.
+	 */
+	default void releaseSpendsByBlock(Sha256Hash spenderBlockHash) throws BlockStoreException {
 	}
 
 	Map<TransactionOutPoint, OutputSpentStatus> getOutputSpentStatus(Collection<TransactionOutPoint> outpoints)

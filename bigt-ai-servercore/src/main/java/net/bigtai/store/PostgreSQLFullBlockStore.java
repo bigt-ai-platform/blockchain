@@ -52,6 +52,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             //solid is result of validation of the block, 
             + "    solid bigint NOT NULL,\n"
             + "    inserttime bigint NOT NULL,\n"
+            + "    confirmingbeacon BYTEA,\n"
             + "     PRIMARY KEY (hash) \n" 
             + ") ";
 
@@ -688,6 +689,10 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         ensureColumn("vault", "pegInBlockHash", "varchar(255)");
         ensureColumn("anchor", "signatureHexList", "TEXT");
         ensureColumn("stake_deposits", "refund_lock", "BOOLEAN DEFAULT FALSE");
+        // N9: the confirming beacon lets a re-confirmation tell a same-branch
+        // idempotent re-reference (keep the earliest position) from a reorg
+        // re-confirmation on the winning branch (take the new position).
+        ensureColumn("blocks", "confirmingbeacon", "bytea");
     }
 
     /**

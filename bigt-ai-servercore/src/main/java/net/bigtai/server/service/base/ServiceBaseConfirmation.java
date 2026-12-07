@@ -328,8 +328,23 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			hashes.add((Sha256Hash) r[0]);
 			chainlengths.add((Long) r[1]);
 		}
+		// N9: resolve the confirming beacon per position so a reorg
+		// re-confirmation on the winning branch takes the new position while a
+		// same-branch re-reference keeps the earliest (VAL-N13).
+		List<Sha256Hash> confirmingBeacons = new ArrayList<>(n);
+		java.util.Map<Long, Sha256Hash> beaconByPosition = new java.util.HashMap<>();
+		for (Long chainlength : chainlengths) {
+			Sha256Hash beacon;
+			if (beaconByPosition.containsKey(chainlength)) {
+				beacon = beaconByPosition.get(chainlength);
+			} else {
+				beacon = confirmedBeaconAtPosition(chainlength, store);
+				beaconByPosition.put(chainlength, beacon);
+			}
+			confirmingBeacons.add(beacon);
+		}
 		long startMs = System.currentTimeMillis();
-		store.updateBlockEvaluationConfirmedBatch(hashes, chainlengths);
+		store.updateBlockEvaluationConfirmedBatch(hashes, chainlengths, confirmingBeacons);
 		long[] s = confirmBlockEvalStats.get();
 		s[0] += n;
 		s[1] += System.currentTimeMillis() - startMs;

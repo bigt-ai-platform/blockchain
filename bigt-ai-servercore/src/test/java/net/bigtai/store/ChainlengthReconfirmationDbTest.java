@@ -108,8 +108,53 @@ public class ChainlengthReconfirmationDbTest {
         assertTrue(store.getBlocksInChainlengthInterval(10L, 10L).contains(hash));
     }
 
-    private static Connection openOrSkip(String base) {
-        try {
+    @Test
+    public void aReorgReconfirmationOnTheWinningBranchTakesTheNewPosition() throws Exception {
+        Sha256Hash hash = Sha256Hash.of("reorg-reconfirmed".getBytes());
+        Sha256Hash oldBeacon = Sha256Hash.of("old-beacon".getBytes());
+        Sha256Hash newBeacon = Sha256Hash.of("new-beacon".getBytes());
+        try (PreparedStatement s = conn.prepareStatement(
+                "INSERT INTO blocks (hash, height, block, prevblockhash, prevbranchblockhash,"
+                        + " blocktype, chainlength, chainlengthlastupdate, confirmed, solid, inserttime,"
+                        + " confirmingbeacon)"
+                        + " VALUES (?, 0, ?, ?, ?, 'BEACON', 10, 1000, true, 2, 1000, ?)")) {
+            byte[] zero = new byte[32];
+            s.setBytes(1, hash.getBytes());
+            s.setBytes(2, new byte[] { 1 });
+            s.setBytes(3, zero);
+            s.setBytes(4, zero);
+            s.setBytes(5, oldBeacon.getBytes());
+            s.executeUpdate();
+        }
+
+        // N9: a different (winning-branch) confirming beacon takes the new
+        // position instead of keeping the losing branch's LEAST.
+        store.updateBlockEvaluationConfirmedBatch(List.of(hash), List.of(12L), List.of(newBeacon));
+        try (PreparedStatement s = conn.prepareStatement(
+                "SELECT chainlength, confirmingbeacon FROM blocks WHERE hash = ?")) {
+            s.setBytes(1, hash.getBytes());
+            try (ResultSet rs = s.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(12L, rs.getLong("chainlength"),
+                        "a reorg re-confirmation must move to the winning branch's position");
+                assertEquals(newBeacon, Sha256Hash.wrap(rs.getBytes("confirmingbeacon")));
+            }
+        }
+
+        // A same-branch re-reference still keeps the earliest.
+        store.updateBlockEvaluationConfirmedBatch(List.of(hash), List.of(14L), List.of(newBeacon));
+        try (PreparedStatement s = conn.prepareStatement(
+                "SELECT chainlength FROM blocks WHERE hash = ?")) {
+            s.setBytes(1, hash.getBytes());
+            try (ResultSet rs = s.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(12L, rs.getLong("chainlength"),
+                        "a same-branch re-reference keeps the earliest position");
+            }
+        }
+    }
+
+    private static Connection openOrSkip(String base) {        try {
             return DriverManager.getConnection(base + "postgres", USER, PASSWORD);
         } catch (SQLException e) {
             Assumptions.abort("PostgreSQL is not reachable: " + e.getMessage());

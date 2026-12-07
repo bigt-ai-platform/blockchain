@@ -27,7 +27,7 @@ No files were edited during the review.
 | N6 | High | **Fixed.** Ledger writes require a generation (bare rows are never written and match nothing); old evidence predating the generation is ignored; duplicate containers no longer write the ledger (recording moved to the applying confirm path). |
 | N7 | High | **Fixed.** `spend_index` is keyed `(outpoint, confirming beacon)`, written only with a resolved beacon; the reader checks every row's beacon against the claimant's ancestry. |
 | N8 | High | **Fixed.** The reader considers all index rows on the branch (a different spender is still a conflict); the unconfirm path matches the spender. |
-| N9 | High | Open (winning-branch re-confirmation position). |
+| N9 | High | **Fixed.** A `blocks.confirmingbeacon` column tells a same-branch re-reference (keep earliest, VAL-N13) from a reorg re-confirmation on the winning branch (take the new position). Test added to `ChainlengthReconfirmationDbTest`. |
 | N10 | High | Mitigated by decision 3 (fold off); `AncestryFold` L vs L-1 still to fix. |
 | N11 | High | **Partially fixed.** Replay now uses per-type STAKE/EXIT counters; active-set-size and deferred ordering still to align. |
 | N12 | High | Mitigated by decision 3 (the `stakeact` fact is not read by the reader). |
@@ -39,28 +39,21 @@ No files were edited during the review.
 | N18 | High | **Fixed.** A scheduled release whose tranche is unrecorded throws `TransientCheckException` (defer), not a permanent FAIL. |
 | N19 | High | **Fixed.** A valid STAKE block's key is indexed at block save (`StakeService.rememberStakeKey`). |
 | N20 | Medium | **Fixed.** Spend-index pruning uses the same predicate as the output delete, with no independent `LIMIT` that could pick a different row set. |
-| N21 | Medium | Open (pruned-block unwind). |
+| N21 | Medium | **Fixed.** `releaseSpendsByBlock` clears a pruned spender's outputs and index rows during the unwind. Test in `SpendIndexDbTest`. |
 | N22 | Medium | **Fixed.** RANDAO pubkey lookup failure defers instead of falling back to the boundary hash. |
 | N23 | Medium | **Fixed.** No branch order + no majority returns UNKNOWN, not KEEP. |
 | N24 | Medium | **Fixed.** Ledger write/delete failures defer (unsupported key enumeration is not a failure). |
-| N25 | Medium | Open (index position -1). |
+| N25 | Medium | **Mitigated.** New writes skip an unknown position; only a legacy row can carry -1, and a spend with no resolvable position defers rather than guessing. |
 | N26 | Medium | Open (6c leak replay; `InactivityLeakMath` extracted). |
 
 ## Verification for this batch
 
-- `mvn -B -pl bigt-ai-servercore -am test` — **781 tests, 0 failures / 0 errors / 0 skipped**.
-- `mvn -B verify` — **BUILD SUCCESS** (servercore 781; layer0 208 + 97 failsafe; l1-order 201; all other modules green).
+- `mvn -B -pl bigt-ai-servercore -am test` — **783 tests, 0 failures / 0 errors / 0 skipped**.
+- `mvn -B verify` — **BUILD SUCCESS** (servercore 783; layer0 208 + 97 failsafe; l1-order 201; all other modules green).
 - `helper/check-layer-deps.sh` — OK; `mvn -q -DskipTests package` — pass.
 
 ## Next
 
-1. **N9** — winning-branch re-confirmation position (`LEAST` keeps the losing
-   branch's chainlength). Needs a re-confirm-specific write path so the stake
-   interval rules (VAL-N13) stay unchanged.
-2. **N21** — pruned-block unwind: clear spent flags/index rows for a pruned
-   referenced block by hash.
-3. **N25** — a legacy index position of -1 can stall block selection; fresh
-   writes now skip unknown positions, so this is a migration-only path.
-4. **N26 / 6c** — bounded leak replay for an unconfirmed branch.
-5. Re-enable the fold reader only after N3/N10–N15 and 6c, with the existing
+1. **N26 / 6c** — bounded leak replay for an unconfirmed branch.
+2. Re-enable the fold reader only after N3/N10–N15 and 6c, with the existing
    two-store equivalence tests extended.

@@ -1663,6 +1663,11 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			BlockWrap bw = getBlockWrap(b, store);
 			if (bw != null) {
 				blocksToRemoveBlocks.add(bw);
+			} else if (store.isBlockPruned(b)) {
+				// N21 (2026-12-14 review): a pruned spender has no body, so the
+				// transaction-driven unconfirm cannot run. Release its captured
+				// outputs and index rows by hash.
+				store.releaseSpendsByBlock(b);
 			}
 		}
 		// C-10 (2026-12-04 review): a checkpoint cached once must not pin a
