@@ -174,6 +174,18 @@ public final class AncestryFold {
         return confirmed;
     }
 
+    /**
+     * N3 (2026-12-14 review): deterministic iteration. A HashMap order let the
+     * first STAKE seen (and therefore its activation/identity) vary between
+     * nodes and restarts.
+     */
+    private List<Map.Entry<Sha256Hash, Long>> orderedConfirmed() {
+        List<Map.Entry<Sha256Hash, Long>> ordered = new ArrayList<>(confirmed.entrySet());
+        ordered.sort(Comparator.comparingLong((Map.Entry<Sha256Hash, Long> e) -> e.getValue())
+                .thenComparing(e -> e.getKey().toString()));
+        return ordered;
+    }
+
     /** The earliest confirmation position of {@code block}, or null when not on this ancestry. */
     public Long positionOf(Sha256Hash block) {
         return confirmed.get(block);
@@ -201,7 +213,7 @@ public final class AncestryFold {
         long slots = params != null ? params.getSlotsPerEpoch() : 0L;
         Map<Sha256Hash, net.bigtai.core.StakeRecord> byBlock = new java.util.LinkedHashMap<>();
         java.util.List<AncestryChurnReplay.Transition> transitions = new java.util.ArrayList<>();
-        for (Map.Entry<Sha256Hash, Long> e : confirmed.entrySet()) {
+        for (Map.Entry<Sha256Hash, Long> e : orderedConfirmed()) {
             Block block = store.get(e.getKey());
             if (block == null) {
                 throw new TransientCheckException("confirmed block body is missing: " + e.getKey());
@@ -255,7 +267,7 @@ public final class AncestryFold {
     /** Pubkey -> earliest confirmed SLASHING position on this ancestry. */
     public Map<String, Long> slashedPositions(BlockStoreInterface store) throws BlockStoreException {
         Map<String, Long> out = new java.util.HashMap<>();
-        for (Map.Entry<Sha256Hash, Long> e : confirmed.entrySet()) {
+        for (Map.Entry<Sha256Hash, Long> e : orderedConfirmed()) {
             Block block = store.get(e.getKey());
             if (block == null) {
                 throw new TransientCheckException("confirmed block body is missing: " + e.getKey());
@@ -265,7 +277,8 @@ public final class AncestryFold {
             }
             byte[] pubkey = slashingPubkey(block, e.getKey());
             if (pubkey != null) {
-                out.merge(net.bigtai.core.Utils.HEX.encode(pubkey), e.getValue(), Math::min);
+                out.merge(net.bigtai.core.Utils.HEX.encode(pubkey),
+                        e.getValue() > 0 ? e.getValue() - 1 : 0L, Math::min);
             }
         }
         return out;
@@ -274,7 +287,7 @@ public final class AncestryFold {
     /** Pubkey -> earliest confirmed EXIT position on this ancestry. */
     public Map<String, Long> exitedPositions(BlockStoreInterface store) throws BlockStoreException {
         Map<String, Long> out = new java.util.HashMap<>();
-        for (Map.Entry<Sha256Hash, Long> e : confirmed.entrySet()) {
+        for (Map.Entry<Sha256Hash, Long> e : orderedConfirmed()) {
             Block block = store.get(e.getKey());
             if (block == null) {
                 throw new TransientCheckException("confirmed block body is missing: " + e.getKey());
@@ -284,7 +297,8 @@ public final class AncestryFold {
             }
             byte[] pubkey = exitPubkey(block, e.getKey());
             if (pubkey != null) {
-                out.merge(net.bigtai.core.Utils.HEX.encode(pubkey), e.getValue(), Math::min);
+                out.merge(net.bigtai.core.Utils.HEX.encode(pubkey),
+                        e.getValue() > 0 ? e.getValue() - 1 : 0L, Math::min);
             }
         }
         return out;

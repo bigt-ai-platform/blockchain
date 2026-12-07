@@ -54,9 +54,11 @@ class AncestryChurnReplayTest {
                 new AncestryChurnReplay.Transition(hash("a"), a, 10, 2, true, 0L),
                 new AncestryChurnReplay.Transition(hash("exit-a"), a, 11, 2, false, -1L),
                 new AncestryChurnReplay.Transition(hash("b"), b, 12, 2, true, 0L)));
-        // Cap 1 at epoch 2: a joins; its exit defers to 3; b defers to 4.
+        // Per-type counters: the STAKE and EXIT caps are independent. a joins at
+        // 2, its exit applies at 2 (EXIT slot), and b (STAKE) defers to 3 because
+        // the STAKE slot is taken.
         assertEquals(0L, activations.get(hash("a")));
-        assertEquals(4L + StakeService.activationDelayEpochs(), activations.get(hash("b")));
+        assertEquals(3L + StakeService.activationDelayEpochs(), activations.get(hash("b")));
     }
 
     private static Sha256Hash hash(String text) {

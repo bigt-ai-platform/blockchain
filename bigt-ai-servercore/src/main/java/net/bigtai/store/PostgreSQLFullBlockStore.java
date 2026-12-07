@@ -52,6 +52,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             //solid is result of validation of the block, 
             + "    solid bigint NOT NULL,\n"
             + "    inserttime bigint NOT NULL,\n"
+            + "    confirmingbeacon BYTEA,\n"
             + "     PRIMARY KEY (hash) \n" 
             + ") ";
 
@@ -349,7 +350,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    blockhash BYTEA NOT NULL,\n"
             + "    spenderblockhash BYTEA NOT NULL,\n"
             + "    confirmedchainlength bigint NOT NULL,\n"
-            + "    PRIMARY KEY (hash, outputindex, blockhash)\n"
+            + "    confirmingbeacon BYTEA NOT NULL,\n"
+            + "    PRIMARY KEY (hash, outputindex, blockhash, confirmingbeacon)\n"
             + ")";
 
     private static final String CREATE_SPEND_INDEX_SPENDER_INDEX =
@@ -646,6 +648,10 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add(CREATE_SPEND_INDEX_TABLE);
         sqlStatements.add(CREATE_SPEND_INDEX_SPENDER_INDEX);
         updateTables(sqlStatements);
+        // N7: an existing database predates the per-beacon key column. The old
+        // primary key still exists; the insert uses ON CONFLICT DO NOTHING, and
+        // a null beacon is treated as missing state by the reader.
+        ensureColumn("spend_index", "confirmingbeacon", "bytea");
     }
 
     /** C2: additive burn history table (one row per burning branch). */
@@ -683,6 +689,10 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         ensureColumn("vault", "pegInBlockHash", "varchar(255)");
         ensureColumn("anchor", "signatureHexList", "TEXT");
         ensureColumn("stake_deposits", "refund_lock", "BOOLEAN DEFAULT FALSE");
+        // N9: the confirming beacon lets a re-confirmation tell a same-branch
+        // idempotent re-reference (keep the earliest position) from a reorg
+        // re-confirmation on the winning branch (take the new position).
+        ensureColumn("blocks", "confirmingbeacon", "bytea");
     }
 
     /**

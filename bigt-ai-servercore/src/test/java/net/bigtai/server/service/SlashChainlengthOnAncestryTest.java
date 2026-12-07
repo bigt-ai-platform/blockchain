@@ -41,16 +41,19 @@ class SlashChainlengthOnAncestryTest {
         pubkey[0] = 9;
         String pk = Utils.HEX.encode(pubkey);
 
+        Sha256Hash generation = Sha256Hash.of("generation".getBytes(StandardCharsets.UTF_8));
         Map<String, byte[]> branchRows = new HashMap<>();
-        branchRows.put(pk + ":" + onBranch.getHash(), "100".getBytes(StandardCharsets.UTF_8));
-        branchRows.put(pk + ":" + offBranch.getHash(), "150".getBytes(StandardCharsets.UTF_8));
+        branchRows.put(pk + ":" + onBranch.getHash(),
+                ("100:" + generation).getBytes(StandardCharsets.UTF_8));
+        branchRows.put(pk + ":" + offBranch.getHash(),
+                ("150:" + generation).getBytes(StandardCharsets.UTF_8));
 
         Map<Sha256Hash, Block> blocks = new HashMap<>();
         blocks.put(genesis.getHash(), genesis);
         blocks.put(onBranch.getHash(), onBranch);
         blocks.put(anchor.getHash(), anchor);
         blocks.put(offBranch.getHash(), offBranch);
-        Store store = new Store(blocks, branchRows, pk, "150");
+        Store store = new Store(blocks, branchRows, pk, "150", generation);
 
         assertEquals(100L, StakeService.slashChainlengthOnAncestry(pubkey, anchor.getHash(), 200L,
                 store.proxy()),
@@ -73,13 +76,15 @@ class SlashChainlengthOnAncestryTest {
         private final Map<String, byte[]> branchRows;
         private final String pubkeyHex;
         private final String legacyPosition;
+        private final Sha256Hash generation;
 
         Store(Map<Sha256Hash, Block> blocks, Map<String, byte[]> branchRows, String pubkeyHex,
-                String legacyPosition) {
+                String legacyPosition, Sha256Hash generation) {
             this.blocks = blocks;
             this.branchRows = branchRows;
             this.pubkeyHex = pubkeyHex;
             this.legacyPosition = legacyPosition;
+            this.generation = generation;
         }
 
         BlockStoreInterface proxy() {
@@ -101,6 +106,12 @@ class SlashChainlengthOnAncestryTest {
                         }
                     }
                     return out;
+                }
+                case "getStakeDeposit": {
+                    net.bigtai.core.StakeRecord row = new net.bigtai.core.StakeRecord(
+                            (byte[]) args[0], java.math.BigInteger.ONE, null);
+                    row.setBlockHash(generation);
+                    return row;
                 }
                 case "getPosState":
                     if ("posslash".equals(args[0]) && pubkeyHex.equals(args[1])) {

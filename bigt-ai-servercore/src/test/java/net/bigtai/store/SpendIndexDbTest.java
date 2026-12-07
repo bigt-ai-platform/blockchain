@@ -1,10 +1,12 @@
 package net.bigtai.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigInteger;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -18,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.UTXO;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
@@ -105,8 +108,9 @@ public class SpendIndexDbTest {
 
         Sha256Hash sourceBlock = Sha256Hash.of("source-block".getBytes());
         Sha256Hash sourceTx = Sha256Hash.of("source-tx".getBytes());
+        Sha256Hash beacon = Sha256Hash.of("confirming-beacon".getBytes());
         BlockStoreInterface.SpendIndexRow row = new BlockStoreInterface.SpendIndexRow(sourceBlock, sourceTx, 0,
-                spender.getHash(), 500);
+                spender.getHash(), 500, beacon);
         store.saveSpendIndexBatch(java.util.List.of(row));
 
         store.pruneBlockBytes(1, 1000);
@@ -116,6 +120,7 @@ public class SpendIndexDbTest {
         assertNotNull(kept, "the durable index must outlive the reward-window / body prune");
         assertEquals(spender.getHash(), kept.spenderBlockHash());
         assertEquals(500L, kept.confirmedChainlength());
+        assertEquals(beacon, kept.confirmingBeaconHash());
         assertEquals(500L, store.getBlockEvaluationsByhashs(spender.getHash()).getChainlength(),
                 "the durable block row still names the position");
 
@@ -134,9 +139,9 @@ public class SpendIndexDbTest {
         Sha256Hash newSource = Sha256Hash.of("new-source".getBytes());
         store.saveSpendIndexBatch(java.util.List.of(
                 new BlockStoreInterface.SpendIndexRow(oldSource, Sha256Hash.of("old-tx".getBytes()), 0,
-                        oldSpender.getHash(), 300),
+                        oldSpender.getHash(), 300, Sha256Hash.of("old-beacon".getBytes())),
                 new BlockStoreInterface.SpendIndexRow(newSource, Sha256Hash.of("new-tx".getBytes()), 0,
-                        newSpender.getHash(), 3000)));
+                        newSpender.getHash(), 3000, Sha256Hash.of("new-beacon".getBytes()))));
 
         store.prunedHistoryUTXO(1000L);
 
@@ -144,6 +149,34 @@ public class SpendIndexDbTest {
                 "a spend below the finalized output floor follows its output row out");
         assertNotNull(store.getSpendIndex(newSource, Sha256Hash.of("new-tx".getBytes()), 0),
                 "a spend above the floor is still needed for the deep-double-spend check");
+    }
+
+    @Test
+    public void releaseSpendsByBlockFreesTheOutputsAndIndexRows() throws Exception {
+        Sha256Hash spenderHash = Sha256Hash.of("pruned-spender".getBytes());
+        Sha256Hash sourceBlock = Sha256Hash.of("release-source".getBytes());
+        Sha256Hash sourceTx = Sha256Hash.of("release-tx".getBytes());
+        BlockStoreInterface.SpendIndexRow row = new BlockStoreInterface.SpendIndexRow(sourceBlock, sourceTx, 0,
+                spenderHash, 500, Sha256Hash.of("release-beacon".getBytes()));
+        store.saveSpendIndexBatch(java.util.List.of(row));
+
+        UTXO utxo = new UTXO();
+        utxo.setBlockHash(sourceBlock);
+        utxo.setHash(sourceTx);
+        utxo.setIndex(0);
+        utxo.setValue(new net.bigtai.core.Coin(BigInteger.TEN, NetworkParameters.BIGT_AI_TOKENID));
+        utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
+        utxo.setScript(new net.bigtai.script.Script(new byte[] { 0x51 }));
+        store.addUnspentTransactionOutput(java.util.List.of(utxo));
+        store.updateTransactionOutputSpent(sourceBlock, sourceTx, 0, true, spenderHash);
+
+        store.releaseSpendsByBlock(spenderHash);
+
+        UTXO released = store.getTransactionOutput(sourceBlock, sourceTx, 0);
+        assertNotNull(released);
+        assertFalse(released.isSpent(), "N21: a pruned spender's outputs are released by hash");
+        assertNull(store.getSpendIndex(sourceBlock, sourceTx, 0),
+                "N21: the index rows for the pruned spender are removed");
     }
 
     private Block transferBlock(Block genesis, long nonce, long chainlength) throws Exception {

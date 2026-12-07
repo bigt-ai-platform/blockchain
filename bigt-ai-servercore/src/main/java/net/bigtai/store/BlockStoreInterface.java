@@ -231,6 +231,17 @@ public interface BlockStoreInterface {
 	void updateBlockEvaluationConfirmedBatch(List<Sha256Hash> blockHashes, List<Long> chainlengths)
 			throws BlockStoreException;
 
+	/**
+	 * N9 (2026-12-14 review): confirmation with the confirming beacon, so a
+	 * reorg re-confirmation on the winning branch takes the new position while a
+	 * same-branch idempotent re-reference keeps the earliest (VAL-N13). A null
+	 * beacon entry keeps the legacy earliest-wins behaviour.
+	 */
+	default void updateBlockEvaluationConfirmedBatch(List<Sha256Hash> blockHashes, List<Long> chainlengths,
+			List<Sha256Hash> confirmingBeacons) throws BlockStoreException {
+		updateBlockEvaluationConfirmedBatch(blockHashes, chainlengths);
+	}
+
 	void updateBlockEvaluationChainlength(Sha256Hash blockhash, long chainlength) throws BlockStoreException;
 
 	void updateBlockEvaluationSolid(Sha256Hash blockhash, long solid) throws BlockStoreException;
@@ -257,10 +268,11 @@ public interface BlockStoreInterface {
 	 * matching unconfirm, so it follows the node's confirmed branch exactly.
 	 */
 	record SpendIndexRow(Sha256Hash sourceBlockHash, Sha256Hash sourceTxHash, long index,
-			Sha256Hash spenderBlockHash, long confirmedChainlength) {
+			Sha256Hash spenderBlockHash, long confirmedChainlength, Sha256Hash confirmingBeaconHash) {
 	}
 
-	record SpendIndexEntry(Sha256Hash spenderBlockHash, long confirmedChainlength) {
+	record SpendIndexEntry(Sha256Hash spenderBlockHash, long confirmedChainlength,
+			Sha256Hash confirmingBeaconHash) {
 	}
 
 	/**
@@ -271,14 +283,33 @@ public interface BlockStoreInterface {
 	default void saveSpendIndexBatch(List<SpendIndexRow> rows) throws BlockStoreException {
 	}
 
-	/** The durable spend record for an outpoint, or {@code null} when none is known. */
+	/**
+	 * N7 (2026-12-14 review): every confirmed spend of the outpoint, one row per
+	 * confirming beacon (a branch identity). A branch-blind single-row index
+	 * could not represent spends on two branches.
+	 */
+	default List<SpendIndexEntry> getSpendIndexes(Sha256Hash sourceBlockHash, Sha256Hash sourceTxHash, long index)
+			throws BlockStoreException {
+		return java.util.Collections.emptyList();
+	}
+
+	/** The first durable spend record for an outpoint, or {@code null}. */
 	default SpendIndexEntry getSpendIndex(Sha256Hash sourceBlockHash, Sha256Hash sourceTxHash, long index)
 			throws BlockStoreException {
-		return null;
+		List<SpendIndexEntry> all = getSpendIndexes(sourceBlockHash, sourceTxHash, index);
+		return all == null || all.isEmpty() ? null : all.get(0);
 	}
 
 	/** Removes the spend record when the matching spender is unconfirmed. */
 	default void deleteSpendIndexBatch(List<SpendIndexRow> rows) throws BlockStoreException {
+	}
+
+	/**
+	 * N21 (2026-12-14 review): a pruned spender block has no body, so the normal
+	 * transaction-driven unconfirm cannot run. Release every output it spent and
+	 * its index rows by hash.
+	 */
+	default void releaseSpendsByBlock(Sha256Hash spenderBlockHash) throws BlockStoreException {
 	}
 
 	Map<TransactionOutPoint, OutputSpentStatus> getOutputSpentStatus(Collection<TransactionOutPoint> outpoints)

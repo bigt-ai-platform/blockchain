@@ -73,19 +73,21 @@ public final class AncestryChurnReplay {
         List<Transition> ordered = new ArrayList<>(transitions);
         ordered.sort(Comparator.comparingLong(Transition::confirmPosition)
                 .thenComparing(t -> t.blockHash().toString()));
-        Map<Long, Integer> used = new HashMap<>();
+        Map<String, Map<Long, Integer>> used = new HashMap<>();
         Map<String, State> states = new LinkedHashMap<>();
         for (Transition t : ordered) {
             if (t.pubkey() == null) {
                 continue;
             }
+            String type = t.stake() ? "STAKE" : "EXIT";
+            Map<Long, Integer> usedByEpoch = used.computeIfAbsent(type, k -> new HashMap<>());
             long epoch = Math.max(0L, t.applyEpoch());
             int guard = 0;
-            while (used.getOrDefault(epoch, 0) >= cap(seedActiveCount + activeAt(epoch, states))
+            while (usedByEpoch.getOrDefault(epoch, 0) >= cap(seedActiveCount + activeAt(epoch, states))
                     && guard++ < 10_000) {
                 epoch++;
             }
-            used.merge(epoch, 1, Integer::sum);
+            usedByEpoch.merge(epoch, 1, Integer::sum);
             String pubkeyHex = Utils.HEX.encode(t.pubkey());
             State state = states.get(pubkeyHex);
             if (t.stake()) {

@@ -99,16 +99,21 @@ public class BondReleaseFinalityHeightDbTest {
         store.saveStakeDeposit(record);
         store.saveStakeBond(new StakeBond(depositBlock, depositTx, 0, pubkey, amount, 0));
 
-        // STK-N20: the nominal withdrawable epoch is NOT a release. Until the
-        // tranche is recorded the bond stays guarded, even at/after epoch 5.
+        // STK-N20/N18: the nominal withdrawable epoch is NOT a release. Until the
+        // tranche is recorded the spend must DEFER (missing state), never be a
+        // permanent FAIL.
         assertEquals(-1L, StakeService.bondReleaseEpoch(depositBlock, depositTx, 0, store),
                 "an unrecorded release is not a release");
-        assertTrue(StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
-                slotsPerEpoch, nominalWithdrawableEpoch - 1),
-                "below the nominal epoch the bond is guarded");
-        assertTrue(StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
-                slotsPerEpoch, nominalWithdrawableEpoch),
-                "at the nominal epoch the tranche has not been recorded, so the bond is still guarded");
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
+                        slotsPerEpoch, nominalWithdrawableEpoch - 1),
+                "below the nominal epoch, an unrecorded tranche defers");
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
+                        slotsPerEpoch, nominalWithdrawableEpoch),
+                "at the nominal epoch, an unrecorded tranche defers");
 
         // The release queue processes epoch 6 (a deferred tranche), so the bond
         // is released in TRANCHE 6, not at its nominal epoch 5.

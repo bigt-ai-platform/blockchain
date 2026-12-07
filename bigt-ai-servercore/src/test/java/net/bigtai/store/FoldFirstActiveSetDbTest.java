@@ -92,7 +92,7 @@ public class FoldFirstActiveSetDbTest {
     }
 
     @Test
-    public void aConfirmedStakeOnTheAnchorIsVisibleWithoutALocalRow() throws Exception {
+    public void aConfirmedStakeOnTheAnchorIsVisibleThroughTheLedger() throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         put(genesis, 0);
         Block depositParent = beacon(genesis, genesis.getHash(), 64L, java.util.Set.of());
@@ -101,6 +101,7 @@ public class FoldFirstActiveSetDbTest {
         Block stake = stakeBlock(depositParent, key, 65L);
         Block beacon = beacon(depositParent, depositParent.getHash(), 100L, java.util.Set.of(stake.getHash()));
         put(beacon, 100);
+        StakeService.recordStakeConfirmation(stake, beacon, 100L, store);
 
         StakeRecord decoded = StakeService.stakeRecordFromBlock(stake, store, params);
         assertNotNull(decoded, "precondition: the STAKE decodes");
@@ -110,7 +111,7 @@ public class FoldFirstActiveSetDbTest {
         List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(activeEpoch, beacon.getHash());
         assertTrue(active.stream().anyMatch(r -> r.getPubkey() != null
                         && Utils.HEX.encode(r.getPubkey()).equals(Utils.HEX.encode(key.getPubKey()))),
-                "STK-N14: the confirmed STAKE on the anchor's ancestry must be visible without a local row");
+                "the confirmed STAKE on the anchor's ancestry must be visible without a local row");
 
         // 6d: the election consumer reads the same API, so it sees the
         // branch-derived validator without any separate wiring.
@@ -118,11 +119,11 @@ public class FoldFirstActiveSetDbTest {
                 .activeStakeDepositsAtAnchor(activeEpoch, beacon, store);
         assertTrue(viaElection.stream().anyMatch(r -> r.getPubkey() != null
                         && Utils.HEX.encode(r.getPubkey()).equals(Utils.HEX.encode(key.getPubKey()))),
-                "fold-only validator must reach the election consumer");
+                "the branch-derived validator must reach the election consumer");
     }
 
     @Test
-    public void aConfirmedSlashOnTheAnchorExcludesTheFoldOnlyValidator() throws Exception {
+    public void aConfirmedSlashOnTheAnchorExcludesTheValidator() throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         put(genesis, 0);
         Block depositParent = beacon(genesis, genesis.getHash(), 64L, java.util.Set.of());
@@ -133,8 +134,15 @@ public class FoldFirstActiveSetDbTest {
         Block beacon = beacon(depositParent, depositParent.getHash(), 100L,
                 java.util.Set.of(stake.getHash(), slash.getHash()));
         put(beacon, 100);
-
         StakeRecord decoded = StakeService.stakeRecordFromBlock(stake, store, params);
+        // A confirming node has applied the deposit; the ledger record needs the
+        // generation the row supplies.
+        StakeRecord local = new StakeRecord(key.getPubKey(), decoded.getAmount(), key.getPubKeyHash());
+        local.setBlockHash(stake.getHash());
+        local.setActivatedEpoch(decoded.getActivatedEpoch());
+        store.saveStakeDeposit(local);
+        StakeService.recordStakeConfirmation(stake, beacon, 100L, store);
+        StakeService.recordSlashConfirmedAt(key.getPubKey(), 100L, beacon, store);
         long activeEpoch = decoded.getActivatedEpoch();
 
         net.bigtai.server.service.AncestryFold fold = net.bigtai.server.service.AncestryFold.walk(
