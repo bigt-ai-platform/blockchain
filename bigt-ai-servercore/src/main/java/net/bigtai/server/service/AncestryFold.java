@@ -182,6 +182,14 @@ public final class AncestryFold {
                             // Earliest confirmation wins (VAL-N13): a later
                             // re-reference must not move the position.
                             confirmed.merge(referenced, chainlength, Math::min);
+                            if (confirmed.size() > MAX_CONFIRMED_BLOCKS) {
+                                // N15: bound the walk's memory, not just the
+                                // final derive. A branch claiming more confirmed
+                                // blocks than this is not a legitimate read.
+                                throw new TransientCheckException(
+                                        "ancestry confirmed set exceeds the read budget at " + anchor
+                                                + ": " + confirmed.size());
+                            }
                         }
                     }
                 }
