@@ -152,11 +152,66 @@ public final class PosTransitionService {
         if (stakeService == null || blocks == null || blocks.isEmpty()) {
             return;
         }
-        if (casperService != null) {
-            for (Block block : ordered(blocks, store, true)) {
-                if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
-                    continue;
+        // STK-N21/FC-N14 (2026-12-13 review): a failed enumeration is missing
+        // chain state, not "this beacon referenced nothing". Swallowing it left
+        // a transition applied on a branch that is gone.
+        java.util.LinkedHashMap<Block, Boolean> toRevert = new java.util.LinkedHashMap<>();
+        for (Block block : ordered(blocks, store, true)) {
+            toRevert.put(block, Boolean.TRUE);
+            if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+                continue;
+            }
+            try {
+                String prefix = beaconPrefix(block);
+                for (String key : store.getPosStateKeysByServicePrefix(SERVICE, prefix)) {
+                    String hashHex = key.substring(prefix.length());
+                    Block referenced;
+                    try {
+                        referenced = store.get(net.bigtai.core.Sha256Hash.wrap(hashHex));
+                    } catch (net.bigtai.server.data.TransientCheckException e) {
+                        throw e;
+                    } catch (Exception e) {
+                        throw new net.bigtai.server.data.TransientCheckException(
+                                "referenced transition is not readable for " + hashHex, e);
+                    }
+                    if (referenced != null) {
+                        toRevert.putIfAbsent(referenced, Boolean.TRUE);
+                    }
                 }
+            } catch (UnsupportedOperationException notSupported) {
+                // A store that cannot enumerate keys has no legacy index; there
+                // is nothing this unwind can discover here.
+                log.debug("transition enumeration unsupported for {}", block.getHashAsString());
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "confirm-time transitions could not be enumerated for "
+                                + block.getHashAsString(), e);
+            }
+        }
+        // Finding 3: confirmation/exit/slash ledgers are branch-keyed. Dropping
+        // the rows written by the unconfirmed beacon must not erase another
+        // branch's confirmation of the same transition block.
+        for (Block block : ordered(blocks, store, true)) {
+            if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+                StakeService.clearStakeConfirmationsForBeacon(block.getHash(), store);
+                StakeService.clearBranchLedgersForBeacon(block.getHash(), store);
+                // H2 (2026-12-05 review): a churn/retry marker written by an
+                // unconfirmed beacon must not keep that transition queued — the
+                // block may never be confirmed, and the marker would apply it
+                // from a branch the chain no longer has.
+                clearPendingTransitionsForBeacon(block.getHash(), store);
+            }
+        }
+        // LK-N5 (2026-12-13 review): revert leaks and PoS transitions in ONE
+        // descending stream, with the leak first at the same position (the exact
+        // inverse of apply, which applies the transition before the leak). The
+        // old two-pass order reverted every leak first, so a slash revert could
+        // skip a "superseded" leak mint and resurrect a replacement bond from a
+        // block that is no longer on the chain.
+        for (Block block : orderedUnwind(toRevert.keySet(), store)) {
+            if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON && casperService != null) {
                 try {
                     casperService.revertInactivityLeak(block, store);
                 } catch (net.bigtai.server.data.TransientCheckException e) {
@@ -179,52 +234,6 @@ public final class PosTransitionService {
                             block.getHashAsString(), e.getMessage());
                 }
             }
-        }
-        // Descending chainlength, and BOTH sources:
-        //  - blocks in the unwind set that applied a transition themselves;
-        //  - referenced transitions confirmed BY a beacon in the set. The unwind
-        //    set only holds reward-chain blocks, so a STAKE/SLASHING/EXIT block is
-        //    unconfirmed by traversal and is reachable only through this index.
-        java.util.LinkedHashMap<Block, Boolean> toRevert = new java.util.LinkedHashMap<>();
-        for (Block block : ordered(blocks, store, true)) {
-            toRevert.put(block, Boolean.TRUE);
-            if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
-                continue;
-            }
-            try {
-                String prefix = beaconPrefix(block);
-                for (String key : store.getPosStateKeysByServicePrefix(SERVICE, prefix)) {
-                    String hashHex = key.substring(prefix.length());
-                    Block referenced;
-                    try {
-                        referenced = store.get(net.bigtai.core.Sha256Hash.wrap(hashHex));
-                    } catch (Exception e) {
-                        continue;
-                    }
-                    if (referenced != null) {
-                        toRevert.putIfAbsent(referenced, Boolean.TRUE);
-                    }
-                }
-            } catch (Exception e) {
-                log.warn("Could not enumerate confirm-time transitions of {}: {}",
-                        block.getHashAsString(), e.getMessage());
-            }
-        }
-        // Finding 3: confirmation/exit/slash ledgers are branch-keyed. Dropping
-        // the rows written by the unconfirmed beacon must not erase another
-        // branch's confirmation of the same transition block.
-        for (Block block : ordered(blocks, store, true)) {
-            if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-                StakeService.clearStakeConfirmationsForBeacon(block.getHash(), store);
-                StakeService.clearBranchLedgersForBeacon(block.getHash(), store);
-                // H2 (2026-12-05 review): a churn/retry marker written by an
-                // unconfirmed beacon must not keep that transition queued — the
-                // block may never be confirmed, and the marker would apply it
-                // from a branch the chain no longer has.
-                clearPendingTransitionsForBeacon(block.getHash(), store);
-            }
-        }
-        for (Block block : toRevert.keySet()) {
             if (block.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
                 try {
                     if (!stillConfirmed(block, store)) {
@@ -646,7 +655,7 @@ public final class PosTransitionService {
                     block == null ? "null" : block.getHashAsString());
             return;
         }
-        String key = PENDING_PREFIX + Utils.HEX.encode(block.getHash().getBytes());
+        String key = pendingKey(block, confirmingBeacon);
         byte[] payload = java.nio.ByteBuffer.allocate(PENDING_PAYLOAD_BYTES)
                 .putLong(chainlengthOf(block, store))
                 .putLong(deferredEpoch)
@@ -666,10 +675,25 @@ public final class PosTransitionService {
         }
     }
 
+    /**
+     * STK-N17 (2026-12-13 review): key a durable requeue by the beacon that WROTE
+     * it. The old key was only the transition block, so a requeue written by a
+     * later beacon overwrote the earlier record; unwinding the later beacon then
+     * deleted the only row and could not restore the earlier queued apply.
+     */
+    private static String pendingKey(Block block, Block confirmingBeacon) {
+        return PENDING_PREFIX + Utils.HEX.encode(confirmingBeacon.getHash().getBytes())
+                + "_" + Utils.HEX.encode(block.getHash().getBytes());
+    }
+
     /** M5: clears a transition's pending retry once it applied successfully. */
-    private static void clearPendingTransition(Block block, BlockStoreInterface store) {
+    private static void clearPendingTransition(Block block, Block confirmingBeacon,
+            BlockStoreInterface store) {
+        if (block == null || confirmingBeacon == null) {
+            return;
+        }
         try {
-            store.deletePosState(SERVICE, PENDING_PREFIX + Utils.HEX.encode(block.getHash().getBytes()));
+            store.deletePosState(SERVICE, pendingKey(block, confirmingBeacon));
         } catch (Exception e) {
             log.debug("Could not clear pending PoS transition {}: {}", block.getHashAsString(), e.getMessage());
         }
@@ -913,36 +937,42 @@ public final class PosTransitionService {
                     // every confirmed STAKE block, independent of this gate.
                     break;
                 case BLOCKTYPE_SLASHING:
-                    // C2 (latest review): a slash burns at the position of the
-                    // beacon that CONFIRMS it, never at the container's parent
-                    // position. A late confirmation must not lower an earlier
-                    // epoch's weight.
-                    // STK-N2 (2026-12-12 second pass): this is a production
-                    // confirmation path, so it must use the deferred save half.
-                    // The confirming beacon is always present here; without it
-                    // the penalty and refund values cannot be decided, so defer
-                    // instead of minting at the container's parent.
+                    // STK-N15 (2026-12-13 review): a slash takes effect at the
+                    // CONFIRMING BEACON'S PARENT position, never the container's
+                    // own (submitter-chosen) parent. The parent position and the
+                    // epoch derived from it decide which epochs the slash burns.
                     if (confirmingBeacon == null) {
                         throw new net.bigtai.server.data.TransientCheckException(
                                 "slashing transition has no confirming beacon for "
                                         + block.getHashAsString());
                     }
-                    long confirmationPosition = chainlengthOf(confirmingBeacon, store);
+                    long confirmationPosition = confirmationParentPosition(confirmingBeacon, store);
                     if (confirmationPosition < 0) {
                         throw new net.bigtai.server.data.TransientCheckException(
-                                "confirming beacon position is not derivable for "
+                                "confirming beacon parent position is not derivable for "
                                         + confirmingBeacon.getHashAsString());
                     }
+                    long confirmationEpochAtParent = chainEpochAtPosition(confirmationPosition,
+                            slotsPerEpoch, confirmingBeacon);
                     stakeService.applySlashingBlockDeferred(block, store, confirmationPosition);
-                    stakeService.applySlashingConfirmed(block, confirmationEpoch, store,
+                    stakeService.applySlashingConfirmed(block, confirmationEpochAtParent, store,
                             confirmingBeacon.getHash(), confirmationPosition);
-                    stakeService.recordSlashConfirmation(block, confirmingBeacon, store);
+                    stakeService.recordSlashConfirmation(block, confirmingBeacon, confirmationPosition, store);
                     break;
                 case BLOCKTYPE_EXIT:
                     stakeService.applyExitBlock(block, store);
-                    stakeService.applyExitConfirmed(block, confirmationEpoch, store);
                     if (confirmingBeacon != null) {
-                        StakeService.recordExitConfirmation(block, confirmingBeacon, store);
+                        long exitPosition = confirmationParentPosition(confirmingBeacon, store);
+                        if (exitPosition < 0) {
+                            throw new net.bigtai.server.data.TransientCheckException(
+                                    "confirming beacon parent position is not derivable for "
+                                            + confirmingBeacon.getHashAsString());
+                        }
+                        long exitEpoch = chainEpochAtPosition(exitPosition, slotsPerEpoch, confirmingBeacon);
+                        stakeService.applyExitConfirmed(block, exitEpoch, confirmingBeacon, exitPosition, store);
+                        StakeService.recordExitConfirmation(block, confirmingBeacon, exitPosition, store);
+                    } else {
+                        stakeService.applyExitConfirmed(block, confirmationEpoch, store);
                     }
                     break;
                 default:
@@ -965,7 +995,7 @@ public final class PosTransitionService {
             }
             // M5: the transition is complete, so a retry marker from an earlier
             // failed attempt (re-delivery, takeover or restart) is obsolete.
-            clearPendingTransition(block, store);
+            clearPendingTransition(block, confirmingBeacon, store);
             net.bigtai.server.service.base.ConsensusFixMetrics.notePosTransitionApplied();
         } catch (net.bigtai.server.data.TransientCheckException e) {
             // K6: a store failure must retry the whole confirmation at the
@@ -1039,11 +1069,77 @@ public final class PosTransitionService {
         }
     }
 
+    /**
+     * STK-N15 (2026-12-13 review): a slash/exit recorded by a confirming beacon
+     * takes effect at the beacon's PARENT position, not at the container's own
+     * (submitter-chosen) parent. Returns {@code -1} when the beacon position is
+     * not derivable; the caller defers.
+     */
+    static long confirmationParentPosition(Block confirmingBeacon, BlockStoreInterface store) {
+        if (confirmingBeacon == null) {
+            return -1L;
+        }
+        long position = chainlengthOf(confirmingBeacon, store);
+        return position > 0 ? position - 1 : -1L;
+    }
+
+    /**
+     * STK-N15: the epoch of a confirming beacon's parent position. Every node
+     * derives the same epoch from the same beacon; a missing epoch length is
+     * missing chain configuration, so defer instead of defaulting.
+     */
+    private static long chainEpochAtPosition(long position, long slotsPerEpoch, Block confirmingBeacon) {
+        if (position < 0 || slotsPerEpoch <= 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirming beacon parent epoch is not derivable for "
+                            + confirmingBeacon.getHashAsString());
+        }
+        return position / slotsPerEpoch;
+    }
+
     /** True for a block type that carries a confirm-time PoS transition. */
     private static boolean appliesAt(Block block) {
         BlockType type = block.getBlockType();
         return type == BlockType.BLOCKTYPE_STAKE || type == BlockType.BLOCKTYPE_SLASHING
                 || type == BlockType.BLOCKTYPE_EXIT;
+    }
+
+    /**
+     * LK-N5: the unwind stream. Descending chainlength, and at that position a
+     * beacon (whose inactivity leak is reverted) sorts before the PoS transition
+     * it confirmed, exactly the reverse of the apply order.
+     */
+    private static List<Block> orderedUnwind(Collection<Block> blocks, BlockStoreInterface store) {
+        List<Block> out = new ArrayList<>(blocks);
+        out.sort(Comparator
+                .comparingLong((Block b) -> orderChainlength(b, store)).reversed()
+                .thenComparingInt(b -> b.getBlockType() == BlockType.BLOCKTYPE_BEACON ? 0 : 1)
+                .thenComparing(b -> b.getHash().toString()));
+        return out;
+    }
+
+    /** Chainlength used only for ordering; a missing row sorts as 0 like {@link #ordered}. */
+    private static long orderChainlength(Block block, BlockStoreInterface store) {
+        long chainlength = 0L;
+        try {
+            net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
+            if (evaluation != null) {
+                chainlength = evaluation.getChainlength();
+            }
+        } catch (Exception e) {
+            // Unknown position sorts last on unwind; the marker makes the
+            // operation idempotent.
+        }
+        if (chainlength <= 0 && block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            try {
+                chainlength = new net.bigtai.core.RewardInfo()
+                        .parseChecked(block.getTransactions().get(0).getData()).getChainlength();
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "chain position is not derivable for " + block.getHashAsString(), e);
+            }
+        }
+        return chainlength;
     }
 
     /** Chainlength order (ascending for apply, descending for unwind), hash as tiebreak. */

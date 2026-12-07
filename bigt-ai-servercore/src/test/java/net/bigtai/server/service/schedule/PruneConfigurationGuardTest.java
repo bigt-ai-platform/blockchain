@@ -49,18 +49,20 @@ class PruneConfigurationGuardTest {
     }
 
     @Test
-    void aPendingLeakBoundaryStopsPruningAboveIt() throws Exception {
+    void pruningKeepsTheFinalityWalkBelowThePendingLeakBoundary() throws Exception {
         Map<String, byte[]> pos = new HashMap<>();
-        // Already pruned up to 2950; the next step would reach 3050.
-        pos.put("prune/blocks", ByteBuffer.allocate(8).putLong(2950L).array());
+        // Already pruned up to 3850; the boundary is 8000, so the walk window
+        // below it starts at 8000 - FINALITY_WALK_STEPS = 3904.
+        pos.put("prune/blocks", ByteBuffer.allocate(8).putLong(3850L).array());
         byte[] leakBoundary = Sha256Hash.of("leak-boundary".getBytes()).getBytes();
         pos.put("leak/pending_7", leakBoundary);
-        FakeStore store = new FakeStore(pos, 3000L);
+        FakeStore store = new FakeStore(pos, 8000L);
 
         long pruned = BlockPruneService.pruneStep(store.proxy(), 10_000L, 4096L);
 
-        assertEquals(3000L, pruned, "pruning must stop at the pending leak boundary");
-        assertEquals(3000L, store.lastTo, "the prune call must not cross the boundary");
+        assertEquals(3904L, pruned,
+                "pruning must stop FINALITY_WALK_STEPS below the pending leak boundary");
+        assertEquals(3904L, store.lastTo, "the prune call must not enter the finality walk window");
     }
 
     private static BlockPruneService service(ServerConfiguration config) throws Exception {

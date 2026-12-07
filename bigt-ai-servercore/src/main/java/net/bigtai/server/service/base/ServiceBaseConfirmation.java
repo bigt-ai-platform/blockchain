@@ -341,12 +341,14 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		final Sha256Hash txHash;
 		final long index;
 		final Sha256Hash spender;
+		final long chainlength;
 
-		SpentRow(Sha256Hash blockHash, Sha256Hash txHash, long index, Sha256Hash spender) {
+		SpentRow(Sha256Hash blockHash, Sha256Hash txHash, long index, Sha256Hash spender, long chainlength) {
 			this.blockHash = blockHash;
 			this.txHash = txHash;
 			this.index = index;
 			this.spender = spender;
+			this.chainlength = chainlength;
 		}
 	}
 
@@ -1351,7 +1353,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				}
 			} else {
 				verdict = claimant == null ? NoConflict
-						: spentByOther(claimant, u, spenderWraps, checkChainlength);
+						: spentByOther(claimant, op, u, spenderWraps, checkChainlength, store);
 				// H7: an output created by a CONFLICT-PARKED block is not
 				// spendable. Read the persisted conflict marker (chainlength
 				// below -1), never the per-node `solid` flag: solid is set
@@ -1390,8 +1392,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 * prefetch resolves the same {@code long} result the per-candidate path
 	 * would compute without extra DB round-trips.
 	 */
-	private long spentByOther(BlockWrap claimant, OutputSpentStatus utxo, Map<Sha256Hash, BlockWrap> spenderWraps,
-			boolean checkChainlength) {
+	private long spentByOther(BlockWrap claimant, TransactionOutPoint op, OutputSpentStatus utxo,
+			Map<Sha256Hash, BlockWrap> spenderWraps, boolean checkChainlength, BlockStoreInterface store) {
 		Sha256Hash spender = utxo.spenderBlockHash();
 		if (claimant.getBlockHash().equals(spender)) {
 			if (utxo.confirmed())
@@ -1407,7 +1409,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 			BlockWrap conflictBlock = spenderWraps.get(spender);
 			if (conflictBlock == null)
-				return NoConflict;
+				return conflictForUnstoredSpender(op, checkChainlength, spender, store);
 			if (checkChainlength) {
 				if (conflictBlock.getBlockEvaluation().getChainlength() > 0) {
 					return conflictBlock.getBlockEvaluation().getChainlength();
@@ -1420,6 +1422,60 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 		}
 		return NoConflict;
+	}
+
+	/**
+	 * VAL-N12: the spender block body is not stored. Before this fix the answer
+	 * was "no conflict", so a spend older than the 40-beacon reward window (or
+	 * one whose spender bytes a {@code fullpruned} store had blanked) could be
+	 * spent a second time. The durable spend index still names the spender and
+	 * the position it confirmed at.
+	 */
+	private long conflictForUnstoredSpender(TransactionOutPoint op, boolean checkChainlength,
+			Sha256Hash spender, BlockStoreInterface store) {
+		if (op == null || spender == null) {
+			return NoConflict;
+		}
+		BlockStoreInterface.SpendIndexEntry entry;
+		try {
+			entry = store.getSpendIndex(op.getBlockHash(), op.getTxHash(), op.getIndex());
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"spend index is not readable for " + op, e);
+		}
+		if (entry == null || entry.spenderBlockHash() == null) {
+			// No durable record: a store that does not keep the index, or a row
+			// confirmed by an older build. Keep the legacy answer; a fresh
+			// genesis writes the index for every confirmed spend.
+			return NoConflict;
+		}
+		if (!spender.equals(entry.spenderBlockHash())) {
+			// The durable record names a different spender; this claim is not
+			// proven to conflict with it.
+			return NoConflict;
+		}
+		long chainlength = entry.confirmedChainlength();
+		if (chainlength <= 0) {
+			try {
+				net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(spender);
+				if (eval != null) {
+					chainlength = eval.getChainlength();
+				}
+			} catch (Exception e) {
+				throw new net.bigtai.server.data.TransientCheckException(
+						"spend-index position is not readable for " + spender, e);
+			}
+		}
+		if (checkChainlength) {
+			if (chainlength <= 0) {
+				// The index proves a confirmed spend but its position is not
+				// derivable. Defer rather than call it "no conflict".
+				throw new net.bigtai.server.data.TransientCheckException(
+						"spend-index position is unavailable for " + spender);
+			}
+			return chainlength;
+		}
+		return ConflictWithConfirmed;
 	}
 
 	/**
@@ -1598,7 +1654,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				}
 				BlockWrap conflictBlock = getBlockWrap(prev.getSpenderBlockHash(), store);
 				if (conflictBlock == null)
-					return NoConflict;
+					return conflictForUnstoredSpender(c.getConflictPoint().getConnectedOutpoint(),
+							checkChainlength, prev.getSpenderBlockHash(), store);
 				if (checkChainlength) {
 					if (conflictBlock.getBlockEvaluation().getChainlength() > 0) {
 						return conflictBlock.getBlockEvaluation().getChainlength();
@@ -2326,7 +2383,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
  		}
 
  		if (confirmation) {
- 			confirmBlockTransactionSpentBatch(block.getBlock(), blockStore);
+ 			confirmBlockTransactionSpentBatch(block.getBlock(), chainlength, blockStore);
  		} else {
 			for (final Transaction tx : block.getBlock().getTransactions()) {
 				confirmTransactionSpent(block.getBlock(), false, tx, blockStore);
@@ -2538,13 +2595,16 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					throw new RuntimeException("Attempted to spend a non-existent output from block" + b.toString());
 				}
 				if (confirm) {
-					if (prevOut != null)
+					if (prevOut != null) {
 						blockStore.updateTransactionOutputSpent(prevOut.getBlockHash(), prevOut.getTxHash(),
 								prevOut.getIndex(), true, block.getHash());
+						saveSpendIndexFor(block, prevOut, blockStore);
+					}
 				} else {
 					if (prevOut != null && !checkSpentChainlength(prevOut, block, blockStore)) {
 						blockStore.updateTransactionOutputSpent(prevOut.getBlockHash(), prevOut.getTxHash(),
 								prevOut.getIndex(), false, null);
+						deleteSpendIndexFor(block, prevOut, blockStore);
 					}
 				}
 				if (prevOut != null)
@@ -2567,14 +2627,17 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					throw new RuntimeException("Attempted to spend a non-existent output from block" + b.toString());
 				}
 				if (confirm) {
-					if (prevOut != null)
+					if (prevOut != null) {
 						blockStore.updateTransactionOutputSpent(prevOut.getBlockHash(), prevOut.getTxHash(),
 								prevOut.getIndex(), true, block.getHash());
+						saveSpendIndexFor(block, prevOut, blockStore);
+					}
 				} else {
 					// prevOut can be confirmed by other chainlength
 					if (prevOut != null && !checkSpentChainlength(prevOut, block, blockStore)) {
 						blockStore.updateTransactionOutputSpent(prevOut.getBlockHash(), prevOut.getTxHash(),
 								prevOut.getIndex(), false, null);
+						deleteSpendIndexFor(block, prevOut, blockStore);
 					}
 				}
 				if (prevOut != null)
@@ -2584,7 +2647,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	}
 
-	private void confirmBlockTransactionSpentBatch(Block block, BlockStoreInterface blockStore)
+	private void confirmBlockTransactionSpentBatch(Block block, long chainlength, BlockStoreInterface blockStore)
 			throws BlockStoreException {
 		// Queue every spent row of every tx in the block; rows are flushed in a
 		// SINGLE batched UPDATE per confirm cycle (flushConfirmSpentBatch in
@@ -2594,7 +2657,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			if (tx.isCoinBase()) continue;
 			for (TransactionInput in : tx.getInputs()) {
 				pending.add(new SpentRow(in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
-						in.getOutpoint().getIndex(), block.getHash()));
+						in.getOutpoint().getIndex(), block.getHash(), chainlength));
 			}
 		}
 	}
@@ -2609,19 +2672,45 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		List<Sha256Hash> txHashes = new ArrayList<>(rows);
 		List<Long> indexes = new ArrayList<>(rows);
 		List<Sha256Hash> spenders = new ArrayList<>(rows);
+		List<BlockStoreInterface.SpendIndexRow> indexRows = new ArrayList<>(rows);
 		for (SpentRow r : pending) {
 			blockHashes.add(r.blockHash);
 			txHashes.add(r.txHash);
 			indexes.add(r.index);
 			spenders.add(r.spender);
+			indexRows.add(new BlockStoreInterface.SpendIndexRow(r.blockHash, r.txHash, r.index, r.spender,
+					r.chainlength));
 		}
 		long startMs = System.currentTimeMillis();
 		blockStore.updateTransactionOutputSpentBatch(blockHashes, txHashes, indexes, spenders);
+		// VAL-N12: keep the durable outpoint->spender fact so a later conflict
+		// check still sees this spend after the reward window or block pruning
+		// has removed the spender body.
+		blockStore.saveSpendIndexBatch(indexRows);
 		long[] s = confirmSpentStats.get();
 		s[0] += rows;
 		s[1] += System.currentTimeMillis() - startMs;
 		s[2] += 1;
 		pending.clear();
+	}
+
+	private void saveSpendIndexFor(Block spender, UTXO prevOut, BlockStoreInterface store)
+			throws BlockStoreException {
+		long chainlength = -1L;
+		try {
+			chainlength = store.getRewardChainLength(spender.getHash());
+		} catch (Exception e) {
+			// The read path resolves an unknown position from the block row.
+			logger.debug("spend-index chainlength unavailable for {}: {}", spender.getHash(), e.toString());
+		}
+		store.saveSpendIndexBatch(List.of(new BlockStoreInterface.SpendIndexRow(prevOut.getBlockHash(),
+				prevOut.getTxHash(), prevOut.getIndex(), spender.getHash(), chainlength)));
+	}
+
+	private void deleteSpendIndexFor(Block spender, UTXO prevOut, BlockStoreInterface store)
+			throws BlockStoreException {
+		store.deleteSpendIndexBatch(List.of(new BlockStoreInterface.SpendIndexRow(prevOut.getBlockHash(),
+				prevOut.getTxHash(), prevOut.getIndex(), spender.getHash(), -1L)));
 	}
 
 	private boolean checkSpentChainlength(UTXO prevOut, Block block, BlockStoreInterface store)
@@ -2633,7 +2722,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			if (prevOut.getSpenderBlockHash() != null) {
 				BlockWrap conflictBlock = getBlockWrap(prevOut.getSpenderBlockHash(), store);
 				if (conflictBlock == null)
-					return false;
+					return stillConfirmedBySpendIndex(prevOut, store);
 				if (conflictBlock.getBlockEvaluation().getChainlength() > -1) {
 					return true;
 				}
@@ -2641,6 +2730,24 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * VAL-N12: the spender body is not stored (blanked by {@code fullpruned}).
+	 * The durable index still records that the outpoint was confirmed-spent, so
+	 * the unconfirm path must keep {@code outputs.spent} set until the matching
+	 * unwind removes the index row.
+	 */
+	private boolean stillConfirmedBySpendIndex(UTXO prevOut, BlockStoreInterface store) {
+		try {
+			BlockStoreInterface.SpendIndexEntry e = store.getSpendIndex(prevOut.getBlockHash(),
+					prevOut.getTxHash(), prevOut.getIndex());
+			return e != null && e.spenderBlockHash() != null;
+		} catch (Exception e) {
+			// Unreadable index is missing state, not proof the spend is gone.
+			throw new net.bigtai.server.data.TransientCheckException(
+					"spend index is not readable for " + prevOut.getBlockHash(), e);
+		}
 	}
 
 	public void evictTransactionsAndBlockEva(Block block, BlockStoreInterface blockStore) throws BlockStoreException {

@@ -157,7 +157,7 @@ public class TransitionRetryDurabilityTest {
     }
 
     @Test
-    public void aFailedSlashRetryKeepsTheOriginalConfirmingEpoch() throws Exception {
+    public void aFailedSlashRetryKeepsTheOriginalConfirmingBeacon() throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block beacon = beacon(genesis, 64L);
         Block slash = Block.createBlock(params, beacon, beacon);
@@ -185,8 +185,9 @@ public class TransitionRetryDurabilityTest {
         PosTransitionService.applyConfirmed(retry, List.of(),
                 100L, params.getSlotsPerEpoch(), -1L, null, store);
 
-        assertEquals(7L, retry.confirmingEpoch,
-                "a retry must use the original confirming epoch, not the parent or the new batch");
+        assertEquals(1L, retry.confirmingEpoch,
+                "STK-N15: the retry re-derives the epoch from the ORIGINAL confirming "
+                        + "beacon's parent (64-1=63 -> epoch 1), not the new batch's 100");
     }
 
     /** Fails the transition once, as a broken store/service would. */

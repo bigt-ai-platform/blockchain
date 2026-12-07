@@ -1473,6 +1473,14 @@ public class GhostService {
             // R5: an unreadable fork-point/length is a retry, not a tie.
             throw e;
         } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.BlockStoreException
+                    || e.getCause() instanceof net.bigtai.exception.BlockStoreException) {
+                // FC-N16 (2026-12-13 review): the reconcile and connect paths
+                // must agree; a store failure is a deferral on both, never a
+                // silent "no preference" on one.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "fork-order preference is not readable", e);
+            }
             log.debug("fork-order preference failed: {}", e.getMessage());
             return null;
         }

@@ -334,8 +334,13 @@ public class SlotService {
         try {
             TXReward tip = store.getMaxConfirmedReward();
             return tip != null ? tip.getChainLength() / slotsPerEpoch : 0;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return 0;
+            // STK-N18 (2026-12-13 review): a read failure is not "epoch 0". It
+            // changed activation/weight decisions on this node only.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "current chain epoch is not derivable", e);
         }
     }
 

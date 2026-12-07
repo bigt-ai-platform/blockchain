@@ -1,0 +1,235 @@
+package net.bigtai.store;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.lang.reflect.Field;
+import java.math.BigInteger;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.Coin;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
+import net.bigtai.server.service.StakeService;
+
+/**
+ * Phase 6b/6e equivalence gate: on a confirmed branch the fold-only read and a
+ * node's local applied row must produce the SAME active set, and when the fold
+ * cannot complete (pruned/unreadable ancestry) the durable confirmation ledger
+ * must produce that same set. Two independent PostgreSQL stores pin it.
+ *
+ * <p>Store X applies the STAKE (has a local row); store Y never applies it (no
+ * local row). Both record the branch confirmation, as a real confirming node
+ * does. Test 1 gives the fold a complete ancestry; test 2 breaks the reward
+ * ancestry so the fold defers and the ledger fallback runs.
+ */
+public class FoldLedgerEquivalenceTwoStoreDbTest {
+
+    private static final String DB_X = "bigtangle_fold_eq_x";
+    private static final String DB_Y = "bigtangle_fold_eq_y";
+    private static final String HOST = System.getenv().getOrDefault("DB_HOSTNAME", "localhost");
+    private static final String PORT = System.getenv().getOrDefault("DB_PORT", "5432");
+    private static final String USER = System.getenv().getOrDefault("DB_USERNAME", "root");
+    private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "test1234");
+
+    private NetworkParameters params;
+    private PostgreSQLFullBlockStore storeX;
+    private PostgreSQLFullBlockStore storeY;
+    private StakeService stakeService;
+
+    @BeforeEach
+    public void setUp() throws Exception {
+        String base = "jdbc:postgresql://" + HOST + ":" + PORT + "/";
+        Connection maintenance = openOrSkip(base);
+        try (Statement s = maintenance.createStatement()) {
+            for (String db : new String[] { DB_X, DB_Y }) {
+                s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                        + " WHERE datname = '" + db + "' AND pid <> pg_backend_pid()");
+                s.execute("DROP DATABASE IF EXISTS " + db);
+                s.execute("CREATE DATABASE " + db);
+            }
+        } finally {
+            try {
+                maintenance.close();
+            } catch (SQLException e) {
+                // best effort
+            }
+        }
+        params = TestParams.get();
+        storeX = newStore(base + DB_X);
+        storeY = newStore(base + DB_Y);
+        stakeService = new StakeService();
+        set(stakeService, "networkParameters", params);
+        set(stakeService, "serverConfiguration", null);
+    }
+
+    @AfterEach
+    public void tearDown() throws Exception {
+        if (storeX != null) {
+            storeX.close();
+        }
+        if (storeY != null) {
+            storeY.close();
+        }
+    }
+
+    @Test
+    public void theFoldOnlyAndTheLocalRowAgreeOnAConfirmedBranch() throws Exception {
+        Fixture f = fixture(true);
+        List<StakeRecord> local = storeX.getActiveStakeDepositsOnAncestry(f.activeEpoch, f.confirming.getHash());
+        List<StakeRecord> foldOnly = storeY.getActiveStakeDepositsOnAncestry(f.activeEpoch, f.confirming.getHash());
+        assertSameSet(local, foldOnly, "fold-only");
+    }
+
+    @Test
+    public void anUnreadableAncestryFallsBackToTheSameDurableLedgerAnswer() throws Exception {
+        Fixture f = fixture(false);
+        List<StakeRecord> local = storeX.getActiveStakeDepositsOnAncestry(f.activeEpoch, f.confirming.getHash());
+        List<StakeRecord> fallback = storeY.getActiveStakeDepositsOnAncestry(f.activeEpoch, f.confirming.getHash());
+        assertSameSet(local, fallback, "ledger fallback");
+    }
+
+    private record Fixture(Block confirming, long activeEpoch) {
+    }
+
+    /**
+     * Builds the same chain on both stores. {@code completeAncestry} controls
+     * whether the confirming beacon's prevReward is the real deposit parent
+     * (fold succeeds) or a missing hash (fold defers -> ledger).
+     */
+    private Fixture fixture(boolean completeAncestry) throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        putBoth(genesis, 0);
+        Block depositParent = beacon(genesis, genesis.getHash(), 64L, Set.of());
+        putBoth(depositParent, 64);
+        PQKey key = PQKey.createNew();
+        Block stake = stakeBlock(depositParent, key, 65L);
+        putBoth(stake, 65);
+        Sha256Hash prevReward = completeAncestry ? depositParent.getHash()
+                : Sha256Hash.of("missing-ancestor".getBytes());
+        Block confirming = beacon(depositParent, prevReward, 100L, Set.of(stake.getHash()));
+        putBoth(confirming, 100);
+
+        // A real confirming node writes the branch-keyed confirmation.
+        StakeService.recordStakeConfirmation(stake, confirming, 100L, storeX);
+        StakeService.recordStakeConfirmation(stake, confirming, 100L, storeY);
+        // X applied the deposit; Y did not.
+        stakeService.applyStakeBlock(stake, storeX);
+
+        long activeEpoch = StakeService.stakeRecordFromBlock(stake, storeX, params).getActivatedEpoch();
+        return new Fixture(confirming, activeEpoch);
+    }
+
+    private void assertSameSet(List<StakeRecord> a, List<StakeRecord> b, String label) {
+        Map<String, StakeRecord> byKey = new HashMap<>();
+        for (StakeRecord r : a) {
+            if (r.getPubkey() != null) {
+                byKey.put(Utils.HEX.encode(r.getPubkey()), r);
+            }
+        }
+        assertEquals(byKey.size(), b.size(), label + ": same number of validators");
+        for (StakeRecord r : b) {
+            StakeRecord other = byKey.get(Utils.HEX.encode(r.getPubkey()));
+            assertTrue(other != null, label + ": set member missing on the other store");
+            assertEquals(0, other.getAmount().compareTo(r.getAmount()),
+                    label + ": same branch-derived weight");
+            assertEquals(other.getActivatedEpoch(), r.getActivatedEpoch(),
+                    label + ": same activation");
+        }
+    }
+
+    private void putBoth(Block block, long chainlength) throws Exception {
+        put(storeX, block, chainlength);
+        put(storeY, block, chainlength);
+    }
+
+    private void put(PostgreSQLFullBlockStore store, Block block, long chainlength) throws Exception {
+        store.put(block);
+        store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
+        store.updateBlockEvaluationConfirmed(block.getHash(), true);
+        store.updateBlockEvaluationSolid(block.getHash(), 0);
+    }
+
+    private Block beacon(Block parent, Sha256Hash prevReward, long chainlength, Set<Sha256Hash> refs) {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        block.setHeight(chainlength);
+        Transaction tx = new Transaction(params);
+        tx.setData(new RewardInfo(prevReward, new HashSet<>(refs), chainlength).toByteArray());
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
+    }
+
+    private Block stakeBlock(Block parent, PQKey depositor, long height) throws Exception {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_STAKE);
+        block.setHeight(height);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(StakeService.STAKE_DATA_CLASS);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            byte[] pubkey = depositor.getPubKey();
+            out.writeInt(pubkey.length);
+            out.write(pubkey);
+            out.writeInt(depositor.getPubKeyHash().length);
+            out.write(depositor.getPubKeyHash());
+        }
+        tx.setData(bytes.toByteArray());
+        tx.addOutput(new Coin(BigInteger.valueOf(StakeService.MIN_STAKE.longValue()),
+                NetworkParameters.BIGT_AI_TOKENID), depositor);
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
+    }
+
+    private PostgreSQLFullBlockStore newStore(String url) throws Exception {
+        PostgreSQLFullBlockStore store = new PostgreSQLFullBlockStore(params,
+                DriverManager.getConnection(url, USER, PASSWORD));
+        store.create();
+        return store;
+    }
+
+    private static void set(Object target, String field, Object value) throws Exception {
+        Field f = target.getClass().getDeclaredField(field);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+
+    private Connection openOrSkip(String base) {
+        try {
+            return DriverManager.getConnection(base + "postgres", USER, PASSWORD);
+        } catch (SQLException first) {
+            try {
+                return DriverManager.getConnection(base + "info", USER, PASSWORD);
+            } catch (SQLException second) {
+                Assumptions.abort("no local PostgreSQL available - skipping");
+                throw new IllegalStateException("unreachable");
+            }
+        }
+    }
+}

@@ -2812,7 +2812,18 @@ public class CasperService {
                 }
             }
             return new AncestryFinality(scan.highestFinalizedEpoch, scan.complete, scan.truncatedAtCap);
+        } catch (TransientCheckException e) {
+            // LK-N6 (2026-12-13 review): a read failure is missing chain state.
+            // Returning an incomplete result let the caller freeze a leak with
+            // the un-leaked weights; abort the confirm batch so it retries.
+            throw e;
         } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.BlockStoreException
+                    || e.getCause() instanceof net.bigtai.exception.BlockStoreException) {
+                throw new TransientCheckException(
+                        "ancestry-derived ever-finalized scan is not readable for "
+                                + beacon.getHashAsString(), e);
+            }
             log.debug("Ancestry-derived ever-finalized scan failed for beacon {}: {}",
                     beacon.getHashAsString(), e.getMessage());
             return new AncestryFinality(-1L, false); // unreadable: absence unproven
@@ -3323,8 +3334,7 @@ public class CasperService {
             // Normalize the delay to canonical 32-slot epochs so the quadratic
             // drain keeps its wall-time shape at any epoch length (a hardcoded
             // delay^2 would drain 4× faster per wall-minute at 8-slot epochs).
-            long delayCanonical = delay * slotsPerEpoch / CANONICAL_SLOTS_PER_EPOCH;
-            long div = INACTIVITY_LEAK_DIVISOR + delayCanonical * delayCanonical;
+            long delayCanonical = InactivityLeakMath.delayCanonical(delay, slotsPerEpoch);
             // Iterate the EPOCH-BOUNDARY set (basis), not the current active set:
             // a validator slashed or exited after the boundary must still receive
             // that epoch's leak, applied as a delta to its current row, exactly as
@@ -3359,10 +3369,7 @@ public class CasperService {
                     recoverLeakRow(v, previous, doneKey, boundaryBeacon, store);
                     continue;
                 }
-                BigInteger reduced = pre
-                        .multiply(BigInteger.valueOf(INACTIVITY_LEAK_DIVISOR))
-                        .divide(BigInteger.valueOf(div));
-                BigInteger delta = pre.subtract(reduced);
+                BigInteger delta = InactivityLeakMath.delta(pre, delayCanonical);
                 if (delta.signum() <= 0) {
                     continue; // no reduction — nothing to record
                 }
@@ -3420,6 +3427,11 @@ public class CasperService {
             // reader on another branch can refuse to subtract it.
             store.savePosState(LEAK_SERVICE, "leakb_" + epoch,
                     boundaryBeacon.getHash().getBytes());
+            // LK-N6/VAL-N17 (2026-12-13 review): a snapshot frozen before this
+            // epoch's leak applied carries the un-leaked weights. Drop the
+            // boundary-keyed row so the next reader derives it from the boundary
+            // (which now includes the reduction) on every node.
+            SlotService.deleteValidatorSnapshot(epoch, boundaryBeacon.getHash(), store);
             store.deletePosState(LEAK_SERVICE, "pending_" + epoch);
             deleteLeakBasis(epoch, boundaryBeacon, store);
             deleteLeakBasis(epoch, basisAnchor, store);
@@ -3785,7 +3797,17 @@ public class CasperService {
                 persistLeakFinality(e, state, boundaryBeacon, store);
             }
             return state;
+        } catch (TransientCheckException e) {
+            // LK-N6: a store read failure must abort the batch, not defer with a
+            // partial/un-leaked finality view that freezes different weights per
+            // node.
+            throw e;
         } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.BlockStoreException
+                    || e.getCause() instanceof net.bigtai.exception.BlockStoreException) {
+                throw new TransientCheckException(
+                        "anchored inactivity-leak finality is not readable for epoch " + epoch, e);
+            }
             log.debug("Anchored inactivity-leak finality failed for epoch {}: {}", epoch, e.getMessage());
             return null;
         }
@@ -4865,10 +4887,14 @@ public class CasperService {
                 count++;
                 Block b = store.get(cursor);
                 if (b == null) {
-                    // C-5: same rule as collectIncludedAttestations — a hole in
-                    // the CONFIRMED ancestry is missing chain data, not the
-                    // window's end.
-                    if (store.isBlockPruned(cursor) || !store.getRewardConfirmed(cursor)) {
+                    // VAL-N16 (2026-12-13 review): a hole in the CONFIRMED
+                    // ancestry is missing chain data, not the window's end. Only
+                    // a block this node has PRUNED, the walk's own start (the
+                    // beacon under validation is not stored yet), or the lookback
+                    // limit below ends the walk; an intermediate ancestor this
+                    // node has not confirmed defers so a partial vote set never
+                    // decides finality.
+                    if (store.isBlockPruned(cursor) || count == 1) {
                         break;
                     }
                     throw new TransientCheckException(
@@ -5588,14 +5614,15 @@ public class CasperService {
                 } else if (swap != null && swap.valueReal()
                         && leakMintSuperseded(store.getStakeBondByOutput(swap.mintBlockHash, swap.mintTxHash,
                                 LEAK_MINT_OUTPUT_INDEX))) {
-                    // A NEWER leak already replaced this epoch's mint (an
-                    // out-of-order revert; the live unwind path reverts in
-                    // descending chainlength, so this is defensive only).
-                    // Restoring these originals would leave two bond sets for
-                    // one aggregate, i.e. create value. Keep the reduction in
-                    // place — never fail value-unsafe.
-                    log.error("Reorg: leak epoch {} for {} was superseded by a newer leak; "
-                            + "leaving the bonded value untouched", epoch, pubkeyHex);
+                    // LK-N5 (2026-12-13 review): now that leaks and transitions
+                    // are reverted in one descending stream, a newer leak cannot
+                    // supersede this mint. If it does, the unwind is not the
+                    // exact inverse of apply: abort instead of skipping the
+                    // restore and deleting the delta rows (which split the UTXO
+                    // set from every peer).
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "leak epoch " + epoch + " for " + pubkeyHex
+                                    + " is superseded by a newer leak during an unwind");
                 } else {
                     // H3: restore the bonded value FIRST (idempotent), then
                     // credit the recorded weight delta exactly once.

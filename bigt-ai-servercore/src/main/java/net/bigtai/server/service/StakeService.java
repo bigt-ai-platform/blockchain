@@ -253,14 +253,15 @@ public class StakeService {
         long depositEpoch;
         try {
             depositEpoch = chainEpochOf(block, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            // Parent not a beacon/genesis (e.g. during early sync before the
-            // parent chain is available). Fall back to the current confirmed
-            // chain epoch; the block's own position is re-derived on
-            // confirmation.
-            log.debug("Deposit block {} has no beacon parent, using current chain epoch: {}",
-                    block.getHashAsString(), e.getMessage());
-            depositEpoch = SlotService.currentChainEpoch(store, networkParameters.getSlotsPerEpoch());
+            // STK-N18 (2026-12-13 review): falling back to the local confirmed
+            // tip made two nodes derive different activation epochs for the same
+            // deposit. A missing/unreadable parent defers the confirmation.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "deposit activation position is not derivable for "
+                            + block.getHashAsString(), e);
         }
         if (depositEpoch <= 0) {
             return 0L; // genesis bootstrap window — activate immediately
@@ -794,6 +795,7 @@ public class StakeService {
                 log.info("Genesis validator seed replaced by its first STAKE block: pubkey={} amount={}",
                         Utils.HEX.encode(pubkey), amount);
                 lockBondedOutput(block, tx, outputIndex, store);
+                recordStakeActivation(block, pubkey, store);
                 return;
             }
             // Top-up: accumulate onto the existing deposit. The activation epoch
@@ -818,6 +820,7 @@ public class StakeService {
         }
 
         lockBondedOutput(block, tx, outputIndex, store);
+        recordStakeActivation(block, pubkey, store);
     }
 
     /**
@@ -902,6 +905,47 @@ public class StakeService {
      * every old beacon.
      */
     public static final String STAKE_CONFIRMATION_SERVICE = "stakeconf";
+
+    /**
+     * Phase 6b confirmation fact: the CHURN-ADJUSTED activation epoch of a STAKE
+     * block, recorded when the block's transition is applied (including a
+     * churn-deferred apply at a later epoch). A pruned node that confirmed the
+     * branch keeps this fact even after the beacon bodies are blanked, so the
+     * fold can use the same activation instead of the base delay.
+     */
+    public static final String STAKE_ACTIVATION_SERVICE = "stakeact";
+
+    /** Records the applied activation of {@code stakeBlock}; best-effort identity is the row. */
+    private static void recordStakeActivation(Block stakeBlock, byte[] pubkey, BlockStoreInterface store) {
+        if (stakeBlock == null || pubkey == null || store == null) {
+            return;
+        }
+        try {
+            StakeRecord row = store.getStakeDeposit(pubkey);
+            if (row == null || row.getActivatedEpoch() < 0) {
+                return;
+            }
+            store.savePosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString(),
+                    Long.toString(row.getActivatedEpoch())
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake activation fact could not be recorded for " + stakeBlock.getHashAsString(), e);
+        }
+    }
+
+    /** The recorded activation of a STAKE block, or {@code -1} when this node never applied it. */
+    public static long stakeActivationOf(Sha256Hash stakeBlockHash, BlockStoreInterface store) {
+        if (stakeBlockHash == null || store == null) {
+            return -1L;
+        }
+        try {
+            return parsePosition(store.getPosState(STAKE_ACTIVATION_SERVICE, stakeBlockHash.toString()));
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake activation fact is not readable for " + stakeBlockHash, e);
+        }
+    }
 
     /**
      * Record the confirming reward chainlength of {@code stakeBlock} (earliest
@@ -1308,7 +1352,14 @@ public class StakeService {
             return -1L;
         }
         try {
-            return Long.parseLong(new String(value, java.nio.charset.StandardCharsets.UTF_8).trim());
+            String text = new String(value, java.nio.charset.StandardCharsets.UTF_8).trim();
+            // STK-N16: slash/exit ledger values are `position:generation`; the
+            // STAKE confirmation ledger is still a bare position.
+            int sep = text.indexOf(':');
+            if (sep >= 0) {
+                text = text.substring(0, sep);
+            }
+            return Long.parseLong(text);
         } catch (NumberFormatException e) {
             return -1L;
         }
@@ -1538,32 +1589,30 @@ public class StakeService {
     }
 
     /**
-     * The chain epoch at which {@code (blockHash, txHash, index)} became
-     * releasable, or {@code -1} when it is not scheduled for release.
+     * The chain epoch of the RECORDED release tranche for
+     * {@code (blockHash, txHash, index)}, or {@code -1} when the bond has not
+     * been released yet.
      *
-     * <p>Sources are chain facts: the deterministic release marker written
-     * before the release deletes anything, otherwise the stake row's
-     * {@code withdrawableEpoch} (derived at confirmation from the confirming
-     * beacon's chain epoch). Never the local tip or remove-on-release state.
+     * <p>STK-N20 (2026-12-13 review): the marker names the tranche in which
+     * {@code processWithdrawals} actually freed the bond, which can be later
+     * than the nominal {@code withdrawableEpoch} when the churn cap deferred it.
+     * The nominal epoch is NOT a release: a spend must wait for the recorded
+     * tranche. When the marker is absent the bond is still locked; the caller
+     * falls back to {@link #isGuardedBondOutput} (the row/bond still exists), so
+     * a lagging node and a node that has run the tranche agree.
      */
     public static long bondReleaseEpoch(Sha256Hash blockHash, Sha256Hash txHash, long index,
             BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
         byte[] marker = store.getPosState(WITHDRAW_SERVICE, bondReleaseKey(blockHash, txHash, index));
-        if (marker != null) {
-            try {
-                return Long.parseLong(new String(marker, java.nio.charset.StandardCharsets.UTF_8).trim());
-            } catch (NumberFormatException e) {
-                // fall through to the live row
-            }
+        if (marker == null) {
+            return -1L;
         }
-        net.bigtai.core.StakeBond bond = store.getStakeBondByOutput(blockHash, txHash, index);
-        StakeRecord owner = bond != null
-                ? store.getStakeDeposit(bond.getPubkey())
-                : store.getStakeDepositByOutput(blockHash, txHash);
-        if (owner != null && owner.getWithdrawableEpoch() >= 0) {
-            return owner.getWithdrawableEpoch();
+        try {
+            return Long.parseLong(new String(marker, java.nio.charset.StandardCharsets.UTF_8).trim());
+        } catch (NumberFormatException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "bond release marker is malformed for " + blockHash + ":" + txHash + ":" + index);
         }
-        return -1L;
     }
 
     /**
@@ -1917,18 +1966,60 @@ public class StakeService {
      */
     public static void recordSlashConfirmedAt(byte[] pubkey, long chainlength, Block confirmingBeacon,
             BlockStoreInterface store) {
-        recordBranchPosition(SLASH_LEDGER_SERVICE, pubkey, chainlength, confirmingBeacon, store);
+        recordSlashConfirmedAt(pubkey, chainlength,
+                confirmingBeacon != null ? confirmingBeacon.getHash() : null, store);
+    }
+
+    public static void recordSlashConfirmedAt(byte[] pubkey, long chainlength, Sha256Hash confirmingBeaconHash,
+            BlockStoreInterface store) {
+        recordBranchPosition(SLASH_LEDGER_SERVICE, pubkey, chainlength, confirmingBeaconHash, store);
+        // STK-N15: the CONFIRMED position is authoritative. A save-time row may
+        // hold the container's own (submitter-chosen) parent; overwrite it so
+        // the legacy fallback agrees with the branch record every node uses.
+        forceLedgerPosition(SLASH_LEDGER_SERVICE, pubkey, chainlength, store);
     }
 
     /** Branch-keyed confirmation record for an exit, in the {@code posexit} service. */
     public static void recordExitConfirmedAt(byte[] pubkey, long chainlength, Block confirmingBeacon,
             BlockStoreInterface store) {
-        recordBranchPosition(EXIT_LEDGER_SERVICE, pubkey, chainlength, confirmingBeacon, store);
+        recordExitConfirmedAt(pubkey, chainlength,
+                confirmingBeacon != null ? confirmingBeacon.getHash() : null, store);
+    }
+
+    public static void recordExitConfirmedAt(byte[] pubkey, long chainlength, Sha256Hash confirmingBeaconHash,
+            BlockStoreInterface store) {
+        recordBranchPosition(EXIT_LEDGER_SERVICE, pubkey, chainlength, confirmingBeaconHash, store);
+        forceLedgerPosition(EXIT_LEDGER_SERVICE, pubkey, chainlength, store);
+    }
+
+    /** Overwrites a legacy per-pubkey ledger with the confirmed position. */
+    private static void forceLedgerPosition(String service, byte[] pubkey, long position,
+            BlockStoreInterface store) {
+        if (pubkey == null || position < 0 || store == null) {
+            return;
+        }
+        try {
+            store.savePosState(service, Utils.HEX.encode(pubkey),
+                    Long.toString(position).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            log.debug("confirmed ledger write failed for {}: {}", Utils.HEX.encode(pubkey), e.getMessage());
+        }
     }
 
     /** Record the branch position of a slashing block (parses the evidence key). */
     public void recordSlashConfirmation(Block slashingBlock, Block confirmingBeacon, BlockStoreInterface store) {
-        if (slashingBlock == null || confirmingBeacon == null || slashingBlock.getTransactions().isEmpty()) {
+        recordSlashConfirmation(slashingBlock, confirmingBeacon, slashLedgerPosition(slashingBlock, store), store);
+    }
+
+    /**
+     * STK-N15: record a slash at the CONFIRMING BEACON'S PARENT position, not the
+     * container's own parent. Every confirmation path passes the same position
+     * so the branch and legacy ledgers agree.
+     */
+    public void recordSlashConfirmation(Block slashingBlock, Block confirmingBeacon, long position,
+            BlockStoreInterface store) {
+        if (slashingBlock == null || confirmingBeacon == null || position < 0
+                || slashingBlock.getTransactions().isEmpty()) {
             return;
         }
         Transaction tx = slashingBlock.getTransactions().get(0);
@@ -1940,7 +2031,7 @@ public class StakeService {
             Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
             byte[] pubkey = slashingEvidencePubkey(data, slashingBlock, store);
             if (pubkey != null) {
-                recordSlashConfirmedAt(pubkey, slashLedgerPosition(slashingBlock, store), confirmingBeacon, store);
+                recordSlashConfirmedAt(pubkey, position, confirmingBeacon, store);
             }
         } catch (Exception e) {
             log.debug("Could not record branch slash confirmation for {}: {}",
@@ -1950,7 +2041,14 @@ public class StakeService {
 
     /** Record the branch position of an EXIT block. */
     public static void recordExitConfirmation(Block exitBlock, Block confirmingBeacon, BlockStoreInterface store) {
-        if (exitBlock == null || confirmingBeacon == null || exitBlock.getTransactions().isEmpty()) {
+        recordExitConfirmation(exitBlock, confirmingBeacon, chainPositionOf(exitBlock, store), store);
+    }
+
+    /** STK-N15: record an exit at the CONFIRMING BEACON'S PARENT position. */
+    public static void recordExitConfirmation(Block exitBlock, Block confirmingBeacon, long position,
+            BlockStoreInterface store) {
+        if (exitBlock == null || confirmingBeacon == null || position < 0
+                || exitBlock.getTransactions().isEmpty()) {
             return;
         }
         Transaction tx = exitBlock.getTransactions().get(0);
@@ -1962,8 +2060,7 @@ public class StakeService {
             Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
             String pubkeyHex = (String) data.get("pubkey");
             if (pubkeyHex != null) {
-                recordExitConfirmedAt(Utils.HEX.decode(pubkeyHex), chainPositionOf(exitBlock, store),
-                        confirmingBeacon, store);
+                recordExitConfirmedAt(Utils.HEX.decode(pubkeyHex), position, confirmingBeacon, store);
             }
         } catch (Exception e) {
             log.debug("Could not record branch exit confirmation for {}: {}",
@@ -1973,15 +2070,65 @@ public class StakeService {
 
     private static void recordBranchPosition(String service, byte[] pubkey, long position, Block confirmingBeacon,
             BlockStoreInterface store) {
-        if (pubkey == null || position < 0 || confirmingBeacon == null || store == null) {
+        recordBranchPosition(service, pubkey, position,
+                confirmingBeacon != null ? confirmingBeacon.getHash() : null, store);
+    }
+
+    private static void recordBranchPosition(String service, byte[] pubkey, long position,
+            Sha256Hash confirmingBeaconHash, BlockStoreInterface store) {
+        if (pubkey == null || position < 0 || confirmingBeaconHash == null || store == null) {
             return;
         }
         try {
-            store.savePosState(service, Utils.HEX.encode(pubkey) + ":" + confirmingBeacon.getHash().toString(),
-                    Long.toString(position).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            // STK-N16: scope the record to the validator GENERATION (the earliest
+            // bond of the current deposit). A re-stake after withdrawal is a new
+            // generation; an offence recorded against the old bond must not mark
+            // the new one.
+            StakeRecord current = store.getStakeDeposit(pubkey);
+            Sha256Hash generation = current != null ? current.getBlockHash() : null;
+            store.savePosState(service, Utils.HEX.encode(pubkey) + ":" + confirmingBeaconHash.toString(),
+                    ledgerValue(position, generation));
         } catch (Exception e) {
-            log.debug("branch ledger write failed for {}: {}", Utils.HEX.encode(pubkey), e.getMessage());
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch ledger write failed for " + Utils.HEX.encode(pubkey), e);
         }
+    }
+
+    /** STK-N16: a ledger value carries the offence position and its generation. */
+    private static byte[] ledgerValue(long position, Sha256Hash generation) {
+        String value = Long.toString(position) + (generation != null ? ":" + generation : "");
+        return value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** The generation a ledger value was recorded against, or null for a legacy row. */
+    private static Sha256Hash ledgerGeneration(byte[] value) {
+        if (value == null) {
+            return null;
+        }
+        String text = new String(value, java.nio.charset.StandardCharsets.UTF_8).trim();
+        int sep = text.indexOf(':');
+        if (sep < 0 || sep + 1 >= text.length()) {
+            return null;
+        }
+        try {
+            return Sha256Hash.wrap(text.substring(sep + 1));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * STK-N16: a legacy row (no generation) keeps its meaning; a scoped row
+     * applies only to the generation it was recorded against. A missing current
+     * generation means the pubkey has no live deposit, so a scoped old offence
+     * cannot mark anything.
+     */
+    private static boolean generationMatches(byte[] value, Sha256Hash currentGeneration) {
+        Sha256Hash recorded = ledgerGeneration(value);
+        if (recorded == null) {
+            return true;
+        }
+        return currentGeneration != null && currentGeneration.equals(recorded);
     }
 
     /** Drop branch-keyed slash/exit records written by an unconfirmed beacon. */
@@ -2010,6 +2157,57 @@ public class StakeService {
                 () -> isSlashedAsOf(pubkey, anchorChainlength, store));
     }
 
+    /**
+     * STK-N22 (2026-12-13 review): the latest slash position for {@code pubkey}
+     * that was CONFIRMED on {@code anchorHash}'s ancestry at or below
+     * {@code maxChainlength}. Returns {@code -1} when the branch has none. The
+     * legacy per-pubkey row is only used when no branch record exists at all.
+     */
+    public static long slashChainlengthOnAncestry(byte[] pubkey, Sha256Hash anchorHash,
+            long maxChainlength, BlockStoreInterface store) {
+        if (pubkey == null || anchorHash == null || store == null) {
+            return -1L;
+        }
+        try {
+            String prefix = Utils.HEX.encode(pubkey) + ":";
+            boolean sawBranchRecord = false;
+            long best = -1L;
+            StakeRecord current = store.getStakeDeposit(pubkey);
+            Sha256Hash generation = current != null ? current.getBlockHash() : null;
+            for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(
+                    SLASH_LEDGER_SERVICE, prefix).entrySet()) {
+                sawBranchRecord = true;
+                if (!generationMatches(e.getValue(), generation)) {
+                    continue; // STK-N16: an old generation's offence
+                }
+                long position = parsePosition(e.getValue());
+                if (position < 0 || (maxChainlength >= 0 && position > maxChainlength)) {
+                    continue;
+                }
+                String beaconHex = e.getKey().substring(prefix.length());
+                Sha256Hash confirmingBeacon;
+                try {
+                    confirmingBeacon = Sha256Hash.wrap(beaconHex);
+                } catch (Exception ignore) {
+                    continue;
+                }
+                if (blockOnAncestry(confirmingBeacon, anchorHash, store)) {
+                    best = Math.max(best, position);
+                }
+            }
+            if (sawBranchRecord) {
+                return best;
+            }
+            long legacy = slashChainlengthOf(pubkey, store);
+            return legacy >= 0 && (maxChainlength < 0 || legacy <= maxChainlength) ? legacy : -1L;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slash ancestry ledger is not derivable", e);
+        }
+    }
+
     /** True when this validator had exited on the branch rooted at the anchor. */
     public static boolean isExitedOnAncestry(byte[] pubkey, Sha256Hash anchorHash, long anchorChainlength,
             BlockStoreInterface store) {
@@ -2025,8 +2223,13 @@ public class StakeService {
         try {
             String prefix = Utils.HEX.encode(pubkey) + ":";
             boolean sawBranchRecord = false;
+            StakeRecord current = store.getStakeDeposit(pubkey);
+            Sha256Hash generation = current != null ? current.getBlockHash() : null;
             for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(service, prefix).entrySet()) {
                 sawBranchRecord = true;
+                if (!generationMatches(e.getValue(), generation)) {
+                    continue; // STK-N16: an old generation's offence/exit
+                }
                 long position = parsePosition(e.getValue());
                 if (position < 0 || (anchorChainlength >= 0 && position > anchorChainlength)) {
                     continue;
@@ -2755,7 +2958,16 @@ public class StakeService {
             }
             byte[] proposer = expectedProposerPubkeyForEvidence(block, sd1.getSlot(), store,
                     networkParameters.getSlotsPerEpoch());
-            if (proposer == null || !isProposalEquivocation(b1, b2, proposer)) {
+            if (proposer == null) {
+                // STK-N19 (2026-12-13 review): a null expected proposer means the
+                // election set is not derivable from this node's chain read. A
+                // validated slash must not become a no-op (with its applied
+                // marker saved) on just this node; defer the confirmation.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "expected proposer is not derivable for slashing block "
+                                + block.getHashAsString());
+            }
+            if (!isProposalEquivocation(b1, b2, proposer)) {
                 return; // forged / unauthenticated proposal proof — ignore
             }
             StakeRecord stake = store.getStakeDeposit(proposer);
@@ -3206,8 +3418,16 @@ public class StakeService {
         }
         applySlashingBlockDeferred(candidate, store, chainlength);
         if (isAppliedContainer(candidate, slashingData(candidate), store)) {
-            applySlashingConfirmed(candidate, chainlength / networkParameters.getSlotsPerEpoch(), store,
-                    confirmingBeacon.getHash(), chainlength);
+            // STK-N15: the promoted container takes effect at the confirming
+            // beacon's PARENT position, the same rule as the live confirm path.
+            long parentPosition = chainlength > 0 ? chainlength - 1 : -1L;
+            if (parentPosition < 0) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "confirming beacon parent position is not derivable for "
+                                + candidate.getHashAsString());
+            }
+            applySlashingConfirmed(candidate, parentPosition / networkParameters.getSlotsPerEpoch(), store,
+                    confirmingBeacon.getHash(), parentPosition);
         }
     }
 
@@ -3323,6 +3543,12 @@ public class StakeService {
             completeSlash(block, pubkey, stake, finalized, data, evidence, store, true);
         }
         recordLifecyclePreimage(block, stake, store);
+        // STK-N15: the confirmation path owns the slash position. A container may
+        // have named its own parent at save time; overwrite the ledger with the
+        // confirming beacon's PARENT position, the same value the penalty used.
+        if (confirmingAnchor != null && confirmingPosition >= 0) {
+            recordSlashConfirmedAt(pubkey, confirmingPosition, confirmingAnchor, store);
+        }
         store.updateStakeSlashing(pubkey, chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
         // The slashing block confirmed: its refund/reporter mints ride the
         // normal confirm lifecycle (restored even after a prior revert), and
@@ -3740,8 +3966,8 @@ public class StakeService {
                     if (s.isRefundLock()) {
                         continue; // the refund-lock rows are not validator stake
                     }
-                    long slashedAt = slashChainlengthOf(s.getPubkey(), store);
-                    if (slashedAt < 0 || evalChainlength < 0 || slashedAt > evalChainlength) {
+                    long slashedAt = slashChainlengthOnAncestry(s.getPubkey(), anchor, evalChainlength, store);
+                    if (slashedAt < 0 || evalChainlength < 0) {
                         continue;
                     }
                     if (evalChainlength - slashedAt > windowChainlength) {
@@ -3754,7 +3980,7 @@ public class StakeService {
                 }
                 // The validator being slashed right now is not in the ledger
                 // yet (the penalty is derived before recordSlashAt).
-                if (slashChainlengthOf(stake.getPubkey(), store) < 0) {
+                if (slashChainlengthOnAncestry(stake.getPubkey(), anchor, evalChainlength, store) < 0) {
                     slashedWeight = slashedWeight.add(historicalOrSeedWeight(stake, anchor,
                             evalChainlength, store));
                 }
@@ -4365,6 +4591,16 @@ public class StakeService {
      * applySlashingConfirmed).
      */
     public void applyExitConfirmed(Block block, long chainEpoch, BlockStoreInterface store) throws Exception {
+        applyExitConfirmed(block, chainEpoch, null, -1L, store);
+    }
+
+    /**
+     * STK-N15: confirm-time exit with the confirming beacon's PARENT position.
+     * The withdrawn epoch is derived from that position's epoch, and the branch
+     * and legacy ledgers record the same position (never the container's own).
+     */
+    public void applyExitConfirmed(Block block, long chainEpoch, Block confirmingBeacon, long confirmingPosition,
+            BlockStoreInterface store) throws Exception {
         if (block.getBlockType() != BlockType.BLOCKTYPE_EXIT || block.getTransactions().isEmpty()) {
             return;
         }
@@ -4387,6 +4623,9 @@ public class StakeService {
         // Always (re)derived from the confirming beacon (see
         // applySlashingConfirmed): a stale epoch from an unconfirmed beacon must
         // be overwritten on the next confirmation, never frozen.
+        if (confirmingBeacon != null && confirmingPosition >= 0) {
+            recordExitConfirmedAt(pubkey, confirmingPosition, confirmingBeacon, store);
+        }
         store.updateStakeExit(pubkey, chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
         log.info("Exit withdrawable set at confirmation: pubkey={}, withdrawable at epoch={}",
                 pubkeyHex, chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
@@ -4489,14 +4728,14 @@ public class StakeService {
             if (released >= cap) {
                 break;
             }
-            // H2: record the chain epoch at which every bonded outpoint became
-            // releasable BEFORE deleting it. The spend guard must be able to
-            // answer "was it released at the spending block's height?" after
-            // the row is gone, otherwise a spend below the release height is
-            // accepted on a node whose tip is past it. The epoch is the
-            // record's withdrawable epoch (a confirmation-time chain fact), not
-            // the tranche in which this node happened to process the backlog.
-            recordBondRelease(stake, stake.getWithdrawableEpoch(), store);
+            // H2/STK-N20: record the TRANCHE epoch at which every bonded outpoint
+            // is actually released BEFORE deleting the row. The spend guard must
+            // be able to answer "was the recorded tranche reached at the
+            // spending block's height?" after the row is gone. A churn-deferred
+            // withdrawal is released in a later tranche; recording the nominal
+            // withdrawable epoch made the bond spendable before the queue
+            // reached it.
+            recordBondRelease(stake, currentEpoch, store);
             // The bonded output is freed: deleting the record makes it
             // spendable again (the bond spend check no longer sees it).
             ValidatorPubkeyStore.remember(stake.getPubkey(), store);
@@ -4590,10 +4829,12 @@ public class StakeService {
                         bondReleaseKey(stake.getBlockHash(), stake.getTxHash(), 0), value);
             }
         } catch (Exception e) {
-            // The marker is an optimisation of a chain fact, not the fact
-            // itself: a failure only means the guard falls back to the row.
-            log.warn("Could not record bond release marker for pubkey={}: {}",
-                    Utils.HEX.encode(stake.getPubkey()), e.getMessage());
+            // The marker is the release fact the spend guard reads. Written
+            // BEFORE the row delete, so a failure must abort the release and
+            // retry: deleting without it would make the bond spendable early.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "bond release marker could not be recorded for pubkey="
+                            + Utils.HEX.encode(stake.getPubkey()), e);
         }
     }
 
@@ -4751,9 +4992,9 @@ public class StakeService {
             long depositPosition = row.getBlockHash() != null
                     ? earliestStakeConfirmationPosition(row.getBlockHash(), store) : -1L;
             long exitEpoch = ledgerConfirmationEpochOnAncestry(EXIT_LEDGER_SERVICE, row.getPubkey(),
-                    anchorHash, depositPosition, slots, store);
+                    row.getBlockHash(), anchorHash, depositPosition, slots, store);
             long slashEpoch = ledgerConfirmationEpochOnAncestry(SLASH_LEDGER_SERVICE, row.getPubkey(),
-                    anchorHash, depositPosition, slots, store);
+                    row.getBlockHash(), anchorHash, depositPosition, slots, store);
             StakeRecord copy = copyOf(row);
             if (exitEpoch == NO_BRANCH_RECORD && slashEpoch == NO_BRANCH_RECORD) {
                 // Legacy/migration row: no branch ledger exists yet. Keep the
@@ -4775,7 +5016,7 @@ public class StakeService {
      * ledger has no record at all.
      */
     private static long ledgerConfirmationEpochOnAncestry(String service, byte[] pubkey,
-            Sha256Hash anchorHash, long notBeforePosition, long slotsPerEpoch,
+            Sha256Hash generation, Sha256Hash anchorHash, long notBeforePosition, long slotsPerEpoch,
             BlockStoreInterface store) throws Exception {
         String prefix = Utils.HEX.encode(pubkey) + ":";
         Map<String, byte[]> rows = store.getPosStateByServicePrefix(service, prefix);
@@ -4786,6 +5027,9 @@ public class StakeService {
         // (a no-op for the stake) must not keep pushing the release back.
         long best = -1L;
         for (Map.Entry<String, byte[]> row : rows.entrySet()) {
+            if (!generationMatches(row.getValue(), generation)) {
+                continue; // STK-N16: an offence/exit against a retired generation
+            }
             String key = row.getKey();
             String beaconHex = key.substring(prefix.length());
             if (beaconHex.isEmpty()) {

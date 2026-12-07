@@ -43,6 +43,8 @@ public class OrderStoreSchemaTest {
         assertTrue(all.contains("CREATE TABLE IF NOT EXISTS security_snapshot"), "security snapshot tables");
         assertTrue(all.contains("CREATE TABLE IF NOT EXISTS security_entitlement"), "security entitlement tables");
         assertTrue(all.contains("CREATE TABLE IF NOT EXISTS actionadmission"), "L1 action admission claims");
+        assertTrue(all.contains("CREATE TABLE IF NOT EXISTS spend_index"),
+                "VAL-N12 durable spend index");
         assertTrue(all.contains("inserttime BIGINT NOT NULL, blockhash BYTEA"),
                 "the claim records the block that published it");
     }
