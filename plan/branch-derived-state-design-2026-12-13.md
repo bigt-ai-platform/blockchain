@@ -312,6 +312,15 @@ freeze block is not on this ancestry.
   predicates for known rows to the fold, and proceed to 6c/6d/6e. Tests:
   `FoldFirstActiveSetDbTest` (fold-only validator visible; confirmed slash
   excludes it), `StakeActivationFactDbTest`, `AncestryFoldTest`.
+
+  **Churn replay (2026-12-13):** `AncestryChurnReplay` is the reference
+  admission schedule (cap `max(1, active/32)`, `(position, hash)` order,
+  next-epoch retry, top-up keeps activation). `ChurnReplayEquivalenceDbTest`
+  drives three same-epoch joins through the real `PosTransitionService` and
+  asserts the replay matches the applied activations (`+5`, `+6`, `+7`) across
+  the deferral chain. The replay is **not wired** into the fold yet; remaining
+  cases are genesis-seed active count, top-ups, exits, and `active >= 32`
+  (cap > 1), then the fact-absent fallback in `stakeDeposits`.
 - **6c — leak:** extract the pure leak function; switch the reader.
   **Part 1 implemented (2026-12-13):** `InactivityLeakMath` holds the shipped
   formula (`delayCanonical`, `divisor`, `delta`, `deltas`); `applyInactivityLeak`
