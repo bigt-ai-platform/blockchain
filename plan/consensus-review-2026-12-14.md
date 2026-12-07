@@ -21,19 +21,19 @@ No files were edited during the review.
 |---|---|---|
 | N1 (VAL-N12-R1) | Critical | **Fixed.** `SettlementReferences.validateDeclared` reads the per-beacon index; a same-branch row is a conflict even beyond the 40-beacon window, a sibling-branch row is not, and a spent output with no row defers. Test: `DeepDoubleSpendTwoStoreDbTest`. |
 | N2 | Critical | **Fixed.** Generation is supplied by the caller (`generationOf(row)`), not the local row; the reader passes the candidate's own STAKE block; genesis seeds use a stable synthetic id. |
-| N3 | Critical | **Mitigated by decision 3:** fold-first reader off; `AncestryFold` order/dedup still to fix before re-enabling. |
+| N3 | Critical | **Partially fixed.** The fold iterates confirmed blocks in deterministic `(position, hash)` order; generation grouping for a re-stake is still pending before re-enable. Fold reader remains off. |
 | N4 | High | **Fixed.** Unwind hash order descending within a position. |
 | N5 | High | **Fixed.** `stakeTransitionPending` scans the `p_<beacon>_<block>` suffix (legacy `p_<block>` accepted). Test mock updated. |
 | N6 | High | **Fixed.** Ledger writes require a generation (bare rows are never written and match nothing); old evidence predating the generation is ignored; duplicate containers no longer write the ledger (recording moved to the applying confirm path). |
 | N7 | High | **Fixed.** `spend_index` is keyed `(outpoint, confirming beacon)`, written only with a resolved beacon; the reader checks every row's beacon against the claimant's ancestry. |
 | N8 | High | **Fixed.** The reader considers all index rows on the branch (a different spender is still a conflict); the unconfirm path matches the spender. |
 | N9 | High | **Fixed.** A `blocks.confirmingbeacon` column tells a same-branch re-reference (keep earliest, VAL-N13) from a reorg re-confirmation on the winning branch (take the new position). Test added to `ChainlengthReconfirmationDbTest`. |
-| N10 | High | Mitigated by decision 3 (fold off); `AncestryFold` L vs L-1 still to fix. |
+| N10 | High | **Fixed.** `AncestryFold` slash/exit positions use `L-1`, matching the stored records. Fold reader remains off. |
 | N11 | High | **Partially fixed.** Replay now uses per-type STAKE/EXIT counters; active-set-size and deferred ordering still to align. |
-| N12 | High | Mitigated by decision 3 (the `stakeact` fact is not read by the reader). |
-| N13 | Medium | Mitigated by decision 3. |
-| N14 | Medium | Mitigated by decision 3. |
-| N15 | High | Mitigated by decision 3 (no fold in the live reader). |
+| N12 | High | **Fixed.** `clearStakeConfirmationsForBeacon` deletes the `stakeact` facts with the beacon confirmation, so a reorged-out STAKE cannot contribute a stale fact. |
+| N13 | Medium | Open (fall back only on real pruning). Fold reader remains off. |
+| N14 | Medium | Open (a local row can hide the anchor's STAKE). Fold reader remains off. |
+| N15 | High | Open (read budget / single pass). Fold reader remains off. |
 | N16 | High | **Fixed.** Re-promoted slash burns at `L-1`, matching the live path. |
 | N17 | High | **Fixed.** `slashingRefundReleaseEpoch` and the release reader use `L-1`. |
 | N18 | High | **Fixed.** A scheduled release whose tranche is unrecorded throws `TransientCheckException` (defer), not a permanent FAIL. |
@@ -54,6 +54,8 @@ No files were edited during the review.
 
 ## Next
 
-1. **N26 / 6c** — bounded leak replay for an unconfirmed branch.
-2. Re-enable the fold reader only after N3/N10–N15 and 6c, with the existing
-   two-store equivalence tests extended.
+1. **N13/N14/N15** — fall back only on real pruning; prefer the anchor's
+   generation over a local row; single-pass read budget.
+2. **N3 generation grouping** and **N26 wiring** (the replay helper exists).
+3. Re-enable the fold reader and run the two-store equivalence plus the
+   5-node mesh drill — the release gate.

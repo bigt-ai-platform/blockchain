@@ -1037,12 +1037,22 @@ public class StakeService {
             String suffix = ":" + beaconHash.toString();
             for (String key : store.getPosStateKeysByServicePrefix(STAKE_CONFIRMATION_SERVICE, "")) {
                 if (key.endsWith(suffix)) {
+                    int sep = key.indexOf(':');
+                    if (sep > 0) {
+                        // N12 (2026-12-14 review): the activation fact is not
+                        // branch-tied by itself; drop it with the confirmation so
+                        // a reorged-out STAKE cannot contribute a stale fact.
+                        store.deletePosState(STAKE_ACTIVATION_SERVICE, key.substring(0, sep));
+                    }
                     store.deletePosState(STAKE_CONFIRMATION_SERVICE, key);
                 }
             }
+        } catch (UnsupportedOperationException notSupported) {
+            log.debug("stake confirmation ledger enumeration unsupported for beacon {}", beaconHash);
         } catch (Exception e) {
-            log.debug("stake confirmation ledger delete failed for beacon {}: {}",
-                    beaconHash, e.getMessage());
+            // N24: a half-deleted ledger leaves a stale branch fact. Defer.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake confirmation ledger delete failed for beacon " + beaconHash, e);
         }
     }
 
