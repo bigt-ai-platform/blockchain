@@ -111,6 +111,14 @@ public class FoldFirstActiveSetDbTest {
         assertTrue(active.stream().anyMatch(r -> r.getPubkey() != null
                         && Utils.HEX.encode(r.getPubkey()).equals(Utils.HEX.encode(key.getPubKey()))),
                 "STK-N14: the confirmed STAKE on the anchor's ancestry must be visible without a local row");
+
+        // 6d: the election consumer reads the same API, so it sees the
+        // branch-derived validator without any separate wiring.
+        List<StakeRecord> viaElection = net.bigtai.server.service.SlotService
+                .activeStakeDepositsAtAnchor(activeEpoch, beacon, store);
+        assertTrue(viaElection.stream().anyMatch(r -> r.getPubkey() != null
+                        && Utils.HEX.encode(r.getPubkey()).equals(Utils.HEX.encode(key.getPubKey()))),
+                "fold-only validator must reach the election consumer");
     }
 
     @Test

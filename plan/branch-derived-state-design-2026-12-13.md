@@ -313,10 +313,25 @@ freeze block is not on this ancestry.
   `FoldFirstActiveSetDbTest` (fold-only validator visible; confirmed slash
   excludes it), `StakeActivationFactDbTest`, `AncestryFoldTest`.
 - **6c — leak:** extract the pure leak function; switch the reader.
+  **Not started; design/perf pass needed.** The delta is `pre - pre*D/(D+delay²)`
+  over an epoch-boundary basis; the block is that `applyInactivityLeak` also
+  owns the basis snapshot, `pending_`/`applied_`/`delta_` recovery, bond
+  swapping and snapshot invalidation. The pure part is extractable, but the
+  reader would then have to replay every leak epoch for a branch it never
+  confirmed (cost + the finality/included-input derivation). This needs its own
+  change with a two-store comparison before the reader may use it.
 - **6d — consumers:** election, finality weight, fork-choice weight,
-  correlation denominator.
+  correlation denominator. **Satisfied by the 6b reader:** they all call
+  `getActiveStakeDepositsOnAncestry` (verified in `SlotService.activeStakeDepositsAtAnchor`,
+  `GhostService.branchStake`, `CasperService`, and the correlation
+  denominator). `FoldFirstActiveSetDbTest` asserts the election consumer sees a
+  fold-only validator. No separate consumer change is required.
 - **6e — remove node-local fallbacks** for branch reads; gate the whole thing
   on the two-store and mesh drills. Ships with the fresh genesis.
+  **Not started; blocked on the snapshot.** A `fullpruned` node has no BEACON
+  bodies for the fold, and the ledger merge is what keeps it alive today.
+  Removing it requires the finalized-checkpoint snapshot (D4) that seeds the
+  fold's confirmed set/active validators, plus the two-store and mesh drills.
 
 ## 14. Non-goals
 
