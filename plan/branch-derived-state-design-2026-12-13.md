@@ -348,6 +348,38 @@ freeze block is not on this ancestry.
   confirmed set/active validators, then remove the ledger merge and run the
   mesh drill. The two-store half of the gate is in place; the mesh drill is not.
 
+## 13a. Next reviewed changes (concrete plans)
+
+Both are consensus inputs: ship only with the coordinated image + fresh
+genesis, after the tests below.
+
+### 6c part 2 — leak replay for an unconfirmed branch
+
+1. `AncestryFold` exposes the epoch's canonical boundary beacon from the fold
+   (the existing `canonicalLeakBoundary` normalization must be shared).
+2. Reuse the branch-derived `includedAttestationsFrom` / `leakFinality` to get
+   the voters and finality delay.
+3. Walk leak epochs in order; the basis for epoch `E` is the fold's active set
+   at `E` **after** every earlier visible leak delta (feed the reduced amount
+   forward, as the apply path does).
+4. Apply `InactivityLeakMath.delta` only to fold-only validators; a local row
+   keeps its local `delta_` value.
+5. Bound the replay to the finality walk window and memoize per
+   `(anchor, epoch, positionBound)`; a cold read must not scan the whole chain.
+6. Gate: two-store test (fold-only vs a node that applied the leak) plus a
+   measured read budget before any reader flip.
+
+### 6e — finalized-checkpoint snapshot and fallback removal
+
+1. At finality, write `stakesnap_<checkpointHash>` from the branch-derived
+   active set, in canonical `(pubkey)` order.
+2. Version/prune it with the finalized checkpoint floor; a reader accepts it
+   only when the checkpoint is on the anchor's ancestry.
+3. `AncestryFold.walk` starts at the snapshot floor when present, so a
+   `fullpruned` node only folds the recent window.
+4. Gate: the existing two-store equivalence test, a `fullpruned` restart test,
+   and the 5-node mesh drill. Only then remove the ledger merge.
+
 ## 14. Non-goals
 
 - No change to the L0/L1 boundary or `BlockStoreInterface` module capabilities.
