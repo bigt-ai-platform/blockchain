@@ -61,6 +61,18 @@ class AncestryChurnReplayTest {
         assertEquals(3L + StakeService.activationDelayEpochs(), activations.get(hash("b")));
     }
 
+    @Test
+    void aReStakeAfterAnExitStartsANewGeneration() {
+        byte[] a = new byte[] { 7 };
+        Map<Sha256Hash, Long> activations = AncestryChurnReplay.stakeActivations(List.of(
+                new AncestryChurnReplay.Transition(hash("d1"), a, 10, 2, true, 5L),
+                new AncestryChurnReplay.Transition(hash("exit"), a, 11, 2, false, -1L),
+                new AncestryChurnReplay.Transition(hash("d2"), a, 12, 4, true, 9L)));
+        assertEquals(5L, activations.get(hash("d1")));
+        assertEquals(9L, activations.get(hash("d2")),
+                "a re-stake after an exit gets its own activation, not the retired generation's");
+    }
+
     private static Sha256Hash hash(String text) {
         return Sha256Hash.of(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }

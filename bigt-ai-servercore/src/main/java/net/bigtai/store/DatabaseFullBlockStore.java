@@ -4092,17 +4092,48 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				continue;
 			}
 			String pubkeyHex = net.bigtai.core.Utils.HEX.encode(record.getPubkey());
-			if (knownPubkeys.contains(pubkeyHex)) {
-				continue;
-			}
 			StakeRecord existing = best.get(pubkeyHex);
-			if (existing == null || record.getActivatedEpoch() < existing.getActivatedEpoch()) {
+			if (existing == null || record.getActivatedEpoch() < existing.getActivatedEpoch()
+					|| (record.getActivatedEpoch() == existing.getActivatedEpoch()
+							&& record.getBlockHash().toString().compareTo(existing.getBlockHash().toString()) < 0)) {
 				best.put(pubkeyHex, record);
 			}
 		}
+		// N14 (2026-12-14 review): a local row must not hide the anchor's own
+		// STAKE. The old code skipped every pubkey already in the local table,
+		// so a row naming a DIFFERENT branch's generation made the anchor's
+		// confirmed deposit invisible and its validator dropped from the set.
+		// Keep the local row only when its generation is confirmed on THIS
+		// anchor; otherwise replace it with the branch record. A record with no
+		// applied activation fact (a churn-queued transition) stays out, exactly
+		// like a local queued row.
+		java.util.Map<String, Integer> indexByPubkey = new java.util.HashMap<>();
+		for (int i = 0; i < candidates.size(); i++) {
+			StakeRecord r = candidates.get(i);
+			if (r != null && r.getPubkey() != null) {
+				indexByPubkey.put(net.bigtai.core.Utils.HEX.encode(r.getPubkey()), i);
+			}
+		}
 		for (Map.Entry<String, StakeRecord> e : best.entrySet()) {
-			candidates.add(e.getValue());
-			knownPubkeys.add(e.getKey());
+			String pubkeyHex = e.getKey();
+			Integer index = indexByPubkey.get(pubkeyHex);
+			if (index == null) {
+				candidates.add(e.getValue());
+				knownPubkeys.add(pubkeyHex);
+				continue;
+			}
+			StakeRecord local = candidates.get(index);
+			if (local.getBlockHash() != null
+					&& bondConfirmedOnAncestry(local, anchor.getHash(), anchorChainlength, new HashSet<>())) {
+				continue; // the local row's generation is a fact on this branch
+			}
+			long fact = net.bigtai.server.service.StakeService
+					.stakeActivationOf(e.getValue().getBlockHash(), this);
+			if (fact < 0) {
+				continue; // never applied here (quorum-queued): not active
+			}
+			e.getValue().setActivatedEpoch(fact);
+			candidates.set(index, e.getValue());
 		}
 	}
 

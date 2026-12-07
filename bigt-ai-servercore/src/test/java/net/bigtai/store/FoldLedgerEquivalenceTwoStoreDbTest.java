@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.lang.reflect.Field;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -113,6 +114,44 @@ public class FoldLedgerEquivalenceTwoStoreDbTest {
         assertSameSet(local, fallback, "ledger fallback");
     }
 
+    /**
+     * N14 (2026-12-14 review): a local row naming a DIFFERENT branch's
+     * generation must not hide the anchor's own confirmed STAKE. Before the
+     * fix the ledger merge skipped every pubkey already in the local table, so
+     * the anchor's validator vanished from the election set.
+     */
+    @Test
+    public void aLocalRowOnAnotherBranchDoesNotHideTheAnchorsStake() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        putBoth(genesis, 0);
+        Block parent = beacon(genesis, genesis.getHash(), 64L, Set.of());
+        putBoth(parent, 64);
+        PQKey key = PQKey.createNew();
+        Block stakeA = stakeBlock(parent, key, 65L, StakeService.MIN_STAKE);
+        Block stakeB = stakeBlock(parent, key, 66L, StakeService.MIN_STAKE.multiply(BigInteger.TWO));
+        putBoth(stakeA, 65);
+        putBoth(stakeB, 66);
+        Block beaconB = beacon(parent, parent.getHash(), 100L, Set.of(stakeB.getHash()));
+        putBoth(beaconB, 100);
+
+        // This node applied branch A locally; the durable ledger records B's
+        // confirmation (written by a node that did confirm B).
+        stakeService.applyStakeBlock(stakeA, storeX);
+        StakeService.recordStakeConfirmation(stakeB, beaconB, 100L, storeX);
+        // A confirming node's applied activation fact for B, absent locally.
+        storeX.savePosState(StakeService.STAKE_ACTIVATION_SERVICE, stakeB.getHash().toString(),
+                "3".getBytes(StandardCharsets.UTF_8));
+
+        List<StakeRecord> active = storeX.getActiveStakeDepositsOnAncestry(3L, beaconB.getHash());
+        StakeRecord found = active.stream()
+                .filter(r -> r.getPubkey() != null
+                        && Utils.HEX.encode(r.getPubkey()).equals(Utils.HEX.encode(key.getPubKey())))
+                .findFirst().orElse(null);
+        assertTrue(found != null, "the anchor's confirmed STAKE must be visible despite a local row");
+        assertEquals(stakeB.getHash(), found.getBlockHash(), "the anchor's generation, not the local one");
+        assertEquals(3L, found.getActivatedEpoch(), "the applied activation fact is used");
+    }
+
     private record Fixture(Block confirming, long activeEpoch) {
     }
 
@@ -186,6 +225,10 @@ public class FoldLedgerEquivalenceTwoStoreDbTest {
     }
 
     private Block stakeBlock(Block parent, PQKey depositor, long height) throws Exception {
+        return stakeBlock(parent, depositor, height, StakeService.MIN_STAKE);
+    }
+
+    private Block stakeBlock(Block parent, PQKey depositor, long height, BigInteger amount) throws Exception {
         Block block = Block.createBlock(params, parent, parent);
         block.setBlockType(BlockType.BLOCKTYPE_STAKE);
         block.setHeight(height);
@@ -200,8 +243,7 @@ public class FoldLedgerEquivalenceTwoStoreDbTest {
             out.write(depositor.getPubKeyHash());
         }
         tx.setData(bytes.toByteArray());
-        tx.addOutput(new Coin(BigInteger.valueOf(StakeService.MIN_STAKE.longValue()),
-                NetworkParameters.BIGT_AI_TOKENID), depositor);
+        tx.addOutput(new Coin(amount, NetworkParameters.BIGT_AI_TOKENID), depositor);
         block.addTransaction(tx);
         block.invalidateTransactionHashes();
         return block;

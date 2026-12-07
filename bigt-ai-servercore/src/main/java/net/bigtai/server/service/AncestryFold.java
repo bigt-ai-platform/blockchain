@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -13,6 +14,8 @@ import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
+import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.TransientCheckException;
@@ -23,52 +26,102 @@ import net.bigtai.store.BlockStoreInterface;
  *
  * <p>
  * Everything branch-derived must be a function of one anchor's own reward
- * ancestry, never of a table this node happened to write. This class performs
- * that walk once and exposes:
+ * ancestry, never of a table this node happened to write. The fold records the
+ * CONFIRMED set (every block referenced by an epoch-start beacon at or below the
+ * read's position bound, with its EARLIEST referencing chainlength) and derives
+ * the branch's validators, offences and leak-webs from that set.
  *
+ * <p>
+ * 2026-12-14 review:
  * <ul>
- * <li>the CONFIRMED set — every block referenced by an epoch-start beacon's
- * {@link RewardInfo#getBlocks()} at or below the read's position bound, with
- * its EARLIEST referencing chainlength (VAL-N13);</li>
- * <li>the ordered reward beacons and their positions/epochs.</li>
+ * <li><b>N3</b> — every derivation iterates in {@code (position, hash)} order;
+ * a re-stake after an exit starts a new generation, so an old bond/offence does
+ * not carry.</li>
+ * <li><b>N10</b> — slash/exit positions are {@code L-1}, matching the stored
+ * records.</li>
+ * <li><b>N13</b> — only a genuinely pruned ancestry ({@link PrunedAncestryException})
+ * may use the durable-ledger fallback; a missing row or store failure defers.</li>
+ * <li><b>N15</b> — each confirmed body is read once per derivation and the
+ * confirmed set is capped.</li>
  * </ul>
- *
- * <p>
- * It deliberately reads no {@code stake_deposits}, {@code stake_bonds},
- * {@code stakeconf}, slash/exit ledger, leak delta or churn marker. A missing
- * referenced body is NOT a verdict: the walk only needs the beacon header, so
- * an unavailable BEACON is a missing dependency (defer). A referenced block
- * that is not stored is still a confirmed fact of this ancestry.
- *
- * <p>
- * Additive only in Phase 6a: no existing reader is switched to it yet.
  */
 public final class AncestryFold {
 
     /** Same bound the existing ancestry readers use. */
     public static final int MAX_ANCESTRY_WALK = 4096;
 
+    /**
+     * N15: a fixed read budget for the confirmed set. The walk can reach 4096
+     * beacons, each with references; a branch claiming more confirmed blocks than
+     * this is not a legitimate read and DEFERS.
+     */
+    public static final int MAX_CONFIRMED_BLOCKS = 200_000;
+
+    /**
+     * N13: the ancestry is genuinely pruned (the block row exists but its bytes
+     * are blanked). This is the only condition under which the reader may fall
+     * back to the durable confirmation ledger; every other transient is missing
+     * state and must defer.
+     */
+    public static class PrunedAncestryException extends TransientCheckException {
+        private static final long serialVersionUID = 1L;
+
+        public PrunedAncestryException(String message) {
+            super(message);
+        }
+    }
+
     /** One reward-chain beacon on the folded ancestry, ascending by position. */
     public record Beacon(Sha256Hash hash, long chainlength, long epoch, boolean epochStart) {
     }
 
-    /**
-     * Branch-derived validator view (Phase 6b fills it; shaped here so the read
-     * API is stable). {@code pubkey} is also the attester key.
-     */
+    /** Branch-derived validator view (Phase 6b shape). {@code pubkey} is also the attester key. */
     public record BranchValidator(byte[] pubkey, byte[] withdrawalCredentials, BigInteger amount,
             long activatedEpoch, boolean slashed, long slashPosition, boolean exited, long exitPosition,
             Sha256Hash originStakeBlock) {
     }
 
+    /**
+     * One derivation of the fold: the current generation per pubkey and the
+     * earliest offence position per pubkey (already {@code L-1}).
+     */
+    public record Derived(Map<String, StakeRecord> stakes, Map<String, Long> slashed,
+            Map<String, Long> exited) {
+    }
+
+    private record Event(long position, Sha256Hash blockHash, byte[] pubkey, boolean stake, boolean slash,
+            boolean exit, StakeRecord record) {
+    }
+
+    private static final class Generation {
+        final Sha256Hash startBlock;
+        final long startPosition;
+        final StakeRecord startRecord;
+        BigInteger amount;
+        long activation;
+        boolean ended;
+
+        Generation(Sha256Hash startBlock, long startPosition, StakeRecord startRecord, BigInteger amount,
+                long activation) {
+            this.startBlock = startBlock;
+            this.startPosition = startPosition;
+            this.startRecord = startRecord;
+            this.amount = amount == null ? BigInteger.ZERO : amount;
+            this.activation = activation;
+        }
+    }
+
     private final List<Beacon> beacons;
     private final Map<Sha256Hash, Long> confirmed;
     private final boolean complete;
+    private final NetworkParameters params;
 
-    private AncestryFold(List<Beacon> beacons, Map<Sha256Hash, Long> confirmed, boolean complete) {
+    private AncestryFold(List<Beacon> beacons, Map<Sha256Hash, Long> confirmed, boolean complete,
+            NetworkParameters params) {
         this.beacons = List.copyOf(beacons);
         this.confirmed = Map.copyOf(confirmed);
         this.complete = complete;
+        this.params = params;
     }
 
     /**
@@ -76,9 +129,8 @@ public final class AncestryFold {
      *
      * @param positionBound the highest chainlength whose references count for
      *                      this read; negative means no bound
-     * @throws TransientCheckException when the ancestry itself is unreadable or
-     *                                 incomplete (missing beacon, bad header,
-     *                                 cycle, or the walk cap)
+     * @throws PrunedAncestryException when a needed beacon is blanked by the prune
+     * @throws TransientCheckException on any other unreadable/incomplete ancestry
      */
     public static AncestryFold walk(Sha256Hash anchor, long positionBound, BlockStoreInterface store,
             NetworkParameters params) throws BlockStoreException {
@@ -104,7 +156,9 @@ public final class AncestryFold {
             }
             Block block = store.get(cursor);
             if (block == null) {
-                // The ancestry cannot be judged without this header.
+                if (store.isBlockPruned(cursor)) {
+                    throw new PrunedAncestryException("ancestry block is pruned: " + cursor);
+                }
                 throw new TransientCheckException("ancestry block is missing: " + cursor);
             }
             if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
@@ -142,8 +196,12 @@ public final class AncestryFold {
             throw new TransientCheckException(
                     "ancestry walk from " + anchor + " did not reach genesis within " + MAX_ANCESTRY_WALK);
         }
+        if (confirmed.size() > MAX_CONFIRMED_BLOCKS) {
+            throw new TransientCheckException(
+                    "ancestry confirmed set exceeds the read budget at " + anchor + ": " + confirmed.size());
+        }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
-        return new AncestryFold(beacons, confirmed, true);
+        return new AncestryFold(beacons, confirmed, true, params);
     }
 
     private static RewardInfo rewardInfo(Block beacon, Sha256Hash hash) {
@@ -175,9 +233,8 @@ public final class AncestryFold {
     }
 
     /**
-     * N3 (2026-12-14 review): deterministic iteration. A HashMap order let the
-     * first STAKE seen (and therefore its activation/identity) vary between
-     * nodes and restarts.
+     * N3: deterministic iteration. A HashMap order let the first STAKE seen (and
+     * therefore its activation/identity) vary between nodes and restarts.
      */
     private List<Map.Entry<Sha256Hash, Long>> orderedConfirmed() {
         List<Map.Entry<Sha256Hash, Long>> ordered = new ArrayList<>(confirmed.entrySet());
@@ -191,124 +248,160 @@ public final class AncestryFold {
         return confirmed.get(block);
     }
 
-    /** True when the walk reached genesis; this implementation only returns complete folds. */
+    /** True when the walk reached genesis. */
     public boolean isComplete() {
         return complete;
     }
 
-    /**
-     * STAKE deposits confirmed on this ancestry, keyed by pubkey. Amounts of a
-     * pubkey's top-ups are accumulated; the earliest confirmation fixes the
-     * activation and the generation identity. The caller still uses its stored
-     * row for a pubkey it already applied (that row carries the churn-adjusted
-     * activation); this map is the branch-derived source for a validator this
-     * node has no row for.
-     *
-     * @throws TransientCheckException when a confirmed STAKE body is missing or
-     *                                 undecodable (the caller falls back to the
-     *                                 durable confirmation ledger)
-     */
-    public Map<String, net.bigtai.core.StakeRecord> stakeDeposits(BlockStoreInterface store,
-            NetworkParameters params) throws BlockStoreException {
+    /** Derives the current validator generations and offences in one pass. */
+    public Derived derive(BlockStoreInterface store) throws BlockStoreException {
         long slots = params != null ? params.getSlotsPerEpoch() : 0L;
-        Map<Sha256Hash, net.bigtai.core.StakeRecord> byBlock = new java.util.LinkedHashMap<>();
-        java.util.List<AncestryChurnReplay.Transition> transitions = new java.util.ArrayList<>();
+        // N15: read every confirmed body once.
+        Map<Sha256Hash, Block> bodies = new HashMap<>();
         for (Map.Entry<Sha256Hash, Long> e : orderedConfirmed()) {
-            Block block = store.get(e.getKey());
-            if (block == null) {
+            Block body = store.get(e.getKey());
+            if (body == null) {
+                if (store.isBlockPruned(e.getKey())) {
+                    throw new PrunedAncestryException("confirmed block body is pruned: " + e.getKey());
+                }
                 throw new TransientCheckException("confirmed block body is missing: " + e.getKey());
             }
-            if (block.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
+            bodies.put(e.getKey(), body);
+        }
+
+        List<Event> events = new ArrayList<>();
+        List<AncestryChurnReplay.Transition> transitions = new ArrayList<>();
+        for (Map.Entry<Sha256Hash, Long> e : orderedConfirmed()) {
+            Block block = bodies.get(e.getKey());
+            long position = e.getValue();
+            if (block.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
+                StakeRecord record = StakeService.stakeRecordFromBlock(block, store, params);
+                if (record == null || record.getPubkey() == null) {
+                    continue;
+                }
+                events.add(new Event(position, e.getKey(), record.getPubkey(), true, false, false, record));
+                transitions.add(new AncestryChurnReplay.Transition(e.getKey(), record.getPubkey(), position,
+                        StakeService.evaluationEpoch(block, store, slots), true, record.getActivatedEpoch()));
+            } else if (block.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
                 byte[] pubkey = exitPubkey(block, e.getKey());
                 if (pubkey != null) {
-                    transitions.add(new AncestryChurnReplay.Transition(e.getKey(), pubkey, e.getValue(),
+                    events.add(new Event(position, e.getKey(), pubkey, false, false, true, null));
+                    transitions.add(new AncestryChurnReplay.Transition(e.getKey(), pubkey, position,
                             StakeService.evaluationEpoch(block, store, slots), false, -1L));
                 }
-                continue;
+            } else if (block.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
+                byte[] pubkey = slashingPubkey(block, e.getKey());
+                if (pubkey != null) {
+                    events.add(new Event(position, e.getKey(), pubkey, false, true, false, null));
+                }
             }
-            if (block.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
-                continue;
-            }
-            net.bigtai.core.StakeRecord record = StakeService.stakeRecordFromBlock(block, store, params);
-            if (record == null || record.getPubkey() == null) {
-                // A confirmed malformed STAKE is not a validator; it also has no
-                // bond output the ledger could place.
-                continue;
-            }
-            byBlock.put(e.getKey(), record);
-            transitions.add(new AncestryChurnReplay.Transition(e.getKey(), record.getPubkey(), e.getValue(),
-                    StakeService.evaluationEpoch(block, store, slots), true,
-                    record.getActivatedEpoch()));
         }
-        // Phase 6b: a block this node applied carries the authoritative fact; a
-        // block it never applied falls back to the shared churn replay (with the
-        // genesis seeds counted toward the cap).
+        events.sort(Comparator.comparingLong(Event::position)
+                .thenComparing(ev -> ev.blockHash().toString()));
+
+        // Phase 6b: the applied fact wins; a never-applied block uses the replay.
         Map<Sha256Hash, Long> replay = AncestryChurnReplay.stakeActivations(transitions,
                 net.bigtai.store.GenesisValidatorSeeds.configured().size());
-        Map<String, net.bigtai.core.StakeRecord> out = new java.util.LinkedHashMap<>();
-        for (Map.Entry<Sha256Hash, net.bigtai.core.StakeRecord> e : byBlock.entrySet()) {
-            net.bigtai.core.StakeRecord record = e.getValue();
-            long applied = StakeService.stakeActivationOf(e.getKey(), store);
-            long activation = applied >= 0 ? applied
-                    : replay.getOrDefault(e.getKey(), record.getActivatedEpoch());
-            record.setActivatedEpoch(activation);
-            String key = net.bigtai.core.Utils.HEX.encode(record.getPubkey());
-            net.bigtai.core.StakeRecord existing = out.get(key);
-            if (existing == null) {
-                out.put(key, record);
-            } else {
-                existing.setAmount((existing.getAmount() == null ? java.math.BigInteger.ZERO : existing.getAmount())
-                        .add(record.getAmount() == null ? java.math.BigInteger.ZERO : record.getAmount()));
+
+        // N3/N10: deterministic grouping. STAKEs at one confirmation position
+        // open their generation BEFORE the offences at that same position are
+        // attached, so a STAKE and its proof confirmed in the same beacon do not
+        // depend on the hash tie-break. Across positions the order is ascending:
+        // a later STAKE before an offence is a top-up, and a STAKE after an
+        // exit/slash starts a NEW generation. An offence is attached to the
+        // generation current at its confirmation, so a previous generation's
+        // slash/exit does not carry into a re-stake. Its effective position is
+        // L-1, matching the stored records.
+        Map<String, Generation> current = new LinkedHashMap<>();
+        Map<String, Long> slashed = new HashMap<>();
+        Map<String, Long> exited = new HashMap<>();
+        int index = 0;
+        while (index < events.size()) {
+            long position = events.get(index).position();
+            int end = index;
+            while (end < events.size() && events.get(end).position() == position) {
+                end++;
             }
+            for (int i = index; i < end; i++) {
+                Event ev = events.get(i);
+                if (!ev.stake()) {
+                    continue;
+                }
+                String pubkeyHex = Utils.HEX.encode(ev.pubkey());
+                Generation generation = current.get(pubkeyHex);
+                if (generation == null || generation.ended) {
+                    // N3: a new generation starts clean. An offence recorded for
+                    // the retired generation must not mark the new deposit.
+                    slashed.remove(pubkeyHex);
+                    exited.remove(pubkeyHex);
+                    long applied = StakeService.stakeActivationOf(ev.blockHash(), store);
+                    long activation = applied >= 0 ? applied
+                            : replay.getOrDefault(ev.blockHash(), ev.record().getActivatedEpoch());
+                    current.put(pubkeyHex, new Generation(ev.blockHash(), ev.position(), ev.record(),
+                            ev.record().getAmount(), activation));
+                } else {
+                    generation.amount = generation.amount.add(
+                            ev.record().getAmount() == null ? BigInteger.ZERO : ev.record().getAmount());
+                }
+            }
+            for (int i = index; i < end; i++) {
+                Event ev = events.get(i);
+                if (ev.stake()) {
+                    continue;
+                }
+                String pubkeyHex = Utils.HEX.encode(ev.pubkey());
+                Generation generation = current.get(pubkeyHex);
+                if (generation == null) {
+                    // An offence with no STAKE generation of its own on this
+                    // branch belongs to an earlier generation (or an off-branch
+                    // stake) and must not mark the next generation.
+                    continue;
+                }
+                long effective = ev.position() > 0 ? ev.position() - 1 : 0L;
+                if (ev.slash()) {
+                    slashed.merge(pubkeyHex, effective, Math::min);
+                } else if (ev.exit()) {
+                    exited.merge(pubkeyHex, effective, Math::min);
+                }
+                generation.ended = true;
+            }
+            index = end;
         }
-        return out;
+
+        Map<String, StakeRecord> stakes = new LinkedHashMap<>();
+        for (Map.Entry<String, Generation> e : current.entrySet()) {
+            Generation g = e.getValue();
+            StakeRecord record = new StakeRecord(g.startRecord.getPubkey(), g.amount,
+                    g.startRecord.getWithdrawalCredentials());
+            record.setBlockHash(g.startBlock);
+            record.setTxHash(g.startRecord.getTxHash());
+            record.setActivatedEpoch(g.activation);
+            stakes.put(e.getKey(), record);
+        }
+        return new Derived(stakes, slashed, exited);
     }
 
-    /** Pubkey -> earliest confirmed SLASHING position on this ancestry. */
+    /** Current-generation STAKE deposits confirmed on this ancestry, keyed by pubkey. */
+    public Map<String, StakeRecord> stakeDeposits(BlockStoreInterface store, NetworkParameters ignored)
+            throws BlockStoreException {
+        return derive(store).stakes();
+    }
+
+    /** Pubkey -> earliest relevant confirmed SLASHING position (L-1) on this ancestry. */
     public Map<String, Long> slashedPositions(BlockStoreInterface store) throws BlockStoreException {
-        Map<String, Long> out = new java.util.HashMap<>();
-        for (Map.Entry<Sha256Hash, Long> e : orderedConfirmed()) {
-            Block block = store.get(e.getKey());
-            if (block == null) {
-                throw new TransientCheckException("confirmed block body is missing: " + e.getKey());
-            }
-            if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING) {
-                continue;
-            }
-            byte[] pubkey = slashingPubkey(block, e.getKey());
-            if (pubkey != null) {
-                out.merge(net.bigtai.core.Utils.HEX.encode(pubkey),
-                        e.getValue() > 0 ? e.getValue() - 1 : 0L, Math::min);
-            }
-        }
-        return out;
+        return derive(store).slashed();
     }
 
-    /** Pubkey -> earliest confirmed EXIT position on this ancestry. */
+    /** Pubkey -> earliest relevant confirmed EXIT position (L-1) on this ancestry. */
     public Map<String, Long> exitedPositions(BlockStoreInterface store) throws BlockStoreException {
-        Map<String, Long> out = new java.util.HashMap<>();
-        for (Map.Entry<Sha256Hash, Long> e : orderedConfirmed()) {
-            Block block = store.get(e.getKey());
-            if (block == null) {
-                throw new TransientCheckException("confirmed block body is missing: " + e.getKey());
-            }
-            if (block.getBlockType() != BlockType.BLOCKTYPE_EXIT) {
-                continue;
-            }
-            byte[] pubkey = exitPubkey(block, e.getKey());
-            if (pubkey != null) {
-                out.merge(net.bigtai.core.Utils.HEX.encode(pubkey),
-                        e.getValue() > 0 ? e.getValue() - 1 : 0L, Math::min);
-            }
-        }
-        return out;
+        return derive(store).exited();
     }
 
     /**
      * The slashed validator named by a SLASHING container. Proposal equivocation
-     * derives its pubkey from the election set (not available here), so it
-     * DEFERS and the caller uses the durable ledger path; attestation evidence
-     * names the validator directly.
+     * derives its pubkey from the election set (not available here); skipping it
+     * (rather than throwing) keeps one such container from disabling the whole
+     * branch read. Attestation evidence names the validator directly.
      */
     private static byte[] slashingPubkey(Block block, Sha256Hash hash) {
         try {
@@ -320,14 +413,14 @@ public final class AncestryFold {
             Map<String, Object> data = net.bigtai.utils.Json.jsonmapper()
                     .readValue(block.getTransactions().get(0).getData(), Map.class);
             if (Boolean.TRUE.equals(data.get("proposal"))) {
-                throw new TransientCheckException(
-                        "proposal-equivocation slashing needs the ledger path at " + hash);
+                // A proposal slash cannot be resolved without the election set.
+                // Do not disable the reader; the durable ledger still marks a
+                // local row, and this is a documented fold-only limitation.
+                return null;
             }
             net.bigtai.core.AttestationData att = net.bigtai.utils.Json.jsonmapper()
                     .convertValue(data.get("attestation1"), net.bigtai.core.AttestationData.class);
             return att != null ? att.getValidatorPubkey() : null;
-        } catch (TransientCheckException e) {
-            throw e;
         } catch (Exception e) {
             throw new TransientCheckException("slashing evidence is unreadable at " + hash, e);
         }
@@ -343,7 +436,7 @@ public final class AncestryFold {
             Map<String, Object> data = net.bigtai.utils.Json.jsonmapper()
                     .readValue(block.getTransactions().get(0).getData(), Map.class);
             String hex = (String) data.get("pubkey");
-            return hex != null ? net.bigtai.core.Utils.HEX.decode(hex) : null;
+            return hex != null ? Utils.HEX.decode(hex) : null;
         } catch (Exception e) {
             throw new TransientCheckException("exit payload is unreadable at " + hash, e);
         }

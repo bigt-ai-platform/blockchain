@@ -21,7 +21,7 @@ No files were edited during the review.
 |---|---|---|
 | N1 (VAL-N12-R1) | Critical | **Fixed.** `SettlementReferences.validateDeclared` reads the per-beacon index; a same-branch row is a conflict even beyond the 40-beacon window, a sibling-branch row is not, and a spent output with no row defers. Test: `DeepDoubleSpendTwoStoreDbTest`. |
 | N2 | Critical | **Fixed.** Generation is supplied by the caller (`generationOf(row)`), not the local row; the reader passes the candidate's own STAKE block; genesis seeds use a stable synthetic id. |
-| N3 | Critical | **Partially fixed.** The fold iterates confirmed blocks in deterministic `(position, hash)` order; generation grouping for a re-stake is still pending before re-enable. Fold reader remains off. |
+| N3 | Critical | **Fixed in the fold.** Confirmed blocks are iterated in deterministic `(position, hash)` order and grouped by confirmation position: STAKEs open their generation before offences at the same position, a top-up accumulates, and a STAKE after an exit/slash starts a clean generation (the old bond/offence does not carry). `AncestryChurnReplay` resets on a re-stake after an exit. Tests: `AncestryFoldTest.aReStakeAfterAnExitStartsANewGeneration`, `AncestryChurnReplayTest.aReStakeAfterAnExitStartsANewGeneration`. Fold reader remains off. |
 | N4 | High | **Fixed.** Unwind hash order descending within a position. |
 | N5 | High | **Fixed.** `stakeTransitionPending` scans the `p_<beacon>_<block>` suffix (legacy `p_<block>` accepted). Test mock updated. |
 | N6 | High | **Fixed.** Ledger writes require a generation (bare rows are never written and match nothing); old evidence predating the generation is ignored; duplicate containers no longer write the ledger (recording moved to the applying confirm path). |
@@ -31,9 +31,9 @@ No files were edited during the review.
 | N10 | High | **Fixed.** `AncestryFold` slash/exit positions use `L-1`, matching the stored records. Fold reader remains off. |
 | N11 | High | **Partially fixed.** Replay now uses per-type STAKE/EXIT counters; active-set-size and deferred ordering still to align. |
 | N12 | High | **Fixed.** `clearStakeConfirmationsForBeacon` deletes the `stakeact` facts with the beacon confirmation, so a reorged-out STAKE cannot contribute a stale fact. |
-| N13 | Medium | Open (fall back only on real pruning). Fold reader remains off. |
-| N14 | Medium | Open (a local row can hide the anchor's STAKE). Fold reader remains off. |
-| N15 | High | Open (read budget / single pass). Fold reader remains off. |
+| N13 | Medium | **Fixed in the fold.** Only a genuinely pruned ancestor (`isBlockPruned`, `PrunedAncestryException`) may use the durable-ledger fallback; a missing row or any other transient defers. Test: `AncestryFoldTest.onlyAGenuinelyPrunedAncestryUsesThePrunedSignal`. |
+| N14 | Medium | **Fixed on the live ledger path.** A local row naming another branch's generation no longer hides the anchor's confirmed STAKE: the branch record replaces it, using the applied `stakeact` fact; a churn-queued record (no fact) stays out, like a local queued row. Test: `FoldLedgerEquivalenceTwoStoreDbTest.aLocalRowOnAnotherBranchDoesNotHideTheAnchorsStake`. The fold-first path still needs the flip. |
+| N15 | High | **Fixed in the fold.** Each confirmed body is read once per derive, and the confirmed set is capped (`MAX_CONFIRMED_BLOCKS`) with a defer, not an empty answer. |
 | N16 | High | **Fixed.** Re-promoted slash burns at `L-1`, matching the live path. |
 | N17 | High | **Fixed.** `slashingRefundReleaseEpoch` and the release reader use `L-1`. |
 | N18 | High | **Fixed.** A scheduled release whose tranche is unrecorded throws `TransientCheckException` (defer), not a permanent FAIL. |
@@ -54,11 +54,27 @@ No files were edited during the review.
 
 ## Next
 
-1. **N13/N14/N15** — fall back only on real pruning; prefer the anchor's
-   generation over a local row; single-pass read budget.
-2. **N3 generation grouping** and **N26 wiring** (the replay helper exists).
-3. Re-enable the fold reader and run the two-store equivalence plus the
+1. **N26 / 6c wiring** — the only remaining item for the fold flip. The
+   structural fixes (N3/N10/N13/N14/N15) are in place.
+2. Re-enable the fold reader and run the two-store equivalence plus the
    5-node mesh drill — the release gate.
+
+### Why the fold flip is still off (6c analysis)
+
+The fold is a *complete* branch read, so it must reduce a branch-only validator
+exactly as `applyInactivityLeak` would. On a branch this node never confirmed
+there are no local `delta_` rows and no chain-visible leak marker (the leak only
+burns/mints a store-level bond replacement). Reconstructing the historical
+reductions therefore needs the branch's per-epoch finality, which itself calls
+the active-set reader — a recursion that must be broken by replaying epochs from
+genesis, or from a chain-derived snapshot.
+
+The 5-node mesh cannot validate 6c: all five nodes confirm the same chain, so
+there are no fold-only validators and the leak path never fires. A wrong but
+deterministic replay would agree across the mesh while being wrong. 6c needs a
+two-store test (a node that applied the leak vs a fold-only node) *before* the
+flip; the unbounded epoch walk and the finality evaluator's use of the reader
+are the open design work.
 
 ## 5-node mesh results (2026-12-07, image `layer0-server:review-2026-12-14`)
 

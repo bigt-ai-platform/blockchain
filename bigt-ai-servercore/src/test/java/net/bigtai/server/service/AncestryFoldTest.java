@@ -1,12 +1,17 @@
 package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -15,10 +20,14 @@ import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.Coin;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
@@ -84,6 +93,87 @@ class AncestryFoldTest {
         assertThrows(TransientCheckException.class,
                 () -> AncestryFold.walk(second.getHash(), 20L, store, params),
                 "an unreadable ancestry is missing state, not an empty confirmation set");
+    }
+
+    @Test
+    void onlyAGenuinelyPrunedAncestryUsesThePrunedSignal() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block first = beacon(genesis, genesis.getHash(), 10L, Set.of());
+        Block second = beacon(first, first.getHash(), 20L, Set.of());
+        BlockStoreInterface store = store(Map.of(
+                genesis.getHash(), genesis,
+                second.getHash(), second)); // first is pruned
+        when(store.isBlockPruned(first.getHash())).thenReturn(true);
+        assertThrows(AncestryFold.PrunedAncestryException.class,
+                () -> AncestryFold.walk(second.getHash(), 20L, store, params),
+                "only a real prune may authorise the durable-ledger fallback");
+    }
+
+    @Test
+    void aReStakeAfterAnExitStartsANewGeneration() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block parent = beacon(genesis, genesis.getHash(), 64L, Set.of());
+        PQKey key = PQKey.createNew();
+        Block firstStake = stakeBlock(parent, key, StakeService.MIN_STAKE, 1L);
+        Block firstBeacon = beacon(parent, parent.getHash(), 100L, Set.of(firstStake.getHash()));
+        Block exit = exitBlock(parent, key, 2L);
+        Block exitBeacon = beacon(firstBeacon, firstBeacon.getHash(), 110L, Set.of(exit.getHash()));
+        Block reStake = stakeBlock(parent, key, StakeService.MIN_STAKE.multiply(BigInteger.TWO), 3L);
+        Block lastBeacon = beacon(exitBeacon, exitBeacon.getHash(), 120L, Set.of(reStake.getHash()));
+
+        BlockStoreInterface store = store(Map.of(
+                genesis.getHash(), genesis,
+                parent.getHash(), parent,
+                firstStake.getHash(), firstStake,
+                firstBeacon.getHash(), firstBeacon,
+                exit.getHash(), exit,
+                exitBeacon.getHash(), exitBeacon,
+                reStake.getHash(), reStake,
+                lastBeacon.getHash(), lastBeacon));
+
+        AncestryFold fold = AncestryFold.walk(lastBeacon.getHash(), -1L, store, params);
+        Map<String, StakeRecord> stakes = fold.stakeDeposits(store, params);
+        String hex = Utils.HEX.encode(key.getPubKey());
+        assertTrue(stakes.containsKey(hex), "the re-stake is the current generation");
+        assertEquals(0, stakes.get(hex).getAmount().compareTo(StakeService.MIN_STAKE.multiply(BigInteger.TWO)),
+                "the retired generation's bond must not carry into the re-stake");
+        assertEquals(reStake.getHash(), stakes.get(hex).getBlockHash());
+        assertFalse(fold.exitedPositions(store).containsKey(hex),
+                "the previous generation's EXIT must not retire the re-stake");
+    }
+
+    private Block stakeBlock(Block parent, PQKey depositor, BigInteger amount, long height) throws Exception {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_STAKE);
+        block.setHeight(height);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(StakeService.STAKE_DATA_CLASS);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            byte[] pubkey = depositor.getPubKey();
+            out.writeInt(pubkey.length);
+            out.write(pubkey);
+            out.writeInt(depositor.getPubKeyHash().length);
+            out.write(depositor.getPubKeyHash());
+        }
+        tx.setData(bytes.toByteArray());
+        tx.addOutput(new Coin(amount, NetworkParameters.BIGT_AI_TOKENID), depositor);
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
+    }
+
+    private Block exitBlock(Block parent, PQKey validator, long height) throws Exception {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_EXIT);
+        block.setHeight(height);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(StakeService.EXIT_DATA_CLASS);
+        tx.setData(("{\"pubkey\":\"" + Utils.HEX.encode(validator.getPubKey()) + "\"}")
+                .getBytes(StandardCharsets.UTF_8));
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
     }
 
     private BlockStoreInterface store(Map<Sha256Hash, Block> blocks) throws BlockStoreException {

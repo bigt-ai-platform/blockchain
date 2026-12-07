@@ -91,7 +91,11 @@ public final class AncestryChurnReplay {
             String pubkeyHex = Utils.HEX.encode(t.pubkey());
             State state = states.get(pubkeyHex);
             if (t.stake()) {
-                if (state == null) {
+                if (state == null || state.exitEpoch >= 0) {
+                    // N3 (2026-12-14 review): a STAKE after an exit starts a new
+                    // generation. The live path only admits it once the old row
+                    // is gone, so it gets its own activation; treating it as a
+                    // top-up kept the retired generation's activation.
                     long activation = epoch == t.applyEpoch()
                             ? t.baseActivation()
                             : epoch + StakeService.activationDelayEpochs();
