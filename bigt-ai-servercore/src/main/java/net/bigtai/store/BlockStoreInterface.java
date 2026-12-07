@@ -257,10 +257,11 @@ public interface BlockStoreInterface {
 	 * matching unconfirm, so it follows the node's confirmed branch exactly.
 	 */
 	record SpendIndexRow(Sha256Hash sourceBlockHash, Sha256Hash sourceTxHash, long index,
-			Sha256Hash spenderBlockHash, long confirmedChainlength) {
+			Sha256Hash spenderBlockHash, long confirmedChainlength, Sha256Hash confirmingBeaconHash) {
 	}
 
-	record SpendIndexEntry(Sha256Hash spenderBlockHash, long confirmedChainlength) {
+	record SpendIndexEntry(Sha256Hash spenderBlockHash, long confirmedChainlength,
+			Sha256Hash confirmingBeaconHash) {
 	}
 
 	/**
@@ -271,10 +272,21 @@ public interface BlockStoreInterface {
 	default void saveSpendIndexBatch(List<SpendIndexRow> rows) throws BlockStoreException {
 	}
 
-	/** The durable spend record for an outpoint, or {@code null} when none is known. */
+	/**
+	 * N7 (2026-12-14 review): every confirmed spend of the outpoint, one row per
+	 * confirming beacon (a branch identity). A branch-blind single-row index
+	 * could not represent spends on two branches.
+	 */
+	default List<SpendIndexEntry> getSpendIndexes(Sha256Hash sourceBlockHash, Sha256Hash sourceTxHash, long index)
+			throws BlockStoreException {
+		return java.util.Collections.emptyList();
+	}
+
+	/** The first durable spend record for an outpoint, or {@code null}. */
 	default SpendIndexEntry getSpendIndex(Sha256Hash sourceBlockHash, Sha256Hash sourceTxHash, long index)
 			throws BlockStoreException {
-		return null;
+		List<SpendIndexEntry> all = getSpendIndexes(sourceBlockHash, sourceTxHash, index);
+		return all == null || all.isEmpty() ? null : all.get(0);
 	}
 
 	/** Removes the spend record when the matching spender is unconfirmed. */

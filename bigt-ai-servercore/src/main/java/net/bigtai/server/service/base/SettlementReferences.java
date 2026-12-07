@@ -186,6 +186,24 @@ public final class SettlementReferences {
             if (byHash.containsKey(spender) || confirmedOnAncestry.contains(spender)) {
                 return false;
             }
+            // N1 (2026-12-14 review): the 40-beacon window above cannot see an
+            // older spender. The durable, branch-scoped spend index can. A spent
+            // output with no index row is missing state, not a pass.
+            List<BlockStoreInterface.SpendIndexEntry> indexRows = store.getSpendIndexes(
+                    outpoint.getBlockHash(), outpoint.getTxHash(), outpoint.getIndex());
+            if (indexRows == null || indexRows.isEmpty()) {
+                throw new VerificationException.MissingDependencyException(
+                        "spend index has no row for a confirmed spend " + outpoint);
+            }
+            for (BlockStoreInterface.SpendIndexEntry idxEntry : indexRows) {
+                if (idxEntry.confirmingBeaconHash() == null) {
+                    throw new VerificationException.MissingDependencyException(
+                            "spend-index row has no confirming beacon for " + outpoint);
+                }
+                if (confirmedOnAncestry(idxEntry.confirmingBeaconHash(), beaconPrevRewardHash, store)) {
+                    return false;
+                }
+            }
         }
 
         // The store's single spender row is an index, not the branch truth: a

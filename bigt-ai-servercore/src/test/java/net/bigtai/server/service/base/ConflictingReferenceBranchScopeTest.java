@@ -56,6 +56,11 @@ class ConflictingReferenceBranchScopeTest {
         when(store.get(spender.getHash())).thenReturn(spender);
         when(store.get(anchor.getHash())).thenReturn(anchor);
         when(store.get(genesis.getHash())).thenReturn(genesis);
+        // N1: the durable index names the sibling branch (the spender itself is
+        // its confirming beacon), so the spend is visible but NOT on this anchor.
+        when(store.getSpendIndexes(eq(sourceBlock), eq(sourceTx), eq(0L)))
+                .thenReturn(java.util.List.of(new BlockStoreInterface.SpendIndexEntry(
+                        spender.getHash(), 10L, spender.getHash())));
 
         assertTrue(SettlementReferences.validateDeclared(Set.of(referenced.getHash()),
                 anchor.getHash(), null, store),

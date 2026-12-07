@@ -1644,18 +1644,18 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 		try (PreparedStatement deleteStatement = getConnection()
 				.prepareStatement(" delete FROM outputs WHERE  spent=true AND "
-						+ "spenderblockhash in (select hash from blocks where chainlength < ? and chainlength > 0  limit 1000 ) ")) {
+						+ "spenderblockhash in (select hash from blocks where chainlength < ? and chainlength > 0 ) ")) {
 			deleteStatement.setLong(1, maxRewardblock);
 			deleteStatement.executeUpdate();
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
-		// VAL-N12: the durable spend index follows the output it describes. Below
-		// the same finalized reward floor the output row is gone and can no
-		// longer be spent, so keeping the index would only grow without bound.
+		// VAL-N12/N20: the durable spend index follows the output it describes,
+		// with the SAME predicate (no independent LIMIT that could pick a
+		// different row set and stall).
 		try (PreparedStatement deleteStatement = getConnection()
 				.prepareStatement(" delete FROM spend_index WHERE spenderblockhash in "
-						+ "(select hash from blocks where chainlength < ? and chainlength > 0 limit 1000 ) ")) {
+						+ "(select hash from blocks where chainlength < ? and chainlength > 0 ) ")) {
 			deleteStatement.setLong(1, maxRewardblock);
 			deleteStatement.executeUpdate();
 		} catch (SQLException e) {

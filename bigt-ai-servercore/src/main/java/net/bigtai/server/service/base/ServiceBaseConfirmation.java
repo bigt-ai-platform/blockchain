@@ -48,6 +48,7 @@ import net.bigtai.core.PQKey;
 import net.bigtai.core.OrderRecord;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.TXReward;
 import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.core.SpentBlock;
 import net.bigtai.core.SpentBlockData;
@@ -342,13 +343,16 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		final long index;
 		final Sha256Hash spender;
 		final long chainlength;
+		final Sha256Hash confirmingBeacon;
 
-		SpentRow(Sha256Hash blockHash, Sha256Hash txHash, long index, Sha256Hash spender, long chainlength) {
+		SpentRow(Sha256Hash blockHash, Sha256Hash txHash, long index, Sha256Hash spender, long chainlength,
+				Sha256Hash confirmingBeacon) {
 			this.blockHash = blockHash;
 			this.txHash = txHash;
 			this.index = index;
 			this.spender = spender;
 			this.chainlength = chainlength;
+			this.confirmingBeacon = confirmingBeacon;
 		}
 	}
 
@@ -1409,7 +1413,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 			BlockWrap conflictBlock = spenderWraps.get(spender);
 			if (conflictBlock == null)
-				return conflictForUnstoredSpender(op, checkChainlength, spender, store);
+				return conflictForUnstoredSpender(claimant, op, checkChainlength, spender, store);
 			if (checkChainlength) {
 				if (conflictBlock.getBlockEvaluation().getChainlength() > 0) {
 					return conflictBlock.getBlockEvaluation().getChainlength();
@@ -1431,49 +1435,91 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 * spent a second time. The durable spend index still names the spender and
 	 * the position it confirmed at.
 	 */
-	private long conflictForUnstoredSpender(TransactionOutPoint op, boolean checkChainlength,
+	private long conflictForUnstoredSpender(BlockWrap claimant, TransactionOutPoint op, boolean checkChainlength,
 			Sha256Hash spender, BlockStoreInterface store) {
-		if (op == null || spender == null) {
+		if (op == null || spender == null || claimant == null) {
 			return NoConflict;
 		}
-		BlockStoreInterface.SpendIndexEntry entry;
+		java.util.List<BlockStoreInterface.SpendIndexEntry> entries;
 		try {
-			entry = store.getSpendIndex(op.getBlockHash(), op.getTxHash(), op.getIndex());
+			entries = store.getSpendIndexes(op.getBlockHash(), op.getTxHash(), op.getIndex());
 		} catch (Exception e) {
 			throw new net.bigtai.server.data.TransientCheckException(
 					"spend index is not readable for " + op, e);
 		}
-		if (entry == null || entry.spenderBlockHash() == null) {
-			// No durable record: a store that does not keep the index, or a row
-			// confirmed by an older build. Keep the legacy answer; a fresh
-			// genesis writes the index for every confirmed spend.
-			return NoConflict;
+		if (entries == null || entries.isEmpty()) {
+			// N1 (2026-12-14 review): the output row says spent, but no durable
+			// branch-scoped row exists. That is missing state, not a permit.
+			throw new net.bigtai.server.data.TransientCheckException(
+					"spend index has no row for a confirmed spend: " + op);
 		}
-		if (!spender.equals(entry.spenderBlockHash())) {
-			// The durable record names a different spender; this claim is not
-			// proven to conflict with it.
-			return NoConflict;
+		Sha256Hash anchor;
+		try {
+			Block parent = net.bigtai.server.service.SlotService.storedRewardParent(claimant.getBlock(), store);
+			anchor = parent != null ? parent.getHash() : null;
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"claimant reward parent is not readable for " + claimant.getBlockHash(), e);
 		}
-		long chainlength = entry.confirmedChainlength();
-		if (chainlength <= 0) {
+		if (anchor == null) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"claimant reward parent is missing for " + claimant.getBlockHash());
+		}
+		boolean onBranch = false;
+		long bestChainlength = -1L;
+		for (BlockStoreInterface.SpendIndexEntry entry : entries) {
+			if (entry.confirmingBeaconHash() == null) {
+				// An old-build row without a branch identity is missing state.
+				throw new net.bigtai.server.data.TransientCheckException(
+						"spend-index row has no confirming beacon for " + op);
+			}
+			boolean visible;
 			try {
-				net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(spender);
-				if (eval != null) {
-					chainlength = eval.getChainlength();
-				}
+				visible = net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(
+						entry.confirmingBeaconHash(), anchor, store);
+			} catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
+				throw new net.bigtai.server.data.TransientCheckException(
+						"spend-index confirming beacon is not available for " + op, e);
+			} catch (net.bigtai.server.data.TransientCheckException e) {
+				throw e;
 			} catch (Exception e) {
 				throw new net.bigtai.server.data.TransientCheckException(
-						"spend-index position is not readable for " + spender, e);
+						"spend-index ancestry is not readable for " + op, e);
+			}
+			if (!visible) {
+				continue; // a spend on a sibling branch does not conflict here
+			}
+			onBranch = true;
+			long chainlength = entry.confirmedChainlength();
+			if (chainlength <= 0) {
+				try {
+					net.bigtai.core.BlockEvaluation eval = store
+							.getBlockEvaluationsByhashs(entry.spenderBlockHash());
+					if (eval != null) {
+						chainlength = eval.getChainlength();
+					}
+				} catch (Exception e) {
+					throw new net.bigtai.server.data.TransientCheckException(
+							"spend-index position is not readable for " + entry.spenderBlockHash(), e);
+				}
+			}
+			if (chainlength > bestChainlength) {
+				bestChainlength = chainlength;
 			}
 		}
+		if (!onBranch) {
+			return NoConflict;
+		}
 		if (checkChainlength) {
-			if (chainlength <= 0) {
+			if (bestChainlength <= 0) {
 				// The index proves a confirmed spend but its position is not
 				// derivable. Defer rather than call it "no conflict".
 				throw new net.bigtai.server.data.TransientCheckException(
 						"spend-index position is unavailable for " + spender);
 			}
-			return chainlength;
+			return bestChainlength;
 		}
 		return ConflictWithConfirmed;
 	}
@@ -1654,7 +1700,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				}
 				BlockWrap conflictBlock = getBlockWrap(prev.getSpenderBlockHash(), store);
 				if (conflictBlock == null)
-					return conflictForUnstoredSpender(c.getConflictPoint().getConnectedOutpoint(),
+					return conflictForUnstoredSpender(c.getBlock(),
+							c.getConflictPoint().getConnectedOutpoint(),
 							checkChainlength, prev.getSpenderBlockHash(), store);
 				if (checkChainlength) {
 					if (conflictBlock.getBlockEvaluation().getChainlength() > 0) {
@@ -2383,7 +2430,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
  		}
 
  		if (confirmation) {
- 			confirmBlockTransactionSpentBatch(block.getBlock(), chainlength, blockStore);
+			Sha256Hash confirmingBeacon = confirmedBeaconAtPosition(chainlength, blockStore);
+ 			confirmBlockTransactionSpentBatch(block.getBlock(), chainlength, confirmingBeacon, blockStore);
  		} else {
 			for (final Transaction tx : block.getBlock().getTransactions()) {
 				confirmTransactionSpent(block.getBlock(), false, tx, blockStore);
@@ -2647,8 +2695,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	}
 
-	private void confirmBlockTransactionSpentBatch(Block block, long chainlength, BlockStoreInterface blockStore)
-			throws BlockStoreException {
+	private void confirmBlockTransactionSpentBatch(Block block, long chainlength, Sha256Hash confirmingBeacon,
+			BlockStoreInterface blockStore) throws BlockStoreException {
 		// Queue every spent row of every tx in the block; rows are flushed in a
 		// SINGLE batched UPDATE per confirm cycle (flushConfirmSpentBatch in
 		// confirmBlocksSorted) instead of one executeBatch per block.
@@ -2657,7 +2705,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			if (tx.isCoinBase()) continue;
 			for (TransactionInput in : tx.getInputs()) {
 				pending.add(new SpentRow(in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
-						in.getOutpoint().getIndex(), block.getHash(), chainlength));
+						in.getOutpoint().getIndex(), block.getHash(), chainlength, confirmingBeacon));
 			}
 		}
 	}
@@ -2679,7 +2727,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			indexes.add(r.index);
 			spenders.add(r.spender);
 			indexRows.add(new BlockStoreInterface.SpendIndexRow(r.blockHash, r.txHash, r.index, r.spender,
-					r.chainlength));
+					r.chainlength, r.confirmingBeacon));
 		}
 		long startMs = System.currentTimeMillis();
 		blockStore.updateTransactionOutputSpentBatch(blockHashes, txHashes, indexes, spenders);
@@ -2703,14 +2751,36 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// The read path resolves an unknown position from the block row.
 			logger.debug("spend-index chainlength unavailable for {}: {}", spender.getHash(), e.toString());
 		}
+		Sha256Hash beacon = confirmedBeaconAtPosition(chainlength, store);
+		if (beacon == null || chainlength < 0) {
+			// Not a branch-scoped fact yet. No row: the deep-spend check defers.
+			return;
+		}
 		store.saveSpendIndexBatch(List.of(new BlockStoreInterface.SpendIndexRow(prevOut.getBlockHash(),
-				prevOut.getTxHash(), prevOut.getIndex(), spender.getHash(), chainlength)));
+				prevOut.getTxHash(), prevOut.getIndex(), spender.getHash(), chainlength, beacon)));
 	}
 
 	private void deleteSpendIndexFor(Block spender, UTXO prevOut, BlockStoreInterface store)
 			throws BlockStoreException {
 		store.deleteSpendIndexBatch(List.of(new BlockStoreInterface.SpendIndexRow(prevOut.getBlockHash(),
-				prevOut.getTxHash(), prevOut.getIndex(), spender.getHash(), -1L)));
+				prevOut.getTxHash(), prevOut.getIndex(), spender.getHash(), -1L, null)));
+	}
+
+	/** The reward beacon confirmed at {@code chainlength}, or null when not stored. */
+	private Sha256Hash confirmedBeaconAtPosition(long chainlength, BlockStoreInterface store)
+			throws BlockStoreException {
+		if (chainlength < 0) {
+			return null;
+		}
+		try {
+			TXReward reward = store.getRewardConfirmedAtHeight(chainlength);
+			return reward != null ? reward.getBlockHash() : null;
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"confirming beacon at chainlength " + chainlength + " is not readable", e);
+		}
 	}
 
 	private boolean checkSpentChainlength(UTXO prevOut, Block block, BlockStoreInterface store)
@@ -2722,7 +2792,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			if (prevOut.getSpenderBlockHash() != null) {
 				BlockWrap conflictBlock = getBlockWrap(prevOut.getSpenderBlockHash(), store);
 				if (conflictBlock == null)
-					return stillConfirmedBySpendIndex(prevOut, store);
+					return stillConfirmedBySpendIndex(prevOut, block.getHash(), store);
 				if (conflictBlock.getBlockEvaluation().getChainlength() > -1) {
 					return true;
 				}
@@ -2733,16 +2803,22 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	}
 
 	/**
-	 * VAL-N12: the spender body is not stored (blanked by {@code fullpruned}).
+	 * VAL-N12/N8: the spender body is not stored (blanked by {@code fullpruned}).
 	 * The durable index still records that the outpoint was confirmed-spent, so
 	 * the unconfirm path must keep {@code outputs.spent} set until the matching
-	 * unwind removes the index row.
+	 * unwind removes the index row. Only THIS spender's row counts.
 	 */
-	private boolean stillConfirmedBySpendIndex(UTXO prevOut, BlockStoreInterface store) {
+	private boolean stillConfirmedBySpendIndex(UTXO prevOut, Sha256Hash spender, BlockStoreInterface store) {
 		try {
-			BlockStoreInterface.SpendIndexEntry e = store.getSpendIndex(prevOut.getBlockHash(),
-					prevOut.getTxHash(), prevOut.getIndex());
-			return e != null && e.spenderBlockHash() != null;
+			for (BlockStoreInterface.SpendIndexEntry e : store.getSpendIndexes(prevOut.getBlockHash(),
+					prevOut.getTxHash(), prevOut.getIndex())) {
+				if (e.spenderBlockHash() != null && e.spenderBlockHash().equals(spender)) {
+					return true;
+				}
+			}
+			return false;
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
 		} catch (Exception e) {
 			// Unreadable index is missing state, not proof the spend is gone.
 			throw new net.bigtai.server.data.TransientCheckException(

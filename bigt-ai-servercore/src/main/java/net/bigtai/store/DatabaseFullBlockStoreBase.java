@@ -368,11 +368,11 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	// VAL-N12: durable spend index. Earliest confirmation wins, so a later
 	// re-confirmation can never move the position.
 	protected static final String INSERT_SPEND_INDEX_SQL = "INSERT INTO spend_index "
-			+ "(hash, outputindex, blockhash, spenderblockhash, confirmedchainlength) VALUES (?, ?, ?, ?, ?) "
-			+ "ON CONFLICT (hash, outputindex, blockhash) DO NOTHING";
+			+ "(hash, outputindex, blockhash, spenderblockhash, confirmedchainlength, confirmingbeacon) "
+			+ "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
 
-	protected static final String SELECT_SPEND_INDEX_SQL = "SELECT spenderblockhash, confirmedchainlength "
-			+ "FROM spend_index WHERE hash = ? AND outputindex = ? AND blockhash = ?";
+	protected static final String SELECT_SPEND_INDEX_SQL = "SELECT spenderblockhash, confirmedchainlength, "
+			+ "confirmingbeacon FROM spend_index WHERE hash = ? AND outputindex = ? AND blockhash = ?";
 
 	protected static final String DELETE_SPEND_INDEX_SQL = "DELETE FROM spend_index "
 			+ "WHERE hash = ? AND outputindex = ? AND blockhash = ? AND spenderblockhash = ?";
@@ -2541,7 +2541,11 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		try (PreparedStatement s = getConnection().prepareStatement(INSERT_SPEND_INDEX_SQL)) {
 			for (SpendIndexRow r : rows) {
 				if (r == null || r.sourceBlockHash() == null || r.sourceTxHash() == null
-						|| r.spenderBlockHash() == null) {
+						|| r.spenderBlockHash() == null || r.confirmingBeaconHash() == null
+						|| r.confirmedChainlength() < 0) {
+					// A spend with no resolved confirming beacon is not a
+					// branch-scoped fact yet; skipping it makes the deep-spend
+					// check defer rather than guess a branch.
 					continue;
 				}
 				s.setBytes(1, r.sourceTxHash().getBytes());
@@ -2549,6 +2553,7 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 				s.setBytes(3, r.sourceBlockHash().getBytes());
 				s.setBytes(4, r.spenderBlockHash().getBytes());
 				s.setLong(5, r.confirmedChainlength());
+				s.setBytes(6, r.confirmingBeaconHash().getBytes());
 				s.addBatch();
 			}
 			s.executeBatch();
@@ -2558,28 +2563,32 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	}
 
 	@Override
-	public SpendIndexEntry getSpendIndex(Sha256Hash sourceBlockHash, Sha256Hash sourceTxHash, long index)
+	public List<SpendIndexEntry> getSpendIndexes(Sha256Hash sourceBlockHash, Sha256Hash sourceTxHash, long index)
 			throws BlockStoreException {
+		List<SpendIndexEntry> out = new ArrayList<>();
 		if (sourceBlockHash == null || sourceTxHash == null) {
-			return null;
+			return out;
 		}
 		try (PreparedStatement s = getConnection().prepareStatement(SELECT_SPEND_INDEX_SQL)) {
 			s.setBytes(1, sourceTxHash.getBytes());
 			s.setLong(2, index);
 			s.setBytes(3, sourceBlockHash.getBytes());
 			try (ResultSet rs = s.executeQuery()) {
-				if (!rs.next()) {
-					return null;
+				while (rs.next()) {
+					byte[] spender = rs.getBytes("spenderblockhash");
+					if (spender == null) {
+						continue;
+					}
+					byte[] beacon = rs.getBytes("confirmingbeacon");
+					out.add(new SpendIndexEntry(Sha256Hash.wrap(spender),
+							rs.getLong("confirmedchainlength"),
+							beacon != null ? Sha256Hash.wrap(beacon) : null));
 				}
-				byte[] spender = rs.getBytes("spenderblockhash");
-				if (spender == null) {
-					return null;
-				}
-				return new SpendIndexEntry(Sha256Hash.wrap(spender), rs.getLong("confirmedchainlength"));
 			}
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
+		return out;
 	}
 
 	@Override

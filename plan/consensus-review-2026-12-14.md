@@ -19,14 +19,14 @@ No files were edited during the review.
 
 | ID | Severity | Status |
 |---|---|---|
-| N1 (VAL-N12-R1) | Critical | **OPEN — next.** `SettlementReferences.validateDeclared` does not read the index; needs the re-key (N7) and a branch-scoped check. |
+| N1 (VAL-N12-R1) | Critical | **Fixed.** `SettlementReferences.validateDeclared` reads the per-beacon index; a same-branch row is a conflict even beyond the 40-beacon window, a sibling-branch row is not, and a spent output with no row defers. Test: `DeepDoubleSpendTwoStoreDbTest`. |
 | N2 | Critical | **Fixed.** Generation is supplied by the caller (`generationOf(row)`), not the local row; the reader passes the candidate's own STAKE block; genesis seeds use a stable synthetic id. |
 | N3 | Critical | **Mitigated by decision 3:** fold-first reader off; `AncestryFold` order/dedup still to fix before re-enabling. |
 | N4 | High | **Fixed.** Unwind hash order descending within a position. |
 | N5 | High | **Fixed.** `stakeTransitionPending` scans the `p_<beacon>_<block>` suffix (legacy `p_<block>` accepted). Test mock updated. |
 | N6 | High | **Fixed.** Ledger writes require a generation (bare rows are never written and match nothing); old evidence predating the generation is ignored; duplicate containers no longer write the ledger (recording moved to the applying confirm path). |
-| N7 | High | **OPEN — next.** Re-key `spend_index` to `(outpoint, confirming beacon)`. |
-| N8 | High | Open (index spender comparison). |
+| N7 | High | **Fixed.** `spend_index` is keyed `(outpoint, confirming beacon)`, written only with a resolved beacon; the reader checks every row's beacon against the claimant's ancestry. |
+| N8 | High | **Fixed.** The reader considers all index rows on the branch (a different spender is still a conflict); the unconfirm path matches the spender. |
 | N9 | High | Open (winning-branch re-confirmation position). |
 | N10 | High | Mitigated by decision 3 (fold off); `AncestryFold` L vs L-1 still to fix. |
 | N11 | High | **Partially fixed.** Replay now uses per-type STAKE/EXIT counters; active-set-size and deferred ordering still to align. |
@@ -38,7 +38,7 @@ No files were edited during the review.
 | N17 | High | **Fixed.** `slashingRefundReleaseEpoch` and the release reader use `L-1`. |
 | N18 | High | **Fixed.** A scheduled release whose tranche is unrecorded throws `TransientCheckException` (defer), not a permanent FAIL. |
 | N19 | High | **Fixed.** A valid STAKE block's key is indexed at block save (`StakeService.rememberStakeKey`). |
-| N20 | Medium | Open (spend-index pruning). |
+| N20 | Medium | **Fixed.** Spend-index pruning uses the same predicate as the output delete, with no independent `LIMIT` that could pick a different row set. |
 | N21 | Medium | Open (pruned-block unwind). |
 | N22 | Medium | **Fixed.** RANDAO pubkey lookup failure defers instead of falling back to the boundary hash. |
 | N23 | Medium | **Fixed.** No branch order + no majority returns UNKNOWN, not KEEP. |
@@ -48,8 +48,8 @@ No files were edited during the review.
 
 ## Verification for this batch
 
-- `mvn -B -pl bigt-ai-servercore -am test` — **779 tests, 0 failures / 0 errors / 0 skipped**.
-- `mvn -B verify` — **BUILD SUCCESS** (servercore 779; layer0 208 + 97 failsafe; l1-order 201; all other modules green).
+- `mvn -B -pl bigt-ai-servercore -am test` — **781 tests, 0 failures / 0 errors / 0 skipped**.
+- `mvn -B verify` — **BUILD SUCCESS** (servercore 781; layer0 208 + 97 failsafe; l1-order 201; all other modules green).
 - `helper/check-layer-deps.sh` — OK; `mvn -q -DskipTests package` — pass.
 
 ## Next

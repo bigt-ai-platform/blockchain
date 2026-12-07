@@ -105,8 +105,9 @@ public class SpendIndexDbTest {
 
         Sha256Hash sourceBlock = Sha256Hash.of("source-block".getBytes());
         Sha256Hash sourceTx = Sha256Hash.of("source-tx".getBytes());
+        Sha256Hash beacon = Sha256Hash.of("confirming-beacon".getBytes());
         BlockStoreInterface.SpendIndexRow row = new BlockStoreInterface.SpendIndexRow(sourceBlock, sourceTx, 0,
-                spender.getHash(), 500);
+                spender.getHash(), 500, beacon);
         store.saveSpendIndexBatch(java.util.List.of(row));
 
         store.pruneBlockBytes(1, 1000);
@@ -116,6 +117,7 @@ public class SpendIndexDbTest {
         assertNotNull(kept, "the durable index must outlive the reward-window / body prune");
         assertEquals(spender.getHash(), kept.spenderBlockHash());
         assertEquals(500L, kept.confirmedChainlength());
+        assertEquals(beacon, kept.confirmingBeaconHash());
         assertEquals(500L, store.getBlockEvaluationsByhashs(spender.getHash()).getChainlength(),
                 "the durable block row still names the position");
 
@@ -134,9 +136,9 @@ public class SpendIndexDbTest {
         Sha256Hash newSource = Sha256Hash.of("new-source".getBytes());
         store.saveSpendIndexBatch(java.util.List.of(
                 new BlockStoreInterface.SpendIndexRow(oldSource, Sha256Hash.of("old-tx".getBytes()), 0,
-                        oldSpender.getHash(), 300),
+                        oldSpender.getHash(), 300, Sha256Hash.of("old-beacon".getBytes())),
                 new BlockStoreInterface.SpendIndexRow(newSource, Sha256Hash.of("new-tx".getBytes()), 0,
-                        newSpender.getHash(), 3000)));
+                        newSpender.getHash(), 3000, Sha256Hash.of("new-beacon".getBytes()))));
 
         store.prunedHistoryUTXO(1000L);
 

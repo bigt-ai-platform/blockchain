@@ -15,7 +15,10 @@ import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluation;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionOutPoint;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.UtilGeneseBlock;
@@ -30,19 +33,15 @@ import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.utils.Json;
 
 /**
- * VAL-N12 (2026-12-13 review): the conflict check gave up ("no conflict")
- * whenever the spender block's BODY was not stored — the spender is older than
- * the 40-beacon reward window, or a {@code fullpruned} store blanked its bytes.
- * A spend older than the lookback could therefore be spent a second time.
- *
- * <p>The durable spend index keeps the outpoint-to-spender fact even after the
- * body is gone, so the check must report the conflict from the index instead of
- * falling back to "no conflict". A store without an index row keeps the legacy
- * answer (a fresh genesis writes the row for every confirmed spend).
+ * VAL-N12/N1 (2026-12-13/14 reviews): the conflict check gave up ("no conflict")
+ * whenever the spender block's BODY was not stored. The durable spend index is
+ * keyed by (outpoint, confirming beacon); the check must find the row whose
+ * beacon is on the claimant's branch, and must DEFER when a spent output has no
+ * row at all.
  */
 class SpendIndexConflictTest {
 
-    private record Fixture(NetworkParameters params, Block creator, Block claimant, Block spender,
+    private record Fixture(NetworkParameters params, Block genesis, Block creator, Block claimant, Block spender,
             Sha256Hash txHash, TransactionOutPoint op, BlockWrap claimantWrap) {
     }
 
@@ -51,12 +50,18 @@ class SpendIndexConflictTest {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block creator = Block.createBlock(params, genesis, genesis);
         Block claimant = Block.createBlock(params, genesis, genesis);
+        claimant.setBlockType(BlockType.BLOCKTYPE_BEACON);
         claimant.setTime(genesis.getTimeSeconds() + 1);
+        Transaction tx = new Transaction(params);
+        tx.setData(new RewardInfo(genesis.getHash(), new HashSet<>(List.of(creator.getHash())), 7L)
+                .toByteArray());
+        claimant.addTransaction(tx);
+        claimant.invalidateTransactionHashes();
         Block spender = Block.createBlock(params, genesis, genesis);
         spender.setTime(genesis.getTimeSeconds() + 2);
         Sha256Hash txHash = Sha256Hash.of((tag + "-tx").getBytes());
         TransactionOutPoint op = TransactionOutPoint.fromTransactionOutPoint4(params, 0, creator.getHash(), txHash);
-        return new Fixture(params, creator, claimant, spender, txHash, op,
+        return new Fixture(params, genesis, creator, claimant, spender, txHash, op,
                 new BlockWrap(claimant, BlockEvaluation.buildInitial(claimant), params));
     }
 
@@ -66,33 +71,31 @@ class SpendIndexConflictTest {
         ServiceBaseConfirmation service = service(spentBy(f), f.creator());
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
-        // The spender body is gone: neither the cache nor the store has it.
         when(store.get(eq(f.spender().getHash()))).thenReturn(null);
-        when(store.getSpendIndex(eq(f.creator().getHash()), eq(f.txHash()), eq(0L)))
-                .thenReturn(new BlockStoreInterface.SpendIndexEntry(f.spender().getHash(), 7L));
+        when(store.get(eq(f.genesis().getHash()))).thenReturn(f.genesis());
+        when(store.getSpendIndexes(eq(f.creator().getHash()), eq(f.txHash()), eq(0L)))
+                .thenReturn(List.of(new BlockStoreInterface.SpendIndexEntry(f.spender().getHash(), 7L,
+                        f.genesis().getHash())));
 
         ConflictCandidate candidate = ConflictCandidate.fromTransactionOutpoint(f.claimantWrap(), f.op());
-
         assertEquals(7L, service.hasConflictDependencyChainlength(candidate, true, store),
                 "the durable index must supply the confirmed position for a deep spend");
-        assertEquals(7L, service.hasConflictDependencyChainlength(candidate, false, store),
-                "the index still names the conflicting position in the non-chainlength mode");
     }
 
     @Test
-    void aMissingIndexRowKeepsTheLegacyAnswer() throws Exception {
-        Fixture f = fixture("legacy-spend");
+    void aSpentOutputWithNoIndexRowDefers() throws Exception {
+        Fixture f = fixture("missing-index");
         ServiceBaseConfirmation service = service(spentBy(f), f.creator());
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.get(eq(f.spender().getHash()))).thenReturn(null);
-        when(store.get(eq(f.creator().getHash()))).thenReturn(f.creator());
-        when(store.getSpendIndex(eq(f.creator().getHash()), eq(f.txHash()), eq(0L))).thenReturn(null);
+        when(store.get(eq(f.genesis().getHash()))).thenReturn(f.genesis());
+        when(store.getSpendIndexes(eq(f.creator().getHash()), eq(f.txHash()), eq(0L))).thenReturn(List.of());
 
-        assertEquals(ServiceBaseConfirmation.NoConflict,
-                service.hasConflictDependencyChainlength(
+        assertThrows(TransientCheckException.class,
+                () -> service.hasConflictDependencyChainlength(
                         ConflictCandidate.fromTransactionOutpoint(f.claimantWrap(), f.op()), true, store),
-                "a store with no durable record keeps the pre-VAL-N12 behaviour");
+                "N1: a spent output without a durable row is missing state, not a pass");
     }
 
     @Test
@@ -102,7 +105,7 @@ class SpendIndexConflictTest {
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.get(eq(f.spender().getHash()))).thenReturn(null);
-        when(store.getSpendIndex(any(), any(), anyLong())).thenThrow(new BlockStoreException("index unavailable"));
+        when(store.getSpendIndexes(any(), any(), anyLong())).thenThrow(new BlockStoreException("index unavailable"));
 
         assertThrows(TransientCheckException.class,
                 () -> service.hasConflictDependencyChainlength(

@@ -349,7 +349,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    blockhash BYTEA NOT NULL,\n"
             + "    spenderblockhash BYTEA NOT NULL,\n"
             + "    confirmedchainlength bigint NOT NULL,\n"
-            + "    PRIMARY KEY (hash, outputindex, blockhash)\n"
+            + "    confirmingbeacon BYTEA NOT NULL,\n"
+            + "    PRIMARY KEY (hash, outputindex, blockhash, confirmingbeacon)\n"
             + ")";
 
     private static final String CREATE_SPEND_INDEX_SPENDER_INDEX =
@@ -646,6 +647,10 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add(CREATE_SPEND_INDEX_TABLE);
         sqlStatements.add(CREATE_SPEND_INDEX_SPENDER_INDEX);
         updateTables(sqlStatements);
+        // N7: an existing database predates the per-beacon key column. The old
+        // primary key still exists; the insert uses ON CONFLICT DO NOTHING, and
+        // a null beacon is treated as missing state by the reader.
+        ensureColumn("spend_index", "confirmingbeacon", "bytea");
     }
 
     /** C2: additive burn history table (one row per burning branch). */
