@@ -313,13 +313,15 @@ freeze block is not on this ancestry.
   `FoldFirstActiveSetDbTest` (fold-only validator visible; confirmed slash
   excludes it), `StakeActivationFactDbTest`, `AncestryFoldTest`.
 - **6c — leak:** extract the pure leak function; switch the reader.
-  **Not started; design/perf pass needed.** The delta is `pre - pre*D/(D+delay²)`
-  over an epoch-boundary basis; the block is that `applyInactivityLeak` also
-  owns the basis snapshot, `pending_`/`applied_`/`delta_` recovery, bond
-  swapping and snapshot invalidation. The pure part is extractable, but the
-  reader would then have to replay every leak epoch for a branch it never
-  confirmed (cost + the finality/included-input derivation). This needs its own
-  change with a two-store comparison before the reader may use it.
+  **Part 1 implemented (2026-12-13):** `InactivityLeakMath` holds the shipped
+  formula (`delayCanonical`, `divisor`, `delta`, `deltas`); `applyInactivityLeak`
+  now calls it, so the apply path and the future reader share one implementation.
+  `InactivityLeakMathTest` (4) plus all 61 leak tests are green. The apply path
+  still owns the basis snapshot, `pending_`/`applied_`/`delta_` recovery, bond
+  swapping and snapshot invalidation.
+  **Remaining 6c:** replay the leak for a branch this node never confirmed (cost
+  + the finality/included-input derivation), with a two-store comparison before
+  the reader may use it.
 - **6d — consumers:** election, finality weight, fork-choice weight,
   correlation denominator. **Satisfied by the 6b reader:** they all call
   `getActiveStakeDepositsOnAncestry` (verified in `SlotService.activeStakeDepositsAtAnchor`,

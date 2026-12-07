@@ -3334,8 +3334,7 @@ public class CasperService {
             // Normalize the delay to canonical 32-slot epochs so the quadratic
             // drain keeps its wall-time shape at any epoch length (a hardcoded
             // delay^2 would drain 4× faster per wall-minute at 8-slot epochs).
-            long delayCanonical = delay * slotsPerEpoch / CANONICAL_SLOTS_PER_EPOCH;
-            long div = INACTIVITY_LEAK_DIVISOR + delayCanonical * delayCanonical;
+            long delayCanonical = InactivityLeakMath.delayCanonical(delay, slotsPerEpoch);
             // Iterate the EPOCH-BOUNDARY set (basis), not the current active set:
             // a validator slashed or exited after the boundary must still receive
             // that epoch's leak, applied as a delta to its current row, exactly as
@@ -3370,10 +3369,7 @@ public class CasperService {
                     recoverLeakRow(v, previous, doneKey, boundaryBeacon, store);
                     continue;
                 }
-                BigInteger reduced = pre
-                        .multiply(BigInteger.valueOf(INACTIVITY_LEAK_DIVISOR))
-                        .divide(BigInteger.valueOf(div));
-                BigInteger delta = pre.subtract(reduced);
+                BigInteger delta = InactivityLeakMath.delta(pre, delayCanonical);
                 if (delta.signum() <= 0) {
                     continue; // no reduction — nothing to record
                 }
