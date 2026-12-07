@@ -56,6 +56,16 @@ public final class AncestryChurnReplay {
      * count.
      */
     public static Map<Sha256Hash, Long> stakeActivations(List<Transition> transitions) {
+        return stakeActivations(transitions, 0L);
+    }
+
+    /**
+     * As {@link #stakeActivations(List)}, with {@code seedActiveCount} genesis
+     * seeds included in the active count used for the cap (they activate at 0 and
+     * have no STAKE transition). The cap is a coarse division by 32, so seeds
+     * only matter near a boundary.
+     */
+    public static Map<Sha256Hash, Long> stakeActivations(List<Transition> transitions, long seedActiveCount) {
         Map<Sha256Hash, Long> out = new LinkedHashMap<>();
         if (transitions == null || transitions.isEmpty()) {
             return out;
@@ -71,7 +81,7 @@ public final class AncestryChurnReplay {
             }
             long epoch = Math.max(0L, t.applyEpoch());
             int guard = 0;
-            while (used.getOrDefault(epoch, 0) >= cap(activeAt(epoch, states))
+            while (used.getOrDefault(epoch, 0) >= cap(seedActiveCount + activeAt(epoch, states))
                     && guard++ < 10_000) {
                 epoch++;
             }

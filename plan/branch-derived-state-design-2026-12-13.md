@@ -315,12 +315,13 @@ freeze block is not on this ancestry.
 
   **Churn replay (2026-12-13):** `AncestryChurnReplay` is the reference
   admission schedule (cap `max(1, active/32)`, `(position, hash)` order,
-  next-epoch retry, top-up keeps activation). `ChurnReplayEquivalenceDbTest`
-  drives three same-epoch joins through the real `PosTransitionService` and
-  asserts the replay matches the applied activations (`+5`, `+6`, `+7`) across
-  the deferral chain. The replay is **not wired** into the fold yet; remaining
-  cases are genesis-seed active count, top-ups, exits, and `active >= 32`
-  (cap > 1), then the fact-absent fallback in `stakeDeposits`.
+  next-epoch retry, top-up keeps activation), with the genesis-seed count added
+  to the cap. It is now **wired** into `AncestryFold.stakeDeposits`: the
+  applied `stakeact` fact wins, and the replay fills the fact-absent
+  (never-applied) case. `ChurnReplayEquivalenceDbTest` drives three same-epoch
+  joins through the real `PosTransitionService` and asserts the replay matches
+  the applied activations (`+5`, `+6`, `+7`); `AncestryChurnReplayTest` covers
+  `cap > 1`, top-ups, and exits. Full verify: servercore **779**.
 - **6c — leak:** extract the pure leak function; switch the reader.
   **Part 1 implemented (2026-12-13):** `InactivityLeakMath` holds the shipped
   formula (`delayCanonical`, `divisor`, `delta`, `deltas`); `applyInactivityLeak`

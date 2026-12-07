@@ -198,11 +198,21 @@ public final class AncestryFold {
      */
     public Map<String, net.bigtai.core.StakeRecord> stakeDeposits(BlockStoreInterface store,
             NetworkParameters params) throws BlockStoreException {
-        Map<String, net.bigtai.core.StakeRecord> out = new java.util.LinkedHashMap<>();
+        long slots = params != null ? params.getSlotsPerEpoch() : 0L;
+        Map<Sha256Hash, net.bigtai.core.StakeRecord> byBlock = new java.util.LinkedHashMap<>();
+        java.util.List<AncestryChurnReplay.Transition> transitions = new java.util.ArrayList<>();
         for (Map.Entry<Sha256Hash, Long> e : confirmed.entrySet()) {
             Block block = store.get(e.getKey());
             if (block == null) {
                 throw new TransientCheckException("confirmed block body is missing: " + e.getKey());
+            }
+            if (block.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
+                byte[] pubkey = exitPubkey(block, e.getKey());
+                if (pubkey != null) {
+                    transitions.add(new AncestryChurnReplay.Transition(e.getKey(), pubkey, e.getValue(),
+                            StakeService.evaluationEpoch(block, store, slots), false, -1L));
+                }
+                continue;
             }
             if (block.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
                 continue;
@@ -213,13 +223,23 @@ public final class AncestryFold {
                 // bond output the ledger could place.
                 continue;
             }
-            // Phase 6b: prefer the churn-adjusted activation this node recorded
-            // when it applied the block (a pruned node keeps this fact). A block
-            // this node never applied falls back to the base delay.
-            long appliedActivation = StakeService.stakeActivationOf(block.getHash(), store);
-            if (appliedActivation >= 0) {
-                record.setActivatedEpoch(appliedActivation);
-            }
+            byBlock.put(e.getKey(), record);
+            transitions.add(new AncestryChurnReplay.Transition(e.getKey(), record.getPubkey(), e.getValue(),
+                    StakeService.evaluationEpoch(block, store, slots), true,
+                    record.getActivatedEpoch()));
+        }
+        // Phase 6b: a block this node applied carries the authoritative fact; a
+        // block it never applied falls back to the shared churn replay (with the
+        // genesis seeds counted toward the cap).
+        Map<Sha256Hash, Long> replay = AncestryChurnReplay.stakeActivations(transitions,
+                net.bigtai.store.GenesisValidatorSeeds.configured().size());
+        Map<String, net.bigtai.core.StakeRecord> out = new java.util.LinkedHashMap<>();
+        for (Map.Entry<Sha256Hash, net.bigtai.core.StakeRecord> e : byBlock.entrySet()) {
+            net.bigtai.core.StakeRecord record = e.getValue();
+            long applied = StakeService.stakeActivationOf(e.getKey(), store);
+            long activation = applied >= 0 ? applied
+                    : replay.getOrDefault(e.getKey(), record.getActivatedEpoch());
+            record.setActivatedEpoch(activation);
             String key = net.bigtai.core.Utils.HEX.encode(record.getPubkey());
             net.bigtai.core.StakeRecord existing = out.get(key);
             if (existing == null) {
