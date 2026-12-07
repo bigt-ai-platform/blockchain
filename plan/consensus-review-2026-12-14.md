@@ -59,3 +59,16 @@ No files were edited during the review.
 2. **N3 generation grouping** and **N26 wiring** (the replay helper exists).
 3. Re-enable the fold reader and run the two-store equivalence plus the
    5-node mesh drill — the release gate.
+
+## 5-node mesh results (2026-12-07, image `layer0-server:review-2026-12-14`)
+
+- `helper/fulltest/run-tests.sh` — 5-node L0 network + layer0 integration
+  suite: **All tests passed** (exit 0).
+- `helper/fulltest/fault-drill-5.sh` — stop 2 of 5 validators: the 3 live
+  nodes advance (cl 202 -> 203), finality does not move during the outage,
+  after rejoin finality resumes (epoch 4 -> 5) and **all 5 nodes agree on the
+  same finalized hash** (`efe68c7778eb92de...`). **5-node fault drill passed.**
+
+This mesh run is on the ledger-only reader (the fold is still off), so it
+covers Phase 5, N1/N7, N9, N21 and the rest of this batch. The fold re-enable
+still needs its own mesh run after N13/N14/N15 and the 6c wiring.
