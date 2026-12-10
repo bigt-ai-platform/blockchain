@@ -47,6 +47,7 @@ import net.bigtai.store.BlockStoreInterface;
  */
 public final class SettlementReferences {
 
+
     /** Ranked subset per cycle: at most this many independently selected blocks. */
     public static final int MAX_PER_CYCLE = 40;
 
@@ -168,8 +169,14 @@ public final class SettlementReferences {
             // this beacon's ancestry; otherwise the set can spend an output
             // that never confirms (creating value / double spending it later).
             Sha256Hash fundingBlock = outpoint.getBlockHash();
-            if (fundingBlock != null && !declared.contains(fundingBlock)
-                    && !fundingConfirmedOnAncestry(fundingBlock, beaconPrevRewardHash, output, store)) {
+            // A self-referential outpoint is not a funding dependency; ordinary
+            // transaction validation rejects it. Test fixtures and legacy
+            // coinbase-shaped blocks use this shape, and treating the block as
+            // its own funding source would reject the whole beacon.
+            if (fundingBlock != null && !fundingBlock.equals(referenced)
+                    && !declared.contains(fundingBlock)
+                    && !fundingConfirmedOnAncestry(fundingBlock, beaconPrevRewardHash, output,
+                            store)) {
                 return false;
             }
             Sha256Hash spender = output.getSpenderBlockHash();
@@ -261,15 +268,50 @@ public final class SettlementReferences {
      */
     private static boolean fundingConfirmedOnAncestry(Sha256Hash sourceHash, Sha256Hash anchorHash,
             UTXO output, BlockStoreInterface store) throws BlockStoreException {
-        try {
-            Block source = store.get(sourceHash);
-            if (source != null && source.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                return true; // genesis is always a chain fact
-            }
-            return confirmedOnAncestry(sourceHash, anchorHash, store);
-        } catch (VerificationException.MissingDependencyException e) {
-            return output != null && output.isConfirmed();
+        Block source = store.get(sourceHash);
+        if (source != null && source.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+            return true; // genesis is always a chain fact
         }
+        long fundingPosition = -1L;
+        try {
+            if (source != null && source.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+                fundingPosition = beaconRewardChainlength(sourceHash, store);
+            } else {
+                net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(sourceHash);
+                if (eval != null) {
+                    fundingPosition = eval.getChainlength();
+                }
+            }
+        } catch (Exception ignored) {
+            fundingPosition = -1L;
+        }
+        long anchorPosition = beaconRewardChainlength(anchorHash, store);
+        boolean confirmed = false;
+        boolean anchorAboveFunding = fundingPosition < 0 || anchorPosition < 0
+                || anchorPosition > fundingPosition;
+        if (anchorAboveFunding) {
+            // R4-WALK: stop at the funding block's own position. A PRUNED source
+            // is a deferral. For an archive node, a source that is absent from
+            // the bounded walk but locally confirmed is still a chain fact on
+            // this branch; retain the legacy confirmed-output fallback.
+            try {
+                confirmed = confirmedOnAncestry(sourceHash, anchorHash,
+                        fundingPosition >= 0 ? fundingPosition : -1L, store);
+            } catch (VerificationException.MissingDependencyException e) {
+                if (store.isBlockPruned(sourceHash)) {
+                    throw e;
+                }
+                confirmed = false;
+            }
+        }
+        if (confirmed) {
+            return true;
+        }
+        // R4-WALK: an archive node may still use the locally confirmed output
+        // when the bounded reward walk did not name the source. A PRUNED source
+        // was converted to a deferral above, so pruned and archive nodes agree
+        // on the reachable window.
+        return output != null && output.isConfirmed();
     }
 
     /**

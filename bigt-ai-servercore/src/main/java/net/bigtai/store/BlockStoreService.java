@@ -2705,8 +2705,19 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				boolean materialLead = candCl >= 0 && headCl >= 0
 						&& (candCl - headCl) >= net.bigtai.server.service.GhostService
 								.forkOrderLengthLead();
+				// B2 (2026-12-16 review): use the candidate's REWARD PARENT, the
+				// same anchor the connect path uses. A not-yet-connected tip's
+				// own hash is not the chain the veto should test.
+				Sha256Hash justifiedAnchor = candidate;
+				Block vetoCandidateBlock = store.get(candidate);
+				if (vetoCandidateBlock != null) {
+					net.bigtai.core.RewardInfo cri = serviceVerifyReward.getRewardInfo(vetoCandidateBlock);
+					if (cri != null && cri.getPrevRewardHash() != null) {
+						justifiedAnchor = cri.getPrevRewardHash();
+					}
+				}
 				if (justifiedKnown && !materialLead && !adoptedViaShouldAdoptBranch
-						&& !casper.descendsFrom(candidate, justified.getBlockHash(), store)) {
+						&& !casper.descendsFrom(justifiedAnchor, justified.getBlockHash(), store)) {
 					log.debug("reconcile refuse {}: does not descend from justified epoch {}",
 							candidate, justified.getEpoch());
 					continue;
@@ -3098,10 +3109,13 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				return false;
 			}
 			return true;
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			// FC-N6 (2026-12-16 review): a transient read failure must propagate
+			// so the caller retries. Returning false silently dropped the branch.
+			throw e;
 		} catch (Exception e) {
-			// FC-N6 (2026-12-15 review, user-approved): a longest-chain fallback
-			// is a PoW rule and can itself NPE/archive the wrong branch. If GHOST
-			// cannot decide, do not reorg; the retry path will ask again.
+			// A longest-chain fallback is a PoW rule and can itself NPE/archive
+			// the wrong branch. If GHOST cannot decide, do not reorg.
 			log.warn("ghost fork choice failed; refusing the reorg instead of falling back to longest chain: {}",
 					e.getMessage());
 			return false;

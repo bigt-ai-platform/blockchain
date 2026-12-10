@@ -99,6 +99,9 @@ public class SyncBlockService {
 	protected PeerManager peerManager;
 	private static final Logger log = LoggerFactory.getLogger(SyncBlockService.class);
 	private static final String LOCKID = "sync";
+	/** FC-N17: an absurd advertised chainlength must not drive an unbounded pull. */
+	static final long MAX_SYNC_CHAINLENGTH = Long.getLong("sync.maxChainlength", 20_000_000L);
+	static final long MAX_SYNC_RANGE = Long.getLong("sync.maxRange", 2_000_000L);
 
 	// Chain-identity probe cache: peer URL -> {lastCheckMillis, sharesOurGenesis 0/1}.
 	// A peer on a DIFFERENT chain (own genesis) must never be reward-synced: it
@@ -1915,6 +1918,14 @@ public class SyncBlockService {
 
 		long remoteLength = aMaxConfirmedReward.aTXReward.getChainLength();
 		long myLength = my.getChainLength();
+		if (remoteLength < 0 || remoteLength > MAX_SYNC_CHAINLENGTH) {
+			log.warn("Refusing sync from {}: advertised chainlength {} is outside [0, {}]",
+					aMaxConfirmedReward.server, remoteLength, MAX_SYNC_CHAINLENGTH);
+			return;
+		}
+		if (myLength < 0) {
+			return;
+		}
 		// Longer chain, or an equal-length competing fork with a different head.
 		// Equal-length forks must also be fetched: once the remote extends its
 		// fork the parent blocks are already local, so a reorg to the longest
@@ -1936,6 +1947,11 @@ public class SyncBlockService {
 
 			long first = Math.min(myLength, remoteLength);
 			long last = Math.max(myLength, remoteLength);
+			if (last - first > MAX_SYNC_RANGE) {
+				log.warn("Capping sync range from {}: {}..{} exceeds {}; continuing next pass",
+						aMaxConfirmedReward.server, first, last, MAX_SYNC_RANGE);
+				last = first + MAX_SYNC_RANGE;
+			}
 			int step = serverConfiguration.getSyncblocks();
 			String server = aMaxConfirmedReward.server;
 			// Pipeline: the next page is fetched and its beacon crypto prewarmed

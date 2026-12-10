@@ -91,6 +91,8 @@ class SettlementReferencesTest {
                 new BlockWrap(declared, BlockEvaluation.buildInitial(declared), params));
         when(store.getTransactionOutput(sourceBlock, sourceTx, 0)).thenReturn(funding);
         when(store.get(any())).thenReturn(null);
+        when(store.get(sourceBlock)).thenReturn(Block.setBlock7(params, Sha256Hash.ZERO_HASH,
+                Sha256Hash.ZERO_HASH, BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0));
         when(store.get(genesis.getHash())).thenReturn(genesis);
 
         assertFalse(SettlementReferences.validateDeclared(Set.of(declared.getHash()),

@@ -4241,12 +4241,10 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 						anchorChainlength, this)) {
 					continue; // burned on this anchor's branch: no longer weight
 				}
-				// R-5 (2026-12-15 review): a withdrawn bond output is spent. It
-				// must never contribute weight again, even if the aggregate row
-				// or a re-picked stake identity still lists it.
-				net.bigtai.core.UTXO bondedOutput = getTransactionOutput(bond.getBlockHash(),
-						bond.getTxHash(), bond.getOutputIndex());
-				if (bondedOutput != null && bondedOutput.isSpent()) {
+				// R5-REG (2026-12-16 review): never decide weight from this
+				// node's local spent flag. Only a real spender confirmed on the
+				// anchor's ancestry removes the bond.
+				if (net.bigtai.server.service.StakeService.bondSpentOnAncestry(bond, anchorHash, this)) {
 					continue;
 				}
 				if (net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), anchorHash,
@@ -4269,7 +4267,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		}
 		// No confirmed bond row: derive the bonded value from the STAKE block's
 		// own output(s), which every node storing the branch can read.
-		BigInteger fromBlock = bondedOutputAmount(record);
+		BigInteger fromBlock = bondedOutputAmount(record, anchorHash);
 		return fromBlock != null ? fromBlock : BigInteger.ZERO;
 	}
 
@@ -4279,7 +4277,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * when the block or transaction is not available (the caller must not fall
 	 * back to the local aggregate).
 	 */
-	private BigInteger bondedOutputAmount(StakeRecord record) throws BlockStoreException {
+	private BigInteger bondedOutputAmount(StakeRecord record, Sha256Hash anchorHash)
+			throws BlockStoreException {
 		if (record == null || record.getBlockHash() == null) {
 			return null;
 		}
@@ -4306,10 +4305,10 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			if (value == null || value.signum() <= 0) {
 				return null;
 			}
-			// R-5: the branch block still shows the output, but a withdrawal
-			// already spent it. It is no longer bond weight.
-			net.bigtai.core.UTXO spent = getTransactionOutput(block.getHash(), tx.getHash(), 0);
-			if (spent != null && spent.isSpent()) {
+			// R5-REG: only a spender confirmed on the anchor's ancestry removes
+			// the weight; a sibling-branch spend does not.
+			if (net.bigtai.server.service.StakeService.bondSpentOnAncestry(block.getHash(), tx.getHash(), 0,
+					anchorHash, this)) {
 				return null;
 			}
 			return value;

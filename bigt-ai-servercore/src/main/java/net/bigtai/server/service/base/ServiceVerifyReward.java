@@ -708,6 +708,13 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		}
 		allApprovedNewBlocks.add(beaconWrap);
 
+		// R4-VETO (2026-12-16 review): funding closure must be judged on the
+		// ACCEPTED set, not the beacon's listed set. A listed block dropped by
+		// the signature/authorization gate above will never confirm, so it must
+		// not fund an output.
+		Set<Sha256Hash> acceptedReferences = allApprovedNewBlocks.stream().map(BlockWrap::getBlockHash)
+				.filter(h -> !h.equals(newChainlengthBlock.getHash())).collect(Collectors.toSet());
+
 		// If anything is already spent, remove those blocks and continue
 		// with the rest.  This handles the case where reward blocks are
 		// created faster than UpdateChain processes them — the second reward
@@ -721,7 +728,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// conflict this ancestry proves, and it raises a dependency for missing
 		// state (never "drop a reference").
 		t = System.currentTimeMillis();
-		if (!SettlementReferences.validateDeclared(currRewardInfo.getBlocks(),
+		if (!SettlementReferences.validateDeclared(acceptedReferences,
 				currRewardInfo.getPrevRewardHash(), newChainlengthBlock.getHash(), store)) {
 			solidityState = SolidityState.getFailState();
 			throw new VerificationException(
@@ -739,11 +746,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		}
 
 		// Derive the settlement decision ONCE, before solidification can
-		// materialise virtual payout outputs. The conflict check above may have
-		// removed a reference; virtual generation and confirmation must both
-		// see the final accepted set, not two independent selections.
-		Set<Sha256Hash> acceptedReferences = allApprovedNewBlocks.stream().map(BlockWrap::getBlockHash)
-				.filter(h -> !h.equals(newChainlengthBlock.getHash())).collect(Collectors.toSet());
+		// materialise virtual payout outputs. The acceptedReferences computed
+		// above is that single set.
 		// F1 (2026-12-04 review): the beacon pays fees for every block it NAMES,
 		// but the conflict gate above can drop a reference. The fee for a dropped
 		// block was still minted with nothing behind it. Re-check the payout
@@ -1569,16 +1573,11 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		oldBlocks.sort(Comparator
 				.comparingLong((Block w) -> w.getHeight()).reversed()
 				.thenComparing(w -> w.getHash().toString()));
-		// VAL-N13: a block the WINNING branch still confirms must not be
-		// unconfirmed just because it sits in the losing beacon's chainlength
-		// interval. Collect the winner's reference set before the unwind.
-		java.util.Set<Sha256Hash> winningReferences = new HashSet<>();
-		for (Block winning : newBlocks) {
-			RewardInfo info = getRewardInfo(winning);
-			if (info != null && info.getBlocks() != null) {
-				winningReferences.addAll(info.getBlocks());
-			}
-		}
+		// REORG-KEPT (2026-12-16 review): unconfirm the WHOLE losing interval,
+		// including blocks the winning branch happens to reference. Keeping them
+		// confirmed at the losing branch's chainlength made the reconnect's
+		// stablecoin/policy reads see a stale position; the reconnect below
+		// confirms them again at the winning position.
 		fireReconnectHook("unwind-start");
 		for (Block oldBlock : oldBlocks) {
 			// Sanity check:
@@ -1587,15 +1586,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				long chainlength = getRewardInfo(oldBlock).getChainlength();
 				List<Sha256Hash> blocksInChainlengthInterval = getBlocksInChainlengthInterval(chainlength,
 						chainlength, store);
-				List<Sha256Hash> toUnconfirm = new ArrayList<>();
-				for (Sha256Hash candidate : blocksInChainlengthInterval) {
-					if (!candidate.equals(oldBlock.getHash()) && winningReferences.contains(candidate)) {
-						// Another confirmed beacon on the winning chain still
-						// references it: keep it confirmed.
-						continue;
-					}
-					toUnconfirm.add(candidate);
-				}
+				List<Sha256Hash> toUnconfirm = new ArrayList<>(blocksInChainlengthInterval);
 				// all conflicts to this chainlength will reset to initial
 				store.resetChainlengthSolid(chainlength);
 				// Unconfirm anything in chainlength that is not still confirmed

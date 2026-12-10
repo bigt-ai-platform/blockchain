@@ -32,6 +32,8 @@ public class SlashingService {
     private static final int MAX_VOTE_HISTORY = 4096;
 
     private final ConcurrentHashMap<String, List<AttestationData>> voteHistory = new ConcurrentHashMap<>();
+    /** SLS-N1: one pos_state row per vote; append is O(1). */
+    private static final String VOTE_PREFIX = "attv_";
 
     /**
      * C-4 (2026-12-04 review): evidence pairs already accepted by the HTTP
@@ -87,14 +89,33 @@ public class SlashingService {
             try {
                 Map<String, byte[]> saved = store.getPosStateByService("slash");
                 for (Map.Entry<String, byte[]> e : saved.entrySet()) {
-                    if (!e.getKey().startsWith("att_")) {
-                        continue;
-                    }
-                    String pubkeyHex = e.getKey().substring(4);
-                    List<AttestationData> list = parseHistory(
-                            new String(e.getValue(), java.nio.charset.StandardCharsets.UTF_8));
-                    if (!list.isEmpty()) {
-                        voteHistory.put(pubkeyHex, list);
+                    if (e.getKey().startsWith("att_")) {
+                        String pubkeyHex = e.getKey().substring(4);
+                        List<AttestationData> list = parseHistory(
+                                new String(e.getValue(), java.nio.charset.StandardCharsets.UTF_8));
+                        if (!list.isEmpty()) {
+                            voteHistory.put(pubkeyHex, list);
+                        }
+                    } else if (e.getKey().startsWith(VOTE_PREFIX)) {
+                        // SLS-N1: append-only per-vote rows.
+                        AttestationData att = parsePersisted(
+                                new String(e.getValue(), java.nio.charset.StandardCharsets.UTF_8));
+                        if (att == null || att.getValidatorPubkey() == null) {
+                            continue;
+                        }
+                        String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
+                        List<AttestationData> list = voteHistory.computeIfAbsent(pubkeyHex,
+                                k -> new ArrayList<>());
+                        boolean duplicate = false;
+                        for (AttestationData known : list) {
+                            if (sameVote(known, att)) {
+                                duplicate = true;
+                                break;
+                            }
+                        }
+                        if (!duplicate) {
+                            list.add(att);
+                        }
                     }
                 }
             } finally {
@@ -170,27 +191,38 @@ public class SlashingService {
         return sb.toString();
     }
 
-    /** Persists the validator's FULL vote history under a single key per pubkey. */
-    private void persistAttestation(List<AttestationData> history) {
+    /** SLS-N1: append ONE vote, O(1) in the validator's history size. */
+    private void persistAttestation(AttestationData att) {
         try {
             BlockStoreInterface store = storeService.getStore();
             try {
-                StringBuilder sb = new StringBuilder();
-                for (AttestationData att : history) {
-                    if (sb.length() > 0) {
-                        sb.append(';');
-                    }
-                    sb.append(serialize(att));
-                }
-                String pubkeyHex = history.isEmpty() ? "" : Utils.HEX.encode(history.get(0).getValidatorPubkey());
-                store.savePosState("slash", "att_" + pubkeyHex,
-                        sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                store.savePosState("slash", voteKey(att),
+                        serialize(att).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             } finally {
                 store.close();
             }
         } catch (Exception e) {
-            log.debug("Failed to persist slashing state", e);
+            log.debug("Failed to persist slashing vote", e);
         }
+    }
+
+    private void deleteAttestation(AttestationData att) {
+        try {
+            BlockStoreInterface store = storeService.getStore();
+            try {
+                store.deletePosState("slash", voteKey(att));
+            } finally {
+                store.close();
+            }
+        } catch (Exception e) {
+            log.debug("Failed to delete pruned slashing vote", e);
+        }
+    }
+
+    private static String voteKey(AttestationData att) {
+        String pubkey = att.getValidatorPubkey() == null ? "" : Utils.HEX.encode(att.getValidatorPubkey());
+        String target = att.getTargetCheckpoint() == null ? "" : att.getTargetCheckpoint().toString();
+        return VOTE_PREFIX + pubkey + "_" + att.getSlot() + "_" + att.getTargetEpoch() + "_" + target;
     }
 
     /**
@@ -222,13 +254,23 @@ public class SlashingService {
             // confirmed chainlength, so the conflicting pair was lost before it
             // could be detected. -1 marks "no target" and is never pruned.
             long cut = newestTargetEpoch - SLASHING_LOOKBACK_EPOCHS;
-            history.removeIf(v -> v.getTargetEpoch() >= 0 && v.getTargetEpoch() < cut);
+            List<AttestationData> pruned = new ArrayList<>();
+            for (java.util.Iterator<AttestationData> it = history.iterator(); it.hasNext();) {
+                AttestationData v = it.next();
+                if (v.getTargetEpoch() >= 0 && v.getTargetEpoch() < cut) {
+                    pruned.add(v);
+                    it.remove();
+                }
+            }
             history.add(att);
             while (history.size() > MAX_VOTE_HISTORY) {
-                history.remove(0);
+                pruned.add(history.remove(0));
+            }
+            persistAttestation(att);
+            for (AttestationData old : pruned) {
+                deleteAttestation(old);
             }
         }
-        persistAttestation(history);
     }
 
     private boolean sameVote(AttestationData a, AttestationData b) {

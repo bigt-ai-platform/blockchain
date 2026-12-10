@@ -2381,6 +2381,7 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 				long chainlength = chainlengths.get(i);
 				Sha256Hash beacon = confirmingBeacons != null && i < confirmingBeacons.size()
 						? confirmingBeacons.get(i) : null;
+				Sha256Hash beaconForUpdate = beacon;
 				byte[] beaconBytes = beacon != null ? beacon.getBytes() : null;
 				// VAL-N13/N9: keep the earliest position only when this is the
 				// same confirming branch (or the caller supplied no beacon); a
@@ -2409,17 +2410,27 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 					if (existingConfirmed && existingChainlength >= 0 && existingBeacon != null
 							&& !existingBeacon.equals(beacon)
 							&& rewardAncestryContains(beacon, existingBeacon)) {
-						effectiveChainlength = Math.min(existingChainlength, chainlength);
+						// R9-BEACON (2026-12-16 review): when the earlier
+						// position wins, keep the ORIGINAL confirming beacon too.
+						// Overwriting it let a later beacon's unwind unconfirm the
+						// block on this node only.
+						if (existingChainlength <= chainlength) {
+							effectiveChainlength = existingChainlength;
+							beaconForUpdate = null;
+						} else {
+							effectiveChainlength = chainlength;
+						}
 					}
 				}
-				s.setBytes(1, beaconBytes);
-				s.setBytes(2, beaconBytes);
+				byte[] updateBeaconBytes = beaconForUpdate != null ? beaconForUpdate.getBytes() : null;
+				s.setBytes(1, updateBeaconBytes);
+				s.setBytes(2, updateBeaconBytes);
 				s.setLong(3, effectiveChainlength);
 				s.setLong(4, effectiveChainlength);
-				s.setBytes(5, beaconBytes);
-				s.setBytes(6, beaconBytes);
+				s.setBytes(5, updateBeaconBytes);
+				s.setBytes(6, updateBeaconBytes);
 				s.setLong(7, now);
-				s.setBytes(8, beaconBytes);
+				s.setBytes(8, updateBeaconBytes);
 				s.setBytes(9, blockHashes.get(i).getBytes());
 				s.addBatch();
 			}

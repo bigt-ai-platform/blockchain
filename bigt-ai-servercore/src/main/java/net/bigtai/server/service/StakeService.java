@@ -1241,6 +1241,12 @@ public class StakeService {
         if (bond == null) {
             return false;
         }
+        if (Sha256Hash.ZERO_HASH.equals(bond.getBurnedBy())) {
+            // STK-N30: a withdrawal is a final, global burn. It is visible at or
+            // after its release position on every branch; a slash never owns it.
+            return bond.getBurnedAt() >= 0
+                    && (anchorChainlength < 0 || bond.getBurnedAt() <= anchorChainlength);
+        }
         if (anchorHash == null) {
             return bond.getBurnedAt() >= 0 && anchorChainlength >= 0
                     && bond.getBurnedAt() <= anchorChainlength;
@@ -1276,6 +1282,38 @@ public class StakeService {
         // only chain fact available, so keep the old fallback for that row only.
         return bond.getBurnedBy() == null && bond.getBurnedAt() >= 0
                 && anchorChainlength >= 0 && bond.getBurnedAt() <= anchorChainlength;
+    }
+
+    /**
+     * R5-REG (2026-12-16 review): true only when the bond's output was spent by
+     * a REAL spender on {@code anchorHash}'s ancestry. A spend on a sibling
+     * branch (or this node's local spent flag alone) must not remove weight
+     * here.
+     */
+    public static boolean bondSpentOnAncestry(net.bigtai.core.StakeBond bond, Sha256Hash anchorHash,
+            BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
+        if (bond == null) {
+            return false;
+        }
+        return bondSpentOnAncestry(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex(), anchorHash,
+                store);
+    }
+
+    public static boolean bondSpentOnAncestry(Sha256Hash blockHash, Sha256Hash txHash, long index,
+            Sha256Hash anchorHash, BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
+        if (blockHash == null || txHash == null || anchorHash == null || store == null) {
+            return false;
+        }
+        net.bigtai.core.UTXO out = store.getTransactionOutput(blockHash, txHash, index);
+        if (out == null || !out.isSpent()) {
+            return false;
+        }
+        Sha256Hash spender = out.getSpenderBlockHash();
+        if (spender == null || Sha256Hash.ZERO_HASH.equals(spender)) {
+            return false; // the burn check handles global/confirmation markers
+        }
+        return net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(spender,
+                anchorHash, store);
     }
 
     /** H4: the confirmed reward chainlength of a block, or -1 when unavailable. */
@@ -1371,7 +1409,7 @@ public class StakeService {
      * legacy row written before the burn table existed) falls back to the
      * single {@code burned_by} column.
      */
-    private static boolean burnOwnedByContainer(net.bigtai.core.StakeBond bond, Sha256Hash container,
+    static boolean burnOwnedByContainer(net.bigtai.core.StakeBond bond, Sha256Hash container,
             BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
         if (bond == null || container == null) {
             return false;
@@ -1381,7 +1419,10 @@ public class StakeService {
         if (rows != null && !rows.isEmpty()) {
             return rows.contains(container);
         }
-        return bond.getBurnedBy() == null || container.equals(bond.getBurnedBy());
+        // STK-N30 (2026-12-16 review): a bond with NO recorded burner is never
+        // owned by a slash. Withdrawals record ZERO_HASH as a global final burn;
+        // a legacy null burner cannot be attributed to any container.
+        return bond.getBurnedBy() != null && container.equals(bond.getBurnedBy());
     }
 
     /**
@@ -2985,6 +3026,20 @@ public class StakeService {
      * slashing container's parent. A container can be proposed long after the
      * equivocation; using its position let old evidence seize a new generation.
      */
+    /** STK-N31: the evidence beacon's own reward-chain position, or -1. */
+    private static long evidenceChainlength(Block beacon) {
+        if (beacon == null || beacon.getTransactions() == null || beacon.getTransactions().isEmpty()) {
+            return -1L;
+        }
+        try {
+            net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                    .parseChecked(beacon.getTransactions().get(0).getData());
+            return ri == null ? -1L : ri.getChainlength();
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
     private static boolean offencePredatesGeneration(Block slash, StakeRecord stake, long offencePosition,
             BlockStoreInterface store) throws Exception {
         if (slash == null || stake == null || stake.getBlockHash() == null) {
@@ -3167,7 +3222,10 @@ public class StakeService {
                 return; // forged / unauthenticated proposal proof — ignore
             }
             StakeRecord stake = store.getStakeDeposit(proposer);
-            long offencePosition = Math.min(sd1.getSlot(), sd2.getSlot());
+            // STK-N31 (2026-12-16 review): a proposal slot is wall-clock, while
+            // the deposit position is a chain position. Use the evidence
+            // beacons' own reward chainlength.
+            long offencePosition = Math.min(evidenceChainlength(b1), evidenceChainlength(b2));
             if (offencePredatesGeneration(block, stake, offencePosition, store)) {
                 return; // N6(a): old evidence cannot seize a new generation
             }
@@ -3994,6 +4052,13 @@ public class StakeService {
                             seized = seized.add(bond.getAmount());
                         }
                         continue; // another branch's burn, or already applied by us
+                    }
+                    // STK-N30: only the CURRENT generation's bonds may be
+                    // seized. A bond that predates the aggregate's activation is
+                    // an older deposit/generation.
+                    if (stake.getActivatedEpoch() >= 0 && bond.getActivatedEpoch() >= 0
+                            && bond.getActivatedEpoch() < stake.getActivatedEpoch()) {
+                        continue;
                     }
                     // C2 (2026-12-09 review): a bond that a REAL spend already
                     // consumed is no longer seizable. The old code counted it
@@ -4956,8 +5021,11 @@ public class StakeService {
             List<net.bigtai.core.StakeBond> liveBonds = store.getStakeBonds(stake.getPubkey());
             if (liveBonds != null) {
                 for (net.bigtai.core.StakeBond bond : liveBonds) {
+                    // STK-N30: record the withdrawal's global, final burn identity.
+                    // ZERO_HASH means "final, no branch" and is never owned by a
+                    // later slash.
                     store.markStakeBondBurned(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex(),
-                            releaseAt, null);
+                            releaseAt, Sha256Hash.ZERO_HASH);
                 }
             }
             released++;

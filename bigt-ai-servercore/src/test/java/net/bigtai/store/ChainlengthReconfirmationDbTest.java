@@ -146,6 +146,8 @@ public class ChainlengthReconfirmationDbTest {
                 assertTrue(rs.next());
                 assertEquals(10L, rs.getLong("chainlength"),
                         "a later same-branch beacon must keep the earliest position");
+                assertEquals(beacon10, Sha256Hash.wrap(rs.getBytes("confirmingbeacon")),
+                        "R9-BEACON: keeping the earliest position must keep its beacon");
             }
         }
 

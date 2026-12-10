@@ -47,15 +47,19 @@ class ConflictingReferenceBranchScopeTest {
         Block referenced = referencingBlock("referenced", outpoint);
         Block spender = referencingBlock("other-branch-spender", outpoint);
         Block genesis = UtilGeneseBlock.createGenesis(params);
-        Block anchor = beacon("anchor", genesis.getHash(), 10L, new HashSet<>());
+        Block anchor = beacon("anchor", genesis.getHash(), 10L, Set.of(sourceBlock));
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         UTXO spent = spentBy(spender);
         when(store.getBlockWrap(referenced.getHash())).thenReturn(wrap(referenced));
         when(store.getTransactionOutput(eq(sourceBlock), eq(sourceTx), eq(0L))).thenReturn(spent);
         when(store.get(spender.getHash())).thenReturn(spender);
+        when(store.get(sourceBlock)).thenReturn(sourceBlock());
+        when(store.getBlockWrap(sourceBlock)).thenReturn(wrap(sourceBlock()));
         when(store.get(anchor.getHash())).thenReturn(anchor);
         when(store.get(genesis.getHash())).thenReturn(genesis);
+        when(store.get(sourceBlock)).thenReturn(sourceBlock());
+        when(store.getBlockWrap(sourceBlock)).thenReturn(wrap(sourceBlock()));
         // N1: the durable index names the sibling branch (the spender itself is
         // its confirming beacon), so the spend is visible but NOT on this anchor.
         when(store.getSpendIndexes(eq(sourceBlock), eq(sourceTx), eq(0L)))
@@ -83,6 +87,8 @@ class ConflictingReferenceBranchScopeTest {
         when(store.getTransactionOutput(eq(sourceBlock), eq(sourceTx), eq(0L))).thenReturn(unspent);
         when(store.get(anchor.getHash())).thenReturn(anchor);
         when(store.get(genesis.getHash())).thenReturn(genesis);
+        when(store.get(sourceBlock)).thenReturn(sourceBlock());
+        when(store.getBlockWrap(sourceBlock)).thenReturn(wrap(sourceBlock()));
 
         assertFalse(SettlementReferences.validateDeclared(Set.of(referenced.getHash()),
                 anchor.getHash(), null, store),
@@ -103,6 +109,8 @@ class ConflictingReferenceBranchScopeTest {
         when(store.getTransactionOutput(eq(sourceBlock), eq(sourceTx), eq(0L))).thenReturn(spent);
         when(store.get(anchor.getHash())).thenReturn(anchor);
         when(store.get(genesis.getHash())).thenReturn(genesis);
+        when(store.get(sourceBlock)).thenReturn(sourceBlock());
+        when(store.getBlockWrap(sourceBlock)).thenReturn(wrap(sourceBlock()));
 
         assertFalse(SettlementReferences.validateDeclared(Set.of(referenced.getHash()),
                 anchor.getHash(), null, store));
@@ -132,6 +140,8 @@ class ConflictingReferenceBranchScopeTest {
         when(store.getTransactionOutput(eq(sourceBlock), eq(sourceTx), eq(0L))).thenReturn(burned);
         when(store.get(anchor.getHash())).thenReturn(anchor);
         when(store.get(genesis.getHash())).thenReturn(genesis);
+        when(store.get(sourceBlock)).thenReturn(sourceBlock());
+        when(store.getBlockWrap(sourceBlock)).thenReturn(wrap(sourceBlock()));
         net.bigtai.core.StakeBond bond = new net.bigtai.core.StakeBond(sourceBlock, sourceTx, 0,
                 new byte[] { 1 }, java.math.BigInteger.TEN, 0);
         bond.setBurnedAt(1L);
@@ -153,6 +163,8 @@ class ConflictingReferenceBranchScopeTest {
         when(store.getTransactionOutput(any(), any(), eq(0L))).thenReturn(null);
         when(store.get(anchor.getHash())).thenReturn(anchor);
         when(store.get(genesis.getHash())).thenReturn(genesis);
+        when(store.get(sourceBlock)).thenReturn(sourceBlock());
+        when(store.getBlockWrap(sourceBlock)).thenReturn(wrap(sourceBlock()));
         assertThrows(VerificationException.MissingDependencyException.class,
                 () -> SettlementReferences.validateDeclared(Set.of(referenced.getHash()),
                         anchor.getHash(), null, store));
@@ -165,6 +177,12 @@ class ConflictingReferenceBranchScopeTest {
         assertThrows(BlockStoreException.class,
                 () -> SettlementReferences.validateDeclared(Set.of(referenced.getHash()),
                         anchor.getHash(), null, failing));
+    }
+
+    /** A non-beacon placeholder for a stored funding block. */
+    private Block sourceBlock() {
+        return Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
     }
 
     private Block referencingBlock(String seed, TransactionOutPoint spent) throws Exception {

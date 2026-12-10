@@ -525,9 +525,15 @@ public class CasperService {
                         "Weak-subjectivity checkpoint at epoch " + epoch + " conflicts with the stored chain");
             }
             if (!existing.justified || !existing.finalized) {
+                boolean wasJustified = existing.justified;
+                boolean wasFinalized = existing.finalized;
                 existing.justified = true;
                 existing.finalized = true;
-                persistCheckpoint(existing, store);
+                if (!persistCheckpoint(existing, store)) {
+                    // FIN-N9: roll the in-memory flags back with the failed write.
+                    existing.justified = wasJustified;
+                    existing.finalized = wasFinalized;
+                }
             }
             return;
         }
@@ -535,7 +541,11 @@ public class CasperService {
         ws.justified = true;
         ws.finalized = true;
         checkpoints.put(epoch, ws);
-        persistCheckpoint(ws, store);
+        if (!persistCheckpoint(ws, store)) {
+            checkpoints.remove(epoch, ws);
+            log.warn("Weak-subjectivity anchor was not persisted; refusing to keep it in memory");
+            return;
+        }
         log.info("Weak-subjectivity anchor pinned: epoch={}, block={}", epoch, hash);
     }
 
@@ -1317,7 +1327,19 @@ public class CasperService {
             ownChainEpoch = -1L;
         }
         if (!localEvidence && ownChainEpoch >= 0 && epoch <= ownChainEpoch - ATTESTATION_LOOKBACK_EPOCHS) {
-            localEvidence = true;
+            // FIN-N12 (2026-12-16 review): a deep anchor is not local evidence
+            // just because it is old. Require the chain's own finality proof.
+            try {
+                TXReward tip = store.getMaxConfirmedReward();
+                Block tipBlock = tip != null ? store.get(tip.getBlockHash()) : null;
+                if (tipBlock != null) {
+                    AncestryFinality proof = finalityOnAncestry(tipBlock, store,
+                            networkParameters.getSlotsPerEpoch(), epoch);
+                    localEvidence = proof != null && proof.highestFinalizedEpoch >= epoch;
+                }
+            } catch (Exception e) {
+                localEvidence = false;
+            }
         }
         if (!localEvidence) {
             try {
@@ -1354,7 +1376,12 @@ public class CasperService {
         }
         boundary.justified = true;
         boundary.finalized = true;
-        persistCheckpoint(boundary, store);
+        if (!persistCheckpoint(boundary, store)) {
+            // FIN-N9: a failed write must not leave finality set in memory.
+            boundary.justified = false;
+            boundary.finalized = false;
+            return false;
+        }
         ADOPTED_ANCHORS.incrementAndGet();
         log.info("Adopted peers' finalized checkpoint as anchor: epoch={}, block={}", epoch, blockHash);
         return true;
@@ -1514,8 +1541,21 @@ public class CasperService {
         if (justifiedNow != null) {
             justifiedEpochFloor = justifiedNow.epoch;
         }
-        long slotFloor = Math.max(0L, (justifiedEpochFloor - 1L) * slotsPerEpoch);
-        if (att.getSlot() < 0 || att.getSlot() < slotFloor) {
+        // SLS-N1 (2026-12-16 review): att.getSlot() is a WALL-CLOCK slot; a
+        // floor derived from a CHAIN epoch is a different unit and filters
+        // almost nothing. Compare in the slot's own domain, with one epoch of
+        // grace for normal out-of-order delivery.
+        long slotFloor = Math.max(0L, SlotService.slotUpperBound() - 2L * slotsPerEpoch);
+        // A laggard's vote is authentic at its assigned slot even when that slot
+        // is old. Only a below-floor slot that is NOT the assigned slot is spam.
+        boolean assignedSlot = false;
+        try {
+            assignedSlot = att.getSlot() == net.bigtai.core.AttestationData.assignedSlot(
+                    att.getValidatorPubkey(), att.getEpoch(), slotsPerEpoch);
+        } catch (Exception ignored) {
+            assignedSlot = false;
+        }
+        if (att.getSlot() < 0 || (att.getSlot() < slotFloor && !assignedSlot)) {
             log.warn("Rejecting long-past slot attestation from pubkey={} slot={} floor={}",
                     vkey, att.getSlot(), slotFloor);
             return;

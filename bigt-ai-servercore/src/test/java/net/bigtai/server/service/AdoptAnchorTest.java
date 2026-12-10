@@ -105,6 +105,26 @@ class AdoptAnchorTest {
         assertFalse(f.casper.isCheckpointFinalized(1L));
     }
 
+    /**
+     * FIN-N12 (2026-12-16 review): age alone is not local finality evidence.
+     * A deep anchor may be adopted only when the chain's own finality proof
+     * covers that epoch.
+     */
+    @Test
+    void aDeepAnchorWithoutChainFinalityIsNotAdopted() throws Exception {
+        Fixture f = new Fixture();
+        long slots = f.params.getSlotsPerEpoch();
+        long epoch = CasperService.ATTESTATION_LOOKBACK_EPOCHS + 2L;
+        f.chainTo(epoch * slots + 1L);
+        Sha256Hash expected = f.casper.epochBoundaryHash(epoch, f.store.proxy());
+        assertEquals(f.store.hashAt(epoch * slots), expected,
+                "precondition: the deep epoch boundary is derivable");
+
+        assertFalse(f.casper.adoptFinalizedAnchor(epoch, expected, f.store.proxy()),
+                "a deep anchor needs a chain-derived finality proof");
+        assertFalse(f.casper.isCheckpointFinalized(epoch));
+    }
+
     // ---- fixture -------------------------------------------------------------
 
     private static final class Fixture {
