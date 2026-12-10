@@ -46,11 +46,11 @@ FC-N17, FCX-3 and FCX-1** are reopened or corrected there.
 | S1 | High | open | Ledger-only held-back stake must carry an activation fact and be bounded by `positionBound`. |
 | C3 | Critical? | open | Two-store test first; derive leak/ledger effects from the chain if confirmed. |
 | R1 | High | open | Catch `Throwable` during unwind; `defaultDatabaseBatchWrite` must roll back an open transaction. |
-| R2 | High | open | Iterative `subtreeWeight`/`collectSubtree`; vote-weight ancestry add bounded by lookback. |
+| R2 | High | **implemented** | `GhostService.subtreeWeight` and `collectSubtree` are iterative post-order/DFS now, so a long branch no longer overflows the JVM stack. |
 | R3 | High | open (rule) | Reconcile validator count at the fork point; drop GHOST-only adoption. |
 | R4 | High | open | Validate sync pages, peer penalty, median/quorum target, timeouts/size caps, watchdog replacement. |
 | S2 | Medium | **fixed** | See above. |
-| S3 | Medium | open | `isExitedAsOf` read failure → `TransientCheckException`. |
+| S3 | Medium | **implemented** | `isExitedAsOf` throws `TransientCheckException` on a read failure instead of treating it as "not exited". |
 | M | Medium | open | Deep-anchor step limit, `JUSTIFIED_CACHE` invalidation, anchor record keyed by block hash, funding-walk bound, quarantine, >4096 forks, parked marker, delete `resolveAllConflicts`. |
 | S4 | High? | open | Two-store test for node-local activation/spend facts. |
 | F5 | Medium | open (rule) | Per-epoch exit limit, only with a liveness test. |

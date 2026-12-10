@@ -2091,8 +2091,14 @@ public class StakeService {
             }
             long position = parsePosition(v);
             return position >= 0 && position <= chainlength;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return false;
+            // S3 (2026-12-17 review): a read failure is missing chain state, not
+            // "not exited". Returning false kept an exited validator in the set
+            // on this node only.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "exit ledger is not readable for " + Utils.HEX.encode(pubkey), e);
         }
     }
 

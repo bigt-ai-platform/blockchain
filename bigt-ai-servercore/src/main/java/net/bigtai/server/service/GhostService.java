@@ -368,16 +368,41 @@ public class GhostService {
         if (cached != null) {
             return cached;
         }
-        if (!inProgress.add(hash)) {
-            return 0; // cycle guard
+        // R2 (2026-12-17 review): iterative post-order. The recursive walk
+        // overflowed the JVM stack on a long branch; the memo/cycle semantics are
+        // unchanged.
+        java.util.ArrayDeque<Sha256Hash> stack = new java.util.ArrayDeque<>();
+        java.util.ArrayDeque<Boolean> expanded = new java.util.ArrayDeque<>();
+        stack.push(hash);
+        expanded.push(Boolean.FALSE);
+        while (!stack.isEmpty()) {
+            Sha256Hash current = stack.pop();
+            boolean isExpanded = expanded.pop();
+            if (memo.containsKey(current)) {
+                continue;
+            }
+            if (isExpanded) {
+                long sum = weights.getOrDefault(current, 0L);
+                for (Sha256Hash child : getChildren(current, store)) {
+                    sum += memo.getOrDefault(child, 0L);
+                }
+                memo.put(current, sum);
+                inProgress.remove(current);
+                continue;
+            }
+            if (!inProgress.add(current)) {
+                continue; // cycle guard: contributes nothing
+            }
+            stack.push(current);
+            expanded.push(Boolean.TRUE);
+            for (Sha256Hash child : getChildren(current, store)) {
+                if (!memo.containsKey(child)) {
+                    stack.push(child);
+                    expanded.push(Boolean.FALSE);
+                }
+            }
         }
-        long sum = weights.getOrDefault(hash, 0L);
-        for (Sha256Hash child : getChildren(hash, store)) {
-            sum += subtreeWeight(child, weights, memo, inProgress, store);
-        }
-        inProgress.remove(hash);
-        memo.put(hash, sum);
-        return sum;
+        return memo.getOrDefault(hash, 0L);
     }
 
     /**
@@ -1875,11 +1900,22 @@ public class GhostService {
     }
 
     private void collectSubtree(Sha256Hash root, Set<Sha256Hash> out, BlockStoreInterface store) throws Exception {
-        if (root == null || out.contains(root)) return;
-        out.add(root);
-        for (Sha256Hash child : getChildren(root, store)) {
-            if (!out.contains(child)) {
-                collectSubtree(child, out, store);
+        // R2 (2026-12-17 review): iterative DFS — a long chain must not overflow
+        // the JVM stack.
+        if (root == null) {
+            return;
+        }
+        java.util.ArrayDeque<Sha256Hash> stack = new java.util.ArrayDeque<>();
+        stack.push(root);
+        while (!stack.isEmpty()) {
+            Sha256Hash hash = stack.pop();
+            if (hash == null || !out.add(hash)) {
+                continue;
+            }
+            for (Sha256Hash child : getChildren(hash, store)) {
+                if (!out.contains(child)) {
+                    stack.push(child);
+                }
             }
         }
     }
