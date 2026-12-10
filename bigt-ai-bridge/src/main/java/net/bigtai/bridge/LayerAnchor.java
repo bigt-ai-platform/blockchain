@@ -35,6 +35,27 @@ public class LayerAnchor implements Serializable {
     /** Binary format version; 1 = canonical (eventId, spvProof, burn). */
     private static final byte FORMAT_VERSION = 1;
 
+    /**
+     * V4 (2026-12-17 review): hard caps on length-prefixed anchor fields. The
+     * parser must never allocate a length the payload cannot contain, and
+     * signature verification must be bounded independently of the input.
+     */
+    private static final int MAX_ANCHOR_FIELD = 1 << 20;
+    private static final int MAX_PROOF_FIELD = 1 << 20;
+    private static final int MAX_BURN_FIELD = 1 << 16;
+    private static final int MAX_SIGNATURE_FIELD = 1 << 16;
+    private static final int MAX_SIGNATURES = 64;
+    private static final int MAX_QUORUM_KEYS = 64;
+    private static final int MAX_QUORUM_SIGNATURES = 64;
+
+    /** V4: a declared field length must fit the remaining bytes and a hard cap. */
+    private static int checkedLength(int length, int available, int cap) throws IOException {
+        if (length < 0 || length > cap || length > available) {
+            throw new IOException("invalid anchor field length " + length);
+        }
+        return length;
+    }
+
     private String chainId;
     private String eventId;
     private Sha256Hash l1RewardHeadHash;
@@ -144,14 +165,34 @@ public class LayerAnchor implements Serializable {
         }
         int valid = 0;
         java.util.Set<String> matched = new java.util.HashSet<>();
+        java.util.Set<String> seenSigners = new java.util.HashSet<>();
+        java.util.Set<String> seenSignatures = new java.util.HashSet<>();
+        int keyCount = 0;
         for (PQKey signer : authorizedKeys) {
+            // V4: bound the work independently of the input size.
+            if (signer == null || keyCount++ >= MAX_QUORUM_KEYS) {
+                break;
+            }
+            String signerHex = Utils.HEX.encode(signer.getPublicKeyBytes());
+            if (!seenSigners.add(signerHex)) {
+                continue;
+            }
+            int sigCount = 0;
             for (byte[] sig : signatures) {
+                if (sigCount++ >= MAX_QUORUM_SIGNATURES) {
+                    break;
+                }
                 if (sig == null || sig.length == 0) {
+                    continue;
+                }
+                // De-duplicate identical signatures: N copies must not buy N
+                // verification attempts.
+                if (!seenSignatures.add(signerHex + ":" + Utils.HEX.encode(sig))) {
                     continue;
                 }
                 try {
                     if (PQScriptUtils.verifyPQ(signer.getPublicKeyBytes(), sig, canonicalDigest())) {
-                        matched.add(Utils.HEX.encode(signer.getPublicKeyBytes()));
+                        matched.add(signerHex);
                         break;
                     }
                 } catch (Exception e) {
@@ -305,19 +346,19 @@ public class LayerAnchor implements Serializable {
             dis.readFully(rootBytes);
             anchor.confirmedRoot = Sha256Hash.wrap(rootBytes);
         }
-        int proofLen = dis.readInt();
+        int proofLen = checkedLength(dis.readInt(), dis.available(), MAX_PROOF_FIELD);
         if (proofLen > 0) {
             byte[] proofBytes = new byte[proofLen];
             dis.readFully(proofBytes);
             anchor.spvProof = MerkleProof.parse(proofBytes);
         }
-        int burnLen = dis.readInt();
+        int burnLen = checkedLength(dis.readInt(), dis.available(), MAX_BURN_FIELD);
         if (burnLen > 0) {
             byte[] burnBytes = new byte[burnLen];
             dis.readFully(burnBytes);
             anchor.burn = AnchorBurn.parse(burnBytes);
         }
-        int sigLen = dis.readInt();
+        int sigLen = checkedLength(dis.readInt(), dis.available(), MAX_SIGNATURE_FIELD);
         if (sigLen > 0) {
             byte[] primary = new byte[sigLen];
             dis.readFully(primary);
@@ -328,12 +369,17 @@ public class LayerAnchor implements Serializable {
         if (dis.available() >= 4) {
             try {
                 int extra = dis.readInt();
+                if (extra < 0 || extra > MAX_SIGNATURES) {
+                    throw new IOException("too many anchor signatures: " + extra);
+                }
                 for (int i = 0; i < extra && dis.available() > 0; i++) {
-                    int len = dis.readInt();
+                    int len = checkedLength(dis.readInt(), dis.available(), MAX_SIGNATURE_FIELD);
                     byte[] s = new byte[len];
                     dis.readFully(s);
                     anchor.signatures.add(s);
                 }
+            } catch (IOException e) {
+                throw e;
             } catch (Exception ignored) {
                 // tolerate truncated legacy payloads
             }

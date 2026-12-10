@@ -13,6 +13,23 @@ import net.bigtai.core.Sha256Hash;
 public class LayerAnchorTest {
 
     @Test
+    public void oversizedFieldLengthIsRejectedBeforeAllocating() throws Exception {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try (java.io.DataOutputStream dos = new java.io.DataOutputStream(out)) {
+            dos.writeByte(1); // FORMAT_VERSION
+            dos.writeUTF("L1");
+            dos.writeUTF("L1:1");
+            dos.write(new byte[32]); // reward head
+            dos.writeLong(1L);
+            dos.writeByte(0); // no confirmed root
+            dos.writeInt(Integer.MAX_VALUE); // impossible proof length
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                () -> LayerAnchor.parseCanonical(out.toByteArray()),
+                "V4: a claimed length larger than the payload must be rejected, not allocated");
+    }
+
+    @Test
     public void testRoundTrip() throws Exception {
         LayerAnchor original = new LayerAnchor(
                 "L1",

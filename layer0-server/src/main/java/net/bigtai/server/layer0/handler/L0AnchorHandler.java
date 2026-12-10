@@ -154,16 +154,19 @@ public class L0AnchorHandler implements BlockTypeHandler {
         int anchors = 0;
         for (Transaction tx : block.getTransactions()) {
             if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
-                LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
-                anchorService.validateAnchor(anchor);
                 anchors++;
+                if (anchors > 1) {
+                    // V4: reject before parsing/verifying any of them, so a
+                    // two-anchor block costs zero signature checks.
+                    throw new BlockStoreException("CROSSTANGLE block carries more than one LayerAnchor");
+                }
             }
         }
-        // M7: at most one anchor per block. With zero the block is an ordinary
-        // transfer and pays the normal fee; with two the fee exemption and the
-        // anchor payout would be ambiguous.
-        if (anchors > 1) {
-            throw new BlockStoreException("CROSSTANGLE block carries more than one LayerAnchor");
+        for (Transaction tx : block.getTransactions()) {
+            if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
+                LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
+                anchorService.validateAnchor(anchor);
+            }
         }
     }
 
