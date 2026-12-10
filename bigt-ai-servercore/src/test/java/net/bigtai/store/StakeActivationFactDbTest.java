@@ -153,6 +153,33 @@ public class StakeActivationFactDbTest {
                 "the fold uses the recorded fact for the deferred join");
     }
 
+    /**
+     * SX-1 (2026-12-17 review): activation and churn come from the CONFIRMING
+     * beacon's chain epoch, not the STAKE submitter's {@code prevBlockHash}.
+     * A deposit that names genesis would otherwise derive epoch 0 (the
+     * bootstrap window) and skip both the activation delay and the churn cap.
+     */
+    @Test
+    public void aStakeNamingGenesisStillActivatesFromTheConfirmingBeacon() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        put(genesis, 0);
+        Block confirming = beacon(genesis, genesis.getHash(), 64L);
+        put(confirming, 64);
+        PQKey depositor = PQKey.createNew();
+        // Parent is GENESIS: the old per-block derivation returns activation 0.
+        Block stake = stakeBlock(genesis, depositor, 1L);
+
+        long slots = params.getSlotsPerEpoch();
+        long confirmEpoch = 64L / Math.max(1, slots);
+        PosTransitionService.applyConfirmed(stakeService,
+                List.of(wrap(stake)), confirmEpoch, slots, -1L, confirming, store);
+
+        StakeRecord row = store.getStakeDeposit(depositor.getPubKey());
+        assertNotNull(row, "the deposit applies");
+        assertEquals(confirmEpoch + 5, row.getActivatedEpoch(),
+                "SX-1: activation comes from the confirming beacon, not the submitter's prev=genesis");
+    }
+
     private long countDeposits(PQKey a, PQKey b) throws Exception {
         long n = 0;
         if (store.getStakeDeposit(a.getPubKey()) != null) {

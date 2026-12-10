@@ -99,6 +99,14 @@ class BranchDerivedReferenceMembershipTest {
             }
 
             @Override
+            protected SolidityState checkReferencedSolidity(Block b, BlockStoreInterface s) {
+                // This test isolates accepted-set membership; the synthetic
+                // reference has no fee-paying transaction. VX-1 validation is
+                // covered by its own test.
+                return SolidityState.getSuccessState();
+            }
+
+            @Override
             public boolean hasSpentInputs(Set<BlockWrap> blocks, boolean checkChainlength,
                     BlockStoreInterface s) {
                 // The LOCAL spender row says the reference is already spent (on

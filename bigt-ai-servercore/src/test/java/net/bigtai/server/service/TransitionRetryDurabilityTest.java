@@ -196,6 +196,12 @@ public class TransitionRetryDurabilityTest {
         public void applyStakeBlock(Block block, BlockStoreInterface store) throws Exception {
             throw new IllegalStateException("simulated PoS transition failure");
         }
+
+        @Override
+        public void applyStakeBlock(Block block, BlockStoreInterface store, long activationEpochOverride)
+                throws Exception {
+            throw new IllegalStateException("simulated PoS transition failure");
+        }
     }
 
     /** Slash apply fails once; the retry records the confirming epoch it was given. */

@@ -2018,13 +2018,65 @@ public class SyncBlockService {
 			String server) {
 		return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
 			try {
-				List<Block> page = fetchChainRange(start, start + step - 1, server);
+				List<Block> page = fetchChainRangeWithFallback(start, start + step - 1, server);
 				prewarmRange(page);
 				return page;
 			} catch (Exception e) {
 				throw new java.util.concurrent.CompletionException(e);
 			}
 		}, prefetchExecutor);
+	}
+
+	/**
+	 * FCX-3/H-6 (2026-12-17 review): one lying/silent sync peer must not block
+	 * range sync. Try the preferred requester first, then every other known
+	 * requester; an empty page for a non-empty requested range is treated as a
+	 * failed attempt so a peer that returns nothing (or a pruned peer) cannot
+	 * wedge the range. Only when every requester fails is the error surfaced.
+	 */
+	private List<Block> fetchChainRangeWithFallback(long start, long end, String preferred)
+			throws IOException, ProtocolException {
+		List<String> candidates = new ArrayList<>();
+		if (preferred != null && !preferred.trim().isEmpty()) {
+			candidates.add(preferred);
+		}
+		try {
+			if (requesterSeedDiscovery != null) {
+				for (String peer : requesterSeedDiscovery.getRequesters()) {
+					if (peer != null && !peer.trim().isEmpty() && !candidates.contains(peer)) {
+						candidates.add(peer);
+					}
+				}
+			}
+		} catch (Exception e) {
+			log.debug("requester list unavailable for sync fallback: {}", e.getMessage());
+		}
+		if (candidates.isEmpty()) {
+			return fetchChainRange(start, end, preferred);
+		}
+		IOException lastIo = null;
+		ProtocolException lastProtocol = null;
+		for (String candidate : candidates) {
+			try {
+				List<Block> page = fetchChainRange(start, end, candidate);
+				if (!page.isEmpty() || start > end) {
+					return page;
+				}
+				log.warn("sync peer {} returned an empty page for range {}..{}; trying next peer",
+						candidate, start, end);
+			} catch (IOException e) {
+				lastIo = e;
+			} catch (ProtocolException e) {
+				lastProtocol = e;
+			}
+		}
+		if (lastIo != null) {
+			throw lastIo;
+		}
+		if (lastProtocol != null) {
+			throw lastProtocol;
+		}
+		throw new IOException("no sync peer served range " + start + ".." + end);
 	}
 
 	/** Local LMD-GHOST subtree weight of a block, mirroring GhostService. */

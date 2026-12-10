@@ -1291,29 +1291,47 @@ public class StakeService {
      * here.
      */
     public static boolean bondSpentOnAncestry(net.bigtai.core.StakeBond bond, Sha256Hash anchorHash,
-            BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
+            long anchorChainlength, BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
         if (bond == null) {
             return false;
         }
         return bondSpentOnAncestry(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex(), anchorHash,
-                store);
+                anchorChainlength, store);
     }
 
+    /**
+     * H-3 (2026-12-17 review): a bond is spent at an epoch only when the
+     * branch-scoped spend index names a spender confirmed ON this anchor's
+     * ancestry at or below {@code anchorChainlength}. The node-local
+     * {@code outputs.spent} flag and its single spender column are never
+     * consulted, so two nodes with different local histories return the same
+     * weight.
+     */
     public static boolean bondSpentOnAncestry(Sha256Hash blockHash, Sha256Hash txHash, long index,
-            Sha256Hash anchorHash, BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
+            Sha256Hash anchorHash, long anchorChainlength, BlockStoreInterface store)
+            throws net.bigtai.exception.BlockStoreException {
         if (blockHash == null || txHash == null || anchorHash == null || store == null) {
             return false;
         }
-        net.bigtai.core.UTXO out = store.getTransactionOutput(blockHash, txHash, index);
-        if (out == null || !out.isSpent()) {
+        List<BlockStoreInterface.SpendIndexEntry> rows = store.getSpendIndexes(blockHash, txHash, index);
+        if (rows == null || rows.isEmpty()) {
+            // No confirmed spend of this outpoint on any branch => still bonded.
             return false;
         }
-        Sha256Hash spender = out.getSpenderBlockHash();
-        if (spender == null || Sha256Hash.ZERO_HASH.equals(spender)) {
-            return false; // the burn check handles global/confirmation markers
+        for (BlockStoreInterface.SpendIndexEntry row : rows) {
+            if (row == null || row.confirmingBeaconHash() == null) {
+                continue;
+            }
+            long confirmedAt = row.confirmedChainlength();
+            if (anchorChainlength >= 0 && confirmedAt >= 0 && confirmedAt > anchorChainlength) {
+                continue; // the spend is later than the epoch being weighed
+            }
+            if (net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(
+                    row.confirmingBeaconHash(), anchorHash, store)) {
+                return true;
+            }
         }
-        return net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(spender,
-                anchorHash, store);
+        return false;
     }
 
     /** H4: the confirmed reward chainlength of a block, or -1 when unavailable. */

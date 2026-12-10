@@ -1163,7 +1163,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 										m, c.getConflictPoint(), c.getBlock().getBlockHash());
 							// H7: persist the conflict on the chain fact
 							// (chainlength), not only the per-node solid flag.
-							store.updateBlockEvaluationChainlength(c.getBlock().getBlock().getHash(),
+							store.updateBlockEvaluationChainlengthIfUnconfirmed(c.getBlock().getBlock().getHash(),
 									ConflictChainlength);
 							// Park the conflict-dead block: solid=-1 drops it
 							// from the sweep scan (requires solid > -1) and
@@ -1176,7 +1176,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 							// loses nothing; a conflict cleared by a reorg
 							// re-enters via new batch blocks from the mempool.
 							conflictParked.add(c.getBlock().getBlock().getHash());
-							store.updateBlockEvaluationSolid(c.getBlock().getBlock().getHash(), -1);
+							store.updateBlockEvaluationSolidIfUnconfirmed(c.getBlock().getBlock().getHash(), -1);
 							cacheBlockService.evictBlockEvaluation(c.getBlock().getBlock().getHash());
 							// A block whose inputs are already spent by a
 							// confirmed twin is invalidated (negative
@@ -2041,8 +2041,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				// is per-node (set here, reset by rehabilitation); the
 				// chainlength marker makes a spend of this block's output
 				// fail closed identically on every node.
-				store.updateBlockEvaluationChainlength(c.getBlock().getBlockHash(), ConflictChainlength);
-				store.updateBlockEvaluationSolid(c.getBlock().getBlockHash(), -1 * m);
+				store.updateBlockEvaluationChainlengthIfUnconfirmed(c.getBlock().getBlockHash(), ConflictChainlength);
+				store.updateBlockEvaluationSolidIfUnconfirmed(c.getBlock().getBlockHash(), -1 * m);
 			}
 		}
 

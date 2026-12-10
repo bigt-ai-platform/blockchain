@@ -254,7 +254,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		PreparedStatement preparedStatement = null;
 		String sql = "SELECT id, tokenid, tokenindex, address, blockhash, sign FROM multisign WHERE 1 = 1 ";
 		if (addresses != null && !addresses.isEmpty()) {
-			sql += " AND address IN( " + buildINList(addresses) + " ) ";
+			sql += " AND address IN( " + placeholders(addresses.size()) + " ) ";
 		}
 		if (tokenid != null && !tokenid.trim().isEmpty()) {
 			sql += " AND tokenid=?  ";
@@ -270,10 +270,16 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		try {
 			log.info("sql : {}", sql);
 			preparedStatement = getConnection().prepareStatement(sql);
+			int p = 1;
+			if (addresses != null && !addresses.isEmpty()) {
+				for (String address : addresses) {
+					preparedStatement.setString(p++, address);
+				}
+			}
 			if (tokenid != null && !tokenid.isEmpty()) {
-				preparedStatement.setString(1, tokenid.trim());
+				preparedStatement.setString(p++, tokenid.trim());
 				if (tokenindex != -1) {
-					preparedStatement.setInt(2, tokenindex);
+					preparedStatement.setInt(p, tokenindex);
 				}
 			}
 			ResultSet resultSet = preparedStatement.executeQuery();
@@ -928,14 +934,15 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 		PreparedStatement preparedStatement = null;
 		try {
-			String sql = "select blockhash, dataclassname, data, pubKey, blocktype from userdata where blocktype = ? and pubKey in ";
-			StringBuilder stringBuffer = new StringBuilder();
-			for (String str : pubKeyList)
-				stringBuffer.append(",'").append(str).append("'");
-			sql += "(" + stringBuffer.substring(1) + ")";
+			String sql = "select blockhash, dataclassname, data, pubKey, blocktype from userdata where blocktype = ? and pubKey in "
+					+ "(" + placeholders(pubKeyList.size()) + ")";
 
 			preparedStatement = getConnection().prepareStatement(sql);
 			preparedStatement.setLong(1, blocktype);
+			int p = 2;
+			for (String pubKey : pubKeyList) {
+				preparedStatement.setString(p++, pubKey);
+			}
 			ResultSet resultSet = preparedStatement.executeQuery();
 			List<UserData> list = new ArrayList<>();
 			while (resultSet.next()) {
@@ -1128,16 +1135,23 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		if (pubKeys.isEmpty()) {
 			return new ArrayList<>();
 		}
+		// CX-1: never concatenate caller values into SQL.
+		StringBuilder placeholders = new StringBuilder();
+		for (int i = 0; i < pubKeys.size(); i++) {
+			if (i > 0) {
+				placeholders.append(',');
+			}
+			placeholders.append('?');
+		}
 		String sql = "SELECT paymultisign.orderid, tokenid, toaddress, blockhash, amount, minsignnumber, outputHashHex,"
 				+ "outputindex, sign,(select count(1) from  paymultisignaddress t where t.orderid=paymultisign.orderid AND sign!=0) as signcount "
 				+ " FROM paymultisign LEFT JOIN paymultisignaddress ON paymultisign.orderid = paymultisignaddress.orderid "
-				+ " WHERE paymultisignaddress.pubKey ";
-		StringBuilder stringBuffer = new StringBuilder();
-		for (String pubKey : pubKeys)
-			stringBuffer.append(",'").append(pubKey).append("'");
-		sql += " in (" + stringBuffer.substring(1) + ")";
+				+ " WHERE paymultisignaddress.pubKey IN (" + placeholders + ")";
 
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(sql)) {
+			for (int i = 0; i < pubKeys.size(); i++) {
+				preparedStatement.setString(i + 1, pubKeys.get(i));
+			}
 			ResultSet resultSet = preparedStatement.executeQuery();
 			List<PayMultiSign> list = new ArrayList<>();
 			while (resultSet.next()) {
@@ -1367,14 +1381,23 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	@Override
 	public List<Map<String, String>> getSubtanglePermissionListByPubkeys(List<String> pubkeys)
 			throws BlockStoreException {
-		String sql = SELECT_SUBTANGLE_PERMISSION_BY_PUBKEYS_SQL + " AND pubkey ";
-		StringBuilder stringBuffer = new StringBuilder();
-		for (String pubKey : pubkeys)
-			stringBuffer.append(",'").append(pubKey).append("'");
-		sql += " in (" + stringBuffer.substring(1) + ")";
+		if (pubkeys == null || pubkeys.isEmpty()) {
+			return new ArrayList<>();
+		}
+		StringBuilder placeholders = new StringBuilder();
+		for (int i = 0; i < pubkeys.size(); i++) {
+			if (i > 0) {
+				placeholders.append(',');
+			}
+			placeholders.append('?');
+		}
+		String sql = SELECT_SUBTANGLE_PERMISSION_BY_PUBKEYS_SQL + " AND pubkey IN (" + placeholders + ")";
 
 		List<Map<String, String>> list = new ArrayList<>();
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(sql)) {
+			for (int i = 0; i < pubkeys.size(); i++) {
+				preparedStatement.setString(i + 1, pubkeys.get(i));
+			}
 			ResultSet resultSet = preparedStatement.executeQuery();
 			while (resultSet.next()) {
 				Map<String, String> map = new HashMap<>();
@@ -1706,9 +1729,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			sql += " AND (offertokenid=? or targettokenid=?)";
 		}
 		if (addresses != null && !addresses.isEmpty()) {
-			sql += " AND beneficiaryaddress in (";
-
-			sql += buildINList(addresses) + ")";
+			sql += " AND beneficiaryaddress in (" + placeholders(addresses.size()) + ")";
 		}
 		sql += orderby;
 		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
@@ -1717,7 +1738,12 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 			if (tokenid != null && !tokenid.trim().isEmpty()) {
 				s.setString(i++, tokenid);
-				s.setString(i, tokenid);
+				s.setString(i++, tokenid);
+			}
+			if (addresses != null && !addresses.isEmpty()) {
+				for (String address : addresses) {
+					s.setString(i++, address);
+				}
 			}
 			ResultSet resultSet = s.executeQuery();
 			while (resultSet.next()) {
@@ -1985,10 +2011,16 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 					+ "FROM matchinglast ml LEFT JOIN matchinglastday mld ON ml.tokenid=mld.tokenid AND  ml.basetokenid=mld.basetokenid";
 			sql += " where ml.basetokenid=?";
 			if (tokenIds != null && !tokenIds.isEmpty()) {
-				sql += "  and ml.tokenid IN ( " + buildINList(tokenIds) + " )";
+				sql += "  and ml.tokenid IN ( " + placeholders(tokenIds.size()) + " )";
 			}
 			preparedStatement = getConnection().prepareStatement(sql);
 			preparedStatement.setString(1, basetoken);
+			int p = 2;
+			if (tokenIds != null) {
+				for (String tokenId : tokenIds) {
+					preparedStatement.setString(p++, tokenId);
+				}
+			}
 			ResultSet resultSet = preparedStatement.executeQuery();
 			List<MatchLastdayResult> list = new ArrayList<>();
 			while (resultSet.next()) {
@@ -2154,13 +2186,13 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 		PreparedStatement preparedStatement = null;
 		try {
-			StringBuilder sql = new StringBuilder();
-			for (String s : orderBlockHashs) {
-				sql.append(",'").append(s).append("'");
-			}
 			preparedStatement = getConnection()
 					.prepareStatement(SELECT_ORDERCANCEL_SQL + " AND encode(orderblockhash, 'hex') IN ("
-							+ sql.substring(1) + ")");
+							+ placeholders(orderBlockHashs.size()) + ")");
+			int p = 1;
+			for (String orderBlockHash : orderBlockHashs) {
+				preparedStatement.setString(p++, orderBlockHash);
+			}
 			ResultSet resultSet = preparedStatement.executeQuery();
 			while (resultSet.next()) {
 				OrderCancel orderCancel = new OrderCancel();
@@ -4244,7 +4276,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				// R5-REG (2026-12-16 review): never decide weight from this
 				// node's local spent flag. Only a real spender confirmed on the
 				// anchor's ancestry removes the bond.
-				if (net.bigtai.server.service.StakeService.bondSpentOnAncestry(bond, anchorHash, this)) {
+				if (net.bigtai.server.service.StakeService.bondSpentOnAncestry(bond, anchorHash, anchorChainlength, this)) {
 					continue;
 				}
 				if (net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), anchorHash,
@@ -4267,7 +4299,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		}
 		// No confirmed bond row: derive the bonded value from the STAKE block's
 		// own output(s), which every node storing the branch can read.
-		BigInteger fromBlock = bondedOutputAmount(record, anchorHash);
+		BigInteger fromBlock = bondedOutputAmount(record, anchorHash, anchorChainlength);
 		return fromBlock != null ? fromBlock : BigInteger.ZERO;
 	}
 
@@ -4277,7 +4309,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * when the block or transaction is not available (the caller must not fall
 	 * back to the local aggregate).
 	 */
-	private BigInteger bondedOutputAmount(StakeRecord record, Sha256Hash anchorHash)
+	private BigInteger bondedOutputAmount(StakeRecord record, Sha256Hash anchorHash, long anchorChainlength)
 			throws BlockStoreException {
 		if (record == null || record.getBlockHash() == null) {
 			return null;
@@ -4308,7 +4340,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			// R5-REG: only a spender confirmed on the anchor's ancestry removes
 			// the weight; a sibling-branch spend does not.
 			if (net.bigtai.server.service.StakeService.bondSpentOnAncestry(block.getHash(), tx.getHash(), 0,
-					anchorHash, this)) {
+					anchorHash, anchorChainlength, this)) {
 				return null;
 			}
 			return value;

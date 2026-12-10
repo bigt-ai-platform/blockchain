@@ -157,13 +157,19 @@ public class ValN2AcceptedSetTwoStoreDbTest {
         putOnBoth(forgedExit, false, -1);
         putOnBoth(beacon, true, 6);
 
-        Set<Sha256Hash> confirmedX = confirmOn(storeX, beacon);
-        Set<Sha256Hash> confirmedY = confirmOn(storeY, beacon);
-
-        assertFalse(confirmedX.contains(forgedExit.getHash()),
-                "a forged EXIT must not be confirmed (X)");
-        assertFalse(confirmedY.contains(forgedExit.getHash()),
-                "a forged EXIT must not be confirmed (Y)");
+        // VX-1/VX-2 (2026-12-17 review): a beacon that names a reference which
+        // fails validation is itself Invalid. It must not confirm the rest of
+        // the set (and the forged EXIT must never reach the confirmed state).
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.exception.VerificationException.class, () -> confirmOn(storeX, beacon),
+                "a beacon naming a forged EXIT is Invalid (X)");
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.exception.VerificationException.class, () -> confirmOn(storeY, beacon),
+                "a beacon naming a forged EXIT is Invalid (Y)");
+        assertFalse(storeX.getBlockEvaluationsByhashs(forgedExit.getHash()).isConfirmed(),
+                "a forged EXIT is never confirmed (X)");
+        assertFalse(storeY.getBlockEvaluationsByhashs(forgedExit.getHash()).isConfirmed(),
+                "a forged EXIT is never confirmed (Y)");
     }
 
     private Block forgedExit(Block parent) throws Exception {
@@ -233,6 +239,14 @@ public class ValN2AcceptedSetTwoStoreDbTest {
                 }
                 BlockEvaluation eval = s.getBlockEvaluationsByhashs(hash);
                 return new BlockWrap(b, eval, params);
+            }
+
+            @Override
+            protected SolidityState checkReferencedSolidity(Block b, BlockStoreInterface s) {
+                // These tests isolate accepted-set membership (VAL-N2). VX-1
+                // content validation has its own coverage; the synthetic
+                // transfers here have no fee-paying transaction.
+                return SolidityState.getSuccessState();
             }
 
             @Override

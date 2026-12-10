@@ -1326,22 +1326,32 @@ public class CasperService {
         } catch (Exception ignore) {
             ownChainEpoch = -1L;
         }
-        if (!localEvidence && ownChainEpoch >= 0 && epoch <= ownChainEpoch - ATTESTATION_LOOKBACK_EPOCHS) {
-            // FIN-N12 (2026-12-16 review): a deep anchor is not local evidence
-            // just because it is old. Require the chain's own finality proof.
+        boolean deepAdoption = !localEvidence && ownChainEpoch >= 0
+                && epoch <= ownChainEpoch - ATTESTATION_LOOKBACK_EPOCHS;
+        if (deepAdoption) {
+            // FIN-N12/FCX-2 (2026-12-17 review): a deep anchor is not local
+            // evidence just because it is old. Require the chain's own finality
+            // proof and DO NOT fall through to the justification-only fallback
+            // below: that fallback would adopt the anchor on a stale/justified
+            // claim alone, which is exactly the rule this check replaced.
+            boolean proven = false;
             try {
                 TXReward tip = store.getMaxConfirmedReward();
                 Block tipBlock = tip != null ? store.get(tip.getBlockHash()) : null;
                 if (tipBlock != null) {
                     AncestryFinality proof = finalityOnAncestry(tipBlock, store,
                             networkParameters.getSlotsPerEpoch(), epoch);
-                    localEvidence = proof != null && proof.highestFinalizedEpoch >= epoch;
+                    proven = proof != null && proof.highestFinalizedEpoch >= epoch;
                 }
             } catch (Exception e) {
-                localEvidence = false;
+                proven = false;
             }
-        }
-        if (!localEvidence) {
+            if (!proven) {
+                log.warn("anchor adoption refused: deep epoch {} has no chain finality proof", epoch);
+                return false;
+            }
+            localEvidence = true;
+        } else if (!localEvidence) {
             try {
                 TXReward tip = store.getMaxConfirmedReward();
                 Block tipBlock = tip != null ? store.get(tip.getBlockHash()) : null;
@@ -1588,15 +1598,6 @@ public class CasperService {
             return;
         }
 
-        // C-3 (2026-12-04 review): the slashing gate runs HERE, after the vote
-        // is authenticated but BEFORE any far-future/target-floor/stale
-        // rejection. A late conflicting vote must still be slashed; the old
-        // order dropped it as "below justified" and the equivocation was never
-        // reported. The target registry also records it for the exclusion
-        // counts below.
-        if (slashIfConflicting(att, vkey, store)) {
-            return;
-        }
         // F-08 (2026-11-29 review): compare the target against the CHAIN epoch,
         // never the wall clock. `AttestationData.targetEpoch` is a chain epoch
         // (`ValidatorDutyService` writes `currentChainEpoch`), while the wall
@@ -1614,10 +1615,24 @@ public class CasperService {
         // validator could persist an unbounded future target epoch. The bound is
         // deliberately generous (the inactivity/attestation window), so a
         // receiver that legitimately lags the signer still accepts live votes.
+        //
+        // SX-4 (2026-12-17 review): this check MUST run before the vote is
+        // recorded. Recording first let one huge-target vote raise the prune
+        // watermark and wipe the validator's real history, erasing a slashable
+        // pair. Authentication and the slot/epoch consistency check above still
+        // run first, so only a forged target is dropped here.
         long chainEpoch = SlotService.currentChainEpoch(store, networkParameters.getSlotsPerEpoch());
         if (isFarFutureTarget(att.getTargetEpoch(), chainEpoch)) {
             log.warn("Rejecting far-future attestation from pubkey={} slot={} targetEpoch={} chainEpoch={}",
                     vkey, att.getSlot(), att.getTargetEpoch(), chainEpoch);
+            return;
+        }
+
+        // C-3 (2026-12-04 review): the slashing gate runs after the vote is
+        // authenticated and its target is proven reachable (SX-4), but BEFORE
+        // the target-floor/stale rejection. A late conflicting vote must still
+        // be slashed.
+        if (slashIfConflicting(att, vkey, store)) {
             return;
         }
 
@@ -2765,7 +2780,12 @@ public class CasperService {
             }
             long highestEpoch = Math.min(chainEpoch, lastBoundaryEpoch);
             AncestryFinalityScan scan = new AncestryFinalityScan();
-            long nextEpoch = highestEpoch;
+            // FIN-N12/FCX-2 (2026-12-17 review): initialise one epoch ABOVE the
+            // highest epoch we may finalize. A link into e+1 finalizes e, so the
+            // e+1 boundary must be collected too. Starting at highestEpoch left
+            // boundaries.get(epoch + 1) null for every candidate, so the chain
+            // finality proof could never succeed.
+            long nextEpoch = highestEpoch + 1;
             Sha256Hash cursor = beacon.getHash();
             Set<Sha256Hash> visited = new HashSet<>();
             int steps = 0;

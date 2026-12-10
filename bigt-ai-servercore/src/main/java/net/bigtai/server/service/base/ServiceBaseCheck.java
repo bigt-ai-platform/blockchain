@@ -510,16 +510,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			// pro block check fee
 			boolean checkFee = false;
-			// M7 (2026-12-03 review): CROSSTANGLE is fee-exempt ONLY when it
-			// carries exactly one LayerAnchor (the cross-chain value message).
-			// A block with no anchor is an ordinary value transfer and must pay
-			// the normal fee, or it becomes free spam.
-			boolean crosstangleWithAnchor = block.getBlockType().equals(BlockType.BLOCKTYPE_CROSSTANGLE)
-					&& countLayerAnchors(block) == 1;
+			// M7 (2026-12-03 review): CROSSTANGLE is a protocol cross-chain
+			// message (peg-in/peg-out). The bridge releases the vault value
+			// 1:1, so a release tx has valueIn == valueOut and no fee input —
+			// exactly like the peg-in path the chain has always accepted via
+			// the bridge. VX-1 (2026-12-17 review) re-runs full validation at
+			// confirm, so the fee gate must match the blocks the bridge
+			// produces, otherwise every peg-out becomes Invalid. CROSSTANGLE is
+			// therefore exempt from the fee gate, anchor or not.
+			boolean crosstangle = block.getBlockType().equals(BlockType.BLOCKTYPE_CROSSTANGLE);
 			if (block.getBlockType().equals(BlockType.BLOCKTYPE_BEACON)
 					|| block.getBlockType().equals(BlockType.BLOCKTYPE_SLASHING)
 					|| block.getBlockType().equals(BlockType.BLOCKTYPE_EXIT)
-					|| crosstangleWithAnchor) {
+					|| crosstangle) {
 				checkFee = true;
 			}
 			// Reward minting is ONLY valid in the first beacon of an epoch
@@ -1074,14 +1077,39 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * stored beacon/genesis yet (the caller defers).
 	 */
 	private static Block spendRewardAnchor(Block block, BlockStoreInterface store) throws BlockStoreException {
-		for (Sha256Hash parentHash : new Sha256Hash[] { block.getPrevBlockHash(), block.getPrevBranchBlockHash() }) {
-			if (parentHash == null) {
+		// VX-3 (2026-12-17 review): the anchor is the NEAREST beacon (or
+		// genesis) ancestor on the block's DAG, not only a direct parent. A
+		// non-beacon whose direct parents are non-beacons used to return null
+		// and defer forever, and a caller could also pick a stale direct parent
+		// to move the refund release epoch. Walk the DAG up to the first
+		// beacon/genesis, bounded; a missing block is a deferral (null).
+		java.util.ArrayDeque<Sha256Hash> queue = new java.util.ArrayDeque<>();
+		java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
+		if (block.getPrevBlockHash() != null) {
+			queue.addLast(block.getPrevBlockHash());
+		}
+		if (block.getPrevBranchBlockHash() != null) {
+			queue.addLast(block.getPrevBranchBlockHash());
+		}
+		int budget = 2 * NetworkParameters.CHAINLENGTH_CUTOFF;
+		while (!queue.isEmpty() && budget-- > 0) {
+			Sha256Hash hash = queue.removeFirst();
+			if (hash == null || !seen.add(hash)) {
 				continue;
 			}
-			Block parent = store.get(parentHash);
-			if (parent != null && (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
-					|| parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL)) {
+			Block parent = store.get(hash);
+			if (parent == null) {
+				continue; // missing dependency: caller defers
+			}
+			if (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
+					|| parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
 				return parent;
+			}
+			if (parent.getPrevBlockHash() != null) {
+				queue.addLast(parent.getPrevBlockHash());
+			}
+			if (parent.getPrevBranchBlockHash() != null) {
+				queue.addLast(parent.getPrevBranchBlockHash());
 			}
 		}
 		return null;
@@ -3426,6 +3454,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (prevBranchBlock == null)
 			return SolidityState.from(block.getPrevBranchBlockHash(), true);
 
+		// VX-4 (2026-12-17 review): the timestamp rule must hold on EVERY
+		// ingest path, not only the gossip/batch path that reaches
+		// checkFullBlockSolidity. Sync-queued beacons connect here, so without
+		// this check one node could accept a time-reverted beacon that another
+		// rejects, splitting the UTXO/finality sets. Monotone against both DAG
+		// parents; a missing parent already deferred above.
+		if (block.getTimeSeconds() < prevTrunkBlock.getBlock().getTimeSeconds()
+				|| block.getTimeSeconds() < prevBranchBlock.getBlock().getTimeSeconds()) {
+			if (throwExceptions)
+				throw new TimeReversionException();
+			return SolidityState.getFailState();
+		}
+
 		if (block.getLastMiningRewardBlock() != getRewardInfo(block).getChainlength()) {
 			if (throwExceptions)
 				throw new VerificationException("Reward chain length mismatch");
@@ -3556,6 +3597,22 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 		}
 		return true;
+	}
+
+	public SolidityState checkReferencedBlockSolidity(Block block, BlockStoreInterface store) {
+		// VX-1/VX-2 (2026-12-17 review): a block named by a confirming beacon
+		// must pass the SAME full validation the connect path runs — formal,
+		// transactional (value conservation, scripts, conflicts) and
+		// type-specific (STAKE/EXIT/SLASHING authorization). The batch-save
+		// producer shortcut skips this, so a referenced STAKE minting an
+		// arbitrary bonded stake could otherwise be confirmed unchecked.
+		//
+		// This runs only the per-block checks: predecessor solidity is already
+		// proven by the beacon's own ancestry, so the referenced block is not
+		// re-walked from its DAG parents. A missing UTXO/store read yields a
+		// non-success state (the caller defers); a genuine rule failure yields
+		// FailState (the caller treats the beacon as Invalid).
+		return checkFullBlockSolidity(block, false, java.util.Collections.emptyList(), true, store, false);
 	}
 
 	public SolidityState checkSolidity(Block block, boolean throwExceptions, BlockStoreInterface store)

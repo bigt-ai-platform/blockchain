@@ -1015,12 +1015,23 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 
 	}
 
-	@Override
-	public List<byte[]> blocksFromChainLength(long start, long end) {
-		// Optimize for chain head
-		List<byte[]> re = new ArrayList<>();
+	/** CX-4 (2026-12-17 review): hard cap on one range-sync response. */
+	public static final long MAX_CHAINLENGTH_RANGE = 2000L;
 
-		// log.info("find block hexStr : " + hash.toString());
+	@Override
+	public List<byte[]> blocksFromChainLength(long start, long end) throws BlockStoreException {
+		// CX-4: a public endpoint must not dump an arbitrary range. Reject a
+		// malformed or oversized request instead of streaming the chain (or
+		// returning a silent partial result).
+		if (start < 0 || end < start) {
+			throw new BlockStoreException(new IllegalArgumentException(
+					"invalid chainlength range " + start + ".." + end));
+		}
+		if (end - start > MAX_CHAINLENGTH_RANGE) {
+			throw new BlockStoreException(new IllegalArgumentException(
+					"chainlength range " + start + ".." + end + " exceeds " + MAX_CHAINLENGTH_RANGE));
+		}
+		List<byte[]> re = new ArrayList<>();
 		try (PreparedStatement s = getConnection().prepareStatement(SELECT_BLOCKS_CHAINLENGTH_SQL)) {
 			s.setLong(1, start);
 			s.setLong(2, end);
@@ -1032,13 +1043,15 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 				if (!isPrunedBytes(raw)) {
 					re.add(raw);
 				}
+				if (re.size() > MAX_CHAINLENGTH_RANGE) {
+					throw new BlockStoreException(new IllegalStateException(
+							"chainlength range " + start + ".." + end + " returned too many blocks"));
+				}
 			}
 			return re;
-		} catch (Exception ex) {
-			log.warn("", ex);
+		} catch (SQLException ex) {
+			throw new BlockStoreException(ex);
 		}
-
-		return re;
 	}
 
 	@Override
@@ -2353,6 +2366,33 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	}
 
 	@Override
+	public void updateBlockEvaluationChainlengthIfUnconfirmed(Sha256Hash blockhash, long b)
+			throws BlockStoreException {
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(getUpdate()
+				+ " blocks SET chainlength = ?, chainlengthlastupdate = ? WHERE hash = ? AND confirmed = false")) {
+			preparedStatement.setLong(1, b);
+			preparedStatement.setLong(2, System.currentTimeMillis());
+			preparedStatement.setBytes(3, blockhash.getBytes());
+			preparedStatement.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void updateBlockEvaluationSolidIfUnconfirmed(Sha256Hash blockhash, long solid)
+			throws BlockStoreException {
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(getUpdate()
+				+ " blocks SET solid = ? WHERE hash = ? AND confirmed = false")) {
+			preparedStatement.setLong(1, solid);
+			preparedStatement.setBytes(2, blockhash.getBytes());
+			preparedStatement.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public void updateBlockEvaluationConfirmed(Sha256Hash blockhash, boolean b) throws BlockStoreException {
 
 		try (PreparedStatement preparedStatement = getConnection()
@@ -2364,6 +2404,26 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			throw new BlockStoreException(e);
 		}
 
+	}
+
+	@Override
+	public Sha256Hash getConfirmingBeacon(Sha256Hash blockHash) throws BlockStoreException {
+		if (blockHash == null) {
+			return null;
+		}
+		try (PreparedStatement preparedStatement = getConnection()
+				.prepareStatement("SELECT confirmingbeacon FROM blocks WHERE hash = ?")) {
+			preparedStatement.setBytes(1, blockHash.getBytes());
+			try (ResultSet resultSet = preparedStatement.executeQuery()) {
+				if (!resultSet.next()) {
+					return null;
+				}
+				byte[] beacon = resultSet.getBytes("confirmingbeacon");
+				return beacon == null ? null : Sha256Hash.wrap(beacon);
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
 	}
 
 	@Override
@@ -2762,10 +2822,14 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		try {
 			String sql = SELECT_CONFIRMED_TOKENS_SQL;
 			if (!tokenids.isEmpty()) {
-				sql += "  and tokenid in ( " + buildINList(tokenids) + " )";
+				sql += "  and tokenid in ( " + placeholders(tokenids.size()) + " )";
 			}
 			sql += LIMIT_500;
 			preparedStatement = getConnection().prepareStatement(sql);
+			int p = 1;
+			for (String tokenid : tokenids) {
+				preparedStatement.setString(p++, tokenid);
+			}
 			ResultSet resultSet = preparedStatement.executeQuery();
 			while (resultSet.next()) {
 
@@ -2839,11 +2903,16 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		try {
 			String sql = SELECT_CONFIRMED_TOKENS_SQL;
 			if (name != null && !name.trim().isEmpty()) {
-				sql += " AND (tokenname LIKE '%" + name + "%' OR description LIKE '%" + name
-						+ "%' OR domainname LIKE '%" + name + "%')";
+				sql += " AND (tokenname LIKE ? OR description LIKE ? OR domainname LIKE ?)";
 			}
 			sql += LIMIT_500;
 			preparedStatement = getConnection().prepareStatement(sql);
+			if (name != null && !name.trim().isEmpty()) {
+				String like = "%" + name + "%";
+				preparedStatement.setString(1, like);
+				preparedStatement.setString(2, like);
+				preparedStatement.setString(3, like);
+			}
 			ResultSet resultSet = preparedStatement.executeQuery();
 			while (resultSet.next()) {
 				Token tokens = new Token();
@@ -3143,7 +3212,6 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			long height, long maxblocks) throws BlockStoreException {
 
 		String sql = "";
-		StringBuilder stringBuffer = new StringBuilder();
 		if (!"0".equalsIgnoreCase(lastestAmount) && !"".equalsIgnoreCase(lastestAmount)) {
 			sql += "SELECT hash,  "
 					+ " height, chainlength, chainlengthlastupdate,  inserttime,  blocktype, solid, confirmed "
@@ -3156,14 +3224,21 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			}
 			sql += " LIMIT " + a;
 		} else {
+			if (address == null || address.isEmpty()) {
+				return new ArrayList<>();
+			}
+			StringBuilder placeholders = new StringBuilder();
+			for (int i = 0; i < address.size(); i++) {
+				if (i > 0) {
+					placeholders.append(',');
+				}
+				placeholders.append('?');
+			}
 			sql += "SELECT blocks.hash, "
 					+ " blocks.height, chainlength, chainlengthlastupdate,  inserttime,  blocktype, solid, blocks.confirmed"
 					+ " FROM outputs JOIN blocks " + "ON outputs.blockhash = blocks.hash  ";
 			sql += " where height >= " + height;
-			sql += " and  outputs.toaddress in ";
-			for (String str : address)
-				stringBuffer.append(",").append("'").append(str).append("'");
-			sql += "(" + stringBuffer.substring(1) + ")";
+			sql += " and  outputs.toaddress IN (" + placeholders + ")";
 
 			sql += " ORDER BY insertTime desc ";
 		}
@@ -3171,6 +3246,12 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		TXReward maxConfirmedReward = getMaxConfirmedReward();
 
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(sql)) {
+			if (("0".equalsIgnoreCase(lastestAmount) || "".equalsIgnoreCase(lastestAmount))
+					&& address != null) {
+				for (int i = 0; i < address.size(); i++) {
+					preparedStatement.setString(i + 1, address.get(i));
+				}
+			}
 			ResultSet resultSet = preparedStatement.executeQuery();
 			while (resultSet.next()) {
 				BlockEvaluationDisplay blockEvaluation = BlockEvaluationDisplay.build(
@@ -3270,6 +3351,25 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		for (String str : datalist)
 			stringBuffer.append(",").append("'").append(str).append("'");
 		return stringBuffer.substring(1);
+	}
+
+	/**
+	 * CX-1: build a comma-separated list of JDBC placeholders. Callers bind the
+	 * values with {@code setString}/{@code setBytes}; request values must never be
+	 * concatenated into SQL.
+	 */
+	protected String placeholders(int count) {
+		if (count <= 0) {
+			return "";
+		}
+		StringBuilder builder = new StringBuilder(count * 2);
+		for (int i = 0; i < count; i++) {
+			if (i > 0) {
+				builder.append(',');
+			}
+			builder.append('?');
+		}
+		return builder.toString();
 	}
 
 

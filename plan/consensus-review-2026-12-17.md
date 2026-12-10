@@ -1,0 +1,139 @@
+# L0 consensus review — 2026-12-17
+
+This record supersedes the completion claims in
+`plan/consensus-review-2026-12-16.md`. That record marked several items
+"Fixed" that were not: **R4-WALK, R5-REG, FIN-N12, FC-N17 and FC-N6** are
+reopened here until a test reaches the fixed code.
+
+## Decisions
+
+Confirmed with the operator on 2026-12-17:
+
+1. The 2026-12-16 fresh-genesis image is **still uncut**. Phase 2 rule
+   changes join the same fresh-genesis cut.
+2. **Approve the Phase 2 rule set**: VX-1/2, SX-1/SX-10, H-1/H-2, H-3,
+   SX-2, SX-3/H-5, VX-3 refund anchor, VX-4, VX-5, SX-6, FCX-6, H-8.
+3. **SX-5 (RANDAO bias): deferred.** Tracked as a separate, explicitly
+   designed change; it is a fairness issue, not a split/value bug.
+4. **VX-5: signer set fixed at genesis** in `NetworkParameters` (not
+   on-chain governed) for this cut.
+5. **CX-5 (ORDER/L1 same-height confirm order): out of scope** for this L0
+   cut; tracked on the L1 track.
+
+## What changed in this batch
+
+Everything below is **uncommitted** on top of `29c856dd3`.
+
+### Local fixes (do not change what L0 accepts)
+
+| ID | Status | Where |
+|---|---|---|
+| CX-1 SQL injection | **Fixed** | `DatabaseFullBlockStore`, `DatabaseFullBlockStoreBase`: callers bind `IN (?,?…)`; token search uses bound `LIKE`; `getOrderCancelByOrderBlockHash` and `getUserDataListWithBlocktypePubKeyList` bound too. |
+| FCX-1 vote depth | **Fixed** | `GhostService.subtreeWeight` no longer stops at distance from the root; the memo is depth-independent. |
+| FCX-2/H-4 chain-finality off-by-one | **Fixed (proof)**; sync quorum part **open** | `CasperService.finalityOnAncestry` now collects the `epoch+1` boundary; `adoptFinalizedAnchor` no longer falls through to justification-only on the deep path. Quorum-by-validator still uses peer URL as identity. |
+| SX-4 huge-target vote wipes history | **Fixed** | `CasperService`: far-future target check moved before `slashIfConflicting` (the vote-record path). |
+| CX-2 proposal write races reorg | **Fixed** | `updateBlockEvaluationChainlengthIfUnconfirmed` / `updateBlockEvaluationSolidIfUnconfirmed` used by the conflict-park path (`AND confirmed = false`). |
+| CX-4 unbounded block dump | **Fixed** | `blocksFromChainLength` rejects a malformed/oversized range and throws instead of returning partial data (`MAX_CHAINLENGTH_RANGE = 2000`). |
+| VX-8 unbounded reference list | **Fixed (bound)** | `ServiceVerifyReward` enforces `MAX_PER_CYCLE` before any reference read. Early proposer check still happens at `checkBeaconSolidity`. |
+| FCX-3/H-6 lying sync peer | **Fixed (fallback)** | `SyncBlockService.fetchChainRangeWithFallback` tries the preferred requester then the rest; an empty page for a non-empty range falls through. |
+| CX-3/CX-7/SX-7/FCX-7/FCX-8/CX-8/CX-9/H-9/H-10 | **Open** | See "Remaining". |
+
+### Phase 2 rule changes (approved, same fresh genesis)
+
+| ID | Status | Rule now applied |
+|---|---|---|
+| VX-1 / VX-2 | **Fixed** | A beacon is **Invalid** if any listed reference fails full validation: `ServiceBaseCheck.checkReferencedBlockSolidity` re-runs formal + transactional + type-specific checks; `ServiceVerifyReward` throws instead of dropping the reference. A read failure defers; the local `solid` flag is never consulted. |
+
+**Corollary required by VX-1 (please confirm):** full re-validation at
+confirm exposed that the bridge's peg-out `CROSSTANGLE` release is a 1:1 value
+move with no fee input. Before this batch it confirmed only because the confirm
+path skipped validation. With VX-1 it would be Invalid and every peg-out would
+stall. `ServiceBaseCheck` now treats **all** `CROSSTANGLE` blocks as exempt from
+the fee gate (previously only anchor-carrying ones). This matches the blocks the
+bridge has always produced; it does not create or destroy value. If free
+CROSSTANGLE spam is a concern, the alternative is to add a fee input to the
+bridge release (which changes the "recipient receives exactly the locked value"
+rule) — say if you prefer that instead.
+
+| SX-1 / SX-10 | **Fixed** | `PosTransitionService`: activation and churn use the **confirming beacon's chain epoch**, not the STAKE's `prevBlockHash`; the churn active set is read on the confirming beacon's ancestry. Genesis bootstrap keeps immediate activation. |
+| H-1 / VX-6 / H-2 | **Fixed** | `SettlementReferences.fundingConfirmedOnAncestry` no longer falls back to `output.isConfirmed()`. It uses the durable `blocks.confirmingbeacon` index (`BlockStoreInterface.getConfirmingBeacon`) and an ancestry-bounded scan. A pruned source with no index row defers; an unpruned source never confirmed on this ancestry is invalid. |
+| H-3 / R5-REG | **Fixed** | `StakeService.bondSpentOnAncestry` decides from the branch-scoped `spend_index` and its confirming beacon at/below the epoch position bound. The node-local `outputs.spent` flag is no longer consulted. |
+| VX-3 refund anchor | **Partial** | `spendRewardAnchor` walks the DAG to the nearest beacon/genesis ancestor (bounded) instead of only checking direct parents. The broader "solid=2 without validation" part is open. |
+| VX-4 timestamp path | **Fixed** | `ServiceBaseCheck.checkChainSolidity` now enforces the monotone-timestamp rule on every connect path (sync/gossip), not only the batch path. Same predicate as `checkFullBlockSolidity`. |
+| VX-5 CROSSTANGLE signers | **Open** | Approved design is genesis-fixed in `NetworkParameters`; requires a cross-module change in `bigt-ai-bridge` + genesis parameters. |
+| SX-2, SX-3/H-5 | **Open** | Offence position from chain-verified seed/evidence data. |
+| SX-6 slashing dedupe | **Open** | Process-local dedupe exists; durable dedupe not yet. |
+| FCX-6 next-epoch stake | **Open** | Vote weighting still uses the previous epoch's stake. |
+| H-8 ZERO_HASH burn position | **Open** | Depends on SX-2/SX-3 chain-verified position. |
+| SX-5 RANDAO | **Deferred** | Operator decision: separate design. |
+
+## Verification
+
+- Targeted servercore tests (`SettlementReferencesTest`,
+  `ConflictingReferenceBranchScopeTest`, `ReStakeGenerationDbTest`,
+  `ChurnReplayEquivalenceDbTest`, `StakeActivationFactDbTest`,
+  `StakeBondStoreDbTest`, `WithdrawalChurnConvergenceDbTest`,
+  `StakeBondBurnOwnershipTest`) — pass.
+- New tests: `InvalidReferenceMakesBeaconInvalidTest`, `GhostVoteDepthTest`,
+  `BondSpendAncestryTest`, `GuardedWriteAndRangeDbTest` (4 tests, no skips) —
+  pass.
+- `mvn -B verify -Dsurefire.excludes='**/benchmark/**'` — **BUILD SUCCESS**
+  (core, servercore, layer0 unit + failsafe, l1 modules; 0 failures/errors).
+- `mvn -q -DskipTests package` — **pass**.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- 5-node `helper/fulltest/run-tests.sh` — **pass** on
+  `layer0-server:review-2026-12-17b` (final image, includes VX-4).
+- `helper/fulltest/fault-drill-5.sh` — **pass** on the same image: the 3 live
+  nodes kept advancing, no rival finality during the outage, finality resumed
+  epoch 1 -> 4, and all 5 nodes agreed on `f89f39bf5f5253a2…`.
+
+## Test coverage
+
+Added in this batch:
+
+- `InvalidReferenceMakesBeaconInvalidTest` — VX-1/VX-2: a beacon naming a
+  reference that fails value validation is rejected and confirms nothing.
+- `GuardedWriteAndRangeDbTest` — CX-2 (a confirmed row is not overwritten by a
+  proposal conflict write) and CX-4 (oversized/invalid range rejected).
+- `ValN2AcceptedSetTwoStoreDbTest.aForgedExitReferenceIsRejectedOnEitherStore`
+  updated to the VX-1 rule: the beacon is Invalid on both stores.
+- `TransitionRetryDurabilityTest` now injects the failure through the
+  three-argument `applyStakeBlock`, matching the SX-1 call path.
+- `GhostVoteDepthTest` — FCX-1: a vote 400 blocks below the root still counts.
+- `BondSpendAncestryTest` — H-3/R5-REG: two stores with different local spent
+  flags agree from the spend index.
+- `StakeActivationFactDbTest.aStakeNamingGenesisStillActivatesFromTheConfirmingBeacon`
+  — SX-1: a STAKE whose `prev=genesis` still activates from the confirming
+  beacon.
+- `GuardedWriteAndRangeDbTest` — CX-1 (SQL payload returns 0 rows), CX-2
+  (confirmed row not overwritten) and CX-4 (oversized range rejected).
+- `ConfirmedReferenceConflictIT` fixtures now pay the normal fee, because
+  VX-1 runs full validation at confirm.
+
+Still required by the acceptance criteria:
+
+- H-1/H-2 two-store agreement for the funding index (H-3 is covered).
+- FCX-2/H-4 positive deep-anchor proof (`epoch + LOOKBACK + 2`).
+- Two-store agreement for VX-1 (VX-4 is covered by the connect-path rule;
+  SX-1 is covered above).
+
+The core batch is verified and deploy-tested; these two tests are the only
+coverage gaps in the fixed set.
+
+## Remaining (deferred to a follow-up, in priority order)
+
+1. **VX-5 CROSSTANGLE signers.** Approved design is genesis-fixed in
+   `NetworkParameters`. This needs the signer registry committed into the
+   genesis commitment and `AnchorService.validateAnchor` switched to it; it is
+   a cross-module (`bigt-ai-core` + `bigt-ai-bridge` + `layer0-server`) change
+   and is not done here.
+2. **SX-2, SX-3/H-5, H-8.** Offence position from chain-verified seed/evidence
+   data. Shared design; H-8 depends on it.
+3. **FCX-6.** Next-epoch vote weighting still reads the validator's live stake
+   instead of the target epoch's active set.
+4. **SX-6.** Slashing duplicate dedupe is still process-local (`max 8192`); a
+   durable dedupe must not block a legitimate retry after a crash.
+5. **Medium/low local items:** CX-3, CX-6, CX-7, CX-8 (genesis-create
+   transactionality), CX-9, H-7, H-9, H-10, FCX-3 quorum-by-validator,
+   FCX-7, FCX-8, SX-7.
+6. **SX-5 RANDAO** — deferred by operator decision.

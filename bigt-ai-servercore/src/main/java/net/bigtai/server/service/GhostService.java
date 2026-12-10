@@ -320,7 +320,7 @@ public class GhostService {
             List<Sha256Hash> sorted = new ArrayList<>(children);
             sorted.sort(java.util.Comparator.comparing(Sha256Hash::toString).reversed());
             for (Sha256Hash child : sorted) {
-                long weight = subtreeWeight(child, weights, accumulated, accumulating, store, 0);
+                long weight = subtreeWeight(child, weights, accumulated, accumulating, store);
                 if (weight > bestWeight) {
                     bestWeight = weight;
                     bestChild = child;
@@ -336,9 +336,17 @@ public class GhostService {
     /**
      * Accumulated attestation weight of the subtree rooted at {@code hash}:
      * the direct vote weight of {@code hash} plus the accumulated weight of
-     * every reward-chain descendant. Bounded by
-     * {@link net.bigtai.server.service.CasperService#ATTESTATION_LOOKBACK_SLOTS}
-     * so a vote deep on a long branch still counts toward every ancestor.
+     * every reward-chain descendant.
+     *
+     * <p>FCX-1 (2026-12-17 review): the walk is NOT bounded by distance from
+     * the root. During a long finality stall the justified checkpoint can sit
+     * hundreds of blocks below the tip; a depth bound then stopped counting
+     * votes before reaching the voted head, ties fell to hash order and the
+     * head landed on a dead branch (proposers then skip every slot). Votes are
+     * already filtered by slot age when the weight map is built, so a descendant
+     * at any depth may contribute. Removing the depth also makes the memo
+     * independent of the path it was reached by, which the old truncated memo
+     * was not.</p>
      */
     /**
      * Attestation lookback window in SLOTS for this network: the epoch-based
@@ -348,6 +356,28 @@ public class GhostService {
     private long attestationLookbackSlots() {
         return net.bigtai.server.service.CasperService.ATTESTATION_LOOKBACK_EPOCHS
                 * networkParameters.getSlotsPerEpoch();
+    }
+
+    private long subtreeWeight(Sha256Hash hash, Map<Sha256Hash, Long> weights,
+            Map<Sha256Hash, Long> memo, Set<Sha256Hash> inProgress, BlockStoreInterface store)
+            throws Exception {
+        if (hash == null) {
+            return 0;
+        }
+        Long cached = memo.get(hash);
+        if (cached != null) {
+            return cached;
+        }
+        if (!inProgress.add(hash)) {
+            return 0; // cycle guard
+        }
+        long sum = weights.getOrDefault(hash, 0L);
+        for (Sha256Hash child : getChildren(hash, store)) {
+            sum += subtreeWeight(child, weights, memo, inProgress, store);
+        }
+        inProgress.remove(hash);
+        memo.put(hash, sum);
+        return sum;
     }
 
     /**
@@ -371,28 +401,6 @@ public class GhostService {
      */
     public static long forkOrderLengthLead() {
         return Long.getLong("pos.forkOrderLengthLead", 128L);
-    }
-
-    private long subtreeWeight(Sha256Hash hash, Map<Sha256Hash, Long> weights,
-            Map<Sha256Hash, Long> memo, Set<Sha256Hash> inProgress, BlockStoreInterface store, int depth)
-            throws Exception {
-        if (hash == null || depth >= attestationLookbackSlots()) {
-            return 0;
-        }
-        Long cached = memo.get(hash);
-        if (cached != null) {
-            return cached;
-        }
-        if (!inProgress.add(hash)) {
-            return 0; // cycle guard
-        }
-        long sum = weights.getOrDefault(hash, 0L);
-        for (Sha256Hash child : getChildren(hash, store)) {
-            sum += subtreeWeight(child, weights, memo, inProgress, store, depth + 1);
-        }
-        inProgress.remove(hash);
-        memo.put(hash, sum);
-        return sum;
     }
 
     /**

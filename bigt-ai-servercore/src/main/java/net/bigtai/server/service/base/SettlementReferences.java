@@ -175,7 +175,7 @@ public final class SettlementReferences {
             // its own funding source would reject the whole beacon.
             if (fundingBlock != null && !fundingBlock.equals(referenced)
                     && !declared.contains(fundingBlock)
-                    && !fundingConfirmedOnAncestry(fundingBlock, beaconPrevRewardHash, output,
+                    && !fundingConfirmedOnAncestry(fundingBlock, beaconPrevRewardHash,
                             store)) {
                 return false;
             }
@@ -262,21 +262,41 @@ public final class SettlementReferences {
     }
 
     /**
-     * R-4: the source block of a claimed outpoint must be a chain fact. On a
-     * pruned store the source block's bytes are gone; its confirmed output row
-     * is then the durable evidence.
+     * H-1/H-2 (2026-12-17 review): the source block of a claimed outpoint must
+     * be a chain fact on the beacon's own reward ancestry. This is decided from
+     * the durable, branch-scoped confirmation index ({@code blocks.confirmingbeacon}),
+     * never from this node's {@code outputs.confirmed} flag: two nodes with
+     * different local histories must return the same verdict.
+     *
+     * <p>A pruned source still has its confirmation row, so it gets a
+     * deterministic answer. Only a pruned source with no index row is missing
+     * state, and that defers instead of guessing.</p>
      */
     private static boolean fundingConfirmedOnAncestry(Sha256Hash sourceHash, Sha256Hash anchorHash,
-            UTXO output, BlockStoreInterface store) throws BlockStoreException {
+            BlockStoreInterface store) throws BlockStoreException {
+        if (sourceHash == null || anchorHash == null) {
+            return false;
+        }
         Block source = store.get(sourceHash);
         if (source != null && source.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
             return true; // genesis is always a chain fact
         }
+
+        // 1. Durable confirmation index: the beacon that confirmed the source.
+        //    A beacon on this anchor's reward ancestry proves the source is a
+        //    chain fact here; a beacon on a competing branch does not.
+        Sha256Hash confirmingBeacon = store.getConfirmingBeacon(sourceHash);
+        if (confirmingBeacon != null && confirmedOnAncestry(confirmingBeacon, anchorHash, store)) {
+            return true;
+        }
+
+        // 2. Derive the fact from the anchor's own recorded beacon sets,
+        //    bounded at the source position so this stays O(window).
         long fundingPosition = -1L;
         try {
             if (source != null && source.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
                 fundingPosition = beaconRewardChainlength(sourceHash, store);
-            } else {
+            } else if (source != null) {
                 net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(sourceHash);
                 if (eval != null) {
                     fundingPosition = eval.getChainlength();
@@ -285,33 +305,26 @@ public final class SettlementReferences {
         } catch (Exception ignored) {
             fundingPosition = -1L;
         }
-        long anchorPosition = beaconRewardChainlength(anchorHash, store);
-        boolean confirmed = false;
-        boolean anchorAboveFunding = fundingPosition < 0 || anchorPosition < 0
-                || anchorPosition > fundingPosition;
-        if (anchorAboveFunding) {
-            // R4-WALK: stop at the funding block's own position. A PRUNED source
-            // is a deferral. For an archive node, a source that is absent from
-            // the bounded walk but locally confirmed is still a chain fact on
-            // this branch; retain the legacy confirmed-output fallback.
-            try {
-                confirmed = confirmedOnAncestry(sourceHash, anchorHash,
-                        fundingPosition >= 0 ? fundingPosition : -1L, store);
-            } catch (VerificationException.MissingDependencyException e) {
-                if (store.isBlockPruned(sourceHash)) {
-                    throw e;
-                }
-                confirmed = false;
+        try {
+            if (confirmedOnAncestry(sourceHash, anchorHash,
+                    fundingPosition >= 0 ? fundingPosition : -1L, store)) {
+                return true;
             }
+        } catch (VerificationException.MissingDependencyException e) {
+            if (!store.isBlockPruned(sourceHash)) {
+                throw e;
+            }
+            // Pruned source with no index row: fall through to the verdict.
         }
-        if (confirmed) {
-            return true;
+
+        // 3. No confirmation on this ancestry. A pruned source without a
+        //    durable row cannot be resolved from content, so defer; an
+        //    unpruned source that this ancestry never confirmed is invalid.
+        if (store.isBlockPruned(sourceHash)) {
+            throw new VerificationException.MissingDependencyException(
+                    "funding source confirmation is not provable for pruned block " + sourceHash);
         }
-        // R4-WALK: an archive node may still use the locally confirmed output
-        // when the bounded reward walk did not name the source. A PRUNED source
-        // was converted to a deferral above, so pruned and archive nodes agree
-        // on the reachable window.
-        return output != null && output.isConfirmed();
+        return false;
     }
 
     /**

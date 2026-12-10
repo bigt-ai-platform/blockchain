@@ -242,9 +242,37 @@ public interface BlockStoreInterface {
 		updateBlockEvaluationConfirmedBatch(blockHashes, chainlengths);
 	}
 
+	/**
+	 * H-1/H-2 (2026-12-17 review): the beacon that confirmed {@code blockHash},
+	 * or {@code null} when this store has no durable confirmation row. This is
+	 * the branch-scoped confirmation index used by the funding closure instead
+	 * of the node-local {@code outputs.confirmed} flag. It survives block
+	 * pruning, so a pruned source still gets a deterministic verdict.
+	 */
+	default Sha256Hash getConfirmingBeacon(Sha256Hash blockHash) throws BlockStoreException {
+		return null;
+	}
+
 	void updateBlockEvaluationChainlength(Sha256Hash blockhash, long chainlength) throws BlockStoreException;
 
 	void updateBlockEvaluationSolid(Sha256Hash blockhash, long solid) throws BlockStoreException;
+
+	/**
+	 * CX-2 (2026-12-17 review): the proposal thread marks conflicts with a
+	 * negative chainlength and a negative solid. A concurrent reorg can confirm
+	 * the same row between the read and the write, and an unconditional UPDATE
+	 * then corrupts a confirmed block. These variants touch only UNCONFIRMED
+	 * rows, so a lost race is a no-op instead of a corrupted confirmed row.
+	 */
+	default void updateBlockEvaluationChainlengthIfUnconfirmed(Sha256Hash blockhash, long chainlength)
+			throws BlockStoreException {
+		updateBlockEvaluationChainlength(blockhash, chainlength);
+	}
+
+	default void updateBlockEvaluationSolidIfUnconfirmed(Sha256Hash blockhash, long solid)
+			throws BlockStoreException {
+		updateBlockEvaluationSolid(blockhash, solid);
+	}
 
 	void resetChainlengthSolid(long chainlength) throws BlockStoreException;
 

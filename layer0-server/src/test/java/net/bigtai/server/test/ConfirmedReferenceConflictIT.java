@@ -19,6 +19,7 @@ import net.bigtai.core.Address;
 import net.bigtai.core.BeaconCommitment;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluation;
+import net.bigtai.core.Coin;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
@@ -145,7 +146,10 @@ public class ConfirmedReferenceConflictIT extends AbstractIntegrationTest {
         tx.addInput(source.getBlockHash(), coin);
         PQKey recipient = PQKey.createNew();
         lastRecipient = recipient;
-        tx.addOutput(source.getValue(), Address.fromHash160(networkParameters, recipient.getPubKeyHash()));
+        // VX-1 (2026-12-17 review): full validation now runs at confirm, so the
+        // spend must pay the normal fee or the beacon that names it is Invalid.
+        Coin payout = source.getValue().subtract(Coin.FEE_DEFAULT);
+        tx.addOutput(payout, Address.fromHash160(networkParameters, recipient.getPubKeyHash()));
         w.signTransaction(tx, null);
         return tx;
     }

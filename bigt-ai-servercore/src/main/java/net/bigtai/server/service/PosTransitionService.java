@@ -2,6 +2,7 @@ package net.bigtai.server.service;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Utils;
 import net.bigtai.store.BlockStoreInterface;
 import org.slf4j.Logger;
@@ -884,14 +885,20 @@ public final class PosTransitionService {
     }
 
     private static long churnCapReachedUsed(Block block, long epoch, long slotsPerEpoch,
-            BlockStoreInterface store) {
+            Block confirmingBeacon, BlockStoreInterface store) {
         if (slotsPerEpoch <= 0) {
             return -1L;
         }
         long active = 0L;
+        // SX-1 (2026-12-17 review): the active set is read on the CONFIRMING
+        // beacon's ancestry. The old anchor was block.getPrevBlockHash() — a
+        // value the STAKE submitter chooses — so a block could name an old
+        // beacon and be measured against a smaller/stale validator set.
+        Sha256Hash anchor = confirmingBeacon != null ? confirmingBeacon.getHash()
+                : block.getPrevBlockHash();
         try {
             java.util.List<net.bigtai.core.StakeRecord> set = store.getActiveStakeDepositsOnAncestry(
-                    epoch, block.getPrevBlockHash());
+                    epoch, anchor);
             active = set == null ? 0L : set.size();
         } catch (Exception e) {
             // K6: a failed active-set read is not "no churn used".
@@ -913,7 +920,29 @@ public final class PosTransitionService {
         // churn deferral at a different epoch.
         long applyEpoch;
         try {
-            applyEpoch = deferred ? chainEpoch : epochOf(block, store, slotsPerEpoch);
+            if (deferred || confirmingBeacon != null) {
+                // SX-1 (2026-12-17 review): a transition takes effect at the
+                // CONFIRMING beacon's chain epoch, never at the submitter-chosen
+                // prevBlockHash. A STAKE that sets prev=genesis otherwise skipped
+                // both the activation delay and the churn cap, and its stake
+                // could be counted in past epochs' finality (rolling derived
+                // finality back). The caller passes the confirming beacon's own
+                // epoch (or the later apply epoch for a churn deferral), so every
+                // node derives the same value from the same chain.
+                if (chainEpoch < 0) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "confirming beacon epoch is not derivable for "
+                                    + block.getHashAsString());
+                }
+                applyEpoch = chainEpoch;
+            } else {
+                // Legacy/test callers that do not pass a beacon keep the
+                // historical derivation. The live confirm path always passes
+                // the confirming beacon.
+                applyEpoch = epochOf(block, store, slotsPerEpoch);
+            }
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "transition epoch is not derivable for " + block.getHashAsString(), e);
@@ -927,7 +956,8 @@ public final class PosTransitionService {
             }
             boolean joinOrLeave = block.getBlockType() == BlockType.BLOCKTYPE_STAKE
                     || block.getBlockType() == BlockType.BLOCKTYPE_EXIT;
-            if (joinOrLeave && churnCapReachedUsed(block, applyEpoch, slotsPerEpoch, store) >= 0) {
+            if (joinOrLeave && churnCapReachedUsed(block, applyEpoch, slotsPerEpoch, confirmingBeacon,
+                    store) >= 0) {
                 // F9: the epoch's join/leave slots are taken. Queue this block for
                 // the next epoch; its activation/withdrawable epoch is derived
                 // from the LATER apply epoch, so deferral is real.
@@ -938,12 +968,13 @@ public final class PosTransitionService {
             }
             switch (block.getBlockType()) {
                 case BLOCKTYPE_STAKE:
-                    if (deferred) {
-                        stakeService.applyStakeBlock(block, store,
-                                applyEpoch + net.bigtai.server.service.StakeService.activationDelayEpochs());
-                    } else {
-                        stakeService.applyStakeBlock(block, store);
-                    }
+                    // SX-1: the activation epoch runs from the chain-derived
+                    // apply epoch (confirming beacon parent), not the STAKE's
+                    // own prevBlockHash. The genesis bootstrap epoch keeps the
+                    // immediate activation so the first validators can start.
+                    long stakeActivation = applyEpoch <= 0 ? 0L
+                            : applyEpoch + net.bigtai.server.service.StakeService.activationDelayEpochs();
+                    stakeService.applyStakeBlock(block, store, stakeActivation);
                     // The confirmation ledger is written by applyConfirmed for
                     // every confirmed STAKE block, independent of this gate.
                     break;

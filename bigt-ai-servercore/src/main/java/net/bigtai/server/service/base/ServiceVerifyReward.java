@@ -480,6 +480,17 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	}
 
 	/**
+	 * VX-1 (2026-12-17 review): full re-validation of a block named by a
+	 * confirming beacon. Extracted so a membership-focused test can isolate the
+	 * accepted-set logic from the block's own content checks.
+	 */
+	protected SolidityState checkReferencedSolidity(Block block, BlockStoreInterface store)
+			throws BlockStoreException {
+		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+				.checkReferencedBlockSolidity(block, store);
+	}
+
+	/**
 	 * R-2 (2026-12-15 review): the authorization carried inside a referenced
 	 * block, re-checked at the point of confirmation. Batch-saved blocks take a
 	 * producer shortcut that skips this, and an EXIT with no inputs has no
@@ -521,6 +532,15 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 
 		RewardInfo currRewardInfo = new RewardInfo().parseChecked(newChainlengthBlock.getTransactions().get(0).getData());
 		Set<Sha256Hash> referrencedBlocks = currRewardInfo.getBlocks();
+		// VX-8 (2026-12-17 review): bound the reference set BEFORE any per-hash
+		// read/solidify work. The connect-time check exists, but the confirm path
+		// is reachable from the sync queue and must not do unbounded I/O for a
+		// beacon that was never validated (or was crafted to bypass connect).
+		if (referrencedBlocks != null
+				&& referrencedBlocks.size() > SettlementReferences.MAX_PER_CYCLE) {
+			throw new VerificationException("Referenced block set exceeds the per-cycle limit of "
+					+ SettlementReferences.MAX_PER_CYCLE);
+		}
 		long cutoffHeight = getRewardCutoffHeight(currRewardInfo.getPrevRewardHash(), store);
 
 		// C-2: the chainlength is the reward parent's chainlength + 1. The parent
@@ -677,9 +697,14 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				// never runs the script check. Re-check the signatures here,
 				// where it can still prevent the output from being marked spent
 				// by a forged transfer.
-				logger.warn("beacon {}: referenced block {} has an invalid transaction signature "
-						+ "and will not be confirmed", newChainlengthBlock.getHash(), hash);
-				continue;
+				//
+				// VX-1/VX-2 (2026-12-17 review): a reference that fails
+				// validation makes the BEACON Invalid. Dropping it here let the
+				// beacon confirm the rest, and the dropped block still counted
+				// as "confirmed" to ancestry readers for the confirmation
+				// window (censorship + silent set divergence).
+				throw new VerificationException("beacon " + newChainlengthBlock.getHash()
+						+ " names a referenced block with an invalid transaction signature: " + hash);
 			}
 			// R-2 (2026-12-15 review): the batch-save producer shortcut skips
 			// the full validation, so a referenced EXIT/STAKE can reach the
@@ -687,9 +712,26 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			// inputs, so the signature check above cannot catch it). Re-check
 			// the type-specific authorization on the beacon's own chain here.
 			if (!embeddedAuthorizationValid(blockWrap.getBlock(), store)) {
-				logger.warn("beacon {}: referenced block {} has no valid embedded authorization "
-						+ "and will not be confirmed", newChainlengthBlock.getHash(), hash);
-				continue;
+				// VX-1: same Invalid-beacon rule as above.
+				throw new VerificationException("beacon " + newChainlengthBlock.getHash()
+						+ " names a referenced block with no valid embedded authorization: " + hash);
+			}
+			// VX-1/VX-2 (2026-12-17 review): re-run the FULL per-block
+			// validation (value conservation, conflict/order rules and the
+			// type-specific handler) for every reference. The producer
+			// shortcut otherwise lets a block that failed validation be
+			// confirmed — e.g. a STAKE minting an arbitrary bonded stake.
+			// Missing state is a retryable deferral; only a genuine rule
+			// failure makes the beacon Invalid. The local `solid` flag is
+			// never consulted.
+			SolidityState referenceState = checkReferencedSolidity(blockWrap.getBlock(), store);
+			if (referenceState.isFailState()) {
+				throw new VerificationException("beacon " + newChainlengthBlock.getHash()
+						+ " names an invalid referenced block: " + hash);
+			}
+			if (referenceState.notSuccessState()) {
+				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+						"referenced block " + hash + " is not fully validatable yet: " + referenceState);
 			}
 			allApprovedNewBlocks.add(blockWrap);
 		}
