@@ -618,6 +618,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 */
 	protected final java.util.Set<Sha256Hash> conflictParked =
 			java.util.concurrent.ConcurrentHashMap.newKeySet();
+	/** M (2026-12-17 review): bound the parked set; it is cleared on reorg. */
+	private static final int MAX_CONFLICT_PARKED = 4096;
 
 	/**
 	 * Negative-chainlength blocks already reconciled after the sweep rejected
@@ -1175,6 +1177,11 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 							// reconcileInvalidatedBlock below, so parking
 							// loses nothing; a conflict cleared by a reorg
 							// re-enters via new batch blocks from the mempool.
+							if (conflictParked.size() >= MAX_CONFLICT_PARKED) {
+								// M: bound the process-local set; a later conflict
+								// is re-parked, so clearing only costs one re-offer.
+								conflictParked.clear();
+							}
 							conflictParked.add(c.getBlock().getBlock().getHash());
 							store.updateBlockEvaluationSolidIfUnconfirmed(c.getBlock().getBlock().getHash(), -1);
 							cacheBlockService.evictBlockEvaluation(c.getBlock().getBlock().getHash());
@@ -1898,36 +1905,6 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 		}
 		return false;
-	}
-
-	/**
-	 * Resolves all conflicts such that the confirmed set is compatible with all
-	 * blocks remaining in the set of blocks.
-	 * 
-	 * @param blocksToAdd the set of blocks to add to the current chainlength
-	 */
-	public void resolveAllConflicts(Set<BlockWrap> blocksToAdd, long cutoffHeight, BlockStoreInterface store)
-			throws BlockStoreException {
-		// Cutoff: Remove if predecessors neither in chainlength nor to be
-		// confirmed
-		removeWhereUnconfirmedRequirements(blocksToAdd, store);
-
-		// Remove ineligible blocks, i.e. only reward blocks
-		// since they follow a different logic
-		removeWhereIneligible(blocksToAdd, store);
-
-		// Remove blocks and their approvers that have at least one input
-		// with its corresponding output not confirmed yet
-		removeWhereUsedOutputsUnconfirmed(blocksToAdd, store);
-
-		// Resolve conflicting block combinations:
-		// Disallow conflicts with chainlength blocks,
-		// i.e. remove those whose input is already spent by such blocks
-		removeChainlengthConflicts(blocksToAdd, store);
-
-		// Then resolve conflicts between non-chainlength + new candidates
-		removeTemporaryConflicts(blocksToAdd, cutoffHeight, store);
-
 	}
 
 	/**
@@ -3037,6 +3014,9 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 			for (BlockWrap block : arrayList) {
 				unconfirm(block, traversedConfirms, -1, store);
+				// M: a block unconfirmed by a reorg is no longer a parked loser;
+				// let it re-enter if the winning branch references it again.
+				conflictParked.remove(block.getBlockHash());
 			}
 			if (ownBatch) {
 				durableStore.commitDatabaseBatchWrite();
