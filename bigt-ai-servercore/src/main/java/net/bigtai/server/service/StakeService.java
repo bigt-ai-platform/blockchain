@@ -1244,8 +1244,15 @@ public class StakeService {
         if (Sha256Hash.ZERO_HASH.equals(bond.getBurnedBy())) {
             // STK-N30: a withdrawal is a final, global burn. It is visible at or
             // after its release position on every branch; a slash never owns it.
-            return bond.getBurnedAt() >= 0
-                    && (anchorChainlength < 0 || bond.getBurnedAt() <= anchorChainlength);
+            // H-8 (2026-12-17 review): an unknown position is missing chain
+            // state, not "not burned". Treating it as invisible kept the
+            // withdrawn bond's weight alive on this node only.
+            if (bond.getBurnedAt() < 0) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "withdrawal burn position is not recorded for bond "
+                                + bond.getBlockHash() + ":" + bond.getOutputIndex());
+            }
+            return anchorChainlength < 0 || bond.getBurnedAt() <= anchorChainlength;
         }
         if (anchorHash == null) {
             return bond.getBurnedAt() >= 0 && anchorChainlength >= 0
@@ -3058,9 +3065,27 @@ public class StakeService {
         }
     }
 
+    /**
+     * SX-3/H-5 (2026-12-17 review): the offence position is derived from the
+     * assigned slot, so the signed {@code epoch} must be that slot's own epoch.
+     * {@link AttestationData#authentic} proves the slot but not the epoch field;
+     * without this an offender could lower {@code epoch} to dodge the generation
+     * gate.
+     */
+    static boolean attestationEpochMatchesSlot(AttestationData att, NetworkParameters params) {
+        return att != null && params != null && att.getEpoch() == params.getEpochForSlot(att.getSlot());
+    }
+
     private static boolean offencePredatesGeneration(Block slash, StakeRecord stake, long offencePosition,
             BlockStoreInterface store) throws Exception {
         if (slash == null || stake == null || stake.getBlockHash() == null) {
+            return false;
+        }
+        // SX-2 (2026-12-17 review): a genesis seed that re-stakes keeps the
+        // bootstrap generation. Without this, the seed could confirm its first
+        // STAKE before the evidence is applied and make its own past offence
+        // "predate" the new generation, escaping the slash.
+        if (isSeedReplacement(stake.getBlockHash(), store)) {
             return false;
         }
         long depositPosition = earliestStakeConfirmationPosition(stake.getBlockHash(), store);
@@ -3264,7 +3289,15 @@ public class StakeService {
                 || !att1.authentic(networkParameters) || !att2.authentic(networkParameters)) {
             return; // forged / unauthenticated slashing proof — ignore
         }
-        // K1 (2026-12-04 review): surround stays disabled in the apply path for
+        // SX-3/H-5 (2026-12-17 review): the offence position must be a chain
+        // fact. `authentic` proves the assigned slot but not that the signed
+        // `epoch` field matches it, so an offender could lower `epoch` to dodge
+        // the generation gate. Require the epoch to be the slot's own epoch and
+        // derive the position from the slot, never from the submitter's target.
+        if (!attestationEpochMatchesSlot(att1, networkParameters)
+                || !attestationEpochMatchesSlot(att2, networkParameters)) {
+            return;
+        }        // K1 (2026-12-04 review): surround stays disabled in the apply path for
         // the same reason as block validation — an honest post-reorg source
         // regression is strict epoch containment but is not equivocation.
         if (!SlashingService.isSlashableAttestationPair(att1, att2)) {
@@ -3274,7 +3307,8 @@ public class StakeService {
         byte[] pubkey = att1.getValidatorPubkey();
         StakeRecord stake = store.getStakeDeposit(pubkey);
         long slotsPerEpoch = Math.max(1L, networkParameters.getSlotsPerEpoch());
-        long offenceEpoch = Math.min(att1.getTargetEpoch(), att2.getTargetEpoch());
+        long offenceEpoch = Math.min(networkParameters.getEpochForSlot(att1.getSlot()),
+                networkParameters.getEpochForSlot(att2.getSlot()));
         if (offencePredatesGeneration(block, stake, offenceEpoch * slotsPerEpoch, store)) {
             return; // N6(a): old evidence cannot seize a new generation
         }

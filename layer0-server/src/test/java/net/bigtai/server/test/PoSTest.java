@@ -840,6 +840,7 @@ public class PoSTest extends AbstractIntegrationTest {
 
         AttestationData prev = new AttestationData();
         prev.setSlot((epoch - 1) * spe + 1);
+        prev.setEpoch(epoch - 1);
         prev.setSourceEpoch(0);
         prev.setTargetEpoch(epoch - 1);
         prev.setBeaconBlockHash(head);
@@ -851,6 +852,7 @@ public class PoSTest extends AbstractIntegrationTest {
 
         AttestationData cur = new AttestationData();
         cur.setSlot(epoch * spe + 1);
+        cur.setEpoch(epoch);
         cur.setSourceEpoch(0);
         cur.setTargetEpoch(epoch);
         cur.setBeaconBlockHash(head);

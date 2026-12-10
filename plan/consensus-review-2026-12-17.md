@@ -62,10 +62,10 @@ rule) — say if you prefer that instead.
 | VX-3 refund anchor | **Partial** | `spendRewardAnchor` walks the DAG to the nearest beacon/genesis ancestor (bounded) instead of only checking direct parents. The broader "solid=2 without validation" part is open. |
 | VX-4 timestamp path | **Fixed** | `ServiceBaseCheck.checkChainSolidity` now enforces the monotone-timestamp rule on every connect path (sync/gossip), not only the batch path. Same predicate as `checkFullBlockSolidity`. |
 | VX-5 CROSSTANGLE signers | **Fixed** | `NetworkParameters` carries `anchorChainPubKeys` / `anchorChainSignersRequired`; `anchorSignersDigest()` is committed in the genesis coinbase, so a differing set changes the genesis hash. `AnchorService.signerPolicy` uses the genesis set first and falls back to node `anchor.*` only when the chain has no genesis set. Production L0 must pin the set in its params subclass. |
-| SX-2, SX-3/H-5 | **Open** | Offence position from chain-verified seed/evidence data. |
+| SX-2, SX-3/H-5 | **Fixed** | A genesis seed that re-stakes keeps the bootstrap generation (`isSeedReplacement`), so its own past offence cannot be made to "predate" the new generation. Attestation evidence must have `epoch == epochForSlot(slot)` and the offence position is derived from the authenticated slot, not the submitter-chosen target epoch. |
 | SX-6 slashing dedupe | **Open** | Process-local dedupe exists; durable dedupe not yet. |
 | FCX-6 next-epoch stake | **Open** | Vote weighting still uses the previous epoch's stake. |
-| H-8 ZERO_HASH burn position | **Open** | Depends on SX-2/SX-3 chain-verified position. |
+| H-8 ZERO_HASH burn position | **Fixed** | A withdrawal burn with no recorded position now defers (`TransientCheckException`) instead of being silently invisible, so a withdrawn bond cannot keep weight on one node only. |
 | SX-5 RANDAO | **Deferred** | Operator decision: separate design. |
 
 ## Verification
@@ -85,10 +85,10 @@ rule) — say if you prefer that instead.
 - `mvn -q -DskipTests package` — **pass**.
 - `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
 - 5-node `helper/fulltest/run-tests.sh` — **pass** on
-  `layer0-server:review-2026-12-17c` (VX-5 included).
-- `helper/fulltest/fault-drill-5.sh` — **pass** on `-17c`: the 3 live nodes
-  kept advancing, no rival finality during the outage, finality resumed
-  epoch 1 -> 2, and all 5 nodes agreed on `903f04a367586397…`.
+  `layer0-server:review-2026-12-17d` (SX-2/SX-3/H-8 included).
+- `helper/fulltest/fault-drill-5.sh` — **pass** on `-17d`: the 3 live nodes
+  kept advancing (cl 136 -> 138), no rival finality, finality resumed
+  epoch 2 -> 6, and all 5 nodes agreed on `b7bc3a2b6d48a3ea…`.
 
 ## Test coverage
 
@@ -116,6 +116,9 @@ Added in this batch:
   different set/quorum changes the genesis hash.
 - `AnchorSignerPolicyTest` — VX-5: the genesis signer set overrides node
   `anchor.*` config, with the legacy fallback when unset.
+- `SlashingPositionRulesTest` — SX-2 (seed replacement keeps generation 0),
+  SX-3/H-5 (epoch must match the assigned slot) and H-8 (unknown withdrawal
+  burn position defers).
 
 Still required by the acceptance criteria:
 
@@ -129,13 +132,11 @@ coverage gaps in the fixed set.
 
 ## Remaining (deferred to a follow-up, in priority order)
 
-1. **SX-2, SX-3/H-5, H-8.** Offence position from chain-verified seed/evidence
-   data. Shared design; H-8 depends on it.
-2. **FCX-6.** Next-epoch vote weighting still reads the validator's live stake
+1. **FCX-6.** Next-epoch vote weighting still reads the validator's live stake
    instead of the target epoch's active set.
-3. **SX-6.** Slashing duplicate dedupe is still process-local (`max 8192`); a
+2. **SX-6.** Slashing duplicate dedupe is still process-local (`max 8192`); a
    durable dedupe must not block a legitimate retry after a crash.
-4. **Medium/low local items:** CX-3, CX-6, CX-7, CX-8 (genesis-create
+3. **Medium/low local items:** CX-3, CX-6, CX-7, CX-8 (genesis-create
    transactionality), CX-9, H-7, H-9, H-10, FCX-3 quorum-by-validator,
    FCX-7, FCX-8, SX-7.
-5. **SX-5 RANDAO** — deferred by operator decision.
+4. **SX-5 RANDAO** — deferred by operator decision.
