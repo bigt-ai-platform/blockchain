@@ -40,7 +40,7 @@ FC-N17, FCX-3 and FCX-1** are reopened or corrected there.
 |---|---|---|---|
 | V1 | Critical | **implemented; production keys pending** | `anchorSignersGenesisFixed()` on in `Layer0Params`; empty set = no anchor valid; no `anchor.*` fallback; the `disabledChains` freeze moved out of `validateAnchor` to `processPegOut`; `BeforeStartup` logs a loud deployment error on a non-test net with an empty fixed set. `AnchorSignerPolicyTest` covers genesis-wins and two-config agreement. Fill `Layer0Params.ANCHOR_CHAIN_PUBKEYS` at cut time. Test gap: the 5-node harness uses `Layer0TestParams` (legacy fallback), so it does not exercise the fixed path. |
 | V2 | Critical | open | Include memo / `dataSignature` / PQ bundles in `Transaction.getHash`; local re-fetch stopgap. |
-| V3 | High | open | Narrow CROSSTANGLE fee exemption to verified-anchor / vault-spend. |
+| V3 | High | **implemented** | CROSSTANGLE is fee-exempt only with exactly one LayerAnchor or when every non-coinbase input spends a bridge peg-in vault output (`BlockStoreInterface.isVaultOutput` / `ServiceBaseCheck.isVaultSpend`). Plain CROSSTANGLE pays the normal fee. `CrosstangleFeeExemptionTest` covers both branches. |
 | V4 | High | **implemented** | `LayerAnchor.parseCanonical` bounds every length-prefixed field by the remaining bytes and a protocol cap; `verifyQuorum` caps keys/signatures, de-duplicates them, and `L0AnchorHandler` counts anchors before parsing/verifying (a 2-anchor block costs zero signature checks). `LayerAnchorTest` covers the oversized length. |
 | C1 | High | **fixed** | See above; `GenesisStillBootstrapsTest` adjusted for the boundary read. |
 | S1 | High | open | Ledger-only held-back stake must carry an activation fact and be bounded by `positionBound`. |

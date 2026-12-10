@@ -510,19 +510,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			// pro block check fee
 			boolean checkFee = false;
-			// M7 (2026-12-03 review): CROSSTANGLE is a protocol cross-chain
-			// message (peg-in/peg-out). The bridge releases the vault value
-			// 1:1, so a release tx has valueIn == valueOut and no fee input —
-			// exactly like the peg-in path the chain has always accepted via
-			// the bridge. VX-1 (2026-12-17 review) re-runs full validation at
-			// confirm, so the fee gate must match the blocks the bridge
-			// produces, otherwise every peg-out becomes Invalid. CROSSTANGLE is
-			// therefore exempt from the fee gate, anchor or not.
-			boolean crosstangle = block.getBlockType().equals(BlockType.BLOCKTYPE_CROSSTANGLE);
+			// M7/V3 (2026-12-17 review): CROSSTANGLE is fee-exempt ONLY for a
+			// protocol message: a block carrying exactly one verified LayerAnchor
+			// (peg-in) or a bridge peg-out that spends a vault output. Anything
+			// else is an ordinary value transfer and must pay the normal fee, or
+			// it becomes free spam that fills beacon reference slots.
+			boolean crosstangleFeeExempt = false;
+			if (block.getBlockType().equals(BlockType.BLOCKTYPE_CROSSTANGLE)) {
+				crosstangleFeeExempt = countLayerAnchors(block) == 1 || isVaultSpend(block, store);
+			}
 			if (block.getBlockType().equals(BlockType.BLOCKTYPE_BEACON)
 					|| block.getBlockType().equals(BlockType.BLOCKTYPE_SLASHING)
 					|| block.getBlockType().equals(BlockType.BLOCKTYPE_EXIT)
-					|| crosstangle) {
+					|| crosstangleFeeExempt) {
 				checkFee = true;
 			}
 			// Reward minting is ONLY valid in the first beacon of an epoch
@@ -4084,6 +4084,32 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 		}
 		return count;
+	}
+
+	/**
+	 * V3 (2026-12-17 review): true when every non-coinbase input spends a
+	 * bridge peg-in vault output. Only such a peg-out is fee-exempt without an
+	 * anchor; an ordinary CROSSTANGLE must pay the normal fee.
+	 */
+	static boolean isVaultSpend(Block block, BlockStoreInterface store) throws BlockStoreException {
+		if (block == null || store == null || block.getTransactions() == null) {
+			return false;
+		}
+		boolean sawInput = false;
+		for (Transaction tx : block.getTransactions()) {
+			if (tx.isCoinBase()) {
+				continue;
+			}
+			for (TransactionInput in : tx.getInputs()) {
+				sawInput = true;
+				if (in.getOutpoint() == null
+						|| !store.isVaultOutput(in.getOutpoint().getBlockHash(),
+								in.getOutpoint().getIndex())) {
+					return false;
+				}
+			}
+		}
+		return sawInput;
 	}
 
 	private boolean checkUnique(List<TransactionOutPoint> allInputTx, TransactionOutPoint t) {

@@ -3210,6 +3210,28 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public boolean isVaultOutput(Sha256Hash blockHash, long index) throws BlockStoreException {
+		// V3: the peg-in transaction's output 0 is the vault output; the release
+		// spends (pegInBlockHash, 0).
+		if (blockHash == null || index != 0) {
+			return false;
+		}
+		try (PreparedStatement s = getConnection()
+				.prepareStatement("SELECT 1 FROM vault WHERE (pegInBlockHash = ? OR utxoBlockHash = ?) LIMIT 1")) {
+			// Legacy rows have no pegInBlockHash; processPegOut then spends the
+			// original utxoBlockHash, so accept either form for output 0.
+			String hash = blockHash.toString();
+			s.setString(1, hash);
+			s.setString(2, hash);
+			try (ResultSet rs = s.executeQuery()) {
+				return rs.next();
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public List<VaultRecord> getVaultUTXOsByChainId(String chainId, boolean spent) throws BlockStoreException {
 		List<VaultRecord> result = new ArrayList<>();
 		try (PreparedStatement s = getConnection().prepareStatement(SELECT_VAULT_BY_CHAINID_SQL)) {

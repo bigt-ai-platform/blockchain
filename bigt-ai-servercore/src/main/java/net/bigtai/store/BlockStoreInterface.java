@@ -844,6 +844,16 @@ public interface BlockStoreInterface {
 
 	List<VaultRecord> getVaultUTXOsByChainId(String chainId, boolean spent) throws BlockStoreException;
 
+	/**
+	 * V3 (2026-12-17 review): true when {@code (blockHash, index)} is a bridge
+	 * peg-in vault output. The release spends {@code pegInBlockHash:0}; the fee
+	 * exemption uses this to distinguish a protocol peg-out from free
+	 * CROSSTANGLE spam. Stores without a vault table answer false.
+	 */
+	default boolean isVaultOutput(Sha256Hash blockHash, long index) throws BlockStoreException {
+		return false;
+	}
+
 	void markVaultUTXOSpent(String chainId, Sha256Hash utxoBlockHash, long utxoIndex) throws BlockStoreException;
 
 	void saveStakeDeposit(StakeRecord stake) throws BlockStoreException;
