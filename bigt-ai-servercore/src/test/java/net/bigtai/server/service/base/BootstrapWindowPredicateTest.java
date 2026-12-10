@@ -197,8 +197,10 @@ class BootstrapWindowPredicateTest {
         AncestryStore node = new AncestryStore(params, ancestry, new HashMap<>(), new byte[0], new byte[0],
                 PQKey.createNew().getPubKey());
 
-        assertFalse(check.bootstrapWindow(node.proxy(), 2L, 3 * spe, b2),
-                "an incomplete ancestry walk must keep the bootstrap window closed");
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> check.bootstrapWindow(node.proxy(), 2L, 3 * spe, b2),
+                "an unreadable ancestry walk must defer, not open or close membership on this node");
     }
 
     /**
@@ -226,8 +228,10 @@ class BootstrapWindowPredicateTest {
         AncestryStore node = new AncestryStore(params, ancestry, new HashMap<>(), new byte[0], new byte[0],
                 PQKey.createNew().getPubKey());
 
-        assertFalse(check.bootstrapWindow(node.proxy(), 3L, 100 * spe, child),
-                "a beacon whose ancestry cannot be read must not reopen membership authentication");
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> check.bootstrapWindow(node.proxy(), 3L, 100 * spe, child),
+                "a beacon whose ancestry cannot be read must defer membership authentication");
     }
 
     @Test

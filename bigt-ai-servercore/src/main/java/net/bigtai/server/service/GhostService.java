@@ -47,6 +47,12 @@ public class GhostService {
     // between two forks (the "balancing attack, LMD edition").
     private final java.util.Set<String> equivocatingValidators = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /**
+     * STK-N11 (2026-12-15 review): only CHAIN-VISIBLE equivocation may remove
+     * fork-choice weight. Gossip marks stay in the legacy set for reporting and
+     * slashing, but cannot change GHOST on one node.
+     */
+    private final java.util.Set<String> chainEquivocatingValidators = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /**
      * Bumped whenever an equivocation verdict is added, so the memoized
      * fork-choice weights (keyed by tip + observation version) are recomputed.
      * Without it a validator marked equivocating AFTER a cache fill kept its
@@ -199,7 +205,7 @@ public class GhostService {
     public void processAttestation(AttestationData att, BlockStoreInterface store) throws Exception {
         String pk = net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey());
         // Equivocating validators are discarded from fork choice entirely.
-        if (equivocatingValidators.contains(pk)) {
+        if (chainEquivocatingValidators.contains(pk)) {
             return;
         }
         // Only active, bonded validators contribute weight to fork choice.
@@ -247,8 +253,19 @@ public class GhostService {
      * Called when a double/surround vote is detected.
      */
     public void markEquivocating(byte[] pubkey) {
+        // STK-N11: a gossip verdict is kept for reporting/slashing, but it does
+        // NOT retract fork-choice weight on this node.
+        equivocatingValidators.add(net.bigtai.core.Utils.HEX.encode(pubkey));
+    }
+
+    /**
+     * STK-N11 (2026-12-15 review): a CHAIN-VISIBLE equivocation (recorded in a
+     * confirmed block) is consensus evidence and may retract GHOST weight.
+     */
+    public void markChainEquivocating(byte[] pubkey) {
         String pk = net.bigtai.core.Utils.HEX.encode(pubkey);
-        if (equivocatingValidators.add(pk)) {
+        equivocatingValidators.add(pk);
+        if (chainEquivocatingValidators.add(pk)) {
             equivocationVersion.incrementAndGet();
             // Rebuild the memoized chain-read weights without this validator.
             synchronized (chainVotesLock) {
@@ -521,7 +538,7 @@ public class GhostService {
             if (att.getBeaconBlockHash() == null) {
                 continue;
             }
-            if (equivocatingValidators.contains(net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey()))) {
+            if (chainEquivocatingValidators.contains(net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey()))) {
                 continue; // discard equivocating validators (PR #2845)
             }
             long w = 0;
@@ -666,7 +683,7 @@ public class GhostService {
                     continue;
                 }
                 String pk = net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey());
-                if (equivocatingValidators.contains(pk)) {
+                if (chainEquivocatingValidators.contains(pk)) {
                     continue;
                 }
                 if (stakeService.getEffectiveStake(att.getValidatorPubkey(), store) <= 0) {
@@ -1511,7 +1528,7 @@ public class GhostService {
             if (att.getBeaconBlockHash() == null) {
                 continue;
             }
-            if (equivocatingValidators.contains(net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey()))) {
+            if (chainEquivocatingValidators.contains(net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey()))) {
                 continue;
             }
             count++;
@@ -1529,7 +1546,7 @@ public class GhostService {
             if (att.getBeaconBlockHash() == null) {
                 continue;
             }
-            if (equivocatingValidators.contains(net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey()))) {
+            if (chainEquivocatingValidators.contains(net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey()))) {
                 continue;
             }
             long w = 1;
@@ -1754,11 +1771,25 @@ public class GhostService {
             }
             net.bigtai.server.service.CasperService.Checkpoint fin = store != null
                     ? casperService.getLastFinalizedCheckpoint(store) : null;
-            if (fin != null && fin.blockHash != null) {
+            // FC-N8 (2026-12-15 review): only a LIVE finalized checkpoint may
+            // root the walk. An unfiltered one can name a block the reward chain
+            // no longer has.
+            if (fin != null && fin.blockHash != null && checkpointLive(fin.blockHash, store)) {
                 return fin.blockHash;
             }
         }
-        return UtilGeneseBlock.createGenesis(networkParameters).getHash();
+        // FC-N8/FC-N11: derive the genesis from the stored chain identity, never
+        // from current parameters. A read failure must defer, not silently root
+        // on a different cl-0 block.
+        List<byte[]> storedGenesis;
+        try {
+            storedGenesis = store == null ? null : store.blocksFromChainLength(0, 0);
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "chain genesis identity is not readable", e);
+        }
+        return net.bigtai.server.service.SyncBlockService
+                .genesisIdentity(networkParameters, storedGenesis);
     }
 
     /**
@@ -1767,14 +1798,19 @@ public class GhostService {
      * reward chain — reset by a reorg, or synced before its reward row — must
      * never be used as a fork-choice root.
      */
-    private boolean checkpointLive(Sha256Hash hash, BlockStoreInterface store) {
+    private boolean checkpointLive(Sha256Hash hash, BlockStoreInterface store) throws Exception {
         if (store == null) {
             return false;
         }
         try {
             return store.get(hash) != null && store.getRewardChainLength(hash) >= 0;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return false;
+            // A read failure is not "not live": deferring the fork-choice walk
+            // is safer than rooting it on genesis or an unfiltered checkpoint.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "checkpoint liveness is not readable: " + hash, e);
         }
     }
 

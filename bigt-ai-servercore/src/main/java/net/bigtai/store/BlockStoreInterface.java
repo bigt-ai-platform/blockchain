@@ -826,6 +826,15 @@ public interface BlockStoreInterface {
 	void updateStakeDepositAmount(byte[] pubkey, long newAmount, Sha256Hash blockHash, Sha256Hash txHash,
 			long activatedEpoch) throws BlockStoreException;
 
+	/**
+	 * R-13 (2026-12-15 review): replace the placeholder withdrawal credentials
+	 * a genesis seed was created with. The first real STAKE for that key owns
+	 * the refunds and leak mints from then on.
+	 */
+	default void updateStakeDepositCredentials(byte[] pubkey, byte[] withdrawalCredentials)
+			throws BlockStoreException {
+	}
+
 	/** Looks up a deposit by the STAKE block hash that created it (reorg revert). */
 	List<StakeRecord> getStakeDepositsByBlockHash(Sha256Hash blockHash) throws BlockStoreException;
 

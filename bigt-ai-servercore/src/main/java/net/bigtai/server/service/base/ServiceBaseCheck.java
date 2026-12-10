@@ -386,6 +386,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// Bonded stake outputs are unspendable until a withdrawal mechanism
 		// exists; cache per-block so each input is checked once.
 		java.util.Set<String> checkedBondedOutputs = new java.util.HashSet<>();
+		// R-3 (2026-12-15 review): an undecidable slashing-refund release
+		// epoch must not short-circuit the value-conservation and script
+		// checks. Remember the deferral and answer it only after the spend
+		// itself has been proved valid.
+		SolidityState deferredRefundState = null;
 		for (final Transaction tx : transactions) {
 			if (!tx.isCoinBase()) {
 				for (int index = 0; index < tx.getInputs().size(); index++) {
@@ -437,7 +442,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							// tx 0 is user data and must never name the branch.
 							Block rewardParent = spendRewardAnchor(block, store);
 							if (rewardParent == null) {
-								return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+								deferredRefundState = SolidityState
+										.fromMissingCalculation(block.getPrevBlockHash());
+								continue;
 							}
 							long containerPosition = net.bigtai.server.service.StakeService
 									.chainPositionOf(slashing, store);
@@ -445,7 +452,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 									.confirmationChainlengthOnAncestry(slashing.getHash(),
 											rewardParent.getHash(), containerPosition, store);
 							if (confirmedChainlength < 0) {
-								return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+								deferredRefundState = SolidityState
+										.fromMissingCalculation(block.getPrevBlockHash());
+								continue;
 							}
 							long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
 							long releaseEpoch = net.bigtai.server.service.StakeService
@@ -454,8 +463,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 								// F2: this node has not confirmed the slashing
 								// container yet. That is missing chain data, not
 								// an invalid spend — defer instead of locking the
-								// refund forever.
-								return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+								// refund forever. R-3: defer only after the
+								// spend's own value/script checks below.
+								deferredRefundState = SolidityState
+										.fromMissingCalculation(block.getPrevBlockHash());
+								continue;
 							}
 							long spendEpoch = net.bigtai.server.service.StakeService.evaluationEpoch(block,
 									store, slotsPerEpoch);
@@ -627,6 +639,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 		}
 
+		// R-3: the spend is valid; only now may an unreadable refund-release
+		// epoch defer it. A value-creating or badly-signed spend already failed
+		// above.
+		if (deferredRefundState != null) {
+			return deferredRefundState;
+		}
 		return SolidityState.getSuccessState();
 	}
 
@@ -1948,7 +1966,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			long chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(anchor, store,
 					slotsPerEpoch);
 			if (chainEpoch < 0) {
-				return true; // fail closed: unknown epoch must not reopen membership
+				// VAL-N8: an unreadable epoch is missing chain state, not proof
+				// that the chain never finalized. Defer.
+				throw new TransientCheckException(
+						"finalized ancestry epoch is not derivable for " + block.getHashAsString());
 			}
 			long recent = net.bigtai.server.service.CasperService.finalizedEpochOnAncestry(anchor, store,
 					slotsPerEpoch, chainEpoch, BOOTSTRAP_FINALITY_LAG_EPOCHS);
@@ -1967,8 +1988,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return true;
 			}
 			return !all.complete;
+		} catch (TransientCheckException e) {
+			throw e;
 		} catch (Exception e) {
-			return true; // fail closed: an unreadable chain state must not open membership
+			// VAL-N8: an unreadable chain state must defer, not become a
+			// permanent "already finalized" verdict on this node.
+			throw new TransientCheckException(
+					"finalized ancestry is not readable for " + block.getHashAsString(), e);
 		}
 	}
 
@@ -1994,8 +2020,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			java.util.List<StakeRecord> snap = net.bigtai.server.service.SlotService.getValidatorSnapshot(
 					sourceEpoch, boundary, store, slotsPerEpoch);
 			return snap == null || snap.isEmpty();
+		} catch (TransientCheckException e) {
+			throw e;
 		} catch (Exception e) {
-			return true;
+			// VAL-N8: an unreadable snapshot is a deferral, not "missing".
+			throw new TransientCheckException(
+					"bootstrap boundary snapshot is not readable for " + block.getHashAsString(), e);
 		}
 	}
 
@@ -2594,6 +2624,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			__eligible = store.getActiveStakeDepositsOnAncestry(__chainEpoch, __rewardParent.getHash());
 			if (__eligible == null || __eligible.isEmpty()) {
+				// VAL-N10 (2026-12-15 review): the genesis-seed fallback is a
+				// bootstrap rule only. After the chain has finalized, an empty
+				// ancestry set is missing state and must defer, not authorize a
+				// payout to seeds.
+				if (everFinalizedOnAncestry(store, block)) {
+					throw new TransientCheckException(
+							"reward recipient set is empty after finality for " + block.getHashAsString());
+				}
 				__eligible = genesisSeedDeposits(store, __rewardParent);
 			}
 			for (net.bigtai.core.StakeRecord v : __eligible) {
@@ -4048,6 +4086,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 			return SolidityState.getSuccessState();
 		} catch (VerificationException e) {
+			throw e;
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			// VAL-N6 (2026-12-15 review): an unreadable EXIT/STAKE chain fact is
+			// a deferral, not an Invalid verdict.
 			throw e;
 		} catch (Exception e) {
 			logger.error("Unhandled exception in checkSolidity: ", e);

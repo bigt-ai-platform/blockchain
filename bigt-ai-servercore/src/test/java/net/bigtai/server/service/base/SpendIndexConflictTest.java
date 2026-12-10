@@ -98,6 +98,38 @@ class SpendIndexConflictTest {
                 "N1: a spent output without a durable row is missing state, not a pass");
     }
 
+    /**
+     * R-8 (2026-12-15 review): a non-beacon claimant has no RewardInfo parent,
+     * so the old anchor lookup returned null and a pruned node deferred
+     * forever. Its nearest beacon ancestor is the branch anchor.
+     */
+    @Test
+    void aNonBeaconClaimantAnchorsOnItsParentBeacon() throws Exception {
+        Fixture f = fixture("non-beacon-claimant");
+        Block parentBeacon = f.claimant();
+        Block claimant = Block.createBlock(f.params(), parentBeacon, parentBeacon);
+        claimant.setBlockType(BlockType.BLOCKTYPE_TRANSFER);
+        claimant.setTime(parentBeacon.getTimeSeconds() + 1);
+        Transaction tx = new Transaction(f.params());
+        tx.addInput(f.creator().getHash(), f.txHash(), 0, new net.bigtai.script.Script(new byte[] { 0x51 }));
+        claimant.addTransaction(tx);
+        claimant.invalidateTransactionHashes();
+        BlockWrap claimantWrap = new BlockWrap(claimant, BlockEvaluation.buildInitial(claimant), f.params());
+
+        ServiceBaseConfirmation service = service(spentBy(f), f.creator());
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.get(eq(f.spender().getHash()))).thenReturn(null);
+        when(store.get(eq(f.genesis().getHash()))).thenReturn(f.genesis());
+        when(store.get(eq(parentBeacon.getHash()))).thenReturn(parentBeacon);
+        when(store.getSpendIndexes(eq(f.creator().getHash()), eq(f.txHash()), eq(0L)))
+                .thenReturn(List.of(new BlockStoreInterface.SpendIndexEntry(f.spender().getHash(), 7L,
+                        parentBeacon.getHash())));
+
+        ConflictCandidate candidate = ConflictCandidate.fromTransactionOutpoint(claimantWrap, f.op());
+        assertEquals(7L, service.hasConflictDependencyChainlength(candidate, true, store),
+                "the parent beacon must anchor a non-beacon claimant's spend-index read");
+    }
+
     @Test
     void anUnreadableIndexDefersInsteadOfPermittingTheSpend() throws Exception {
         Fixture f = fixture("unreadable-index");

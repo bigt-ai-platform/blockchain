@@ -3261,6 +3261,19 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public void updateStakeDepositCredentials(byte[] pubkey, byte[] withdrawalCredentials)
+			throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"UPDATE stake_deposits SET withdrawal_credentials = ? WHERE pubkey = ?")) {
+			s.setBytes(1, withdrawalCredentials);
+			s.setBytes(2, pubkey);
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public List<StakeRecord> getStakeDepositsByBlockHash(Sha256Hash blockHash) throws BlockStoreException {
 		List<StakeRecord> list = new ArrayList<>();
 		try (PreparedStatement s = getConnection().prepareStatement(
@@ -4228,6 +4241,14 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 						anchorChainlength, this)) {
 					continue; // burned on this anchor's branch: no longer weight
 				}
+				// R-5 (2026-12-15 review): a withdrawn bond output is spent. It
+				// must never contribute weight again, even if the aggregate row
+				// or a re-picked stake identity still lists it.
+				net.bigtai.core.UTXO bondedOutput = getTransactionOutput(bond.getBlockHash(),
+						bond.getTxHash(), bond.getOutputIndex());
+				if (bondedOutput != null && bondedOutput.isSpent()) {
+					continue;
+				}
 				if (net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), anchorHash,
 						anchorChainlength, this)) {
 					sum = sum.add(bond.getAmount() == null ? BigInteger.ZERO : bond.getAmount());
@@ -4282,7 +4303,16 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				return null;
 			}
 			BigInteger value = bonded.getValue().getValue();
-			return value != null && value.signum() > 0 ? value : null;
+			if (value == null || value.signum() <= 0) {
+				return null;
+			}
+			// R-5: the branch block still shows the output, but a withdrawal
+			// already spent it. It is no longer bond weight.
+			net.bigtai.core.UTXO spent = getTransactionOutput(block.getHash(), tx.getHash(), 0);
+			if (spent != null && spent.isSpent()) {
+				return null;
+			}
+			return value;
 		}
 		return null;
 	}

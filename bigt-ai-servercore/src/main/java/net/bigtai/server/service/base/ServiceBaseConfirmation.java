@@ -276,6 +276,14 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 */
 	private static final ThreadLocal<List<SpentRow>> pendingSpentRows = ThreadLocal.withInitial(ArrayList::new);
 
+	/**
+	 * R-1 (2026-12-15 review): the beacon whose references are being confirmed
+	 * in the current cycle. Referenced blocks are confirmed BEFORE the beacon's
+	 * reward row exists, so resolving it by chainlength returns null and drops
+	 * the spend-index row. The confirm path carries the beacon explicitly.
+	 */
+	private static final ThreadLocal<Sha256Hash> pendingConfirmingBeacon = new ThreadLocal<>();
+
 	// Per-confirm-cycle block-evaluation writes (confirmed + chainlength), flushed
 	// as ONE batched UPDATE per cycle instead of 2 UPDATEs per block.
 	private static final ThreadLocal<List<Object[]>> pendingBlockEval = ThreadLocal.withInitial(ArrayList::new);
@@ -338,7 +346,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			if (beaconByPosition.containsKey(chainlength)) {
 				beacon = beaconByPosition.get(chainlength);
 			} else {
-				beacon = confirmedBeaconAtPosition(chainlength, store);
+				beacon = currentConfirmingBeacon(chainlength, store);
 				beaconByPosition.put(chainlength, beacon);
 			}
 			confirmingBeacons.add(beacon);
@@ -1450,6 +1458,27 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 * spent a second time. The durable spend index still names the spender and
 	 * the position it confirmed at.
 	 */
+	/** The nearest BEACON/INITIAL ancestor of a non-beacon block, or null. */
+	private static Block nearestBeaconAncestor(Block block, BlockStoreInterface store) throws BlockStoreException {
+		Block cursor = block;
+		for (int depth = 0; cursor != null && depth < 64; depth++) {
+			Sha256Hash parentHash = cursor.getPrevBlockHash();
+			if (parentHash == null) {
+				return null;
+			}
+			Block parent = store.get(parentHash);
+			if (parent == null) {
+				return null;
+			}
+			if (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
+					|| parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+				return parent;
+			}
+			cursor = parent;
+		}
+		return null;
+	}
+
 	private long conflictForUnstoredSpender(BlockWrap claimant, TransactionOutPoint op, boolean checkChainlength,
 			Sha256Hash spender, BlockStoreInterface store) {
 		if (op == null || spender == null || claimant == null) {
@@ -1479,8 +1508,23 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					"claimant reward parent is not readable for " + claimant.getBlockHash(), e);
 		}
 		if (anchor == null) {
+			// R-8 (2026-12-15 review): a non-beacon claimant has no RewardInfo
+			// parent. Walk its DAG ancestry to the nearest beacon instead of
+			// deferring forever on a pruned node.
+			Block branchAnchor;
+			try {
+				branchAnchor = nearestBeaconAncestor(claimant.getBlock(), store);
+			} catch (net.bigtai.server.data.TransientCheckException e) {
+				throw e;
+			} catch (Exception e) {
+				throw new net.bigtai.server.data.TransientCheckException(
+						"claimant branch anchor is not readable for " + claimant.getBlockHash(), e);
+			}
+			anchor = branchAnchor == null ? null : branchAnchor.getHash();
+		}
+		if (anchor == null) {
 			throw new net.bigtai.server.data.TransientCheckException(
-					"claimant reward parent is missing for " + claimant.getBlockHash());
+					"claimant branch anchor is missing for " + claimant.getBlockHash());
 		}
 		boolean onBranch = false;
 		long bestChainlength = -1L;
@@ -2445,7 +2489,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
  		}
 
  		if (confirmation) {
-			Sha256Hash confirmingBeacon = confirmedBeaconAtPosition(chainlength, blockStore);
+			Sha256Hash confirmingBeacon = currentConfirmingBeacon(chainlength, blockStore);
  			confirmBlockTransactionSpentBatch(block.getBlock(), chainlength, confirmingBeacon, blockStore);
  		} else {
 			for (final Transaction tx : block.getBlock().getTransactions()) {
@@ -2766,7 +2810,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// The read path resolves an unknown position from the block row.
 			logger.debug("spend-index chainlength unavailable for {}: {}", spender.getHash(), e.toString());
 		}
-		Sha256Hash beacon = confirmedBeaconAtPosition(chainlength, store);
+		Sha256Hash beacon = currentConfirmingBeacon(chainlength, store);
 		if (beacon == null || chainlength < 0) {
 			// Not a branch-scoped fact yet. No row: the deep-spend check defers.
 			return;
@@ -2782,7 +2826,19 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	}
 
 	/** The reward beacon confirmed at {@code chainlength}, or null when not stored. */
-	private Sha256Hash confirmedBeaconAtPosition(long chainlength, BlockStoreInterface store)
+	/**
+	 * The beacon for the current confirm cycle when the caller supplied it,
+	 * otherwise the historical reward-row lookup. The supplied value is the
+	 * only correct one while the referenced blocks are confirmed before their
+	 * beacon's reward row exists (R-1).
+	 */
+	private static Sha256Hash currentConfirmingBeacon(long chainlength, BlockStoreInterface store)
+			throws BlockStoreException {
+		Sha256Hash confirmingBeacon = pendingConfirmingBeacon.get();
+		return confirmingBeacon != null ? confirmingBeacon : confirmedBeaconAtPosition(chainlength, store);
+	}
+
+	private static Sha256Hash confirmedBeaconAtPosition(long chainlength, BlockStoreInterface store)
 			throws BlockStoreException {
 		if (chainlength < 0) {
 			return null;
@@ -3017,11 +3073,43 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	public void confirmBlocksSorted(BlockStoreInterface store, long chainlength, Collection<BlockWrap> blocks,
 			HashSet<Sha256Hash> traversedConfirms) throws BlockStoreException {
-		confirmBlocksSorted(store, chainlength, false, blocks, traversedConfirms);
+		confirmBlocksSorted(store, chainlength, false, null, blocks, traversedConfirms);
+	}
+
+	/**
+	 * R-1: the caller knows which beacon is confirming this set. Carrying it
+	 * explicitly is the only way to name it before its reward row exists.
+	 */
+	public void confirmBlocksSorted(BlockStoreInterface store, long chainlength, Sha256Hash confirmingBeacon,
+			Collection<BlockWrap> blocks, HashSet<Sha256Hash> traversedConfirms) throws BlockStoreException {
+		// Delegate through the existing checksum overload so subclasses that
+		// override the confirm pass still see it, and scope the explicit beacon
+		// to that call only.
+		Sha256Hash previousBeacon = pendingConfirmingBeacon.get();
+		pendingConfirmingBeacon.set(confirmingBeacon);
+		try {
+			confirmBlocksSorted(store, chainlength, false, blocks, traversedConfirms);
+		} finally {
+			if (previousBeacon == null) {
+				pendingConfirmingBeacon.remove();
+			} else {
+				pendingConfirmingBeacon.set(previousBeacon);
+			}
+		}
 	}
 
 	public void confirmBlocksSorted(BlockStoreInterface store, long chainlength, boolean checksum,
 			Collection<BlockWrap> blocks, HashSet<Sha256Hash> traversedConfirms) throws BlockStoreException {
+		confirmBlocksSorted(store, chainlength, checksum, null, blocks, traversedConfirms);
+	}
+
+	public void confirmBlocksSorted(BlockStoreInterface store, long chainlength, boolean checksum,
+			Sha256Hash confirmingBeacon, Collection<BlockWrap> blocks, HashSet<Sha256Hash> traversedConfirms)
+			throws BlockStoreException {
+		Sha256Hash previousBeacon = pendingConfirmingBeacon.get();
+		if (confirmingBeacon != null) {
+			pendingConfirmingBeacon.set(confirmingBeacon);
+		}
 		ArrayList<BlockWrap> arrayList = new ArrayList<>(blocks);
 		arrayList.sort(Comparator.comparingLong((BlockWrap w) -> w.getBlock().getHeight()));
 		// The confirm loop issues a handful of large statements per block; each
@@ -3068,6 +3156,12 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// (a flush that throws before draining leaves rows behind).
 			pending.clear();
 			pendingBlockEval.get().clear();
+			// R-1: the explicit beacon is scoped to this confirm cycle only.
+			if (previousBeacon == null) {
+				pendingConfirmingBeacon.remove();
+			} else {
+				pendingConfirmingBeacon.set(previousBeacon);
+			}
 		}
 		long[] s = confirmSpentStats.get();
 		logConfirmPerf(arrayList.size(), totalTx, loopMs, s[0], s[1], s[2], evalStats[0], evalStats[1]);

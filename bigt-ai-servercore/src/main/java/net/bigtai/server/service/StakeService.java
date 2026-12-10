@@ -734,8 +734,10 @@ public class StakeService {
         // it would add a bond that the existing slash/withdrawal state never
         // clears (the bond stays locked), and the old evidence could be replayed
         // against the new bond with a different reporter.
-        if (existingForCreds != null && !isGenesisSeed(existingForCreds)
-                && (existingForCreds.isSlashed() || existingForCreds.isExiting())) {
+        // R-12 (2026-12-15 review): a slashed/exited seed is retired too. The
+        // old seed exemption let it re-stake, activate at epoch 0 and escape the
+        // slash state forever.
+        if (existingForCreds != null && (existingForCreds.isSlashed() || existingForCreds.isExiting())) {
             log.warn("STAKE for slashed/exited key {} rejected (H6)", Utils.HEX.encode(pubkey));
             return;
         }
@@ -815,6 +817,10 @@ public class StakeService {
                 recordSeedReplacement(block, pubkey, existing.getAmount(), store);
                 store.updateStakeDepositAmount(pubkey, amount.getValue().longValue(),
                         block.getHash(), tx.getHash(), 0L);
+                // R-13: the seed's placeholder credentials must give way to the
+                // key that actually bonded; otherwise refunds and leak mints pay
+                // an address nobody can spend.
+                store.updateStakeDepositCredentials(pubkey, creds);
                 log.info("Genesis validator seed replaced by its first STAKE block: pubkey={} amount={}",
                         Utils.HEX.encode(pubkey), amount);
                 lockBondedOutput(block, tx, outputIndex, store);
@@ -890,6 +896,8 @@ public class StakeService {
             // must not be added to the real bond.
             store.updateStakeDepositAmount(pubkey, bondAmount.longValue(), block.getHash(), tx.getHash(),
                     activatedEpoch);
+            // R-13: install the real withdrawal credentials with the first bond.
+            store.updateStakeDepositCredentials(pubkey, creds);
             log.info("Genesis validator seed replaced by its first STAKE block: pubkey={} amount={}",
                     Utils.HEX.encode(pubkey), bondAmount);
             return;
@@ -1038,13 +1046,14 @@ public class StakeService {
             for (String key : store.getPosStateKeysByServicePrefix(STAKE_CONFIRMATION_SERVICE, "")) {
                 if (key.endsWith(suffix)) {
                     int sep = key.indexOf(':');
-                    if (sep > 0) {
-                        // N12 (2026-12-14 review): the activation fact is not
-                        // branch-tied by itself; drop it with the confirmation so
-                        // a reorged-out STAKE cannot contribute a stale fact.
-                        store.deletePosState(STAKE_ACTIVATION_SERVICE, key.substring(0, sep));
-                    }
+                    String stakeHash = sep > 0 ? key.substring(0, sep) : null;
                     store.deletePosState(STAKE_CONFIRMATION_SERVICE, key);
+                    // C6 (2026-12-15 review): the activation fact is shared by
+                    // every confirming beacon of the same STAKE block. Drop it
+                    // only when no other branch confirmation still applies it.
+                    if (stakeHash != null && !stakeBlockStillConfirmed(stakeHash, store)) {
+                        store.deletePosState(STAKE_ACTIVATION_SERVICE, stakeHash);
+                    }
                 }
             }
         } catch (UnsupportedOperationException notSupported) {
@@ -1054,6 +1063,17 @@ public class StakeService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "stake confirmation ledger delete failed for beacon " + beaconHash, e);
         }
+    }
+
+    /** True when any confirmation row (branch or legacy) still names this STAKE block. */
+    private static boolean stakeBlockStillConfirmed(String stakeHash, BlockStoreInterface store)
+            throws Exception {
+        if (store.getPosState(STAKE_CONFIRMATION_SERVICE, stakeHash) != null) {
+            return true;
+        }
+        Map<String, byte[]> rows = store.getPosStateByServicePrefix(STAKE_CONFIRMATION_SERVICE,
+                stakeHash + ":");
+        return rows != null && !rows.isEmpty();
     }
 
     /**
@@ -1912,8 +1932,9 @@ public class StakeService {
             String key = Utils.HEX.encode(pubkey);
             byte[] existing = store.getPosState(SLASH_LEDGER_SERVICE, key);
             if (existing != null) {
-                long prev = Long.parseLong(new String(existing, java.nio.charset.StandardCharsets.UTF_8).trim());
-                if (prev <= chainlength) {
+                // C5: upgraded rows carry "position:generation".
+                long prev = parsePosition(existing);
+                if (prev >= 0 && prev <= chainlength) {
                     return;
                 }
             }
@@ -1939,7 +1960,7 @@ public class StakeService {
             if (v == null) {
                 return -1L;
             }
-            return Long.parseLong(new String(v, java.nio.charset.StandardCharsets.UTF_8).trim());
+            return parsePosition(v);
         } catch (Exception e) {
             return -1L;
         }
@@ -1963,8 +1984,9 @@ public class StakeService {
             String key = Utils.HEX.encode(pubkey);
             byte[] existing = store.getPosState(EXIT_LEDGER_SERVICE, key);
             if (existing != null) {
-                long prev = Long.parseLong(new String(existing, java.nio.charset.StandardCharsets.UTF_8).trim());
-                if (prev <= chainlength) {
+                // C5: upgraded rows carry "position:generation".
+                long prev = parsePosition(existing);
+                if (prev >= 0 && prev <= chainlength) {
                     return;
                 }
             }
@@ -2001,7 +2023,8 @@ public class StakeService {
             if (v == null) {
                 return false;
             }
-            return Long.parseLong(new String(v, java.nio.charset.StandardCharsets.UTF_8).trim()) <= chainlength;
+            long position = parsePosition(v);
+            return position >= 0 && position <= chainlength;
         } catch (Exception e) {
             return false;
         }
@@ -2034,7 +2057,8 @@ public class StakeService {
             if (v == null) {
                 return false;
             }
-            return Long.parseLong(new String(v, java.nio.charset.StandardCharsets.UTF_8).trim()) <= chainlength;
+            long position = parsePosition(v);
+            return position >= 0 && position <= chainlength;
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {
@@ -2956,13 +2980,20 @@ public class StakeService {
      * generation's deposit cannot seize the new bond. A genesis seed (no STAKE
      * block) has no generation position and is not gated.
      */
-    private static boolean offencePredatesGeneration(Block slash, StakeRecord stake, BlockStoreInterface store)
-            throws Exception {
+    /**
+     * C7 (2026-12-15 review): compare the offence's own chain position, not the
+     * slashing container's parent. A container can be proposed long after the
+     * equivocation; using its position let old evidence seize a new generation.
+     */
+    private static boolean offencePredatesGeneration(Block slash, StakeRecord stake, long offencePosition,
+            BlockStoreInterface store) throws Exception {
         if (slash == null || stake == null || stake.getBlockHash() == null) {
             return false;
         }
         long depositPosition = earliestStakeConfirmationPosition(stake.getBlockHash(), store);
-        long offencePosition = chainPositionOf(slash, store);
+        if (offencePosition < 0) {
+            offencePosition = chainPositionOf(slash, store);
+        }
         return depositPosition >= 0 && offencePosition >= 0 && offencePosition < depositPosition;
     }
 
@@ -3117,7 +3148,8 @@ public class StakeService {
             Block b1 = parseEvidenceBeacon(data.get("beacon1"), networkParameters);
             Block b2 = parseEvidenceBeacon(data.get("beacon2"), networkParameters);
             net.bigtai.core.SlotData sd1 = slotDataOfBeacon(b1);
-            if (sd1 == null || slotDataOfBeacon(b2) == null) {
+            net.bigtai.core.SlotData sd2 = slotDataOfBeacon(b2);
+            if (sd1 == null || sd2 == null) {
                 return;
             }
             byte[] proposer = expectedProposerPubkeyForEvidence(block, sd1.getSlot(), store,
@@ -3135,7 +3167,8 @@ public class StakeService {
                 return; // forged / unauthenticated proposal proof — ignore
             }
             StakeRecord stake = store.getStakeDeposit(proposer);
-            if (offencePredatesGeneration(block, stake, store)) {
+            long offencePosition = Math.min(sd1.getSlot(), sd2.getSlot());
+            if (offencePredatesGeneration(block, stake, offencePosition, store)) {
                 return; // N6(a): old evidence cannot seize a new generation
             }
             SlashProgress progress = readSlashProgress(block, store);
@@ -3164,7 +3197,9 @@ public class StakeService {
 
         byte[] pubkey = att1.getValidatorPubkey();
         StakeRecord stake = store.getStakeDeposit(pubkey);
-        if (offencePredatesGeneration(block, stake, store)) {
+        long slotsPerEpoch = Math.max(1L, networkParameters.getSlotsPerEpoch());
+        long offenceEpoch = Math.min(att1.getTargetEpoch(), att2.getTargetEpoch());
+        if (offencePredatesGeneration(block, stake, offenceEpoch * slotsPerEpoch, store)) {
             return; // N6(a): old evidence cannot seize a new generation
         }
         SlashProgress progress = readSlashProgress(block, store);

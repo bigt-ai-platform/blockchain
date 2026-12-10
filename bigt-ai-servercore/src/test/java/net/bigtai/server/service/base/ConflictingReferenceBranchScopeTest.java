@@ -132,6 +132,11 @@ class ConflictingReferenceBranchScopeTest {
         when(store.getTransactionOutput(eq(sourceBlock), eq(sourceTx), eq(0L))).thenReturn(burned);
         when(store.get(anchor.getHash())).thenReturn(anchor);
         when(store.get(genesis.getHash())).thenReturn(genesis);
+        net.bigtai.core.StakeBond bond = new net.bigtai.core.StakeBond(sourceBlock, sourceTx, 0,
+                new byte[] { 1 }, java.math.BigInteger.TEN, 0);
+        bond.setBurnedAt(1L);
+        bond.setBurnedBy(anchor.getHash());
+        when(store.getStakeBondByOutput(eq(sourceBlock), eq(sourceTx), eq(0L))).thenReturn(bond);
 
         assertFalse(SettlementReferences.validateDeclared(Set.of(referenced.getHash()),
                 anchor.getHash(), null, store),
@@ -192,6 +197,7 @@ class ConflictingReferenceBranchScopeTest {
         UTXO utxo = mock(UTXO.class);
         when(utxo.getSpenderBlockHash()).thenReturn(spender.getHash());
         when(utxo.isSpent()).thenReturn(true);
+        when(utxo.isConfirmed()).thenReturn(true); // R-4: the source block is a chain fact
         return utxo;
     }
 
@@ -199,6 +205,7 @@ class ConflictingReferenceBranchScopeTest {
         UTXO utxo = mock(UTXO.class);
         when(utxo.getSpenderBlockHash()).thenReturn(Sha256Hash.ZERO_HASH);
         when(utxo.isSpent()).thenReturn(true);
+        when(utxo.isConfirmed()).thenReturn(true);
         return utxo;
     }
 
@@ -206,6 +213,7 @@ class ConflictingReferenceBranchScopeTest {
         UTXO utxo = mock(UTXO.class);
         when(utxo.getSpenderBlockHash()).thenReturn(null);
         when(utxo.isSpent()).thenReturn(false);
+        when(utxo.isConfirmed()).thenReturn(true);
         return utxo;
     }
 }

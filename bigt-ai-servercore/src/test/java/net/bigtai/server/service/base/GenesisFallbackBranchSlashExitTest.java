@@ -80,8 +80,11 @@ class GenesisFallbackBranchSlashExitTest {
 
         ServiceBaseCheck check = new ServiceBaseCheck(mock(ServerConfiguration.class), params,
                 mock(CacheBlockService.class), Json.jsonmapper());
-        assertFalse(check.verifyProposerSignature(candidate, store),
-                "M9: a seed slashed on the anchor's branch must be filtered from the genesis fallback");
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> check.verifyProposerSignature(candidate, store),
+                "M9/VAL-N8: an unreadable finalized ancestry must defer; "
+                        + "a slashed seed is still never authenticated");
     }
 
     /** A minimal beacon carrying RewardInfo + a signed SlotData. */

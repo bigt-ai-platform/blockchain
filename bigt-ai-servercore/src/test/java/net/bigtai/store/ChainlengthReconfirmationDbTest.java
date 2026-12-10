@@ -108,6 +108,62 @@ public class ChainlengthReconfirmationDbTest {
         assertTrue(store.getBlocksInChainlengthInterval(10L, 10L).contains(hash));
     }
 
+    /**
+     * R-9 (2026-12-15 review): a later beacon on the SAME reward ancestry is
+     * still the same branch. Only equality with the immediately previous
+     * confirming beacon was checked, so a re-reference by a later beacon moved
+     * the chainlength and let that beacon's unwind unconfirm the block.
+     */
+    @Test
+    public void aLaterBeaconOnTheSameBranchKeepsTheEarliestChainlength() throws Exception {
+        Sha256Hash hash = Sha256Hash.of("same-branch-reconfirmed".getBytes());
+        Sha256Hash beacon10 = Sha256Hash.of("beacon-10".getBytes());
+        Sha256Hash beacon12 = Sha256Hash.of("beacon-12".getBytes());
+        Sha256Hash beacon14OffBranch = Sha256Hash.of("beacon-14-off-branch".getBytes());
+        Sha256Hash genesis = Sha256Hash.of("genesis".getBytes());
+        try (PreparedStatement s = conn.prepareStatement(
+                "INSERT INTO blocks (hash, height, block, prevblockhash, prevbranchblockhash,"
+                        + " blocktype, chainlength, chainlengthlastupdate, confirmed, solid, inserttime,"
+                        + " confirmingbeacon)"
+                        + " VALUES (?, 0, ?, ?, ?, 'BEACON', 10, 1000, true, 2, 1000, ?)")) {
+            byte[] zero = new byte[32];
+            s.setBytes(1, hash.getBytes());
+            s.setBytes(2, new byte[] { 1 });
+            s.setBytes(3, zero);
+            s.setBytes(4, zero);
+            s.setBytes(5, beacon10.getBytes());
+            s.executeUpdate();
+        }
+        store.insertReward(beacon10, genesis, 10);
+        store.insertReward(beacon12, beacon10, 12);
+        store.insertReward(beacon14OffBranch, genesis, 14);
+
+        store.updateBlockEvaluationConfirmedBatch(List.of(hash), List.of(12L), List.of(beacon12));
+        try (PreparedStatement s = conn.prepareStatement(
+                "SELECT chainlength, confirmingbeacon FROM blocks WHERE hash = ?")) {
+            s.setBytes(1, hash.getBytes());
+            try (ResultSet rs = s.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(10L, rs.getLong("chainlength"),
+                        "a later same-branch beacon must keep the earliest position");
+            }
+        }
+
+        // A beacon off the block's ancestry is a reorg: it may take the new
+        // position.
+        store.updateBlockEvaluationConfirmedBatch(List.of(hash), List.of(14L),
+                List.of(beacon14OffBranch));
+        try (PreparedStatement s = conn.prepareStatement(
+                "SELECT chainlength FROM blocks WHERE hash = ?")) {
+            s.setBytes(1, hash.getBytes());
+            try (ResultSet rs = s.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(14L, rs.getLong("chainlength"),
+                        "an off-ancestry re-confirmation takes the winning position");
+            }
+        }
+    }
+
     @Test
     public void aReorgReconfirmationOnTheWinningBranchTakesTheNewPosition() throws Exception {
         Sha256Hash hash = Sha256Hash.of("reorg-reconfirmed".getBytes());

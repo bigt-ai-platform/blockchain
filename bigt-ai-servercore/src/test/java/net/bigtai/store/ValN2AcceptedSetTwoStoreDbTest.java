@@ -1,6 +1,7 @@
 package net.bigtai.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -12,6 +13,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
@@ -26,6 +28,7 @@ import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
@@ -33,7 +36,9 @@ import net.bigtai.server.config.ServerConfiguration;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.CacheBlockService;
+import net.bigtai.server.service.StakeService;
 import net.bigtai.server.service.base.ServiceVerifyReward;
+import net.bigtai.utils.Json;
 
 /**
  * VAL-N2 (2026-12-11 review): the accepted-reference set must be a function of
@@ -134,6 +139,46 @@ public class ValN2AcceptedSetTwoStoreDbTest {
                 net.bigtai.exception.VerificationException.MissingDependencyException.class,
                 () -> confirmOn(storeY, beacon),
                 "an unstored reference is a retryable dependency, not an implicit drop");
+    }
+
+    /**
+     * R-2 (2026-12-15 review): a beacon must not confirm a referenced EXIT
+     * whose embedded signature does not verify. The EXIT has no inputs, so the
+     * signature sweep cannot catch it; the type-specific check must run before
+     * the block joins the confirmed set.
+     */
+    @Test
+    public void aForgedExitReferenceIsRejectedOnEitherStore() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block parent = reward(genesis, null, 5);
+        Block forgedExit = forgedExit(parent);
+        Block beacon = reward(parent, forgedExit, 6);
+        putOnBoth(parent, true, 5);
+        putOnBoth(forgedExit, false, -1);
+        putOnBoth(beacon, true, 6);
+
+        Set<Sha256Hash> confirmedX = confirmOn(storeX, beacon);
+        Set<Sha256Hash> confirmedY = confirmOn(storeY, beacon);
+
+        assertFalse(confirmedX.contains(forgedExit.getHash()),
+                "a forged EXIT must not be confirmed (X)");
+        assertFalse(confirmedY.contains(forgedExit.getHash()),
+                "a forged EXIT must not be confirmed (Y)");
+    }
+
+    private Block forgedExit(Block parent) throws Exception {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_EXIT);
+        block.setHeight(1);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(StakeService.EXIT_DATA_CLASS);
+        tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of(
+                "pubkey", Utils.HEX.encode(new byte[] { 1, 2, 3 }),
+                "signature", Utils.HEX.encode(new byte[] { 9, 9, 9 }),
+                "nonce", parent.getHeight())));
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
     }
 
     private void putOnBoth(Block block, boolean confirmed, long rewardChainlength) throws Exception {

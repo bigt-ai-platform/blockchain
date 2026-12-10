@@ -506,7 +506,19 @@ public class BlockStoreService {
 			// as a chain root. A foreign root that is genuinely needed as a
 			// referenced predecessor must be stored as an unconfirmed non-chain
 			// block, not as our genesis.
-			Sha256Hash localGenesis = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+			// FC-N11 (2026-12-15 review): use the genesis this store was
+			// actually created with, not one derived from current parameters. A
+			// parameter change would otherwise install a second cl-0 root.
+			List<byte[]> storedGenesis;
+			try {
+				storedGenesis = store.blocksFromChainLength(0, 0);
+			} catch (Exception e) {
+				log.warn("Refusing genesis-type block {}: stored chain identity is unreadable",
+						block.getHashAsString());
+				return;
+			}
+			Sha256Hash localGenesis = net.bigtai.server.service.SyncBlockService
+					.genesisIdentity(networkParameters, storedGenesis);
 			if (!localGenesis.equals(block.getHash())) {
 				log.warn("Refusing foreign genesis-type block {} from sync", block.getHashAsString());
 				return;
@@ -1775,7 +1787,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				log.info("archived queue-only block {} before delete", h);
 			}
 		} catch (Exception e) {
-			log.debug("archive before queue delete failed: {}", e.getMessage());
+			// FC-N9 (2026-12-15 review): the queue row is the only copy of these
+			// bytes. If archiving failed, keep the row so the next pass retries;
+			// deleting it here lost the block permanently.
+			log.warn("archive before queue delete failed; keeping queue row: {}", e.getMessage());
+			return;
 		}
 		deleteChainQueue(chainBlockQueue, store);
 	}
@@ -1830,9 +1846,22 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			if (deferrals >= CONNECT_DEFERRAL_EVICT) {
 				archiveQueueBytes(chainBlockQueue, store);
 				deleteChainQueue(chainBlockQueue, store);
+				// FC-N10 (2026-12-15 review): keep the bytes reachable as an
+				// ORPHAN row instead of dropping the block entirely. It no longer
+				// occupies the main work window, but connectingOrphans retries it
+				// when the missing parent finally arrives.
+				try {
+					store.insertChainBlockQueue(new ChainBlockQueue(chainBlockQueue.getHash(),
+							chainBlockQueue.getBlock(), chainBlockQueue.getChainlength(), true,
+							chainBlockQueue.getInserttime()));
+				} catch (Exception e) {
+					// The bytes are already archived; losing the retry marker is
+					// not data loss.
+					log.debug("could not requeue deferred beacon {} as orphan: {}", h, e.getMessage());
+				}
 				connectDeferrals.remove(h);
 				log.info("chain-connect evicted deferred beacon {} after {} passes "
-								+ "(parent {} never arrived)",
+								+ "(parent {} never arrived; kept as orphan)",
 						h, deferrals, parent);
 				return true;
 			}
@@ -3070,9 +3099,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			}
 			return true;
 		} catch (Exception e) {
-			log.debug("ghost fork choice failed, fall back to longest chain: {}", e.getMessage());
-			return block.getLastMiningRewardBlock() > store
-					.get(cacheBlockService.getMaxConfirmedReward(store).getBlockHash()).getLastMiningRewardBlock();
+			// FC-N6 (2026-12-15 review, user-approved): a longest-chain fallback
+			// is a PoW rule and can itself NPE/archive the wrong branch. If GHOST
+			// cannot decide, do not reorg; the retry path will ask again.
+			log.warn("ghost fork choice failed; refusing the reorg instead of falling back to longest chain: {}",
+					e.getMessage());
+			return false;
 		}
 	}
 

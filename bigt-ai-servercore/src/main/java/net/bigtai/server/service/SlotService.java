@@ -701,10 +701,12 @@ public class SlotService {
             return -2;
         }
         long parentChainlength = -1;
+        net.bigtai.core.Sha256Hash prevReward = null;
         try {
             net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
                     .parseChecked(block.getTransactions().get(0).getData());
-            parentChainlength = store.getRewardChainLength(ri.getPrevRewardHash());
+            prevReward = ri.getPrevRewardHash();
+            parentChainlength = store.getRewardChainLength(prevReward);
         } catch (Exception e) {
             // H1 (2026-12-09 review): an unreadable parent chainlength is missing
             // chain state, not a reason to switch to the slot domain (the two
@@ -713,8 +715,23 @@ public class SlotService {
                     "reward voter epoch is not derivable for " + block.getHashAsString(), e);
         }
         if (parentChainlength < 0) {
-            // A genuinely absent row (bootstrap/legacy): keep the slot domain.
-            return rewardVoterEpoch(slot, 0, slotsPerEpoch, false);
+            // VAL-N11 (2026-12-15 review): a wall-clock slot epoch is a
+            // different domain from the chain epoch and elects a different
+            // voter set. Only a genesis parent is a real 0; anything else is
+            // missing chain state and must defer.
+            try {
+                Block parent = prevReward == null ? null : store.get(prevReward);
+                if (parent != null && parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    parentChainlength = 0L;
+                }
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "reward voter epoch parent is not readable for " + block.getHashAsString(), e);
+            }
+            if (parentChainlength < 0) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "reward voter epoch parent row is missing for " + block.getHashAsString());
+            }
         }
         return rewardVoterEpoch(slot, parentChainlength, slotsPerEpoch, true);
     }

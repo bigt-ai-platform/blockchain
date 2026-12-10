@@ -479,6 +479,40 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				.checkSolidity(beacon, false, store, false);
 	}
 
+	/**
+	 * R-2 (2026-12-15 review): the authorization carried inside a referenced
+	 * block, re-checked at the point of confirmation. Batch-saved blocks take a
+	 * producer shortcut that skips this, and an EXIT with no inputs has no
+	 * scriptSig for {@link ServiceBaseCheck#transactionSignaturesValid} to
+	 * verify. Only the types with embedded authorization need the extra pass.
+	 */
+	private boolean embeddedAuthorizationValid(Block block, BlockStoreInterface store)
+			throws BlockStoreException {
+		if (block == null) {
+			return false;
+		}
+		BlockType type = block.getBlockType();
+		if (type != BlockType.BLOCKTYPE_EXIT && type != BlockType.BLOCKTYPE_STAKE) {
+			return true;
+		}
+		SolidityState state;
+		try {
+			state = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+					.checkFormalBlockSolidity(block, false, store);
+		} catch (VerificationException e) {
+			// A malformed payload is an invalid block, not a retryable gap.
+			return false;
+		}
+		if (state == null || !state.notSuccessState()) {
+			return true;
+		}
+		if (isRetryableMissingDependency(state)) {
+			throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+					"referenced " + type + " authorization is not decidable yet: " + block.getHash());
+		}
+		return false;
+	}
+
 	public void verifyRewardChainConfirmReferenced(Block newChainlengthBlock, BlockStoreInterface store)
 			throws BlockStoreException {
 
@@ -647,6 +681,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 						+ "and will not be confirmed", newChainlengthBlock.getHash(), hash);
 				continue;
 			}
+			// R-2 (2026-12-15 review): the batch-save producer shortcut skips
+			// the full validation, so a referenced EXIT/STAKE can reach the
+			// confirm pass with no embedded authorization (a forged EXIT has no
+			// inputs, so the signature check above cannot catch it). Re-check
+			// the type-specific authorization on the beacon's own chain here.
+			if (!embeddedAuthorizationValid(blockWrap.getBlock(), store)) {
+				logger.warn("beacon {}: referenced block {} has no valid embedded authorization "
+						+ "and will not be confirmed", newChainlengthBlock.getHash(), hash);
+				continue;
+			}
 			allApprovedNewBlocks.add(blockWrap);
 		}
 
@@ -714,7 +758,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			solidifyBlock(newChainlengthBlock, solidityState, true, store);
 			perfSolidifyBlockMs = System.currentTimeMillis() - t;
 
-			confirmBlocksSorted(store, chainlength, allApprovedNewBlocks, new HashSet<>());
+			confirmBlocksSorted(store, chainlength, newChainlengthBlock.getHash(), allApprovedNewBlocks,
+					new HashSet<>());
 			// C1b: apply the PoS transitions of the blocks this beacon just
 			// confirmed, in chainlength order, at the confirming beacon's chain
 			// epoch.
@@ -1668,6 +1713,11 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				// transaction-driven unconfirm cannot run. Release its captured
 				// outputs and index rows by hash.
 				store.releaseSpendsByBlock(b);
+				// R-10 (2026-12-15 review): releasing only its INPUTS left its
+				// own outputs confirmed on the unwound branch, which created
+				// value. Unconfirm the no-body block's outputs as well.
+				store.updateAllTransactionOutputsConfirmed(b, false);
+				store.updateBlockEvaluationConfirmed(b, false);
 			}
 		}
 		// C-10 (2026-12-04 review): a checkpoint cached once must not pin a
@@ -1696,6 +1746,13 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				}
 			}
 		}
+		// R-11 (2026-12-15 review): the unconfirm pass writes chainlength = -1
+		// before the PoS transitions are reverted. Record the real positions
+		// first so the one-stream unwind (LK-N5) keeps its chainlength order.
+		java.util.Map<Block, Long> unwindPositions = new java.util.HashMap<>();
+		for (BlockWrap bw : blocksToRemoveBlocks) {
+			unwindPositions.put(bw.getBlock(), unwindPosition(bw.getBlock(), store));
+		}
 		unconfirmBlocksSorted(store, blocksToRemoveBlocks, new HashSet<>());
 		// C-10 (2026-12-05 review): invalidation is IN-MEMORY and survives a
 		// rolled-back batch, so it runs only after commit, through
@@ -1708,7 +1765,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// removed blocks but left their stake/slash/exit state applied.
 		net.bigtai.server.service.PosTransitionService.applyUnconfirmed(stakeServiceOrNull(),
 				casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null,
-				blocksToRemoveBlocks, networkParameters.getSlotsPerEpoch(), store);
+				blocksToRemoveBlocks, networkParameters.getSlotsPerEpoch(), unwindPositions, store);
 		// Dropped by reorg: mark transactions as DROPPED and put them back into
 		// the mempool so they retry on the winner chain. Status writes use the
 		// same store/connection as the reorg to avoid cross-connection lock
@@ -1727,6 +1784,31 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			}
 		}
 		return checkpointEpochsToInvalidate;
+	}
+
+	/** R-11: the block's chain position as recorded before the unwind clears it. */
+	private long unwindPosition(Block block, BlockStoreInterface store) {
+		if (block == null) {
+			return -1L;
+		}
+		if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+			try {
+				long chainlength = store.getRewardChainLength(block.getHash());
+				if (chainlength >= 0) {
+					return chainlength;
+				}
+			} catch (Exception ignored) {
+				// Fall back to the beacon header below.
+			}
+			RewardInfo info = getRewardInfo(block);
+			return info != null ? info.getChainlength() : -1L;
+		}
+		try {
+			net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
+			return evaluation != null ? evaluation.getChainlength() : -1L;
+		} catch (Exception e) {
+			return -1L;
+		}
 	}
 
 	/**

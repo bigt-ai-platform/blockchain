@@ -3431,7 +3431,14 @@ public class CasperService {
             // epoch's leak applied carries the un-leaked weights. Drop the
             // boundary-keyed row so the next reader derives it from the boundary
             // (which now includes the reduction) on every node.
-            SlotService.deleteValidatorSnapshot(epoch, boundaryBeacon.getHash(), store);
+            //
+            // 2026-12-15 review: the writer keys the row by the boundary
+            // beacon's consumer epoch, which is not always the leak's epoch
+            // argument. Drop the neighbouring keys too; an extra delete only
+            // forces a deterministic re-derivation.
+            for (long snapshotEpoch = Math.max(0L, epoch - 1); snapshotEpoch <= epoch + 1; snapshotEpoch++) {
+                SlotService.deleteValidatorSnapshot(snapshotEpoch, boundaryBeacon.getHash(), store);
+            }
             store.deletePosState(LEAK_SERVICE, "pending_" + epoch);
             deleteLeakBasis(epoch, boundaryBeacon, store);
             deleteLeakBasis(epoch, basisAnchor, store);
@@ -4019,7 +4026,7 @@ public class CasperService {
     // same tip evicted each other, so the cache effectively never hit. A
     // bounded exact-key map keeps each view and stays memory-bounded.
     private record JustifiedCacheKey(BlockStoreInterface store, Sha256Hash tip, long chainlength,
-            long slots, Sha256Hash inclusionTip, String includedDigestHex) {
+            long slots, Sha256Hash inclusionTip) {
     }
 
     private static final int JUSTIFIED_CACHE_MAX = 64;
@@ -4064,19 +4071,11 @@ public class CasperService {
         if (tipHash == null || store == null || slotsPerEpoch <= 0) {
             return Set.of(0L);
         }
-        // The digest remains part of the cache key for callers that explicitly
-        // pass a different inclusion view for the same tip.
-        byte[] includedDigest = included == null ? null : digestIncludedAttestations(included);
-        if (includedDigest == null) {
-            // No stable inclusion key: compute without caching (a null digest
-            // must never match another view).
-            return java.util.Collections.unmodifiableSet(new HashSet<>(
-                    chainJustificationState(tipHash, tipChainlength,
-                            inclusionTipHash == null ? tipHash : inclusionTipHash,
-                            included, slotsPerEpoch, store)));
-        }
+        // R-7 (2026-12-15 review): the inclusion VIEW is derived from the chain
+        // at inclusionTipHash. Keying on its digest made a re-derived view miss
+        // after every batch; the inclusion tip is the stable identity.
         JustifiedCacheKey key = new JustifiedCacheKey(store, tipHash, tipChainlength, slotsPerEpoch,
-                inclusionTipHash, Utils.HEX.encode(includedDigest));
+                inclusionTipHash == null ? tipHash : inclusionTipHash);
         Set<Long> cached = JUSTIFIED_CACHE.get(key);
         if (cached != null) {
             return cached;
@@ -4306,16 +4305,25 @@ public class CasperService {
                 // snapshot: persisting a higher block's hash would make the
                 // row look usable on this branch while its vote set is
                 // incomplete.
-                if (freeze != null && scan.boundaries.containsKey(freezeEpoch)
-                        && !storeInBatchWrite(store)) {
+                if (freeze != null && scan.boundaries.containsKey(freezeEpoch)) {
+                    // R-7 (2026-12-15 review): write inside the caller's batch
+                    // too. The row is transactional, and skipping it made a
+                    // cross-epoch reorg re-walk the whole chain.
                     persistJustificationState(epoch, freeze, justified, store);
                 }
             }
         }
-        // FIN-N3: keep the ledger bounded. Every persisted row at or below the
-        // current frozen floor is superseded by the state this fold just wrote;
-        // older rows can only slow the next miss down.
-        pruneJustificationStatesBelow(frozenEpoch, store);
+        // FIN-N3/R-7: keep the ledger bounded, but never prune rows a reorg can
+        // still need. The finalized epoch is irreversible, so retaining from
+        // (finalized - W - 1) is safe and avoids walking back to genesis after a
+        // cross-epoch reorg.
+        long pruneFloor = frozenEpoch;
+        long finalizedEpoch = highestPersistedFinalizedEpoch(store);
+        if (finalizedEpoch >= 0) {
+            pruneFloor = Math.min(pruneFloor,
+                    Math.max(0L, finalizedEpoch - JUSTIFICATION_INCLUSION_WINDOW_EPOCHS - 1));
+        }
+        pruneJustificationStatesBelow(pruneFloor, store);
         return justified;
     }
 
@@ -4516,6 +4524,38 @@ public class CasperService {
      * Bounded and idempotent; a read/delete failure only leaves extra rows
      * (never changes a verdict).
      */
+    /** Highest persisted finalized checkpoint epoch, or -1 when unreadable/none. */
+    private static long highestPersistedFinalizedEpoch(BlockStoreInterface store) {
+        if (store == null) {
+            return -1L;
+        }
+        long highest = -1L;
+        try {
+            for (String key : store.getPosStateKeysByServicePrefix("casper", "ckpt_")) {
+                if (key == null || !key.startsWith("ckpt_")) {
+                    continue;
+                }
+                long epoch;
+                try {
+                    epoch = Long.parseLong(key.substring("ckpt_".length()));
+                } catch (NumberFormatException ignore) {
+                    continue;
+                }
+                byte[] raw = store.getPosState("casper", key);
+                if (raw == null) {
+                    continue;
+                }
+                String[] parts = new String(raw, StandardCharsets.UTF_8).split(",");
+                if (parts.length >= 3 && Boolean.parseBoolean(parts[2].trim())) {
+                    highest = Math.max(highest, epoch);
+                }
+            }
+        } catch (Exception e) {
+            return -1L;
+        }
+        return highest;
+    }
+
     private static void pruneJustificationStatesBelow(long floorEpoch, BlockStoreInterface store) {
         if (floorEpoch <= 0 || store == null) {
             return;
@@ -4741,52 +4781,6 @@ public class CasperService {
         } catch (Exception e) {
             throw new TransientCheckException(
                     "justification ancestry check failed for " + candidate, e);
-        }
-    }
-
-    /**
-     * Canonical digest of an inclusion set, used as part of the justification
-     * cache key. Sorted so map iteration order cannot change it; covers every
-     * field the justification rule reads.
-     */
-    private static byte[] digestIncludedAttestations(Map<String, AttestationData> included) {
-        try {
-            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-            java.util.List<String> keys = new java.util.ArrayList<>(included.keySet());
-            java.util.Collections.sort(keys);
-            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(Long.BYTES * 3);
-            for (String key : keys) {
-                AttestationData att = included.get(key);
-                md.update(key == null ? new byte[0] : key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                md.update((byte) 0);
-                if (att == null) {
-                    md.update((byte) 0);
-                    continue;
-                }
-                md.update((byte) 1);
-                Sha256Hash message = att.getMessageHash();
-                if (message != null) {
-                    md.update(message.getBytes());
-                }
-                buf.clear();
-                buf.putLong(att.getSourceEpoch());
-                buf.putLong(att.getTargetEpoch());
-                buf.putLong(att.getSlot());
-                md.update(buf.array());
-                Sha256Hash source = att.getSourceCheckpoint();
-                Sha256Hash target = att.getTargetCheckpoint();
-                if (source != null) {
-                    md.update(source.getBytes());
-                }
-                if (target != null) {
-                    md.update(target.getBytes());
-                }
-            }
-            return md.digest();
-        } catch (Exception e) {
-            // Fail safe: an unusable digest must cause a cache MISS, never a
-            // stale hit.
-            return null;
         }
     }
 
@@ -5331,7 +5325,10 @@ public class CasperService {
         // position; without this the weight would fall back to the original
         // (pre-leak) deposit output.
         if (position >= 0) {
-            StakeService.recordStakeConfirmation(mintBlock, null, position, store);
+            // NEW-5 (2026-12-15 review): the replacement bond is confirmed by
+            // the boundary beacon, not by a legacy branch-less key. A null
+            // beacon made it look confirmed on every branch.
+            StakeService.recordStakeConfirmation(mintBlock, mintBlock, position, store);
         }
     }
 
@@ -5874,7 +5871,22 @@ public class CasperService {
         // this evidence may exclude stake from a consensus count; the marker is
         // durable so a restart beyond the lookback keeps the exclusion without
         // reading the gossip-fed registry.
-        recordChainEquivocators(chainEquivocators(included), target.blockHash, store);
+        Map<Long, Set<String>> chainEq = chainEquivocators(included);
+        recordChainEquivocators(chainEq, target.blockHash, store);
+        if (ghostService != null) {
+            for (Set<String> vkeys : chainEq.values()) {
+                if (vkeys == null) {
+                    continue;
+                }
+                for (String vkey : vkeys) {
+                    try {
+                        ghostService.markChainEquivocating(Utils.HEX.decode(vkey));
+                    } catch (Exception ignore) {
+                        // A malformed persisted key must not abort the pass.
+                    }
+                }
+            }
+        }
 
         // C-3: an equivocation that exists only INSIDE confirmed blocks (never
         // gossiped) must still be slashable. Scan the chain-visible latest vote
@@ -5906,17 +5918,26 @@ public class CasperService {
         Sha256Hash countedBlockHash = target.blockHash;
         Sha256Hash countedParentHash = parent != null ? parent.blockHash : null;
 
+        // FIN-N5 (2026-12-15 review): finality must use the chain-derived
+        // justified set on the target's ancestry, not the node-local
+        // `parent.justified` flag. Compute it once for both justification and
+        // the finalization link.
+        Block targetBlockForAncestry = store.get(target.blockHash);
+        long targetChainlengthForAncestry = targetBlockForAncestry == null
+                ? -1L : chainlengthOfBlock(targetBlockForAncestry, store);
+        Set<Long> justifiedOnTargetAncestry = null;
         if (!target.justified) {
             // C4 (latest review): the source base is the highest epoch JUSTIFIED
             // ON THE TARGET'S ANCESTRY, never this node's checkpoint map. A node
             // whose local map lagged or ran ahead then reaches the same verdict
             // as `isEpochFinalized` and the leak evaluator.
-            Block targetBlock = store.get(target.blockHash);
-            long targetChainlength = targetBlock == null ? -1L : chainlengthOfBlock(targetBlock, store);
+            Block targetBlock = targetBlockForAncestry;
+            long targetChainlength = targetChainlengthForAncestry;
             Set<Long> ancestryJustified = targetChainlength < 0 ? Set.of(0L)
                     : justifiedOnAncestry(target.blockHash, targetChainlength, included,
                             currentInclusionTip(store, target.blockHash),
                             networkParameters.getSlotsPerEpoch(), store);
+            justifiedOnTargetAncestry = ancestryJustified;
             long sourceEpoch = -1L;
             for (Long justifiedEpoch : ancestryJustified) {
                 if (justifiedEpoch != null && justifiedEpoch < target.epoch && justifiedEpoch > sourceEpoch) {
@@ -5941,9 +5962,14 @@ public class CasperService {
                         return;
                     }
                     target.justified = true;
+                    if (!persistCheckpoint(target, store)) {
+                        // FIN-N9: never leave the in-memory flag set when the
+                        // durable checkpoint write failed; the next pass retries.
+                        target.justified = false;
+                        return;
+                    }
                     log.info("Checkpoint justified: epoch={}, block={}, votedStake={}/{}",
                             epoch, target.blockHash, votedStake, totalStake);
-                    persistCheckpoint(target, store);
                 } else {
                     log.debug("Checkpoint not justified: epoch={}, votedStake={}/{} (need {})",
                             epoch, target.blockHash, votedStake, totalStake, twoThirds);
@@ -5955,7 +5981,14 @@ public class CasperService {
 		// SOURCE and justifies the target. The old code also finalized the
 		// target immediately, one epoch ahead of the certificate. The target
 		// finalizes only when a later link from it is justified.
-		if (target.justified && parent != null && parent.justified && !parent.finalized) {
+		if (justifiedOnTargetAncestry == null) {
+			justifiedOnTargetAncestry = targetChainlengthForAncestry < 0 ? Set.of(0L)
+					: justifiedOnAncestry(target.blockHash, targetChainlengthForAncestry, included,
+							currentInclusionTip(store, target.blockHash),
+							networkParameters.getSlotsPerEpoch(), store);
+		}
+		if (target.justified && parent != null && !parent.finalized
+				&& justifiedOnTargetAncestry.contains(parent.epoch)) {
 			BigInteger link = votedStakeFor(target, parent.blockHash, store, included);
 			if (isSupermajority(link, totalStake)) {
 				if (!checkpointStillCounted(target, epoch, countedBlockHash)
@@ -5965,9 +5998,13 @@ public class CasperService {
 					return;
 				}
 				parent.finalized = true;
+				if (!persistCheckpoint(parent, store)) {
+					// FIN-N9: roll the in-memory flag back with the failed write.
+					parent.finalized = false;
+					return;
+				}
 				log.info("Checkpoint FINALIZED via consecutive-epoch link: epoch={}, block={}",
 						parent.epoch, parent.blockHash);
-				persistCheckpoint(parent, store);
 				pruneEpochVotes(parent.epoch, store);
 			}
 		}
@@ -5985,7 +6022,7 @@ public class CasperService {
                 && countedHash.equals(cp.blockHash);
     }
 
-    private void persistCheckpoint(Checkpoint cp, BlockStoreInterface store) {
+    private boolean persistCheckpoint(Checkpoint cp, BlockStoreInterface store) {
         String val = cp.blockHash.toString() + "," + cp.justified + "," + cp.finalized;
         if (store != null) {
             try {
@@ -5997,14 +6034,17 @@ public class CasperService {
                 if (cp.finalized && cp.blockHash != null) {
                     persistFinalizedSelectionSeed(cp, store);
                 }
+                return true;
             } catch (Exception e) {
-                log.debug("Failed to persist checkpoint", e);
+                log.warn("Failed to persist checkpoint epoch={} block={}",
+                        cp.epoch, cp.blockHash, e);
+                return false;
             }
-        } else {
-            // Store is only null during ensureCheckpoint creation; persist lazily
-            // at the next store-bearing call (finalizeCheckpoint/processEpoch).
-            log.debug("Checkpoint {} created (persist deferred)", cp.epoch);
         }
+        // Store is only null during ensureCheckpoint creation; persist lazily
+        // at the next store-bearing call (finalizeCheckpoint/processEpoch).
+        log.debug("Checkpoint {} created (persist deferred)", cp.epoch);
+        return true;
     }
 
     /**
@@ -6489,8 +6529,14 @@ public class CasperService {
             }
             return net.bigtai.server.service.SlotService.chainEpochOfAnchor(block, store,
                     networkParameters.getSlotsPerEpoch());
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return -1L;
+            // FIN-N6: a read failure is not a bogus source. Defer the pass
+            // rather than silently dropping the vote from the 2/3 sum. A
+            // genuinely absent block still returns -1 above and is dropped.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "checkpoint block is not readable: " + hash, e);
         }
     }
 

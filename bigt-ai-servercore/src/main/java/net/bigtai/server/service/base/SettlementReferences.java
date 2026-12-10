@@ -162,6 +162,16 @@ public final class SettlementReferences {
                 throw new VerificationException.MissingDependencyException(
                         "referenced input output unavailable " + outpoint);
             }
+            // R-4 (2026-12-15 review): a settled set must be closed under its
+            // funding blocks. A block may only spend an output whose source
+            // block is either in this same declared set or already confirmed on
+            // this beacon's ancestry; otherwise the set can spend an output
+            // that never confirms (creating value / double spending it later).
+            Sha256Hash fundingBlock = outpoint.getBlockHash();
+            if (fundingBlock != null && !declared.contains(fundingBlock)
+                    && !fundingConfirmedOnAncestry(fundingBlock, beaconPrevRewardHash, output, store)) {
+                return false;
+            }
             Sha256Hash spender = output.getSpenderBlockHash();
             if (spender == null || spender.equals(referenced)
                     || (beaconHash != null && spender.equals(beaconHash))) {
@@ -245,6 +255,24 @@ public final class SettlementReferences {
     }
 
     /**
+     * R-4: the source block of a claimed outpoint must be a chain fact. On a
+     * pruned store the source block's bytes are gone; its confirmed output row
+     * is then the durable evidence.
+     */
+    private static boolean fundingConfirmedOnAncestry(Sha256Hash sourceHash, Sha256Hash anchorHash,
+            UTXO output, BlockStoreInterface store) throws BlockStoreException {
+        try {
+            Block source = store.get(sourceHash);
+            if (source != null && source.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return true; // genesis is always a chain fact
+            }
+            return confirmedOnAncestry(sourceHash, anchorHash, store);
+        } catch (VerificationException.MissingDependencyException e) {
+            return output != null && output.isConfirmed();
+        }
+    }
+
+    /**
      * True when {@code beaconHash} is on {@code anchorHash}'s reward ancestry at
      * or below {@code positionBound}. {@code positionBound} is the highest
      * allowed position, so a boundary above it is not visible; the ancestry walk
@@ -321,6 +349,26 @@ public final class SettlementReferences {
         }
         if (blockHash.equals(anchorHash)) {
             return true;
+        }
+        // R-6 (2026-12-15 review): the common case is a canonical beacon on a
+        // canonical anchor. Two O(1) reward-row reads answer it, instead of
+        // walking one beacon at a time all the way back (which eventually hits
+        // the 200k-step give-up and defers every active-set read).
+        try {
+            long candidateChainlength = beaconRewardChainlength(blockHash, store);
+            long anchorChainlength = beaconRewardChainlength(anchorHash, store);
+            if (candidateChainlength >= 0 && anchorChainlength >= candidateChainlength) {
+                net.bigtai.core.TXReward candidateRow = store
+                        .getRewardConfirmedAtHeight(candidateChainlength);
+                net.bigtai.core.TXReward anchorRow = store.getRewardConfirmedAtHeight(anchorChainlength);
+                if (candidateRow != null && anchorRow != null
+                        && blockHash.equals(candidateRow.getBlockHash())
+                        && anchorHash.equals(anchorRow.getBlockHash())) {
+                    return true;
+                }
+            }
+        } catch (Exception e) {
+            // Fall through to the full walk, which raises the real dependency.
         }
         Block candidate = store.get(blockHash);
         if (candidate == null) {
@@ -546,8 +594,20 @@ public final class SettlementReferences {
             BlockStoreInterface store) throws BlockStoreException {
         net.bigtai.core.StakeBond bond = store.getStakeBondByOutput(outpoint.getBlockHash(),
                 outpoint.getTxHash(), outpoint.getIndex());
-        if (bond == null || bond.getBurnedBy() == null) {
-            return true;
+        if (bond == null) {
+            // VAL-N9 (2026-12-15 review): a missing bond row is missing state,
+            // not proof that the burn is on every branch. Defer.
+            throw new VerificationException.MissingDependencyException(
+                    "burn bond row is unavailable for " + outpoint);
+        }
+        if (bond.getBurnedAt() < 0 && bond.getBurnedBy() == null) {
+            return false; // not burned here
+        }
+        if (bond.getBurnedBy() == null) {
+            // A legacy burn without a branch identity cannot be attributed to
+            // this ancestry; defer instead of rejecting the beacon everywhere.
+            throw new VerificationException.MissingDependencyException(
+                    "burn branch identity is missing for " + outpoint);
         }
         for (Sha256Hash burnedBy : net.bigtai.server.service.StakeService.burnAncestry(bond, store)) {
             // H4: bound the walk at the burning block's own chain position.

@@ -149,6 +149,17 @@ public final class PosTransitionService {
      */
     public static void applyUnconfirmed(StakeService stakeService, CasperService casperService,
             Collection<net.bigtai.server.core.BlockWrap> blocks, long slotsPerEpoch, BlockStoreInterface store) {
+        applyUnconfirmed(stakeService, casperService, blocks, slotsPerEpoch, null, store);
+    }
+
+    /**
+     * R-11 (2026-12-15 review): {@code unwindPositions} is captured before the
+     * unconfirm pass sets chainlength to -1, so the LK-N5 one-stream order still
+     * sees the real positions.
+     */
+    public static void applyUnconfirmed(StakeService stakeService, CasperService casperService,
+            Collection<net.bigtai.server.core.BlockWrap> blocks, long slotsPerEpoch,
+            java.util.Map<Block, Long> unwindPositions, BlockStoreInterface store) {
         if (stakeService == null || blocks == null || blocks.isEmpty()) {
             return;
         }
@@ -210,7 +221,7 @@ public final class PosTransitionService {
         // old two-pass order reverted every leak first, so a slash revert could
         // skip a "superseded" leak mint and resurrect a replacement bond from a
         // block that is no longer on the chain.
-        for (Block block : orderedUnwind(toRevert.keySet(), store)) {
+        for (Block block : orderedUnwind(toRevert.keySet(), store, unwindPositions)) {
             if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON && casperService != null) {
                 try {
                     casperService.revertInactivityLeak(block, store);
@@ -1108,9 +1119,15 @@ public final class PosTransitionService {
      * it confirmed, exactly the reverse of the apply order.
      */
     private static List<Block> orderedUnwind(Collection<Block> blocks, BlockStoreInterface store) {
+        return orderedUnwind(blocks, store, null);
+    }
+
+    private static List<Block> orderedUnwind(Collection<Block> blocks, BlockStoreInterface store,
+            java.util.Map<Block, Long> capturedPositions) {
         List<Block> out = new ArrayList<>(blocks);
         out.sort(Comparator
-                .comparingLong((Block b) -> orderChainlength(b, store)).reversed()
+                .comparingLong((Block b) -> capturedPositions != null && capturedPositions.containsKey(b)
+                        ? capturedPositions.get(b) : orderChainlength(b, store)).reversed()
                 .thenComparingInt(b -> b.getBlockType() == BlockType.BLOCKTYPE_BEACON ? 0 : 1)
                 .thenComparing(Comparator.comparing((Block b) -> b.getHash().toString()).reversed()));
         return out;

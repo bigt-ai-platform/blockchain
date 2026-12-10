@@ -258,23 +258,14 @@ public class DispatcherController extends BaseDispatcherController {
 			return true;
 		}
 		case processWithdrawal: {
-			// STK-N3 (2026-12-11 review): never release at the unfinalized
-			// tip. A withdrawal deletes the stake row and writes the
-			// authoritative rel_<epoch> marker, so releasing a reorgable epoch
-			// moved this node only. Run the SAME finalized-bounded path the
-			// confirm pipeline uses, under the shared chain-state lock.
-			net.bigtai.server.service.CasperService.Checkpoint finalized =
-					casperService.getLastFinalizedCheckpoint(store);
-			if (finalized != null && finalized.getBlockHash() != null) {
-				Block finalizedBlock = store.get(finalized.getBlockHash());
-				if (finalizedBlock != null) {
-					synchronized (net.bigtai.server.service.ChainStateLock.get()) {
-						stakeService.processWithdrawalsThrough(finalized.getEpoch(),
-								casperService, finalizedBlock, store);
-					}
-				}
-			}
-			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
+			// STK-N6 (2026-12-15 review, user-approved): the admin endpoint is
+			// removed. Bond release already runs on the consensus confirm path
+			// (PosTransitionService -> processWithdrawalsThrough), and driving it
+			// from this node's local finalized checkpoint can diverge from peers.
+			// Answer explicitly so an operator does not mistake a silent no-op
+			// for a completed release.
+			this.outPrintJSONString(httpServletResponse,
+					net.bigtai.response.ErrorResponse.create(410), watch, reqCmdName);
 			return true;
 		}
 		case requestValidatorExit: {

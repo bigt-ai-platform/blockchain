@@ -38,9 +38,11 @@ import net.bigtai.core.Address;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.BlockEvaluationDisplay;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.OutputsMulti;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.SpentBlockData;
 import net.bigtai.core.TXReward;
@@ -2383,10 +2385,37 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 				// VAL-N13/N9: keep the earliest position only when this is the
 				// same confirming branch (or the caller supplied no beacon); a
 				// different (winning) beacon takes the new position.
+				long effectiveChainlength = chainlength;
+				if (beacon != null) {
+					// R-9: a LATER beacon on the same reward ancestry is still
+					// the same branch, so it must keep the earliest position.
+					// Only a confirmation off the new beacon's ancestry (a
+					// reorg re-confirmation) may move the block.
+					Sha256Hash existingBeacon = null;
+					long existingChainlength = -1L;
+					boolean existingConfirmed = false;
+					try (PreparedStatement probe = getConnection().prepareStatement(
+							"SELECT chainlength, confirmingbeacon, confirmed FROM blocks WHERE hash = ?")) {
+						probe.setBytes(1, blockHashes.get(i).getBytes());
+						try (ResultSet rs = probe.executeQuery()) {
+							if (rs.next()) {
+								existingChainlength = rs.getLong("chainlength");
+								byte[] existingBytes = rs.getBytes("confirmingbeacon");
+								existingBeacon = existingBytes == null ? null : Sha256Hash.wrap(existingBytes);
+								existingConfirmed = rs.getBoolean("confirmed");
+							}
+						}
+					}
+					if (existingConfirmed && existingChainlength >= 0 && existingBeacon != null
+							&& !existingBeacon.equals(beacon)
+							&& rewardAncestryContains(beacon, existingBeacon)) {
+						effectiveChainlength = Math.min(existingChainlength, chainlength);
+					}
+				}
 				s.setBytes(1, beaconBytes);
 				s.setBytes(2, beaconBytes);
-				s.setLong(3, chainlength);
-				s.setLong(4, chainlength);
+				s.setLong(3, effectiveChainlength);
+				s.setLong(4, effectiveChainlength);
 				s.setBytes(5, beaconBytes);
 				s.setBytes(6, beaconBytes);
 				s.setLong(7, now);
@@ -2398,6 +2427,44 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
+	}
+
+	/**
+	 * R-9: true when {@code ancestor} is on {@code descendant}'s reward
+	 * ancestry (including itself). Reads the beacon body first so a fresh beacon
+	 * whose {@code txreward} row has not been written yet still answers; falls
+	 * back to the durable reward link when the bytes are pruned.
+	 */
+	private boolean rewardAncestryContains(Sha256Hash descendant, Sha256Hash ancestor)
+			throws BlockStoreException {
+		if (descendant == null || ancestor == null) {
+			return false;
+		}
+		Sha256Hash cursor = descendant;
+		Set<Sha256Hash> visited = new HashSet<>();
+		while (cursor != null && visited.add(cursor)) {
+			if (cursor.equals(ancestor)) {
+				return true;
+			}
+			Sha256Hash prev = null;
+			Block beacon = get(cursor);
+			if (beacon != null && beacon.getTransactions() != null && !beacon.getTransactions().isEmpty()) {
+				try {
+					RewardInfo info = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+					prev = info == null ? null : info.getPrevRewardHash();
+				} catch (Exception ignored) {
+					// Fall back to the durable link below.
+				}
+			}
+			if (prev == null) {
+				prev = getRewardPrevBlockHash(cursor);
+			}
+			if (prev == null) {
+				return false;
+			}
+			cursor = prev;
+		}
+		return false;
 	}
 
 	@Override

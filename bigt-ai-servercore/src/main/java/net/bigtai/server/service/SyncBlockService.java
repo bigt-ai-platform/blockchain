@@ -1522,7 +1522,7 @@ public class SyncBlockService {
 	 * The stored cl-0 block when this node already has a chain (that block IS our
 	 * genesis), else the genesis a chainless node would create from its parameters.
 	 */
-	static Sha256Hash genesisIdentity(NetworkParameters params, List<byte[]> storedGenesis) {
+	public static Sha256Hash genesisIdentity(NetworkParameters params, List<byte[]> storedGenesis) {
 		if (storedGenesis != null && !storedGenesis.isEmpty()) {
 			try {
 				Block first = params.getDefaultSerializer().makeBlock(storedGenesis.get(0));
@@ -2068,8 +2068,24 @@ public class SyncBlockService {
 	}
 
 	public void cleanupChainBlockQueue(BlockStoreInterface blockStore) throws BlockStoreException {
-
-		blockStore.deleteAllChainBlockQueue();
+		// FC-N5 (2026-12-15 review): the queue row may be the only copy of a
+		// block. Archive its bytes before dropping it; a row whose archive fails
+		// stays queued for the next pass.
+		List<ChainBlockQueue> queued = blockStore.selectChainblockqueue(false, Integer.MAX_VALUE);
+		for (ChainBlockQueue row : queued) {
+			try {
+				Sha256Hash hash = Sha256Hash.wrap(row.getHash());
+				if (hash == null || !blockStore.existBlock(hash)) {
+					blockStore.put(networkParameters.getDefaultSerializer().makeBlock(row.getBlock()));
+				}
+			} catch (Exception e) {
+				log.warn("cleanup: cannot archive queued block {}; keeping the queue row: {}",
+						row.getHash() == null ? "?" : net.bigtai.core.Utils.HEX.encode(row.getHash()),
+						e.getMessage());
+				continue;
+			}
+			blockStore.deleteChainBlockQueue(java.util.List.of(row));
+		}
 	}
 
 	public void connectingOrphans(BlockStoreInterface blockStore) throws BlockStoreException {

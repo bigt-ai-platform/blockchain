@@ -114,25 +114,26 @@ public class DeepDoubleSpendTwoStoreDbTest {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         put(store, genesis, 0, null, false);
 
-        Sha256Hash sourceBlock = Sha256Hash.of("source-block".getBytes());
-        Sha256Hash sourceTx = Sha256Hash.of("source-tx".getBytes());
         Block source = Block.createBlock(params, genesis, genesis);
         source.setBlockType(BlockType.BLOCKTYPE_TRANSFER);
         Transaction sourceTxObj = new Transaction(params);
         source.addTransaction(sourceTxObj);
         source.invalidateTransactionHashes();
+        Sha256Hash sourceBlock = source.getHash();
+        Sha256Hash sourceTx = sourceTxObj.getHash();
         put(store, source, 1, null, false);
 
         Block spender = Block.createBlock(params, genesis, genesis);
         spender.setBlockType(BlockType.BLOCKTYPE_TRANSFER);
         Transaction spendTx = new Transaction(params);
-        spendTx.addInput(sourceBlock, source.getTransactions().get(0).getHash(), 0,
+        spendTx.addInput(sourceBlock, sourceTx, 0,
                 new net.bigtai.script.Script(new byte[] { 0x51 }));
         spender.addTransaction(spendTx);
         spender.invalidateTransactionHashes();
         put(store, spender, 2, null, false);
 
-        Block confirming = beacon(genesis, 5L, Set.of(spender.getHash()));
+        // R-4: the funding block must also be a fact on this beacon's ancestry.
+        Block confirming = beacon(genesis, 5L, Set.of(spender.getHash(), source.getHash()));
         put(store, confirming, 5, genesis.getHash(), true);
         Block sibling = beacon(genesis, 5L, Set.of());
         // A sibling branch's beacon is stored but not the confirmed reward row at

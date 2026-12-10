@@ -25,6 +25,8 @@ import net.bigtai.core.BlockType;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
+import net.bigtai.core.UTXO;
+import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.store.BlockStoreInterface;
@@ -58,6 +60,64 @@ class SettlementReferencesTest {
         when(store.getBlockWrap(any())).thenAnswer(invocation -> new BlockWrap(empty,
                 BlockEvaluation.build(invocation.getArgument(0), 0, -1, 0, 0, 0, false), params));
         return store;
+    }
+
+    /**
+     * R-4 (2026-12-15 review): {C} spends an output of X, but X is neither in
+     * the declared set nor confirmed on the beacon's ancestry. Confirming C
+     * would spend an output that never exists on this branch.
+     */
+    @Test
+    void aSetThatSpendsAnUnconfirmedFundingBlockIsRejected() throws Exception {
+        TestParams params = new TestParams();
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block declared = Block.createBlock(params, genesis, genesis);
+        declared.setBlockType(BlockType.BLOCKTYPE_TRANSFER);
+        Sha256Hash sourceBlock = Sha256Hash.of("unconfirmed-funding".getBytes());
+        Sha256Hash sourceTx = Sha256Hash.of("unconfirmed-funding-tx".getBytes());
+        Transaction tx = new Transaction(params);
+        tx.addInput(sourceBlock, sourceTx, 0, new net.bigtai.script.Script(new byte[] { 0x51 }));
+        declared.addTransaction(tx);
+        declared.invalidateTransactionHashes();
+
+        UTXO funding = new UTXO();
+        funding.setBlockHash(sourceBlock);
+        funding.setHash(sourceTx);
+        funding.setIndex(0);
+        funding.setConfirmed(false);
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockWrap(declared.getHash())).thenReturn(
+                new BlockWrap(declared, BlockEvaluation.buildInitial(declared), params));
+        when(store.getTransactionOutput(sourceBlock, sourceTx, 0)).thenReturn(funding);
+        when(store.get(any())).thenReturn(null);
+        when(store.get(genesis.getHash())).thenReturn(genesis);
+
+        assertFalse(SettlementReferences.validateDeclared(Set.of(declared.getHash()),
+                genesis.getHash(), Sha256Hash.of("beacon".getBytes()), store),
+                "a funding block that never confirms must not be spendable");
+    }
+
+    /**
+     * R-6 (2026-12-15 review): a canonical candidate on a canonical anchor is
+     * answered from the reward index, without walking the whole chain.
+     */
+    @Test
+    void aCanonicalBeaconIsAnsweredWithoutWalkingTheWholeAncestry() throws Exception {
+        Sha256Hash candidate = Sha256Hash.of("canonical-candidate".getBytes());
+        Sha256Hash anchor = Sha256Hash.of("canonical-anchor".getBytes());
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.get(candidate)).thenReturn(null);
+        when(store.get(anchor)).thenReturn(null);
+        when(store.getRewardChainLength(candidate)).thenReturn(10L);
+        when(store.getRewardChainLength(anchor)).thenReturn(300_000L);
+        when(store.getRewardConfirmedAtHeight(10L)).thenReturn(
+                new net.bigtai.core.TXReward(candidate, true, false, Sha256Hash.ZERO_HASH, null, 10L));
+        when(store.getRewardConfirmedAtHeight(300_000L)).thenReturn(
+                new net.bigtai.core.TXReward(anchor, true, false, Sha256Hash.ZERO_HASH, null, 300_000L));
+
+        assertTrue(SettlementReferences.confirmedOnAncestry(candidate, anchor, store),
+                "two canonical rows prove the ancestry in O(1)");
     }
 
     @Test
