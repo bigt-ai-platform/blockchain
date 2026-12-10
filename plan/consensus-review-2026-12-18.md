@@ -43,9 +43,9 @@ FC-N17, FCX-3 and FCX-1** are reopened or corrected there.
 | V3 | High | **implemented** | CROSSTANGLE is fee-exempt only with exactly one LayerAnchor or when every non-coinbase input spends a bridge peg-in vault output (`BlockStoreInterface.isVaultOutput` / `ServiceBaseCheck.isVaultSpend`). Plain CROSSTANGLE pays the normal fee. `CrosstangleFeeExemptionTest` covers both branches. |
 | V4 | High | **implemented** | `LayerAnchor.parseCanonical` bounds every length-prefixed field by the remaining bytes and a protocol cap; `verifyQuorum` caps keys/signatures, de-duplicates them, and `L0AnchorHandler` counts anchors before parsing/verifying (a 2-anchor block costs zero signature checks). `LayerAnchorTest` covers the oversized length. |
 | C1 | High | **fixed** | See above; `GenesisStillBootstrapsTest` adjusted for the boundary read. |
-| S1 | High | **implemented** | The ancestry reader now requires an applied activation fact (`stakeActivationOf >= 0`) for a LEDGER-only stake, and uses that fact; a churn-queued deposit is no longer counted as active from genesis. `FoldFirstActiveSetDbTest` provides the fact. |
+| S1 | High | **partial** | The ancestry reader now requires an applied activation fact (`stakeActivationOf >= 0`) for a LEDGER-only stake, and uses that fact; a churn-queued deposit is no longer counted as active from genesis. `FoldFirstActiveSetDbTest` provides the fact. |
 | C3 | Critical? | open | Two-store test first; derive leak/ledger effects from the chain if confirmed. |
-| R1 | High | **implemented** | `saveChainConnectedLocked` catches `Error` as well as `Exception`, aborts the batch, evicts caches and rethrows before the `finally` can commit a half-switched reorg. |
+| R1 | High | **partial** | `saveChainConnectedLocked` catches `Error` as well as `Exception`, aborts the batch, evicts caches and rethrows before the `finally` can commit a half-switched reorg. |
 | R2 | High | **implemented** | `GhostService.subtreeWeight` and `collectSubtree` are iterative post-order/DFS now, so a long branch no longer overflows the JVM stack. |
 | R3 | High | open (rule) | Reconcile validator count at the fork point; drop GHOST-only adoption. |
 | R4 | High | open | Validate sync pages, peer penalty, median/quorum target, timeouts/size caps, watchdog replacement. |
@@ -63,6 +63,89 @@ FC-N17, FCX-3 and FCX-1** are reopened or corrected there.
 3. Rule changes (same genesis): V1–V4, C1, S1, F6; F5 with a test; R3.
 4. Two-store tests for C3/S4; downgrade with a written note if they pass.
 5. Full gate: package, `mvn verify`, layer-deps, 5-node `run-tests.sh`, `fault-drill-5.sh`.
+
+## Review of landed work (`c78eacb70`)
+
+Landed and gated (`mvn verify`, package, layer guard): C1, S2, V1 (code),
+V3, V4, R1, R2, S1, S3. Findings from re-reading them:
+
+- **V1:** correct and fail-closed, but the 5-node harness runs `Layer0TestParams`
+  (legacy fallback) and so does not exercise it. The production keys are still
+  empty; `BeforeStartup` only logs.
+- **R1:** only `saveChainConnectedLocked` catches `Error`. The other
+  `begin/commit/abort` sites in `BlockStoreService` (lines ~220, ~1173, ~1988)
+  and `defaultDatabaseBatchWrite()` (which flips auto-commit and therefore
+  COMMITS an open transaction) are unchanged. R1 is partial.
+- **S1:** the activation-fact requirement is right, but nothing writes the fact
+  for a ledger-only node that never applied the STAKE. Today that node treats a
+  confirmed deposit as inactive (fail-closed, deterministic per data, but a
+  pruned/fold-only node can disagree with an applying node). Needs a
+  chain-derived writer that respects the churn queue, plus a two-store test.
+- **V3/V4/S3/R2:** no issues found; R2 has the 400-deep test but no 100k
+  stack/query-budget test yet.
+- **Gaps across all landed items:** none of them has the "fails on `b8f107feb`"
+  evidence recorded, and the 5-node harness + fault drill have not been rerun
+  since `334576e3e`.
+
+## Review of open items (verified in code)
+
+- **V2:** confirmed. `Transaction.getHash()` serializes without `memo` and
+  `dataSignature` (see `Transaction.java` ~267-290), so a relayed copy with a
+  different memo has the same hash but different bytes. Under VX-1 the node
+  holding that copy may judge the beacon differently.
+- **R3:** confirmed. The periodic reconcile (`BlockStoreService` ~2523) uses
+  `forkChoiceDenominator(store, head, head)`, i.e. this node's own tip, not the
+  fork point; and a candidate equal to this node's `ghostHead` is adopted when
+  the reverse decision is KEEP (~2652). The connect path (~2158) already uses
+  the fork point.
+- **R4:** confirmed. `addRangeFromSync` stores whatever a page returns (no
+  chainlength-range, beacon-type or parent-link check), there is no peer
+  penalty, the target is the max advertised length, and `OkHttp3Util` has a
+  read timeout but no call timeout or response-size cap.
+- **M items:**
+  - `resolveAllConflicts` has no callers → delete.
+  - `conflictParked` is never cleared → bound it and clear on reorg.
+  - `JUSTIFIED_CACHE` is keyed by (store, tip hash, chainlength, slots,
+    inclusion tip); a reorg changes the tip, so stale reuse looks impossible.
+    **Downgrade** unless a test shows otherwise.
+  - `EVER_FINALIZED_MAX_STEPS = 4096` caps deep-anchor proof and forks deeper
+    than 4096 never converge; needs a checkpoint-index shortcut, not a bigger cap.
+  - Anchor confirm/unconfirm keys on `(chainId, l1Height)`, so a copied anchor in
+    another block can flip the record; key on the CROSSTANGLE block hash.
+  - Funding-walk bound uses this node's stored chainlength; quarantine is
+    node-local; parked marker cleanup — each needs a failing test first.
+- **C3/S4:** still unproven; write the two-store tests before any design.
+- **F5/F6:** rule items; F6 (re-staked seed changes earlier weights) is in scope,
+  F5 only with a liveness test.
+
+## Plan for the rest
+
+Each step is one commit: failing test first, then fix, then
+`mvn -B verify` + package + layer guard. Steps marked **[mesh]** also rerun the
+5-node `run-tests.sh` and `fault-drill-5.sh`.
+
+| # | Item | Scope | Test that must fail first | Notes |
+|---|---|---|---|---|
+| 1 | **R1 (finish)** | local | Inject an `Error` at the start of each batch site and in a store whose connection is in a transaction when `defaultDatabaseBatchWrite()` runs; assert tip, confirmed flags, spend and stake rows unchanged. | Make `defaultDatabaseBatchWrite()` roll back (not commit) an open transaction; catch `Error` at every batch site. **[mesh]** |
+| 2 | **M: dead code + parked set** | local | `conflictParked` grows without bound across reorgs. | Delete `resolveAllConflicts`; bound/clear `conflictParked` on unconfirm. |
+| 3 | **M: anchor record key** | local | Two CROSSTANGLE blocks carrying the same anchor: unconfirming one must not unconfirm the record owned by the other. | Key confirm/unconfirm on the containing block hash; additive column via `ensure*` if needed. |
+| 4 | **S1 (finish)** | rule | Two stores, one applied the STAKE, one fold-only: same active set at the same anchor/epoch, including a churn-deferred STAKE. | Chain-derived activation fact writer that reproduces the churn queue; no default activation. |
+| 5 | **R3** | rule | Node A deciding A→B and node B deciding B→A give complementary answers; reconcile with different local heads gives the same answer. | Use `forkChoiceDenominator(head, candidate)` in reconcile; remove the `ghostHead` adoption shortcut. **[mesh]** |
+| 6 | **R4** | local | A peer claiming 20M blocks and returning stale/foreign pages does not stop catch-up from an honest peer; a peer that never finishes the response does not block the next cycle. | Page validation (range, beacon type, parent links), peer penalty, median/quorum target, `callTimeout` + response size cap, watchdog replaces the stuck worker. **[mesh]** |
+| 7 | **V2** | rule (wire) | A store holding a memo-changed copy and a store holding the original agree on the beacon. | Include `memo`, `dataSignature` and PQ bundles in `getHash`; keep the re-fetch stopgap for fields outside the hash. Expect wide fixture churn; do it alone. **[mesh]** |
+| 8 | **F6** | rule | A seed that re-stakes after epoch E does not change the weight read for epochs `< E`. | Historical weight reads use the generation in force at that epoch. |
+| 9 | **M: deep anchors / >4096 forks** | local | Deep-anchor proof at `epoch + LOOKBACK + 2` beyond 4096 steps succeeds. | Use a durable checkpoint/finality index instead of raising the cap. **[mesh]** |
+| 10 | **C3 / S4** | test first | Two stores with different confirm/apply timing return the same leak weights / activation and spend facts. | Implement only if the tests fail; otherwise record a downgrade note. |
+| 11 | **F5** | rule, optional | Liveness test showing an unbounded exit burst splits the set. | Only if the test fails. |
+| 12 | **V1 production keys** | cut-time input | `Layer0Params.ANCHOR_CHAIN_PUBKEYS` non-empty gate. | Needs the operator's key list; then switch `Layer0TestParams` to genesis-fixed with test keys so the mesh exercises V1. |
+| 13 | **Final gate** | all | — | Fresh image, 5-node harness + fault drill, update this record with before/after evidence per item. |
+
+### Inputs still needed from the operator
+
+- The production CROSSTANGLE signer public keys and quorum for step 12.
+- Confirmation that V2 (transaction-hash change) is wanted in this same cut,
+  given the fixture/wallet churn — approved earlier; restated because it is the
+  largest single change.
 
 ## Acceptance criteria
 
