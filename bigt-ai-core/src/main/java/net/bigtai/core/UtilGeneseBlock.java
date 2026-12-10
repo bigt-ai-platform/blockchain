@@ -236,6 +236,14 @@ public class UtilGeneseBlock {
 	    if (!validatorDigest.isEmpty()) {
 	        inputBuilder.data(("validators:" + validatorDigest).getBytes(StandardCharsets.UTF_8));
 	    }
+	    // VX-5: the genesis-fixed anchor signer set is consensus input too. Two
+	    // nodes that authorize different keys for an L1 chain must derive
+	    // different genesis hashes and be refused at the P2P handshake instead
+	    // of disagreeing about CROSSTANGLE validity later.
+	    String anchorDigest = params.anchorSignersDigest();
+	    if (!anchorDigest.isEmpty()) {
+	        inputBuilder.data(("anchors:" + anchorDigest).getBytes(StandardCharsets.UTF_8));
+	    }
 	    coinbase.addInput(  TransactionInput.fromScriptBytes(params, coinbase, inputBuilder.build().getProgram())); 
 	    RewardInfo rewardInfo = new RewardInfo(Sha256Hash.ZERO_HASH,
 	            new HashSet<>(), 0L);

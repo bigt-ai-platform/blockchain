@@ -202,6 +202,101 @@ public abstract class NetworkParameters {
 		return "pq-2026-10";
 	}
 
+	/**
+	 * VX-5 (2026-12-17 review): authorized CROSSTANGLE/LayerAnchor signer public
+	 * keys per L1 chain id, FIXED AT GENESIS. When non-empty for a chain, every
+	 * node derives the same authorized set from its parameters and the genesis
+	 * hash commits it; a node whose local Spring {@code anchor.*} config differs
+	 * can no longer disagree about whether an anchor block is valid.
+	 *
+	 * <p>Empty (the default) keeps the legacy node-config behaviour so existing
+	 * tests and non-CROSSTANGLE chains are unchanged. A production L0 pins the
+	 * set in its {@link NetworkParameters} subclass.</p>
+	 */
+	protected java.util.Map<String, java.util.List<String>> anchorChainPubKeys =
+			new java.util.LinkedHashMap<>();
+
+	/** M-of-N quorum for the genesis-fixed anchor signer set (default 1). */
+	protected int anchorChainSignersRequired = 1;
+
+	public java.util.Map<String, java.util.List<String>> getAnchorChainPubKeys() {
+		return anchorChainPubKeys;
+	}
+
+	public void setAnchorChainPubKeys(java.util.Map<String, java.util.List<String>> keys) {
+		java.util.Map<String, java.util.List<String>> copy = new java.util.LinkedHashMap<>();
+		if (keys != null) {
+			for (java.util.Map.Entry<String, java.util.List<String>> e : keys.entrySet()) {
+				if (e.getKey() == null || e.getValue() == null) {
+					continue;
+				}
+				java.util.List<String> values = new java.util.ArrayList<>();
+				for (String v : e.getValue()) {
+					if (v != null && !v.trim().isEmpty()) {
+						values.add(v.trim());
+					}
+				}
+				if (!values.isEmpty()) {
+					copy.put(e.getKey(), values);
+				}
+			}
+		}
+		this.anchorChainPubKeys = copy;
+	}
+
+	/** Authorized signer keys for {@code chainId}, or an empty list when unset. */
+	public java.util.List<String> getAnchorChainPubKeys(String chainId) {
+		java.util.List<String> keys = anchorChainPubKeys.get(chainId);
+		return keys == null ? java.util.Collections.emptyList() : keys;
+	}
+
+	public int getAnchorChainSignersRequired() {
+		return anchorChainSignersRequired;
+	}
+
+	public void setAnchorChainSignersRequired(int required) {
+		this.anchorChainSignersRequired = Math.max(1, required);
+	}
+
+	/**
+	 * Canonical digest of the genesis-fixed anchor signer set. Empty when no
+	 * set is configured (so a chain that never used the mechanism keeps its
+	 * historical genesis hash). Chain ids and keys are sorted so two nodes with
+	 * the same set derive the same digest regardless of map/list order.
+	 */
+	public String anchorSignersDigest() {
+		if (anchorChainPubKeys == null || anchorChainPubKeys.isEmpty()) {
+			return "";
+		}
+		StringBuilder canonical = new StringBuilder("anchors|required=")
+				.append(anchorChainSignersRequired).append('|');
+		java.util.TreeMap<String, java.util.List<String>> sorted = new java.util.TreeMap<>(anchorChainPubKeys);
+		boolean firstChain = true;
+		for (java.util.Map.Entry<String, java.util.List<String>> e : sorted.entrySet()) {
+			if (!firstChain) {
+				canonical.append(';');
+			}
+			firstChain = false;
+			canonical.append(e.getKey()).append('=');
+			java.util.TreeSet<String> keys = new java.util.TreeSet<>(e.getValue());
+			boolean firstKey = true;
+			for (String key : keys) {
+				if (!firstKey) {
+					canonical.append(',');
+				}
+				firstKey = false;
+				canonical.append(key);
+			}
+		}
+		try {
+			java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+			byte[] hash = digest.digest(canonical.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+			return HEX.encode(hash);
+		} catch (java.security.NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 unavailable", e);
+		}
+	}
+
 	// Token ID for System Coin
 	public static final String BIGT_AI_TOKENID_STRING = "bc";
 	public static final byte[] BIGT_AI_TOKENID = HEX.decode(BIGT_AI_TOKENID_STRING);

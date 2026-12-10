@@ -22,7 +22,8 @@ Confirmed with the operator on 2026-12-17:
 
 ## What changed in this batch
 
-Everything below is **uncommitted** on top of `29c856dd3`.
+The core batch is committed as `b75a8ac11`. The VX-5 addition is the
+follow-up commit on top of it.
 
 ### Local fixes (do not change what L0 accepts)
 
@@ -60,7 +61,7 @@ rule) — say if you prefer that instead.
 | H-3 / R5-REG | **Fixed** | `StakeService.bondSpentOnAncestry` decides from the branch-scoped `spend_index` and its confirming beacon at/below the epoch position bound. The node-local `outputs.spent` flag is no longer consulted. |
 | VX-3 refund anchor | **Partial** | `spendRewardAnchor` walks the DAG to the nearest beacon/genesis ancestor (bounded) instead of only checking direct parents. The broader "solid=2 without validation" part is open. |
 | VX-4 timestamp path | **Fixed** | `ServiceBaseCheck.checkChainSolidity` now enforces the monotone-timestamp rule on every connect path (sync/gossip), not only the batch path. Same predicate as `checkFullBlockSolidity`. |
-| VX-5 CROSSTANGLE signers | **Open** | Approved design is genesis-fixed in `NetworkParameters`; requires a cross-module change in `bigt-ai-bridge` + genesis parameters. |
+| VX-5 CROSSTANGLE signers | **Fixed** | `NetworkParameters` carries `anchorChainPubKeys` / `anchorChainSignersRequired`; `anchorSignersDigest()` is committed in the genesis coinbase, so a differing set changes the genesis hash. `AnchorService.signerPolicy` uses the genesis set first and falls back to node `anchor.*` only when the chain has no genesis set. Production L0 must pin the set in its params subclass. |
 | SX-2, SX-3/H-5 | **Open** | Offence position from chain-verified seed/evidence data. |
 | SX-6 slashing dedupe | **Open** | Process-local dedupe exists; durable dedupe not yet. |
 | FCX-6 next-epoch stake | **Open** | Vote weighting still uses the previous epoch's stake. |
@@ -79,13 +80,15 @@ rule) — say if you prefer that instead.
   pass.
 - `mvn -B verify -Dsurefire.excludes='**/benchmark/**'` — **BUILD SUCCESS**
   (core, servercore, layer0 unit + failsafe, l1 modules; 0 failures/errors).
+  One earlier run failed `UserdataL1Test` on a pre-existing async race; the
+  module passed three consecutive isolated runs and the next full run passed.
 - `mvn -q -DskipTests package` — **pass**.
 - `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
 - 5-node `helper/fulltest/run-tests.sh` — **pass** on
-  `layer0-server:review-2026-12-17b` (final image, includes VX-4).
-- `helper/fulltest/fault-drill-5.sh` — **pass** on the same image: the 3 live
-  nodes kept advancing, no rival finality during the outage, finality resumed
-  epoch 1 -> 4, and all 5 nodes agreed on `f89f39bf5f5253a2…`.
+  `layer0-server:review-2026-12-17c` (VX-5 included).
+- `helper/fulltest/fault-drill-5.sh` — **pass** on `-17c`: the 3 live nodes
+  kept advancing, no rival finality during the outage, finality resumed
+  epoch 1 -> 2, and all 5 nodes agreed on `903f04a367586397…`.
 
 ## Test coverage
 
@@ -109,6 +112,10 @@ Added in this batch:
   (confirmed row not overwritten) and CX-4 (oversized range rejected).
 - `ConfirmedReferenceConflictIT` fixtures now pay the normal fee, because
   VX-1 runs full validation at confirm.
+- `AnchorSignersGenesisTest` — VX-5: the signer digest is canonical and a
+  different set/quorum changes the genesis hash.
+- `AnchorSignerPolicyTest` — VX-5: the genesis signer set overrides node
+  `anchor.*` config, with the legacy fallback when unset.
 
 Still required by the acceptance criteria:
 
@@ -122,18 +129,13 @@ coverage gaps in the fixed set.
 
 ## Remaining (deferred to a follow-up, in priority order)
 
-1. **VX-5 CROSSTANGLE signers.** Approved design is genesis-fixed in
-   `NetworkParameters`. This needs the signer registry committed into the
-   genesis commitment and `AnchorService.validateAnchor` switched to it; it is
-   a cross-module (`bigt-ai-core` + `bigt-ai-bridge` + `layer0-server`) change
-   and is not done here.
-2. **SX-2, SX-3/H-5, H-8.** Offence position from chain-verified seed/evidence
+1. **SX-2, SX-3/H-5, H-8.** Offence position from chain-verified seed/evidence
    data. Shared design; H-8 depends on it.
-3. **FCX-6.** Next-epoch vote weighting still reads the validator's live stake
+2. **FCX-6.** Next-epoch vote weighting still reads the validator's live stake
    instead of the target epoch's active set.
-4. **SX-6.** Slashing duplicate dedupe is still process-local (`max 8192`); a
+3. **SX-6.** Slashing duplicate dedupe is still process-local (`max 8192`); a
    durable dedupe must not block a legitimate retry after a crash.
-5. **Medium/low local items:** CX-3, CX-6, CX-7, CX-8 (genesis-create
+4. **Medium/low local items:** CX-3, CX-6, CX-7, CX-8 (genesis-create
    transactionality), CX-9, H-7, H-9, H-10, FCX-3 quorum-by-validator,
    FCX-7, FCX-8, SX-7.
-6. **SX-5 RANDAO** — deferred by operator decision.
+5. **SX-5 RANDAO** — deferred by operator decision.

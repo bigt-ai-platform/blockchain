@@ -262,16 +262,9 @@ public class AnchorService {
             throw new BlockStoreException("Anchor signature is missing");
         }
 
-        String pubKeyHex = anchorConfiguration.getPubKeyHex();
-        if (pubKeyHex == null || pubKeyHex.isEmpty()) {
-            throw new BlockStoreException("anchor.pubKeyHex not configured; cannot verify anchor");
-        }
-        // Per-chain registry + M-of-N quorum: the anchor is valid if at least
-        // chainSignersRequired DISTINCT authorized keys for its chain signed it
-        // (falls back to the global key). A single compromised key cannot forge
-        // anchors for a chain with its own registry entry, and a threshold
-        // quorum requires multiple distinct signers when configured.
-        java.util.List<String> authorized = anchorConfiguration.getChainPubKeys(anchor.getChainId());
+        SignerPolicy policy = signerPolicy(anchor.getChainId());
+        java.util.List<String> authorized = policy.keys();
+        int requiredSigners = policy.required();
         if (authorized.isEmpty()) {
             throw new BlockStoreException("No authorized anchor signer for chain " + anchor.getChainId());
         }
@@ -279,7 +272,7 @@ public class AnchorService {
         for (String keyHex : authorized) {
             signerKeys.add(PQKey.fromPublicOnly(Utils.HEX.decode(keyHex)));
         }
-        if (!anchor.verifyQuorum(signerKeys, anchorConfiguration.getChainSignersRequired())) {
+        if (!anchor.verifyQuorum(signerKeys, requiredSigners)) {
             throw new BlockStoreException(
                     "Anchor signature quorum verification failed for chain " + anchor.getChainId());
         }
@@ -292,6 +285,34 @@ public class AnchorService {
         }
 
         validateBurn(anchor);
+    }
+
+    /**
+     * VX-5 (2026-12-17 review): the signer set and quorum used to validate an
+     * anchor, plus whether it came from the genesis parameters.
+     */
+    record SignerPolicy(java.util.List<String> keys, int required, boolean genesisFixed) {
+    }
+
+    /**
+     * VX-5: genesis parameters win when they define a signer set for
+     * {@code chainId}. Only when they do not does the node-local {@code anchor.*}
+     * configuration apply (legacy chains). A node can no longer disagree with a
+     * peer about a genesis-fixed chain's authorized signers.
+     */
+    SignerPolicy signerPolicy(String chainId) throws BlockStoreException {
+        java.util.List<String> genesis = networkParameters != null
+                ? networkParameters.getAnchorChainPubKeys(chainId)
+                : java.util.Collections.emptyList();
+        if (!genesis.isEmpty()) {
+            return new SignerPolicy(genesis, networkParameters.getAnchorChainSignersRequired(), true);
+        }
+        String pubKeyHex = anchorConfiguration.getPubKeyHex();
+        if (pubKeyHex == null || pubKeyHex.isEmpty()) {
+            throw new BlockStoreException("anchor.pubKeyHex not configured; cannot verify anchor");
+        }
+        return new SignerPolicy(anchorConfiguration.getChainPubKeys(chainId),
+                anchorConfiguration.getChainSignersRequired(), false);
     }
 
     private void validateBurn(LayerAnchor anchor) throws BlockStoreException {
