@@ -45,7 +45,7 @@ FC-N17, FCX-3 and FCX-1** are reopened or corrected there.
 | C1 | High | **fixed** | See above; `GenesisStillBootstrapsTest` adjusted for the boundary read. |
 | S1 | High | open | Ledger-only held-back stake must carry an activation fact and be bounded by `positionBound`. |
 | C3 | Critical? | open | Two-store test first; derive leak/ledger effects from the chain if confirmed. |
-| R1 | High | open | Catch `Throwable` during unwind; `defaultDatabaseBatchWrite` must roll back an open transaction. |
+| R1 | High | **implemented** | `saveChainConnectedLocked` catches `Error` as well as `Exception`, aborts the batch, evicts caches and rethrows before the `finally` can commit a half-switched reorg. |
 | R2 | High | **implemented** | `GhostService.subtreeWeight` and `collectSubtree` are iterative post-order/DFS now, so a long branch no longer overflows the JVM stack. |
 | R3 | High | open (rule) | Reconcile validator count at the fork point; drop GHOST-only adoption. |
 | R4 | High | open | Validate sync pages, peer penalty, median/quorum target, timeouts/size caps, watchdog replacement. |

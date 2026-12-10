@@ -1691,6 +1691,15 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			cacheBlockService.evictBlock(block, store);
 			evictChainCachesAfterWrite(true);
 			throw reorgFailureForConnect(e, ghostServiceProvider.getIfAvailable());
+		} catch (Error e) {
+			// R1 (2026-12-17 review): an OutOfMemory/StackOverflow during the
+			// unwind must roll the batch back. Without this the Error skipped the
+			// catch below, the finally committed a half-switched reorg, and the
+			// node was left with old blocks unconfirmed and the new branch absent.
+			store.abortDatabaseBatchWrite();
+			cacheBlockService.evictBlock(block, store);
+			evictChainCachesAfterWrite(true);
+			throw e;
 		} catch (Exception e) {
 			store.abortDatabaseBatchWrite();
 			cacheBlockService.evictBlock(block, store);
