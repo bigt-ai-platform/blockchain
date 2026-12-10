@@ -4185,6 +4185,17 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			String pubkeyHex = e.getKey();
 			Integer index = indexByPubkey.get(pubkeyHex);
 			if (index == null) {
+				// S1 (2026-12-17 review): a LEDGER-only stake (no local row yet)
+				// must also carry an applied activation fact. Adding it with its
+				// default activation counted a churn-queued deposit as active from
+				// genesis and bypassed the per-epoch limit on nodes that read
+				// before the apply.
+				long fact = net.bigtai.server.service.StakeService
+						.stakeActivationOf(e.getValue().getBlockHash(), this);
+				if (fact < 0) {
+					continue; // never applied here (quorum-queued): not active
+				}
+				e.getValue().setActivatedEpoch(fact);
 				candidates.add(e.getValue());
 				knownPubkeys.add(pubkeyHex);
 				continue;

@@ -43,7 +43,7 @@ FC-N17, FCX-3 and FCX-1** are reopened or corrected there.
 | V3 | High | **implemented** | CROSSTANGLE is fee-exempt only with exactly one LayerAnchor or when every non-coinbase input spends a bridge peg-in vault output (`BlockStoreInterface.isVaultOutput` / `ServiceBaseCheck.isVaultSpend`). Plain CROSSTANGLE pays the normal fee. `CrosstangleFeeExemptionTest` covers both branches. |
 | V4 | High | **implemented** | `LayerAnchor.parseCanonical` bounds every length-prefixed field by the remaining bytes and a protocol cap; `verifyQuorum` caps keys/signatures, de-duplicates them, and `L0AnchorHandler` counts anchors before parsing/verifying (a 2-anchor block costs zero signature checks). `LayerAnchorTest` covers the oversized length. |
 | C1 | High | **fixed** | See above; `GenesisStillBootstrapsTest` adjusted for the boundary read. |
-| S1 | High | open | Ledger-only held-back stake must carry an activation fact and be bounded by `positionBound`. |
+| S1 | High | **implemented** | The ancestry reader now requires an applied activation fact (`stakeActivationOf >= 0`) for a LEDGER-only stake, and uses that fact; a churn-queued deposit is no longer counted as active from genesis. `FoldFirstActiveSetDbTest` provides the fact. |
 | C3 | Critical? | open | Two-store test first; derive leak/ledger effects from the chain if confirmed. |
 | R1 | High | **implemented** | `saveChainConnectedLocked` catches `Error` as well as `Exception`, aborts the batch, evicts caches and rethrows before the `finally` can commit a half-switched reorg. |
 | R2 | High | **implemented** | `GhostService.subtreeWeight` and `collectSubtree` are iterative post-order/DFS now, so a long branch no longer overflows the JVM stack. |

@@ -180,6 +180,12 @@ public class FoldLedgerEquivalenceTwoStoreDbTest {
         stakeService.applyStakeBlock(stake, storeX);
 
         long activeEpoch = StakeService.stakeRecordFromBlock(stake, storeX, params).getActivatedEpoch();
+        // S1: the activation fact is chain-derived (keyed by the STAKE block), so
+        // a fold-only node must have it too before the deposit is visible.
+        if (storeY.getPosState(StakeService.STAKE_ACTIVATION_SERVICE, stake.getHash().toString()) == null) {
+            storeY.savePosState(StakeService.STAKE_ACTIVATION_SERVICE, stake.getHash().toString(),
+                    Long.toString(activeEpoch).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
         return new Fixture(confirming, activeEpoch);
     }
 

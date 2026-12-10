@@ -107,6 +107,11 @@ public class FoldFirstActiveSetDbTest {
         assertNotNull(decoded, "precondition: the STAKE decodes");
         long activeEpoch = decoded.getActivatedEpoch();
         assertTrue(activeEpoch > 0, "precondition: the deposit has a real activation delay");
+        // S1 (2026-12-17 review): a ledger-only stake is visible only with its
+        // applied activation fact; a confirmed deposit always has one.
+        store.savePosState(net.bigtai.server.service.StakeService.STAKE_ACTIVATION_SERVICE,
+                stake.getHash().toString(),
+                Long.toString(activeEpoch).getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
         List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(activeEpoch, beacon.getHash());
         assertTrue(active.stream().anyMatch(r -> r.getPubkey() != null

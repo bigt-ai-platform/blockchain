@@ -97,8 +97,14 @@ public class SideBranchStakeElectionTest {
         PQKey validator = PQKey.createNew();
         Block deposit = stakeBlock(beacon, validator, AMOUNT, 10);
 
-        // The branch confirmed this STAKE, but this node never applied it.
+        // The branch confirmed this STAKE, but this node never applied it. A
+        // branch node still records the activation fact (keyed by the STAKE
+        // block); S1 requires it before the deposit is visible.
         StakeService.recordStakeConfirmation(deposit, beacon, 64L, store);
+        StakeRecord decoded = StakeService.stakeRecordFromBlock(deposit, store, params);
+        store.savePosState(StakeService.STAKE_ACTIVATION_SERVICE, deposit.getHash().toString(),
+                Long.toString(decoded.getActivatedEpoch())
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         assertNull(store.getStakeDeposit(validator.getPubKey()),
                 "precondition: the local stake table does not know this validator");
 
