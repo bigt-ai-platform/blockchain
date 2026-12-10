@@ -38,7 +38,7 @@ FC-N17, FCX-3 and FCX-1** are reopened or corrected there.
 
 | ID | Sev | Status | Notes |
 |---|---|---|---|
-| V1 | Critical | open | Pin signers+quorum in `Layer0Params`; empty = no anchor valid; no `anchor.*` fallback; freeze check only in `processPegOut`. Needs the production keys and a fixture refactor. |
+| V1 | Critical | **implemented; production keys pending** | `anchorSignersGenesisFixed()` on in `Layer0Params`; empty set = no anchor valid; no `anchor.*` fallback; the `disabledChains` freeze moved out of `validateAnchor` to `processPegOut`; `BeforeStartup` logs a loud deployment error on a non-test net with an empty fixed set. `AnchorSignerPolicyTest` covers genesis-wins and two-config agreement. Fill `Layer0Params.ANCHOR_CHAIN_PUBKEYS` at cut time. Test gap: the 5-node harness uses `Layer0TestParams` (legacy fallback), so it does not exercise the fixed path. |
 | V2 | Critical | open | Include memo / `dataSignature` / PQ bundles in `Transaction.getHash`; local re-fetch stopgap. |
 | V3 | High | open | Narrow CROSSTANGLE fee exemption to verified-anchor / vault-spend. |
 | V4 | High | open | Bound anchor parsing and signature verification; count anchors before verifying; cap/dedupe signatures. |

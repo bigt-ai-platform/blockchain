@@ -53,6 +53,51 @@ class AnchorSignerPolicyTest {
         assertEquals(List.of("02bb"), policy.keys());
     }
 
+    @Test
+    void aGenesisFixedChainNeverFallsBackToNodeConfig() throws Exception {
+        NetworkParameters fixed = new TestParams() {
+            @Override
+            public boolean anchorSignersGenesisFixed() {
+                return true;
+            }
+        };
+        AnchorConfiguration config = new AnchorConfiguration();
+        config.setPubKeyHex("02bb");
+
+        AnchorService service = service(fixed, config);
+        AnchorService.SignerPolicy policy = service.signerPolicy("ordermatch");
+
+        assertTrue(policy.genesisFixed(), "V1: the chain is genesis-fixed");
+        assertTrue(policy.keys().isEmpty(),
+                "V1: an empty genesis set authorizes nobody and never falls back to anchor.*");
+    }
+
+    @Test
+    void twoDifferentNodeConfigsAgreeOnAGenesisFixedChain() throws Exception {
+        NetworkParameters fixed = new TestParams() {
+            @Override
+            public boolean anchorSignersGenesisFixed() {
+                return true;
+            }
+        };
+        fixed.setAnchorChainPubKeys(Map.of("ordermatch", List.of("02aa")));
+        fixed.setAnchorChainSignersRequired(2);
+
+        AnchorConfiguration configured = new AnchorConfiguration();
+        configured.setPubKeyHex("02bb");
+        configured.setChainPubKeys(Map.of("ordermatch", List.of("02cc")));
+        AnchorConfiguration unconfigured = new AnchorConfiguration();
+
+        AnchorService.SignerPolicy a = service(fixed, configured).signerPolicy("ordermatch");
+        AnchorService.SignerPolicy b = service(fixed, unconfigured).signerPolicy("ordermatch");
+
+        assertEquals(List.of("02aa"), a.keys(),
+                "V1: the genesis set wins over a different node config");
+        assertEquals(a.keys(), b.keys(), "V1: both nodes derive the same signer set");
+        assertEquals(a.required(), b.required(), "V1: both nodes derive the same quorum");
+        assertTrue(a.genesisFixed() && b.genesisFixed());
+    }
+
     private static AnchorService service(NetworkParameters params, AnchorConfiguration config)
             throws Exception {
         AnchorService service = new AnchorService();

@@ -234,13 +234,12 @@ public class AnchorService {
         if (anchor.getChainId() == null || anchor.getChainId().isEmpty()) {
             throw new BlockStoreException("Anchor chainId is null or empty");
         }
-        // L0-side freeze: anchors from a disabled chain are rejected outright, so
-        // a compromised/buggy L1 can neither confirm new burns nor have them
-        // settled. Recovery is handled by L0 (collateral returns to depositors).
-        if (anchorConfiguration.isChainDisabled(anchor.getChainId())) {
-            throw new BlockStoreException("Anchor chain " + anchor.getChainId()
-                    + " is disabled on L0; rejecting anchor");
-        }
+        // L0-side freeze: anchors from a disabled chain are handled at
+        // SETTLEMENT time ({@code processPegOut}), not at anchor validation.
+        // V1 (2026-12-17 review): the freeze list is node-local config; using it
+        // to reject the anchor BLOCK made two nodes disagree about CROSSTANGLE
+        // validity. The block is valid on-chain; the local policy only stops
+        // releasing funds.
         if (anchor.getL1Height() < 0) {
             throw new BlockStoreException("Anchor l1Height must be non-negative");
         }
@@ -301,6 +300,13 @@ public class AnchorService {
      * peer about a genesis-fixed chain's authorized signers.
      */
     SignerPolicy signerPolicy(String chainId) throws BlockStoreException {
+        // V1 (2026-12-17 review): on a genesis-fixed chain the node-local
+        // anchor.* config is NEVER consulted. An empty set authorizes nobody
+        // (fail closed), so two nodes cannot disagree about an anchor.
+        if (networkParameters != null && networkParameters.anchorSignersGenesisFixed()) {
+            return new SignerPolicy(networkParameters.getAnchorChainPubKeys(chainId),
+                    networkParameters.getAnchorChainSignersRequired(), true);
+        }
         java.util.List<String> genesis = networkParameters != null
                 ? networkParameters.getAnchorChainPubKeys(chainId)
                 : java.util.Collections.emptyList();

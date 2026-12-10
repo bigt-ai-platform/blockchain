@@ -24,9 +24,30 @@ import net.bigtai.params.MainNetParams;
  */
 public class Layer0Params extends MainNetParams {
 
+    /**
+     * V1 (2026-12-17 review): the authorized CROSSTANGLE anchor signers, fixed
+     * at genesis. FILL THIS WITH THE PRODUCTION KEYS BEFORE CUTTING GENESIS.
+     * While it is empty, no anchor is valid (fail closed); node-local
+     * {@code anchor.*} configuration is never consulted on L0.
+     *
+     * <p>Keys are public-key hex, per L1 chain id. The quorum is the number of
+     * distinct authorized keys required.</p>
+     */
+    public static final java.util.Map<String, java.util.List<String>> ANCHOR_CHAIN_PUBKEYS =
+            java.util.Map.of();
+    public static final int ANCHOR_SIGNERS_REQUIRED = 1;
+
     public Layer0Params() {
         super();
         this.chainId = "L0";
+        setAnchorChainPubKeys(ANCHOR_CHAIN_PUBKEYS);
+        setAnchorChainSignersRequired(ANCHOR_SIGNERS_REQUIRED);
+    }
+
+    /** V1: L0 never falls back to node-local {@code anchor.*} signer config. */
+    @Override
+    public boolean anchorSignersGenesisFixed() {
+        return true;
     }
 
     /**

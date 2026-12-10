@@ -27,6 +27,18 @@ public class BeforeStartup {
 
 		logger.debug("server config: {}", serverConfiguration.toString());
 
+		// V1 (2026-12-17 review): a production L0 whose anchor signer set is
+		// genesis-fixed must pin the keys before the cut. An empty set fails
+		// closed (no anchor is valid), which silently stops peg-outs; make that
+		// deployment mistake loud at startup instead of discovering it later.
+		if (!"Test".equals(serverConfiguration.getNet())
+				&& networkParameters.anchorSignersGenesisFixed()
+				&& networkParameters.getAnchorChainPubKeys().isEmpty()) {
+			logger.error("V1 DEPLOYMENT: L0 anchor signers are genesis-fixed but "
+					+ "Layer0Params.ANCHOR_CHAIN_PUBKEYS is empty; every CROSSTANGLE anchor "
+					+ "will be rejected until the production keys are pinned.");
+		}
+
 		// set false in test
 		if (serverConfiguration.getCreatetable()) {
 			BlockStoreInterface store = new CorePostgreSQLFullBlockStore(networkParameters, dataSource.getConnection());

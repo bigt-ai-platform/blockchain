@@ -259,6 +259,16 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * V1 (2026-12-17 review): when true the anchor signer set is GENESIS-FIXED
+	 * and the node-local {@code anchor.*} configuration must never be consulted.
+	 * An empty set then means no anchor is valid. Production L0 turns this on;
+	 * test params may keep the legacy fallback for fixtures.
+	 */
+	public boolean anchorSignersGenesisFixed() {
+		return false;
+	}
+
+	/**
 	 * Canonical digest of the genesis-fixed anchor signer set. Empty when no
 	 * set is configured (so a chain that never used the mechanism keeps its
 	 * historical genesis hash). Chain ids and keys are sorted so two nodes with
