@@ -2863,6 +2863,37 @@ public class StakeService {
         }
     }
 
+    /**
+     * SX-6 (2026-12-17 review): true when this offence has already applied to
+     * the chain. The apply path writes a durable applied marker, so a duplicate
+     * submission after a restart can be refused BEFORE it creates another
+     * slashing block. A container that has not applied yet is not blocked (a
+     * failed proposal must stay retryable).
+     */
+    public static boolean isEvidenceApplied(Sha256Hash evidence, BlockStoreInterface store) {
+        if (evidence == null || store == null) {
+            return false;
+        }
+        try {
+            byte[] container = store.getPosState(SLASH_EVIDENCE_SERVICE,
+                    EVIDENCE_APPLIED_PREFIX + Utils.HEX.encode(evidence.getBytes()));
+            if (container == null || container.length == 0) {
+                return false;
+            }
+            // S2 (2026-12-17 review): the marker names the container that
+            // applied it. Trust it only while that container is STILL CONFIRMED;
+            // a reorg that unconfirms it (or a revert that failed and left a
+            // stale marker) must not block re-proposal on the winning branch.
+            net.bigtai.core.BlockEvaluation evaluation = store
+                    .getBlockEvaluationsByhashs(Sha256Hash.wrap(container));
+            return evaluation != null && evaluation.isConfirmed();
+        } catch (Exception e) {
+            // An unreadable marker is not proof of a duplicate; let the
+            // proposer try (the apply path is idempotent anyway).
+            return false;
+        }
+    }
+
     /** Extracts the SlotData carried by a beacon, or null. */
     public static net.bigtai.core.SlotData slotDataOfBeacon(Block block) {
         if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_BEACON
@@ -2992,13 +3023,6 @@ public class StakeService {
         if (stake == null || stake.isSlashed()) {
             return; // nothing to slash / already slashed
         }
-        TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
-        Block head = store.get(maxConfirmedReward.getBlockHash());
-        Block b = Block.createBlock(networkParameters, head, head);
-        b.setBlockType(BlockType.BLOCKTYPE_SLASHING);
-
-        Transaction tx = new Transaction(networkParameters);
-        tx.setDataClassName(SLASHING_DATA_CLASS);
         Map<String, Object> data = new HashMap<>();
         data.put("proposal", Boolean.TRUE);
         data.put("beacon1", evidenceBeaconHex(b1));
@@ -3007,7 +3031,23 @@ public class StakeService {
         if (reporter != null) {
             data.put("reporter", Utils.HEX.encode(reporter));
         }
-        tx.setData(Json.jsonmapper().writeValueAsBytes(data));
+        byte[] payload = Json.jsonmapper().writeValueAsBytes(data);
+        // S2 (2026-12-17 review): the proposal path needs the same duplicate
+        // guard as the attestation path.
+        Sha256Hash evidence = evidenceHashOf(data, networkParameters);
+        if (isEvidenceApplied(evidence, store)) {
+            log.info("Proposal-equivocation evidence already applied; not proposing a duplicate");
+            return;
+        }
+
+        TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
+        Block head = store.get(maxConfirmedReward.getBlockHash());
+        Block b = Block.createBlock(networkParameters, head, head);
+        b.setBlockType(BlockType.BLOCKTYPE_SLASHING);
+
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName(SLASHING_DATA_CLASS);
+        tx.setData(payload);
         b.addTransaction(tx);
 
         blockSaveService.saveBlock(b, store);
@@ -3026,6 +3066,25 @@ public class StakeService {
         if (att1 == null || att2 == null || !Arrays.equals(att1.getValidatorPubkey(), att2.getValidatorPubkey())) {
             return;
         }
+        byte[] slashingPayload = buildSlashingData(att1, att2);
+        // SX-6: refuse an already-applied offence before reading the tip or
+        // creating another block. Unlike an in-memory "handled" set, this
+        // survives a restart.
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = Json.jsonmapper().readValue(slashingPayload, Map.class);
+            Sha256Hash evidence = evidenceHashOf(data, networkParameters);
+            if (isEvidenceApplied(evidence, store)) {
+                log.info("SLASHING evidence {} already applied; not proposing a duplicate",
+                        evidence == null ? "?" : evidence);
+                return;
+            }
+        } catch (Exception e) {
+            // Payload construction is deterministic; a read failure here is not
+            // proof of a duplicate. Continue and let the apply path dedupe.
+            log.debug("Could not check the slashing evidence marker", e);
+        }
+
         TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
         Block head = store.get(maxConfirmedReward.getBlockHash());
         Block b = Block.createBlock(networkParameters, head, head);
@@ -3033,7 +3092,7 @@ public class StakeService {
 
         Transaction tx = new Transaction(networkParameters);
         tx.setDataClassName(SLASHING_DATA_CLASS);
-        tx.setData(buildSlashingData(att1, att2));
+        tx.setData(slashingPayload);
         b.addTransaction(tx);
 
         blockSaveService.saveBlock(b, store);

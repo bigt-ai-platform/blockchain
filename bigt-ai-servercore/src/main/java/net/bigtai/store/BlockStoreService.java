@@ -3594,8 +3594,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						// reverted leak.
 						throw e;
 					} catch (Exception e) {
-						log.warn("Failed to revert chain-derived state for block {}: {}",
-								blk.getHashAsString(), e.getMessage());
+						// S2 (2026-12-17 review): abort the unconfirm batch instead
+						// of committing a half-reverted state and skipping recovery.
+						throw new net.bigtai.server.data.TransientCheckException(
+								"Failed to revert chain-derived state for block "
+										+ blk.getHashAsString(), e);
 					}
 				}
 			}

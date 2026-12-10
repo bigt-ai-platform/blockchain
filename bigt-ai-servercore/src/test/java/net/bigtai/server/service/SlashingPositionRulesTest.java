@@ -96,6 +96,74 @@ class SlashingPositionRulesTest {
         assertFalse(StakeService.burnVisibleOnAncestry(bond, Sha256Hash.of("anchor".getBytes()), 4L, store));
     }
 
+    @Test
+    void anAppliedEvidenceMarkerBlocksADuplicateProposal() throws Exception {
+        Sha256Hash evidence = Sha256Hash.of("evidence-x".getBytes());
+        Sha256Hash container = Sha256Hash.of("container-x".getBytes());
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getPosState(eq(StakeService.SLASH_EVIDENCE_SERVICE), anyString()))
+                .thenReturn(container.getBytes());
+        when(store.getBlockEvaluationsByhashs(eq(container)))
+                .thenReturn(net.bigtai.core.BlockEvaluation.build(container, 1, 1, 0, 0, 0, true));
+        assertTrue(StakeService.isEvidenceApplied(evidence, store),
+                "SX-6: the durable applied marker is the duplicate check");
+
+        when(store.getPosState(eq(StakeService.SLASH_EVIDENCE_SERVICE), anyString())).thenReturn(null);
+        assertFalse(StakeService.isEvidenceApplied(evidence, store));
+    }
+
+    @Test
+    void anAppliedMarkerIsIgnoredWhenItsContainerIsNotConfirmed() throws Exception {
+        Sha256Hash evidence = Sha256Hash.of("evidence-y".getBytes());
+        Sha256Hash container = Sha256Hash.of("container".getBytes());
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getPosState(eq(StakeService.SLASH_EVIDENCE_SERVICE), anyString()))
+                .thenReturn(container.getBytes());
+        when(store.getBlockEvaluationsByhashs(eq(container)))
+                .thenReturn(net.bigtai.core.BlockEvaluation.build(container, 1, 1, 0, 0, 0, false));
+        assertFalse(StakeService.isEvidenceApplied(evidence, store),
+                "S2: a marker whose container is unconfirmed must not block re-proposal");
+
+        when(store.getBlockEvaluationsByhashs(eq(container)))
+                .thenReturn(net.bigtai.core.BlockEvaluation.build(container, 1, 1, 0, 0, 0, true));
+        assertTrue(StakeService.isEvidenceApplied(evidence, store),
+                "a confirmed container means the offence is already applied");
+    }
+
+    @Test
+    void submitSlashingReturnsBeforeProposingAnAlreadyAppliedOffence() throws Exception {
+        TestParams params = TestParams.get();
+        StakeService service = new StakeService();
+        // If the duplicate check is bypassed, submitSlashing reaches these null
+        // collaborators and throws, failing the test.
+        set(service, "networkParameters", params);
+        set(service, "blockSaveService", null);
+        set(service, "cacheBlockService", null);
+        AttestationData a = new AttestationData();
+        a.setValidatorPubkey(new byte[] { 1, 2, 3 });
+        a.setSlot(1);
+        a.setEpoch(0);
+        AttestationData b = new AttestationData();
+        b.setValidatorPubkey(new byte[] { 1, 2, 3 });
+        b.setSlot(2);
+        b.setEpoch(0);
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        Sha256Hash container = Sha256Hash.of("container-w".getBytes());
+        when(store.getPosState(eq(StakeService.SLASH_EVIDENCE_SERVICE), anyString()))
+                .thenReturn(container.getBytes());
+        when(store.getBlockEvaluationsByhashs(eq(container)))
+                .thenReturn(net.bigtai.core.BlockEvaluation.build(container, 1, 1, 0, 0, 0, true));
+
+        service.submitSlashing(a, b, store);
+    }
+
+    private static void set(Object target, String name, Object value) throws Exception {
+        java.lang.reflect.Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
     private static boolean invokeOffencePredates(BlockStoreInterface store, Block slash, StakeRecord stake,
             long offencePosition) throws Exception {
         Method m = StakeService.class.getDeclaredMethod("offencePredatesGeneration", Block.class,

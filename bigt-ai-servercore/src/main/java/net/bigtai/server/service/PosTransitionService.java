@@ -298,10 +298,11 @@ public final class PosTransitionService {
                         "unconfirm-time PoS revert could not read/write the store for "
                                 + block.getHashAsString(), e);
             } catch (Exception e) {
-                // Keep the marker: the next unwind retries the revert rather than
-                // leaving state applied on a branch that is already gone.
-                log.warn("Skipping unconfirm-time PoS revert for {}: {}",
-                        block.getHashAsString(), e.getMessage());
+                // S2 (2026-12-17 review): a revert failure must abort the unwind.
+                // Logging and skipping left the applied marker in place, so this
+                // node refused to re-propose the evidence on the winning branch.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "unconfirm-time PoS revert failed for " + block.getHashAsString(), e);
             }
         }
     }

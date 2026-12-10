@@ -2923,18 +2923,32 @@ public class CasperService {
             Sha256Hash ancestryTip, long ancestryChainlength, long slotsPerEpoch,
             Map<String, AttestationData> included,
             Map<Long, Set<String>> equivocators, BlockStoreInterface store) throws Exception {
-        List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, ancestryTip);
-        if (active == null || active.isEmpty()) {
+        // C1 (F1/F2, 2026-12-17 review): read each set at ITS OWN checkpoint
+        // (the start of that epoch), not at the scan tip. A tip later inside
+        // epoch+1 would otherwise include an exit confirmed after the start and
+        // un-finalize an epoch; it also disagreed with the local checkpoint path
+        // (`votedStakeFromChain`, which reads at the checkpoint hash).
+        List<StakeRecord> sourceActive = store.getActiveStakeDepositsOnAncestry(epoch, source);
+        List<StakeRecord> targetActive = store.getActiveStakeDepositsOnAncestry(epoch + 1, target);
+        if (sourceActive == null || sourceActive.isEmpty()
+                || targetActive == null || targetActive.isEmpty()) {
             return false;
         }
-        Map<String, BigInteger> stakeByPubkey = new HashMap<>();
-        BigInteger total = BigInteger.ZERO;
-        for (StakeRecord v : active) {
+        Map<String, BigInteger> sourceStake = new HashMap<>();
+        BigInteger sourceTotal = BigInteger.ZERO;
+        for (StakeRecord v : sourceActive) {
             BigInteger weight = StakeService.effectiveBalance(v);
-            stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), weight);
-            total = total.add(weight);
+            sourceStake.put(Utils.HEX.encode(v.getPubkey()), weight);
+            sourceTotal = sourceTotal.add(weight);
         }
-        if (total.signum() <= 0) {
+        Map<String, BigInteger> targetStake = new HashMap<>();
+        BigInteger targetTotal = BigInteger.ZERO;
+        for (StakeRecord v : targetActive) {
+            BigInteger weight = StakeService.effectiveBalance(v);
+            targetStake.put(Utils.HEX.encode(v.getPubkey()), weight);
+            targetTotal = targetTotal.add(weight);
+        }
+        if (sourceTotal.signum() <= 0 || targetTotal.signum() <= 0) {
             return false;
         }
         Set<String> sourceExcluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
@@ -2943,14 +2957,14 @@ public class CasperService {
         Set<Long> justified = justifiedOnAncestry(ancestryTip, ancestryChainlength, included,
                 ancestryTip, slotsPerEpoch, store);
         BigInteger sourceVotes = votesForCheckpoint(epoch, source, null, included, sourceExcluded,
-                stakeByPubkey, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
+                sourceStake, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
         BigInteger targetVotes = votesForCheckpoint(epoch + 1, target, null, included, targetExcluded,
-                stakeByPubkey, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
+                targetStake, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
         BigInteger link = votesForCheckpoint(epoch + 1, target, source, included, targetExcluded,
-                stakeByPubkey, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
-        return isSupermajority(sourceVotes, total)
-                && isSupermajority(targetVotes, total)
-                && isSupermajority(link, total);
+                targetStake, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
+        return isSupermajority(sourceVotes, sourceTotal)
+                && isSupermajority(targetVotes, targetTotal)
+                && isSupermajority(link, targetTotal);
     }
 
     /**

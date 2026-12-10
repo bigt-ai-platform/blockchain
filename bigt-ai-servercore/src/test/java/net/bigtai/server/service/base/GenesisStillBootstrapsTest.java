@@ -58,6 +58,12 @@ class GenesisStillBootstrapsTest {
         assertTrue(check.verifyProposerSignature(firstStake, store),
                 "a genesis seed authenticates the first STAKE-confirming beacon");
 
+        // C1 (2026-12-17 review): finality now reads the validator set at the
+        // epoch boundary itself. The bootstrap read above is the one that models
+        // a missing snapshot; once the chain carries the certificate, epoch 1's
+        // boundary set is derivable, so the certificate can close the window.
+        support.emptyActiveAnchors.remove(b1.getHash());
+
         // The chain now carries the certificate that finalizes epoch 1.
         Block b2 = support.beacon(b1, slot2, slot2, 22);
         Block b3 = support.beacon(b2, 3 * support.spe, 3 * support.spe, 3,

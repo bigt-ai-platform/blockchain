@@ -63,8 +63,8 @@ rule) — say if you prefer that instead.
 | VX-4 timestamp path | **Fixed** | `ServiceBaseCheck.checkChainSolidity` now enforces the monotone-timestamp rule on every connect path (sync/gossip), not only the batch path. Same predicate as `checkFullBlockSolidity`. |
 | VX-5 CROSSTANGLE signers | **Fixed** | `NetworkParameters` carries `anchorChainPubKeys` / `anchorChainSignersRequired`; `anchorSignersDigest()` is committed in the genesis coinbase, so a differing set changes the genesis hash. `AnchorService.signerPolicy` uses the genesis set first and falls back to node `anchor.*` only when the chain has no genesis set. Production L0 must pin the set in its params subclass. |
 | SX-2, SX-3/H-5 | **Fixed** | A genesis seed that re-stakes keeps the bootstrap generation (`isSeedReplacement`), so its own past offence cannot be made to "predate" the new generation. Attestation evidence must have `epoch == epochForSlot(slot)` and the offence position is derived from the authenticated slot, not the submitter-chosen target epoch. |
-| SX-6 slashing dedupe | **Open** | Process-local dedupe exists; durable dedupe not yet. |
-| FCX-6 next-epoch stake | **Open** | Vote weighting still uses the previous epoch's stake. |
+| SX-6 slashing dedupe | **Fixed** | `submitSlashing` refuses an offence whose durable applied marker already exists, so a duplicate submission after a restart does not create another slashing block. A not-yet-applied retry stays allowed. |
+| FCX-6 next-epoch stake | **Fixed** | `CasperService.isEpochFinalized` now weighs the `epoch` source checkpoint with the epoch's active set and the `epoch+1` target/link with the target epoch's active set. Previously the target/link used the source epoch's set, so a validator counted before activation or after exit. |
 | H-8 ZERO_HASH burn position | **Fixed** | A withdrawal burn with no recorded position now defers (`TransientCheckException`) instead of being silently invisible, so a withdrawn bond cannot keep weight on one node only. |
 | SX-5 RANDAO | **Deferred** | Operator decision: separate design. |
 
@@ -117,8 +117,8 @@ Added in this batch:
 - `AnchorSignerPolicyTest` — VX-5: the genesis signer set overrides node
   `anchor.*` config, with the legacy fallback when unset.
 - `SlashingPositionRulesTest` — SX-2 (seed replacement keeps generation 0),
-  SX-3/H-5 (epoch must match the assigned slot) and H-8 (unknown withdrawal
-  burn position defers).
+  SX-3/H-5 (epoch must match the assigned slot), H-8 (unknown withdrawal
+  burn position defers) and SX-6 (applied marker blocks a duplicate proposal).
 
 Still required by the acceptance criteria:
 
@@ -132,11 +132,7 @@ coverage gaps in the fixed set.
 
 ## Remaining (deferred to a follow-up, in priority order)
 
-1. **FCX-6.** Next-epoch vote weighting still reads the validator's live stake
-   instead of the target epoch's active set.
-2. **SX-6.** Slashing duplicate dedupe is still process-local (`max 8192`); a
-   durable dedupe must not block a legitimate retry after a crash.
-3. **Medium/low local items:** CX-3, CX-6, CX-7, CX-8 (genesis-create
+1. **Medium/low local items:** CX-3, CX-6, CX-7, CX-8 (genesis-create
    transactionality), CX-9, H-7, H-9, H-10, FCX-3 quorum-by-validator,
    FCX-7, FCX-8, SX-7.
-4. **SX-5 RANDAO** — deferred by operator decision.
+2. **SX-5 RANDAO** — deferred by operator decision.
