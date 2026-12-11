@@ -2059,6 +2059,16 @@ public class SyncBlockService {
 		for (String candidate : candidates) {
 			try {
 				List<Block> page = fetchChainRange(start, end, candidate);
+				// R4 (2026-12-17 review): a peer is free to return anything.
+				// Validate the page before storing it: beacon-only, inside the
+				// requested chainlength range, and with unbroken reward links. A
+				// stale/foreign page must not poison the sync or pass as progress.
+				if (!page.isEmpty() && !isValidRangePage(page, start, end)) {
+					log.warn("sync peer {} returned an invalid page for range {}..{}; trying next peer",
+							candidate, start, end);
+					lastIo = new IOException("invalid sync page from " + candidate);
+					continue;
+				}
 				if (!page.isEmpty() || start > end) {
 					return page;
 				}
@@ -2077,6 +2087,42 @@ public class SyncBlockService {
 			throw lastProtocol;
 		}
 		throw new IOException("no sync peer served range " + start + ".." + end);
+	}
+
+	/**
+	 * R4: a range page is valid only when every block is a beacon inside the
+	 * requested chainlength window and each block's reward parent is the
+	 * previous block. Extra/foreign or stale blocks fail the page.
+	 */
+	static boolean isValidRangePage(List<Block> page, long start, long end) {
+		if (page == null || page.isEmpty()) {
+			return true;
+		}
+		Sha256Hash previous = null;
+		for (Block block : page) {
+			if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_BEACON
+					|| block.getTransactions() == null || block.getTransactions().isEmpty()) {
+				return false;
+			}
+			RewardInfo reward;
+			try {
+				reward = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+			} catch (Exception e) {
+				return false;
+			}
+			if (reward == null) {
+				return false;
+			}
+			long chainlength = reward.getChainlength();
+			if (chainlength < start || chainlength > end) {
+				return false;
+			}
+			if (previous != null && !previous.equals(reward.getPrevRewardHash())) {
+				return false;
+			}
+			previous = block.getHash();
+		}
+		return true;
 	}
 
 	/** Local LMD-GHOST subtree weight of a block, mirroring GhostService. */
