@@ -43,16 +43,16 @@ FC-N17, FCX-3 and FCX-1** are reopened or corrected there.
 | V3 | High | **implemented** | CROSSTANGLE is fee-exempt only with exactly one LayerAnchor or when every non-coinbase input spends a bridge peg-in vault output (`BlockStoreInterface.isVaultOutput` / `ServiceBaseCheck.isVaultSpend`). Plain CROSSTANGLE pays the normal fee. `CrosstangleFeeExemptionTest` covers both branches. |
 | V4 | High | **implemented** | `LayerAnchor.parseCanonical` bounds every length-prefixed field by the remaining bytes and a protocol cap; `verifyQuorum` caps keys/signatures, de-duplicates them, and `L0AnchorHandler` counts anchors before parsing/verifying (a 2-anchor block costs zero signature checks). `LayerAnchorTest` covers the oversized length. |
 | C1 | High | **fixed** | See above; `GenesisStillBootstrapsTest` adjusted for the boundary read. |
-| S1 | High | **partial** | The ancestry reader now requires an applied activation fact (`stakeActivationOf >= 0`) for a LEDGER-only stake, and uses that fact; a churn-queued deposit is no longer counted as active from genesis. `FoldFirstActiveSetDbTest` provides the fact. |
-| C3 | Critical? | open | Two-store test first; derive leak/ledger effects from the chain if confirmed. |
+| S1 | High | **implemented** (`1a8d45406`) but reopened by the 2026-12-19 review | The confirmation path derives the activation fact from the confirming beacon's fold. 2026-12-19 item 3 shows the fold derives the epoch from the STAKE's own parent before apply defers for churn, so a deferred deposit can get a fact; needs the item-3 fix. |
+| C3 | Critical? | **downgraded — covered by existing two-store tests** | `LeakFinalityDeterminismDbTest` (different local checkpoint maps, identical leaked rows) and `LeakBranchVisibilityDbTest` pass in the full gate. No code change needed. |
 | R1 | High | **partial** | `saveChainConnectedLocked` catches `Error` as well as `Exception`, aborts the batch, evicts caches and rethrows before the `finally` can commit a half-switched reorg. |
 | R2 | High | **implemented** | `GhostService.subtreeWeight` and `collectSubtree` are iterative post-order/DFS now, so a long branch no longer overflows the JVM stack. |
-| R3 | High | open (rule) | Reconcile validator count at the fork point; drop GHOST-only adoption. |
-| R4 | High | open | Validate sync pages, peer penalty, median/quorum target, timeouts/size caps, watchdog replacement. |
+| R3 | High | **implemented** (`b99eaaaab`) | Reconcile computes the validator count with `forkChoiceDenominator(head, candidate)` (the fork point) and the GHOST-only adoption shortcut is removed. |
+| R4 | High | **implemented** (`309724d6f`, `3ddc73f01`, `ccc575fde`, `850b176f4`, `d871a6aff`, `4857520b5`) | Whole-call timeout, streaming size cap, beacon-subsequence page validation (genesis/non-beacon blocks are part of a range page), quorum target with outlier guard, peer quarantine, watchdog cancel+replace, dense-page step halving. Legacy gzip fallback removed. |
 | S2 | Medium | **fixed** | See above. |
 | S3 | Medium | **implemented** | `isExitedAsOf` throws `TransientCheckException` on a read failure instead of treating it as "not exited". |
 | M | Medium | open | Deep-anchor step limit, `JUSTIFIED_CACHE` invalidation, anchor record keyed by block hash, funding-walk bound, quarantine, >4096 forks, parked marker, delete `resolveAllConflicts`. |
-| S4 | High? | open | Two-store test for node-local activation/spend facts. |
+| S4 | High? | **downgraded — covered by existing two-store tests** | `FoldLedgerEquivalenceTwoStoreDbTest` (fold-only vs applied, plus the durable ledger fallback) passes in the full gate. The 2026-12-19 review's item 3 is the remaining defect, not the read path. |
 | F5 | Medium | open (rule) | Per-epoch exit limit, only with a liveness test. |
 | F6 | Medium | open (rule) | Re-staked genesis validator must not change earlier epochs’ weights. |
 
@@ -180,3 +180,44 @@ As listed by the reviewer: a failing test per fixed item that fails on
 `b8f107feb` + the current tree and passes after; two-store agreement for
 V1/V2/C3/S4; package, verify, layer guard, 5-node harness and fault drill; any
 new column added in `updateDatabse()` behind an `ensure*` probe.
+
+## Status update — 2026-12-19
+
+Landed and gated since the last update (`mvn -B verify` BUILD SUCCESS, package
+pass, layer guard OK on each commit):
+
+- `b99eaaaab` R3 (fork-point denominator, no GHOST-only adoption).
+- `1a8d45406` S1 activation-fact writer (reopened by the 2026-12-19 item 3).
+- `309724d6f`, `3ddc73f01`, `ccc575fde` R4 transport bounds and page validation.
+- `850b176f4` removed the legacy gzip response fallback.
+- `d871a6aff` R4 quorum target, peer quarantine, watchdog cancel/replace, and the
+  corrected range-page rule (the window legitimately contains genesis and
+  non-beacon blocks; only the beacon subsequence is range/link checked).
+- `4857520b5` dense-page step halving (item 16 of the 2026-12-19 review).
+
+C3 and S4: the existing two-store PostgreSQL tests pass unchanged, so they are
+downgraded with this note rather than reimplemented.
+
+### Still open, and why they are not in this cut
+
+These change block acceptance or the wire format and need an explicit decision
+plus the genesis cut, per `AGENTS.md`:
+
+- **V2** (tx hash): `dataSignature` is a signature *over* the tx hash in the
+  legacy wallet/prediction format (`Wallet.java:1014`, `PredictionCancelDbTest`,
+  `PredictionEventAuthenticationTest`), so adding it to `getHash()` is circular
+  and would break those callers. The workable shape is a canonical signed
+  preimage that includes `memo` and the PQ key bundle but excludes the signature
+  bundle, with every verifier using it. That is a coordinated wire change.
+- **F6**, **F5**, and the 2026-12-19 Phase B items (token replay, bridge
+  exemption, stake derivation, leak rate): rule changes; the 2026-12-19 record
+  requires each decision to be recorded before implementation.
+- **M anchor-record key**: keying confirm/unconfirm on the CROSSTANGLE block hash
+  changes the `anchor` unique key/constraint (currently `(chainid, l1height)`),
+  i.e. a store migration and bridge-visible change, not a local fix.
+- **M deep anchors / >4096**: requires a durable checkpoint index and changes the
+  derived active set on long chains.
+- **V1 production keys**: operator input; the fixed signer set is empty and
+  fail-closed.
+- **Final mesh gate**: needs a fresh image on the accumulated tree (the last
+  image is `layer0-server:review-2026-12-18`).
