@@ -3896,6 +3896,16 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 					if (activation < 0 || activation > currentEpoch) {
 						continue;
 					}
+					// F6: a seed that re-staked keeps activation 0, but its row
+					// amount is the NEW bond. A read for an earlier epoch must
+					// keep the genesis weight, or the old epoch's weight changes
+					// retroactively.
+					BigInteger genesisAmount = genesisSeedAmount(r.getPubkey(), this);
+					BigInteger historical = historicalSeedWeight(genesisAmount,
+							chainEpochOfBlock(r.getBlockHash()), currentEpoch, r.getAmount());
+					if (historical != null) {
+						seedFallbackAmount = historical;
+					}
 				} else {
 					// 2026-11-30 review finding 1: the row points at a STAKE
 					// block that this anchor's branch does not contain (the
@@ -4263,6 +4273,35 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			return seed.amount;
 		}
 		return net.bigtai.server.service.StakeService.seedReplacementAmountForPubkey(pubkey, store);
+	}
+
+	/**
+	 * F6 (2026-12-18 review): the weight to use for a seed that re-staked, for a
+	 * read at {@code currentEpoch}. Before the replacing STAKE's epoch the seed
+	 * still carried its genesis weight; from that epoch on the row holds the new
+	 * bond. Returns {@code null} when the caller should use the row as-is.
+	 */
+	static BigInteger historicalSeedWeight(BigInteger genesisAmount, long restakeEpoch, long currentEpoch,
+			BigInteger rowAmount) {
+		if (genesisAmount == null || restakeEpoch < 0) {
+			return null;
+		}
+		return currentEpoch < restakeEpoch ? genesisAmount : null;
+	}
+
+	/** Chain epoch of a block from its reward chainlength; -1 when unknown. */
+	private long chainEpochOfBlock(Sha256Hash blockHash) throws BlockStoreException {
+		if (blockHash == null) {
+			return -1L;
+		}
+		Block block = get(blockHash);
+		if (block == null) {
+			return -1L;
+		}
+		net.bigtai.core.RewardInfo reward = rewardInfoOf(block);
+		long chainlength = reward != null ? reward.getChainlength() : anchorChainlength(block);
+		long slots = params.getSlotsPerEpoch();
+		return slots > 0 ? chainlength / slots : chainlength;
 	}
 
 	/** Reward chainlength of an anchor beacon (0 for genesis), or -1 when unknown. */
