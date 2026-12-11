@@ -4,15 +4,12 @@
  *******************************************************************************/
 package net.bigtai.utils;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.zip.GZIPInputStream;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLContext;
@@ -119,7 +116,7 @@ public class OkHttp3Util {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
 
-            byte[] resp = decompressCapped(readBodyCapped(response, url), url);
+            byte[] resp = readBodyCapped(response, url);
             // logger.debug(resp);
             checkResponse(resp, url);
             return resp;
@@ -146,8 +143,8 @@ public class OkHttp3Util {
 
     /**
      * R4 (2026-12-17 review): cap a response so one peer cannot force an
-     * unbounded allocation. Applies to the compressed body and the decompressed
-     * result.
+     * unbounded allocation. Response bodies are plain bytes; the legacy gzip
+     * sniffing was removed, so this is the only body path.
      */
     private static byte[] readBodyCapped(Response response, String url) throws IOException {
         long max = Long.getLong("bigtangle.httpMaxResponseBytes", 64L << 20);
@@ -175,15 +172,6 @@ public class OkHttp3Util {
         }
     }
 
-    private static byte[] decompressCapped(byte[] compressed, String url) throws IOException {
-        byte[] result = decompressIfNeeded(compressed);
-        long max = Long.getLong("bigtangle.httpMaxResponseBytes", 64L << 20);
-        if (result != null && result.length > max) {
-            throw new IOException("decompressed response from " + url + " exceeds " + max + " bytes");
-        }
-        return result;
-    }
-
     public static byte[] postString(String url, String s) throws IOException {
         logger.debug("start:  " + url );
         OkHttpClient client = getOkHttpClient();
@@ -195,7 +183,7 @@ public class OkHttp3Util {
             if (!response.isSuccessful()) {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
-            byte[] resp = decompressCapped(readBodyCapped(response, url), url);
+            byte[] resp = readBodyCapped(response, url);
             checkResponse(resp, url);
             return resp;
         } finally {
@@ -222,27 +210,6 @@ public class OkHttp3Util {
             }
         }
         throw new RuntimeException("all servers are failed:  " + Arrays.toString(urls));
-    }
-
-    /**
-     * The PoS servers gzip their response bodies but (for compatibility with the
-     * older OkHttp client) do NOT set Content-Encoding: gzip, so OkHttp does not
-     * transparently decompress them. Sniff for the gzip magic header and
-     * decompress with the JDK gunzip before handing the body to Jackson.
-     */
-    public static byte[] decompressIfNeeded(byte[] bytes) throws IOException {
-        if (bytes == null || bytes.length <= 2 || bytes[0] != (byte) 0x1f || bytes[1] != (byte) 0x8b) {
-            return bytes;
-        }
-        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(bytes));
-                ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                out.write(buf, 0, n);
-            }
-            return out.toByteArray();
-        }
     }
 
     public static void checkResponse(byte[] resp, String url)
@@ -297,7 +264,7 @@ public class OkHttp3Util {
             if (!response.isSuccessful()) {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
-            byte[] resp = decompressCapped(readBodyCapped(response, url), url);
+            byte[] resp = readBodyCapped(response, url);
             checkResponse(resp, url);
             return resp;
         } finally {
@@ -390,7 +357,7 @@ public class OkHttp3Util {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
 
-            byte[] resp = decompressCapped(readBodyCapped(response, url), url);
+            byte[] resp = readBodyCapped(response, url);
             // logger.debug(resp);
             checkResponse(resp, url);
             return resp;
@@ -414,7 +381,7 @@ public class OkHttp3Util {
             if (!response.isSuccessful()) {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
-            byte[] resp = decompressCapped(readBodyCapped(response, url), url);
+            byte[] resp = readBodyCapped(response, url);
             checkResponse(resp, url);
             return resp;
         } finally {
