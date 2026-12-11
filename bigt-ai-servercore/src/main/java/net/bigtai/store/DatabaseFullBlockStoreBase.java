@@ -1809,6 +1809,12 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	public void defaultDatabaseBatchWrite() throws BlockStoreException {
 		try {
 			if (!getConnection().getAutoCommit()) {
+				// R1 (2026-12-17 review): this is the finally/error SAFETY NET,
+				// not a success commit. Every success path calls
+				// commitDatabaseBatchWrite() explicitly. An open transaction here
+				// means a JVM Error skipped catch(Exception), so roll it back
+				// instead of committing a half-switched reorg.
+				getConnection().rollback();
 				getConnection().setAutoCommit(true);
 			}
 		} catch (SQLException e) {
