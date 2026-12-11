@@ -3246,8 +3246,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						prevToken.getTokenid(), prevToken.getBlockHash()));
 
 			} catch (BlockStoreException e) {
-				// Cannot happen, previous token must exist
+				// 2026-12-19 review: a store failure is NOT "cannot happen". It
+				// used to leave the permissioned set empty, which turned a
+				// transient read failure into a permanent fail verdict (and, for
+				// a previous token with signnumber 0, a fail-open bypass).
+				// Rethrow so the verifier retries instead of deciding.
 				logger.error("Failed to get permissioned addresses for reissuance", e);
+				throw e;
 			}
 		} else {
 			// First time issuances must sign for the token id

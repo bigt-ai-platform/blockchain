@@ -2819,8 +2819,15 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 							keepFrom = justified.getEpoch() + 1L;
 						}
 						casper.invalidateCheckpointsFrom(keepFrom, store);
+						// 2026-12-19 review: the connect path re-roots a
+						// checkpoint that names an orphaned sibling and demotes
+						// the justified ones below it; reconcile only invalidated
+						// from the justified epoch, so stale checkpoints survived
+						// until the next pass.
+						casper.repairStaleCheckpoints(store);
+						casper.demoteOrphanedJustified(store);
 					} catch (Exception e) {
-						log.debug("checkpoint invalidation after reconcile failed: {}", e.getMessage());
+						log.debug("checkpoint repair after reconcile failed: {}", e.getMessage());
 					}
 				}
 				log.info("reconcile: adopted divergent tip {} (cl {}) over confirmed {} (cl {})",
@@ -2834,6 +2841,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// 2026-12-09 review: the inner sweep used to swallow the lost lease,
 			// so the M-2 rethrow in the wrapper never ran and the pass kept
 			// writing after another driver owned the chain.
+			//
+			// 2026-12-19 review: another driver may have committed a different
+			// tip while this pass held stale cache entries. Evict before
+			// propagating, or the next reader serves the abandoned head.
+			evictChainCachesAfterWrite(true);
 			throw e;
 		} catch (Exception e) {
 			backOffInFlightReconcileCandidate(e);
