@@ -1007,6 +1007,31 @@ public class StakeService {
             }
             store.savePosState(STAKE_CONFIRMATION_SERVICE, key,
                     Long.toString(confirmingChainlength).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            // S1 (2026-12-17 review): a confirmed deposit must carry the SAME
+            // chain-derived, churn-adjusted activation on every node — including
+            // a fold-only node that never applied the transition locally. Derive
+            // it from the confirming beacon's folded chain, not from a base
+            // delay (which would bypass the per-epoch churn queue).
+            if (confirmingBeacon != null
+                    && store.getPosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString()) == null) {
+                try {
+                    Map<String, StakeRecord> derived = AncestryFold
+                            .walk(confirmingBeacon.getHash(), confirmingChainlength, store, store.getParams())
+                            .stakeDeposits(store, store.getParams());
+                    for (StakeRecord r : derived.values()) {
+                        if (r != null && stakeBlock.getHash().equals(r.getBlockHash())
+                                && r.getActivatedEpoch() >= 0) {
+                            store.savePosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString(),
+                                    Long.toString(r.getActivatedEpoch())
+                                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            break;
+                        }
+                    }
+                } catch (Exception ignore) {
+                    // Best effort: the apply path writes the fact on nodes that
+                    // actually apply the transition.
+                }
+            }
         } catch (Exception e) {
             log.debug("stake confirmation ledger write failed for {}: {}",
                     stakeBlock.getHashAsString(), e.getMessage());
