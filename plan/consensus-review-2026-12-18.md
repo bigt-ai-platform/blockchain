@@ -260,9 +260,12 @@ Landed and gated since the previous update:
 
 Still open (each its own rule change with a new genesis):
 
-- **Critical 1** token-issuance replay: needs ancestry-scoped uniqueness of
-  (tokenid, tokenindex) / (domain, name, index); the live path returns
-  `NoConflict` for a confirmed index-0 issuance.
+- **Critical 1** token-issuance replay: LANDED in `62a7061ac` — a later block
+  carrying an already-confirmed initial issuance for the same
+  `(tokenid, index 0)` now fails validation (`checkFullTokenSolidity`), and
+  re-validating the issuing block stays idempotent. Remaining evidence: the
+  two-beacon replay test, which needs the full token fixture from
+  `AbstractServerIntegrationTest`.
 - **Critical 2 + 14 + 15** bridge exemption: needs the vault script in the
   genesis parameters (operator input), `saveBlockPermissive(batch=false)`, and
   the anchor exemption narrowed to a single-input anchor.
