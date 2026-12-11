@@ -267,9 +267,11 @@ public class Transaction extends ChildMessage {
 	public Sha256Hash getHash() {
 		 
 		if (hash == null) {
-			// Serialize the transaction excluding memo and dataSignature fields using positive count
-			byte[] buf = bitcoinSerializeWithoutMemoAndDataSignature();
-		//	System.out.println(" bitcoinSerializeWithoutMemoAndDataSignature transaction=" + Utils.HEX.encode(buf));
+			// V2 (2026-12-17 review): the hash is the transaction's identity and
+			// must commit to every field a verifier judges. It covers the memo
+			// and the PQ key bundle; it cannot cover the signature fields,
+			// because those sign this hash.
+			byte[] buf = bitcoinSerializeForHash();
 
 			hash = Sha256Hash.wrapReversed(Sha256Hash.hashTwice(buf));
 		}
@@ -277,10 +279,14 @@ public class Transaction extends ChildMessage {
 	}
 
 	/**
-	 * Serialize the transaction excluding memo and dataSignature fields
-	 * This is used for calculating the transaction hash.
+	 * Canonical preimage of {@link #getHash()}.
+	 *
+	 * <p>Commits to the memo and the PQ key bundle so two transactions that
+	 * differ only in those fields cannot share an identity. The signature
+	 * fields ({@code dataSignature}, {@code pqSignatureBundle}) are witness
+	 * data over this hash and are deliberately excluded.
 	 */
-	private byte[] bitcoinSerializeWithoutMemoAndDataSignature() {
+	private byte[] bitcoinSerializeForHash() {
 		ByteArrayOutputStream stream = new UnsafeByteArrayOutputStream(length < 32 ? 32 : length);
 		try {
 			// Serialize all fields except memo and dataSignature
@@ -312,6 +318,29 @@ public class Transaction extends ChildMessage {
 			} else {
 				uint32ToByteStreamLE(this.toAddressInSubtangle.length, stream);
 				stream.write(this.toAddressInSubtangle);
+			}
+
+			// V2: the memo is part of the identity. Stored as the hex encoding
+			// set by setMemo(MemoInfo); commit to the stored bytes exactly as
+			// bitcoinSerialize() writes them.
+			if (this.memo == null) {
+				uint32ToByteStreamLE(0L, stream);
+			} else {
+				byte[] membyte = this.memo.getBytes(StandardCharsets.UTF_8);
+				uint32ToByteStreamLE(membyte.length, stream);
+				stream.write(membyte);
+			}
+
+			// V2: the PQ PUBLIC key bundle identifies the signer and is judged
+			// by verifiers, so it is committed. The PQ signature bundle is
+			// excluded: it signs this hash.
+			if (version >= PQConstants.TX_PQ_VERSION) {
+				if (this.pqKeyBundle == null) {
+					uint32ToByteStreamLE(0L, stream);
+				} else {
+					uint32ToByteStreamLE(this.pqKeyBundle.length, stream);
+					stream.write(this.pqKeyBundle);
+				}
 			}
 		} catch (IOException e) {
 			// Cannot happen, we are serializing to a memory stream.
