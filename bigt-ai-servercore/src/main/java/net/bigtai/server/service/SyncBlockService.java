@@ -188,6 +188,28 @@ public class SyncBlockService {
 		return t;
 	});
 
+	/**
+	 * R4: repeated bad/empty pages quarantine their requester for a cycle, so a
+	 * lying peer is skipped instead of being retried forever ahead of an honest
+	 * one. Failure counts are bounded and expire.
+	 */
+	private final SyncPeerFailureTracker syncPeerFailures = new SyncPeerFailureTracker(
+			Integer.getInteger("sync.peerFailureThreshold", 3),
+			Long.getLong("sync.peerQuarantineMs", 60_000L));
+
+	/**
+	 * R4: generation token for the in-flight worker. A stalled cycle is
+	 * cancelled and replaced; its late finally must not clear the replacement's
+	 * running state, or the watchdog would re-open the overlap it just closed.
+	 */
+	private final java.util.concurrent.atomic.AtomicLong syncGeneration = new java.util.concurrent.atomic.AtomicLong(0);
+	private volatile Future<?> syncTask;
+
+	/** True when a worker started for {@code generation} still owns the cycle. */
+	static boolean isCurrentCycle(long generation, long currentGeneration) {
+		return generation == currentGeneration;
+	}
+
 	public void startSingleProcess(Long chainlength, boolean nonchain) throws BlockStoreException {
 		if (syncRunning.get() && isStalled(System.currentTimeMillis(), syncStartedAt.get(),
 				syncProgressAt.get(), SYNC_STALL_MS)) {
@@ -196,9 +218,16 @@ public class SyncBlockService {
 			// thread may still finish later — harmless, the DB lock serialises
 			// the actual work.
 			syncStalls.incrementAndGet();
-			log.warn("sync worker made no progress for {}s (cycle {}s) — abandoning it, starting a new cycle",
+			log.warn("sync worker made no progress for {}s (cycle {}s) — cancelling it, starting a new cycle",
 					(System.currentTimeMillis() - syncProgressAt.get()) / 1000,
 					(System.currentTimeMillis() - syncStartedAt.get()) / 1000);
+			// Invalidate the old worker before cancelling: its finally runs after
+			// the interrupt and must not clear the state of the replacement.
+			syncGeneration.incrementAndGet();
+			Future<?> stalled = syncTask;
+			if (stalled != null) {
+				stalled.cancel(true);
+			}
 			syncRunning.set(false);
 		}
 		if (!syncRunning.compareAndSet(false, true)) {
@@ -207,14 +236,17 @@ public class SyncBlockService {
 		}
 		syncStartedAt.set(System.currentTimeMillis());
 		syncProgressAt.set(System.currentTimeMillis());
-		syncExecutor.submit(() -> {
+		final long generation = syncGeneration.incrementAndGet();
+		syncTask = syncExecutor.submit(() -> {
 			try {
 				startSingleProcessDo(chainlength, nonchain);
 			} catch (Exception e) {
 				log.debug(" sync error ", e);
 			} finally {
-				syncStartedAt.set(0);
-				syncRunning.set(false);
+				if (isCurrentCycle(generation, syncGeneration.get())) {
+					syncStartedAt.set(0);
+					syncRunning.set(false);
+				}
 			}
 		});
 	}
@@ -1354,6 +1386,10 @@ public class SyncBlockService {
 		// advertised head so a node syncing from a longer but minority fork
 		// (1/3 of validators) prefers the majority chain instead of forever
 		// pulling its own minority fork. Longest-chain remains the tie-break.
+		// R4: collect every admissible remote first so the target can be a
+		// length supported by a quorum, not whichever peer advertises the most.
+		List<Object[]> admissible = new ArrayList<>();
+		List<Long> advertised = new ArrayList<>();
 		for (String s : re) {
 			try {
 				if (s != null && !"".equals(s)) {
@@ -1376,22 +1412,43 @@ public class SyncBlockService {
 					if (finalityConflicts(s.trim(), aTXRewardResponse, store)) {
 						continue;
 					}
-					TXReward aTXReward = aTXRewardResponse.getTxReward();
-					long remoteWeight = remoteForkChoiceWeight(aTXReward.getBlockHash(), store);
-					if (aMaxConfirmedReward.aTXReward == null) {
-						aMaxConfirmedReward.server = s.trim();
-						aMaxConfirmedReward.aTXReward = aTXReward;
-						aMaxConfirmedReward.finalizedBlockHash = aTXRewardResponse.getFinalizedBlockHash();
-						aMaxConfirmedReward.forkChoiceWeight = remoteWeight;
-					} else if (remoteWeight > aMaxConfirmedReward.forkChoiceWeight
-							|| (remoteWeight == aMaxConfirmedReward.forkChoiceWeight
-									&& aTXReward.getChainLength() > aMaxConfirmedReward.aTXReward
-											.getChainLength())) {
-						aMaxConfirmedReward.server = s.trim();
-						aMaxConfirmedReward.aTXReward = aTXReward;
-						aMaxConfirmedReward.finalizedBlockHash = aTXRewardResponse.getFinalizedBlockHash();
-						aMaxConfirmedReward.forkChoiceWeight = remoteWeight;
-					}
+					admissible.add(new Object[] { s.trim(), aTXRewardResponse });
+					advertised.add(aTXRewardResponse.getTxReward().getChainLength());
+				}
+			} catch (Exception e) {
+				log.debug("", e);
+			}
+		}
+		long supported = supportedChainLength(advertised);
+		if (supported < 0 && !advertised.isEmpty()) {
+			log.debug("no quorum-supported sync target among {} peer(s): {}", advertised.size(), advertised);
+		}
+		for (Object[] entry : admissible) {
+			String s = (String) entry[0];
+			GetTXRewardResponse aTXRewardResponse = (GetTXRewardResponse) entry[1];
+			TXReward aTXReward = aTXRewardResponse.getTxReward();
+			if (supported >= 0 && aTXReward.getChainLength() > supported) {
+				// A peer ahead of the quorum is not followed this cycle: one
+				// inflated advertisement must not set the download target.
+				log.debug("skip sync from {}: chainlength {} is above the quorum-supported {}",
+						s, aTXReward.getChainLength(), supported);
+				continue;
+			}
+			try {
+				long remoteWeight = remoteForkChoiceWeight(aTXReward.getBlockHash(), store);
+				if (aMaxConfirmedReward.aTXReward == null) {
+					aMaxConfirmedReward.server = s;
+					aMaxConfirmedReward.aTXReward = aTXReward;
+					aMaxConfirmedReward.finalizedBlockHash = aTXRewardResponse.getFinalizedBlockHash();
+					aMaxConfirmedReward.forkChoiceWeight = remoteWeight;
+				} else if (remoteWeight > aMaxConfirmedReward.forkChoiceWeight
+						|| (remoteWeight == aMaxConfirmedReward.forkChoiceWeight
+								&& aTXReward.getChainLength() > aMaxConfirmedReward.aTXReward
+										.getChainLength())) {
+					aMaxConfirmedReward.server = s;
+					aMaxConfirmedReward.aTXReward = aTXReward;
+					aMaxConfirmedReward.finalizedBlockHash = aTXRewardResponse.getFinalizedBlockHash();
+					aMaxConfirmedReward.forkChoiceWeight = remoteWeight;
 				}
 			} catch (Exception e) {
 				log.debug("", e);
@@ -2056,27 +2113,37 @@ public class SyncBlockService {
 		}
 		IOException lastIo = null;
 		ProtocolException lastProtocol = null;
+		long now = System.currentTimeMillis();
 		for (String candidate : candidates) {
+			if (syncPeerFailures.shouldSkip(candidate, now)) {
+				log.debug("skipping quarantined sync peer {} for range {}..{}", candidate, start, end);
+				continue;
+			}
 			try {
 				List<Block> page = fetchChainRange(start, end, candidate);
-				// R4 (2026-12-17 review): a peer is free to return anything.
-				// Validate the page before storing it: beacon-only, inside the
-				// requested chainlength range, and with unbroken reward links. A
-				// stale/foreign page must not poison the sync or pass as progress.
+				// R4: validate the page's beacon subsequence (window + links)
+				// before storing it. The page itself may contain genesis and
+				// non-beacon blocks by contract; a stale/foreign beacon page must
+				// not poison the sync or pass as progress.
 				if (!page.isEmpty() && !isValidRangePage(page, start, end)) {
 					log.warn("sync peer {} returned an invalid page for range {}..{}; trying next peer",
 							candidate, start, end);
+					syncPeerFailures.recordFailure(candidate, now);
 					lastIo = new IOException("invalid sync page from " + candidate);
 					continue;
 				}
 				if (!page.isEmpty() || start > end) {
+					syncPeerFailures.recordSuccess(candidate);
 					return page;
 				}
+				syncPeerFailures.recordFailure(candidate, now);
 				log.warn("sync peer {} returned an empty page for range {}..{}; trying next peer",
 						candidate, start, end);
 			} catch (IOException e) {
+				syncPeerFailures.recordFailure(candidate, now);
 				lastIo = e;
 			} catch (ProtocolException e) {
+				syncPeerFailures.recordFailure(candidate, now);
 				lastProtocol = e;
 			}
 		}
@@ -2090,9 +2157,15 @@ public class SyncBlockService {
 	}
 
 	/**
-	 * R4: a range page is valid only when every block is a beacon inside the
-	 * requested chainlength window and each block's reward parent is the
-	 * previous block. Extra/foreign or stale blocks fail the page.
+	 * R4: validate the BEACON subsequence of a range page.
+	 *
+	 * <p>{@code blocksFromChainLength} returns every block whose chainlength is
+	 * in the window, not only beacons: the first page of a cold node contains
+	 * genesis ({@code BLOCKTYPE_INITIAL}) and later windows legitimately hold
+	 * transfers, stakes, exits and sibling beacons. Requiring a beacon-only page
+	 * therefore rejected honest peers and wedged a fresh node on its first
+	 * range. Non-beacon blocks are tolerated; every beacon must be inside the
+	 * requested window and linked to the previous beacon.
 	 */
 	static boolean isValidRangePage(List<Block> page, long start, long end) {
 		if (page == null || page.isEmpty()) {
@@ -2100,8 +2173,13 @@ public class SyncBlockService {
 		}
 		Sha256Hash previous = null;
 		for (Block block : page) {
-			if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_BEACON
-					|| block.getTransactions() == null || block.getTransactions().isEmpty()) {
+			if (block == null) {
+				return false;
+			}
+			if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+				continue;
+			}
+			if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
 				return false;
 			}
 			RewardInfo reward;
@@ -2123,6 +2201,49 @@ public class SyncBlockService {
 			previous = block.getHash();
 		}
 		return true;
+	}
+
+	/**
+	 * R4: the length the node should treat as the sync target, resisting one
+	 * inflated advertisement.
+	 *
+	 * <ul>
+	 * <li>A length advertised by at least two peers (quorum) is the target.</li>
+	 * <li>If no length has quorum but the largest advertisement is an outlier
+	 * (more than twice the median), the lower median is used so a single
+	 * twenty-million claim cannot set the target.</li>
+	 * <li>Otherwise -1: peers merely one or two blocks apart is normal, and the
+	 * caller keeps its existing selection (no filtering) rather than stalling
+	 * at the median.</li>
+	 * </ul>
+	 */
+	static long supportedChainLength(List<Long> advertised) {
+		if (advertised == null || advertised.size() < 2) {
+			return -1L;
+		}
+		java.util.TreeMap<Long, Integer> counts = new java.util.TreeMap<>();
+		for (Long length : advertised) {
+			if (length != null && length >= 0) {
+				counts.merge(length, 1, Integer::sum);
+			}
+		}
+		if (counts.isEmpty()) {
+			return -1L;
+		}
+		long quorum = -1L;
+		for (java.util.Map.Entry<Long, Integer> entry : counts.entrySet()) {
+			if (entry.getValue() >= 2 && entry.getKey() > quorum) {
+				quorum = entry.getKey();
+			}
+		}
+		if (quorum >= 0) {
+			return quorum;
+		}
+		java.util.List<Long> sorted = new ArrayList<>(advertised);
+		sorted.sort(Long::compareTo);
+		long median = sorted.get((sorted.size() - 1) / 2);
+		long max = sorted.get(sorted.size() - 1);
+		return max > median * 2 ? median : -1L;
 	}
 
 	/** Local LMD-GHOST subtree weight of a block, mirroring GhostService. */

@@ -33,6 +33,17 @@ class SyncBlockServiceStallTest {
         assertTrue(SyncBlockService.isStalled(now, now - STALL * 2, now - STALL - 1, STALL));
     }
 
+    /**
+     * The replacement cycle owns the running flag: a cancelled worker's late
+     * finally must not clear it, or the next tick would start a second worker
+     * alongside the replacement.
+     */
+    @Test
+    void aReplacedWorkersFinallyDoesNotOwnTheCycle() {
+        assertTrue(SyncBlockService.isCurrentCycle(7L, 7L));
+        assertFalse(SyncBlockService.isCurrentCycle(7L, 8L), "cancelled worker is stale");
+    }
+
     @Test
     void noCycleInFlightIsNeverStalled() {
         long now = 5_000_000L;

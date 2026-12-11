@@ -16,8 +16,9 @@ import net.bigtai.core.Transaction;
 import net.bigtai.params.TestParams;
 
 /**
- * R4 (2026-12-17 review): a sync page from a peer must be beacon-only, inside
- * the requested chainlength window, and linked; anything else is discarded.
+ * R4 (2026-12-17 and 2026-12-19 reviews): a range page is the whole
+ * chainlength window, so it legitimately contains genesis and non-beacon
+ * blocks. Only the beacon subsequence must be inside the window and linked.
  */
 class SyncRangePageValidationTest {
 
@@ -31,24 +32,39 @@ class SyncRangePageValidationTest {
     }
 
     @Test
-    void aNonBeaconBlockInvalidatesThePage() {
-        Block transfer = Block.setBlock7(params, Sha256Hash.of("root".getBytes()),
-                Sha256Hash.of("root".getBytes()), BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
-        assertFalse(SyncBlockService.isValidRangePage(List.of(transfer), 10, 11),
-                "a non-beacon page is not a range page");
+    void aPageWithGenesisAndTransfersIsStillValid() {
+        // The server returns every block in the window; a cold node's first page
+        // begins with the INITIAL block. Beacon-only validation rejected it and
+        // the node retried the same range forever.
+        Block genesis = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_INITIAL.name(), 0, 0);
+        Block transfer = Block.setBlock7(params, Sha256Hash.of("a".getBytes()),
+                Sha256Hash.of("b".getBytes()), BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Block first = beacon(Sha256Hash.of("root".getBytes()), 10);
+        Block second = beacon(first.getHash(), 11);
+        assertTrue(SyncBlockService.isValidRangePage(List.of(genesis, transfer, first, second), 10, 11));
     }
 
     @Test
-    void aBlockOutsideTheRequestedRangeInvalidatesThePage() {
+    void aBeaconOutsideTheRequestedRangeInvalidatesThePage() {
+        Block genesis = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_INITIAL.name(), 0, 0);
         Block far = beacon(Sha256Hash.of("root".getBytes()), 99);
-        assertFalse(SyncBlockService.isValidRangePage(List.of(far), 10, 11));
+        assertFalse(SyncBlockService.isValidRangePage(List.of(genesis, far), 10, 11));
     }
 
     @Test
-    void aBrokenRewardLinkInvalidatesThePage() {
+    void aBrokenBeaconLinkInvalidatesThePage() {
         Block first = beacon(Sha256Hash.of("root".getBytes()), 10);
         Block second = beacon(Sha256Hash.of("different".getBytes()), 11);
         assertFalse(SyncBlockService.isValidRangePage(List.of(first, second), 10, 11));
+    }
+
+    @Test
+    void aBeaconWithoutRewardDataInvalidatesThePage() {
+        Block empty = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        assertFalse(SyncBlockService.isValidRangePage(List.of(empty), 10, 11));
     }
 
     private Block beacon(Sha256Hash prevReward, long chainlength) {
