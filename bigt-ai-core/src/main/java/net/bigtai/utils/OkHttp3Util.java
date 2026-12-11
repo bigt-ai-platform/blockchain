@@ -119,7 +119,7 @@ public class OkHttp3Util {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
 
-            byte[] resp = decompressIfNeeded(response.body().bytes());
+            byte[] resp = decompressCapped(readBodyCapped(response, url), url);
             // logger.debug(resp);
             checkResponse(resp, url);
             return resp;
@@ -144,6 +144,46 @@ public class OkHttp3Util {
 
     }
 
+    /**
+     * R4 (2026-12-17 review): cap a response so one peer cannot force an
+     * unbounded allocation. Applies to the compressed body and the decompressed
+     * result.
+     */
+    private static byte[] readBodyCapped(Response response, String url) throws IOException {
+        long max = Long.getLong("bigtangle.httpMaxResponseBytes", 64L << 20);
+        okhttp3.ResponseBody body = response.body();
+        if (body == null) {
+            return new byte[0];
+        }
+        long declared = body.contentLength();
+        if (declared > max) {
+            throw new IOException("response from " + url + " is too large: " + declared + " bytes");
+        }
+        try (java.io.InputStream in = body.byteStream();
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            long total = 0;
+            int read;
+            while ((read = in.read(buffer)) >= 0) {
+                total += read;
+                if (total > max) {
+                    throw new IOException("response from " + url + " exceeds " + max + " bytes");
+                }
+                out.write(buffer, 0, read);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private static byte[] decompressCapped(byte[] compressed, String url) throws IOException {
+        byte[] result = decompressIfNeeded(compressed);
+        long max = Long.getLong("bigtangle.httpMaxResponseBytes", 64L << 20);
+        if (result != null && result.length > max) {
+            throw new IOException("decompressed response from " + url + " exceeds " + max + " bytes");
+        }
+        return result;
+    }
+
     public static byte[] postString(String url, String s) throws IOException {
         logger.debug("start:  " + url );
         OkHttpClient client = getOkHttpClient();
@@ -155,7 +195,7 @@ public class OkHttp3Util {
             if (!response.isSuccessful()) {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
-            byte[] resp = decompressIfNeeded(response.body().bytes());
+            byte[] resp = decompressCapped(readBodyCapped(response, url), url);
             checkResponse(resp, url);
             return resp;
         } finally {
@@ -257,7 +297,7 @@ public class OkHttp3Util {
             if (!response.isSuccessful()) {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
-            byte[] resp = decompressIfNeeded(response.body().bytes());
+            byte[] resp = decompressCapped(readBodyCapped(response, url), url);
             checkResponse(resp, url);
             return resp;
         } finally {
@@ -350,7 +390,7 @@ public class OkHttp3Util {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
 
-            byte[] resp = decompressIfNeeded(response.body().bytes());
+            byte[] resp = decompressCapped(readBodyCapped(response, url), url);
             // logger.debug(resp);
             checkResponse(resp, url);
             return resp;
@@ -374,7 +414,7 @@ public class OkHttp3Util {
             if (!response.isSuccessful()) {
                 throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
             }
-            byte[] resp = decompressIfNeeded(response.body().bytes());
+            byte[] resp = decompressCapped(readBodyCapped(response, url), url);
             checkResponse(resp, url);
             return resp;
         } finally {
