@@ -2015,13 +2015,23 @@ public class SyncBlockService {
 			// while this page connects. Both stages are serial otherwise, and
 			// connect leaves the crypto cores idle (and vice versa).
 			java.util.concurrent.CompletableFuture<List<Block>> next = fetchAndPrewarmAsync(first, step, server);
-			for (long i = first; i <= last; i += step) {
+			for (long i = first; i <= last;) {
 				Stopwatch watch = Stopwatch.createStarted();
 				List<Block> page;
 				try {
 					page = next.join();
 				} catch (java.util.concurrent.CompletionException e) {
-					throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+					Throwable cause = e.getCause() != null ? e.getCause() : e;
+					// Item 16: the window is denser than the server's page cap.
+					// Halving the step keeps progress instead of failing forever.
+					if (isDensePageFailure(cause) && step > 1) {
+						step = halveSyncStep(step);
+						log.warn("sync page {}..{} from {} is too dense; retrying with step {}",
+								i, i + step - 1, server, step);
+						next = fetchAndPrewarmAsync(i, step, server);
+						continue;
+					}
+					throw cause instanceof Exception ? (Exception) cause : e;
 				}
 				next = i + step <= last ? fetchAndPrewarmAsync(i + step, step, server) : null;
 				try {
@@ -2029,6 +2039,13 @@ public class SyncBlockService {
 				} catch (Exception e) {
 					if (next != null) {
 						next.cancel(false);
+					}
+					if (isDensePageFailure(e) && step > 1) {
+						step = halveSyncStep(step);
+						log.warn("sync page {}..{} from {} is too dense while storing; retrying with step {}",
+								i, i + step - 1, server, step);
+						next = fetchAndPrewarmAsync(i, step, server);
+						continue;
 					}
 					throw e;
 				}
@@ -2059,6 +2076,7 @@ public class SyncBlockService {
 				log.info(" synced page {} of {} from {} ({} s)", i, last, server,
 						watch.elapsed(TimeUnit.SECONDS));
 				// checkPointDatabase(i);
+				i += step;
 			}
 
 		}
@@ -2244,6 +2262,29 @@ public class SyncBlockService {
 		long median = sorted.get((sorted.size() - 1) / 2);
 		long max = sorted.get(sorted.size() - 1);
 		return max > median * 2 ? median : -1L;
+	}
+
+	/**
+	 * Item 16 (2026-12-19 review): a dense window (more than the server's 2000
+	 * block page cap) is rejected with an error envelope. Recognise it so the
+	 * caller halves the step instead of retrying the same impossible page.
+	 */
+	static boolean isDensePageFailure(Throwable error) {
+		Throwable cursor = error;
+		for (int depth = 0; cursor != null && depth < 8; depth++) {
+			String message = cursor.getMessage();
+			if (message != null && message.contains("chainlength")
+					&& (message.contains("too many blocks") || message.contains("exceeds"))) {
+				return true;
+			}
+			cursor = cursor.getCause();
+		}
+		return false;
+	}
+
+	/** Halve a sync step, never below one block. */
+	static int halveSyncStep(int step) {
+		return Math.max(1, step / 2);
 	}
 
 	/** Local LMD-GHOST subtree weight of a block, mirroring GhostService. */
