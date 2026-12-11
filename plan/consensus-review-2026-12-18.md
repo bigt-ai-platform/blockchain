@@ -236,3 +236,37 @@ Image built from `4857520b5` (before the record-only commit):
 
 This covers R4's [mesh] requirement and the accumulated local fixes since
 `334576e3e`.
+
+### Second status update — 2026-12-19 (after the cut approval)
+
+Landed and gated since the previous update:
+
+- `383933e95` **V2** — `Transaction.getHash()` commits to `memo` and the PQ key
+  bundle; `dataSignature`/`pqSignatureBundle` stay outside the preimage because
+  they sign the hash. Mesh: harness pass and fault drill pass on
+  `layer0-server:review-2026-12-19b` (pre-outage cl=164 epoch=3, resume epoch 3
+  -> 4, all five agree).
+- `f21827db2` **F6** — a re-staked seed keeps its genesis weight for epochs
+  before the replacing STAKE (chain-derived replacing epoch). Mesh: harness and
+  fault drill pass on `layer0-server:review-2026-12-19c`.
+- `41b46e8fe` **High 7** — slashing history is pruned across lookback plus
+  acceptance slack (18 epochs), so one in-bound far-future vote cannot delete a
+  pair that is still evaluable.
+- `3810cdc9a` **High 6** — P2P relays only accepted objects, attestations are
+  parsed before caching, payload caps are per type, and the vote dedupe set is
+  bounded.
+
+Still open (each its own rule change with a new genesis):
+
+- **Critical 1** token-issuance replay: needs ancestry-scoped uniqueness of
+  (tokenid, tokenindex) / (domain, name, index); the live path returns
+  `NoConflict` for a confirmed index-0 issuance.
+- **Critical 2 + 14 + 15** bridge exemption: needs the vault script in the
+  genesis parameters (operator input), `saveBlockPermissive(batch=false)`, and
+  the anchor exemption narrowed to a single-input anchor.
+- **Critical 3 + 8 + 11 + 12 + 13** stake-derivation series (churn-deferred
+  activation fact, deep-anchor fold, rejected re-stake fact, slashing
+  applicability, withdrawal tranche set).
+- **High 9/10** leak rate and participation; **Medium** token rules and the
+  fork-choice properties moved into `NetworkParameters`.
+- **V1 production keys** and the final mesh on the completed cut.
