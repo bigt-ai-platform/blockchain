@@ -17,6 +17,7 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.p2p.wire.AddrMessage;
 import net.bigtai.p2p.wire.ChainMagic;
 import net.bigtai.p2p.wire.HeadersMessage;
+import net.bigtai.p2p.wire.InventoryItem;
 import net.bigtai.p2p.wire.NetAddress;
 import net.bigtai.p2p.wire.P2PServices;
 
@@ -64,14 +65,21 @@ class P2PNodeTest {
             return true;
         }
 
+        volatile boolean acceptTransactions = true;
+
         @Override
-        public void onTransaction(byte[] hash, byte[] bytes) {
+        public boolean onTransaction(byte[] hash, byte[] bytes) {
+            if (!acceptTransactions) {
+                return false;
+            }
             receivedTransactions.put(hex(hash), bytes);
+            return true;
         }
 
         @Override
-        public void onAttestation(byte[] hash, byte[] bytes) {
+        public boolean onAttestation(byte[] hash, byte[] bytes) {
             receivedAttestations.put(hex(hash), bytes);
+            return true;
         }
 
         @Override
@@ -248,6 +256,56 @@ class P2PNodeTest {
             nodeA.stop();
             nodeB.stop();
         }
+    }
+
+    /**
+     * Item 6 (2026-12-19 review): an object the middle node REJECTED must not
+     * be relayed onward. Relaying it made every peer re-validate bytes the
+     * middle node had already refused, so one sender could fan out arbitrary
+     * payloads.
+     */
+    @Test
+    @Timeout(30)
+    void aRejectedObjectIsNotRelayed() throws Exception {
+        RecordingListener listenerA = new RecordingListener();
+        RecordingListener listenerB = new RecordingListener();
+        RecordingListener listenerC = new RecordingListener();
+        listenerB.acceptTransactions = false;
+        P2PNode nodeA = new P2PNode(config(MAGIC, 60_000), listenerA);
+        P2PNode nodeB = new P2PNode(config(MAGIC, 60_000), listenerB);
+        P2PNode nodeC = new P2PNode(config(MAGIC, 60_000), listenerC);
+        nodeA.start();
+        nodeB.start();
+        nodeC.start();
+        try {
+            nodeB.connect(nodeA.localAddress());
+            nodeC.connect(nodeB.localAddress());
+            await(() -> nodeA.peerCount() == 1 && nodeB.peerCount() == 2
+                    && nodeC.peerCount() == 1, 5_000);
+
+            byte[] tx = "rejected-transaction".getBytes();
+            listenerA.servedTransactions.put(hex(Sha256Hash.hashTwice(tx)), tx);
+            nodeA.broadcastTransaction(tx);
+
+            await(() -> Boolean.TRUE.equals(nodeB.peerCount() > 0), 2_000);
+            Thread.sleep(500);
+            assertTrue(listenerC.receivedTransactions.isEmpty(),
+                    "a transaction the middle node refused was relayed to the next peer");
+        } finally {
+            nodeA.stop();
+            nodeB.stop();
+            nodeC.stop();
+        }
+    }
+
+    @Test
+    void payloadCapsArePerType() {
+        assertTrue(P2PNode.payloadWithinCap(InventoryItem.TYPE_ATTESTATION, 64 << 10));
+        assertFalse(P2PNode.payloadWithinCap(InventoryItem.TYPE_ATTESTATION, (64 << 10) + 1));
+        assertTrue(P2PNode.payloadWithinCap(InventoryItem.TYPE_TX, 4 << 20));
+        assertFalse(P2PNode.payloadWithinCap(InventoryItem.TYPE_TX, (4 << 20) + 1));
+        assertTrue(P2PNode.payloadWithinCap(InventoryItem.TYPE_BLOCK, 16 << 20));
+        assertFalse(P2PNode.payloadWithinCap(InventoryItem.TYPE_BLOCK, (16 << 20) + 1));
     }
 
     @Test

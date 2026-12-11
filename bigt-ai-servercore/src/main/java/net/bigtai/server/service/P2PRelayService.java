@@ -122,6 +122,14 @@ public class P2PRelayService {
     private final Map<String, byte[]> recentAttestations = new ConcurrentHashMap<>();
     private final Map<String, PendingVote> pendingVotes = new ConcurrentHashMap<>();
     private final Map<String, Long> seenVotes = new ConcurrentHashMap<>();
+    /**
+     * Item 6 (2026-12-19 review): the dedupe set was unbounded. A vote hash
+     * stays only long enough to absorb redelivery; entries older than the TTL
+     * are evicted, and an overflow clears the set (a re-processed duplicate is
+     * harmless: applying a vote is idempotent).
+     */
+    private static final int MAX_SEEN_VOTES = 100_000;
+    private static final long SEEN_VOTE_TTL_MS = 30 * 60_000L;
     private final Map<String, Long> requestedBlocks = new ConcurrentHashMap<>();
     private final Map<String, Long> lastHeaderRequest = new ConcurrentHashMap<>();
     private final BlockingQueue<HeadersMessage.HeaderEntry> headerQueue =
@@ -596,22 +604,28 @@ public class P2PRelayService {
         }
 
         @Override
-        public void onTransaction(byte[] hash, byte[] bytes) {
+        public boolean onTransaction(byte[] hash, byte[] bytes) {
             try {
                 Transaction tx = networkParameters.getDefaultSerializer().makeTransaction(bytes);
-                remember(recentTransactions, key(hash), bytes);
                 mempoolServiceProvider.getObject().submitTransaction(tx);
+                // Item 6 (2026-12-19 review): remember only an ACCEPTED object.
+                // Caching before validation advertised and re-served bytes this
+                // node had refused.
+                remember(recentTransactions, key(hash), bytes);
+                return true;
             } catch (Exception e) {
                 log.debug("p2p tx apply failed: {}", e.getMessage());
+                return false;
             }
         }
 
         @Override
-        public void onAttestation(byte[] hash, byte[] bytes) {
+        public boolean onAttestation(byte[] hash, byte[] bytes) {
             BlockStoreInterface store = null;
             String voteKey = null;
             try {
-                remember(recentAttestations, key(hash), bytes);
+                // Item 6: parse BEFORE caching. The old order remembered every
+                // delivery, including malformed and foreign votes.
                 AttestationData attestation = Json.jsonmapper()
                         .readValue(bytes, AttestationData.class);
 
@@ -626,11 +640,13 @@ public class P2PRelayService {
                         : Utils.HEX.encode(attestation.getValidatorPubkey()) + "|"
                                 + attestation.getTargetEpoch();
                 if (seenVotes.putIfAbsent(voteKey, System.currentTimeMillis()) != null) {
-                    return;
+                    return false;
                 }
+                evictSeenVotes(System.currentTimeMillis());
                 if (ValidatorPubkeyIndex.resolve(
                         Utils.sha256hash160(attestation.getValidatorPubkey())) == null) {
-                    return;
+                    seenVotes.remove(voteKey);
+                    return false;
                 }
                 long slotsPerEpoch = Math.max(1, networkParameters.getSlotsPerEpoch());
                 // Assigned slot is relative to the SLOT epoch (att.epoch), not
@@ -638,7 +654,8 @@ public class P2PRelayService {
                 if (attestation.getSlot() != AttestationData.assignedSlot(
                         attestation.getValidatorPubkey(), attestation.getEpoch(),
                         slotsPerEpoch)) {
-                    return;
+                    seenVotes.remove(voteKey);
+                    return false;
                 }
                 store = storeService.getStore();
                 TXReward tip = store.getMaxConfirmedReward();
@@ -646,17 +663,32 @@ public class P2PRelayService {
                         : tip.getChainLength() / Math.max(1, networkParameters.getSlotsPerEpoch());
                 if (attestation.getTargetEpoch() > currentEpoch + 2
                         || attestation.getTargetEpoch() < currentEpoch - 1024) {
-                    return;
+                    seenVotes.remove(voteKey);
+                    return false;
                 }
                 casperServiceProvider.getObject().processVote(attestation, store);
+                remember(recentAttestations, key(hash), bytes);
                 refreshCheckpoint();
+                return true;
             } catch (Exception e) {
                 if (voteKey != null) {
                     seenVotes.remove(voteKey);
                 }
                 log.debug("p2p attestation apply failed: {}", e.getMessage());
+                return false;
             } finally {
                 close(store);
+            }
+        }
+
+        /** Item 6: bound the vote dedupe set by age, and clear it if it still overflows. */
+        private void evictSeenVotes(long now) {
+            if (seenVotes.size() <= MAX_SEEN_VOTES) {
+                return;
+            }
+            seenVotes.entrySet().removeIf(e -> now - e.getValue() > SEEN_VOTE_TTL_MS);
+            if (seenVotes.size() > MAX_SEEN_VOTES) {
+                seenVotes.clear();
             }
         }
 

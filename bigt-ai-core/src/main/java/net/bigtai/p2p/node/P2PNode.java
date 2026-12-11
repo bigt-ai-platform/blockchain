@@ -626,12 +626,16 @@ public final class P2PNode {
         if (!knownInventory.add(key)) {
             return;
         }
+        if (!payloadWithinCap(type, payload.length)) {
+            LOG.log(Level.FINE, "dropping oversized " + key + " (" + payload.length + " bytes)");
+            return;
+        }
         boolean accepted = true;
         try {
             switch (type) {
                 case InventoryItem.TYPE_BLOCK -> accepted = listener.onBlock(hash, payload);
-                case InventoryItem.TYPE_TX -> listener.onTransaction(hash, payload);
-                case InventoryItem.TYPE_ATTESTATION -> listener.onAttestation(hash, payload);
+                case InventoryItem.TYPE_TX -> accepted = listener.onTransaction(hash, payload);
+                case InventoryItem.TYPE_ATTESTATION -> accepted = listener.onAttestation(hash, payload);
                 default -> {
                 }
             }
@@ -646,13 +650,36 @@ public final class P2PNode {
                 rememberOrphan(key, payload);
             }
         }
-        // Multi-hop relay: tell the other peers about a first-seen object.
+        // Multi-hop relay: only an ACCEPTED object is propagated. Relaying a
+        // rejected one made every peer re-validate bytes this node already
+        // refused, so one sender could fan out arbitrary payloads.
+        if (!accepted) {
+            return;
+        }
         P2PMessage inv = P2PMessage.inv(List.of(new InventoryItem(type, hash)));
         for (Peer other : peers) {
             if (other != peer) {
                 other.send(inv);
             }
         }
+    }
+
+    /**
+     * Per-type payload cap applied before hashing/storing/relaying. Blocks are
+     * the largest legitimate object; an attestation is a small JSON record.
+     */
+    static int maxPayloadBytes(int type) {
+        return switch (type) {
+            case InventoryItem.TYPE_BLOCK -> 16 << 20;
+            case InventoryItem.TYPE_TX -> 4 << 20;
+            case InventoryItem.TYPE_ATTESTATION -> 64 << 10;
+            default -> 0;
+        };
+    }
+
+    static boolean payloadWithinCap(int type, int length) {
+        int cap = maxPayloadBytes(type);
+        return cap == 0 || length <= cap;
     }
 
     private void rememberOrphan(String key, byte[] payload) {

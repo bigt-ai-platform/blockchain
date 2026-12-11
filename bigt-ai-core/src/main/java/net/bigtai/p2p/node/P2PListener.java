@@ -34,10 +34,20 @@ public interface P2PListener {
         return true;
     }
 
-    default void onTransaction(byte[] hash, byte[] bytes) throws Exception {
+    /**
+     * @return true when the transaction was accepted. A rejected object is not
+     *         relayed to other peers.
+     */
+    default boolean onTransaction(byte[] hash, byte[] bytes) throws Exception {
+        return true;
     }
 
-    default void onAttestation(byte[] hash, byte[] bytes) throws Exception {
+    /**
+     * @return true when the attestation was accepted. A rejected object is not
+     *         relayed to other peers.
+     */
+    default boolean onAttestation(byte[] hash, byte[] bytes) throws Exception {
+        return true;
     }
 
     /** Beacon-index entries after {@code locator} (exclusive), up to {@code max}. */
