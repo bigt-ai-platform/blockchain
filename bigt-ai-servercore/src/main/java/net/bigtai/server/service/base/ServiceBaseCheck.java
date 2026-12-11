@@ -3059,16 +3059,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 		}
 
-		// Check field correctness: amount
+		// Check field correctness: amount. 2026-12-19 review: the mismatch must
+		// be a FAILURE in both modes; it used to throw only when exceptions were
+		// requested and otherwise returned success with the amount unchecked.
 		if (!currentToken.getToken().getAmount().equals(block.getTransactions().get(0).getOutputSum())) {
-		//	logger.debug("Incorrect amount field" + currentToken.getToken().getAmount() + " !="
-		//			+ block.getTransactions().get(0).getOutputSum());
-			if (throwExceptions){
-				logger.debug("invalid tx amount in block {}", block.getHashAsString());
-				 
-				throw new InvalidTransactionDataException("Incorrect amount field" + currentToken.getToken().getAmount() + " !="
-					+ block.getTransactions().get(0).getOutputSum());
-				}
+			logger.debug("invalid tx amount in block {}", block.getHashAsString());
+			if (throwExceptions)
+				throw new InvalidTransactionDataException("Incorrect amount field" + currentToken.getToken().getAmount() + " != "
+						+ block.getTransactions().get(0).getOutputSum());
+			return SolidityState.getFailState();
 		}
 
 		// Check all token issuance transaction outputs are actually of the
@@ -3429,8 +3428,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 		}
 		if (currentToken.getToken().getTokenname() == null || "".equals(currentToken.getToken().getTokenname())) {
+			// 2026-12-19 review: the verdict, not just the exception, must be a
+			// failure. Returning Success left an empty name accepted whenever the
+			// caller used the non-throwing path.
 			if (throwExceptions)
 				throw new InvalidTransactionDataException("Token name cannot be null.");
+			return SolidityState.getFailState();
 		}
 		if (currentToken.getToken().getTokenname() != null
 				&& currentToken.getToken().getTokenname().length() > Token.TOKEN_MAX_NAME_LENGTH) {
@@ -3445,7 +3448,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				throw new InvalidTransactionDataException("Too long domainname");
 			return SolidityState.getFailState();
 		}
-		if (currentToken.getToken().getSignnumber() < 0) {
+		// 2026-12-19 review: signnumber 0 made every issuance reissuable by
+		// anyone (the signature check requires zero signatures). An issuance must
+		// require at least one signature.
+		if (currentToken.getToken().getSignnumber() < 1) {
 			if (throwExceptions)
 				throw new InvalidTransactionDataException("Invalid sign number");
 			return SolidityState.getFailState();
