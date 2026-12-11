@@ -254,7 +254,9 @@ Landed and gated since the previous update:
   pair that is still evaluable.
 - `3810cdc9a` **High 6** — P2P relays only accepted objects, attestations are
   parsed before caching, payload caps are per type, and the vote dedupe set is
-  bounded.
+  bounded. Mesh: harness pass and fault drill pass on
+  `layer0-server:review-2026-12-19d` (pre-outage cl=163 epoch=3, 2/5 down kept
+  advancing with no rival finality, resume epoch 3 -> 4, all five agree).
 
 Still open (each its own rule change with a new genesis):
 
