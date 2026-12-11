@@ -29,6 +29,15 @@ public class SlashingService {
      * spammy validator (only ~32 votes/epoch are possible in practice).
      */
     private static final int SLASHING_LOOKBACK_EPOCHS = 8;
+    /**
+     * Item 7 (2026-12-19 review): a vote is accepted up to
+     * {@link CasperService#FAR_FUTURE_TARGET_SLACK_EPOCHS} ahead of the chain, so
+     * the retained window must also cover that slack. Pruning only the lookback
+     * behind the newest vote let one in-bound far-future vote delete a pair that
+     * was still evaluable.
+     */
+    private static final int PRUNE_LOOKBACK_EPOCHS =
+            SLASHING_LOOKBACK_EPOCHS + (int) CasperService.FAR_FUTURE_TARGET_SLACK_EPOCHS;
     private static final int MAX_VOTE_HISTORY = 4096;
 
     private final ConcurrentHashMap<String, List<AttestationData>> voteHistory = new ConcurrentHashMap<>();
@@ -226,9 +235,17 @@ public class SlashingService {
     }
 
     /**
+     * Oldest target epoch retained: the newest vote minus the lookback and the
+     * acceptance slack, capped at zero.
+     */
+    static long pruneCutEpoch(long newestTargetEpoch) {
+        return Math.max(0L, newestTargetEpoch - PRUNE_LOOKBACK_EPOCHS);
+    }
+
+    /**
      * Records a vote in the per-validator history, pruning by EPOCH AGE (a vote
-     * older than {@link #SLASHING_LOOKBACK_EPOCHS} past the newest can no longer
-     * form a slashable pair) and persisting the full history.
+     * older than the lookback plus the acceptance slack past the newest can no
+     * longer form a slashable pair) and persisting the full history.
      */
     private void recordVote(AttestationData att) {
         String key = Utils.HEX.encode(att.getValidatorPubkey());
@@ -253,7 +270,7 @@ public class SlashingService {
             // historical chain vote whenever a slot was far ahead of the
             // confirmed chainlength, so the conflicting pair was lost before it
             // could be detected. -1 marks "no target" and is never pruned.
-            long cut = newestTargetEpoch - SLASHING_LOOKBACK_EPOCHS;
+            long cut = pruneCutEpoch(newestTargetEpoch);
             List<AttestationData> pruned = new ArrayList<>();
             for (java.util.Iterator<AttestationData> it = history.iterator(); it.hasNext();) {
                 AttestationData v = it.next();
