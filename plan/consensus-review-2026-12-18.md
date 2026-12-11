@@ -147,6 +147,33 @@ Each step is one commit: failing test first, then fix, then
   given the fixture/wallet churn — approved earlier; restated because it is the
   largest single change.
 
+### R4 implementation spec (next increment)
+
+Files: `SyncBlockService`, `OkHttp3Util`, the peer manager.
+
+1. **Validate every range page before storing.** In
+   `syncMaxConfirmedReward`, after `fetchChainRange` returns `blocks`:
+   - `block.getType() == BLOCKTYPE_BEACON` for every element;
+   - `start <= chainlength <= end` for every element;
+   - `block[i].rewardParent == block[i-1].hash` (unbroken links) and the first
+     block links to a locally known ancestor;
+   - a page that fails any check is discarded and the peer penalised, then the
+     next requester is tried. Never store a partial page.
+2. **Target selection.** Replace “max advertised length” with the median of the
+   responding peers' advertised confirmed/finalized lengths (or a quorum
+   agreeing on the same hash); a single 20M claim must not set the target.
+3. **Peer penalty.** Track a per-requester failure score; after N bad/empty
+   pages, skip that requester for the cycle and try the next.
+4. **Transport bounds.** `OkHttp3Util`: add `.callTimeout(...)`, cap the response
+   body size (`Content-Length` plus a streaming cap) and cap decompressed bytes.
+5. **Watchdog replacement.** On a stalled cycle, cancel the in-flight future and
+   start a new worker (the current code abandons the cycle but the thread may
+   still be blocked on a read).
+6. **Tests first:** a fake peer claiming 20M and returning stale/foreign pages
+   must not stop catch-up from an honest peer; a peer that never completes the
+   response body must not block the next cycle; a two-anchor/foreign-beacon page
+   is never stored. Then the 5-node harness + fault drill.
+
 ## Acceptance criteria
 
 As listed by the reviewer: a failing test per fixed item that fails on
