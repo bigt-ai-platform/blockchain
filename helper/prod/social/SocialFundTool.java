@@ -35,7 +35,7 @@ import net.bigtai.utils.OkHttp3Util;
  * P2PKH to the vault pubkey) for chainId SOCIAL and beneficiary = the same
  * wallet's pubkey hash; the l1-social node's PegInWatcherService mints the
  * wrapped amount 1:1 on the SOCIAL store, after which the node can stakeDeposit
- * + activateValidator.
+ .
  *
  * <p>Phases (argv[1]):
  * <ul>
@@ -48,7 +48,7 @@ import net.bigtai.utils.OkHttp3Util;
  * <li>pegin       <sat>            lock the exact <sat> UTXO to the vault for
  *                                  chainId SOCIAL (beneficiary = wallet pubkey).</li>
  * <li>stake       <sat>            wait for the SOCIAL node(s) to mint, then
- *                                  stakeDeposit + activateValidator on each URL
+ *                                  stakeDeposit on each URL
  *                                  in SOCIAL_URLS (needs API_KEY).</li>
  * </ul>
  *
@@ -386,7 +386,7 @@ public class SocialFundTool {
         System.exit(3);
     }
 
-    /** Wait for `pubkeyHex` to hold >= sat on `url`, then stakeDeposit + activateValidator. */
+    /** Wait for `pubkeyHex` to hold >= sat on `url`, then stakeDeposit (activation is chain-derived). */
     private void stakenode(String url, String pubkeyHex, BigInteger sat) throws Exception {
         ObjectMapper m = Json.jsonmapper();
         String base = url.replaceAll("/+$", "") + "/";
@@ -421,9 +421,8 @@ public class SocialFundTool {
         byte[] s = postJsonKey(base + "stakeDeposit",
                 m.writeValueAsString(Map.of("pubkey", pubkeyHex, "amount", sat.toString())), apiKey());
         System.out.println("  stakeDeposit -> " + new String(s, java.nio.charset.StandardCharsets.UTF_8).replace('\n', ' '));
-        byte[] a = postJsonKey(base + "activateValidator",
-                m.writeValueAsString(Map.of("pubkey", pubkeyHex, "epoch", 0)), apiKey());
-        System.out.println("  activateValidator -> " + new String(a, java.nio.charset.StandardCharsets.UTF_8).replace('\n', ' '));
+        // The single-node activateValidator endpoint was removed (2026-12-19
+        // review): activation is chain-derived from the deposit + delay.
         Thread.sleep(5000);
         byte[] v = OkHttp3Util.postString(base + "getValidators", "{}");
         System.out.println("  getValidators -> "
@@ -460,7 +459,7 @@ public class SocialFundTool {
             System.exit(3);
         }
         if (apiKey().isEmpty()) {
-            System.err.println("ABORT: API_KEY not set (required for stakeDeposit/activateValidator)");
+            System.err.println("ABORT: API_KEY not set (required for stakeDeposit)");
             System.exit(3);
         }
         for (String u : urls) {
@@ -468,10 +467,8 @@ public class SocialFundTool {
             byte[] resp = postJsonKey(u + "/stakeDeposit", stakeBody, apiKey());
             System.out.println("  " + u + " stakeDeposit -> "
                     + new String(resp, java.nio.charset.StandardCharsets.UTF_8).replace('\n', ' '));
-            String actBody = m.writeValueAsString(Map.of("pubkey", pubkeyHex, "epoch", 0));
-            byte[] resp2 = postJsonKey(u + "/activateValidator", actBody, apiKey());
-            System.out.println("  " + u + " activateValidator -> "
-                    + new String(resp2, java.nio.charset.StandardCharsets.UTF_8).replace('\n', ' '));
+            // Activation is chain-derived from the deposit + delay; the
+            // single-node activateValidator endpoint was removed.
         }
         Thread.sleep(5000);
         for (String u : urls) {

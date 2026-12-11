@@ -204,6 +204,9 @@ public class ValidatorDutyService {
         lastAttestedSlot = -1;
         lastAttestedHead = null;
         lastAttestedTarget = null;
+        // Fail closed until the read succeeds: after a failed read the guard
+        // would otherwise believe nothing was ever signed.
+        markDutyStateUnreliable();
         try {
             BlockStoreInterface store = storeService.getStore();
             try {
@@ -223,14 +226,31 @@ public class ValidatorDutyService {
             } finally {
                 store.close();
             }
+            markDutyStateReliable();
         } catch (Exception e) {
-            log.trace("No prior duty state to restore", e);
+            log.warn("Duty state unreadable; refusing to sign until it can be restored", e);
         }
+    }
+
+    /**
+     * 2026-12-19 review (Phase A #6): false when the persisted duty state could
+     * not be read or written. The guard is then UNKNOWN, not empty: signing
+     * could double-sign after a restart, so it fails closed until a successful
+     * read restores the state.
+     */
+    private volatile boolean dutyStateReliable = true;
+
+    void markDutyStateUnreliable() {
+        dutyStateReliable = false;
+    }
+
+    void markDutyStateReliable() {
+        dutyStateReliable = true;
     }
 
     /** Slashing protection: never sign a beacon for a slot at or below the last proposed one. */
     public boolean mayPropose(long slot) {
-        return slot > lastProposedSlot;
+        return dutyStateReliable && slot > lastProposedSlot;
     }
 
     /**
@@ -239,6 +259,9 @@ public class ValidatorDutyService {
      * re-vote for the same slot is a slashable double vote.
      */
     public boolean mayAttest(long slot, Sha256Hash head, Sha256Hash target) {
+        if (!dutyStateReliable) {
+            return false;
+        }
         if (slot > lastAttestedSlot) {
             return true;
         }
@@ -254,6 +277,9 @@ public class ValidatorDutyService {
             store.savePosState("duty", "proposed_slot",
                     String.valueOf(slot).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (Exception e) {
+            // The slot is now signed but not durable: a restart could sign it
+            // again. Fail closed until the state is readable again.
+            markDutyStateUnreliable();
             log.warn("Failed to persist proposal duty for slot {}", slot, e);
         }
     }
@@ -415,6 +441,8 @@ public class ValidatorDutyService {
                     (slot + ":" + head.toString() + ":" + target.toString())
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (Exception e) {
+            // Same fail-closed rule as a proposal: signed but not durable.
+            markDutyStateUnreliable();
             log.warn("Failed to persist attestation duty for slot {}", slot, e);
         }
     }

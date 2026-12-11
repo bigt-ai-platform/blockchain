@@ -61,7 +61,7 @@ import net.bigtai.utils.Json;
  *       {@code payMultiSignDetails})</li>
  *   <li>bridge peg in/out ({@code processPegIn}, {@code processPegOut})</li>
  *   <li>cross-chain anchors ({@code getAnchors})</li>
- *   <li>PoS consensus ({@code stakeDeposit}, {@code activateValidator},
+ *   <li>PoS consensus ({@code stakeDeposit},
  *       {@code getValidators}, {@code getBaseFee}, {@code setValidatorKey},
  *       {@code getValidatorKey}, {@code submitAttestation},
  *       {@code getAttestations}, {@code submitSlashingProof},
@@ -385,15 +385,6 @@ public class DispatcherController extends BaseDispatcherController {
 			} else {
 				stakeService.processDeposit(selected, depositKey.getPubKey(), depositKey, store);
 			}
-			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
-			return true;
-		}
-		case activateValidator: {
-			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
-			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
-			String pubkeyHex = (String) request.get("pubkey");
-			long epoch = Long.parseLong(request.getOrDefault("epoch", "0").toString());
-			stakeService.activateValidator(Utils.HEX.decode(pubkeyHex), epoch, store);
 			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
 			return true;
 		}

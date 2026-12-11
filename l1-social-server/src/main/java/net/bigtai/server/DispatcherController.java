@@ -33,7 +33,7 @@ import java.util.Map;
  * Layer-1 payment node REST API. Shares the common handlers (getTip, saveBlock,
  * getOutputs, ...) with the other L1 layers via {@link BaseDispatcherController}.
  *
- * Adds the minimal PoS bootstrap handlers (stakeDeposit / activateValidator /
+ * Adds the minimal PoS bootstrap handlers (stakeDeposit /
  * getValidators) so a local L1-SOCIAL chain can form its own validator set —
  * same semantics as layer0-server.
  */
@@ -166,15 +166,6 @@ public class DispatcherController extends BaseDispatcherController {
 				return true;
 			}
 			stakeService.processDeposit(selected, depositKey.getPubKey(), depositKey, store);
-			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
-			return true;
-		}
-		case activateValidator: {
-			String reqStr = new String(bodyByte, java.nio.charset.StandardCharsets.UTF_8);
-			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
-			String pubkeyHex = (String) request.get("pubkey");
-			long epoch = Long.parseLong(request.getOrDefault("epoch", "0").toString());
-			stakeService.activateValidator(Utils.HEX.decode(pubkeyHex), epoch, store);
 			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
 			return true;
 		}

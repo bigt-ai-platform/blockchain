@@ -183,18 +183,16 @@ public class StakeIT extends AbstractIntegrationTest {
                 store.get(proto.getPrevBranchBlockHash()));
         depositBlock.setBlockType(BlockType.BLOCKTYPE_BEACON);
         store.put(depositBlock);
-        store.saveStakeDeposit(new StakeRecord(
-                validatorKey.getPubKey(), stakeAmount, validatorKey.getPubKeyHash()));
+        StakeRecord activated = new StakeRecord(
+                validatorKey.getPubKey(), stakeAmount, validatorKey.getPubKeyHash());
+        activated.setActivatedEpoch(0L);
+        store.saveStakeDeposit(activated);
         store.close();
 
-        // Activate via HTTP API
+        // Activation is chain-derived (2026-12-19 review removed the
+        // single-node activateValidator endpoint): the deposit row below is
+        // already activated at epoch 0, so the HTTP query sees it directly.
         String pubkeyHex = Utils.HEX.encode(validatorKey.getPubKey());
-        HashMap<String, Object> activateReq = new HashMap<>();
-        activateReq.put("pubkey", pubkeyHex);
-        activateReq.put("epoch", 0L);
-        byte[] actResp = OkHttp3Util.postString(contextRoot + ReqCmd.activateValidator.name(),
-                Json.jsonmapper().writeValueAsString(activateReq));
-        log.info("activateValidator response: {}", new String(actResp));
 
         // Query validators via HTTP API. getValidators wraps the JSON payload in
         // GetStringResponse.text, so unwrap it when the top-level "validators"
