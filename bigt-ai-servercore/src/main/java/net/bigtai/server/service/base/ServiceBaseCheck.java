@@ -3117,6 +3117,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 		}
 
+		// Critical 1: a confirmed initial issuance cannot be replayed in a later
+		// block. An index-0 issuance has no UTXO conflict point, so without this
+		// the same signed issuance was valid in any block and minted again.
+		if (initIssue && currentToken.getToken().getTokenindex() == 0) {
+			BlockWrap confirmedIssuer = store
+					.getTokenIssuingConfirmedBlock(currentToken.getToken().getTokenid(), 0L);
+			if (duplicateInitialIssuance(
+					confirmedIssuer == null ? null : confirmedIssuer.getBlockHash(), block.getHash())) {
+				if (throwExceptions)
+					throw new InvalidTransactionDataException(
+							"Initial token issuance is already confirmed in " + confirmedIssuer.getBlockHash());
+				return SolidityState.getFailState();
+			}
+		}
+
 		// Must define enough permissioned addresses
 		if (currentToken.getToken().getSignnumber() > currentToken.getMultiSignAddresses().size()) {
 			if (throwExceptions)
@@ -3945,6 +3960,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 
 		return SolidityState.getSuccessState();
+	}
+
+	/**
+	 * Critical 1 (2026-12-19 review): an initial issuance is unique per
+	 * {@code (tokenid, index 0)}. The previous token is a chain fact, so a later
+	 * block that copies a CONFIRMED issuance is a duplicate even though an
+	 * index-0 issuance has no UTXO conflict point. Re-validating the issuing
+	 * block itself stays idempotent.
+	 */
+	static boolean duplicateInitialIssuance(Sha256Hash confirmedIssuer, Sha256Hash candidate) {
+		return confirmedIssuer != null && candidate != null && !confirmedIssuer.equals(candidate);
 	}
 
 	public void checkTokenUnique(Block block, BlockStoreInterface store)
