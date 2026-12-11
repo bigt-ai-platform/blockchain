@@ -4289,17 +4289,22 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		return currentEpoch < restakeEpoch ? genesisAmount : null;
 	}
 
-	/** Chain epoch of a block from its reward chainlength; -1 when unknown. */
+	/**
+	 * Chain epoch at which a STAKE block was confirmed, from the confirmation
+	 * ledger; -1 when the ledger does not place it. A STAKE block is not a
+	 * beacon, so its own bytes carry no reward chainlength — parsing them as a
+	 * reward record is wrong (it can yield garbage) and a seed replacement is
+	 * recorded with activation 0. The confirmation position is the chain fact.
+	 */
 	private long chainEpochOfBlock(Sha256Hash blockHash) throws BlockStoreException {
 		if (blockHash == null) {
 			return -1L;
 		}
-		Block block = get(blockHash);
-		if (block == null) {
+		long chainlength = net.bigtai.server.service.StakeService
+				.stakeConfirmingChainlength(blockHash, this);
+		if (chainlength < 0) {
 			return -1L;
 		}
-		net.bigtai.core.RewardInfo reward = rewardInfoOf(block);
-		long chainlength = reward != null ? reward.getChainlength() : anchorChainlength(block);
 		long slots = params.getSlotsPerEpoch();
 		return slots > 0 ? chainlength / slots : chainlength;
 	}
