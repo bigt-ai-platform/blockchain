@@ -221,3 +221,18 @@ plus the genesis cut, per `AGENTS.md`:
   fail-closed.
 - **Final mesh gate**: needs a fresh image on the accumulated tree (the last
   image is `layer0-server:review-2026-12-18`).
+
+### Mesh evidence — 2026-12-19
+
+Image built from `4857520b5` (before the record-only commit):
+
+- `helper/fulltest/run-tests.sh` on `layer0-server:review-2026-12-19a`: all five
+  nodes ready (:8081–:8085), `All tests passed.`
+- `helper/fulltest/fault-drill-5.sh` on the same image: pre-outage
+  `cl=130 finalizedEpoch=1 finalized=cc74b018eb3d0f71…`; with 2 of 5 validators
+  stopped the live nodes kept advancing (cl 136 -> 137) and no rival finality
+  appeared; after restart finality resumed (`epoch 1 -> 5`) and all five agreed
+  on `90afa4de9869eba1…`. `5-node fault drill passed`.
+
+This covers R4's [mesh] requirement and the accumulated local fixes since
+`334576e3e`.
