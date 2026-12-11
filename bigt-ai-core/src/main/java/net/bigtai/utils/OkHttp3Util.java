@@ -322,7 +322,11 @@ public class OkHttp3Util {
                         }
                     }).connectTimeout(connectTimeoutSec, TimeUnit.SECONDS).writeTimeout(timeout, unit)
                     .addInterceptor(new BasicAuthInterceptor(pubkey, signHex, contentHex))
-                    .readTimeout(timeout, unit).build();
+                    .readTimeout(timeout, unit)
+                    // R4 (2026-12-17 review): bound the WHOLE call, not just
+                    // each read. A peer that trickles a response body under the
+                    // read timeout could otherwise hold the sync worker forever.
+                    .callTimeout(timeout, unit).build();
             return client;
         } catch (Exception e) {
             throw new RuntimeException(e);
