@@ -2520,8 +2520,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			if (head == null) {
 				return;
 			}
-			long totalValidators = forkChoiceDenominator(store, head.getHash(), head.getHash());
-			if (totalValidators <= 0) {
+			long headValidators = forkChoiceDenominator(store, head.getHash(), head.getHash());
+			if (headValidators <= 0) {
 				return;
 			}
 			Sha256Hash ghostHead = null;
@@ -2646,19 +2646,18 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// safe: pass N may adopt the GHOST head while order elects the
 				// current tip, then pass N+1 adopts by order — a permanent
 				// oscillation. GHOST only breaks ties when order is inconclusive.
+				// R3 (2026-12-17 review): the denominator must be the set eligible
+				// at the FORK POINT of the two branches, not at this node's own
+				// tip. Two nodes with different local tips otherwise count
+				// different validator sets and can decide opposite directions.
+				long totalValidators = forkChoiceDenominator(store, head.getHash(), candidate);
+				if (totalValidators <= 0) {
+					continue;
+				}
 				boolean adoptedViaShouldAdoptBranch = ghost.decideAdoptBranch(
 						store, head.getHash(), candidate, totalValidators)
 						== net.bigtai.server.service.GhostService.AdoptDecision.ADOPT;
 				boolean adopt = adoptedViaShouldAdoptBranch;
-				if (!adopt && candidate.equals(ghostHead)) {
-					// GHOST names the candidate but order/tallies did not elect
-					// it. Adopt only when the reverse decision DEFINITIVELY keeps
-					// the candidate: if the reverse check is unknown (incomplete
-					// ancestry or a read failure), adopt nothing this pass.
-					net.bigtai.server.service.GhostService.AdoptDecision reverse =
-							ghost.decideAdoptBranch(store, candidate, head.getHash(), totalValidators);
-					adopt = reverse == net.bigtai.server.service.GhostService.AdoptDecision.KEEP;
-				}
 				if (!adopt) {
 					continue;
 				}
