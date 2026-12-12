@@ -386,3 +386,22 @@ All three passed `mvn -B verify`, package and the layer guard.
 - Medium list: anchor-record key (store constraint change), `saveAnchor`
   first-writer-wins, `processReceivedAnchor` tx0, `L0AnchorHandler.confirm`
   swallow, fork-choice properties into `NetworkParameters`.
+
+### Seventh status update — 2026-12-19 (medium bridge items)
+
+- `dd3b84a54` — anchor confirmation surfaces a non-store failure as retryable
+  instead of confirming without recording the anchor or settling the peg-out;
+  the received-anchor path uses the canonical decoder only, matching `checkFull`.
+
+Remaining are the two design items and the operator inputs:
+
+- **Item 8** (deep-anchor fold): seed `derive` with the applied state at a
+  finalized checkpoint. Multi-file state-model change; throwing without it
+  stalls confirmation and raising the cap is explicitly rejected.
+- **M anchor-record key / `saveAnchor` first-writer-wins**: changes the `anchor`
+  unique key from `(chainid, l1height)` to the containing block hash — a store
+  constraint migration plus a two-store test.
+- **Fork-choice properties into `NetworkParameters`** (`pos.forkOrderLengthLead`,
+  attestation lookback): a consensus-constant move with wide call-site impact.
+- **V1 production signer keys/quorum** and the production **vault
+  script/minimum**.
