@@ -17,6 +17,7 @@ public class PaymentL1Params extends MainNetParams {
         // 2026-12-20 review item 12: consensus clock/election values are CHAIN
         // facts; the node-local properties may only confirm them.
         setSlotIntervalMs(12_000L);
+        setForkOrderLengthLead(128L);
         setSingleProposer(false);
     }
 

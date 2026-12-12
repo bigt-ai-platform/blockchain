@@ -71,6 +71,9 @@ public class Layer0Params extends MainNetParams {
         // 2026-12-20 review item 12: consensus clock values are CHAIN facts.
         setSlotIntervalMs(12_000L);
         setSingleProposer(false);
+        // 2026-12-20 review item 11: fork-choice material lead, fixed by the
+        // chain (no node-local JVM property).
+        setForkOrderLengthLead(128L);
         setAnchorChainPubKeys(ANCHOR_CHAIN_PUBKEYS);
         setAnchorChainSignersRequired(ANCHOR_SIGNERS_REQUIRED);
         setBridgeVaultScripts(BRIDGE_VAULT_SCRIPTS);

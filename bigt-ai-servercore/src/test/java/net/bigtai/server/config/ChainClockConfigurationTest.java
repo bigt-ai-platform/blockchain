@@ -56,6 +56,22 @@ class ChainClockConfigurationTest {
     }
 
     @Test
+    void theForkOrderLeadIsFixedByTheProductionParams() {
+        String previous = System.getProperty("pos.forkOrderLengthLead");
+        System.setProperty("pos.forkOrderLengthLead", "999");
+        try {
+            assertEquals(128L, new Layer0Params().getForkOrderLengthLead(),
+                    "the node-local property must not change a consensus lead");
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pos.forkOrderLengthLead");
+            } else {
+                System.setProperty("pos.forkOrderLengthLead", previous);
+            }
+        }
+    }
+
+    @Test
     void theGenericTestParamsStillTakeTheLaunchValues() {
         TestParams params = (TestParams) ChainClockConfiguration.apply(
                 new TestParams(), true, 4_000L, false);

@@ -226,7 +226,7 @@ public abstract class NetworkParameters {
 	 * chain parameter now; the property remains only as the default so existing
 	 * test/deployment configuration keeps working.
 	 */
-	protected long forkOrderLengthLead = Long.getLong("pos.forkOrderLengthLead", 128L);
+	protected long forkOrderLengthLead = 128L;
 
 	public long getForkOrderLengthLead() {
 		return forkOrderLengthLead;
