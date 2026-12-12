@@ -289,6 +289,7 @@ public class SlashingService {
                 }
             }
             history.add(att);
+            trimTarget(history, att.getTargetEpoch(), att.getTargetCheckpoint());
             while (history.size() > MAX_VOTE_HISTORY) {
                 pruned.add(history.remove(0));
             }
@@ -312,8 +313,63 @@ public class SlashingService {
      * afterwards cannot erase the evidence.
      */
     private boolean sameVote(AttestationData a, AttestationData b) {
-        return a.getTargetEpoch() == b.getTargetEpoch()
+        // 2026-12-21 review item 7: the identity must keep slot and head.
+        // Collapsing a target to one entry dropped a later same-slot vote and
+        // with it the double-vote evidence (and dropped a later source epoch
+        // needed for surround evidence). Fillers are bounded per target instead
+        // (see trimTarget), not by losing evidence. The source epoch is excluded
+        // so source-epoch filler votes collapse.
+        return a.getSlot() == b.getSlot()
+                && java.util.Objects.equals(a.getBeaconBlockHash(), b.getBeaconBlockHash())
+                && a.getTargetEpoch() == b.getTargetEpoch()
                 && java.util.Objects.equals(a.getTargetCheckpoint(), b.getTargetCheckpoint());
+    }
+
+    /** Per-(target, checkpoint) retained entries; fillers cannot evict evidence. */
+    private static final int MAX_PER_TARGET = 8;
+
+    /**
+     * Keep the first and last vote, plus the min/max source epochs, for one
+     * (target epoch, target checkpoint). Everything else is filler: it can be
+     * re-offered, but it cannot push the evidence out of the bounded history.
+     */
+    private void trimTarget(List<AttestationData> history, long targetEpoch, Sha256Hash targetCheckpoint) {
+        List<AttestationData> group = new ArrayList<>();
+        for (AttestationData v : history) {
+            if (v.getTargetEpoch() == targetEpoch
+                    && java.util.Objects.equals(v.getTargetCheckpoint(), targetCheckpoint)) {
+                group.add(v);
+            }
+        }
+        if (group.size() <= MAX_PER_TARGET) {
+            return;
+        }
+        AttestationData first = group.get(0);
+        AttestationData last = group.get(group.size() - 1);
+        AttestationData minSource = first;
+        AttestationData maxSource = first;
+        for (AttestationData v : group) {
+            if (v.getSourceEpoch() < minSource.getSourceEpoch()) {
+                minSource = v;
+            }
+            if (v.getSourceEpoch() > maxSource.getSourceEpoch()) {
+                maxSource = v;
+            }
+        }
+        java.util.Set<AttestationData> keep = java.util.Collections.newSetFromMap(
+                new java.util.IdentityHashMap<>());
+        keep.add(first);
+        keep.add(last);
+        keep.add(minSource);
+        keep.add(maxSource);
+        for (java.util.Iterator<AttestationData> it = history.iterator(); it.hasNext();) {
+            AttestationData v = it.next();
+            if (v.getTargetEpoch() == targetEpoch
+                    && java.util.Objects.equals(v.getTargetCheckpoint(), targetCheckpoint)
+                    && !keep.contains(v)) {
+                it.remove();
+            }
+        }
     }
 
     /**
