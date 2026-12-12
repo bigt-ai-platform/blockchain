@@ -952,6 +952,12 @@ public class StakeService {
             return;
         }
         try {
+            // 2026-12-20 review item 6: a confirmation-derived fact (anchored at
+            // the confirming beacon) must not be overwritten by a later local
+            // apply of the base activation.
+            if (store.getPosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString()) != null) {
+                return;
+            }
             StakeRecord row = store.getStakeDeposit(pubkey);
             if (row == null || row.getActivatedEpoch() < 0) {
                 return;
@@ -1012,8 +1018,7 @@ public class StakeService {
             // a fold-only node that never applied the transition locally. Derive
             // it from the confirming beacon's folded chain, not from a base
             // delay (which would bypass the per-epoch churn queue).
-            if (confirmingBeacon != null
-                    && store.getPosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString()) == null) {
+            if (confirmingBeacon != null) {
                 try {
                     // Item 8 (2026-12-19 review): do NOT require a walk to
                     // genesis. Only transitions in this deposit's apply epoch
