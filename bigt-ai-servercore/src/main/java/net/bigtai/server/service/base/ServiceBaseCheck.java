@@ -4076,8 +4076,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (store == null || pubkey == null || targetEpoch < 0) {
 			return false;
 		}
+		// 2026-12-21 review item 6: judge the OFFENCE position, not the end of
+		// the epoch. An EXIT confirmed inside the offence epoch but after the
+		// offence used to remove the offender and make the slash inapplicable
+		// (exit first, never be slashed). The stake must still be bonded there;
+		// an exit before the epoch boundary still excludes it.
+		long slots = store.getParams() != null ? store.getParams().getSlotsPerEpoch() : 0L;
+		long offencePositionBound = slots > 0 ? Math.max(0L, targetEpoch * slots - 1L) : -1L;
 		for (net.bigtai.core.StakeRecord record
-				: store.getActiveStakeDepositsOnAncestry(targetEpoch, anchor)) {
+				: store.getActiveStakeDepositsOnAncestryAtPosition(targetEpoch, anchor,
+						offencePositionBound)) {
 			if (record != null && record.getPubkey() != null
 					&& java.util.Arrays.equals(record.getPubkey(), pubkey)) {
 				return true;

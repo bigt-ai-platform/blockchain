@@ -35,7 +35,7 @@ class SlashingApplicabilityTest {
         StakeRecord record = new StakeRecord(validator.getPubKey(), java.math.BigInteger.TEN,
                 validator.getPubKeyHash());
         record.setActivatedEpoch(0L);
-        when(store.getActiveStakeDepositsOnAncestry(anyLong(), any()))
+        when(store.getActiveStakeDepositsOnAncestryAtPosition(anyLong(), any(), anyLong()))
                 .thenReturn(List.of(record));
         assertTrue(ServiceBaseCheck.slashAppliesToActiveValidator(store, anchor,
                 validator.getPubKey(), 4L));
@@ -49,7 +49,7 @@ class SlashingApplicabilityTest {
                 validator.getPubKeyHash());
         record.setActivatedEpoch(0L);
         record.setSlashed(true);
-        when(store.getActiveStakeDepositsOnAncestry(anyLong(), any()))
+        when(store.getActiveStakeDepositsOnAncestryAtPosition(anyLong(), any(), anyLong()))
                 .thenReturn(List.of(record));
         assertTrue(ServiceBaseCheck.slashAppliesToActiveValidator(store, anchor,
                 validator.getPubKey(), 4L),
@@ -65,7 +65,7 @@ class SlashingApplicabilityTest {
         record.setActivatedEpoch(0L);
         record.setExiting(true);
         record.setWithdrawableEpoch(100L);
-        when(store.getActiveStakeDepositsOnAncestry(anyLong(), any()))
+        when(store.getActiveStakeDepositsOnAncestryAtPosition(anyLong(), any(), anyLong()))
                 .thenReturn(List.of(record));
         assertTrue(ServiceBaseCheck.slashAppliesToActiveValidator(store, anchor,
                 validator.getPubKey(), 4L),
@@ -80,7 +80,7 @@ class SlashingApplicabilityTest {
         StakeRecord record = new StakeRecord(stranger.getPubKey(), java.math.BigInteger.TEN,
                 stranger.getPubKeyHash());
         record.setActivatedEpoch(0L);
-        when(store.getActiveStakeDepositsOnAncestry(anyLong(), any()))
+        when(store.getActiveStakeDepositsOnAncestryAtPosition(anyLong(), any(), anyLong()))
                 .thenReturn(List.of(record));
         assertFalse(ServiceBaseCheck.slashAppliesToActiveValidator(store, anchor,
                 validator.getPubKey(), 4L));
@@ -90,7 +90,7 @@ class SlashingApplicabilityTest {
     void anEmptyActiveSetDoesNotApply() throws Exception {
         PQKey validator = PQKey.createNew();
         BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.getActiveStakeDepositsOnAncestry(anyLong(), any()))
+        when(store.getActiveStakeDepositsOnAncestryAtPosition(anyLong(), any(), anyLong()))
                 .thenReturn(List.of());
         assertFalse(ServiceBaseCheck.slashAppliesToActiveValidator(store, anchor,
                 validator.getPubKey(), 4L));

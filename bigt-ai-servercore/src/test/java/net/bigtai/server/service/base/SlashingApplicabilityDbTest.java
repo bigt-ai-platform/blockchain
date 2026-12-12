@@ -19,6 +19,7 @@ import net.bigtai.core.StakeRecord;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.service.StakeService;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 
 /**
@@ -93,6 +94,34 @@ public class SlashingApplicabilityDbTest {
 
         assertTrue(ServiceBaseCheck.slashAppliesToActiveValidator(store, genesis.getHash(), pubkey, 5L),
                 "exit-first must not make the validator un-slashable for an earlier offence");
+    }
+
+    /**
+     * 2026-12-21 review item 6: an EXIT confirmed inside the offence epoch but
+     * after the offence used to remove the validator from the active set, so
+     * "exit first, never be slashed" worked. Applicability is judged at the
+     * offence position, before that exit.
+     */
+    @Test
+    public void anExitInsideTheOffenceEpochDoesNotEraseIt() throws Exception {
+        long slots = params.getSlotsPerEpoch();
+        long offenceEpoch = 5L;
+        Block anchor = beacon(genesis, (offenceEpoch + 1) * slots);
+        store.put(anchor);
+        StakeService.recordExitConfirmedAt(pubkey, offenceEpoch * slots + 10L, anchor.getHash(), store);
+
+        assertTrue(ServiceBaseCheck.slashAppliesToActiveValidator(store, anchor.getHash(), pubkey, offenceEpoch),
+                "an exit later in the same epoch must not make the offence un-slashable");
+    }
+
+    private Block beacon(Block parent, long chainlength) {
+        Block block = Block.setBlock7(params, parent.getHash(), parent.getHash(),
+                net.bigtai.core.BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        net.bigtai.core.Transaction tx = new net.bigtai.core.Transaction(params);
+        tx.setData(new net.bigtai.core.RewardInfo(parent.getHash(),
+                new java.util.HashSet<>(), chainlength).toByteArray());
+        block.addTransaction(tx);
+        return block;
     }
 
     @Test

@@ -3810,6 +3810,12 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	@Override
 	public List<StakeRecord> getActiveStakeDepositsOnAncestry(long currentEpoch, Sha256Hash anchorHash)
 			throws BlockStoreException {
+		return getActiveStakeDepositsOnAncestryAtPosition(currentEpoch, anchorHash, -1L);
+	}
+
+	@Override
+	public List<StakeRecord> getActiveStakeDepositsOnAncestryAtPosition(long currentEpoch, Sha256Hash anchorHash,
+			long positionBoundOverride) throws BlockStoreException {
 		if (anchorHash == null) {
 			return new ArrayList<>();
 		}
@@ -3890,8 +3896,9 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		// exit or slash applied LATER removes the validator from every earlier
 		// epoch too, the recomputed finality at those epochs drops below 2/3,
 		// and the bootstrap window reopens on a chain that already finalized.
-		long positionBound = BlockStoreInterface.activeSetPositionBound(anchorChainlength, currentEpoch,
-				params.getSlotsPerEpoch());
+		long positionBound = positionBoundOverride >= 0 ? positionBoundOverride
+				: BlockStoreInterface.activeSetPositionBound(anchorChainlength, currentEpoch,
+						params.getSlotsPerEpoch());
 		for (StakeRecord r : candidates) {
 			if (r.getPubkey() == null) {
 				continue;

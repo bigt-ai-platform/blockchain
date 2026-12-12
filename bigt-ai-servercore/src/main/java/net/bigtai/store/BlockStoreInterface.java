@@ -1032,6 +1032,17 @@ public interface BlockStoreInterface {
 			throws BlockStoreException;
 
 	/**
+	 * 2026-12-21 review item 6: the active set with an explicit position bound.
+	 * Slashing applicability judges the OFFENCE position, so an EXIT confirmed
+	 * later inside the same epoch must not remove the offender. A negative
+	 * override keeps the default epoch-boundary bound.
+	 */
+	default List<StakeRecord> getActiveStakeDepositsOnAncestryAtPosition(long currentEpoch,
+			Sha256Hash anchorHash, long positionBoundOverride) throws BlockStoreException {
+		return getActiveStakeDepositsOnAncestry(currentEpoch, anchorHash);
+	}
+
+	/**
 	 * C-7: the reward position at which epoch {@code currentEpoch}'s active set
 	 * is evaluated. An exit/slash applied after this boundary must not remove
 	 * the validator from the epoch.
