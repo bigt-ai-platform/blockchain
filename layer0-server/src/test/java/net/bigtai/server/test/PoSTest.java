@@ -2024,31 +2024,43 @@ public class PoSTest extends AbstractIntegrationTest {
         // Boundary beacon carrying on-chain attestations from the two
         // ONLINE validators for the target epoch (chain-read voter set).
         // Descends from V so the confirmed tip is deterministic.
-        Block b = Block.createBlock(networkParameters, v, v);
+        // 2026-12-21 item 8: the leak counts a vote online only when it targets
+        // the CANONICAL boundary for the epoch. Build that boundary (chainlength
+        // epoch*slots) on the ancestry and target it.
+        Block boundary = Block.createBlock(networkParameters, v, v);
+        boundary.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction brtx = new Transaction(networkParameters);
+        RewardInfo bri = new RewardInfo();
+        bri.setChainlength(epoch * slotsPerEpoch);
+        bri.setPrevRewardHash(v.getHash());
+        bri.setBlocks(new java.util.HashSet<>());
+        brtx.setData(bri.toByteArray());
+        boundary.addTransaction(brtx);
+        store.put(boundary);
+        store.insertReward(boundary.getHash(), v.getHash(), epoch * slotsPerEpoch);
+        store.updateRewardConfirmed(boundary.getHash(), true);
+
+        Block b = Block.createBlock(networkParameters, boundary, boundary);
         b.setBlockType(BlockType.BLOCKTYPE_BEACON);
-        // The leak's finality is derived from this beacon's reward ancestry, so
-        // it must sit ABOVE the epoch boundary it confirms (chainlength
-        // epoch*slots). A synthetic chainlength of 3 cannot anchor epoch
-        // `epoch` and the leak is (correctly) deferred.
         long boundaryChainlength = (epoch + 1) * slotsPerEpoch;
         Transaction rtx = new Transaction(networkParameters);
         RewardInfo ri = new RewardInfo();
         ri.setChainlength(boundaryChainlength);
-        ri.setPrevRewardHash(v.getHash());
+        ri.setPrevRewardHash(boundary.getHash());
         ri.setBlocks(new java.util.HashSet<>());
         rtx.setData(ri.toByteArray());
         b.addTransaction(rtx);
         AttestationData att1 = signedVoteFor(v1, slot, base.getEpoch(), epoch,
-                base.getBlockHash(), Sha256Hash.of(("leakB-" + epoch).getBytes()));
+                base.getBlockHash(), boundary.getHash());
         AttestationData att2 = signedVoteFor(v2, slot, base.getEpoch(), epoch,
-                base.getBlockHash(), Sha256Hash.of(("leakB-" + epoch).getBytes()));
-        net.bigtai.core.SlotData sd = new net.bigtai.core.SlotData(slot, epoch, 0, v.getHash());
+                base.getBlockHash(), boundary.getHash());
+        net.bigtai.core.SlotData sd = new net.bigtai.core.SlotData(slot, epoch, 0, boundary.getHash());
         sd.setAttestations(List.of(att1, att2));
         sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(att1, att2)));
         Transaction slotTx = slotDataTx(sd);
         b.addTransaction(slotTx);
         store.put(b);
-        store.insertReward(b.getHash(), v.getHash(), boundaryChainlength);
+        store.insertReward(b.getHash(), boundary.getHash(), boundaryChainlength);
         store.updateRewardConfirmed(b.getHash(), true);
 
         assertEquals(2, CasperService.votersForEpoch(epoch, store, networkParameters.getSlotsPerEpoch()).size(),
