@@ -484,8 +484,21 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			case blocksFromChainLength: {
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
-				GetBlockListResponse response = this.blockService.blocksFromChainLength(
-						Long.valueOf((String) request.get("start")), Long.valueOf((String) request.get("end")), store);
+				GetBlockListResponse response;
+				if (request.get("afterHeight") != null) {
+					response = this.blockService.blocksFromChainLength(
+							Long.valueOf((String) request.get("start")),
+							Long.valueOf((String) request.get("end")),
+							Long.valueOf((String) request.get("afterHeight")),
+							(String) request.get("afterHash"),
+							request.get("limit") == null ? null
+									: Integer.valueOf((String) request.get("limit")),
+							store);
+				} else {
+					response = this.blockService.blocksFromChainLength(
+							Long.valueOf((String) request.get("start")),
+							Long.valueOf((String) request.get("end")), store);
+				}
 
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}

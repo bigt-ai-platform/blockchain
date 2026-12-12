@@ -400,6 +400,19 @@ public abstract class ServiceBase {
 		return GetBlockListResponse.create(store.blocksFromChainLength(start, end));
 	}
 
+	/**
+	 * 2026-12-20 review item 17: paged form for a window denser than the server
+	 * page cap. {@code afterHeight < 0} starts at the beginning.
+	 */
+	public GetBlockListResponse blocksFromChainLength(Long start, Long end, Long afterHeight, String afterHash,
+			Integer limit, BlockStoreInterface store) throws BlockStoreException {
+
+		return GetBlockListResponse.create(store.blocksFromChainLength(start, end,
+				afterHeight == null ? -1L : afterHeight,
+				afterHash == null || afterHash.isEmpty() ? null : net.bigtai.core.Utils.HEX.decode(afterHash),
+				limit == null || limit <= 0 ? 2000 : limit));
+	}
+
 	public long getRewardMaxHeight() {
 		return Long.MAX_VALUE;
 	}

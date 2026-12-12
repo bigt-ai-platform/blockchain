@@ -528,6 +528,79 @@ public class SyncBlockService {
 		return sortedBlocks;
 	}
 
+	/** Item 17: one cursor page; {@code afterHeight < 0} starts at the beginning. */
+	List<Block> fetchChainRangePage(long start, long end, String peer, long afterHeight, String afterHash,
+			int limit) throws IOException, ProtocolException {
+		HashMap<String, String> requestParam = new HashMap<>();
+		requestParam.put("start", Long.toString(start));
+		requestParam.put("end", Long.toString(end));
+		requestParam.put("afterHeight", Long.toString(afterHeight));
+		if (afterHash != null) {
+			requestParam.put("afterHash", afterHash);
+		}
+		requestParam.put("limit", Integer.toString(limit));
+		byte[] response = OkHttp3Util.postString(peer.trim() + "/" + ReqCmd.blocksFromChainLength,
+				Json.jsonmapper().writeValueAsString(requestParam));
+		GetBlockListResponse blockbytelist = Json.jsonmapper().readValue(response, GetBlockListResponse.class);
+		List<Block> sorted = new ArrayList<>();
+		for (byte[] data : blockbytelist.getBlockbytelist()) {
+			sorted.add(networkParameters.getDefaultSerializer().makeBlock(data));
+		}
+		Collections.sort(sorted, new SortbyBlock());
+		return sorted;
+	}
+
+	/**
+	 * Item 17: read a chainlength window that is denser than one server page by
+	 * paging on the composite {@code (height, hash)} cursor. A height alone is
+	 * ambiguous because sibling blocks share it.
+	 */
+	List<Block> fetchChainRangePaged(long start, long end, String peer)
+			throws IOException, ProtocolException {
+		List<Block> all = new ArrayList<>();
+		long afterHeight = -1L;
+		String afterHash = null;
+		java.util.Set<String> seen = new java.util.HashSet<>();
+		while (true) {
+			List<Block> chunk = fetchChainRangePage(start, end, peer, afterHeight, afterHash,
+					syncPageLimit());
+			if (chunk.isEmpty()) {
+				break;
+			}
+			boolean advanced = false;
+			for (Block block : chunk) {
+				// A peer that repeats the same cursor cannot make progress.
+				if (seen.add(block.getHash().toString())) {
+					all.add(block);
+				}
+			}
+			Block lastBlock = null;
+			for (Block block : chunk) {
+				if (lastBlock == null || block.getHeight() > lastBlock.getHeight()
+						|| (block.getHeight() == lastBlock.getHeight()
+								&& block.getHash().toString().compareTo(lastBlock.getHash().toString()) > 0)) {
+					lastBlock = block;
+				}
+			}
+			if (lastBlock != null) {
+				advanced = lastBlock.getHeight() > afterHeight
+						|| (lastBlock.getHeight() == afterHeight && afterHash != null
+								&& lastBlock.getHash().toString().compareTo(afterHash) > 0)
+						|| afterHash == null;
+				afterHeight = lastBlock.getHeight();
+				afterHash = lastBlock.getHash().toString();
+			}
+			if (!advanced) {
+				break;
+			}
+			if (chunk.size() < syncPageLimit()) {
+				break;
+			}
+		}
+		Collections.sort(all, new SortbyBlock());
+		return all;
+	}
+
 	private void prewarmRange(List<Block> sortedBlocks) {
 
 		// PARALLEL CRYPTO PREWARM: the serial addFromSync loop below pays the
@@ -1358,6 +1431,13 @@ public class SyncBlockService {
 	/*
 	 * switch chain select * from txreward where confirmed=1 chainlength with my
 	 */
+	/** Item 17: the server page cap for one cursor request. */
+	static final int SYNC_PAGE_LIMIT = Integer.getInteger("sync.pageLimit", 2000);
+
+	int syncPageLimit() {
+		return SYNC_PAGE_LIMIT;
+	}
+
 	public static class MaxConfirmedReward {
 		String server;
 		TXReward aTXReward;
@@ -2031,16 +2111,25 @@ public class SyncBlockService {
 					page = next.join();
 				} catch (java.util.concurrent.CompletionException e) {
 					Throwable cause = e.getCause() != null ? e.getCause() : e;
-					// Item 16: the window is denser than the server's page cap.
-					// Halving the step keeps progress instead of failing forever.
-					if (isDensePageFailure(cause) && step > 1) {
-						step = halveSyncStep(step);
-						log.warn("sync page {}..{} from {} is too dense; retrying with step {}",
-								i, i + step - 1, server, step);
-						next = fetchAndPrewarmAsync(i, step, server);
-						continue;
+					if (isDensePageFailure(cause)) {
+						if (step > 1) {
+							// The window is denser than the server's page cap.
+							// Halving the step keeps progress.
+							step = halveSyncStep(step);
+							log.warn("sync page {}..{} from {} is too dense; retrying with step {}",
+									i, i + step - 1, server, step);
+							next = fetchAndPrewarmAsync(i, step, server);
+							continue;
+						}
+						// 2026-12-20 review item 17: a single chainlength window
+						// cannot be shrunk any further. Page by (height, hash)
+						// cursor instead of failing forever on that chainlength.
+						log.warn("sync page {}..{} from {} exceeds the server page cap; paging by height",
+								i, i, server);
+						page = fetchChainRangePaged(i, i, server);
+					} else {
+						throw cause instanceof Exception ? (Exception) cause : e;
 					}
-					throw cause instanceof Exception ? (Exception) cause : e;
 				}
 				next = i + step <= last ? fetchAndPrewarmAsync(i + step, step, server) : null;
 				try {

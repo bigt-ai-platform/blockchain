@@ -1020,6 +1020,46 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	/** CX-4 (2026-12-17 review): hard cap on one range-sync response. */
 	public static final long MAX_CHAINLENGTH_RANGE = 2000L;
 
+	/** 2026-12-20 item 17: paged form of the height-window query. */
+	private static final String SELECT_BLOCKS_CHAINLENGTH_PAGED_SQL = "SELECT block, height FROM blocks WHERE "
+			+ "(height > ? OR (height = ? AND hash > ?)) "
+			+ "AND height >= (SELECT min(height) FROM blocks WHERE chainlength >= ? AND chainlength <= ?)"
+			+ " AND height <= (SELECT max(height) FROM blocks WHERE chainlength >= ? AND chainlength <= ?)"
+			+ " ORDER BY height ASC, hash ASC LIMIT ?";
+
+	@Override
+	public List<byte[]> blocksFromChainLength(long start, long end, long afterHeight, byte[] afterHash,
+			int limit) throws BlockStoreException {
+		if (start < 0 || end < start) {
+			throw new BlockStoreException(new IllegalArgumentException(
+					"invalid chainlength range " + start + ".." + end));
+		}
+		if (limit <= 0) {
+			throw new BlockStoreException(new IllegalArgumentException("invalid page limit " + limit));
+		}
+		List<byte[]> re = new ArrayList<>();
+		try (PreparedStatement s = getConnection().prepareStatement(SELECT_BLOCKS_CHAINLENGTH_PAGED_SQL)) {
+			s.setLong(1, afterHeight);
+			s.setLong(2, afterHeight);
+			s.setBytes(3, afterHash == null ? new byte[0] : afterHash);
+			s.setLong(4, start);
+			s.setLong(5, end);
+			s.setLong(6, start);
+			s.setLong(7, end);
+			s.setInt(8, limit);
+			ResultSet results = s.executeQuery();
+			while (results.next()) {
+				byte[] raw = results.getBytes("block");
+				if (!isPrunedBytes(raw)) {
+					re.add(raw);
+				}
+			}
+			return re;
+		} catch (SQLException ex) {
+			throw new BlockStoreException(ex);
+		}
+	}
+
 	@Override
 	public List<byte[]> blocksFromChainLength(long start, long end) throws BlockStoreException {
 		// CX-4: a public endpoint must not dump an arbitrary range. Reject a

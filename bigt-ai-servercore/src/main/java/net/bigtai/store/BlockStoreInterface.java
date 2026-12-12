@@ -524,6 +524,22 @@ public interface BlockStoreInterface {
 
 	List<byte[]> blocksFromChainLength(long start, long end) throws BlockStoreException;
 
+	/**
+	 * 2026-12-20 review item 17: cursor page inside a chainlength window.
+	 *
+	 * <p>The height window of one chainlength can hold more blocks than the
+	 * server's page cap (cheap blocks at a single height band). The unpaged call
+	 * throws, and halving the sync step cannot shrink a one-chainlength window,
+	 * so a chainlength with more than {@code MAX_CHAINLENGTH_RANGE} rows was
+	 * unsyncable forever. Page by height instead: return at most {@code limit}
+	 * blocks after the composite cursor {@code (afterHeight, afterHash)} (a
+	 * height alone is ambiguous: siblings share it).
+	 */
+	default List<byte[]> blocksFromChainLength(long start, long end, long afterHeight, byte[] afterHash,
+			int limit) throws BlockStoreException {
+		return blocksFromChainLength(start, end);
+	}
+
 	List<byte[]> blocksFromNonChainHeigth(long heigth) throws BlockStoreException;
 
 	/** Paged bulk repair sweep: non-beacon blocks in [minHeight, maxHeight], at most {@code limit} rows. */
