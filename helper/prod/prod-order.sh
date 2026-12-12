@@ -197,7 +197,7 @@
 #     the kafka consumerIdSuffix per node; default derives the first DNS label
 #     of each ORDER_ADVERTISED entry, e.g. ordereu1 from ordereu1.bigtangle.org),
 #   READINESS_TIMEOUT_MINUTES (default 3 — -Dbigtangle.readinessTimeoutMinutes),
-#   ORDER_FEE_DEFAULT (default 1000000 = 1 BIG at 6 decimals — the JVM
+#   ORDER_FEE_DEFAULT (default 1000 — the chain-parameter fee the code uses; the JVM
 #     -Dbigtangle.fee.default for every ORDER node; all nodes MUST use the
 #     same value or their fee validation diverges),
 #   NOTIFY_ENABLED (default false — run the payment notifier inside the ORDER
@@ -327,7 +327,7 @@ READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # Coin.FEE_DEFAULT is a static final read at JVM startup, so this must be a
 # -D flag and identical on every ORDER node. Override only for a deliberate
 # chain-wide fee change (all nodes together).
-ORDER_FEE_DEFAULT="${ORDER_FEE_DEFAULT:-1000000}"
+ORDER_FEE_DEFAULT="${ORDER_FEE_DEFAULT:-1000}"
 # wait_api readiness poll budget (iterations × 3 s). Kafka Streams rebalance
 # after a node restart can exceed the old hard-coded 120 s, which aborted the
 # health gate on a node that was actually serving (DB already OK). 200 × 3 s.

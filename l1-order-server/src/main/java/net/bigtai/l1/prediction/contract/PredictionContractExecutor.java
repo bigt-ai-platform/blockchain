@@ -626,8 +626,7 @@ public class PredictionContractExecutor implements ContractExecutor {
             boolean bigCollateral = NetworkParameters.BIGT_AI_TOKENID_STRING.equals(cfg.collateralTokenid);
             if (bigCollateral) {
                 BigInteger declared = declaredBigCollateral(e.declaredOfferTokenid, e.declaredCollateral);
-                if (bigCollateralUnderfunded(declared, collateral,
-                        store.getParams().getDefaultFee())) {
+                if (bigCollateralUnderfunded(declared, collateral, chainFee(store))) {
                     // The verified burn cannot fund both the declared
                     // collateral and the attached fee. Crediting the whole
                     // burn as collateral would refund/credit the fee; accept
@@ -665,6 +664,13 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     /** True when {@code netBurn} cannot cover {@code declared} BIG collateral plus FEE_DEFAULT. */
+    /** The chain fee; a manual/test store without params keeps the historical default. */
+    private static long chainFee(BlockStoreInterface store) {
+        return store != null && store.getParams() != null
+                ? store.getParams().getDefaultFee()
+                : net.bigtai.core.Coin.FEE_DEFAULT.getValue().longValue();
+    }
+
     static boolean bigCollateralUnderfunded(BigInteger declared, BigInteger netBurn, long fee) {
         return declared.signum() > 0
                 && netBurn.compareTo(declared.add(java.math.BigInteger.valueOf(fee))) < 0;
@@ -706,7 +712,7 @@ public class PredictionContractExecutor implements ContractExecutor {
                 }
             }
         }
-        return bigCollateralUnderfunded(declared, net, store.getParams().getDefaultFee());
+        return bigCollateralUnderfunded(declared, net, chainFee(store));
     }
 
     /**
