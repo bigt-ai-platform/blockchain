@@ -85,6 +85,12 @@ public class SlotService {
         return SINGLE_PROPOSER;
     }
 
+    private static volatile long SINGLE_PROPOSER_ROTATION_SLOTS = 0L;
+
+    static void setSingleProposerRotationSlots(long slots) {
+        SINGLE_PROPOSER_ROTATION_SLOTS = Math.max(0L, slots);
+    }
+
     public static void setSingleProposer(boolean v) {
         SINGLE_PROPOSER = v;
     }
@@ -201,6 +207,7 @@ public class SlotService {
         long chainSkew = networkParameters.getBeaconClockSkewMs();
         // pos.maxClockSkewMs is node-local duty/gossip timing; the CONSENSUS
         // skew is the parameter and is not required to equal it.
+        SINGLE_PROPOSER_ROTATION_SLOTS = networkParameters.getSingleProposerRotationSlots();
         CONFIGURED_SLOT_INTERVAL_MS = chainInterval;
         CONFIGURED_MAX_CLOCK_SKEW_MS = chainSkew;
     }
@@ -1146,7 +1153,16 @@ public class SlotService {
         // snapshot validator proposes EVERY slot; the rest attest only. Keeps a
         // one-proposer deployment from leaving half the slots empty (and removes
         // the transient cross-node selection disagreement that forks the slot).
-        if (SINGLE_PROPOSER) return 0;
+        if (SINGLE_PROPOSER) {
+            // 2026-12-21 review item 16: a deterministic rotation keeps a
+            // one-proposer chain alive when its validator is offline, without
+            // deriving the sole slot from key order (a staker could grind a
+            // lower key). 0 keeps the legacy behaviour.
+            if (SINGLE_PROPOSER_ROTATION_SLOTS <= 0) {
+                return 0;
+            }
+            return (int) Math.floorMod(slot / SINGLE_PROPOSER_ROTATION_SLOTS, validators.size());
+        }
 
         BigInteger totalStake = BigInteger.ZERO;
         for (StakeRecord v : validators) {

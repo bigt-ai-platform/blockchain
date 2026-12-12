@@ -22,6 +22,8 @@ public class SocialL1Params extends MainNetParams {
         // L1-SOCIAL is fee-free. 2026-12-20 review item 13: this is a CHAIN
         // parameter, not the node-local bigtangle.fee.default property.
         setDefaultFee(0L);
+        // 2026-12-21 review item 16: rotate the sole proposer every 8 slots.
+        setSingleProposerRotationSlots(8L);
     }
 
     @Override

@@ -523,6 +523,23 @@ public abstract class NetworkParameters {
 		this.singleProposer = singleProposer;
 	}
 
+	/**
+	 * 2026-12-21 review item 16: in single-proposer mode, rotate the proposer
+	 * every this many slots so one offline validator cannot halt the chain.
+	 * 0 keeps the legacy "always index 0" behaviour. A deterministically
+	 * slot-derived rotation is identical on every node and does not let a staker
+	 * grind a lower key into the sole slot.
+	 */
+	private long singleProposerRotationSlots = 0L;
+
+	public long getSingleProposerRotationSlots() {
+		return singleProposerRotationSlots;
+	}
+
+	public void setSingleProposerRotationSlots(long slots) {
+		this.singleProposerRotationSlots = Math.max(0L, slots);
+	}
+
 	/** The epoch containing {@code slot} (slot-derived). */
 	public long getEpochForSlot(long slot) {
 		return slot / slotsPerEpoch;
