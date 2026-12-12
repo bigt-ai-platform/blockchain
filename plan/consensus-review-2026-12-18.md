@@ -275,3 +275,37 @@ Still open (each its own rule change with a new genesis):
 - **High 9/10** leak rate and participation; **Medium** token rules and the
   fork-choice properties moved into `NetworkParameters`.
 - **V1 production keys** and the final mesh on the completed cut.
+
+### Third status update — 2026-12-19 (Phase A complete)
+
+Landed and gated since the second update:
+
+- `431965040` Phase A #7 — reconcile evicts chain caches before propagating a
+  lost lease, repairs stale/demoted checkpoints after an adoption, and a
+  reissue store failure is retryable.
+- `1c3244ed4` Phase A #6 — the duty guard fails closed on an unreadable or
+  unwritable duty state; the single-node `activateValidator` endpoint is removed
+  from L0 and L1-SOCIAL (activation is chain-derived), and `StakeIT` activates
+  its deposit row directly.
+- `72cb132b4` F6 correction — the seed re-stake epoch comes from the STAKE's
+  confirmation position, not from parsing a non-beacon block as a reward record.
+- `0fa9d8058` token rules — `signnumber >= 1`; empty name and amount mismatch are
+  `FailState` in both modes.
+- `4288d8d39` item 14 — only a sole-transaction, input-less/output-less anchor
+  block is fee-exempt; the vault-spend branch is unchanged.
+
+Phase A of `plan/consensus-review-2026-12-19.md` is therefore complete
+(items 4, 5, 16, 6, 7 and the two #6 fixes).
+
+### Item 3 (reopened S1) — exact remaining gap
+
+`PosTransitionService.churnUsedByOthers` counts APPLIED transitions from the
+node-local `x_` markers, while `AncestryFold` replay counts confirmed
+transitions from the chain (`AncestryChurnReplay`). Making the confirmation
+writer derive the same activation as apply therefore needs one canonical churn
+accounting shared by both — a stake-derivation change, not a local fix. It is
+grouped with items 8, 11, 12 and 13.
+
+Remaining: items 2/15 (vault script genesis parameter — operator input),
+items 3/8/11/12/13, High 9/10, V1 production keys, and the final mesh on the
+completed cut.
