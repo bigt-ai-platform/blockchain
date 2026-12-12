@@ -1096,6 +1096,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * beacon cannot claim epoch start and mint rewards. Reward minting is only
 	 * permitted here.
 	 */
+	/** 2026-12-21 item 3: a witness field is present. */
+	static boolean nonEmpty(byte[] value) {
+		return value != null && value.length > 0;
+	}
+
 	private boolean isBeaconAtEpochStart(Block block) {
 		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON || block.getTransactions() == null
 				|| block.getTransactions().isEmpty()) {
@@ -2456,6 +2461,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (throwExceptions)
 				throw new IncorrectTransactionCountException();
 			return SolidityState.getFailState();
+		}
+
+		// 2026-12-21 review item 3 (decision 5a): a beacon has no use for the
+		// transaction witness fields, and the block merkle root commits them. A
+		// third party could otherwise mutate a confirmed beacon's dataSignature,
+		// change its block hash while the proposer commitment stayed valid, and
+		// publish a higher-hash same-slot variant. Reject them outright.
+		for (Transaction beaconTx : transactions) {
+			if (beaconTx != null && (nonEmpty(beaconTx.getDataSignature())
+					|| nonEmpty(beaconTx.getPqSignatureBundle()))) {
+				if (throwExceptions)
+					throw new InvalidTransactionDataException(
+							"beacon transactions must not carry witness signatures");
+				return SolidityState.getFailState();
+			}
 		}
 
 		// No output creation in the RewardInfo transaction itself

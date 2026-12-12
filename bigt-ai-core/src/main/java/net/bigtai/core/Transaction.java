@@ -579,6 +579,10 @@ public class Transaction extends ChildMessage {
 	protected void unCache() {
 		super.unCache();
 		hash = null;
+		// 2026-12-21 review item 18: a setter that invalidates the tx also
+		// invalidates the witness identity; leaving it cached serialized a stale
+		// merkle root.
+		witnessHash = null;
 	}
 
 	protected static int calcLength(byte[] buf, int offset) {
