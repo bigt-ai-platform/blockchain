@@ -358,3 +358,31 @@ Both passed the full gate (`mvn -B verify`, package, layer guard).
 - Medium items: anchor-record key (store constraint change), `saveAnchor`
   first-writer-wins, `processReceivedAnchor` tx0, `L0AnchorHandler.confirm`
   swallow, fork-choice params in `NetworkParameters`.
+
+### Sixth status update — 2026-12-19 (items 3/9/10 landed)
+
+- `4e3d7e4f7` **item 9** — the per-epoch leak delta is scaled by
+  `slotsPerEpoch/32` in the apply path and the branch replay, so an 8-slot chain
+  drains the same total over the same wall time. `InactivityLeakMathTest` pins
+  the quarter-delta and the eight-short-vs-two-canonical equivalence.
+- `10002f282` **item 10** — the leak's online set counts any authentic vote
+  whose SLOT is inside the epoch window, so an honest validator at the window
+  edge is not leaked. Equivocators stay excluded (`LeakVoterWindowTest`).
+- `609a9f7cc` **item 3** — at confirmation, a churn-DEFERRED STAKE records no
+  activation fact; a normal deposit keeps its base activation (including the
+  intended delay). Apply writes the deferred fact when the queue reaches it.
+
+All three passed `mvn -B verify`, package and the layer guard.
+
+### Remaining
+
+- **Item 8** (deep-anchor fold): the fold must merge the applied state at a
+  finalized checkpoint so a >4096-beacon ancestry is derivable incrementally.
+  That is a change to the fold's state model (`derive` currently assumes a
+  complete walk to genesis), not a cap adjustment; throwing without it would
+  stall confirmation.
+- **V1 production signer keys/quorum** and the production **vault
+  script/minimum** (test values are in place).
+- Medium list: anchor-record key (store constraint change), `saveAnchor`
+  first-writer-wins, `processReceivedAnchor` tx0, `L0AnchorHandler.confirm`
+  swallow, fork-choice properties into `NetworkParameters`.
