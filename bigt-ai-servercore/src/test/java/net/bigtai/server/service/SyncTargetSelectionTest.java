@@ -34,6 +34,26 @@ class SyncTargetSelectionTest {
         assertEquals(-1L, SyncBlockService.supportedChainLength(List.of(20L)));
     }
 
+    @Test
+    void twoEqualLowAdvertsDoNotExcludeHonestPeersOneBlockAhead() {
+        // 2026-12-20 item 16: the value is an UPPER bound. A low quorum must not
+        // cap the target below an honest peer that is one block ahead.
+        assertEquals(-1L, SyncBlockService.supportedChainLength(List.of(18L, 18L, 19L)));
+        assertEquals(-1L, SyncBlockService.supportedChainLength(List.of(20L, 20L, 21L)));
+    }
+
+    @Test
+    void aClearlyInflatedTopValueIsStillExcluded() {
+        assertEquals(20L, SyncBlockService.supportedChainLength(List.of(20L, 20L, 200L)));
+    }
+
+    @Test
+    void requesterHostsAreNormalisedForDeduplication() {
+        assertEquals("node.example", SyncBlockService.requesterHost("http://node.example:8082/"));
+        assertEquals("10.0.0.1", SyncBlockService.requesterHost("https://10.0.0.1:8082"));
+        assertEquals("http://bad url", SyncBlockService.requesterHost("http://bad url"));
+    }
+
     private TXReward reward(long length) {
         TXReward reward = new TXReward();
         reward.setChainLength(length);

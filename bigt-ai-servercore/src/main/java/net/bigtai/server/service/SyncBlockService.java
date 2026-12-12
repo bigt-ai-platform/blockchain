@@ -507,7 +507,7 @@ public class SyncBlockService {
 		return block != null && requested != null && requested.contains(block.getHash());
 	}
 
-	private List<Block> fetchChainRange(long chainlengthstart, long chainlengthend, String s)
+	List<Block> fetchChainRange(long chainlengthstart, long chainlengthend, String s)
 			throws IOException, ProtocolException {
 
 		HashMap<String, String> requestParam = new HashMap<String, String>();
@@ -1390,29 +1390,38 @@ public class SyncBlockService {
 		// length supported by a quorum, not whichever peer advertises the most.
 		List<Object[]> admissible = new ArrayList<>();
 		List<Long> advertised = new ArrayList<>();
+		// 2026-12-20 review item 16: never let this node's own URL or the same
+		// peer listed twice cast a second vote for a sync target.
+		java.util.Set<String> seenHosts = new java.util.HashSet<>();
 		for (String s : re) {
 			try {
 				if (s != null && !"".equals(s)) {
-					GetTXRewardResponse aTXRewardResponse = getMaxConfirmedRewardResponse(s.trim());
-					if (aTXRewardResponse == null || aTXRewardResponse.getTxReward() == null) {
+					String requester = s.trim();
+					if (isSelfRequester(requester) || !seenHosts.add(requesterHost(requester))) {
 						continue;
 					}
-					if (!peerServesFrom(s.trim(), my.getChainLength())) {
-						log.debug("skip sync from {}: pruned below chainlength {}", s,
+					GetTXRewardResponse aTXRewardResponse = getMaxConfirmedRewardResponse(requester);
+					if (aTXRewardResponse == null || aTXRewardResponse.getTxReward() == null
+							|| aTXRewardResponse.getTxReward().getBlockHash() == null) {
+						// A claimed head with no hash cannot be followed or verified.
+						continue;
+					}
+					if (!peerServesFrom(requester, my.getChainLength())) {
+						log.debug("skip sync from {}: pruned below chainlength {}", requester,
 								aTXRewardResponse.getPrunedChainLength());
 						skippedPruned++;
 						continue;
 					}
-					if (!remoteOnOurChain(s.trim())) {
+					if (!remoteOnOurChain(requester)) {
 						// Different chain (own genesis): never reward-sync it.
 						// Non-chain blocks (cross-layer transfers) still arrive
 						// via syncNonChained, and the bridge reads L0 over HTTP.
 						continue;
 					}
-					if (finalityConflicts(s.trim(), aTXRewardResponse, store)) {
+					if (finalityConflicts(requester, aTXRewardResponse, store)) {
 						continue;
 					}
-					admissible.add(new Object[] { s.trim(), aTXRewardResponse });
+					admissible.add(new Object[] { requester, aTXRewardResponse });
 					advertised.add(aTXRewardResponse.getTxReward().getChainLength());
 				}
 			} catch (Exception e) {
@@ -2109,7 +2118,7 @@ public class SyncBlockService {
 	 * failed attempt so a peer that returns nothing (or a pruned peer) cannot
 	 * wedge the range. Only when every requester fails is the error surfaced.
 	 */
-	private List<Block> fetchChainRangeWithFallback(long start, long end, String preferred)
+	List<Block> fetchChainRangeWithFallback(long start, long end, String preferred)
 			throws IOException, ProtocolException {
 		List<String> candidates = new ArrayList<>();
 		if (preferred != null && !preferred.trim().isEmpty()) {
@@ -2131,6 +2140,7 @@ public class SyncBlockService {
 		}
 		IOException lastIo = null;
 		ProtocolException lastProtocol = null;
+		RuntimeException lastRuntime = null;
 		long now = System.currentTimeMillis();
 		for (String candidate : candidates) {
 			if (syncPeerFailures.shouldSkip(candidate, now)) {
@@ -2163,6 +2173,20 @@ public class SyncBlockService {
 			} catch (ProtocolException e) {
 				syncPeerFailures.recordFailure(candidate, now);
 				lastProtocol = e;
+			} catch (RuntimeException e) {
+				// 2026-12-20 review item 14: OkHttp3Util turns a non-2xx response
+				// and a server ERROR ENVELOPE into a RuntimeException. Catching
+				// only IOException/ProtocolException let one peer's error reply
+				// abort the whole fallback and skip quarantine, so range sync
+				// stalled on the preferred peer. A dense-page error is DIFFERENT:
+				// it is a real server condition and the caller must see it to
+				// halve the step (that path used to work only because of this
+				// bug). Record the peer and try the next one otherwise.
+				if (isDensePageFailure(e)) {
+					throw e;
+				}
+				syncPeerFailures.recordFailure(candidate, now);
+				lastRuntime = e;
 			}
 		}
 		if (lastIo != null) {
@@ -2170,6 +2194,9 @@ public class SyncBlockService {
 		}
 		if (lastProtocol != null) {
 			throw lastProtocol;
+		}
+		if (lastRuntime != null) {
+			throw lastRuntime;
 		}
 		throw new IOException("no sync peer served range " + start + ".." + end);
 	}
@@ -2256,18 +2283,24 @@ public class SyncBlockService {
 	}
 
 	/**
-	 * R4: the length the node should treat as the sync target, resisting one
+	 * R4: the length the node should treat as the sync UPPER BOUND, resisting one
 	 * inflated advertisement.
 	 *
+	 * <p>2026-12-20 review item 16: the caller only uses this to EXCLUDE peers
+	 * above the value. Returning a low quorum therefore excluded honest peers
+	 * one or two blocks ahead — two colluding low adverts beat the honest
+	 * majority. Never exclude downward on a low advert:
 	 * <ul>
-	 * <li>A length advertised by at least two peers (quorum) is the target.</li>
-	 * <li>If no length has quorum but the largest advertisement is an outlier
-	 * (more than twice the median), the lower median is used so a single
-	 * twenty-million claim cannot set the target.</li>
-	 * <li>Otherwise -1: peers merely one or two blocks apart is normal, and the
-	 * caller keeps its existing selection (no filtering) rather than stalling
-	 * at the median.</li>
+	 * <li>No quorum: return the median only when the maximum is a clear outlier
+	 * (more than twice the median), otherwise -1 (no filtering).</li>
+	 * <li>Quorum equals the maximum: return it (everyone agrees).</li>
+	 * <li>Quorum below the maximum: return the quorum ONLY when the maximum is a
+	 * clear outlier above it; otherwise -1, so a peer one/two blocks ahead is
+	 * followed by the normal fork-choice selection.</li>
 	 * </ul>
+	 * A claimed head is additionally required to carry a hash before it is
+	 * admissible, and the caller excludes this node's own URL and dedups by
+	 * host.
 	 */
 	static long supportedChainLength(List<Long> advertised) {
 		if (advertised == null || advertised.size() < 2) {
@@ -2282,20 +2315,44 @@ public class SyncBlockService {
 		if (counts.isEmpty()) {
 			return -1L;
 		}
+		java.util.List<Long> sorted = new ArrayList<>(advertised);
+		sorted.sort(Long::compareTo);
+		long median = sorted.get((sorted.size() - 1) / 2);
+		long max = sorted.get(sorted.size() - 1);
 		long quorum = -1L;
 		for (java.util.Map.Entry<Long, Integer> entry : counts.entrySet()) {
 			if (entry.getValue() >= 2 && entry.getKey() > quorum) {
 				quorum = entry.getKey();
 			}
 		}
-		if (quorum >= 0) {
+		if (quorum < 0) {
+			return max > median * 2 ? median : -1L;
+		}
+		if (quorum >= max) {
 			return quorum;
 		}
-		java.util.List<Long> sorted = new ArrayList<>(advertised);
-		sorted.sort(Long::compareTo);
-		long median = sorted.get((sorted.size() - 1) / 2);
-		long max = sorted.get(sorted.size() - 1);
-		return max > median * 2 ? median : -1L;
+		// The quorum is below the maximum. Only an obviously inflated top value
+		// may be excluded; a small spread stays unfiltered so honest peers ahead
+		// are not excluded downward.
+		return max > quorum * 2 ? quorum : -1L;
+	}
+
+	/**
+	 * Host part of a requester URL, used to dedup the same peer listed under
+	 * several spellings. Falls back to the trimmed URL when it cannot be parsed.
+	 */
+	static String requesterHost(String url) {
+		if (url == null) {
+			return "";
+		}
+		String trimmed = url.trim();
+		try {
+			java.net.URI uri = java.net.URI.create(trimmed);
+			String host = uri.getHost();
+			return host == null || host.isEmpty() ? trimmed : host.toLowerCase(java.util.Locale.ROOT);
+		} catch (Exception e) {
+			return trimmed;
+		}
 	}
 
 	/**
