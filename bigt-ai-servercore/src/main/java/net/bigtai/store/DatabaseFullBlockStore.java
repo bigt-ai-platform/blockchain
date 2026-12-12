@@ -4316,8 +4316,12 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		if (blockHash == null) {
 			return -1L;
 		}
+		// 2026-12-20 review item 7: normal confirmation writes the
+		// branch-keyed <stake>:<beacon> row; the legacy single-key reader always
+		// returned -1, so F6 never fired. Read the earliest branch-keyed
+		// position (with the legacy fallback).
 		long chainlength = net.bigtai.server.service.StakeService
-				.stakeConfirmingChainlength(blockHash, this);
+				.earliestStakeConfirmationPosition(blockHash, this);
 		if (chainlength < 0) {
 			return -1L;
 		}
@@ -4447,7 +4451,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			return false;
 		}
 		long confirmedAt = net.bigtai.server.service.StakeService
-				.stakeConfirmingChainlength(stakeBlockHash, this);
+				.earliestStakeConfirmationPosition(stakeBlockHash, this);
 		return confirmedAt >= 0 && confirmedAt <= anchorChainlength;
 	}
 
