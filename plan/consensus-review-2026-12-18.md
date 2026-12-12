@@ -405,3 +405,18 @@ Remaining are the two design items and the operator inputs:
   attestation lookback): a consensus-constant move with wide call-site impact.
 - **V1 production signer keys/quorum** and the production **vault
   script/minimum**.
+
+### Eighth status update — 2026-12-19 (anchor confirm key)
+
+- `8fca0d60e` — anchor confirm/unconfirm is keyed by the CONTAINING block hash
+  (`updateAnchorConfirmedByBlockHash`) instead of `(chainId, l1Height)`, so a
+  copied anchor can no longer flip the original record's confirmation.
+  Remaining for the full item: the `anchor` table still enforces one row per
+  `(chainid, l1height)` (`upsertAnchor`'s `ON CONFLICT`), so two anchors at the
+  same height cannot coexist; that is a constraint migration plus a change to
+  the height lookup's row choice.
+
+Everything else from both review records is implemented and gated; the residual
+list is: item 8 (checkpoint-based fold), the anchor-table constraint migration,
+fork-choice properties into `NetworkParameters`, and the two operator inputs
+(V1 signer keys, production vault script/minimum).
