@@ -4243,6 +4243,29 @@ public class CasperService {
      * accepts votes the fold then drops (finality weight is lost and nodes can
      * disagree). An unknown position is not a valid vote position.
      */
+    /**
+     * 2026-12-21 review item 9: a vote that commits to the next epoch's RANDAO
+     * secret must be embedded BEFORE the boundary it commits to. Otherwise the
+     * proposer of the boundary's parent can back-date a vote after other reveals
+     * are public and grind the seed.
+     */
+    public static boolean commitmentEmbeddingAllowed(long embeddingChainlength, long targetEpoch,
+            boolean hasCommitment, long slotsPerEpoch) {
+        if (!hasCommitment) {
+            return true; // the reveal is bound by its own target vote
+        }
+        if (targetEpoch < 0 || slotsPerEpoch <= 0) {
+            return false;
+        }
+        long boundary;
+        try {
+            boundary = Math.multiplyExact(Math.addExact(targetEpoch, 1L), slotsPerEpoch);
+        } catch (ArithmeticException overflow) {
+            return false;
+        }
+        return embeddingChainlength < 0 || embeddingChainlength < boundary;
+    }
+
     public static boolean voteEmbeddingWithinInclusionWindow(long embeddingChainlength,
             long targetEpoch, long slotsPerEpoch) {
         if (embeddingChainlength < 0 || targetEpoch < 0 || slotsPerEpoch <= 0) {

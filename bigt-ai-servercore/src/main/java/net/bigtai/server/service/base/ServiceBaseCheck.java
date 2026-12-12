@@ -1714,6 +1714,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					// unreadable; the normal path above is authoritative.
 					return false;
 				}
+				// 2026-12-21 review item 9: a commitment for the next epoch must
+				// be on-chain before that boundary, never embedded later with a
+				// secret chosen after other reveals.
+				if (embeddingChainlength >= 0 && !net.bigtai.server.service.CasperService
+						.commitmentEmbeddingAllowed(embeddingChainlength, a.getTargetEpoch(),
+								a.getRandaoCommitment() != null && a.getRandaoCommitment().length > 0,
+								slotsPerEpoch)) {
+					return false;
+				}
 				// The vote's epoch must be its own slot's epoch, exactly as the
 				// observe path requires. A signed payload cannot claim epoch 1
 				// while carrying a slot from epoch 100.
