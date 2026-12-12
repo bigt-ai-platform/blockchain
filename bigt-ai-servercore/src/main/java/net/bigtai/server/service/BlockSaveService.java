@@ -259,7 +259,10 @@ public class BlockSaveService {
 		// conservation and the anchor), so they are saved fail-closed — a block
 		// that fails validation is rejected, never force-marked solid.
 		if (block.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE) {
-			blockgraph.addNonChain(block, false, store, true, true);
+			// Item 15 (2026-12-19 review): batch=false so the strict per-tx
+			// pass runs. The exemption it depends on is now the genesis-fixed
+			// vault script (item 2), not this node's vault table.
+			blockgraph.addNonChain(block, false, store, true, false);
 		} else {
 			// VAL-N14 (2026-12-13 review): this is the client-submitted token
 			// creation path. Batch mode skipped the UTXO, value-conservation and

@@ -171,6 +171,13 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
      * beneficiary + chain id in PegInInfo) and runs it through
      * {@link BridgeService#processPegIn}. Returns the created (unspent) vault.
      */
+    /** Publish the vault output script as the chain's configured bridge vault. */
+    private void configureVaultScript(Address vault) {
+        String scriptHex = Utils.HEX.encode(
+                net.bigtai.script.ScriptBuilder.createOutputScript(vault).getProgram());
+        networkParameters.setBridgeVaultScripts(java.util.Map.of(L1_CHAIN_ID, scriptHex));
+    }
+
     private VaultRecord createRealVault(PQKey userKey, String beneficiary, long amount) throws Exception {
         Address vault = Address.fromHash160(networkParameters, Utils.sha256hash160(vaultKey.getPubKey()));
         return createRealVault(userKey, beneficiary, amount, vault);
@@ -182,6 +189,11 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
      */
     private VaultRecord createRealVault(PQKey userKey, String beneficiary, long amount, Address vault)
             throws Exception {
+        // Item 2 (2026-12-19 review): the vault exemption is now the
+        // genesis-fixed script, not the node-local vault table, and the
+        // CROSSTANGLE block is saved through the strict per-tx pass (item 15).
+        // Configure the script this peg-in actually pays.
+        configureVaultScript(vault);
         List<Block> added = new ArrayList<>();
         payBigTo(userKey, BigInteger.valueOf(amount + 100000), added);
 
@@ -223,6 +235,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
      */
     private VaultRecord pegInUtxo(PQKey userKey, UTXO source, String beneficiary) throws Exception {
         Address vault = Address.fromHash160(networkParameters, Utils.sha256hash160(vaultKey.getPubKey()));
+        configureVaultScript(vault);
         Transaction tx = new Transaction(networkParameters);
         tx.setVersion(net.bigtai.crypto.pq.PQConstants.TX_PQ_VERSION);
         tx.setToAddressInSubtangle(Address.fromBase58(networkParameters, beneficiary).getHash160());

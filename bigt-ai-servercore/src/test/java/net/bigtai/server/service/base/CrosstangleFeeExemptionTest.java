@@ -1,5 +1,6 @@
 package net.bigtai.server.service.base;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -7,80 +8,107 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.Map;
+
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.Coin;
+import net.bigtai.core.ECKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
+import net.bigtai.core.UTXO;
+import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
-import net.bigtai.script.Script;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
- * V3 (2026-12-17 review): only a verified-anchor CROSSTANGLE or a bridge
- * peg-out that spends a vault output is fee-exempt. An ordinary CROSSTANGLE
- * must pay the normal fee.
+ * Item 2 (2026-12-19 review): the vault exemption is a pure function of the
+ * block and the UTXOs it references, using the GENESIS-FIXED vault script.
+ * The node-local {@code vault} table must not decide the verdict: it only ever
+ * exists on the node that served the peg-in.
  */
 class CrosstangleFeeExemptionTest {
 
-    @Test
-    void aPlainCrosstangleSpendIsNotAFeeExemptVaultSpend() throws Exception {
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.isVaultOutput(any(), anyLong())).thenReturn(false);
-        assertFalse(ServiceBaseCheck.isVaultSpend(crosstangleSpend(), store),
-                "a non-vault CROSSTANGLE must pay the fee");
-    }
+    private static final String VAULT_SCRIPT = "51";
 
     @Test
-    void aBridgeVaultSpendIsFeeExempt() throws Exception {
+    void aPlainCrosstangleSpendIsNotFeeExempt() throws Exception {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.isVaultOutput(any(), anyLong())).thenReturn(true);
-        assertTrue(ServiceBaseCheck.isVaultSpend(crosstangleSpend(), store),
-                "a peg-out spending a vault output is a protocol message");
+        assertFalse(ServiceBaseCheck.isVaultSpend(spend(), params(Map.of()), store),
+                "with no configured vault script nothing is exempt, whatever the vault table says");
     }
 
     @Test
-    void aSoleAnchorMessageIsFeeExempt() {
-        TestParams params = new TestParams();
-        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
-                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
-        block.addTransaction(new Transaction(params));
-        assertTrue(ServiceBaseCheck.isSoleAnchorMessage(block));
+    void aReleaseSpendingAVaultOutputIsFeeExempt() throws Exception {
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        UTXO vault = new UTXO();
+        vault.setScriptHex(VAULT_SCRIPT);
+        when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(vault);
+        assertTrue(ServiceBaseCheck.isVaultSpend(spend(), params(Map.of("L1", VAULT_SCRIPT)), store));
     }
 
     @Test
-    void anAnchorPlusAValueTransactionIsNotFeeExempt() {
-        TestParams params = new TestParams();
-        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
-                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
-        block.addTransaction(new Transaction(params));
-        Transaction value = new Transaction(params);
-        value.addOutput(net.bigtai.core.Coin.COIN,
-                net.bigtai.core.ECKey.fromPrivate(java.math.BigInteger.valueOf(7)));
-        block.addTransaction(value);
-        assertFalse(ServiceBaseCheck.isSoleAnchorMessage(block));
+    void theVaultTableDoesNotDecideTheVerdict() throws Exception {
+        UTXO vault = new UTXO();
+        vault.setScriptHex(VAULT_SCRIPT);
+        BlockStoreInterface withRow = mock(BlockStoreInterface.class);
+        when(withRow.isVaultOutput(any(), anyLong())).thenReturn(true);
+        when(withRow.getTransactionOutput(any(), any(), anyLong())).thenReturn(vault);
+        BlockStoreInterface withoutRow = mock(BlockStoreInterface.class);
+        when(withoutRow.isVaultOutput(any(), anyLong())).thenReturn(false);
+        when(withoutRow.getTransactionOutput(any(), any(), anyLong())).thenReturn(vault);
+
+        NetworkParameters params = params(Map.of("L1", VAULT_SCRIPT));
+        assertEquals(ServiceBaseCheck.isVaultSpend(spend(), params, withRow),
+                ServiceBaseCheck.isVaultSpend(spend(), params, withoutRow),
+                "two stores must agree: the verdict is the block + referenced script, not the vault table");
     }
 
     @Test
-    void anAnchorCarrierWithAnOutputIsNotFeeExempt() {
-        TestParams params = new TestParams();
-        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+    void aPegInPayingTheVaultScriptIsFeeExempt() throws Exception {
+        TestParams params = params(Map.of("L1", VAULT_SCRIPT));
+        Block pegIn = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
         Transaction tx = new Transaction(params);
-        tx.addOutput(net.bigtai.core.Coin.COIN,
-                net.bigtai.core.ECKey.fromPrivate(java.math.BigInteger.valueOf(8)));
-        block.addTransaction(tx);
-        assertFalse(ServiceBaseCheck.isSoleAnchorMessage(block));
+        tx.addInput(Sha256Hash.of("user-block".getBytes()), Sha256Hash.of("user-tx".getBytes()), 0,
+                new net.bigtai.script.Script(new byte[] { 0x51 }));
+        tx.addOutput(new net.bigtai.core.TransactionOutput(params, tx, Coin.COIN,
+                net.bigtai.core.Utils.HEX.decode(VAULT_SCRIPT)));
+        pegIn.addTransaction(tx);
+        assertTrue(ServiceBaseCheck.isVaultSpend(pegIn, params, mock(BlockStoreInterface.class)));
     }
 
-    private static Block crosstangleSpend() {
+    @Test
+    void aPegInBelowTheMinimumIsNotExempt() throws Exception {
+        TestParams params = params(Map.of("L1", VAULT_SCRIPT));
+        params.setBridgeVaultMinAmount(Long.MAX_VALUE);
+        Block pegIn = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+        Transaction tx = new Transaction(params);
+        tx.addInput(Sha256Hash.of("user-block".getBytes()), Sha256Hash.of("user-tx".getBytes()), 0,
+                new net.bigtai.script.Script(new byte[] { 0x51 }));
+        tx.addOutput(new net.bigtai.core.TransactionOutput(params, tx, Coin.COIN,
+                net.bigtai.core.Utils.HEX.decode(VAULT_SCRIPT)));
+        pegIn.addTransaction(tx);
+        assertFalse(ServiceBaseCheck.isVaultSpend(pegIn, params, mock(BlockStoreInterface.class)));
+    }
+
+    private static TestParams params(Map<String, String> vaultScripts) {
+        TestParams params = new TestParams();
+        params.setBridgeVaultScripts(vaultScripts);
+        return params;
+    }
+
+    private static Block spend() {
         TestParams params = new TestParams();
         Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
         Transaction tx = new Transaction(params);
         tx.addInput(Sha256Hash.of("vault-block".getBytes()), Sha256Hash.of("vault-tx".getBytes()), 0,
-                new Script(new byte[] { 0x51 }));
+                new net.bigtai.script.Script(new byte[] { 0x51 }));
         block.addTransaction(tx);
         return block;
     }

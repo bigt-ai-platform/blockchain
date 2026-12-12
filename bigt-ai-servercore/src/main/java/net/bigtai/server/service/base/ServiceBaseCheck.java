@@ -522,7 +522,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// with an anchor plus any value transaction used the anchor as a
 				// blanket fee waiver.
 				crosstangleFeeExempt = (countLayerAnchors(block) == 1 && isSoleAnchorMessage(block))
-						|| isVaultSpend(block, store);
+						|| isVaultSpend(block, networkParameters, store);
 			}
 			if (block.getBlockType().equals(BlockType.BLOCKTYPE_BEACON)
 					|| block.getBlockType().equals(BlockType.BLOCKTYPE_SLASHING)
@@ -4152,20 +4152,63 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * bridge peg-in vault output. Only such a peg-out is fee-exempt without an
 	 * anchor; an ordinary CROSSTANGLE must pay the normal fee.
 	 */
-	static boolean isVaultSpend(Block block, BlockStoreInterface store) throws BlockStoreException {
-		if (block == null || store == null || block.getTransactions() == null) {
+	/**
+	 * Item 2 (2026-12-19 review): a vault spend is a PURE function of the block
+	 * and the UTXOs it references, using the genesis-fixed vault scripts. The
+	 * old check asked this node's {@code vault} table, which only the node that
+	 * served the peg-in ever wrote, so peers rejected every peg-in and the
+	 * bridge node kept them.
+	 *
+	 * <p>Peg-in shape: one transaction, one input, one output paying a vault
+	 * script with at least the configured minimum. Release shape: every
+	 * non-coinbase input spends an output that carries a vault script.</p>
+	 */
+	static boolean isVaultSpend(Block block, NetworkParameters params, BlockStoreInterface store)
+			throws BlockStoreException {
+		if (block == null || params == null || store == null || block.getTransactions() == null) {
 			return false;
 		}
+		java.util.Set<String> vaultScripts = new java.util.HashSet<>();
+		for (String script : params.getBridgeVaultScripts().values()) {
+			if (script != null && !script.trim().isEmpty()) {
+				vaultScripts.add(script.trim().toLowerCase(java.util.Locale.ROOT));
+			}
+		}
+		if (vaultScripts.isEmpty()) {
+			return false; // fail closed: no configured vault, no exemption
+		}
+		java.util.List<Transaction> txs = block.getTransactions();
+
+		// Peg-in: the protocol message pays the vault script 1-in/1-out.
+		if (txs.size() == 1) {
+			Transaction tx = txs.get(0);
+			if (!tx.isCoinBase() && tx.getInputs().size() == 1 && tx.getOutputs().size() == 1) {
+				TransactionOutput out = tx.getOutputs().get(0);
+				if (out.getValue() != null
+						&& out.getValue().getValue().compareTo(
+								java.math.BigInteger.valueOf(params.getBridgeVaultMinAmount())) >= 0
+						&& vaultScripts.contains(
+								Utils.HEX.encode(out.getScriptBytes()).toLowerCase(java.util.Locale.ROOT))) {
+					return true;
+				}
+			}
+		}
+
+		// Release: every spent output carries a vault script.
 		boolean sawInput = false;
-		for (Transaction tx : block.getTransactions()) {
+		for (Transaction tx : txs) {
 			if (tx.isCoinBase()) {
 				continue;
 			}
 			for (TransactionInput in : tx.getInputs()) {
 				sawInput = true;
-				if (in.getOutpoint() == null
-						|| !store.isVaultOutput(in.getOutpoint().getBlockHash(),
-								in.getOutpoint().getIndex())) {
+				if (in.getOutpoint() == null) {
+					return false;
+				}
+				UTXO prev = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
+						in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+				if (prev == null || prev.getScriptHex() == null
+						|| !vaultScripts.contains(prev.getScriptHex().toLowerCase(java.util.Locale.ROOT))) {
 					return false;
 				}
 			}

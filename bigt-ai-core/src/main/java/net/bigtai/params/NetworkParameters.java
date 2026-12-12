@@ -269,6 +269,72 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * Bridge vault scripts per L1 chain id, FIXED AT GENESIS (2026-12-19
+	 * review, item 2). A CROSSTANGLE block is fee-exempt as a protocol message
+	 * only when it pays or spends one of these scripts; the exemption is a pure
+	 * function of the block and its referenced UTXOs, never of the node-local
+	 * {@code vault} table (which only the node that served the peg-in writes).
+	 *
+	 * <p>Empty (the default) means NO vault spend is exempt — fail closed.</p>
+	 */
+	protected java.util.Map<String, String> bridgeVaultScripts = new java.util.LinkedHashMap<>();
+
+	/** Minimum amount a vault-paying output must carry to be exempt. */
+	protected long bridgeVaultMinAmount = 0L;
+
+	public java.util.Map<String, String> getBridgeVaultScripts() {
+		return bridgeVaultScripts;
+	}
+
+	public void setBridgeVaultScripts(java.util.Map<String, String> scripts) {
+		java.util.Map<String, String> copy = new java.util.LinkedHashMap<>();
+		if (scripts != null) {
+			for (java.util.Map.Entry<String, String> e : scripts.entrySet()) {
+				if (e.getKey() != null && e.getValue() != null && !e.getValue().trim().isEmpty()) {
+					copy.put(e.getKey().trim(), e.getValue().trim().toLowerCase(java.util.Locale.ROOT));
+				}
+			}
+		}
+		this.bridgeVaultScripts = copy;
+	}
+
+	public long getBridgeVaultMinAmount() {
+		return bridgeVaultMinAmount;
+	}
+
+	public void setBridgeVaultMinAmount(long min) {
+		this.bridgeVaultMinAmount = Math.max(0L, min);
+	}
+
+	/**
+	 * Canonical digest of the genesis-fixed bridge vault scripts. Empty when
+	 * none is configured, so a chain that never used the mechanism keeps its
+	 * historical genesis hash. Chain ids and scripts are sorted.
+	 */
+	public String bridgeVaultDigest() {
+		if (bridgeVaultScripts == null || bridgeVaultScripts.isEmpty()) {
+			return "";
+		}
+		StringBuilder canonical = new StringBuilder("bridgevault|min=").append(bridgeVaultMinAmount).append('|');
+		java.util.TreeMap<String, String> sorted = new java.util.TreeMap<>(bridgeVaultScripts);
+		boolean first = true;
+		for (java.util.Map.Entry<String, String> e : sorted.entrySet()) {
+			if (!first) {
+				canonical.append(';');
+			}
+			first = false;
+			canonical.append(e.getKey()).append('=').append(e.getValue());
+		}
+		try {
+			java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+			byte[] hash = digest.digest(canonical.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+			return HEX.encode(hash);
+		} catch (java.security.NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 unavailable", e);
+		}
+	}
+
+	/**
 	 * Canonical digest of the genesis-fixed anchor signer set. Empty when no
 	 * set is configured (so a chain that never used the mechanism keeps its
 	 * historical genesis hash). Chain ids and keys are sorted so two nodes with

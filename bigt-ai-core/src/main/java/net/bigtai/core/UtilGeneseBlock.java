@@ -244,6 +244,13 @@ public class UtilGeneseBlock {
 	    if (!anchorDigest.isEmpty()) {
 	        inputBuilder.data(("anchors:" + anchorDigest).getBytes(StandardCharsets.UTF_8));
 	    }
+	    // Item 2 (2026-12-19 review): the bridge vault scripts decide which
+	    // CROSSTANGLE blocks are protocol messages, so they are consensus input
+	    // and must change the genesis hash like the anchor signers.
+	    String vaultDigest = params.bridgeVaultDigest();
+	    if (!vaultDigest.isEmpty()) {
+	        inputBuilder.data(("bridgevault:" + vaultDigest).getBytes(StandardCharsets.UTF_8));
+	    }
 	    coinbase.addInput(  TransactionInput.fromScriptBytes(params, coinbase, inputBuilder.build().getProgram())); 
 	    RewardInfo rewardInfo = new RewardInfo(Sha256Hash.ZERO_HASH,
 	            new HashSet<>(), 0L);

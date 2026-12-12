@@ -37,11 +37,27 @@ public class Layer0Params extends MainNetParams {
             java.util.Map.of();
     public static final int ANCHOR_SIGNERS_REQUIRED = 1;
 
+    /**
+     * Item 2 (2026-12-19 review): bridge vault scripts per L1 chain id, FIXED AT
+     * GENESIS. A CROSSTANGLE block is fee-exempt as a protocol message only
+     * when it pays or spends one of these scripts. FILL THIS BEFORE CUTTING
+     * GENESIS; while it is empty no vault spend is exempt (fail closed), and a
+     * bridge peg-in/release must pay the normal fee.
+     *
+     * <p>Value is the output script hex. The minimum exempt amount is in the
+     * chain's smallest unit.</p>
+     */
+    public static final java.util.Map<String, String> BRIDGE_VAULT_SCRIPTS =
+            java.util.Map.of();
+    public static final long BRIDGE_VAULT_MIN_AMOUNT = 0L;
+
     public Layer0Params() {
         super();
         this.chainId = "L0";
         setAnchorChainPubKeys(ANCHOR_CHAIN_PUBKEYS);
         setAnchorChainSignersRequired(ANCHOR_SIGNERS_REQUIRED);
+        setBridgeVaultScripts(BRIDGE_VAULT_SCRIPTS);
+        setBridgeVaultMinAmount(BRIDGE_VAULT_MIN_AMOUNT);
     }
 
     /** V1: L0 never falls back to node-local {@code anchor.*} signer config. */
