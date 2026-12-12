@@ -3842,17 +3842,28 @@ public class CasperService {
                 if (!ancestryFinality.complete && !ancestryFinality.truncatedAtCap) {
                     return null;
                 }
+                long seedEpoch;
+                long seedFinalizedEpoch;
                 if (!ancestryFinality.complete && ancestryFinality.highestFinalizedEpoch < 0) {
-                    // Absence of finality is unproven (capped walk / read
-                    // failure) and nothing at all was found: defer instead of
-                    // seeding at genesis, which would leak the whole history.
-                    // FIN-2 (review 2026-12-05): a truncated walk that DID find
-                    // a finalized epoch is usable evidence; rejecting it made
-                    // the leak impossible on every chain past the cap.
-                    return null;
+                    // 2026-12-20 review item 8: the walk hit the shared step cap
+                    // and found no finality inside it. Rescanning cannot help;
+                    // carry the persisted finality state of the previous epoch
+                    // forward instead of deferring forever — the leak is needed
+                    // exactly when finality is this far behind. The row is keyed
+                    // by the epoch boundary, so every node derives the same
+                    // value; without it, defer as before.
+                    LeakFinality persisted = readLeakFinality(epoch - 1, boundaryBeacon, store);
+                    if (persisted == null || persisted.finalizedEpoch < 0) {
+                        // Absence of finality is still unproven: defer instead of
+                        // seeding at genesis, which would leak the whole history.
+                        return null;
+                    }
+                    seedFinalizedEpoch = persisted.finalizedEpoch;
+                    seedEpoch = seedFinalizedEpoch;
+                } else {
+                    seedEpoch = Math.max(0L, ancestryFinality.highestFinalizedEpoch);
+                    seedFinalizedEpoch = seedEpoch;
                 }
-                long seedEpoch = Math.max(0L, ancestryFinality.highestFinalizedEpoch);
-                long seedFinalizedEpoch = seedEpoch;
                 // FIN-2 (review 2026-12-05): once the gap exceeds the vote
                 // lookback the old code deferred forever — exactly when a stall
                 // is long enough for the leak to matter. Votes in the gap are
