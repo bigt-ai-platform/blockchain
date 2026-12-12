@@ -1676,7 +1676,7 @@ public class MempoolService {
             }
             if (entry.getValue().isBIG() && !feePaid) {
                 if (inVal.compareTo(entry.getValue().add(new net.bigtai.core.Coin(
-                        networkParameters.getDefaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID))) >= 0) {
+                        defaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID))) >= 0) {
                     feePaid = true;
                 }
             }
@@ -1690,7 +1690,7 @@ public class MempoolService {
             net.bigtai.core.Coin bigOutput = valueOut.get(NetworkParameters.BIGT_AI_TOKENID_STRING);
             if (bigOutput == null && bigInput != null
                     && bigInput.compareTo(new net.bigtai.core.Coin(
-                            networkParameters.getDefaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID)) >= 0) {
+                            defaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID)) >= 0) {
                 feePaid = true;
             }
         }
@@ -1699,8 +1699,7 @@ public class MempoolService {
             log.debug("NoFeeException reject: tx={} inputs={} valueIn={} valueOut={}",
                     tx.getHash(), inputs == null ? 0 : inputs.size(), valueIn, valueOut);
             throw new VerificationException.NoFeeException(new net.bigtai.core.Coin(
-                    networkParameters.getDefaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID)
-                    .toString());
+                    defaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID).toString());
         }
 
         // Type-specific data validation mirroring the block-level
@@ -1794,7 +1793,7 @@ public class MempoolService {
                             + netBurn);
         }
         java.math.BigInteger required = declared.add(
-                java.math.BigInteger.valueOf(networkParameters.getDefaultFee()));
+                java.math.BigInteger.valueOf(defaultFee()));
         if (netBurn.compareTo(required) < 0) {
             throw new VerificationException.NoFeeException(
                     "prediction BIG collateral must leave the attached fee: burn " + netBurn + " collateral "
@@ -1946,6 +1945,12 @@ public class MempoolService {
             }
         } catch (Exception ignore) {
         }
+    }
+
+    /** 2026-12-21 item 10: the chain fee; manual/test mempools have no params. */
+    private long defaultFee() {
+        return networkParameters != null ? networkParameters.getDefaultFee()
+                : net.bigtai.core.Coin.FEE_DEFAULT.getValue().longValue();
     }
 
     public int size() {
