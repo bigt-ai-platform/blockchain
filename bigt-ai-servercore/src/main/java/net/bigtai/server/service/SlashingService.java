@@ -36,8 +36,7 @@ public class SlashingService {
      * behind the newest vote let one in-bound far-future vote delete a pair that
      * was still evaluable.
      */
-    private static final int PRUNE_LOOKBACK_EPOCHS =
-            SLASHING_LOOKBACK_EPOCHS + (int) CasperService.FAR_FUTURE_TARGET_SLACK_EPOCHS;
+    private static final int PRUNE_LOOKBACK_EPOCHS = 20;
     private static final int MAX_VOTE_HISTORY = 4096;
 
     private final ConcurrentHashMap<String, List<AttestationData>> voteHistory = new ConcurrentHashMap<>();
@@ -248,6 +247,16 @@ public class SlashingService {
      * longer form a slashable pair) and persisting the full history.
      */
     private void recordVote(AttestationData att) {
+        recordVote(att, -1L);
+    }
+
+    /**
+     * 2026-12-20 review item 10: prune against the CHAIN epoch (20 epochs
+     * retained), not the validator's own newest target. A single in-bound
+     * far-future vote could otherwise move the cut and delete an evaluable pair
+     * (18 was also two epochs short of the embeddable range).
+     */
+    private void recordVote(AttestationData att, long chainEpoch) {
         String key = Utils.HEX.encode(att.getValidatorPubkey());
         List<AttestationData> history = voteHistory.computeIfAbsent(key, k -> new ArrayList<>());
         synchronized (history) {
@@ -270,7 +279,7 @@ public class SlashingService {
             // historical chain vote whenever a slot was far ahead of the
             // confirmed chainlength, so the conflicting pair was lost before it
             // could be detected. -1 marks "no target" and is never pruned.
-            long cut = pruneCutEpoch(newestTargetEpoch);
+            long cut = pruneCutEpoch(chainEpoch >= 0 ? chainEpoch : newestTargetEpoch);
             List<AttestationData> pruned = new ArrayList<>();
             for (java.util.Iterator<AttestationData> it = history.iterator(); it.hasNext();) {
                 AttestationData v = it.next();
@@ -290,11 +299,21 @@ public class SlashingService {
         }
     }
 
+    /**
+     * 2026-12-20 review item 10: key the history by
+     * {@code (target epoch, target checkpoint)}, the only identity that matters
+     * for a consistent validator. Slot, head and source epoch are NOT part of it:
+     * 4096 filler votes that differ only in those fields used to push the real
+     * vote out of the bounded history. Two different target checkpoints for one
+     * epoch stay distinct — that is exactly the form-(b) double vote we keep.
+     *
+     * <p>Detection still runs BEFORE this dedup: the first vote of a conflicting
+     * pair is already in the list when the second one is scanned, so collapsing
+     * afterwards cannot erase the evidence.
+     */
     private boolean sameVote(AttestationData a, AttestationData b) {
-        return a.getSlot() == b.getSlot()
-                && a.getBeaconBlockHash().equals(b.getBeaconBlockHash())
-                && a.getSourceEpoch() == b.getSourceEpoch()
-                && a.getTargetEpoch() == b.getTargetEpoch();
+        return a.getTargetEpoch() == b.getTargetEpoch()
+                && java.util.Objects.equals(a.getTargetCheckpoint(), b.getTargetCheckpoint());
     }
 
     /**
@@ -426,6 +445,10 @@ public class SlashingService {
      * attestation (the evidence for a slashing block), or null if no double.
      */
     public AttestationData checkDoubleVote(AttestationData att) {
+        return checkDoubleVote(att, -1L);
+    }
+
+    AttestationData checkDoubleVote(AttestationData att, long chainEpoch) {
         if (att.getValidatorPubkey() == null) {
             return null;
         }
@@ -437,13 +460,13 @@ public class SlashingService {
                     if (isDoubleVote(existing, att)) {
                         log.warn("SLASHING: double vote by pubkey={} at slot={}",
                                 key, att.getSlot());
-                        recordVote(att);
+                        recordVote(att, chainEpoch);
                         return existing;
                     }
                 }
             }
         }
-        recordVote(att);
+        recordVote(att, chainEpoch);
         return null;
     }
 
@@ -463,6 +486,10 @@ public class SlashingService {
      * missing block as proof; it is intentionally not used here.
      */
     public AttestationData checkSurroundVote(AttestationData att, BlockStoreInterface store) {
+        return checkSurroundVote(att, store, -1L);
+    }
+
+    AttestationData checkSurroundVote(AttestationData att, BlockStoreInterface store, long chainEpoch) {
         if (att.getValidatorPubkey() == null) {
             return null;
         }
@@ -473,13 +500,13 @@ public class SlashingService {
                 for (AttestationData prev : history) {
                     if (isSurroundVote(prev, att)) {
                         log.warn("SLASHING: surround vote by pubkey={}", key);
-                        recordVote(att);
+                        recordVote(att, chainEpoch);
                         return prev;
                     }
                 }
             }
         }
-        recordVote(att);
+        recordVote(att, chainEpoch);
         return null;
     }
 
@@ -494,6 +521,10 @@ public class SlashingService {
      * apply unchanged.
      */
     public AttestationData checkRandaoWithholding(AttestationData att) {
+        return checkRandaoWithholding(att, -1L);
+    }
+
+    AttestationData checkRandaoWithholding(AttestationData att, long chainEpoch) {
         if (att == null || att.getValidatorPubkey() == null) {
             return null;
         }
@@ -505,13 +536,13 @@ public class SlashingService {
                     if (RandaoService.isWithholding(prev, att)) {
                         log.warn("SLASHING: missing RANDAO reveal by pubkey={} epoch={}",
                                 key, att.getTargetEpoch());
-                        recordVote(att);
+                        recordVote(att, chainEpoch);
                         return prev;
                     }
                 }
             }
         }
-        recordVote(att);
+        recordVote(att, chainEpoch);
         return null;
     }
 

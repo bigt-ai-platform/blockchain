@@ -1730,17 +1730,28 @@ public class CasperService {
         // commitment-withholding pair slashes. The slash is proposed as a
         // consensus BLOCKTYPE_SLASHING block (validated + applied by every
         // node), never by directly mutating local UTXO state.
-        AttestationData evidence = slashingService.checkDoubleVote(att);
+        // 2026-12-20 review item 10: prune the history against the CHAIN epoch,
+        // not the validator's newest target, so a filler vote cannot move the
+        // cut. A chain read failure falls back to the newest-target rule.
+        long chainEpoch = -1L;
+        if (store != null) {
+            try {
+                chainEpoch = SlotService.currentChainEpoch(store, networkParameters.getSlotsPerEpoch());
+            } catch (Exception e) {
+                chainEpoch = -1L;
+            }
+        }
+        AttestationData evidence = slashingService.checkDoubleVote(att, chainEpoch);
         if (evidence == null) {
             // C4 (latest review): surround slashing must actually be PROPOSED,
             // not just accepted by the verifier. The signing guard now refuses
             // both surround directions and the source is ancestry-bound, so a
             // pure epoch-containment pair is equivocation, not a reorg
             // regression.
-            evidence = slashingService.checkSurroundVote(att);
+            evidence = slashingService.checkSurroundVote(att, null, chainEpoch);
         }
         if (evidence == null) {
-            evidence = slashingService.checkRandaoWithholding(att);
+            evidence = slashingService.checkRandaoWithholding(att, chainEpoch);
         }
         if (evidence == null) {
             return false;
