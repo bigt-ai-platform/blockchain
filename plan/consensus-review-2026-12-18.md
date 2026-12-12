@@ -330,3 +330,31 @@ resume epoch 1 -> 6, all five agree).
 
 Operator input still required for production: the vault script hex per chain
 and the minimum amount, plus the V1 CROSSTANGLE signer keys/quorum.
+
+### Fifth status update — 2026-12-19 (items 11/12/13 landed)
+
+- `52e4bcb94` **item 12** — a SLASHING proof must apply to a validator that
+  held an applied deposit active at the offence epoch; a missing target epoch
+  falls back to the slot's chain epoch, so omitting it is not a bypass.
+- `3cf3f4f85` **item 13** — the withdrawal churn cap is derived from the active
+  set on the anchor's ancestry, not this node's stake table.
+
+Both passed the full gate (`mvn -B verify`, package, layer guard).
+
+### Remaining, with the reason each is not a small edit
+
+- **Item 3** (churn-deferred activation fact): apply counts churn from the
+  node-local `x_` applied markers while the fold replays it from the chain. One
+  canonical churn accounting must be shared by both, or the derived active set
+  changes.
+- **Item 8** (deep-anchor fold): `AncestryFold` stops at 4096 beacons and the S1
+  writer swallows the failure. Throwing instead would defer confirmation
+  forever on a mature chain, so this needs the checkpoint-based incremental
+  walk (a design change), not a one-line fix.
+- **Items 9/10** (inactivity leak rate, participation): constants and duty
+  assignment; item 9 needs the decision on whether the per-epoch quadratic
+  factor is intended.
+- **V1 production signer keys** and the production **vault script/minimum**.
+- Medium items: anchor-record key (store constraint change), `saveAnchor`
+  first-writer-wins, `processReceivedAnchor` tx0, `L0AnchorHandler.confirm`
+  swallow, fork-choice params in `NetworkParameters`.
