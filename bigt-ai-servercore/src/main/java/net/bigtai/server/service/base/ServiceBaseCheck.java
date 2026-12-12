@@ -724,7 +724,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			} else {
 				// add check fee
 				if (entry.getValue().isBIG() && !checkFee) {
-					if (valueInput.get(entry.getKey()).compareTo(entry.getValue().add(Coin.FEE_DEFAULT)) >= 0) {
+					if (valueInput.get(entry.getKey()).compareTo(entry.getValue().add(
+							new Coin(networkParameters.getDefaultFee(), NetworkParameters.BIGT_AI_TOKENID))) >= 0) {
 						checkFee = true;
 					}
 				}
@@ -738,7 +739,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (!checkFee) {
 			if (valueOut.get(NetworkParameters.BIGT_AI_TOKENID_STRING) == null) {
 				if (valueInput.get(NetworkParameters.BIGT_AI_TOKENID_STRING) != null && valueInput
-						.get(NetworkParameters.BIGT_AI_TOKENID_STRING).compareTo(Coin.FEE_DEFAULT) >= 0) {
+						.get(NetworkParameters.BIGT_AI_TOKENID_STRING).compareTo(
+								new Coin(networkParameters.getDefaultFee(), NetworkParameters.BIGT_AI_TOKENID)) >= 0) {
 					checkFee = true;
 				}
 			}

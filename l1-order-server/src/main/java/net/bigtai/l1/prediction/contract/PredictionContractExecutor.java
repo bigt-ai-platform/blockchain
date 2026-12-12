@@ -626,7 +626,8 @@ public class PredictionContractExecutor implements ContractExecutor {
             boolean bigCollateral = NetworkParameters.BIGT_AI_TOKENID_STRING.equals(cfg.collateralTokenid);
             if (bigCollateral) {
                 BigInteger declared = declaredBigCollateral(e.declaredOfferTokenid, e.declaredCollateral);
-                if (bigCollateralUnderfunded(declared, collateral)) {
+                if (bigCollateralUnderfunded(declared, collateral,
+                        store.getParams().getDefaultFee())) {
                     // The verified burn cannot fund both the declared
                     // collateral and the attached fee. Crediting the whole
                     // burn as collateral would refund/credit the fee; accept
@@ -664,9 +665,9 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     /** True when {@code netBurn} cannot cover {@code declared} BIG collateral plus FEE_DEFAULT. */
-    static boolean bigCollateralUnderfunded(BigInteger declared, BigInteger netBurn) {
+    static boolean bigCollateralUnderfunded(BigInteger declared, BigInteger netBurn, long fee) {
         return declared.signum() > 0
-                && netBurn.compareTo(declared.add(net.bigtai.core.Coin.FEE_DEFAULT.getValue())) < 0;
+                && netBurn.compareTo(declared.add(java.math.BigInteger.valueOf(fee))) < 0;
     }
 
     /**
@@ -705,7 +706,7 @@ public class PredictionContractExecutor implements ContractExecutor {
                 }
             }
         }
-        return bigCollateralUnderfunded(declared, net);
+        return bigCollateralUnderfunded(declared, net, store.getParams().getDefaultFee());
     }
 
     /**

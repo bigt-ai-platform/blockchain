@@ -33,7 +33,7 @@ public class OrderMatchL1ParamsTest {
         OrderMatchL1Params params = new OrderMatchL1Params();
         assertFalse(params.isSingleProposer());
         assertEquals(12_000L, params.getSlotIntervalMs());
-        assertEquals(1_000L, params.getDefaultFee());
+        assertEquals(1_000_000L, params.getDefaultFee(), "the ORDER chain runs at its real 1,000,000 fee");
     }
 
     @Test

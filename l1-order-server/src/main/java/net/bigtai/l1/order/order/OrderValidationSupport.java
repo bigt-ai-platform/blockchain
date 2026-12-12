@@ -91,7 +91,8 @@ public final class OrderValidationSupport {
             // fee; non-BIG burns have no attached native fee. Use the same
             // split at validation and connection, or a v1 BIG order can never
             // satisfy both checks.
-            orderInfo.setOfferValue(legacyVersionOneEscrow(burnedCoins));
+            orderInfo.setOfferValue(legacyVersionOneEscrow(burnedCoins,
+                    networkParameters.getDefaultFee()));
             orderInfo.setOfferTokenid(burnedCoins.getTokenHex());
         }
         // Independently of the fee subtraction and any rounding: a zero (or
@@ -101,7 +102,8 @@ public final class OrderValidationSupport {
             return SolidityState.getFailState();
         }
         if (burnedCoins.isBIG()) {
-            if (!burnedCoins.subtract(Coin.FEE_DEFAULT)
+            if (!burnedCoins.subtract(new Coin(networkParameters.getDefaultFee(),
+                    NetworkParameters.BIGT_AI_TOKENID))
                     .equals(new Coin(orderInfo.getOfferValue(), Utils.HEX.decode(orderInfo.getOfferTokenid())))) {
                 if (throwExceptions)
                     throw new InvalidOrderException("The Transaction data burnedCoins is not same as OfferValue .");
@@ -407,7 +409,8 @@ public final class OrderValidationSupport {
             OrderOpenInfo reqInfo = new OrderOpenInfo().parse(block.getTransactions().get(0).getData());
             if (reqInfo.getVersion() == 1) {
                 Coin burned = countBurnedToken(block);
-                reqInfo.setOfferValue(legacyVersionOneEscrow(burned));
+                reqInfo.setOfferValue(legacyVersionOneEscrow(burned,
+                        networkParameters.getDefaultFee()));
                 reqInfo.setOfferTokenid(burned.getTokenHex());
             }
             boolean buy = reqInfo.buy();
@@ -437,14 +440,15 @@ public final class OrderValidationSupport {
      * that fee is not escrow. Used identically by validation and connection so
      * both compute the same historical amount.
      */
-    static BigInteger legacyVersionOneEscrow(Coin burned) {
+    static BigInteger legacyVersionOneEscrow(Coin burned, long fee) {
         if (burned == null) {
             return BigInteger.ZERO;
         }
         if (!burned.isBIG()) {
             return burned.getValue();
         }
-        return burned.getValue().subtract(Coin.FEE_DEFAULT.getValue()).max(BigInteger.ZERO);
+        return burned.getValue().subtract(java.math.BigInteger.valueOf(fee))
+                .max(BigInteger.ZERO);
     }
 
     /** A valid order amount or price: the shared 1 .. 2^256-1 ORDER bound. */

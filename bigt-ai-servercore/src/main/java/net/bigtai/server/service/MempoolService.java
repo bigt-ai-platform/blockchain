@@ -1675,7 +1675,8 @@ public class MempoolService {
                         "Transaction input and output values do not match");
             }
             if (entry.getValue().isBIG() && !feePaid) {
-                if (inVal.compareTo(entry.getValue().add(net.bigtai.core.Coin.FEE_DEFAULT)) >= 0) {
+                if (inVal.compareTo(entry.getValue().add(new net.bigtai.core.Coin(
+                        networkParameters.getDefaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID))) >= 0) {
                     feePaid = true;
                 }
             }
@@ -1688,7 +1689,8 @@ public class MempoolService {
             net.bigtai.core.Coin bigInput = valueIn.get(NetworkParameters.BIGT_AI_TOKENID_STRING);
             net.bigtai.core.Coin bigOutput = valueOut.get(NetworkParameters.BIGT_AI_TOKENID_STRING);
             if (bigOutput == null && bigInput != null
-                    && bigInput.compareTo(net.bigtai.core.Coin.FEE_DEFAULT) >= 0) {
+                    && bigInput.compareTo(new net.bigtai.core.Coin(
+                            networkParameters.getDefaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID)) >= 0) {
                 feePaid = true;
             }
         }
@@ -1696,7 +1698,9 @@ public class MempoolService {
         if (requireFee && !feePaid && valueIn.containsKey(NetworkParameters.BIGT_AI_TOKENID_STRING)) {
             log.debug("NoFeeException reject: tx={} inputs={} valueIn={} valueOut={}",
                     tx.getHash(), inputs == null ? 0 : inputs.size(), valueIn, valueOut);
-            throw new VerificationException.NoFeeException(net.bigtai.core.Coin.FEE_DEFAULT.toString());
+            throw new VerificationException.NoFeeException(new net.bigtai.core.Coin(
+                    networkParameters.getDefaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID)
+                    .toString());
         }
 
         // Type-specific data validation mirroring the block-level
@@ -1789,7 +1793,8 @@ public class MempoolService {
                     "prediction BIG collateral exceeds the verified burn: declared " + declared + " burn "
                             + netBurn);
         }
-        java.math.BigInteger required = declared.add(net.bigtai.core.Coin.FEE_DEFAULT.getValue());
+        java.math.BigInteger required = declared.add(
+                java.math.BigInteger.valueOf(networkParameters.getDefaultFee()));
         if (netBurn.compareTo(required) < 0) {
             throw new VerificationException.NoFeeException(
                     "prediction BIG collateral must leave the attached fee: burn " + netBurn + " collateral "

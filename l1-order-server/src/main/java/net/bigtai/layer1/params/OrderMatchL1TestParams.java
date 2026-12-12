@@ -14,6 +14,8 @@ public class OrderMatchL1TestParams extends TestParams {
     public OrderMatchL1TestParams(String chainId) {
         super();
         this.chainId = chainId;
+        // 2026-12-21 review item 10 (decision 2): the ORDER chain's real fee.
+        setDefaultFee(1_000_000L);
         // Test-chain ORDER is disposable: the fixed-width v3 order money format
         // AND the defect-hardening rules (D3) are enabled from genesis,
         // matching OrderMatchL1Params on the reset prod-test chain. A staging

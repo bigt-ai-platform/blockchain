@@ -69,9 +69,11 @@ class OrderValidationSupportTest {
     void legacyVersionOneBigEscrowUsesBurnMinusFeeAtValidationAndConnection() throws Exception {
         PQKey key = PQKey.createNew();
         java.math.BigInteger escrow = java.math.BigInteger.valueOf(1_000_000);
-        java.math.BigInteger burn = escrow.add(Coin.FEE_DEFAULT.getValue());
+        java.math.BigInteger burn = escrow.add(
+                java.math.BigInteger.valueOf(params.getDefaultFee()));
         assertEquals(escrow, OrderValidationSupport.legacyVersionOneEscrow(
-                new Coin(burn, Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING))),
+                new Coin(burn, Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)),
+                params.getDefaultFee()),
                 "the attached BIG fee is not escrow");
 
         OrderOpenInfo info = new OrderOpenInfo();

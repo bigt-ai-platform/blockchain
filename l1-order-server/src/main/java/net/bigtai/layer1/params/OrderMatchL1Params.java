@@ -43,6 +43,9 @@ public class OrderMatchL1Params extends MainNetParams {
         // facts; the node-local properties may only confirm them.
         setSlotIntervalMs(12_000L);
         setForkOrderLengthLead(128L);
+        // 2026-12-21 review item 10 (decision 2): the ORDER chain's real fee;
+        // helper/prod/prod-order.sh has always run the mesh at 1,000,000.
+        setDefaultFee(1_000_000L);
         setSingleProposer(false);
         setHardeningChainlength(HARDENING_ACTIVATION_CHAINLENGTH);
         setMoneyFormatChainlength(MONEY_FORMAT_ACTIVATION_CHAINLENGTH);
