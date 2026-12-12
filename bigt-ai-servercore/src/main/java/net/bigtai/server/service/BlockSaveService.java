@@ -258,17 +258,23 @@ public class BlockSaveService {
 		// (L0AnchorHandler.checkFull verifies scriptSig ownership, value
 		// conservation and the anchor), so they are saved fail-closed — a block
 		// that fails validation is rejected, never force-marked solid.
+		// 2026-12-20 review item 25: this path is also reached from a block
+		// handler while the OUTER connect already owns a database batch
+		// (L0AnchorHandler -> BridgeService peg-in/peg-out). Forcing a nested
+		// begin/commit there committed mid-connect. Own the transaction only
+		// when no enclosing batch exists; otherwise let the outer connect commit.
+		boolean manageTransaction = manageTransactionFor(store);
 		if (block.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE) {
 			// Item 15 (2026-12-19 review): batch=false so the strict per-tx
 			// pass runs. The exemption it depends on is now the genesis-fixed
 			// vault script (item 2), not this node's vault table.
-			blockgraph.addNonChain(block, false, store, true, false);
+			blockgraph.addNonChain(block, false, store, true, false, manageTransaction);
 		} else {
 			// VAL-N14 (2026-12-13 review): this is the client-submitted token
 			// creation path. Batch mode skipped the UTXO, value-conservation and
 			// script checks, so a validator could store/propose a beacon its peers
 			// reject. Run the full per-transaction check.
-			blockgraph.addNonChain(block, true, store, true, false);
+			blockgraph.addNonChain(block, true, store, true, false, manageTransaction);
 		}
 		promoteValidatedBlock(block, store);
 		// Mark the spent UTXOs as spend-pending so a wallet does not reuse a
@@ -280,6 +286,16 @@ public class BlockSaveService {
 		notifyCrosstangle(block, store);
 		notifyChainDerived(block, store);
 		broadcastBlock(block);
+	}
+
+	/**
+	 * 2026-12-20 review item 25: own the database transaction only when no
+	 * enclosing batch exists. A save reached from a block handler runs inside
+	 * the outer connect's batch; forcing a nested begin/commit there committed
+	 * mid-connect.
+	 */
+	boolean manageTransactionFor(BlockStoreInterface store) throws BlockStoreException {
+		return store == null || !store.isDatabaseBatchWrite();
 	}
 
 	/**

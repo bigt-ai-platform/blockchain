@@ -289,12 +289,6 @@ public class BridgeService {
                     "peg-in output value must equal the input value (1:1 lock, same amount and token)");
         }
 
-        // Replay guard: a source UTXO can only be locked once.
-        if (vaultExists(store, utxo.getBlockHash(), utxo.getIndex())) {
-            logger.warn("Peg-in UTXO {}:{} already locked, skipping", utxo.getBlockHash(), utxo.getIndex());
-            return;
-        }
-
         // The L1 beneficiary travels in the signed tx and is covered by the
         // input signature, so it cannot be altered after signing.
         byte[] beneficiaryHash = tx.getToAddressInSubtangle();
@@ -312,6 +306,16 @@ public class BridgeService {
         if (l1ChainId == null || l1ChainId.isEmpty()) {
             throw new IllegalArgumentException(
                     "peg-in transaction must declare the L1 destination chain id (PegInInfo data)");
+        }
+
+        // Replay guard: a source UTXO can only be locked once. 2026-12-20
+        // review item 23: query the L1 DESTINATION id, the same key the record
+        // is saved under. Querying networkParameters.getChainId() (L0's own id)
+        // never found it, so a re-submitted peg-in saved a second competing
+        // fee-free block before the vault insert failed.
+        if (vaultExists(store, l1ChainId, utxo.getBlockHash(), utxo.getIndex())) {
+            logger.warn("Peg-in UTXO {}:{} already locked, skipping", utxo.getBlockHash(), utxo.getIndex());
+            return;
         }
 
         Block b = cacheBlockPrototypeService.getBlockPrototype(store);
@@ -350,8 +354,9 @@ public class BridgeService {
         }
     }
 
-    private boolean vaultExists(BlockStoreInterface store, Sha256Hash blockHash, long index) throws Exception {
-        List<VaultRecord> vaults = store.getVaultUTXOsByChainId(networkParameters.getChainId(), false);
+    boolean vaultExists(BlockStoreInterface store, String l1ChainId, Sha256Hash blockHash, long index)
+            throws Exception {
+        List<VaultRecord> vaults = store.getVaultUTXOsByChainId(l1ChainId, false);
         for (VaultRecord v : vaults) {
             if (v.getUtxoBlockHash().equals(blockHash) && v.getUtxoIndex() == index) {
                 return true;
