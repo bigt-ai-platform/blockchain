@@ -1250,6 +1250,13 @@ public class SlotService {
                 }
             }
             java.math.BigInteger s = txIn.subtract(txOut);
+            // 2026-12-21 review item 4: an ORDER_OPEN (or BIG-collateral
+            // CONTRACT_EVENT) burns escrow + fee. The escrow is not fee revenue;
+            // counting it minted the offer to validators and let a validator
+            // self-fund by opening and cancelling orders. BlockSaveService
+            // already splits it out of its fee accumulator; the reward pool must
+            // use the same rule.
+            s = s.subtract(declaredBigEscrow(tx, store, params));
             if (s.signum() > 0) {
                 surplus = surplus.add(s);
             }
@@ -1259,6 +1266,51 @@ public class SlotService {
         }
         FEE_SURPLUS_CACHE.put(block.getHash(), surplus);
         return surplus;
+    }
+
+    /**
+     * The BIG-denominated escrow a transaction declares: an ORDER_OPEN offer or
+     * a BIG-collateral contract event. Zero on chains/blocks where the hardened
+     * split is not active (the historical whole-burn fee result is kept).
+     */
+    private static java.math.BigInteger declaredBigEscrow(Transaction tx, BlockStoreInterface store,
+            NetworkParameters params) {
+        if (tx == null || tx.getData() == null || params == null || !params.orderSettlementChain()) {
+            return java.math.BigInteger.ZERO;
+        }
+        long nextChainlength = 0L;
+        try {
+            net.bigtai.core.TXReward head = store == null ? null : store.getMaxConfirmedReward();
+            if (head != null) {
+                nextChainlength = Math.max(0L, head.getChainLength() + 1L);
+            }
+        } catch (Exception ignore) {
+            nextChainlength = 0L;
+        }
+        if (!params.isHardeningActive(nextChainlength)) {
+            return java.math.BigInteger.ZERO;
+        }
+        try {
+            String className = tx.getDataClassName();
+            if ("OrderOpen".equals(className)) {
+                net.bigtai.core.OrderOpenInfo info = new net.bigtai.core.OrderOpenInfo()
+                        .parseChecked(tx.getData());
+                if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(info.getOfferTokenid())
+                        && info.getOfferValue() != null && info.getOfferValue().signum() > 0) {
+                    return info.getOfferValue();
+                }
+            } else if ("ContractEventInfo".equals(className)) {
+                net.bigtai.core.ContractEventInfo info = new net.bigtai.core.ContractEventInfo()
+                        .parseChecked(tx.getData());
+                if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(info.getOfferTokenid())
+                        && info.getOfferValue() != null && info.getOfferValue().signum() > 0) {
+                    return info.getOfferValue();
+                }
+            }
+        } catch (Exception ignore) {
+            return java.math.BigInteger.ZERO;
+        }
+        return java.math.BigInteger.ZERO;
     }
 
     /**
