@@ -113,7 +113,9 @@ public class ChurnReplayEquivalenceDbTest {
             store.updateBlockEvaluationChainlength(block.getHash(), 100L);
         }
         long slots = params.getSlotsPerEpoch();
-        long applyEpoch = 64L / Math.max(1, slots);
+        // 2026-12-21 item 5: the live path buckets at the CONFIRMING beacon's
+        // epoch (chainlength 100), not the STAKE parent's 64.
+        long applyEpoch = 100L / Math.max(1, slots);
 
         PosTransitionService.applyConfirmed(stakeService,
                 List.of(wrap(sa), wrap(sb), wrap(sc)), applyEpoch, slots, -1L, confirming, store);
@@ -126,9 +128,11 @@ public class ChurnReplayEquivalenceDbTest {
         for (Block block : List.of(sa, sb, sc)) {
             StakeRecord decoded = StakeService.stakeRecordFromBlock(block, store, params);
             assertNotNull(decoded);
+            // The replay uses the confirming epoch and the APPLIED base, the
+            // same inputs the production activationFromWindow sees.
+            StakeRecord applied = store.getStakeDeposit(decoded.getPubkey());
             transitions.add(new AncestryChurnReplay.Transition(block.getHash(), decoded.getPubkey(),
-                    confirming.getHeight(), StakeService.evaluationEpoch(block, store, slots),
-                    true, decoded.getActivatedEpoch()));
+                    confirming.getHeight(), applyEpoch, true, applied.getActivatedEpoch()));
         }
         Map<Sha256Hash, Long> replay = AncestryChurnReplay.stakeActivations(transitions);
 

@@ -432,15 +432,18 @@ public final class AncestryFold {
         // a fact at epoch ~2, retroactively making a ledger-only stake active in
         // earlier elections. The confirmation position cannot be chosen by the
         // submitter and is the chain fact every node shares.
-        long applyEpoch = StakeService.evaluationEpoch(stake, store, slots);
-        // The confirming beacon's epoch is a FLOOR on the deposit's activation:
-        // a STAKE built on genesis and confirmed much later must not be exposed
-        // for earlier elections. The churn scheduling still uses the STAKE's own
-        // apply epoch, so this replay matches the apply path exactly.
+        // 2026-12-21 review item 5: the live apply buckets the transition at the
+        // CONFIRMING beacon's epoch (SX-1), never the STAKE's submitter-chosen
+        // parent. Bucket here the same way, then floor the result at
+        // confirmingEpoch + delay, so an old-parent STAKE cannot become active
+        // in the epoch that confirms it and the fact never undercuts apply.
         long confirmingChainlength = confirmingBeacon.getBlockType() == BlockType.BLOCKTYPE_BEACON
                 ? beaconOwnChainlength(confirmingBeacon, store)
                 : StakeService.chainPositionOf(confirmingBeacon, store);
         long confirmingEpoch = confirmingChainlength >= 0 ? confirmingChainlength / slots : -1L;
+        long applyEpoch = confirmingEpoch >= 0
+                ? confirmingEpoch
+                : StakeService.evaluationEpoch(stake, store, slots);
         long floor = Math.max(0L, (applyEpoch - 2L) * slots);
         List<AncestryChurnReplay.Transition> transitions = new ArrayList<>();
         java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
@@ -480,19 +483,9 @@ public final class AncestryFold {
                     if (child.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
                         StakeRecord record = StakeService.stakeRecordFromBlock(child, store, params);
                         if (record != null && record.getPubkey() != null) {
-                            long childApplyEpoch = StakeService.evaluationEpoch(child, store, slots);
-                            long baseActivation = record.getActivatedEpoch();
-                            if (stakeBlockHash.equals(referenced) && confirmingEpoch >= 0) {
-                                // 2026-12-20 review item 6: the deposit under
-                                // evaluation cannot activate before the beacon
-                                // that confirms it. The churn position is still
-                                // the STAKE's own apply epoch, so the replay
-                                // matches the real apply.
-                                baseActivation = Math.max(baseActivation, confirmingEpoch);
-                            }
                             transitions.add(new AncestryChurnReplay.Transition(referenced,
-                                    record.getPubkey(), position, childApplyEpoch, true,
-                                    baseActivation));
+                                    record.getPubkey(), position, applyEpoch, true,
+                                    record.getActivatedEpoch()));
                         }
                     } else if (child.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
                         byte[] pubkey = exitPubkey(child, referenced);
@@ -522,7 +515,13 @@ public final class AncestryFold {
         }
         Map<Sha256Hash, Long> activations = AncestryChurnReplay.stakeActivations(transitions, seedActive);
         Long activation = activations.get(stakeBlockHash);
-        return activation == null ? -1L : activation;
+        if (activation == null) {
+            return -1L;
+        }
+        // Floor AFTER the churn result: a deposit confirmed at E cannot be
+        // active before E + delay, even when its parent is ancient.
+        long activationFloor = confirmingEpoch + StakeService.activationDelayEpochs();
+        return Math.max(activation, activationFloor);
     }
 
     /** The beacon's OWN reward chainlength (not its parent's position). */

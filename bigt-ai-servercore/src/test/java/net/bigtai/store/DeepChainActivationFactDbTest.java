@@ -144,6 +144,36 @@ public class DeepChainActivationFactDbTest {
                 "the recorded fact must not expose the stake before it was confirmed (was " + fact + ")");
     }
 
+    /**
+     * 2026-12-21 review item 5: two genesis-parent STAKEs confirmed late must
+     * both be active only after the confirming epoch plus the delay. The old
+     * floor was the confirming epoch without the delay (scenario A), and the
+     * churn-deferred branch ignored the floor (scenario B).
+     */
+    @Test
+    public void anOldParentStakeCannotActivateInTheConfirmingEpoch() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.put(genesis);
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        Block stakeA = stakeBlock(genesis, a);
+        Block stakeB = stakeBlock(genesis, b);
+        store.put(stakeA);
+        store.put(stakeB);
+
+        long confirmingEpoch = 12L;
+        long confirmingChainlength = confirmingEpoch * params.getSlotsPerEpoch();
+        Block confirming = beacon(genesis, confirmingChainlength,
+                Set.of(stakeA.getHash(), stakeB.getHash()));
+        store.put(confirming);
+
+        long activationA = AncestryFold.activationFromWindow(stakeA.getHash(), confirming, store, params);
+        long activationB = AncestryFold.activationFromWindow(stakeB.getHash(), confirming, store, params);
+        long floor = confirmingEpoch + StakeService.activationDelayEpochs();
+        assertTrue(activationA >= floor, "first old-parent stake active too early: " + activationA);
+        assertTrue(activationB >= floor, "deferred old-parent stake active too early: " + activationB);
+    }
+
     private Block beacon(Block parent, long chainlength, Set<Sha256Hash> referenced) {
         Block block = Block.setBlock7(params, parent.getHash(), parent.getHash(),
                 BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
