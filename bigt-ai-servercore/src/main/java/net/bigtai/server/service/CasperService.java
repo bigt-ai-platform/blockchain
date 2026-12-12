@@ -3395,7 +3395,7 @@ public class CasperService {
                 log.debug("Inactivity leak for epoch {} deferred: finality is not a chain fact yet", epoch);
                 return;
             }
-            Set<String> voters = votersInEpochWindow(epoch, included, slotsPerEpoch,
+            Set<String> voters = votersInEpochWindow(epoch, boundaryBeacon, store, slotsPerEpoch,
                     chainEquivocators(included).get(epoch));
             long delay = epoch - finality.finalizedEpoch;
             if (delay <= inactivityPenaltyThresholdEpochs(slotsPerEpoch)) {
@@ -5845,34 +5845,87 @@ public class CasperService {
      * penalty consistent with the finality count.
      */
     /**
-     * High 10 (2026-12-19 review): the leak's online set. A validator is
-     * assigned ONE slot per epoch, and its honest vote can land at the edge of
-     * the chain epoch window with a target epoch one below/above. Requiring
-     * {@code targetEpoch == epoch} therefore counted an honest online validator
-     * as a non-voter and leaked its bond. Count any authentic vote whose SLOT is
-     * inside the epoch's window instead.
+     * 2026-12-20 review item 1: the leak's online set, on the CHAIN axis.
+     *
+     * <p>The 2026-12-19 fix compared the vote's SLOT against the chain epoch
+     * window. Honest votes carry a wall-clock slot counted from the 2018 origin
+     * ({@code SlotService.getCurrentSlot()}), while a chain epoch is
+     * {@code chainlength / slotsPerEpoch}; on a re-cut chain the two ranges
+     * never intersect, so every validator was treated as offline and the whole
+     * active set leaked at the same rate. The chain fact that decides whether a
+     * validator participated in epoch {@code e} is the CHAINLENGTH of the beacon
+     * that embeds its vote: chain epoch {@code e} spans chainlengths
+     * {@code [e*slotsPerEpoch, (e+1)*slotsPerEpoch - 1]}.
+     *
+     * <p>Walk the confirming beacon's own reward ancestry, count every embedded
+     * vote found in that window, and ignore the vote's target epoch. The window
+     * is the chainlength range in which an epoch-{@code e} vote can be cast:
+     * {@code highestConfirmableEpoch} maps chainlength {@code c} to
+     * {@code (c-1)/slotsPerEpoch}, so target {@code e} is voted at
+     * {@code [e*slotsPerEpoch + 1, (e+1)*slotsPerEpoch]} (the boundary beacon
+     * of epoch {@code e+1} casts the last target-{@code e} vote). A hole in the
+     * confirmed ancestry defers rather than silently shrinking the online set.
      */
-    static Set<String> votersInEpochWindow(long epoch, Map<String, AttestationData> included,
-            long slotsPerEpoch, Set<String> excludedEquivocators) {
+    static Set<String> votersInEpochWindow(long epoch, Block boundaryBeacon,
+            BlockStoreInterface store, long slotsPerEpoch, Set<String> excludedEquivocators) {
         Set<String> voters = new HashSet<>();
-        if (included == null || slotsPerEpoch <= 0) {
+        if (boundaryBeacon == null || store == null || slotsPerEpoch <= 0 || epoch < 0) {
             return voters;
         }
-        long firstSlot = epoch * slotsPerEpoch;
-        long lastSlot = firstSlot + slotsPerEpoch - 1;
-        for (AttestationData att : included.values()) {
-            if (att == null || att.getValidatorPubkey() == null) {
-                continue;
+        long first = epoch * slotsPerEpoch + 1;
+        long last = (epoch + 1) * slotsPerEpoch;
+        try {
+            Sha256Hash cursor = boundaryBeacon.getHash();
+            Set<Sha256Hash> visited = new HashSet<>();
+            long steps = 0;
+            long maxSteps = (long) ATTESTATION_LOOKBACK_EPOCHS * Math.max(1L, slotsPerEpoch);
+            while (cursor != null && visited.add(cursor) && steps < maxSteps) {
+                steps++;
+                Block b = store.get(cursor);
+                if (b == null) {
+                    if (store.isBlockPruned(cursor)) {
+                        break;
+                    }
+                    if (steps != 1) {
+                        throw new TransientCheckException(
+                                "leak voter window walk is missing confirmed block " + cursor);
+                    }
+                    // The beacon under confirmation is not stored yet; its own
+                    // reward header still carries the authoritative position.
+                    b = boundaryBeacon;
+                }
+                long chainlength = chainlengthOfBlock(b, store);
+                if (chainlength < 0) {
+                    throw new TransientCheckException(
+                            "leak voter window cannot read the chainlength of " + b.getHashAsString());
+                }
+                if (chainlength < first) {
+                    break; // walked below the epoch
+                }
+                if (chainlength <= last) {
+                    for (AttestationData att : embeddedAttestationsOf(b)) {
+                        if (att == null || att.getValidatorPubkey() == null) {
+                            continue;
+                        }
+                        String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
+                        if (excludedEquivocators != null && excludedEquivocators.contains(pubkeyHex)) {
+                            continue;
+                        }
+                        voters.add(pubkeyHex);
+                    }
+                }
+                if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    break;
+                }
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(b.getTransactions().get(0).getData());
+                cursor = ri.getPrevRewardHash();
             }
-            long slot = att.getSlot();
-            if (slot < firstSlot || slot > lastSlot) {
-                continue;
-            }
-            String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
-            if (excludedEquivocators != null && excludedEquivocators.contains(pubkeyHex)) {
-                continue;
-            }
-            voters.add(pubkeyHex);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "leak voter window walk failed from " + boundaryBeacon.getHashAsString(), e);
         }
         return voters;
     }

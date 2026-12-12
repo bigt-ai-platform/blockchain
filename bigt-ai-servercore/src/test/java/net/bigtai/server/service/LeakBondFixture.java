@@ -143,11 +143,19 @@ final class LeakBondFixture implements InvocationHandler {
         return b;
     }
 
+    /**
+     * 2026-12-20 review item 1: honest votes carry a WALL-CLOCK slot counted
+     * from the 2018 origin, not a chain-position slot. ``targetEpoch`` (the
+     * chain epoch a vote is counted for) is intentionally independent of the
+     * vote's own epoch. Building votes in chain-position space hid the leak
+     * regression, so the fixture now mirrors the real duty service.
+     */
+    static final long WALL_CLOCK_EPOCH = 50_000L;
+
     private AttestationData vote(PQKey key, long targetEpoch, Block target, Block source) {
         AttestationData a = new AttestationData();
-        a.setSlot(targetEpoch * slots);
-        a.setEpoch(targetEpoch);
-        a.setSourceEpoch(targetEpoch - 1);
+        a.setEpoch(WALL_CLOCK_EPOCH);
+        a.setSourceEpoch(WALL_CLOCK_EPOCH - 1);
         a.setTargetEpoch(targetEpoch);
         a.setBeaconBlockHash(target.getHash());
         a.setSourceCheckpoint(source.getHash());
@@ -155,7 +163,7 @@ final class LeakBondFixture implements InvocationHandler {
         a.setValidatorPubkey(key.getPubKey());
         // Consensus counts only authentic votes: at the validator's assigned slot.
         a.setSlot(net.bigtai.core.AttestationData.assignedSlot(a.getValidatorPubkey(),
-                a.getSlot() / params.getSlotsPerEpoch(), params.getSlotsPerEpoch()));
+                WALL_CLOCK_EPOCH, params.getSlotsPerEpoch()));
         net.bigtai.server.service.CasperService.useAttestationPolicy(params);
         a.setSignature(key.sign(a.signingHash(params)).serialize());
         return a;
