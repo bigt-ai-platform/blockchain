@@ -558,6 +558,20 @@ public class P2PRelayService {
         return peer.address().hostString() + ":" + peer.address().port();
     }
 
+    /**
+     * 2026-12-20 item 18: the signed content of a vote. Includes the signature
+     * so a forged copy (same message hash) cannot suppress or replace the real
+     * one, and every byte/JSON variant of one vote maps to the same key.
+     */
+    static String signedVoteKey(AttestationData att) {
+        if (att == null || att.getMessageHash() == null) {
+            return null;
+        }
+        byte[] signature = att.getSignature();
+        return att.getMessageHash().toString() + ":"
+                + (signature == null ? "" : java.util.HexFormat.of().formatHex(signature));
+    }
+
     private final class Listener implements P2PListener {
 
         @Override
@@ -632,13 +646,18 @@ public class P2PRelayService {
                 // CHEAP CHECKS BEFORE ML-DSA VERIFICATION (~ms per signature):
                 // known validator, epoch window, not already seen.
                 //
-                // H2 (2026-12-03 review): de-duplicate by the MESSAGE hash, not
-                // by (pubkey, targetEpoch). Two different votes for one target
-                // epoch are exactly the double vote the slashing detector must
-                // see; the old key dropped the second one before processVote.
-                voteKey = hash != null ? Utils.HEX.encode(hash)
-                        : Utils.HEX.encode(attestation.getValidatorPubkey()) + "|"
-                                + attestation.getTargetEpoch();
+                // 2026-12-20 review item 18: dedup on the SIGNED CONTENT, not the
+                // raw JSON/frame bytes. Every byte variant of one vote used to be
+                // a new object, and a forged copy could be cached/relayed. The
+                // message hash alone is not enough (a forged copy shares it), so
+                // include the signature bytes exactly like AttestationStreamHandler.
+                if (attestation.getMessageHash() == null) {
+                    return false;
+                }
+                voteKey = signedVoteKey(attestation);
+                if (voteKey == null) {
+                    return false;
+                }
                 if (seenVotes.putIfAbsent(voteKey, System.currentTimeMillis()) != null) {
                     return false;
                 }
@@ -666,7 +685,12 @@ public class P2PRelayService {
                     seenVotes.remove(voteKey);
                     return false;
                 }
-                casperServiceProvider.getObject().processVote(attestation, store);
+                // processVote now reports acceptance: a garbage/unauthenticated
+                // vote used to be cached and relayed as if it were valid.
+                if (!casperServiceProvider.getObject().processVote(attestation, store)) {
+                    seenVotes.remove(voteKey);
+                    return false;
+                }
                 remember(recentAttestations, key(hash), bytes);
                 refreshCheckpoint();
                 return true;

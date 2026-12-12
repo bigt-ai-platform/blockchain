@@ -1517,9 +1517,9 @@ public class CasperService {
         }
     }
 
-    public void processVote(AttestationData att, BlockStoreInterface store) throws Exception {
+    public boolean processVote(AttestationData att, BlockStoreInterface store) throws Exception {
         if (att.getValidatorPubkey() == null) {
-            return;
+            return false;
         }
         String vkey = Utils.HEX.encode(att.getValidatorPubkey());
 
@@ -1534,7 +1534,7 @@ public class CasperService {
         if (att.getSlot() > slotBound) {
             log.warn("Rejecting far-future slot attestation from pubkey={} slot={} upperBound={}",
                     vkey, att.getSlot(), slotBound);
-            return;
+            return false;
         }
 
         // C-4 (2026-12-04 review): reject a SLOT far below the justified epoch
@@ -1568,7 +1568,7 @@ public class CasperService {
         if (att.getSlot() < 0 || (att.getSlot() < slotFloor && !assignedSlot)) {
             log.warn("Rejecting long-past slot attestation from pubkey={} slot={} floor={}",
                     vkey, att.getSlot(), slotFloor);
-            return;
+            return false;
         }
 
         // Cheap rejection FIRST: unknown/slashed/not-yet-active pubkeys are
@@ -1577,13 +1577,13 @@ public class CasperService {
         // per request (DoS cost bound).
         if (stakeService.getEffectiveStake(att.getValidatorPubkey(), store) <= 0) {
             log.warn("Rejecting attestation from non-validator pubkey={} slot={}", vkey, att.getSlot());
-            return;
+            return false;
         }
 
         // Authenticate the attestation before it influences any state.
         if (!verifyAttestation(att)) {
             log.warn("Rejecting unauthenticated attestation from pubkey={} slot={}", vkey, att.getSlot());
-            return;
+            return false;
         }
 
         // Sanity: the vote's epoch must be its slot's own epoch (honest votes
@@ -1595,7 +1595,7 @@ public class CasperService {
         if (att.getEpoch() != networkParameters.getEpochForSlot(att.getSlot())) {
             log.warn("Rejecting attestation with inconsistent epoch from pubkey={} slot={} epoch={}",
                     vkey, att.getSlot(), att.getEpoch());
-            return;
+            return false;
         }
 
         // F-08 (2026-11-29 review): compare the target against the CHAIN epoch,
@@ -1625,7 +1625,7 @@ public class CasperService {
         if (isFarFutureTarget(att.getTargetEpoch(), chainEpoch)) {
             log.warn("Rejecting far-future attestation from pubkey={} slot={} targetEpoch={} chainEpoch={}",
                     vkey, att.getSlot(), att.getTargetEpoch(), chainEpoch);
-            return;
+            return false;
         }
 
         // C-3 (2026-12-04 review): the slashing gate runs after the vote is
@@ -1633,7 +1633,7 @@ public class CasperService {
         // the target-floor/stale rejection. A late conflicting vote must still
         // be slashed.
         if (slashIfConflicting(att, vkey, store)) {
-            return;
+            return false;
         }
 
         // Reject votes targeting checkpoints BELOW the justified checkpoint:
@@ -1649,7 +1649,7 @@ public class CasperService {
         if (att.getTargetEpoch() < justifiedEpochFloor) {
             log.warn("Rejecting below-justified attestation from pubkey={} slot={} target={} (justified epoch {})",
                     vkey, att.getSlot(), att.getTargetEpoch(), justifiedEpochFloor);
-            return;
+            return false;
         }
 
         // FFG double vote: TWO DIFFERENT target checkpoints for the SAME target
@@ -1665,7 +1665,7 @@ public class CasperService {
         // Ignore stale/duplicate votes; the latest vote is the highest slot seen.
         Long lastSlot = latestVotes.get(vkey);
         if (lastSlot != null && att.getSlot() <= lastSlot) {
-            return;
+            return false;
         }
 
         latestVotes.put(vkey, att.getSlot());
@@ -1706,6 +1706,7 @@ public class CasperService {
         if (!serverConfiguration.getRunKafkaStream()) {
             gossipService.broadcastAttestation(att);
         }
+        return true;
     }
 
     /**

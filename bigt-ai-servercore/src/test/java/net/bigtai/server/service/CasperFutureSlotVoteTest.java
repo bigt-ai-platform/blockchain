@@ -1,6 +1,6 @@
 package net.bigtai.server.service;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import org.junit.jupiter.api.Test;
 
@@ -28,7 +28,11 @@ class CasperFutureSlotVoteTest {
         att.setBeaconBlockHash(Sha256Hash.of("future".getBytes()));
         att.setValidatorPubkey(new byte[] { 1, 1, 1 });
 
-        assertDoesNotThrow(() -> casper.processVote(att, null),
-                "M3: a far-future slot must be rejected before touching the store");
+        try {
+            assertFalse(casper.processVote(att, null),
+                    "M3: a far-future slot must be rejected before touching the store");
+        } catch (Exception e) {
+            throw new AssertionError("the rejection must happen before any store read", e);
+        }
     }
 }
