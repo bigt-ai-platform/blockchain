@@ -426,7 +426,18 @@ public final class AncestryFold {
             return -1L;
         }
         long slots = params.getSlotsPerEpoch();
-        long applyEpoch = StakeService.evaluationEpoch(stake, store, slots);
+        // 2026-12-20 review item 6: the activation fact is derived from the
+        // CONFIRMING beacon's epoch, not the STAKE parent's epoch. A STAKE built
+        // on genesis (or any old beacon) and confirmed much later used to write
+        // a fact at epoch ~2, retroactively making a ledger-only stake active in
+        // earlier elections. The confirmation position cannot be chosen by the
+        // submitter and is the chain fact every node shares.
+        long confirmingChainlength = confirmingBeacon.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                ? beaconOwnChainlength(confirmingBeacon, store)
+                : StakeService.chainPositionOf(confirmingBeacon, store);
+        long applyEpoch = confirmingChainlength >= 0
+                ? confirmingChainlength / slots
+                : StakeService.evaluationEpoch(stake, store, slots);
         long floor = Math.max(0L, (applyEpoch - 2L) * slots);
         List<AncestryChurnReplay.Transition> transitions = new ArrayList<>();
         java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
@@ -466,10 +477,20 @@ public final class AncestryFold {
                     if (child.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
                         StakeRecord record = StakeService.stakeRecordFromBlock(child, store, params);
                         if (record != null && record.getPubkey() != null) {
+                            long childApplyEpoch = StakeService.evaluationEpoch(child, store, slots);
+                            long baseActivation = record.getActivatedEpoch();
+                            if (stakeBlockHash.equals(referenced)) {
+                                // 2026-12-20 review item 6: the deposit under
+                                // evaluation cannot activate before the beacon
+                                // that confirms it (a genesis/old parent must not
+                                // expose it for earlier epochs).
+                                childApplyEpoch = Math.max(applyEpoch, childApplyEpoch);
+                                baseActivation = Math.max(baseActivation,
+                                        childApplyEpoch + StakeService.activationDelayEpochs());
+                            }
                             transitions.add(new AncestryChurnReplay.Transition(referenced,
-                                    record.getPubkey(), position,
-                                    StakeService.evaluationEpoch(child, store, slots), true,
-                                    record.getActivatedEpoch()));
+                                    record.getPubkey(), position, childApplyEpoch, true,
+                                    baseActivation));
                         }
                     } else if (child.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
                         byte[] pubkey = exitPubkey(child, referenced);
@@ -500,6 +521,21 @@ public final class AncestryFold {
         Map<Sha256Hash, Long> activations = AncestryChurnReplay.stakeActivations(transitions, seedActive);
         Long activation = activations.get(stakeBlockHash);
         return activation == null ? -1L : activation;
+    }
+
+    /** The beacon's OWN reward chainlength (not its parent's position). */
+    private static long beaconOwnChainlength(Block beacon, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (beacon == null || beacon.getTransactions() == null || beacon.getTransactions().isEmpty()) {
+            return -1L;
+        }
+        try {
+            RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+            return ri == null ? -1L : ri.getChainlength();
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "confirming beacon position is unreadable for " + beacon.getHashAsString(), e);
+        }
     }
 
     /** Current-generation STAKE deposits confirmed on this ancestry, keyed by pubkey. */

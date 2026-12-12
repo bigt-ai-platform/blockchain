@@ -115,6 +115,35 @@ public class DeepChainActivationFactDbTest {
         assertTrue(window >= 0, "the window places the deposit");
     }
 
+    /**
+     * 2026-12-20 review item 6: a STAKE built on genesis and confirmed much
+     * later used to get an activation fact at epoch ~2 (the parent's epoch),
+     * exposing a ledger-only stake in earlier elections. The fact is derived
+     * from the confirming beacon's epoch now.
+     */
+    @Test
+    public void aGenesisParentStakeConfirmedLaterIsNotActiveEarlier() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.put(genesis);
+        PQKey key = PQKey.createNew();
+        Block stake = stakeBlock(genesis, key);
+        store.put(stake);
+
+        long confirmingEpoch = 50L;
+        long confirmingChainlength = confirmingEpoch * params.getSlotsPerEpoch();
+        Block confirming = beacon(genesis, confirmingChainlength, Set.of(stake.getHash()));
+        store.put(confirming);
+
+        long activation = AncestryFold.activationFromWindow(stake.getHash(), confirming, store, params);
+        assertTrue(activation >= confirmingEpoch,
+                "activation must not precede the confirming epoch (was " + activation + ")");
+
+        StakeService.recordStakeConfirmation(stake, confirming, confirmingChainlength, store);
+        long fact = StakeService.stakeActivationOf(stake.getHash(), store);
+        assertTrue(fact >= confirmingEpoch,
+                "the recorded fact must not expose the stake before it was confirmed (was " + fact + ")");
+    }
+
     private Block beacon(Block parent, long chainlength, Set<Sha256Hash> referenced) {
         Block block = Block.setBlock7(params, parent.getHash(), parent.getHash(),
                 BlockType.BLOCKTYPE_BEACON.name(), 0, 0);

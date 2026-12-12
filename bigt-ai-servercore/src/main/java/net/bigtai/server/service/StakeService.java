@@ -1020,20 +1020,18 @@ public class StakeService {
                     // consume its churn slot, and those are within a couple of
                     // epochs of the confirming beacon, so a bounded window
                     // reproduces apply on a chain of any age.
+                    // 2026-12-20 review item 6: the window replay already
+                    // applies the churn queue and is anchored at the CONFIRMING
+                    // beacon, so its activation is the chain fact. Comparing it
+                    // with the parent-derived base activation let a genesis
+                    // parent win, exposing the stake for earlier epochs. Record
+                    // the confirmation-derived value unconditionally.
                     long activation = AncestryFold.activationFromWindow(stakeBlock.getHash(),
                             confirmingBeacon, store, store.getParams());
-                    StakeRecord base = stakeRecordFromBlock(stakeBlock, store, store.getParams());
-                    long baseActivation = base == null ? -1L : base.getActivatedEpoch();
-                    // Item 3: a churn-DEFERRED deposit gets no fact now; apply
-                    // writes it when the queue reaches it. A normal deposit keeps
-                    // its base activation, including the intended delay.
-                    if (activation >= 0 && (baseActivation < 0 || activation == baseActivation)) {
+                    if (activation >= 0) {
                         store.savePosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString(),
                                 Long.toString(activation)
                                         .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    } else if (activation >= 0) {
-                        log.debug("Stake {} is churn-deferred (activation {} vs base {}): no fact yet",
-                                stakeBlock.getHashAsString(), activation, baseActivation);
                     }
                 } catch (Exception e) {
                     // Best effort: apply writes the fact on nodes that apply it.
