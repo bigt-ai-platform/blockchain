@@ -2,8 +2,14 @@ package net.bigtai.layer0.params;
 
 import java.util.EnumSet;
 
+import java.util.Map;
+
+import net.bigtai.core.Address;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.Utils;
 import net.bigtai.params.TestParams;
+import net.bigtai.script.ScriptBuilder;
 
 /**
  * Test-network Layer 0 parameters: use the historical unit-test genesis and
@@ -11,9 +17,30 @@ import net.bigtai.params.TestParams;
  */
 public class Layer0TestParams extends TestParams {
 
+    /**
+     * Deterministic harness vault seed (helper/fulltest/remote.sh). The bridge
+     * exemption (2026-12-19 review, item 2) is a genesis-fixed SCRIPT, so the
+     * test chain must publish the script its deterministic vault key locks.
+     * Override with {@code -Dbigtangle.test.vaultSeed=<hex>} when the harness
+     * uses another key.
+     */
+    private static final String TEST_VAULT_SEED_PROPERTY = "bigtangle.test.vaultSeed";
+    private static final String TEST_VAULT_SEED_DEFAULT =
+            "1111111111111111111111111111111111111111111111111111111111111111";
+
     public Layer0TestParams() {
         super();
         this.chainId = "L0";
+        setBridgeVaultScripts(Map.of(chainId, harnessVaultScript()));
+    }
+
+    /** P2PKH output script of the harness vault key, hex. */
+    private static String harnessVaultScript() {
+        String seed = System.getProperty(TEST_VAULT_SEED_PROPERTY, TEST_VAULT_SEED_DEFAULT);
+        PQKey vaultKey = PQKey.fromPrivateKeyHex(seed.trim());
+        Address vault = Address.fromHash160(new TestParams(),
+                Utils.sha256hash160(vaultKey.getPubKey()));
+        return Utils.HEX.encode(ScriptBuilder.createOutputScript(vault).getProgram());
     }
 
     /**
