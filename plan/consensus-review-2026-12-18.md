@@ -309,3 +309,24 @@ grouped with items 8, 11, 12 and 13.
 Remaining: items 2/15 (vault script genesis parameter — operator input),
 items 3/8/11/12/13, High 9/10, V1 production keys, and the final mesh on the
 completed cut.
+
+### Fourth status update — 2026-12-19 (Critical 2/14/15 landed)
+
+- `f09e8e557` **item 11** — a re-stake of a slashed/exited key no longer opens a
+  new generation in the fold; the retired row and amount are kept, matching
+  apply's rejection.
+- `93c95a15a` **items 2/15** — the CROSSTANGLE exemption is a pure function of
+  the block and the UTXOs it references against genesis-fixed
+  `BRIDGE_VAULT_SCRIPTS` (+ minimum), committed into the genesis hash by
+  `bridgeVaultDigest`; the node-local `vault` table no longer decides validity.
+  CROSSTANGLE is saved with `batch=false`, so the strict per-tx pass runs.
+- `1a014168a` — `Layer0TestParams` publishes the harness vault script so the
+  5-node harness can peg in under the new rule.
+
+Mesh evidence on `layer0-server:review-2026-12-19e`: `run-tests.sh` all tests
+passed (including the bridge peg-in/release) and `fault-drill-5.sh` passed
+(pre-outage cl=131 epoch=1; 2/5 down kept advancing with no rival finality;
+resume epoch 1 -> 6, all five agree).
+
+Operator input still required for production: the vault script hex per chain
+and the minimum amount, plus the V1 CROSSTANGLE signer keys/quorum.
