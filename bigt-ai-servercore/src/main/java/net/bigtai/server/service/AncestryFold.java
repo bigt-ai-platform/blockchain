@@ -432,12 +432,15 @@ public final class AncestryFold {
         // a fact at epoch ~2, retroactively making a ledger-only stake active in
         // earlier elections. The confirmation position cannot be chosen by the
         // submitter and is the chain fact every node shares.
+        long applyEpoch = StakeService.evaluationEpoch(stake, store, slots);
+        // The confirming beacon's epoch is a FLOOR on the deposit's activation:
+        // a STAKE built on genesis and confirmed much later must not be exposed
+        // for earlier elections. The churn scheduling still uses the STAKE's own
+        // apply epoch, so this replay matches the apply path exactly.
         long confirmingChainlength = confirmingBeacon.getBlockType() == BlockType.BLOCKTYPE_BEACON
                 ? beaconOwnChainlength(confirmingBeacon, store)
                 : StakeService.chainPositionOf(confirmingBeacon, store);
-        long applyEpoch = confirmingChainlength >= 0
-                ? confirmingChainlength / slots
-                : StakeService.evaluationEpoch(stake, store, slots);
+        long confirmingEpoch = confirmingChainlength >= 0 ? confirmingChainlength / slots : -1L;
         long floor = Math.max(0L, (applyEpoch - 2L) * slots);
         List<AncestryChurnReplay.Transition> transitions = new ArrayList<>();
         java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
@@ -479,14 +482,13 @@ public final class AncestryFold {
                         if (record != null && record.getPubkey() != null) {
                             long childApplyEpoch = StakeService.evaluationEpoch(child, store, slots);
                             long baseActivation = record.getActivatedEpoch();
-                            if (stakeBlockHash.equals(referenced)) {
+                            if (stakeBlockHash.equals(referenced) && confirmingEpoch >= 0) {
                                 // 2026-12-20 review item 6: the deposit under
                                 // evaluation cannot activate before the beacon
-                                // that confirms it (a genesis/old parent must not
-                                // expose it for earlier epochs).
-                                childApplyEpoch = Math.max(applyEpoch, childApplyEpoch);
-                                baseActivation = Math.max(baseActivation,
-                                        childApplyEpoch + StakeService.activationDelayEpochs());
+                                // that confirms it. The churn position is still
+                                // the STAKE's own apply epoch, so the replay
+                                // matches the real apply.
+                                baseActivation = Math.max(baseActivation, confirmingEpoch);
                             }
                             transitions.add(new AncestryChurnReplay.Transition(referenced,
                                     record.getPubkey(), position, childApplyEpoch, true,

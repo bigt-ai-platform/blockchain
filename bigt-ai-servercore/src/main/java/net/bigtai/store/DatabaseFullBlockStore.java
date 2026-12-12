@@ -3909,14 +3909,6 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 					// A queued (not yet applied) STAKE has no activation and stays
 					// out of the set.
 					long activation = r.getActivatedEpoch();
-					// 2026-12-20 review item 6: the confirmation-derived fact is
-					// the chain activation; prefer it over the row (which apply
-					// wrote from the STAKE parent before the block was confirmed).
-					long confirmedActivation = net.bigtai.server.service.StakeService
-							.stakeActivationOf(r.getBlockHash(), this);
-					if (confirmedActivation >= 0) {
-						activation = confirmedActivation;
-					}
 					if (activation < 0 || activation > currentEpoch) {
 						continue;
 					}

@@ -764,6 +764,13 @@ public class StakeService {
         boolean newBond = store.getStakeBondByOutput(block.getHash(), tx.getHash(), outputIndex) == null;
         long activationEpoch = activationEpochOverride >= 0 ? activationEpochOverride
                 : depositActivationEpoch(block, store);
+        // 2026-12-20 review item 6: if the confirmation already recorded the
+        // chain activation, a later local apply (replay/sync) must use it, not
+        // re-derive from the STAKE parent.
+        long confirmedActivation = stakeActivationOf(block.getHash(), store);
+        if (confirmedActivation >= 0) {
+            activationEpoch = confirmedActivation;
+        }
         store.saveStakeBond(new net.bigtai.core.StakeBond(block.getHash(), tx.getHash(), outputIndex,
                 pubkey, amount.getValue(), activationEpoch));
 
