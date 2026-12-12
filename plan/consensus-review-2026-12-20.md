@@ -494,3 +494,11 @@ genesis and execute `run-tests.sh` + `fault-drill-5.sh` against it.
 (including `layer0-server` integration tests after a clean rebuild), and
 `helper/check-layer-deps.sh` reports OK. The 5-node harness and fault drill are
 run against the rebuilt image below.
+
+5-node mesh on `layer0-server:review-2026-12-20a`:
+
+- `run-tests.sh`: all tests passed.
+- `fault-drill-5.sh`: passed — pre-outage cl=100 epoch=1; with 2/5 validators
+  down the three live nodes advanced 105→107 with no rival finality; after
+  restart finality resumed epoch 1→4 and all five agree on
+  `53949f2f5f83bc3d…`.
