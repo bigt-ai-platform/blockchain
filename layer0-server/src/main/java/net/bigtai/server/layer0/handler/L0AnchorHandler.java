@@ -166,6 +166,19 @@ public class L0AnchorHandler implements BlockTypeHandler {
             if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
                 LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
                 anchorService.validateAnchor(anchor);
+                // 2026-12-20 review item 24: anchor records are keyed by the
+                // containing block, so a copied anchor in a new sole-anchor block
+                // used to be a second fee-exempt shape. Once an anchor at this
+                // (chain, height) is recorded, a different block carrying it is a
+                // copy: reject it instead of granting another free block.
+                net.bigtai.server.data.AnchorRecord existing = store.getAnchorByChainIdAndHeight(
+                        anchor.getChainId(), anchor.getL1Height());
+                if (existing != null && existing.getBlockHash() != null
+                        && !existing.getBlockHash().equals(block.getHash())) {
+                    throw new BlockStoreException("CROSSTANGLE block copies anchor "
+                            + anchor.getChainId() + ":" + anchor.getL1Height()
+                            + " already recorded in " + existing.getBlockHash());
+                }
             }
         }
     }

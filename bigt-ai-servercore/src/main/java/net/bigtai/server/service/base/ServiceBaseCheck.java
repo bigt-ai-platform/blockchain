@@ -4259,12 +4259,23 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			Transaction tx = txs.get(0);
 			if (!tx.isCoinBase() && tx.getInputs().size() == 1 && tx.getOutputs().size() == 1) {
 				TransactionOutput out = tx.getOutputs().get(0);
+				TransactionInput in = tx.getInputs().get(0);
 				if (out.getValue() != null
 						&& out.getValue().getValue().compareTo(
 								java.math.BigInteger.valueOf(params.getBridgeVaultMinAmount())) >= 0
 						&& vaultScripts.contains(
-								Utils.HEX.encode(out.getScriptBytes()).toLowerCase(java.util.Locale.ROOT))) {
-					return true;
+								Utils.HEX.encode(out.getScriptBytes()).toLowerCase(java.util.Locale.ROOT))
+						&& in.getOutpoint() != null) {
+					// 2026-12-20 review item 24: a peg-in is a 1:1 LOCK of the
+					// spent output. The old rule only required the output to be at
+					// least the minimum, so a 1-unit payment to the vault script
+					// (with a large input) was fee-exempt free spam. The amount and
+					// token must match the input exactly.
+					UTXO prev = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
+							in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+					if (prev != null && prev.getValue() != null && prev.getValue().equals(out.getValue())) {
+						return true;
+					}
 				}
 			}
 		}
