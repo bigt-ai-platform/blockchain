@@ -5127,7 +5127,18 @@ public class StakeService {
         // Exit queue: at most churnLimit validators withdraw per epoch (bounds
         // validator-set churn). Withdrawable deposits are processed in a
         // deterministic order (withdrawable epoch, then pubkey).
-        long churn = churnLimit(allDeposits.size());
+        //
+        // Item 13 (2026-12-19 review): the cap is derived from the ACTIVE set on
+        // the anchor's ancestry, not this node's stake table. The table holds
+        // rows a node has applied (including ones no branch confirmed) and is
+        // missing rows it never replayed, so two nodes could release different
+        // tranches for the same epoch.
+        long churn;
+        if (anchorHash != null) {
+            churn = churnLimit(store.getActiveStakeDepositsOnAncestry(currentEpoch, anchorHash).size());
+        } else {
+            churn = churnLimit(allDeposits.size());
+        }
         List<StakeRecord> releaseCandidates = anchorHash != null
                 ? branchDerivedCandidates(allDeposits, currentEpoch, anchorHash, store)
                 : allDeposits;
