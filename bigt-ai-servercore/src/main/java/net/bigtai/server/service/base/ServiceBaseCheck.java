@@ -3145,17 +3145,22 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 		}
 
-		// Critical 1: a confirmed initial issuance cannot be replayed in a later
-		// block. An index-0 issuance has no UTXO conflict point, so without this
-		// the same signed issuance was valid in any block and minted again.
-		if (initIssue && currentToken.getToken().getTokenindex() == 0) {
-			BlockWrap confirmedIssuer = store
-					.getTokenIssuingConfirmedBlock(currentToken.getToken().getTokenid(), 0L);
+		// Critical 1 (2026-12-19) and item 5 (2026-12-20): an issuance is unique
+		// per (tokenid, index), not just index 0. An index-0 issuance has no UTXO
+		// conflict point; a reissued index>0 token has a spent check only in the
+		// PROPOSER's conflict routines, so a dishonest proposer could wrap the
+		// signed reissue in a new block and every verifier accepted it, minting
+		// the amount again and bypassing tokenstop / the multisig. The confirmed
+		// issuer for this exact (tokenid, index) must be THIS block.
+		{
+			BlockWrap confirmedIssuer = store.getTokenIssuingConfirmedBlock(
+					currentToken.getToken().getTokenid(), currentToken.getToken().getTokenindex());
 			if (duplicateInitialIssuance(
 					confirmedIssuer == null ? null : confirmedIssuer.getBlockHash(), block.getHash())) {
 				if (throwExceptions)
 					throw new InvalidTransactionDataException(
-							"Initial token issuance is already confirmed in " + confirmedIssuer.getBlockHash());
+							"Token issuance is already confirmed in "
+									+ confirmedIssuer.getBlockHash());
 				return SolidityState.getFailState();
 			}
 		}
