@@ -87,6 +87,14 @@ class ProducerSweepTransientSkipTest {
             }
 
             @Override
+            protected net.bigtai.server.data.SolidityState checkReferencedBlockForSweep(
+                    Block block, BlockStoreInterface s) {
+                // This unit fixture has no real block content; the verifier hook
+                // is covered by ProducerSweepSkipsVerifierRejectedBlockTest.
+                return net.bigtai.server.data.SolidityState.getSuccessState();
+            }
+
+            @Override
             public void rehabilitateInvalidBlocks(BlockStoreInterface s, long cutoffheight) {
                 // no invalid-block rehabilitation in this unit fixture
             }

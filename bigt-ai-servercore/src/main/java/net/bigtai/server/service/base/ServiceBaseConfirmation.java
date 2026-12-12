@@ -70,6 +70,7 @@ import net.bigtai.server.config.ServerConfiguration;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.core.ConflictCandidate;
 import net.bigtai.server.core.ConflictPoint;
+import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.data.TransactionStatus;
 import net.bigtai.server.data.TransactionStatusRecord;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
@@ -609,14 +610,14 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 * path), so parking loses nothing; a conflict cleared by a reorg is
 	 * re-introduced only via new batch blocks from the mempool.
 	 */
-	protected final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Integer> invalidRetryCounts = new java.util.concurrent.ConcurrentHashMap<>();
+	protected static final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Integer> invalidRetryCounts = new java.util.concurrent.ConcurrentHashMap<>();
 	static final int INVALID_RETRY_LIMIT = Integer.getInteger("pos.invalidRetryLimit", 20);
 	/**
 	 * Blocks whose inputs conflicted with a confirmed spender: solid=-1 and
 	 * skipped by rehabilitation (unbounded re-offer would re-charge the full
 	 * conflict cost every slot — measured 5-7 s of a 12 s duty on ~40 relics).
 	 */
-	protected final java.util.Set<Sha256Hash> conflictParked =
+	protected static final java.util.Set<Sha256Hash> conflictParked =
 			java.util.concurrent.ConcurrentHashMap.newKeySet();
 	/** M (2026-12-17 review): bound the parked set; it is cleared on reorg. */
 	private static final int MAX_CONFLICT_PARKED = 4096;
@@ -627,7 +628,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 * re-queued once; without this they stayed BATCHED on the dead branch
 	 * forever (measured 4,347 txs after a 6k prod burst).
 	 */
-	protected final java.util.Set<Sha256Hash> bestExecutionReconciled =
+	protected static final java.util.Set<Sha256Hash> bestExecutionReconciled =
 			java.util.concurrent.ConcurrentHashMap.newKeySet();
 
 	/**
@@ -643,6 +644,31 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	static final int MAX_NEW_REFS_PER_BEACON = Integer.getInteger("pos.maxNewRefsPerBeacon", 120);
 	/** Hard wall-clock ceiling for one sweep regardless of candidate count. */
 	static final long MAX_SWEEP_MS = Long.getLong("pos.maxSweepMs", 1500);
+
+	/**
+	 * 2026-12-20 review item 2: the producer must apply the SAME
+	 * referenced-block validation the confirming verifier applies
+	 * ({@code ServiceVerifyReward.checkReferencedSolidity}). A deterministic
+	 * FailState there makes the whole beacon Invalid, so a proposer that keeps
+	 * naming such a block freezes the chain (the initial-issuance replay halt).
+	 * The default mirrors the verifier; tests override it to inject a verdict.
+	 */
+	protected SolidityState checkReferencedBlockForSweep(Block block, BlockStoreInterface store)
+			throws BlockStoreException {
+		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+				.checkReferencedBlockSolidity(block, store);
+	}
+
+	/** Park a deterministically invalid block so it is never re-offered. */
+	private void parkInvalid(Sha256Hash hash) {
+		if (hash == null) {
+			return;
+		}
+		if (conflictParked.size() >= MAX_CONFLICT_PARKED) {
+			conflictParked.clear();
+		}
+		conflictParked.add(hash);
+	}
 
 	public void rehabilitateInvalidBlocks(BlockStoreInterface store, long cutoffheight) {
 		if (!Boolean.parseBoolean(System.getProperty("pos.invalidBlockRetry", "true"))) {
@@ -714,7 +740,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		}
 		int newRefs = 0;
 		int skipExisting = 0, skipConfirmed = 0, skipNullWrap = 0, skipType = 0, skipConflict = 0, skipChain = 0,
-				skipMissing = 0, skipTransient = 0;
+				skipMissing = 0, skipTransient = 0, skipInvalid = 0;
 		int lastBeaconReprocess = 0;
 		// Sibling batch blocks that carry the same spends (each node drains the
 		// shared kafka mempool, so 2+ nodes can emit near-identical batch
@@ -885,6 +911,29 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				}
 				conflictMs += System.currentTimeMillis() - t2;
 				if (checked) {
+					// 2026-12-20 review item 2: never name a block the verifier
+					// will reject. A FailState here is deterministic (the same
+					// verdict on every node), so referencing it would make every
+					// honest beacon Invalid and stall the head. A not-success
+					// state (missing dependency) is NOT a verdict: keep the
+					// reference and let the beacon defer, exactly as before.
+					try {
+						SolidityState referencedState = checkReferencedBlockForSweep(wrap.getBlock(), store);
+						if (referencedState != null && referencedState.isFailState()) {
+							checked = false;
+							skipInvalid++;
+							parkInvalid(hash);
+							logger.debug("addAllUnconfirmedBlocks skipped candidate {}: verifier "
+									+ "rejects the referenced block", hash);
+						}
+					} catch (net.bigtai.server.data.TransientCheckException | BlockStoreException e) {
+						skipTransient++;
+						logger.debug("addAllUnconfirmedBlocks skipped candidate {} after a retryable "
+								+ "referenced-block read", hash, e);
+						continue;
+					}
+				}
+				if (checked) {
 					blocks.add(wrap);
 					existing.add(hash);
 					newRefs++;
@@ -943,9 +992,10 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// is invisible from outside (all counters zero while refs=0).
 			logger.info("addAllUnconfirmedBlocks breakdown: scanned={} added={} skipExisting={} "
 					+ "skipConfirmed={} skipNullWrap={} skipType={} skipConflict={} skipChain={} skipMissing={} "
-					+ "skipTransient={} lastBeaconReprocess={}",
+					+ "skipTransient={} skipInvalid={} lastBeaconReprocess={}",
 					scanned, newRefs, skipExisting, skipConfirmed, skipNullWrap, skipType,
-					skipConflict, skipChain, skipMissing, skipTransient, lastBeaconReprocess);
+					skipConflict, skipChain, skipMissing, skipTransient, skipInvalid,
+					lastBeaconReprocess);
 		}
 		if (skipMissing > 0) {
 			logger.info("addAllUnconfirmedBlocks: {} candidate(s) skipped for a locally missing dependency",
