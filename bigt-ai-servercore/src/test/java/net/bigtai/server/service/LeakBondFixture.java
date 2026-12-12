@@ -83,6 +83,12 @@ final class LeakBondFixture implements InvocationHandler {
      * one participant the leak must leave alone.
      */
     void buildChain(PQKey onlineValidator, List<PQKey> finalityVoters) throws Exception {
+        buildChain(onlineValidator, finalityVoters, false);
+    }
+
+    /** {@code bogusOnlineTarget} puts the online vote at a non-canonical checkpoint. */
+    void buildChain(PQKey onlineValidator, List<PQKey> finalityVoters, boolean bogusOnlineTarget)
+            throws Exception {
         Block prev = UtilGeneseBlock.createGenesis(params);
         genesis = prev;
         put(prev);
@@ -104,8 +110,15 @@ final class LeakBondFixture implements InvocationHandler {
         }
         List<AttestationData> boundaryVotes = new ArrayList<>();
         if (onlineValidator != null) {
-            boundaryVotes.add(vote(onlineValidator, LEAK_EPOCH, blockAt(LEAK_EPOCH),
-                    blockAt(LEAK_EPOCH - 1)));
+            AttestationData onlineVote = vote(onlineValidator, LEAK_EPOCH, blockAt(LEAK_EPOCH),
+                    blockAt(LEAK_EPOCH - 1));
+            if (bogusOnlineTarget) {
+                // Re-sign: the vote must be AUTHENTIC with a wrong target, or the
+                // signature filter would drop it before the canonical check.
+                onlineVote.setTargetCheckpoint(Sha256Hash.of("not-the-boundary".getBytes()));
+                onlineVote.setSignature(onlineValidator.sign(onlineVote.signingHash(params)).serialize());
+            }
+            boundaryVotes.add(onlineVote);
         }
         Block b = beacon(prev, (LEAK_EPOCH + 1) * slots, boundaryVotes);
         put(b);

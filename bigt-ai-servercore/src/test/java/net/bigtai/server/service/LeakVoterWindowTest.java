@@ -43,12 +43,31 @@ class LeakVoterWindowTest {
         PQKey online = PQKey.createNew();
         fixture.buildChain(online, List.of(online));
 
-        // The only votes are for epochs 1..4 and 11. Epoch 10 has none.
-        Set<String> voters = CasperService.votersInEpochWindow(LeakBondFixture.LEAK_EPOCH - 1,
+        // The only votes are for epochs 1..4 and 11. Epoch 8 is more than one
+        // epoch away, so no canonical target is in range.
+        Set<String> voters = CasperService.votersInEpochWindow(LeakBondFixture.LEAK_EPOCH - 3,
                 fixture.boundary, fixture.proxy(), fixture.slots, null);
 
         assertTrue(voters.isEmpty(),
-                "a vote embedded in a different epoch's chainlength window is not online");
+                "a vote outside the canonical target epochs (+/-1) is not online");
+    }
+
+    /**
+     * 2026-12-21 review item 8 (decision 3): a stalling coalition voting a
+     * NON-canonical target must not be counted online and must be leaked.
+     */
+    @Test
+    void aVoteForANonCanonicalTargetIsNotOnline() throws Exception {
+        LeakBondFixture fixture = new LeakBondFixture();
+        PQKey coalition = PQKey.createNew();
+        PQKey finalityVoter = PQKey.createNew();
+        fixture.buildChain(coalition, List.of(finalityVoter), true);
+
+        Set<String> voters = CasperService.votersInEpochWindow(LeakBondFixture.LEAK_EPOCH,
+                fixture.boundary, fixture.proxy(), fixture.slots, null);
+
+        assertFalse(voters.contains(Utils.HEX.encode(coalition.getPubKey())),
+                "an embedded vote with a wrong target checkpoint is not proof of being online");
     }
 
     @Test

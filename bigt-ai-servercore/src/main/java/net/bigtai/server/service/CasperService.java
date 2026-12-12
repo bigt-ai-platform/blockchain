@@ -5895,9 +5895,12 @@ public class CasperService {
         if (boundaryBeacon == null || store == null || slotsPerEpoch <= 0 || epoch < 0) {
             return voters;
         }
-        long first = epoch * slotsPerEpoch + 1;
-        long last = (epoch + 1) * slotsPerEpoch;
         try {
+            long boundaryChainlength = chainlengthOfBlock(boundaryBeacon, store);
+            if (boundaryChainlength < 0) {
+                throw new TransientCheckException("leak voter window cannot read the confirming position");
+            }
+            java.util.Map<Long, Sha256Hash> boundaries = new HashMap<>();
             Sha256Hash cursor = boundaryBeacon.getHash();
             Set<Sha256Hash> visited = new HashSet<>();
             long steps = 0;
@@ -5913,29 +5916,40 @@ public class CasperService {
                         throw new TransientCheckException(
                                 "leak voter window walk is missing confirmed block " + cursor);
                     }
-                    // The beacon under confirmation is not stored yet; its own
-                    // reward header still carries the authoritative position.
                     b = boundaryBeacon;
                 }
-                long chainlength = chainlengthOfBlock(b, store);
-                if (chainlength < 0) {
-                    throw new TransientCheckException(
-                            "leak voter window cannot read the chainlength of " + b.getHashAsString());
-                }
-                if (chainlength < first) {
-                    break; // walked below the epoch
-                }
-                if (chainlength <= last) {
-                    for (AttestationData att : embeddedAttestationsOf(b)) {
-                        if (att == null || att.getValidatorPubkey() == null) {
-                            continue;
-                        }
-                        String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
-                        if (excludedEquivocators != null && excludedEquivocators.contains(pubkeyHex)) {
-                            continue;
-                        }
-                        voters.add(pubkeyHex);
+                for (AttestationData att : embeddedAttestationsOf(b)) {
+                    if (att == null || att.getValidatorPubkey() == null) {
+                        continue;
                     }
+                    // 2026-12-21 review item 8 (decision 3): a vote is online
+                    // only when it targets the CANONICAL boundary for the epoch
+                    // (+/-1) on this confirming beacon's ancestry. Counting any
+                    // embedded vote let a stalling coalition vote a wrong target
+                    // (or re-embed old votes) and never be leaked, while an honest
+                    // validator whose one embedding fell outside the chain window
+                    // was drained.
+                    long targetEpoch = att.getTargetEpoch();
+                    if (targetEpoch < epoch - 1 || targetEpoch > epoch + 1) {
+                        continue;
+                    }
+                    Sha256Hash canonical = boundaries.computeIfAbsent(targetEpoch, e -> {
+                        try {
+                            return epochBoundaryHash(e, boundaryBeacon.getHash(), boundaryChainlength,
+                                    slotsPerEpoch, store);
+                        } catch (Exception ex) {
+                            throw new java.util.concurrent.CompletionException(ex);
+                        }
+                    });
+                    if (canonical == null || att.getTargetCheckpoint() == null
+                            || !canonical.equals(att.getTargetCheckpoint())) {
+                        continue;
+                    }
+                    String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
+                    if (excludedEquivocators != null && excludedEquivocators.contains(pubkeyHex)) {
+                        continue;
+                    }
+                    voters.add(pubkeyHex);
                 }
                 if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     break;
@@ -5946,6 +5960,12 @@ public class CasperService {
             }
         } catch (TransientCheckException e) {
             throw e;
+        } catch (java.util.concurrent.CompletionException e) {
+            if (e.getCause() instanceof TransientCheckException) {
+                throw (TransientCheckException) e.getCause();
+            }
+            throw new TransientCheckException(
+                    "leak voter window walk failed from " + boundaryBeacon.getHashAsString(), e);
         } catch (Exception e) {
             throw new TransientCheckException(
                     "leak voter window walk failed from " + boundaryBeacon.getHashAsString(), e);
