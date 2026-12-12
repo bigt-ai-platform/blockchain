@@ -442,3 +442,21 @@ Residual: the fork-choice constants (`pos.forkOrderLengthLead`, attestation
 lookback) are still read from JVM properties in static helpers; moving them into
 `NetworkParameters` is a wide call-site refactor. Operator inputs remain the V1
 CROSSTANGLE signer keys/quorum and the production vault script/minimum.
+
+### Final status — 2026-12-19
+
+- `40eaca9f6` — the fork-order material lead is read from
+  `NetworkParameters.getForkOrderLengthLead()` by both fork-choice call sites;
+  the JVM property remains only as the default. Behaviour is unchanged at the
+  default (128), so the mesh evidence from `…19f` still applies.
+
+The code plan is complete. The only open items are operator inputs:
+
+1. **V1 production CROSSTANGLE signer public keys and quorum**
+   (`Layer0Params.ANCHOR_CHAIN_PUBKEYS`, `ANCHOR_SIGNERS_REQUIRED`), then switch
+   `Layer0TestParams` to the genesis-fixed path so the mesh exercises V1.
+2. **Production bridge vault script(s) and minimum**
+   (`Layer0Params.BRIDGE_VAULT_SCRIPTS`, `BRIDGE_VAULT_MIN_AMOUNT`). Both are
+   fail-closed while empty.
+
+Both change the genesis hash, so they are cut-time values.
