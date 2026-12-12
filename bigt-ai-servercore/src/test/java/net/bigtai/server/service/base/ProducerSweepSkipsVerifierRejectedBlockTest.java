@@ -104,6 +104,70 @@ class ProducerSweepSkipsVerifierRejectedBlockTest {
                 "a deterministically invalid block is parked so it is not re-offered");
     }
 
+    @Test
+    void aThrownVerdictDoesNotEmptyTheReferenceSet() throws Exception {
+        NetworkParameters params = TestParams.get();
+        Block goodBlock = Block.setBlock7(params, Sha256Hash.of("prev".getBytes()),
+                Sha256Hash.of("branch".getBytes()), BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Block throwingBlock = Block.setBlock7(params, Sha256Hash.of("prev-throw".getBytes()),
+                Sha256Hash.of("branch".getBytes()), BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        Sha256Hash good = goodBlock.getHash();
+        Sha256Hash throwing = throwingBlock.getHash();
+
+        BlockStoreInterface store = proxyStore(List.of(throwing, good));
+
+        ServiceBaseConfirmation sweep = new ServiceBaseConfirmation(new ServerConfiguration(), params,
+                new CacheBlockService(), new ObjectMapper()) {
+            @Override
+            protected BlockWrap getCachedBlockWrap(Sha256Hash hash, BlockStoreInterface s) {
+                Block b = throwing.equals(hash) ? throwingBlock : goodBlock;
+                return new BlockWrap(b, BlockEvaluation.buildInitial(b), params);
+            }
+
+            @Override
+            public boolean hasMissingDependency(BlockWrap wrap, BlockStoreInterface s) {
+                return false;
+            }
+
+            @Override
+            public void rehabilitateInvalidBlocks(BlockStoreInterface s, long cutoffheight) {
+            }
+
+            @Override
+            protected SolidityState checkReferencedBlockForSweep(Block block, BlockStoreInterface s) {
+                if (throwing.equals(block.getHash())) {
+                    throw new net.bigtai.exception.VerificationException.InvalidTransactionException(
+                            "thrown verdict");
+                }
+                return SolidityState.getSuccessState();
+            }
+
+            @Override
+            public void connectUTXOs(Block block, List<net.bigtai.core.Transaction> txs,
+                    BlockStoreInterface s) {
+            }
+
+            @Override
+            public void connectUTXOs(Block block, BlockStoreInterface s) {
+            }
+
+            @Override
+            protected void connectTypeSpecificUTXOs(Block block, BlockStoreInterface s) {
+            }
+
+            @Override
+            public void calculateBlockOrderMatchingResult(Block block, BlockStoreInterface s) {
+            }
+        };
+
+        Set<BlockWrap> blocks = new HashSet<>();
+        sweep.addAllUnconfirmedBlocks(blocks, 0L, null, false, store, null);
+
+        assertEquals(1, blocks.size(), "the good candidate is still referenced");
+        assertEquals(good, blocks.iterator().next().getBlockHash());
+        assertFalse(blocks.stream().anyMatch(b -> throwing.equals(b.getBlockHash())));
+    }
+
     private static BlockStoreInterface proxyStore(List<Sha256Hash> candidates) {
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 ProducerSweepSkipsVerifierRejectedBlockTest.class.getClassLoader(),

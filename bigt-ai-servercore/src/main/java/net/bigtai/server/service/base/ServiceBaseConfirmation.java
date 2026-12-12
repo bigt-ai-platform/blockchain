@@ -659,8 +659,13 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				.checkReferencedBlockSolidity(block, store);
 	}
 
-	/** Park a deterministically invalid block so it is never re-offered. */
-	private void parkInvalid(Sha256Hash hash) {
+	/**
+	 * Park a deterministically invalid block so it is never re-offered.
+	 * 2026-12-21 review item 17: also persist {@code solid=-1}; the sweep query
+	 * (and rehabilitation) already exclude that state, so it is not re-parsed
+	 * every slot. A reorg clears the parked set and resets the row.
+	 */
+	private void parkRejected(Sha256Hash hash, BlockStoreInterface store) {
 		if (hash == null) {
 			return;
 		}
@@ -668,6 +673,12 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			conflictParked.clear();
 		}
 		conflictParked.add(hash);
+		try {
+			store.updateBlockEvaluationSolid(hash, -1);
+			cacheBlockService.evictBlockEvaluation(hash);
+		} catch (Exception e) {
+			logger.debug("could not persist parked state for {}: {}", hash, e.getMessage());
+		}
 	}
 
 	public void rehabilitateInvalidBlocks(BlockStoreInterface store, long cutoffheight) {
@@ -740,7 +751,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		}
 		int newRefs = 0;
 		int skipExisting = 0, skipConfirmed = 0, skipNullWrap = 0, skipType = 0, skipConflict = 0, skipChain = 0,
-				skipMissing = 0, skipTransient = 0, skipInvalid = 0;
+				skipMissing = 0, skipTransient = 0, skipInvalid = 0, skipUnproven = 0;
 		int lastBeaconReprocess = 0;
 		// Sibling batch blocks that carry the same spends (each node drains the
 		// shared kafka mempool, so 2+ nodes can emit near-identical batch
@@ -769,6 +780,12 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				break;
 			}
 			if (existing.contains(hash)) {
+				skipExisting++;
+				continue;
+			}
+			// 2026-12-21 review item 17: a parked deterministic rejection is not
+			// re-validated every slot.
+			if (conflictParked.contains(hash)) {
 				skipExisting++;
 				continue;
 			}
@@ -919,18 +936,38 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					// reference and let the beacon defer, exactly as before.
 					try {
 						SolidityState referencedState = checkReferencedBlockForSweep(wrap.getBlock(), store);
-						if (referencedState != null && referencedState.isFailState()) {
+						if (referencedState != null && referencedState.notSuccessState()) {
+							// 2026-12-21 review item 2: a NOT-SUCCESS reference is
+							// not a verdict. The verifier defers such a beacon, so
+							// naming it every slot freezes the head. Skip it for
+							// this proposal; a deterministic FailState is parked.
 							checked = false;
-							skipInvalid++;
-							parkInvalid(hash);
-							logger.debug("addAllUnconfirmedBlocks skipped candidate {}: verifier "
-									+ "rejects the referenced block", hash);
+							skipUnproven++;
+							if (referencedState.isFailState()) {
+								parkRejected(hash, store);
+								logger.debug("addAllUnconfirmedBlocks skipped candidate {}: verifier "
+										+ "rejects the referenced block", hash);
+							}
 						}
 					} catch (net.bigtai.server.data.TransientCheckException | BlockStoreException e) {
 						skipTransient++;
 						logger.debug("addAllUnconfirmedBlocks skipped candidate {} after a retryable "
 								+ "referenced-block read", hash, e);
 						continue;
+					} catch (net.bigtai.exception.VerificationException e) {
+						// 2026-12-21 review item 12: the full check throws some
+						// verdicts even in non-throwing mode. A thrown verdict must
+						// not escape the sweep (it emptied the whole reference set).
+						checked = false;
+						if (e instanceof net.bigtai.exception.VerificationException
+								.MissingDependencyException) {
+							skipTransient++;
+						} else {
+							skipInvalid++;
+							parkRejected(hash, store);
+							logger.debug("addAllUnconfirmedBlocks skipped candidate {}: verifier threw {}",
+									hash, e.getMessage());
+						}
 					}
 				}
 				if (checked) {
@@ -992,10 +1029,10 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// is invisible from outside (all counters zero while refs=0).
 			logger.info("addAllUnconfirmedBlocks breakdown: scanned={} added={} skipExisting={} "
 					+ "skipConfirmed={} skipNullWrap={} skipType={} skipConflict={} skipChain={} skipMissing={} "
-					+ "skipTransient={} skipInvalid={} lastBeaconReprocess={}",
+					+ "skipTransient={} skipInvalid={} skipUnproven={} lastBeaconReprocess={}",
 					scanned, newRefs, skipExisting, skipConfirmed, skipNullWrap, skipType,
 					skipConflict, skipChain, skipMissing, skipTransient, skipInvalid,
-					lastBeaconReprocess);
+					skipUnproven, lastBeaconReprocess);
 		}
 		if (skipMissing > 0) {
 			logger.info("addAllUnconfirmedBlocks: {} candidate(s) skipped for a locally missing dependency",
