@@ -78,7 +78,13 @@ class CrosstangleFeeExemptionTest {
         tx.addOutput(new net.bigtai.core.TransactionOutput(params, tx, Coin.COIN,
                 net.bigtai.core.Utils.HEX.decode(VAULT_SCRIPT)));
         pegIn.addTransaction(tx);
-        assertTrue(ServiceBaseCheck.isVaultSpend(pegIn, params, mock(BlockStoreInterface.class)));
+        // A peg-in is a 1:1 lock: the spent output carries the same value.
+        UTXO lock = new UTXO();
+        lock.setValue(Coin.COIN);
+        lock.setScriptHex("51");
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(lock);
+        assertTrue(ServiceBaseCheck.isVaultSpend(pegIn, params, store));
     }
 
     @Test

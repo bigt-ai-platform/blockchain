@@ -108,6 +108,11 @@ public class BridgeService {
      */
     @jakarta.annotation.PostConstruct
     public void validateVaultConfiguration() {
+        // 2026-12-20 review item 26: the genesis commits the bridge vault SCRIPT;
+        // the bridge acts on a key/list from node config. A mismatch means the
+        // node would sign releases for one script while L0 grants the fee
+        // exemption (and the peg-out lookup) to another. Fail closed.
+        validateVaultMatchesGenesis();
         if (!bridgeConfiguration.isActive() || isMultisigVault()) {
             return;
         }
@@ -121,6 +126,41 @@ public class BridgeService {
         // healthy and the bridge still works. M-of-N custody is the hardening
         // step; keep the alert at WARN so infra error-level checks do not page.
         logger.warn(msg);
+    }
+
+    /**
+     * 2026-12-20 review item 26: the configured vault must be the genesis-fixed
+     * vault script for this chain. Checked for the single-key and multisig
+     * forms; skipped when no vault is configured or the chain publishes none.
+     */
+    private void validateVaultMatchesGenesis() {
+        if (networkParameters == null || bridgeConfiguration == null) {
+            return;
+        }
+        java.util.Map<String, String> genesisVaults = networkParameters.getBridgeVaultScripts();
+        if (genesisVaults == null || genesisVaults.isEmpty()) {
+            return; // chain does not commit a vault (bridge off)
+        }
+        String single = bridgeConfiguration.getVaultPubKeyHex();
+        boolean configured = (single != null && !single.isEmpty()) || isMultisigVault();
+        if (!configured) {
+            return;
+        }
+        String actual = Utils.HEX.encode(vaultScript().getProgram())
+                .toLowerCase(java.util.Locale.ROOT);
+        boolean matches = false;
+        for (String configuredScript : genesisVaults.values()) {
+            if (configuredScript != null
+                    && actual.equals(configuredScript.trim().toLowerCase(java.util.Locale.ROOT))) {
+                matches = true;
+                break;
+            }
+        }
+        if (!matches) {
+            throw new IllegalStateException("bridge vault script " + actual
+                    + " does not match any genesis-fixed bridge vault script "
+                    + genesisVaults + "; refusing to start with a mismatched vault");
+        }
     }
 
     public boolean isActive() {
