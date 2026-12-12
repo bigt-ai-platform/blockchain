@@ -74,7 +74,7 @@ public final class InactivityLeakReplay {
             lastEpoch = leak.epoch();
             long delayCanonical = InactivityLeakMath.delayCanonical(leak.delayEpochs(), leak.slotsPerEpoch());
             Map<String, BigInteger> deltas = InactivityLeakMath.deltas(leak.basis(), leak.voters(),
-                    delayCanonical);
+                    delayCanonical, leak.slotsPerEpoch());
             for (Map.Entry<String, BigInteger> d : deltas.entrySet()) {
                 BigInteger current = out.get(d.getKey());
                 if (current == null) {

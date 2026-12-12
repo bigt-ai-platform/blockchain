@@ -56,11 +56,36 @@ public final class InactivityLeakMath {
     }
 
     /**
+     * High 9 (2026-12-19 review): the per-EPOCH delta for a chain whose epochs
+     * are {@code slotsPerEpoch} slots long. The leak is applied once per epoch,
+     * so at 8-slot epochs the same factor would run four times as often in wall
+     * time; scaling by {@code slotsPerEpoch/32} keeps the cumulative drain
+     * equal to a 32-slot chain.
+     */
+    public static BigInteger delta(BigInteger pre, long delayCanonical, long slotsPerEpoch) {
+        BigInteger raw = delta(pre, delayCanonical);
+        if (raw.signum() <= 0 || slotsPerEpoch <= 0) {
+            return raw;
+        }
+        return raw.multiply(BigInteger.valueOf(slotsPerEpoch))
+                .divide(BigInteger.valueOf(CasperService.CANONICAL_SLOTS_PER_EPOCH));
+    }
+
+    /**
      * The nominal delta for every non-voter in the basis. Voters (validators
      * that attested in the epoch) are skipped; a zero delta is not recorded.
      */
     public static Map<String, BigInteger> deltas(Map<String, BigInteger> basis, Set<String> voters,
             long delayCanonical) {
+        return deltas(basis, voters, delayCanonical, CasperService.CANONICAL_SLOTS_PER_EPOCH);
+    }
+
+    /**
+     * Slots-aware variant used by both the apply path and the branch replay, so
+     * a short-epoch chain drains the same total over the same wall time.
+     */
+    public static Map<String, BigInteger> deltas(Map<String, BigInteger> basis, Set<String> voters,
+            long delayCanonical, long slotsPerEpoch) {
         Map<String, BigInteger> out = new HashMap<>();
         if (basis == null || basis.isEmpty()) {
             return out;
@@ -69,7 +94,7 @@ public final class InactivityLeakMath {
             if (voters != null && voters.contains(entry.getKey())) {
                 continue;
             }
-            BigInteger delta = delta(entry.getValue(), delayCanonical);
+            BigInteger delta = delta(entry.getValue(), delayCanonical, slotsPerEpoch);
             if (delta.signum() > 0) {
                 out.put(entry.getKey(), delta);
             }

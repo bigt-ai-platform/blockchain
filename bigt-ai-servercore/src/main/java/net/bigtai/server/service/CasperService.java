@@ -3443,7 +3443,7 @@ public class CasperService {
                     recoverLeakRow(v, previous, doneKey, boundaryBeacon, store);
                     continue;
                 }
-                BigInteger delta = InactivityLeakMath.delta(pre, delayCanonical);
+                BigInteger delta = InactivityLeakMath.delta(pre, delayCanonical, slotsPerEpoch);
                 if (delta.signum() <= 0) {
                     continue; // no reduction — nothing to record
                 }

@@ -41,6 +41,40 @@ class InactivityLeakMathTest {
         assertEquals(BigInteger.ZERO, InactivityLeakMath.delta(null, 4));
     }
 
+    /**
+     * High 9 (2026-12-19 review): the leak is applied once per CHAIN epoch. With
+     * 8-slot epochs there are four times as many epochs per canonical period, so
+     * the same per-epoch factor drained four times faster in wall time. The
+     * per-epoch delta is scaled by slotsPerEpoch/32.
+     */
+    @Test
+    void anEightSlotEpochLeaksAQuarterOfACanonicalEpoch() {
+        BigInteger pre = BigInteger.valueOf(1_000_000);
+        BigInteger canonical = InactivityLeakMath.delta(pre, 2, 32);
+        BigInteger shortEpoch = InactivityLeakMath.delta(pre, 2, 8);
+        assertEquals(canonical.multiply(BigInteger.valueOf(8))
+                .divide(BigInteger.valueOf(32)), shortEpoch,
+                "a short epoch must leak proportionally less");
+        assertTrue(shortEpoch.compareTo(canonical) < 0);
+    }
+
+    @Test
+    void eightShortEpochsDrainLikeTwoCanonicalEpochs() {
+        BigInteger pre = BigInteger.valueOf(1_000_000);
+        BigInteger canonical = pre;
+        for (int i = 0; i < 2; i++) {
+            canonical = canonical.subtract(InactivityLeakMath.delta(canonical, 2, 32));
+        }
+        BigInteger shortEpochs = pre;
+        for (int i = 0; i < 8; i++) {
+            shortEpochs = shortEpochs.subtract(InactivityLeakMath.delta(shortEpochs, 2, 8));
+        }
+        double drift = Math.abs(canonical.doubleValue() - shortEpochs.doubleValue())
+                / Math.max(1.0, pre.doubleValue());
+        assertTrue(drift < 0.01,
+                "same wall time must drain within 1%: canonical=" + canonical + " short=" + shortEpochs);
+    }
+
     @Test
     void votersAreSkippedAndZeroDeltasAreNotRecorded() {
         Map<String, BigInteger> basis = new java.util.HashMap<>();
