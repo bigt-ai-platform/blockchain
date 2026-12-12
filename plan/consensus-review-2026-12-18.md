@@ -420,3 +420,25 @@ Everything else from both review records is implemented and gated; the residual
 list is: item 8 (checkpoint-based fold), the anchor-table constraint migration,
 fork-choice properties into `NetworkParameters`, and the two operator inputs
 (V1 signer keys, production vault script/minimum).
+
+### Ninth status update — 2026-12-19 (anchor key, deep-chain writer, final mesh)
+
+- `15e61264f` — the `anchor` table is keyed by the containing block hash (new
+  primary key; idempotent migration for existing databases; `upsertAnchor`
+  conflicts on `blockhash`; the height lookup prefers the confirmed row).
+  `AnchorRecordKeyDbTest` proves two records at one height coexist and confirm
+  independently; a duplicate release is prevented by the vault-output spend.
+- `0fd18d1a7` — the S1 activation writer derives the activation from a bounded
+  churn window anchored at the confirming beacon instead of folding to genesis.
+  The old fold threw on any chain longer than 4096 beacons (a few hours), so the
+  writer was silent in practice. `DeepChainActivationFactDbTest` proves a
+  4160-beacon chain records the fact.
+
+Mesh on `layer0-server:review-2026-12-19f`: `run-tests.sh` all tests passed and
+`fault-drill-5.sh` passed (pre-outage cl=129 epoch=2; 2/5 down kept the live
+nodes advancing with no rival finality; resume epoch 2 -> 3, all five agree).
+
+Residual: the fork-choice constants (`pos.forkOrderLengthLead`, attestation
+lookback) are still read from JVM properties in static helpers; moving them into
+`NetworkParameters` is a wide call-site refactor. Operator inputs remain the V1
+CROSSTANGLE signer keys/quorum and the production vault script/minimum.
