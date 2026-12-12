@@ -323,6 +323,12 @@ public final class AncestryFold {
         Map<String, Generation> current = new LinkedHashMap<>();
         Map<String, Long> slashed = new HashMap<>();
         Map<String, Long> exited = new HashMap<>();
+        // Item 11 (2026-12-19 review): apply REJECTS a STAKE for a key whose
+        // current generation was slashed or exited (H6/R-12) — the row stays
+        // retired and no bond is recorded. The fold used to open a fresh
+        // generation instead, so the rejected deposit still got an activation
+        // fact and counted in the active set.
+        java.util.Set<String> endedByOffence = new java.util.HashSet<>();
         int index = 0;
         while (index < events.size()) {
             long position = events.get(index).position();
@@ -337,6 +343,11 @@ public final class AncestryFold {
                 }
                 String pubkeyHex = Utils.HEX.encode(ev.pubkey());
                 Generation generation = current.get(pubkeyHex);
+                if (generation != null && generation.ended && endedByOffence.contains(pubkeyHex)) {
+                    // Item 11: mirror apply's rejection. A slashed/exited key is
+                    // retired for good; a later STAKE must not resurrect it.
+                    continue;
+                }
                 if (generation == null || generation.ended) {
                     // N3: a new generation starts clean. An offence recorded for
                     // the retired generation must not mark the new deposit.
@@ -372,6 +383,7 @@ public final class AncestryFold {
                     exited.merge(pubkeyHex, effective, Math::min);
                 }
                 generation.ended = true;
+                endedByOffence.add(pubkeyHex);
             }
             index = end;
         }

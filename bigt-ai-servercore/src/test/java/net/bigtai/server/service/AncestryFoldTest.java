@@ -109,8 +109,13 @@ class AncestryFoldTest {
                 "only a real prune may authorise the durable-ledger fallback");
     }
 
+    /**
+     * Item 11 (2026-12-19 review): apply REJECTS a STAKE for an exited key
+     * (H6/R-12) — the row stays retired. The fold used to open a new generation
+     * and hand the rejected deposit an activation, so it counted as a validator.
+     */
     @Test
-    void aReStakeAfterAnExitStartsANewGeneration() throws Exception {
+    void aReStakeAfterAnExitIsRejectedLikeApply() throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block parent = beacon(genesis, genesis.getHash(), 64L, Set.of());
         PQKey key = PQKey.createNew();
@@ -134,12 +139,15 @@ class AncestryFoldTest {
         AncestryFold fold = AncestryFold.walk(lastBeacon.getHash(), -1L, store, params);
         Map<String, StakeRecord> stakes = fold.stakeDeposits(store, params);
         String hex = Utils.HEX.encode(key.getPubKey());
-        assertTrue(stakes.containsKey(hex), "the re-stake is the current generation");
-        assertEquals(0, stakes.get(hex).getAmount().compareTo(StakeService.MIN_STAKE.multiply(BigInteger.TWO)),
-                "the retired generation's bond must not carry into the re-stake");
-        assertEquals(reStake.getHash(), stakes.get(hex).getBlockHash());
-        assertFalse(fold.exitedPositions(store).containsKey(hex),
-                "the previous generation's EXIT must not retire the re-stake");
+        // Apply leaves the ORIGINAL retired row in place and records no new
+        // bond, so the fold must keep the original generation and its amount.
+        assertTrue(stakes.containsKey(hex), "the retired generation is still the row");
+        assertEquals(0, stakes.get(hex).getAmount().compareTo(StakeService.MIN_STAKE),
+                "the rejected re-stake must not replace the retired bond");
+        assertEquals(firstStake.getHash(), stakes.get(hex).getBlockHash(),
+                "the rejected re-stake must not become the current generation");
+        assertTrue(fold.exitedPositions(store).containsKey(hex),
+                "the retired key stays exited");
     }
 
     private Block stakeBlock(Block parent, PQKey depositor, BigInteger amount, long height) throws Exception {
