@@ -460,3 +460,25 @@ The code plan is complete. The only open items are operator inputs:
    fail-closed while empty.
 
 Both change the genesis hash, so they are cut-time values.
+
+### Cut inputs filled — 2026-12-19
+
+- `ed64977c6` — production `Layer0Params`:
+  - `ANCHOR_CHAIN_PUBKEYS` = the five L0 validator public keys
+    (`l0-0` … `l0-4` keystores) for `ordermatch`, `social`, `prediction`,
+    `payment`, `contract`, `evm`, `nft`; `ANCHOR_SIGNERS_REQUIRED = 5`.
+  - `BRIDGE_VAULT_SCRIPTS` = the `l0-operator-0` P2PKH script
+    `76a9140d821cde7b69d01fcfaf14693058f2be299627bf88ac`;
+    `BRIDGE_VAULT_MIN_AMOUNT = 1`.
+  - Both digests are committed by the genesis hash;
+    `Layer0ParamsCutInputsTest` pins the quorum, the script shape and the
+    genesis commitment. Only public material is in the repository.
+
+Final mesh on `layer0-server:review-2026-12-19g`: `run-tests.sh` all tests
+passed and `fault-drill-5.sh` passed (pre-outage cl=99 epoch=1; 2/5 down kept
+the live nodes advancing with no rival finality; resume epoch 1 -> 2, all five
+agree).
+
+The cut is complete on this tree. The test harness still runs `Layer0TestParams`
+with its own deterministic vault script and the legacy anchor fallback; the
+production values apply to a `Layer0Params` cut.
