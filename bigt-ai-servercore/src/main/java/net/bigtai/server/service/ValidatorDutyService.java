@@ -271,16 +271,34 @@ public class ValidatorDutyService {
         return head.equals(lastAttestedHead) && target.equals(lastAttestedTarget);
     }
 
-    private void recordProposed(long slot, BlockStoreInterface store) {
-        lastProposedSlot = slot;
+    /**
+     * 2026-12-20 review item 9: returns false when the record could not be
+     * persisted. The caller must then ABORT the proposal: a signed beacon whose
+     * slot was not recorded can be signed again after a restart (self-slash).
+     */
+    /**
+     * 2026-12-20 review item 9: retry a failed duty-state restore. Returns true
+     * when the guard is reliable, either already or after a successful read.
+     */
+    boolean retryDutyStateIfUnreliable() {
+        if (dutyStateReliable) {
+            return true;
+        }
+        restoreDutyState();
+        return dutyStateReliable;
+    }
+
+    boolean recordProposed(long slot, BlockStoreInterface store) {
         try {
             store.savePosState("duty", "proposed_slot",
                     String.valueOf(slot).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            lastProposedSlot = slot;
+            return true;
         } catch (Exception e) {
-            // The slot is now signed but not durable: a restart could sign it
-            // again. Fail closed until the state is readable again.
+            // Fail closed until the state is readable again.
             markDutyStateUnreliable();
             log.warn("Failed to persist proposal duty for slot {}", slot, e);
+            return false;
         }
     }
 
@@ -541,6 +559,13 @@ public class ValidatorDutyService {
             // double-signs each slot and forks the beacon chain).
             return;
         }
+        // 2026-12-20 review item 9: a failed duty-state read used to silence the
+        // validator until restart. Retry the restore on every later tick and
+        // only resume signing once the guard is reliable again.
+        if (!retryDutyStateIfUnreliable()) {
+            log.debug("Duty state is still unreadable; not signing this tick");
+            return;
+        }
         long slot = slotService.getCurrentSlot();
         // The slot tick may run several times per slot (the tick period can be
         // shorter than pos.slotIntervalMs). Proposing/attesting more than once
@@ -637,8 +662,14 @@ public class ValidatorDutyService {
                     // Record BEFORE signing: a crash afterwards costs one missed
                     // slot; an unrecorded proposal followed by a crash could
                     // produce a second signed beacon for the slot (self-slash).
-                    recordProposed(slot, store);
-                    slotService.proposeBeaconBlock(slot, validatorKey, store);
+                    // A failed record aborts the proposal instead of broadcasting
+                    // a signature the node cannot protect across a restart.
+                    if (recordProposed(slot, store)) {
+                        slotService.proposeBeaconBlock(slot, validatorKey, store);
+                    } else {
+                        log.warn("Slashing protection: could not persist proposal for slot {}; "
+                                + "skipping", slot);
+                    }
                 } else {
                     log.debug("Slashing protection: already proposed for slot {}, skipping", slot);
                 }
