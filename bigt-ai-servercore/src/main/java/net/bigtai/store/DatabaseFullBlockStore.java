@@ -3061,7 +3061,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		final String sql = "INSERT INTO anchor (chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, "
 				+ "signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed) "
 				+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-				+ "ON CONFLICT (chainid, l1height) DO UPDATE SET eventId = EXCLUDED.eventId, "
+				+ "ON CONFLICT (blockhash) DO UPDATE SET eventId = EXCLUDED.eventId, "
 				+ "l1RewardHeadHash = EXCLUDED.l1RewardHeadHash, confirmedRoot = EXCLUDED.confirmedRoot, "
 				+ "signatureHex = EXCLUDED.signatureHex, signatureHexList = EXCLUDED.signatureHexList, "
 				+ "spvProofHex = EXCLUDED.spvProofHex, burnJson = EXCLUDED.burnJson, "

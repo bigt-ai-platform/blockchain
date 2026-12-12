@@ -446,7 +446,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    burnJson TEXT,\n"
             + "    blockHash varchar(255) NOT NULL,\n"
             + "    confirmed boolean NOT NULL DEFAULT false,\n"
-            + "    PRIMARY KEY (chainId, l1Height)\n)";
+            + "    PRIMARY KEY (blockHash)\n)";
 
     private static final String CREATE_VAULT_TABLE = "CREATE TABLE IF NOT EXISTS vault (\n"
             + "    chainId varchar(255) NOT NULL,\n"
@@ -639,8 +639,38 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         // VAL-N12: additive spend index (see ensureStakeBondsTable for the
         // existing-database reasoning).
         ensureSpendIndexTable();
+        // 2026-12-19 review: the anchor record is identified by its CONTAINING
+        // block, not (chainId, l1Height). A copied anchor at the same height could
+        // otherwise flip the original record. Existing databases still carry the
+        // old primary key; replace it and key on the block hash.
+        ensureAnchorRecordKey();
 
      }
+
+    /**
+     * Idempotent: drop a primary key on (chainid, l1height) and key the table on
+     * the containing block hash instead. New databases already have it.
+     */
+    protected void ensureAnchorRecordKey() throws BlockStoreException, SQLException {
+        try (java.sql.PreparedStatement probe = getConnection().prepareStatement(
+                "SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid "
+                        + "WHERE t.relname = 'anchor' AND c.contype = 'p' "
+                        + "AND (SELECT array_agg(a.attname ORDER BY a.attname) FROM pg_attribute a "
+                        + "WHERE a.attrelid = t.oid AND a.attnum = ANY(c.conkey)) "
+                        + "= ARRAY['chainid','l1height']::name[]")) {
+            try (java.sql.ResultSet rs = probe.executeQuery()) {
+                if (!rs.next()) {
+                    return; // already keyed elsewhere (or no table yet)
+                }
+            }
+        } catch (SQLException e) {
+            throw new BlockStoreException(e);
+        }
+        List<String> sqlStatements = new ArrayList<String>();
+        sqlStatements.add("ALTER TABLE anchor DROP CONSTRAINT anchor_pkey");
+        sqlStatements.add("CREATE UNIQUE INDEX IF NOT EXISTS anchor_blockhash_uq ON anchor (blockhash)");
+        updateTables(sqlStatements);
+    }
 
     /** VAL-N12: create the durable {@code spend_index} table on an existing database. */
     protected void ensureSpendIndexTable() throws BlockStoreException, SQLException {
