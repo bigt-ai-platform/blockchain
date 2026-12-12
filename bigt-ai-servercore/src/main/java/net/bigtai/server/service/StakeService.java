@@ -1018,22 +1018,23 @@ public class StakeService {
                     Map<String, StakeRecord> derived = AncestryFold
                             .walk(confirmingBeacon.getHash(), confirmingChainlength, store, store.getParams())
                             .stakeDeposits(store, store.getParams());
-                    long slots = Math.max(1L, store.getParams().getSlotsPerEpoch());
-                    long confirmingEpoch = confirmingChainlength / slots;
+                    StakeRecord base = stakeRecordFromBlock(stakeBlock, store, store.getParams());
+                    long baseActivation = base == null ? -1L : base.getActivatedEpoch();
                     for (StakeRecord r : derived.values()) {
                         if (r == null || !stakeBlock.getHash().equals(r.getBlockHash())
                                 || r.getActivatedEpoch() < 0) {
                             continue;
                         }
                         // Item 3 (2026-12-19 review): a churn-DEFERRED deposit
-                        // must get NO fact at confirmation. Writing one before the
-                        // churn queue reaches it let a deferred STAKE count as
-                        // active and rewrote the same (epoch, anchor) read later.
-                        // Only a deposit whose activation has already taken effect
-                        // at the confirming epoch is a chain fact now.
-                        if (r.getActivatedEpoch() > confirmingEpoch) {
-                            log.debug("Stake {} activates at epoch {} (confirming epoch {}): no fact yet",
-                                    stakeBlock.getHashAsString(), r.getActivatedEpoch(), confirmingEpoch);
+                        // must get NO fact at confirmation. The replay admits a
+                        // deposit at its own epoch with the block's BASE
+                        // activation, and only a deferred one gets a later value
+                        // (apply epoch + delay). A normal deposit keeps its future
+                        // delay, which is a legitimate chain fact; a deferred one
+                        // is written by apply when the queue reaches it.
+                        if (baseActivation >= 0 && r.getActivatedEpoch() != baseActivation) {
+                            log.debug("Stake {} is churn-deferred (activation {} vs base {}): no fact yet",
+                                    stakeBlock.getHashAsString(), r.getActivatedEpoch(), baseActivation);
                             continue;
                         }
                         store.savePosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString(),
