@@ -1018,14 +1018,28 @@ public class StakeService {
                     Map<String, StakeRecord> derived = AncestryFold
                             .walk(confirmingBeacon.getHash(), confirmingChainlength, store, store.getParams())
                             .stakeDeposits(store, store.getParams());
+                    long slots = Math.max(1L, store.getParams().getSlotsPerEpoch());
+                    long confirmingEpoch = confirmingChainlength / slots;
                     for (StakeRecord r : derived.values()) {
-                        if (r != null && stakeBlock.getHash().equals(r.getBlockHash())
-                                && r.getActivatedEpoch() >= 0) {
-                            store.savePosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString(),
-                                    Long.toString(r.getActivatedEpoch())
-                                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                            break;
+                        if (r == null || !stakeBlock.getHash().equals(r.getBlockHash())
+                                || r.getActivatedEpoch() < 0) {
+                            continue;
                         }
+                        // Item 3 (2026-12-19 review): a churn-DEFERRED deposit
+                        // must get NO fact at confirmation. Writing one before the
+                        // churn queue reaches it let a deferred STAKE count as
+                        // active and rewrote the same (epoch, anchor) read later.
+                        // Only a deposit whose activation has already taken effect
+                        // at the confirming epoch is a chain fact now.
+                        if (r.getActivatedEpoch() > confirmingEpoch) {
+                            log.debug("Stake {} activates at epoch {} (confirming epoch {}): no fact yet",
+                                    stakeBlock.getHashAsString(), r.getActivatedEpoch(), confirmingEpoch);
+                            continue;
+                        }
+                        store.savePosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString(),
+                                Long.toString(r.getActivatedEpoch())
+                                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        break;
                     }
                 } catch (Exception ignore) {
                     // Best effort: the apply path writes the fact on nodes that
