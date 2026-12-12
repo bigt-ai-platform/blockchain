@@ -75,6 +75,9 @@ class CrosstangleFeeExemptionTest {
         Transaction tx = new Transaction(params);
         tx.addInput(Sha256Hash.of("user-block".getBytes()), Sha256Hash.of("user-tx".getBytes()), 0,
                 new net.bigtai.script.Script(new byte[] { 0x51 }));
+        tx.setDataClassName("PegInInfo");
+        tx.setData(net.bigtai.utils.Json.jsonmapper().writeValueAsBytes(
+                java.util.Map.of("chainId", "L1")));
         tx.addOutput(new net.bigtai.core.TransactionOutput(params, tx, Coin.COIN,
                 net.bigtai.core.Utils.HEX.decode(VAULT_SCRIPT)));
         pegIn.addTransaction(tx);

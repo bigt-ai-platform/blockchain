@@ -4290,6 +4290,34 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (!tx.isCoinBase() && tx.getInputs().size() == 1 && tx.getOutputs().size() == 1) {
 				TransactionOutput out = tx.getOutputs().get(0);
 				TransactionInput in = tx.getInputs().get(0);
+				// 2026-12-21 review item 11: the 1:1 shape alone is too wide —
+				// any token split into 1-unit outputs bought free blocks. A peg-in
+				// must declare PegInInfo{chainId} naming a bridge-listed chain, and
+				// pay that chain's genesis vault script.
+				if (!"PegInInfo".equals(tx.getDataClassName()) || tx.getData() == null) {
+					return false;
+				}
+				String chainId;
+				try {
+					@SuppressWarnings("unchecked")
+					java.util.Map<String, Object> info = net.bigtai.utils.Json.jsonmapper()
+							.readValue(tx.getData(), java.util.Map.class);
+					Object declared = info.get("chainId");
+					chainId = declared == null ? null : declared.toString();
+				} catch (Exception e) {
+					return false;
+				}
+				if (chainId == null || chainId.isEmpty()) {
+					return false;
+				}
+				String chainVault = params.getBridgeVaultScripts().get(chainId);
+				if (chainVault == null || chainVault.trim().isEmpty()) {
+					return false;
+				}
+				if (out.getValue() == null
+						|| !Utils.HEX.encode(out.getScriptBytes()).equalsIgnoreCase(chainVault.trim())) {
+					return false;
+				}
 				if (out.getValue() != null
 						&& out.getValue().getValue().compareTo(
 								java.math.BigInteger.valueOf(params.getBridgeVaultMinAmount())) >= 0

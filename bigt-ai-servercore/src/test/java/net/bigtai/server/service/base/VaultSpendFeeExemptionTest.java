@@ -48,6 +48,14 @@ class VaultSpendFeeExemptionTest {
                 "a 1-in/1-out 1-unit payment must not buy free block space");
     }
 
+    @Test
+    void aOneToOneTransferWithoutPegInInfoIsNotFeeExempt() throws Exception {
+        Block block = block(BigInteger.valueOf(1_000), BigInteger.valueOf(1_000));
+        block.getTransactions().get(0).setDataClassName("Transfer");
+        assertFalse(ServiceBaseCheck.isVaultSpend(block, params(), store(BigInteger.valueOf(1_000))),
+                "the vault shape is a bridge protocol message, not a free transfer");
+    }
+
     private NetworkParameters params() {
         return new TestParams() {
             @Override
@@ -69,6 +77,9 @@ class VaultSpendFeeExemptionTest {
         TransactionOutPoint outpoint = TransactionOutPoint.fromTransactionOutPoint4(new TestParams(), 0,
                 Sha256Hash.of("in-block".getBytes()), Sha256Hash.of("in-tx".getBytes()));
         tx.addInput(TransactionInput.fromOutpoint4(new TestParams(), null, new byte[0], outpoint));
+        tx.setDataClassName("PegInInfo");
+        tx.setData(net.bigtai.utils.Json.jsonmapper().writeValueAsBytes(
+                Map.of("chainId", new TestParams().getChainId())));
         tx.addOutput(new TransactionOutput(new TestParams(), tx, new Coin(outputValue, TOKEN),
                 Utils.HEX.decode(VAULT_SCRIPT)));
         block.addTransaction(tx);
