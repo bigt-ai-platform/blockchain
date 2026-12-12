@@ -517,7 +517,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// it becomes free spam that fills beacon reference slots.
 			boolean crosstangleFeeExempt = false;
 			if (block.getBlockType().equals(BlockType.BLOCKTYPE_CROSSTANGLE)) {
-				crosstangleFeeExempt = countLayerAnchors(block) == 1 || isVaultSpend(block, store);
+				// 2026-12-19 review (item 14): an anchor exempts the whole block
+				// only while the block is EXACTLY that protocol message. A block
+				// with an anchor plus any value transaction used the anchor as a
+				// blanket fee waiver.
+				crosstangleFeeExempt = (countLayerAnchors(block) == 1 && isSoleAnchorMessage(block))
+						|| isVaultSpend(block, store);
 			}
 			if (block.getBlockType().equals(BlockType.BLOCKTYPE_BEACON)
 					|| block.getBlockType().equals(BlockType.BLOCKTYPE_SLASHING)
@@ -3982,6 +3987,25 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 */
 	static boolean duplicateInitialIssuance(Sha256Hash confirmedIssuer, Sha256Hash candidate) {
 		return confirmedIssuer != null && candidate != null && !confirmedIssuer.equals(candidate);
+	}
+
+	/**
+	 * Item 14 (2026-12-19 review): true only for a block whose SOLE transaction
+	 * is an input-less, output-less protocol message (the LayerAnchor carrier).
+	 * Such a block carries no value and may be fee-exempt; anything else must
+	 * pay the normal fee.
+	 */
+	static boolean isSoleAnchorMessage(Block block) {
+		if (block == null || block.getTransactions() == null || block.getTransactions().size() != 1) {
+			return false;
+		}
+		Transaction tx = block.getTransactions().get(0);
+		if (tx == null) {
+			return false;
+		}
+		boolean noInputs = tx.getInputs() == null || tx.getInputs().isEmpty();
+		boolean noOutputs = tx.getOutputs() == null || tx.getOutputs().isEmpty();
+		return noInputs && noOutputs;
 	}
 
 	public void checkTokenUnique(Block block, BlockStoreInterface store)

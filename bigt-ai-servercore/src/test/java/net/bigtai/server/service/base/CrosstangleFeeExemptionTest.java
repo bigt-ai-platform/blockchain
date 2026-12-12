@@ -40,6 +40,40 @@ class CrosstangleFeeExemptionTest {
                 "a peg-out spending a vault output is a protocol message");
     }
 
+    @Test
+    void aSoleAnchorMessageIsFeeExempt() {
+        TestParams params = new TestParams();
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+        block.addTransaction(new Transaction(params));
+        assertTrue(ServiceBaseCheck.isSoleAnchorMessage(block));
+    }
+
+    @Test
+    void anAnchorPlusAValueTransactionIsNotFeeExempt() {
+        TestParams params = new TestParams();
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+        block.addTransaction(new Transaction(params));
+        Transaction value = new Transaction(params);
+        value.addOutput(net.bigtai.core.Coin.COIN,
+                net.bigtai.core.ECKey.fromPrivate(java.math.BigInteger.valueOf(7)));
+        block.addTransaction(value);
+        assertFalse(ServiceBaseCheck.isSoleAnchorMessage(block));
+    }
+
+    @Test
+    void anAnchorCarrierWithAnOutputIsNotFeeExempt() {
+        TestParams params = new TestParams();
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+        Transaction tx = new Transaction(params);
+        tx.addOutput(net.bigtai.core.Coin.COIN,
+                net.bigtai.core.ECKey.fromPrivate(java.math.BigInteger.valueOf(8)));
+        block.addTransaction(tx);
+        assertFalse(ServiceBaseCheck.isSoleAnchorMessage(block));
+    }
+
     private static Block crosstangleSpend() {
         TestParams params = new TestParams();
         Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
