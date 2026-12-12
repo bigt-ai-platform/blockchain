@@ -3193,6 +3193,22 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	@Override
+	public void updateAnchorConfirmedByBlockHash(Sha256Hash blockHash, boolean confirmed)
+			throws BlockStoreException {
+		if (blockHash == null) {
+			return;
+		}
+		try (PreparedStatement s = getConnection()
+				.prepareStatement(UPDATE_ANCHOR_CONFIRMED_BY_BLOCK_SQL)) {
+			s.setBoolean(1, confirmed);
+			s.setString(2, blockHash.toString());
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public void saveVaultUTXO(VaultRecord vault) throws BlockStoreException {
 		try (PreparedStatement s = getConnection().prepareStatement(INSERT_VAULT_SQL)) {
 			s.setString(1, vault.getChainId());

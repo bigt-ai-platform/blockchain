@@ -521,6 +521,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	protected final String SELECT_ANCHOR_BY_BLOCKHASH_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE blockHash = ?";
 	protected final String SELECT_ALL_ANCHORS_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor";
 	protected final String UPDATE_ANCHOR_CONFIRMED_SQL = "UPDATE anchor SET confirmed = ? WHERE chainId = ? AND l1Height = ?";
+	/** Item: the containing block hash is the anchor record's identity. */
+	protected final String UPDATE_ANCHOR_CONFIRMED_BY_BLOCK_SQL = "UPDATE anchor SET confirmed = ? WHERE blockHash = ?";
 	protected final String INSERT_VAULT_SQL = "INSERT INTO vault (chainId, utxoBlockHash, utxoIndex, pegInBlockHash, amount, tokenIdHex, ownerAddress, spent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
 	protected final String SELECT_VAULT_BY_CHAINID_SQL = "SELECT chainId, utxoBlockHash, utxoIndex, pegInBlockHash, amount, tokenIdHex, ownerAddress, spent FROM vault WHERE chainId = ? AND spent = ?";
 	protected final String UPDATE_VAULT_SPENT_SQL = "UPDATE vault SET spent = ? WHERE chainId = ? AND utxoBlockHash = ? AND utxoIndex = ?";

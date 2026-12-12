@@ -840,6 +840,15 @@ public interface BlockStoreInterface {
 
 	void updateAnchorConfirmed(String chainId, long l1Height, boolean confirmed) throws BlockStoreException;
 
+	/**
+	 * Confirms/unconfirms the anchor record carried by {@code blockHash}.
+	 *
+	 * <p>2026-12-19 review: keying on {@code (chainId, l1Height)} let a copied
+	 * anchor in another block flip the record owned by the original block. The
+	 * containing block hash is the identity of the record.</p>
+	 */
+	void updateAnchorConfirmedByBlockHash(Sha256Hash blockHash, boolean confirmed) throws BlockStoreException;
+
 	void saveVaultUTXO(VaultRecord vault) throws BlockStoreException;
 
 	List<VaultRecord> getVaultUTXOsByChainId(String chainId, boolean spent) throws BlockStoreException;

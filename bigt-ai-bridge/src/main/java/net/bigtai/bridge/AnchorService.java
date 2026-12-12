@@ -161,7 +161,9 @@ public class AnchorService {
         if (anchor.isConfirmed() == confirmed) {
             return;
         }
-        store.updateAnchorConfirmed(anchor.getChainId(), anchor.getL1Height(), confirmed);
+        // 2026-12-19 review: key on the CONTAINING block, not (chainId, height).
+        // A copied anchor at the same height otherwise flips this record.
+        store.updateAnchorConfirmedByBlockHash(block.getHash(), confirmed);
         if (confirmed) {
             logger.info("Anchor confirmed for chain {} at height {}", anchor.getChainId(), anchor.getL1Height());
             creditAnchorReward(anchor, store);
