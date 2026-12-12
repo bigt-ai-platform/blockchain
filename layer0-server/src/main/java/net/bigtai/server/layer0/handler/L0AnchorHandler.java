@@ -12,6 +12,7 @@ import net.bigtai.bridge.LayerAnchor;
 import net.bigtai.core.Block;
 import net.bigtai.core.Coin;
 import net.bigtai.core.StakeRecord;
+import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutput;
@@ -166,21 +167,66 @@ public class L0AnchorHandler implements BlockTypeHandler {
             if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
                 LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
                 anchorService.validateAnchor(anchor);
-                // 2026-12-20 review item 24: anchor records are keyed by the
-                // containing block, so a copied anchor in a new sole-anchor block
-                // used to be a second fee-exempt shape. Once an anchor at this
-                // (chain, height) is recorded, a different block carrying it is a
-                // copy: reject it instead of granting another free block.
-                net.bigtai.server.data.AnchorRecord existing = store.getAnchorByChainIdAndHeight(
-                        anchor.getChainId(), anchor.getL1Height());
-                if (existing != null && existing.getBlockHash() != null
-                        && !existing.getBlockHash().equals(block.getHash())) {
+                // 2026-12-20 item 24 / 2026-12-21 item 1: anchor records are
+                // keyed by the containing block, so a copied anchor is a second
+                // fee-exempt shape. Reject a copy only when the recorded anchor
+                // lives on the SAME branch; a node that confirmed X1 on branch A
+                // must still accept X2 on branch B during a reorg. The old local
+                // (chain, height) read rejected the honest branch-B beacon.
+                if (anchorCopyOnSameBranch(block, store.getAnchorsByChainId(
+                        anchor.getChainId(), anchor.getL1Height(), 64), store)) {
                     throw new BlockStoreException("CROSSTANGLE block copies anchor "
                             + anchor.getChainId() + ":" + anchor.getL1Height()
-                            + " already recorded in " + existing.getBlockHash());
+                            + " already recorded on this branch");
                 }
             }
         }
+    }
+
+    /**
+     * True when another recorded anchor at one of this block's anchor heights
+     * is on the SAME branch (its containing block is an ancestor of, or shares
+     * the parent beacon with, this block). A sibling-branch record is not a
+     * conflict: the node must still follow a reorg to it.
+     */
+    static boolean anchorCopyOnSameBranch(Block candidate,
+            java.util.List<net.bigtai.server.data.AnchorRecord> records, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (candidate == null || records == null || records.isEmpty()) {
+            return false;
+        }
+        java.util.Set<Long> heights = new java.util.HashSet<>();
+        for (Transaction tx : candidate.getTransactions()) {
+            if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
+                try {
+                    heights.add(LayerAnchor.parseCanonical(tx.getData()).getL1Height());
+                } catch (Exception e) {
+                    throw new BlockStoreException("anchor payload is unreadable", e);
+                }
+            }
+        }
+        Sha256Hash newParent = candidate.getPrevBlockHash();
+        if (newParent == null) {
+            return false;
+        }
+        for (net.bigtai.server.data.AnchorRecord record : records) {
+            if (record == null || record.getBlockHash() == null
+                    || record.getBlockHash().equals(candidate.getHash())
+                    || !heights.contains(record.getL1Height())) {
+                continue;
+            }
+            Block recorded = store.get(record.getBlockHash());
+            if (recorded == null || recorded.getPrevBlockHash() == null) {
+                continue; // cannot prove the branch; do not block a reorg to it
+            }
+            Sha256Hash recordedParent = recorded.getPrevBlockHash();
+            if (recordedParent.equals(newParent)
+                    || net.bigtai.server.service.CasperService.descendsFrom(newParent,
+                            recordedParent, store)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
