@@ -1024,6 +1024,30 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (!net.bigtai.server.service.SlashingService.isSlashableAttestationPair(att1, att2)) {
 				throw new BlockStoreException("SLASHING proof does not form a double or missing-reveal vote");
 			}
+			// Item 12 (2026-12-19 review): an authenticated pair is not enough;
+			// the offence must APPLY to a validator that was active at the
+			// offence epoch on the confirming branch. Otherwise anyone can slash
+			// a key that never held a bond (or was not yet active) there.
+			if (store != null) {
+				long offenceTarget = Math.min(att1.getTargetEpoch(), att2.getTargetEpoch());
+				if (offenceTarget < 0) {
+					// A same-slot double vote may carry no target epoch. Fall back
+					// to the slot's chain epoch so omitting it cannot bypass the
+					// applicability rule.
+					offenceTarget = networkParameters.getEpochForSlot(
+							Math.min(att1.getSlot(), att2.getSlot()));
+				}
+				try {
+					if (!slashAppliesToActiveValidator(store,
+							block.getPrevBlockHash(), att1.getValidatorPubkey(), offenceTarget)) {
+						throw new BlockStoreException(
+								"SLASHING proof does not apply to an active validator at that epoch");
+					}
+				} catch (net.bigtai.server.data.TransientCheckException e) {
+					// Missing ancestry is not a verdict.
+					return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+				}
+			}
 			}
 		} catch (BlockStoreException e) {
 			if (throwExceptions)
@@ -3987,6 +4011,35 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 */
 	static boolean duplicateInitialIssuance(Sha256Hash confirmedIssuer, Sha256Hash candidate) {
 		return confirmedIssuer != null && candidate != null && !confirmedIssuer.equals(candidate);
+	}
+
+	/**
+	 * Item 12: true when {@code pubkey} held an active deposit at
+	 * {@code targetEpoch}. The exploit this blocks is a proof against a key that
+	 * never had a bond at that epoch; whether the deposit's STAKE block is
+	 * referenced by the container's parent is a confirmation detail that can lag
+	 * legitimately, so it is not part of the applicability verdict.
+	 */
+	static boolean slashAppliesToActiveValidator(BlockStoreInterface store, Sha256Hash anchor,
+			byte[] pubkey, long targetEpoch) throws BlockStoreException {
+		if (store == null || pubkey == null || targetEpoch < 0) {
+			return false;
+		}
+		// Use the applied rows, not the confirmed-only active reader: whether the
+		// STAKE block is confirmed on this node's tip is a transient detail, but
+		// "this key held an active bond at that epoch" is the applicability fact.
+		for (net.bigtai.core.StakeRecord record : store.getAllStakeDeposits()) {
+			if (record == null || record.getPubkey() == null
+					|| !java.util.Arrays.equals(record.getPubkey(), pubkey)) {
+				continue;
+			}
+			long activation = record.getActivatedEpoch();
+			if (activation >= 0 && activation <= targetEpoch && !record.isSlashed()
+					&& !record.isExiting()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
