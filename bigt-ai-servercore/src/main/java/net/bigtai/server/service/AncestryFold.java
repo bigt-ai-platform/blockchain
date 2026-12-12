@@ -401,6 +401,107 @@ public final class AncestryFold {
         return new Derived(stakes, slashed, exited);
     }
 
+    /**
+     * Item 8 (2026-12-19 review): the churn-adjusted activation of {@code stake}
+     * from a BOUNDED window ending at the confirming beacon.
+     *
+     * <p>The full fold requires a walk to genesis, which a chain older than
+     * {@link #MAX_ANCESTRY_WALK} beacons cannot satisfy — so the S1 writer went
+     * silent on every real chain. Only transitions in the deposit's apply epoch
+     * consume its churn slot, and those are confirmed within a couple of epochs
+     * of the confirming beacon, so a short window reproduces apply exactly. The
+     * active-set size used for the churn cap is the store's chain-derived set at
+     * that epoch.</p>
+     *
+     * @return the activation epoch, or -1 when the window cannot place the
+     *         deposit (the caller must not invent a fact)
+     */
+    public static long activationFromWindow(Sha256Hash stakeBlockHash, Block confirmingBeacon,
+            BlockStoreInterface store, NetworkParameters params) throws BlockStoreException {
+        if (stakeBlockHash == null || confirmingBeacon == null || store == null || params == null) {
+            return -1L;
+        }
+        Block stake = store.get(stakeBlockHash);
+        if (stake == null) {
+            return -1L;
+        }
+        long slots = params.getSlotsPerEpoch();
+        long applyEpoch = StakeService.evaluationEpoch(stake, store, slots);
+        long floor = Math.max(0L, (applyEpoch - 2L) * slots);
+        List<AncestryChurnReplay.Transition> transitions = new ArrayList<>();
+        java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
+        Sha256Hash cursor = confirmingBeacon.getHash();
+        int steps = 0;
+        while (cursor != null && steps++ < MAX_ANCESTRY_WALK) {
+            Block beacon = store.get(cursor);
+            if (beacon == null) {
+                return -1L;
+            }
+            if (beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                break;
+            }
+            if (beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+                cursor = beacon.getPrevBlockHash();
+                continue;
+            }
+            RewardInfo ri;
+            try {
+                ri = rewardInfo(beacon, cursor);
+            } catch (TransientCheckException e) {
+                return -1L;
+            }
+            if (ri.getChainlength() < 0) {
+                return -1L;
+            }
+            long position = ri.getChainlength();
+            if (ri.getBlocks() != null) {
+                for (Sha256Hash referenced : ri.getBlocks()) {
+                    if (referenced == null || !seen.add(referenced)) {
+                        continue;
+                    }
+                    Block child = store.get(referenced);
+                    if (child == null) {
+                        continue;
+                    }
+                    if (child.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
+                        StakeRecord record = StakeService.stakeRecordFromBlock(child, store, params);
+                        if (record != null && record.getPubkey() != null) {
+                            transitions.add(new AncestryChurnReplay.Transition(referenced,
+                                    record.getPubkey(), position,
+                                    StakeService.evaluationEpoch(child, store, slots), true,
+                                    record.getActivatedEpoch()));
+                        }
+                    } else if (child.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
+                        byte[] pubkey = exitPubkey(child, referenced);
+                        if (pubkey != null) {
+                            transitions.add(new AncestryChurnReplay.Transition(referenced, pubkey,
+                                    position, StakeService.evaluationEpoch(child, store, slots), false,
+                                    -1L));
+                        }
+                    }
+                }
+            }
+            if (position <= floor) {
+                break;
+            }
+            cursor = ri.getPrevRewardHash();
+        }
+        if (transitions.isEmpty()) {
+            return -1L;
+        }
+        long seedActive = 0L;
+        try {
+            List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(applyEpoch,
+                    confirmingBeacon.getHash());
+            seedActive = active == null ? 0L : active.size();
+        } catch (Exception e) {
+            return -1L;
+        }
+        Map<Sha256Hash, Long> activations = AncestryChurnReplay.stakeActivations(transitions, seedActive);
+        Long activation = activations.get(stakeBlockHash);
+        return activation == null ? -1L : activation;
+    }
+
     /** Current-generation STAKE deposits confirmed on this ancestry, keyed by pubkey. */
     public Map<String, StakeRecord> stakeDeposits(BlockStoreInterface store, NetworkParameters ignored)
             throws BlockStoreException {

@@ -1015,36 +1015,30 @@ public class StakeService {
             if (confirmingBeacon != null
                     && store.getPosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString()) == null) {
                 try {
-                    Map<String, StakeRecord> derived = AncestryFold
-                            .walk(confirmingBeacon.getHash(), confirmingChainlength, store, store.getParams())
-                            .stakeDeposits(store, store.getParams());
+                    // Item 8 (2026-12-19 review): do NOT require a walk to
+                    // genesis. Only transitions in this deposit's apply epoch
+                    // consume its churn slot, and those are within a couple of
+                    // epochs of the confirming beacon, so a bounded window
+                    // reproduces apply on a chain of any age.
+                    long activation = AncestryFold.activationFromWindow(stakeBlock.getHash(),
+                            confirmingBeacon, store, store.getParams());
                     StakeRecord base = stakeRecordFromBlock(stakeBlock, store, store.getParams());
                     long baseActivation = base == null ? -1L : base.getActivatedEpoch();
-                    for (StakeRecord r : derived.values()) {
-                        if (r == null || !stakeBlock.getHash().equals(r.getBlockHash())
-                                || r.getActivatedEpoch() < 0) {
-                            continue;
-                        }
-                        // Item 3 (2026-12-19 review): a churn-DEFERRED deposit
-                        // must get NO fact at confirmation. The replay admits a
-                        // deposit at its own epoch with the block's BASE
-                        // activation, and only a deferred one gets a later value
-                        // (apply epoch + delay). A normal deposit keeps its future
-                        // delay, which is a legitimate chain fact; a deferred one
-                        // is written by apply when the queue reaches it.
-                        if (baseActivation >= 0 && r.getActivatedEpoch() != baseActivation) {
-                            log.debug("Stake {} is churn-deferred (activation {} vs base {}): no fact yet",
-                                    stakeBlock.getHashAsString(), r.getActivatedEpoch(), baseActivation);
-                            continue;
-                        }
+                    // Item 3: a churn-DEFERRED deposit gets no fact now; apply
+                    // writes it when the queue reaches it. A normal deposit keeps
+                    // its base activation, including the intended delay.
+                    if (activation >= 0 && (baseActivation < 0 || activation == baseActivation)) {
                         store.savePosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString(),
-                                Long.toString(r.getActivatedEpoch())
+                                Long.toString(activation)
                                         .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                        break;
+                    } else if (activation >= 0) {
+                        log.debug("Stake {} is churn-deferred (activation {} vs base {}): no fact yet",
+                                stakeBlock.getHashAsString(), activation, baseActivation);
                     }
-                } catch (Exception ignore) {
-                    // Best effort: the apply path writes the fact on nodes that
-                    // actually apply the transition.
+                } catch (Exception e) {
+                    // Best effort: apply writes the fact on nodes that apply it.
+                    log.debug("stake activation window failed for {}: {}",
+                            stakeBlock.getHashAsString(), e.getMessage());
                 }
             }
         } catch (Exception e) {
