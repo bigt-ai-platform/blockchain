@@ -1031,11 +1031,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (store != null) {
 				long offenceTarget = Math.min(att1.getTargetEpoch(), att2.getTargetEpoch());
 				if (offenceTarget < 0) {
-					// A same-slot double vote may carry no target epoch. Fall back
-					// to the slot's chain epoch so omitting it cannot bypass the
-					// applicability rule.
-					offenceTarget = networkParameters.getEpochForSlot(
-							Math.min(att1.getSlot(), att2.getSlot()));
+					// A same-slot double vote may carry no target epoch. The
+					// vote's SLOT is wall-clock, so deriving the epoch from it
+					// (the old fallback) was trivially true on a re-cut chain and
+					// let the applicability rule be bypassed. Use the chain
+					// position of the container's parent instead.
+					Block parent = store.get(block.getPrevBlockHash());
+					offenceTarget = parent == null ? -1
+							: net.bigtai.server.service.SlotService.chainEpochOfAnchor(parent, store,
+									networkParameters.getSlotsPerEpoch());
+					if (offenceTarget < 0) {
+						return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+					}
 				}
 				try {
 					if (!slashAppliesToActiveValidator(store,
@@ -4019,28 +4026,35 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	/**
-	 * Item 12: true when {@code pubkey} held an active deposit at
-	 * {@code targetEpoch}. The exploit this blocks is a proof against a key that
-	 * never had a bond at that epoch; whether the deposit's STAKE block is
-	 * referenced by the container's parent is a confirmation detail that can lag
-	 * legitimately, so it is not part of the applicability verdict.
+	 * 2026-12-20 review item 3: true when {@code pubkey} was in the ACTIVE set
+	 * at {@code targetEpoch} on the CONFIRMING BRANCH.
+	 *
+	 * <p>The 2026-12-19 rule scanned this node's {@code stake_deposits} rows and
+	 * required {@code !isSlashed() && !isExiting()}. Those flags are node-local
+	 * and describe the CURRENT tip, not the offence epoch:
+	 * <ul>
+	 *   <li>a second container for an offence already applied by a different
+	 *       container flipped its beacons to Invalid and stalled the chain —
+	 *       the designed "duplicate container is a deterministic no-op" was
+	 *       never reached;</li>
+	 *   <li>confirming an EXIT first made every later proof against that
+	 *       validator invalid (exit first, never be slashed);</li>
+	 *   <li>rows are global, not branch-keyed, so two nodes could disagree.</li>
+	 * </ul>
+	 * Derive the verdict from the branch-keyed active set at the offence epoch
+	 * instead. A validator slashed or exited AFTER that epoch's boundary was
+	 * still active then and stays slashable; one already slashed/exited before
+	 * it was not. Missing ancestry raises a transient, never a verdict.
 	 */
 	static boolean slashAppliesToActiveValidator(BlockStoreInterface store, Sha256Hash anchor,
 			byte[] pubkey, long targetEpoch) throws BlockStoreException {
 		if (store == null || pubkey == null || targetEpoch < 0) {
 			return false;
 		}
-		// Use the applied rows, not the confirmed-only active reader: whether the
-		// STAKE block is confirmed on this node's tip is a transient detail, but
-		// "this key held an active bond at that epoch" is the applicability fact.
-		for (net.bigtai.core.StakeRecord record : store.getAllStakeDeposits()) {
-			if (record == null || record.getPubkey() == null
-					|| !java.util.Arrays.equals(record.getPubkey(), pubkey)) {
-				continue;
-			}
-			long activation = record.getActivatedEpoch();
-			if (activation >= 0 && activation <= targetEpoch && !record.isSlashed()
-					&& !record.isExiting()) {
+		for (net.bigtai.core.StakeRecord record
+				: store.getActiveStakeDepositsOnAncestry(targetEpoch, anchor)) {
+			if (record != null && record.getPubkey() != null
+					&& java.util.Arrays.equals(record.getPubkey(), pubkey)) {
 				return true;
 			}
 		}
