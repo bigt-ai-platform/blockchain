@@ -219,6 +219,23 @@ public abstract class NetworkParameters {
 	/** M-of-N quorum for the genesis-fixed anchor signer set (default 1). */
 	protected int anchorChainSignersRequired = 1;
 
+	/**
+	 * 2026-12-19 review: material length lead that breaks a fork-choice vote
+	 * deadlock. It was a per-node JVM property feeding `decideAdoptBranch`, so
+	 * two nodes with different values could adopt different branches. It is a
+	 * chain parameter now; the property remains only as the default so existing
+	 * test/deployment configuration keeps working.
+	 */
+	protected long forkOrderLengthLead = Long.getLong("pos.forkOrderLengthLead", 128L);
+
+	public long getForkOrderLengthLead() {
+		return forkOrderLengthLead;
+	}
+
+	public void setForkOrderLengthLead(long lead) {
+		this.forkOrderLengthLead = Math.max(0L, lead);
+	}
+
 	public java.util.Map<String, java.util.List<String>> getAnchorChainPubKeys() {
 		return anchorChainPubKeys;
 	}

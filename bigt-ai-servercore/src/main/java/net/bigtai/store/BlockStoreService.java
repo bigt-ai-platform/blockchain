@@ -2277,7 +2277,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// untouched and still protects finality.
 				boolean materialLead = incomingCl >= 0 && tipCl >= 0
 						&& (incomingCl - tipCl) >= net.bigtai.server.service.GhostService
-								.forkOrderLengthLead();
+								.forkOrderLengthLead(networkParameters);
 				if (haveNewBestChain && justified != null && !reconciled && !materialLead
 						&& store.get(justified.getBlockHash()) != null
 						&& !casper.descendsFrom(
@@ -2712,7 +2712,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// still applies).
 				boolean materialLead = candCl >= 0 && headCl >= 0
 						&& (candCl - headCl) >= net.bigtai.server.service.GhostService
-								.forkOrderLengthLead();
+								.forkOrderLengthLead(networkParameters);
 				// B2 (2026-12-16 review): use the candidate's REWARD PARENT, the
 				// same anchor the connect path uses. A not-yet-connected tip's
 				// own hash is not the chain the veto should test.

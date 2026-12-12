@@ -429,6 +429,15 @@ public class GhostService {
     }
 
     /**
+     * Chain-parameter variant: the lead is consensus input, so every node must
+     * read the SAME value. Falls back to the property only when no parameters
+     * are available (static helpers in tests).
+     */
+    public static long forkOrderLengthLead(NetworkParameters params) {
+        return params != null ? params.getForkOrderLengthLead() : forkOrderLengthLead();
+    }
+
+    /**
      * Deterministic LMD-GHOST head-vote weight derived from the ON-CHAIN
      * embedded attestations: each validator's LATEST embedded head vote (by
      * slot) contributes its effective stake to the voted block. Empty when the
@@ -971,7 +980,7 @@ public class GhostService {
         boolean candStakeMajority = stakeMajority(candStake, candBranch.total);
         boolean curStakeMajority = stakeMajority(curStake, curBranch.total);
         boolean materialLead = preferred != null && preferred && curLen >= 0 && candLen >= 0
-                && (candLen - curLen) >= forkOrderLengthLead();
+                && (candLen - curLen) >= forkOrderLengthLead(networkParameters);
         // 2026-12-02: the length lead is a DEADLOCK breaker, not a way around
         // the validator-and-stake majority rule it used to bypass. It may only
         // decide a pass in which NEITHER branch holds a majority of its own; a
@@ -996,7 +1005,7 @@ public class GhostService {
         // and the fp==null slot fallback can still favour a stale shorter
         // candidate — the guard stays. Shortfalls BELOW the lead stay
         // admissible — that is the "node forked ahead on its own" escape hatch.
-        if (curLen >= 0 && candLen >= 0 && (curLen - candLen) >= forkOrderLengthLead()) {
+        if (curLen >= 0 && candLen >= 0 && (curLen - candLen) >= forkOrderLengthLead(networkParameters)) {
             log.info("branch reconciliation check: candidate={} current={} total={} forkOrder={} → adopt=false (material length shortfall {} → {})",
                     candTally, curTally, totalValidators, preferred, curLen, candLen);
             return AdoptDecision.KEEP;
