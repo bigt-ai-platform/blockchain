@@ -3395,7 +3395,7 @@ public class CasperService {
                 log.debug("Inactivity leak for epoch {} deferred: finality is not a chain fact yet", epoch);
                 return;
             }
-            Set<String> voters = votersForEpoch(epoch, included,
+            Set<String> voters = votersInEpochWindow(epoch, included, slotsPerEpoch,
                     chainEquivocators(included).get(epoch));
             long delay = epoch - finality.finalizedEpoch;
             if (delay <= inactivityPenaltyThresholdEpochs(slotsPerEpoch)) {
@@ -5844,6 +5844,39 @@ public class CasperService {
      * drain when it is stalling finality. Excluding it here makes the leak
      * penalty consistent with the finality count.
      */
+    /**
+     * High 10 (2026-12-19 review): the leak's online set. A validator is
+     * assigned ONE slot per epoch, and its honest vote can land at the edge of
+     * the chain epoch window with a target epoch one below/above. Requiring
+     * {@code targetEpoch == epoch} therefore counted an honest online validator
+     * as a non-voter and leaked its bond. Count any authentic vote whose SLOT is
+     * inside the epoch's window instead.
+     */
+    static Set<String> votersInEpochWindow(long epoch, Map<String, AttestationData> included,
+            long slotsPerEpoch, Set<String> excludedEquivocators) {
+        Set<String> voters = new HashSet<>();
+        if (included == null || slotsPerEpoch <= 0) {
+            return voters;
+        }
+        long firstSlot = epoch * slotsPerEpoch;
+        long lastSlot = firstSlot + slotsPerEpoch - 1;
+        for (AttestationData att : included.values()) {
+            if (att == null || att.getValidatorPubkey() == null) {
+                continue;
+            }
+            long slot = att.getSlot();
+            if (slot < firstSlot || slot > lastSlot) {
+                continue;
+            }
+            String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
+            if (excludedEquivocators != null && excludedEquivocators.contains(pubkeyHex)) {
+                continue;
+            }
+            voters.add(pubkeyHex);
+        }
+        return voters;
+    }
+
     static Set<String> votersForEpoch(long epoch, Map<String, AttestationData> included,
             Set<String> excludedEquivocators) {
         Set<String> voters = new HashSet<>();
