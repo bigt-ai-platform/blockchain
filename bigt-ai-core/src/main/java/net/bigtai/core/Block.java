@@ -539,7 +539,10 @@ public class Block extends Message {
 			transactions = new ArrayList<>();
 		List<Sha256Hash> leaves = new ArrayList<>(transactions.size());
 		for (Transaction t : transactions) {
-			leaves.add(t.getHash());
+			// 2026-12-20 review item 19: commit the witness signatures too, so a
+			// block whose only difference is dataSignature/pqSignatureBundle has
+			// a different merkle root (and therefore block hash).
+			leaves.add(t.getWitnessHash());
 		}
 		return merkleRootOf(leaves);
 	}

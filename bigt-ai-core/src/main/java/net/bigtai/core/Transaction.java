@@ -119,6 +119,14 @@ public class Transaction extends ChildMessage {
 
 	// This is an in memory helper only.
 	private Sha256Hash hash;
+	/**
+	 * 2026-12-20 review item 19: witness identity committed by the block's
+	 * merkle root. The txid ({@link #getHash()}) cannot include the signature
+	 * fields because they sign it; the witness hash includes them, so two blocks
+	 * that differ only in {@code dataSignature}/{@code pqSignatureBundle} cannot
+	 * share a block hash. Cleared with the txid by {@link #resetHash()}.
+	 */
+	private Sha256Hash witnessHash;
 
 	// Records a map of which blocks the transaction has appeared in (keys) to
 	// an index within that block (values).
@@ -370,6 +378,40 @@ public class Transaction extends ChildMessage {
 	 */
 	public void resetHash() {
 		this.hash = null;
+		this.witnessHash = null;
+	}
+
+	/**
+	 * Identity of the transaction INCLUDING its witness signatures. Equals
+	 * {@link #getHash()} when neither signature field is present, so unsigned
+	 * transactions (and a genesis coinbase) keep their historical leaves.
+	 */
+	public Sha256Hash getWitnessHash() {
+		if (witnessHash != null) {
+			return witnessHash;
+		}
+		if ((dataSignature == null || dataSignature.length == 0)
+				&& (pqSignatureBundle == null || pqSignatureBundle.length == 0)) {
+			witnessHash = getHash();
+			return witnessHash;
+		}
+		try {
+			ByteArrayOutputStream stream = new UnsafeByteArrayOutputStream(96);
+			byte[] txid = getHash().getBytes();
+			stream.write(txid, 0, txid.length);
+			writeWitnessField(stream, dataSignature);
+			writeWitnessField(stream, pqSignatureBundle);
+			witnessHash = Sha256Hash.wrap(Sha256Hash.hashTwice(stream.toByteArray()));
+			return witnessHash;
+		} catch (IOException e) {
+			throw new RuntimeException(e);
+		}
+	}
+
+	private static void writeWitnessField(ByteArrayOutputStream stream, byte[] value) throws IOException {
+		byte[] bytes = value == null ? new byte[0] : value;
+		uint32ToByteStreamLE(bytes.length, stream);
+		stream.write(bytes, 0, bytes.length);
 	}
 
 	public String getHashAsString() {
@@ -382,7 +424,7 @@ public class Transaction extends ChildMessage {
 	public void setPqKeyBundle(@Nullable byte[] pk) { this.pqKeyBundle = pk; }
 
 	@Nullable public byte[] getPqSignatureBundle() { return pqSignatureBundle; }
-	public void setPqSignatureBundle(@Nullable byte[] sig) { this.pqSignatureBundle = sig; }
+	public void setPqSignatureBundle(@Nullable byte[] sig) { this.pqSignatureBundle = sig; resetHash(); }
 
 	/**
 	 * Compute the domain-separated sighash for PQ transactions.
