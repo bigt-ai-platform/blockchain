@@ -500,13 +500,15 @@ public class AnchorService {
 
         LayerAnchor anchor;
         try {
+            // 2026-12-19 review: consensus validation (checkFull) reads the
+            // CANONICAL encoding only. Accepting a legacy/JSON fallback here let
+            // two nodes derive different anchors from the same bytes, so the
+            // received-anchor path now uses the same decoder.
             anchor = LayerAnchor.parseCanonical(data);
         } catch (Exception e) {
-            try {
-                anchor = LayerAnchor.parse(data);
-            } catch (Exception e2) {
-                anchor = LayerAnchor.fromJson(new String(data, StandardCharsets.UTF_8));
-            }
+            logger.warn("Ignoring CROSSTANGLE block {}: anchor is not canonical ({})",
+                    block.getHashAsString(), e.getMessage());
+            return;
         }
         validateAndSaveAnchor(anchor, block.getHash(), store);
     }

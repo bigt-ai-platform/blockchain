@@ -192,7 +192,12 @@ public class L0AnchorHandler implements BlockTypeHandler {
         } catch (BlockStoreException e) {
             throw e;
         } catch (Exception e) {
+            // 2026-12-19 review: swallowing a non-store failure let this node
+            // confirm the anchor without recording it (and without the peg-out),
+            // while its peers recorded it. A failed confirmation is not a
+            // verdict: surface it as retryable so the block is re-evaluated.
             logger.error("Failed to process anchor at confirmation", e);
+            throw new BlockStoreException("anchor confirmation failed", e);
         }
     }
 
