@@ -24,6 +24,44 @@ class SyncDenseChainlengthPagingTest {
     private final TestParams params = new TestParams();
 
     @Test
+    void aShortPageDoesNotEndTheWalk() throws Exception {
+        List<Block> ordered = new ArrayList<>();
+        for (long height = 1; height <= 6; height++) {
+            Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                    BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+            block.setHeight(height);
+            ordered.add(block);
+        }
+        SyncBlockService service = new SyncBlockService() {
+            @Override
+            List<Block> fetchChainRangePage(long start, long end, String peer, long afterHeight,
+                    String afterHash, int limit) {
+                List<Block> chunk = new ArrayList<>();
+                for (Block block : ordered) {
+                    boolean after = block.getHeight() > afterHeight
+                            || (block.getHeight() == afterHeight && afterHash != null
+                                    && block.getHash().toString().compareTo(afterHash) > 0)
+                            || afterHash == null;
+                    if (after) {
+                        chunk.add(block); // ONE row per page, regardless of limit
+                        break;
+                    }
+                }
+                return chunk;
+            }
+
+            @Override
+            int syncPageLimit() {
+                return 2;
+            }
+        };
+
+        List<Block> page = service.fetchChainRangePaged(10L, 10L, "peer");
+        assertEquals(6, page.size(),
+                "a byte-capped short page must not be mistaken for the end of the window");
+    }
+
+    @Test
     void aDenseChainlengthIsReadPageByPage() throws Exception {
         Map<String, Block> stored = new HashMap<>();
         for (long height = 1; height <= 6; height++) {

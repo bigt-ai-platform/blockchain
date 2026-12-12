@@ -112,6 +112,18 @@ public class ChainlengthCursorPagingDbTest {
         assertTrue(seen.containsAll(expected));
     }
 
+    @Test
+    public void thePagedEndpointClampsTheRangeAndLimit() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.put(genesis);
+
+        org.junit.jupiter.api.Assertions.assertThrows(Exception.class,
+                () -> store.blocksFromChainLength(0L, 10_000L, -1L, null, 10),
+                "a range larger than the page cap must be rejected");
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+                () -> store.blocksFromChainLength(0L, 10L, -1L, null, Integer.MAX_VALUE));
+    }
+
     private static int compare(Block a, Block b) {
         int byHeight = Long.compare(a.getHeight(), b.getHeight());
         return byHeight != 0 ? byHeight : a.getHash().toString().compareTo(b.getHash().toString());

@@ -1019,6 +1019,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 
 	/** CX-4 (2026-12-17 review): hard cap on one range-sync response. */
 	public static final long MAX_CHAINLENGTH_RANGE = 2000L;
+	/** 2026-12-21 item 14: byte budget for one paged response. */
+	public static final long MAX_PAGE_BYTES = 48L * 1024L * 1024L;
 
 	/** 2026-12-20 item 17: paged form of the height-window query. */
 	private static final String SELECT_BLOCKS_CHAINLENGTH_PAGED_SQL = "SELECT block, height FROM blocks WHERE "
@@ -1034,10 +1036,19 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			throw new BlockStoreException(new IllegalArgumentException(
 					"invalid chainlength range " + start + ".." + end));
 		}
+		// 2026-12-21 review item 13: the paged form is a public endpoint. Clamp
+		// the caller's range and limit exactly like the unpaged form; otherwise
+		// one request (start=0, huge end, limit=MAX_INT) loads the chain.
+		if (end - start > MAX_CHAINLENGTH_RANGE) {
+			throw new BlockStoreException(new IllegalArgumentException(
+					"chainlength range " + start + ".." + end + " exceeds " + MAX_CHAINLENGTH_RANGE));
+		}
 		if (limit <= 0) {
 			throw new BlockStoreException(new IllegalArgumentException("invalid page limit " + limit));
 		}
+		limit = (int) Math.min((long) limit, MAX_CHAINLENGTH_RANGE);
 		List<byte[]> re = new ArrayList<>();
+		long pageBytes = 0;
 		try (PreparedStatement s = getConnection().prepareStatement(SELECT_BLOCKS_CHAINLENGTH_PAGED_SQL)) {
 			s.setLong(1, afterHeight);
 			s.setLong(2, afterHeight);
@@ -1050,9 +1061,17 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			ResultSet results = s.executeQuery();
 			while (results.next()) {
 				byte[] raw = results.getBytes("block");
-				if (!isPrunedBytes(raw)) {
-					re.add(raw);
+				if (isPrunedBytes(raw)) {
+					continue;
 				}
+				// 2026-12-21 review item 14: a page of 2000 large blocks can
+				// exceed the client's response cap. Cap the BYTES too; the client
+				// keeps paging on the cursor until the window is exhausted.
+				if (!re.isEmpty() && pageBytes + raw.length > MAX_PAGE_BYTES) {
+					break;
+				}
+				re.add(raw);
+				pageBytes += raw.length;
 			}
 			return re;
 		} catch (SQLException ex) {

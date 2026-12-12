@@ -561,7 +561,8 @@ public class SyncBlockService {
 		long afterHeight = -1L;
 		String afterHash = null;
 		java.util.Set<String> seen = new java.util.HashSet<>();
-		while (true) {
+		int pages = 0;
+		while (pages++ < MAX_DENSE_PAGES) {
 			List<Block> chunk = fetchChainRangePage(start, end, peer, afterHeight, afterHash,
 					syncPageLimit());
 			if (chunk.isEmpty()) {
@@ -593,9 +594,13 @@ public class SyncBlockService {
 			if (!advanced) {
 				break;
 			}
-			if (chunk.size() < syncPageLimit()) {
-				break;
-			}
+			// 2026-12-21 review item 14: a short page is NOT the end — the
+			// server also caps a page by bytes. Only an empty page (or a cursor
+			// that cannot advance) terminates the walk.
+		}
+		if (pages >= MAX_DENSE_PAGES) {
+			throw new IOException("dense chainlength window " + start + ".." + end
+					+ " exceeded " + MAX_DENSE_PAGES + " pages");
 		}
 		Collections.sort(all, new SortbyBlock());
 		return all;
@@ -1433,6 +1438,8 @@ public class SyncBlockService {
 	 */
 	/** Item 17: the server page cap for one cursor request. */
 	static final int SYNC_PAGE_LIMIT = Integer.getInteger("sync.pageLimit", 2000);
+	/** 2026-12-21 item 13: hard bound on pages for one dense chainlength. */
+	static final int MAX_DENSE_PAGES = Integer.getInteger("sync.maxDensePages", 100_000);
 
 	int syncPageLimit() {
 		return SYNC_PAGE_LIMIT;
@@ -2453,9 +2460,18 @@ public class SyncBlockService {
 		Throwable cursor = error;
 		for (int depth = 0; cursor != null && depth < 8; depth++) {
 			String message = cursor.getMessage();
-			if (message != null && message.contains("chainlength")
-					&& (message.contains("too many blocks") || message.contains("exceeds"))) {
-				return true;
+			if (message != null) {
+				String lower = message.toLowerCase(java.util.Locale.ROOT);
+				// 2026-12-21 items 13/14: also recognise the response-cap error
+				// (its message names the blocksFromChainLength URL) and match the
+				// text case-insensitively; the old case-sensitive test missed it
+				// and quarantined every honest peer.
+				if ((lower.contains("chainlength") && (lower.contains("too many")
+						|| lower.contains("exceeds")))
+						|| lower.contains("blocksfromchainlength")
+						|| lower.contains("response body exceeds")) {
+					return true;
+				}
 			}
 			cursor = cursor.getCause();
 		}
