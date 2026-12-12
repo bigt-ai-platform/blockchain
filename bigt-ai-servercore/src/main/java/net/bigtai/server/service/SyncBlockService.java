@@ -2175,21 +2175,31 @@ public class SyncBlockService {
 	}
 
 	/**
-	 * R4: validate the BEACON subsequence of a range page.
+	 * R4 (2026-12-20 review item 4): validate the BEACON subsequence of a range
+	 * page without rejecting honest pages.
 	 *
-	 * <p>{@code blocksFromChainLength} returns every block whose chainlength is
-	 * in the window, not only beacons: the first page of a cold node contains
-	 * genesis ({@code BLOCKTYPE_INITIAL}) and later windows legitimately hold
-	 * transfers, stakes, exits and sibling beacons. Requiring a beacon-only page
-	 * therefore rejected honest peers and wedged a fresh node on its first
-	 * range. Non-beacon blocks are tolerated; every beacon must be inside the
-	 * requested window and linked to the previous beacon.
+	 * <p>{@code blocksFromChainLength} returns every block whose HEIGHT lies
+	 * between the min and max height of rows whose chainlength is in the window.
+	 * That includes sibling beacons at an in-window chainlength and older
+	 * referenced blocks whose own chainlength is outside the window. The old
+	 * rule required EVERY beacon to be inside the window and linked to the
+	 * previous one in page order, so a page with a sibling or an older beacon
+	 * was rejected; every honest peer was then quarantined and the node could
+	 * not sync past that chainlength.
+	 *
+	 * <p>Accept the page when it contains a linked run of IN-WINDOW beacons that
+	 * covers every distinct in-window chainlength present (one linked beacon per
+	 * length), and ignore everything else — out-of-window beacons and
+	 * non-beacons are re-validated when they connect. Multiple branches are
+	 * allowed: the run may take any sibling at a length as long as the links
+	 * hold. A page with no in-window beacon is not progress.
 	 */
 	static boolean isValidRangePage(List<Block> page, long start, long end) {
 		if (page == null || page.isEmpty()) {
 			return true;
 		}
-		Sha256Hash previous = null;
+		// chainlength -> (block hash, previous reward hash)
+		java.util.TreeMap<Long, List<Sha256Hash[]>> byLength = new java.util.TreeMap<>();
 		for (Block block : page) {
 			if (block == null) {
 				return false;
@@ -2211,14 +2221,38 @@ public class SyncBlockService {
 			}
 			long chainlength = reward.getChainlength();
 			if (chainlength < start || chainlength > end) {
-				return false;
+				continue; // sibling/older beacon pulled in by the height window
 			}
-			if (previous != null && !previous.equals(reward.getPrevRewardHash())) {
-				return false;
-			}
-			previous = block.getHash();
+			byLength.computeIfAbsent(chainlength, k -> new ArrayList<>())
+					.add(new Sha256Hash[] { block.getHash(), reward.getPrevRewardHash() });
 		}
-		return true;
+		if (byLength.isEmpty()) {
+			return false; // a page with no in-window beacon is not progress
+		}
+		// Longest linked run over consecutive chainlengths. A run may restart at
+		// any length (a sibling that does not link is simply not part of it).
+		java.util.Map<Sha256Hash, Integer> previousRuns = new java.util.HashMap<>();
+		Long previousLength = null;
+		int best = 0;
+		for (java.util.Map.Entry<Long, List<Sha256Hash[]>> entry : byLength.entrySet()) {
+			boolean contiguous = previousLength != null && entry.getKey() == previousLength + 1;
+			java.util.Map<Sha256Hash, Integer> currentRuns = new java.util.HashMap<>();
+			for (Sha256Hash[] link : entry.getValue()) {
+				int run = 1;
+				if (contiguous && link[1] != null) {
+					Integer previous = previousRuns.get(link[1]);
+					if (previous != null) {
+						run = previous + 1;
+					}
+				}
+				currentRuns.merge(link[0], run, Math::max);
+				best = Math.max(best, run);
+			}
+			previousRuns = currentRuns;
+			previousLength = entry.getKey();
+		}
+		// One linked beacon per distinct in-window chainlength is the honest page.
+		return best >= byLength.size();
 	}
 
 	/**
