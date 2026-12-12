@@ -450,6 +450,10 @@ public class ValidatorServiceTest extends AbstractIntegrationTest {
 			Block block1 = UtilsTest.createBlock(networkParameters, UtilGeneseBlock.createGenesis(networkParameters),
 					UtilGeneseBlock.createGenesis(networkParameters));
 			block1.addTransaction(tx1);
+			// tx1 was used in an earlier block and its hash is cached; the input
+			// script was mutated above, so the block's merkle leaf must be
+			// recomputed (the witness hash commits the current bytes).
+			block1.invalidateTransactionHashes();
 			block1 = adjustSolve(block1);
 			this.blockGraph.addBlock(block1, false, store);
 			fail();

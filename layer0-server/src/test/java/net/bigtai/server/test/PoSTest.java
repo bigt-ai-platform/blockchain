@@ -736,7 +736,9 @@ public class PoSTest extends AbstractIntegrationTest {
         // from two authenticated conflicting attestations.
         StakeRecord seeded = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
                 validatorKey.getPubKeyHash());
-        seeded.setBlockHash(Sha256Hash.of("stakeblock".getBytes()));
+        // A genesis-seed identity (no block hash): the chain-derived active
+        // reader places it at the anchor, which the slashing applicability
+        // check requires. A fake block hash has no ancestry and is excluded.
         seeded.setTxHash(Sha256Hash.of("staketx".getBytes()));
         store.saveStakeDeposit(seeded);
         stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
@@ -776,7 +778,9 @@ public class PoSTest extends AbstractIntegrationTest {
         // the pair only excluded the validator from counting.
         StakeRecord seeded = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
                 validatorKey.getPubKeyHash());
-        seeded.setBlockHash(Sha256Hash.of("stakeblock".getBytes()));
+        // A genesis-seed identity (no block hash): the chain-derived active
+        // reader places it at the anchor, which the slashing applicability
+        // check requires. A fake block hash has no ancestry and is excluded.
         seeded.setTxHash(Sha256Hash.of("staketx".getBytes()));
         store.saveStakeDeposit(seeded);
         stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
@@ -823,7 +827,9 @@ public class PoSTest extends AbstractIntegrationTest {
         // offence, proven by the two signatures alone.
         StakeRecord seeded = new StakeRecord(validatorKey.getPubKey(), StakeService.MIN_STAKE,
                 validatorKey.getPubKeyHash());
-        seeded.setBlockHash(Sha256Hash.of("stakeblock".getBytes()));
+        // A genesis-seed identity (no block hash): the chain-derived active
+        // reader places it at the anchor, which the slashing applicability
+        // check requires. A fake block hash has no ancestry and is excluded.
         seeded.setTxHash(Sha256Hash.of("staketx".getBytes()));
         store.saveStakeDeposit(seeded);
         stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
