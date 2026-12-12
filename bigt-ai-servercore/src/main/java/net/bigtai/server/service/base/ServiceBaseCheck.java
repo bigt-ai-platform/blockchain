@@ -617,12 +617,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					listScriptVerificationResults.add(future);
 				}
 			}
-			// The block-level fee gate is skipped on fee-free chains
-			// (bigtangle.fee.default=0, e.g. L1-SOCIAL): with FEE_DEFAULT=0
-			// the mempool already accepts balanced txs, and value
-			// conservation is still enforced per transaction above.
-			if (!checkFee && Coin.FEE_DEFAULT.signum() > 0)
-				throw new VerificationException.NoFeeException(Coin.FEE_DEFAULT.toString());
+			// The block-level fee gate is skipped on fee-free chains (the
+			// CHAIN parameter defaultFee=0, e.g. L1-SOCIAL). 2026-12-20 review
+			// item 13: this read Coin.FEE_DEFAULT, which comes from the
+			// node-local bigtangle.fee.default property — two nodes could
+			// accept different blocks. The fee is a chain parameter now.
+			long chainFee = networkParameters.getDefaultFee();
+			if (!checkFee && chainFee > 0)
+				throw new VerificationException.NoFeeException(
+						new Coin(chainFee, NetworkParameters.BIGT_AI_TOKENID).toString());
 
 			for (Future<VerificationException> future : listScriptVerificationResults) {
 					VerificationException e;

@@ -159,6 +159,11 @@ public class ServerConfiguration {
         return singleProposer;
     }
 
+    /** Test/embedded override; deployments use the {@code pos.singleProposer} property. */
+    public void setSingleProposer(boolean singleProposer) {
+        this.singleProposer = singleProposer;
+    }
+
     /** Base URL for this server's API endpoints */
     private String serverurl;
 

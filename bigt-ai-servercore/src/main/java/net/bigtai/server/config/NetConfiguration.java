@@ -38,11 +38,11 @@ public class NetConfiguration {
         } else {
             params = new TestParams();
         }
-        // Chain-scoped consensus flags (must be identical on every node of the
-        // chain).
-        params.setSingleProposer(serverConfiguration.isSingleProposer());
-        params.setSlotIntervalMs(slotIntervalMs > 0 ? slotIntervalMs : 12_000L);
-        return params;
+        // 2026-12-20 review item 12: production params fix these consensus
+        // values; a node-local property may only confirm them.
+        return ChainClockConfiguration.apply(params,
+                params instanceof TestParams, slotIntervalMs,
+                serverConfiguration.isSingleProposer());
     }
     
     

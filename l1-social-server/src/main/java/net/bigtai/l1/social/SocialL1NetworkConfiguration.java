@@ -32,10 +32,14 @@ public class SocialL1NetworkConfiguration {
         return clock(new SocialL1Params(chainId));
     }
 
-    /** M5: carry the configured slot interval into the chain parameters. */
+    /**
+     * 2026-12-20 review item 12: production params fix the consensus clock and
+     * election mode; the node-local properties may only confirm them. Test
+     * params are a disposable harness chain, so their launch values still apply.
+     */
     private NetworkParameters clock(NetworkParameters params) {
-        params.setSlotIntervalMs(slotIntervalMs > 0 ? slotIntervalMs : 12_000L);
-        params.setSingleProposer(serverConfiguration.isSingleProposer());
-        return params;
+        return net.bigtai.server.config.ChainClockConfiguration.apply(params,
+                params instanceof SocialL1TestParams, slotIntervalMs,
+                serverConfiguration.isSingleProposer());
     }
 }

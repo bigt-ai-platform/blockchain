@@ -68,6 +68,9 @@ public class Layer0Params extends MainNetParams {
     public Layer0Params() {
         super();
         this.chainId = "L0";
+        // 2026-12-20 review item 12: consensus clock values are CHAIN facts.
+        setSlotIntervalMs(12_000L);
+        setSingleProposer(false);
         setAnchorChainPubKeys(ANCHOR_CHAIN_PUBKEYS);
         setAnchorChainSignersRequired(ANCHOR_SIGNERS_REQUIRED);
         setBridgeVaultScripts(BRIDGE_VAULT_SCRIPTS);

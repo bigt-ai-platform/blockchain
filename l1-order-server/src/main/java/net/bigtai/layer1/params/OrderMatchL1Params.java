@@ -39,6 +39,10 @@ public class OrderMatchL1Params extends MainNetParams {
     public OrderMatchL1Params(String chainId) {
         super();
         this.chainId = chainId;
+        // 2026-12-20 review item 12: consensus clock/election values are CHAIN
+        // facts; the node-local properties may only confirm them.
+        setSlotIntervalMs(12_000L);
+        setSingleProposer(false);
         setHardeningChainlength(HARDENING_ACTIVATION_CHAINLENGTH);
         setMoneyFormatChainlength(MONEY_FORMAT_ACTIVATION_CHAINLENGTH);
         validateActivationHeights(this);

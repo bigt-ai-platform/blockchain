@@ -47,6 +47,20 @@ public class SocialL1ParamsTest {
         assertFalse(new SocialL1TestParams().genesisMintsBIG());
     }
 
+    /**
+     * 2026-12-20 review items 12-13: SOCIAL's single-proposer election and
+     * fee-free rule are CHAIN parameters (not node-local properties), so every
+     * node derives the same proposer and fee verdict.
+     */
+    @Test
+    public void consensusClockAndFeeAreChainParameters() {
+        SocialL1Params params = new SocialL1Params();
+        assertTrue(params.isSingleProposer());
+        assertEquals(12_000L, params.getSlotIntervalMs());
+        assertEquals(0L, params.getDefaultFee());
+        assertEquals(0L, new SocialL1TestParams().getDefaultFee());
+    }
+
     @Test
     public void testChainIdDefaultsToSocial() {
         assertEquals("SOCIAL", new SocialL1Params().getChainId());
@@ -79,6 +93,9 @@ public class SocialL1ParamsTest {
     private static SocialL1NetworkConfiguration configuration(String net, String chainId) throws Exception {
         ServerConfiguration serverConfiguration = new ServerConfiguration();
         serverConfiguration.setNet(net);
+        // SOCIAL is a single-proposer chain, so its production parameters
+        // require the node property to confirm that value.
+        serverConfiguration.setSingleProposer(true);
 
         SocialL1NetworkConfiguration config = new SocialL1NetworkConfiguration();
         Field sf = SocialL1NetworkConfiguration.class.getDeclaredField("serverConfiguration");

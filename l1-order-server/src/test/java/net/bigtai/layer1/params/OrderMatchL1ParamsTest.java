@@ -1,6 +1,7 @@
 package net.bigtai.layer1.params;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.EnumSet;
@@ -23,6 +24,18 @@ public class OrderMatchL1ParamsTest {
      * bind from block 0. {@code Long.MAX_VALUE} was the inactive sentinel for a
      * running chain and must never come back here.
      */
+    /**
+     * 2026-12-20 review items 12-13: ORDER keeps the stake-weighted rotation
+     * and charges the normal fee, as CHAIN parameters.
+     */
+    @Test
+    public void consensusClockAndFeeAreChainParameters() {
+        OrderMatchL1Params params = new OrderMatchL1Params();
+        assertFalse(params.isSingleProposer());
+        assertEquals(12_000L, params.getSlotIntervalMs());
+        assertEquals(1_000L, params.getDefaultFee());
+    }
+
     @Test
     public void hardeningBindsFromGenesisOnTheFreshChain() {
         assertEquals(0L, OrderMatchL1Params.HARDENING_ACTIVATION_CHAINLENGTH);

@@ -21,12 +21,10 @@ public class Layer0NetworkConfiguration {
         NetworkParameters params = "Test".equals(serverConfiguration.getNet())
                 ? new Layer0TestParams()
                 : new Layer0Params();
-        // M5: the slot interval is a chain parameter; carry the configured
-        // value into it so SlotService's parameter-only consensus check agrees.
-        params.setSlotIntervalMs(slotIntervalMs > 0 ? slotIntervalMs : 12_000L);
-        // M5/M6: the election mode is a chain parameter too; carry the
-        // configured flag so SlotService's parameter-only check agrees.
-        params.setSingleProposer(serverConfiguration.isSingleProposer());
-        return params;
+        // 2026-12-20 review item 12: production params already fix these
+        // consensus values; the node-local properties may only confirm them.
+        return net.bigtai.server.config.ChainClockConfiguration.apply(params,
+                params instanceof Layer0TestParams, slotIntervalMs,
+                serverConfiguration.isSingleProposer());
     }
 }

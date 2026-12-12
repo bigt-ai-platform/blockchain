@@ -452,6 +452,22 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * 2026-12-20 review item 13: CONSENSUS minimum fee, in the chain's smallest
+	 * unit. The old rule read {@code bigtangle.fee.default} (a JVM property) in
+	 * {@code ServiceBaseCheck}, so two nodes with different properties accepted
+	 * different blocks. 0 means the chain is fee-free (L1-SOCIAL).
+	 */
+	private long defaultFee = 1000L;
+
+	public long getDefaultFee() {
+		return defaultFee;
+	}
+
+	public void setDefaultFee(long defaultFee) {
+		this.defaultFee = Math.max(0L, defaultFee);
+	}
+
+	/**
 	 * M5 — CONSENSUS: the slot interval every node of this chain uses. It must
 	 * be identical across the mesh; the node-local {@code pos.slotIntervalMs}
 	 * property is only allowed to agree with it (SlotService refuses to start
