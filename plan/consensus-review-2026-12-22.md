@@ -652,17 +652,18 @@ New harness cases, required before Phase B is called done:
 | 8 byte-capped embedded votes (180) | `8a9a8c535` | `AttestationByteCapTest` |
 | 4/11/12 paged sync hardening | `bd183f814` | `SyncDenseChainlengthPagingTest`, `SyncTargetSelectionTest` |
 | 7 leak needs a justified source | `bd183f814`, `52eca2342` | `LeakVoterWindowTest`, `ValueRealLeakExitTest`, `PoSTest` |
+| 3 anchor copy on confirming ancestry | `696b67d09` | `AnchorCopyBranchTest` |
+| 6 pre-confirm veto in accepted set | `696b67d09` | reward/sweep predicates |
 
 ### Gate
 
 - `mvn -B verify` passes; layer guard OK.
-- `layer0-server:review-2026-12-22a` and `…22b`: `run-tests.sh` all passed;
-  `fault-drill-5.sh` passed (5-node resume/convergence).
+- `layer0-server:review-2026-12-22a`, `…22b` and `…22c`: `run-tests.sh` all
+  passed; `fault-drill-5.sh` passed (5-node resume/convergence).
 
 ### Still open from this record
 
-- Critical: 3 (anchor conflict on the confirming ancestry), 6 (pre-confirm veto
-  must run inside the accepted set). (4 is fixed.)
+- Critical: all six are fixed (1–6).
 - High: 9 (v1 order escrow), 10 (RANDAO enforcement design), 13 (unbounded
-  HTTP surfaces). (7, 11 and 12 are fixed.)
+  HTTP surfaces). (4, 7, 8, 11 and 12 are fixed.)
 - Medium 14–31 and the earlier open list.
