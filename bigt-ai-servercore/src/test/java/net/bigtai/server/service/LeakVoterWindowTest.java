@@ -27,6 +27,7 @@ class LeakVoterWindowTest {
         PQKey online = PQKey.createNew();
         PQKey offline = PQKey.createNew();
         fixture.buildChain(online, List.of(online));
+        fixture.deposit(online, net.bigtai.server.service.StakeService.MIN_STAKE);
 
         Set<String> voters = CasperService.votersInEpochWindow(LeakBondFixture.LEAK_EPOCH,
                 fixture.boundary, fixture.proxy(), fixture.slots, null);
@@ -42,6 +43,7 @@ class LeakVoterWindowTest {
         LeakBondFixture fixture = new LeakBondFixture();
         PQKey online = PQKey.createNew();
         fixture.buildChain(online, List.of(online));
+        fixture.deposit(online, net.bigtai.server.service.StakeService.MIN_STAKE);
 
         // The only votes are for epochs 1..4 and 11. Epoch 8 is more than one
         // epoch away, so no canonical target is in range.
@@ -62,6 +64,7 @@ class LeakVoterWindowTest {
         PQKey coalition = PQKey.createNew();
         PQKey finalityVoter = PQKey.createNew();
         fixture.buildChain(coalition, List.of(finalityVoter), true);
+        fixture.deposit(finalityVoter, net.bigtai.server.service.StakeService.MIN_STAKE);
 
         Set<String> voters = CasperService.votersInEpochWindow(LeakBondFixture.LEAK_EPOCH,
                 fixture.boundary, fixture.proxy(), fixture.slots, null);
@@ -75,6 +78,7 @@ class LeakVoterWindowTest {
         LeakBondFixture fixture = new LeakBondFixture();
         PQKey online = PQKey.createNew();
         fixture.buildChain(online, List.of(online));
+        fixture.deposit(online, net.bigtai.server.service.StakeService.MIN_STAKE);
         String hex = Utils.HEX.encode(online.getPubKey());
 
         Set<String> voters = CasperService.votersInEpochWindow(LeakBondFixture.LEAK_EPOCH,

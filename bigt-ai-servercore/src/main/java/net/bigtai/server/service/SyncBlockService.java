@@ -562,19 +562,47 @@ public class SyncBlockService {
 		String afterHash = null;
 		java.util.Set<String> seen = new java.util.HashSet<>();
 		int pages = 0;
-		while (pages++ < MAX_DENSE_PAGES) {
-			List<Block> chunk = fetchChainRangePage(start, end, peer, afterHeight, afterHash,
-					syncPageLimit());
+		int pageLimit = syncPageLimit();
+		long totalBytes = 0L;
+		while (true) {
+			List<Block> chunk;
+			try {
+				chunk = fetchChainRangePageWithFallback(start, end, afterHeight, afterHash,
+						pageLimit, peer);
+			} catch (IOException e) {
+				if (!isResponseCapFailure(e) || pageLimit <= 1) {
+					throw e;
+				}
+				// 2026-12-22 item 11: the response cap is a "smaller page" signal,
+				// not a peer failure. Halve the page and retry the same cursor.
+				pageLimit = Math.max(1, pageLimit / 2);
+				continue;
+			}
 			if (chunk.isEmpty()) {
 				break;
 			}
-			boolean advanced = false;
+			pages++;
+			if (pages > MAX_DENSE_PAGES) {
+				throw new IOException("dense chainlength window " + start + ".." + end
+						+ " exceeded " + MAX_DENSE_PAGES + " pages");
+			}
+			// 2026-12-22 item 4: every page must be a valid linked run, and the
+			// total size is bounded. A peer that serves advancing junk cannot grow
+			// the list until the heap is gone.
+			if (!isValidRangePage(chunk, start, end)) {
+				throw new IOException("invalid paged response from " + peer);
+			}
 			for (Block block : chunk) {
-				// A peer that repeats the same cursor cannot make progress.
 				if (seen.add(block.getHash().toString())) {
 					all.add(block);
+					totalBytes += block.getMessageSize();
 				}
 			}
+			if (all.size() > MAX_DENSE_BLOCKS || totalBytes > MAX_DENSE_BYTES) {
+				throw new IOException("dense chainlength window " + start + ".." + end
+						+ " exceeded the block/byte budget");
+			}
+			boolean advanced = false;
 			Block lastBlock = null;
 			for (Block block : chunk) {
 				if (lastBlock == null || block.getHeight() > lastBlock.getHeight()
@@ -594,16 +622,68 @@ public class SyncBlockService {
 			if (!advanced) {
 				break;
 			}
-			// 2026-12-21 review item 14: a short page is NOT the end — the
-			// server also caps a page by bytes. Only an empty page (or a cursor
-			// that cannot advance) terminates the walk.
-		}
-		if (pages >= MAX_DENSE_PAGES) {
-			throw new IOException("dense chainlength window " + start + ".." + end
-					+ " exceeded " + MAX_DENSE_PAGES + " pages");
 		}
 		Collections.sort(all, new SortbyBlock());
 		return all;
+	}
+
+	/** One cursor page from the preferred peer, then every other known requester. */
+	List<Block> fetchChainRangePageWithFallback(long start, long end, long afterHeight,
+			String afterHash, int limit, String preferred) throws IOException, ProtocolException {
+		List<String> candidates = new ArrayList<>();
+		if (preferred != null && !preferred.trim().isEmpty()) {
+			candidates.add(preferred);
+		}
+		try {
+			if (requesterSeedDiscovery != null) {
+				for (String peer : requesterSeedDiscovery.getRequesters()) {
+					if (peer != null && !peer.trim().isEmpty() && !candidates.contains(peer)) {
+						candidates.add(peer);
+					}
+				}
+			}
+		} catch (Exception e) {
+			log.debug("requester list unavailable for paged sync: {}", e.getMessage());
+		}
+		IOException lastIo = null;
+		ProtocolException lastProtocol = null;
+		RuntimeException lastRuntime = null;
+		long now = System.currentTimeMillis();
+		for (String candidate : candidates) {
+			if (syncPeerFailures.shouldSkip(candidate, now)) {
+				continue;
+			}
+			try {
+				List<Block> page = fetchChainRangePage(start, end, candidate, afterHeight, afterHash, limit);
+				syncPeerFailures.recordSuccess(candidate);
+				return page;
+			} catch (IOException e) {
+				if (isResponseCapFailure(e)) {
+					throw e; // a page-size signal for the caller, not a peer fault
+				}
+				syncPeerFailures.recordFailure(candidate, now);
+				lastIo = e;
+			} catch (ProtocolException e) {
+				syncPeerFailures.recordFailure(candidate, now);
+				lastProtocol = e;
+			} catch (RuntimeException e) {
+				if (isDensePageFailure(e) || isResponseCapFailure(e)) {
+					throw e;
+				}
+				syncPeerFailures.recordFailure(candidate, now);
+				lastRuntime = e;
+			}
+		}
+		if (lastIo != null) {
+			throw lastIo;
+		}
+		if (lastProtocol != null) {
+			throw lastProtocol;
+		}
+		if (lastRuntime != null) {
+			throw lastRuntime;
+		}
+		throw new IOException("no sync peer served paged range " + start + ".." + end);
 	}
 
 	private void prewarmRange(List<Block> sortedBlocks) {
@@ -1439,7 +1519,10 @@ public class SyncBlockService {
 	/** Item 17: the server page cap for one cursor request. */
 	static final int SYNC_PAGE_LIMIT = Integer.getInteger("sync.pageLimit", 2000);
 	/** 2026-12-21 item 13: hard bound on pages for one dense chainlength. */
-	static final int MAX_DENSE_PAGES = Integer.getInteger("sync.maxDensePages", 100_000);
+	static final int MAX_DENSE_PAGES = Integer.getInteger("sync.maxDensePages", 10_000);
+	/** 2026-12-22 item 4: hard bounds for one dense window. */
+	static final int MAX_DENSE_BLOCKS = Integer.getInteger("sync.maxDenseBlocks", 200_000);
+	static final long MAX_DENSE_BYTES = Long.getLong("sync.maxDenseBytes", 512L * 1024L * 1024L);
 
 	int syncPageLimit() {
 		return SYNC_PAGE_LIMIT;
@@ -2432,7 +2515,7 @@ public class SyncBlockService {
 		// are not excluded downward. 2026-12-21 item 25: a tiny quorum (e.g. two
 		// peers at 0 while the rest are near N) must not cap the target at 0 —
 		// that excluded every honest peer.
-		if (quorum < median / 2) {
+		if (quorum <= median / 2) {
 			return -1L;
 		}
 		return max > quorum * 2 ? quorum : -1L;
@@ -2467,14 +2550,29 @@ public class SyncBlockService {
 			String message = cursor.getMessage();
 			if (message != null) {
 				String lower = message.toLowerCase(java.util.Locale.ROOT);
-				// 2026-12-21 items 13/14: also recognise the response-cap error
-				// (its message names the blocksFromChainLength URL) and match the
-				// text case-insensitively; the old case-sensitive test missed it
-				// and quarantined every honest peer.
-				if ((lower.contains("chainlength") && (lower.contains("too many")
-						|| lower.contains("exceeds")))
-						|| lower.contains("blocksfromchainlength")
-						|| lower.contains("response body exceeds")) {
+				// 2026-12-22 review item 4: match the DENSE condition only. Every
+				// OkHttp error embeds the request URL, so the old
+				// "blocksfromchainlength" match classified every error as dense
+				// and disabled fallback/quarantine.
+				if (lower.contains("chainlength")
+						&& (lower.contains("too many") || lower.contains("exceeds"))) {
+					return true;
+				}
+			}
+			cursor = cursor.getCause();
+		}
+		return false;
+	}
+
+	/** 2026-12-22 item 11: the client's response cap, not a peer fault. */
+	static boolean isResponseCapFailure(Throwable error) {
+		Throwable cursor = error;
+		for (int depth = 0; cursor != null && depth < 8; depth++) {
+			String message = cursor.getMessage();
+			if (message != null) {
+				String lower = message.toLowerCase(java.util.Locale.ROOT);
+				if (lower.contains("response from")
+						&& (lower.contains("is too large") || lower.contains("exceeds"))) {
 					return true;
 				}
 			}

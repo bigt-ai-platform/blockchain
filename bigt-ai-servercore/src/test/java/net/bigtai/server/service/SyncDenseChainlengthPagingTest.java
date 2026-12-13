@@ -28,7 +28,11 @@ class SyncDenseChainlengthPagingTest {
         List<Block> ordered = new ArrayList<>();
         for (long height = 1; height <= 6; height++) {
             Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
-                    BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+                    BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+            net.bigtai.core.Transaction rtx = new net.bigtai.core.Transaction(params);
+            rtx.setData(new net.bigtai.core.RewardInfo(Sha256Hash.ZERO_HASH,
+                    new java.util.HashSet<>(), 10L).toByteArray());
+            block.addTransaction(rtx);
             block.setHeight(height);
             ordered.add(block);
         }
@@ -66,7 +70,11 @@ class SyncDenseChainlengthPagingTest {
         Map<String, Block> stored = new HashMap<>();
         for (long height = 1; height <= 6; height++) {
             Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
-                    BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+                    BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+            net.bigtai.core.Transaction rtx = new net.bigtai.core.Transaction(params);
+            rtx.setData(new net.bigtai.core.RewardInfo(Sha256Hash.ZERO_HASH,
+                    new java.util.HashSet<>(), 10L).toByteArray());
+            block.addTransaction(rtx);
             block.setHeight(height);
             stored.put(block.getHash().toString(), block);
         }

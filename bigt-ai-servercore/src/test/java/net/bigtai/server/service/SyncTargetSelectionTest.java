@@ -47,6 +47,7 @@ class SyncTargetSelectionTest {
         // 2026-12-21 item 25: [0,0,N,N+1,N+2] used to return 0 and exclude
         // every honest peer.
         assertEquals(-1L, SyncBlockService.supportedChainLength(List.of(0L, 0L, 100L, 101L, 102L)));
+        assertEquals(-1L, SyncBlockService.supportedChainLength(List.of(50L, 50L, 100L, 101L, 102L)));
     }
 
     @Test

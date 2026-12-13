@@ -111,13 +111,16 @@ final class LeakBondFixture implements InvocationHandler {
         List<AttestationData> boundaryVotes = new ArrayList<>();
         if (onlineValidator != null) {
             AttestationData onlineVote = vote(onlineValidator, LEAK_EPOCH, blockAt(LEAK_EPOCH),
-                    blockAt(LEAK_EPOCH - 1));
+                    blockAt(FINALIZED_EPOCH));
+            // 2026-12-22 item 7: an online vote must carry a canonical and
+            // JUSTIFIED source. The fixture finalizes epochs 1..4, so the
+            // boundary vote sources the last finalized checkpoint.
+            onlineVote.setSourceEpoch(FINALIZED_EPOCH);
+            onlineVote.setSourceCheckpoint(blockAt(FINALIZED_EPOCH).getHash());
             if (bogusOnlineTarget) {
-                // Re-sign: the vote must be AUTHENTIC with a wrong target, or the
-                // signature filter would drop it before the canonical check.
                 onlineVote.setTargetCheckpoint(Sha256Hash.of("not-the-boundary".getBytes()));
-                onlineVote.setSignature(onlineValidator.sign(onlineVote.signingHash(params)).serialize());
             }
+            onlineVote.setSignature(onlineValidator.sign(onlineVote.signingHash(params)).serialize());
             boundaryVotes.add(onlineVote);
         }
         Block b = beacon(prev, (LEAK_EPOCH + 1) * slots, boundaryVotes);
@@ -168,7 +171,10 @@ final class LeakBondFixture implements InvocationHandler {
     private AttestationData vote(PQKey key, long targetEpoch, Block target, Block source) {
         AttestationData a = new AttestationData();
         a.setEpoch(WALL_CLOCK_EPOCH);
-        a.setSourceEpoch(WALL_CLOCK_EPOCH - 1);
+        // The vote's OWN epoch/slot are wall-clock, but the FFG source/target
+        // are chain epochs; the duty links target e to source e-1 (or the
+        // justified checkpoint).
+        a.setSourceEpoch(targetEpoch - 1);
         a.setTargetEpoch(targetEpoch);
         a.setBeaconBlockHash(target.getHash());
         a.setSourceCheckpoint(source.getHash());

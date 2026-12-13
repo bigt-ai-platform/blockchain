@@ -5941,7 +5941,9 @@ public class CasperService {
             if (boundaryChainlength < 0) {
                 throw new TransientCheckException("leak voter window cannot read the confirming position");
             }
-            java.util.Map<Long, Sha256Hash> boundaries = new HashMap<>();
+            // Collect the chain's votes first: the justified-source test needs
+            // the same inclusion view the finality fold uses.
+            Map<String, AttestationData> included = new HashMap<>();
             Sha256Hash cursor = boundaryBeacon.getHash();
             Set<Sha256Hash> visited = new HashSet<>();
             long steps = 0;
@@ -5963,34 +5965,12 @@ public class CasperService {
                     if (att == null || att.getValidatorPubkey() == null) {
                         continue;
                     }
-                    // 2026-12-21 review item 8 (decision 3): a vote is online
-                    // only when it targets the CANONICAL boundary for the epoch
-                    // (+/-1) on this confirming beacon's ancestry. Counting any
-                    // embedded vote let a stalling coalition vote a wrong target
-                    // (or re-embed old votes) and never be leaked, while an honest
-                    // validator whose one embedding fell outside the chain window
-                    // was drained.
-                    long targetEpoch = att.getTargetEpoch();
-                    if (targetEpoch < epoch - 1 || targetEpoch > epoch + 1) {
-                        continue;
+                    String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
+                            + ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
+                    AttestationData existing = included.get(key);
+                    if (existing == null || att.getSlot() > existing.getSlot()) {
+                        included.put(key, att);
                     }
-                    Sha256Hash canonical = boundaries.computeIfAbsent(targetEpoch, e -> {
-                        try {
-                            return epochBoundaryHash(e, boundaryBeacon.getHash(), boundaryChainlength,
-                                    slotsPerEpoch, store);
-                        } catch (Exception ex) {
-                            throw new java.util.concurrent.CompletionException(ex);
-                        }
-                    });
-                    if (canonical == null || att.getTargetCheckpoint() == null
-                            || !canonical.equals(att.getTargetCheckpoint())) {
-                        continue;
-                    }
-                    String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
-                    if (excludedEquivocators != null && excludedEquivocators.contains(pubkeyHex)) {
-                        continue;
-                    }
-                    voters.add(pubkeyHex);
                 }
                 if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     break;
@@ -5998,6 +5978,54 @@ public class CasperService {
                 net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
                         .parseChecked(b.getTransactions().get(0).getData());
                 cursor = ri.getPrevRewardHash();
+            }
+            if (included.isEmpty()) {
+                return voters;
+            }
+            Set<Long> justified = justifiedOnAncestry(boundaryBeacon.getHash(), boundaryChainlength,
+                    included, boundaryBeacon.getHash(), slotsPerEpoch, store);
+            java.util.Map<Long, Sha256Hash> boundaries = new HashMap<>();
+            for (AttestationData att : included.values()) {
+                // 2026-12-21 decision 3 + 2026-12-22 item 7: online means the vote
+                // would count in votesForCheckpoint: canonical target (+/-1) AND a
+                // canonical, justified source.
+                long targetEpoch = att.getTargetEpoch();
+                if (targetEpoch < epoch - 1 || targetEpoch > epoch + 1) {
+                    continue;
+                }
+                Sha256Hash canonical = boundaries.computeIfAbsent(targetEpoch, e -> {
+                    try {
+                        return epochBoundaryHash(e, boundaryBeacon.getHash(), boundaryChainlength,
+                                slotsPerEpoch, store);
+                    } catch (Exception ex) {
+                        throw new java.util.concurrent.CompletionException(ex);
+                    }
+                });
+                if (canonical == null || att.getTargetCheckpoint() == null
+                        || !canonical.equals(att.getTargetCheckpoint())) {
+                    continue;
+                }
+                long sourceEpoch = att.getSourceEpoch();
+                if (sourceEpoch < 0 || sourceEpoch >= targetEpoch || !justified.contains(sourceEpoch)) {
+                    continue;
+                }
+                Sha256Hash sourceBoundary = boundaries.computeIfAbsent(-sourceEpoch - 1, e -> {
+                    try {
+                        return epochBoundaryHash(sourceEpoch, boundaryBeacon.getHash(), boundaryChainlength,
+                                slotsPerEpoch, store);
+                    } catch (Exception ex) {
+                        throw new java.util.concurrent.CompletionException(ex);
+                    }
+                });
+                if (sourceBoundary == null || att.getSourceCheckpoint() == null
+                        || !sourceBoundary.equals(att.getSourceCheckpoint())) {
+                    continue;
+                }
+                String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
+                if (excludedEquivocators != null && excludedEquivocators.contains(pubkeyHex)) {
+                    continue;
+                }
+                voters.add(pubkeyHex);
             }
         } catch (TransientCheckException e) {
             throw e;

@@ -1020,7 +1020,7 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	/** CX-4 (2026-12-17 review): hard cap on one range-sync response. */
 	public static final long MAX_CHAINLENGTH_RANGE = 2000L;
 	/** 2026-12-21 item 14: byte budget for one paged response. */
-	public static final long MAX_PAGE_BYTES = 48L * 1024L * 1024L;
+	public static final long MAX_PAGE_BYTES = 32L * 1024L * 1024L;
 
 	/** 2026-12-20 item 17: paged form of the height-window query. */
 	private static final String SELECT_BLOCKS_CHAINLENGTH_PAGED_SQL = "SELECT block, height FROM blocks WHERE "
