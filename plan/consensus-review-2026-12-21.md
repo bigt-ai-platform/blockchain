@@ -626,7 +626,7 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 | 6 EXIT inside the offence epoch | `ad77afefa` | `SlashingApplicabilityDbTest` (exit after the offence) |
 | 7 slashing evidence | `b61f9d251` | `SlashingHistoryEvidenceTest` |
 | 8 canonical-target leak | `c936e9402` | `LeakVoterWindowTest` (non-canonical target) |
-| 9 RANDAO commitment bound | `1f6ced286` | `RandaoCommitmentBoundTest` |
+| 9 RANDAO commitment bound | `1f6ced286`, `e75892e3f` | `RandaoCommitmentBoundTest` (predicate only) |
 | 10 fee threshold | `8dc36d0fd` | `OrderEscrowFeeSurplusTest`, ORDER params test |
 | 11 vault shape | `ae2976428` | `VaultSpendFeeExemptionTest` (no PegInInfo) |
 | 13/14 paging bounds | `7b1178215` | `SyncDenseChainlengthPagingTest` (short pages), `ChainlengthCursorPagingDbTest` |
@@ -636,6 +636,11 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 
 - **2 verifier half:** an output absent from a block confirmed on the
   beacon's ancestry must be Invalid, not missing (rule change).
+- **9 enforcement:** the "commitment below B*S" predicate is implemented and
+  tested but NOT enforced: the current duty commits for target+1 exactly at the
+  boundary, so enforcing it rejected the honest boundary vote and stalled
+  finality on the 5-node drill (`review-2026-12-21a`). Enforce it together with
+  moving the commitment one block earlier.
 - **15 verification cost:** executed-sigop counting, consensus tx-size cap,
   per-type block caps, size-proportional fee.
 - **19–32 (local/medium):** activation-fact write best effort, node-local leak
@@ -662,3 +667,14 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
   on the confirming beacon's ancestry (+/-1 epoch), as item 8 recommends.
 - **Decision 5:** beacons reject non-empty `dataSignature` /
   `pqSignatureBundle` outright (option a).
+
+
+### Gate and mesh
+
+- `mvn -B verify -Dsurefire.excludes='**/benchmark/**'` passes.
+- `helper/check-layer-deps.sh` reports OK.
+- `layer0-server:review-2026-12-21b`:
+  - `run-tests.sh`: all tests passed.
+  - `fault-drill-5.sh`: passed — pre-outage cl=98 epoch=1; 2/5 down kept the
+    three live nodes advancing 104→106 with no rival finality; restart resumed
+    epoch 1→4 and all five agree on `84a3d1ca82f890ba…`.
