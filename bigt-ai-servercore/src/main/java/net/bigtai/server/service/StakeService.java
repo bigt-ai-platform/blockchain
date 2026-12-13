@@ -980,6 +980,18 @@ public class StakeService {
         }
     }
 
+    /** A nonce is only usable when the payload carries a number; legacy/fixture payloads may not. */
+    private static Long parseExitNonce(Map<String, Object> data) {
+        if (data == null || data.get("nonce") == null) {
+            return null;
+        }
+        try {
+            return Long.parseLong(data.get("nonce").toString());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     /** 2026-12-21 item 33: this signed exit nonce is already applied by another block. */
     public static boolean exitNonceAlreadyUsed(BlockStoreInterface store, String pubkeyHex, long nonce,
             Sha256Hash candidateBlock) {
@@ -5053,7 +5065,7 @@ public class StakeService {
         // Record the chain position, never the node-local flag, so the
         // ancestry-derived election set can answer "exited as of the anchor".
         recordExitAt(pubkey, chainPositionOf(block, store), store);
-        Long nonce = data.get("nonce") != null ? Long.parseLong(data.get("nonce").toString()) : null;
+        Long nonce = parseExitNonce(data);
         if (nonce != null) {
             store.savePosState(EXIT_NONCE_SERVICE, pubkeyHex + ":" + nonce, block.getHash().getBytes());
         }
@@ -5139,7 +5151,7 @@ public class StakeService {
         // 2026-12-21 item 33: release the nonce so a reorged-out exit can be
         // replayed on the winning branch.
         try {
-            Long nonce = data.get("nonce") != null ? Long.parseLong(data.get("nonce").toString()) : null;
+            Long nonce = parseExitNonce(data);
             if (nonce != null) {
                 byte[] row = store.getPosState(EXIT_NONCE_SERVICE, pubkeyHex + ":" + nonce);
                 if (row != null && block.getHash().equals(Sha256Hash.wrap(row))) {
