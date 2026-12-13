@@ -179,6 +179,8 @@ public class StakeService {
     public static final String STAKE_DATA_CLASS = "StakeDeposit";
     public static final String SLASHING_DATA_CLASS = "SlashingProof";
     public static final String EXIT_DATA_CLASS = "ExitRequest";
+    /** 2026-12-21 review item 33: replay protection for a signed exit nonce. */
+    public static final String EXIT_NONCE_SERVICE = "exitnonce";
 
     @Autowired
     private NetworkParameters networkParameters;
@@ -975,6 +977,23 @@ public class StakeService {
         } catch (Exception e) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "stake activation fact could not be recorded for " + stakeBlock.getHashAsString(), e);
+        }
+    }
+
+    /** 2026-12-21 item 33: this signed exit nonce is already applied by another block. */
+    public static boolean exitNonceAlreadyUsed(BlockStoreInterface store, String pubkeyHex, long nonce,
+            Sha256Hash candidateBlock) {
+        if (store == null || pubkeyHex == null || candidateBlock == null) {
+            return false;
+        }
+        try {
+            byte[] row = store.getPosState(EXIT_NONCE_SERVICE, pubkeyHex + ":" + nonce);
+            return row != null && !candidateBlock.equals(Sha256Hash.wrap(row));
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "exit nonce ledger is not readable for " + pubkeyHex, e);
         }
     }
 
@@ -5034,6 +5053,10 @@ public class StakeService {
         // Record the chain position, never the node-local flag, so the
         // ancestry-derived election set can answer "exited as of the anchor".
         recordExitAt(pubkey, chainPositionOf(block, store), store);
+        Long nonce = data.get("nonce") != null ? Long.parseLong(data.get("nonce").toString()) : null;
+        if (nonce != null) {
+            store.savePosState(EXIT_NONCE_SERVICE, pubkeyHex + ":" + nonce, block.getHash().getBytes());
+        }
         log.info("Validator exit applied via consensus block {}: pubkey={} (withdrawable set at confirmation)",
                 block.getHashAsString(), pubkeyHex);
     }
@@ -5113,6 +5136,19 @@ public class StakeService {
         // Drop the chain-position row too: otherwise the ancestry view would keep
         // excluding a validator whose EXIT the chain no longer contains.
         clearExitAt(pubkey, store);
+        // 2026-12-21 item 33: release the nonce so a reorged-out exit can be
+        // replayed on the winning branch.
+        try {
+            Long nonce = data.get("nonce") != null ? Long.parseLong(data.get("nonce").toString()) : null;
+            if (nonce != null) {
+                byte[] row = store.getPosState(EXIT_NONCE_SERVICE, pubkeyHex + ":" + nonce);
+                if (row != null && block.getHash().equals(Sha256Hash.wrap(row))) {
+                    store.deletePosState(EXIT_NONCE_SERVICE, pubkeyHex + ":" + nonce);
+                }
+            }
+        } catch (Exception ignore) {
+            // best effort: a stale row only makes a replay Invalid
+        }
         log.info("Reorg: reverted exit for pubkey={} (block {})", pubkeyHex, block.getHashAsString());
     }
 

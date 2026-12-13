@@ -892,6 +892,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (pubkeyHex == null || signature == null || signature.length == 0 || nonce == null) {
 				throw new BlockStoreException("EXIT request is missing pubkey, signature or nonce");
 			}
+			// 2026-12-21 review item 33: a signed exit is unique. Without this a
+			// replay inside the +/-1 nonce window was valid again; the ledger row
+			// is written when the first exit applies and cleared on its revert.
+			if (store != null && net.bigtai.server.service.StakeService.exitNonceAlreadyUsed(
+					store, pubkeyHex, nonce, block.getHash())) {
+				throw new BlockStoreException("EXIT request nonce was already used");
+			}
 			byte[] pubkey = net.bigtai.core.Utils.HEX.decode(pubkeyHex);
 			PQKey signer = PQKey.fromPublicOnly(pubkey);
 			Sha256Hash msg = Sha256Hash.of(
