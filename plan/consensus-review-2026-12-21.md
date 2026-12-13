@@ -633,11 +633,11 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 | 16 SOCIAL proposer rotation | `7b4df811f` | `SingleProposerRotationTest` |
 | 19/20/22/30/31 transient verdicts | `1b4d47633` | activation/leak/exit/reward/script suites |
 | 26 relay known/slashable votes | `1b4d47633` | `P2PRelayVoteKeyTest`, `CasperVoteFloodTest` |
+| 2 verifier / 21 / 25 / 27 | `1dce8a1bf` | `ConfirmedSourceMissingDbTest`, `SyncTargetSelectionTest` |
 
 ### Still open
 
-- **2 verifier half:** an output absent from a block confirmed on the
-  beacon's ancestry must be Invalid, not missing (rule change).
+- **2 verifier half:** fixed in `1dce8a1bf`.
 - **9 enforcement:** the "commitment below B*S" predicate is implemented and
   tested but NOT enforced: the current duty commits for target+1 exactly at the
   boundary, so enforcing it rejected the honest boundary vote and stalled
@@ -645,10 +645,10 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
   moving the commitment one block earlier.
 - **15 verification cost:** executed-sigop counting, consensus tx-size cap,
   per-type block caps, size-proportional fee.
-- **21, 23–25, 27–29, 32 (local/medium):** slashing-apply local row, anchor
-  retry forever, bounded ancestry walk, fabricated sync progress, HTTP/P2P
-  bounds, skipped PoS transition, proposer reference set, RANDAO key-format.
-  (19, 20, 22, 26, 30, 31 are fixed in `1b4d47633`.)
+- **23, 24, 28, 29, 32 (local/medium):** anchor retry forever, ancestry walk
+  (bounded by the item-5 confirming-epoch change), skipped PoS transition,
+  proposer reference set, RANDAO key-format. (2 verifier, 19–22, 25–27,
+  30–31 are fixed.)
 - **33–39 (rule):** EXIT replay, silent STAKE drop at apply, ECDSA
   malleability, seed fallback, evidence seed, cross-branch F6, L1 token
   uniqueness.
@@ -674,8 +674,9 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 
 - `mvn -B verify -Dsurefire.excludes='**/benchmark/**'` passes.
 - `helper/check-layer-deps.sh` reports OK.
-- `layer0-server:review-2026-12-21b` and `…21c`:
+- `layer0-server:review-2026-12-21b`, `…21c` and `…21d`:
   - `run-tests.sh`: all tests passed on both.
   - `fault-drill-5.sh`: passed on both — `21c`: 2/5 down kept the live nodes
     advancing 105→106 with no rival finality; restart resumed epoch 1→4 and all
-    five agree on `07364ddbf731f26b…`.
+    five agree on `07364ddbf731f26b…`; `21d`: harness passed and the drill
+    passed (`run-tests.sh` + `fault-drill-5.sh`).
