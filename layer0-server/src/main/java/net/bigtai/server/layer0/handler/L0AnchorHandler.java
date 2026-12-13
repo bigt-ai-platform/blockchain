@@ -229,6 +229,11 @@ public class L0AnchorHandler implements BlockTypeHandler {
         return false;
     }
 
+    /** Bounded per-block retry ledger for a deterministically failing anchor. */
+    private static final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Integer> ANCHOR_CONFIRM_FAILURES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int MAX_ANCHOR_CONFIRM_RETRIES = 5;
+
     @Override
     public void confirm(SolidityContext ctx) throws BlockStoreException {
         ServiceBaseConfirmation.queueBlockEvaluation(ctx.blockHash(), ctx.chainlength(), ctx.confirmation(),
@@ -256,6 +261,20 @@ public class L0AnchorHandler implements BlockTypeHandler {
             // while its peers recorded it. A failed confirmation is not a
             // verdict: surface it as retryable so the block is re-evaluated.
             logger.error("Failed to process anchor at confirmation", e);
+            int attempts = ANCHOR_CONFIRM_FAILURES.merge(ctx.blockHash(), 1, Integer::sum);
+            if (attempts > MAX_ANCHOR_CONFIRM_RETRIES) {
+                // 2026-12-21 review item 23: an anchor that fails deterministically
+                // on THIS node retried forever. Quarantine it (bounded map) and
+                // record the confirmation without the bridge effect instead of
+                // wedging the confirm loop; a restart/reorg re-arms it.
+                if (ANCHOR_CONFIRM_FAILURES.size() > 8192) {
+                    ANCHOR_CONFIRM_FAILURES.clear();
+                    ANCHOR_CONFIRM_FAILURES.put(ctx.blockHash(), attempts);
+                }
+                logger.error("Anchor confirmation for {} failed {} times; quarantining this node's "
+                        + "anchor effect", ctx.blockHash(), attempts);
+                return;
+            }
             throw new BlockStoreException("anchor confirmation failed", e);
         }
     }

@@ -176,11 +176,17 @@ public class RandaoService {
         if (validatorKey == null) {
             return null;
         }
-        String seedHex = validatorKey.getPrivateKeySeedAsHex();
-        if (seedHex != null && !seedHex.isEmpty()) {
-            return Utils.HEX.decode(seedHex);
+        // 2026-12-21 review item 32: always use the same material. Preferring
+        // the compact seed when present meant a key-format upgrade changed the
+        // derived secret for every epoch, turning old commitments into a false
+        // withholding slash. The ML-DSA private key is the stable identity; the
+        // seed is only a fallback for a key that cannot expose it.
+        byte[] mldsa = validatorKey.getMLDSAPrivateKey();
+        if (mldsa != null && mldsa.length > 0) {
+            return mldsa;
         }
-        return validatorKey.getMLDSAPrivateKey();
+        String seedHex = validatorKey.getPrivateKeySeedAsHex();
+        return seedHex == null || seedHex.isEmpty() ? null : Utils.HEX.decode(seedHex);
     }
 
     /**
