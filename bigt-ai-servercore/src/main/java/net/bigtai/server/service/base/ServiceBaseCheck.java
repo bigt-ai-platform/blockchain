@@ -161,6 +161,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * have historically swallowed store exceptions; walking the cause chain
 	 * keeps both the wrapped and the direct form retryable.
 	 */
+	/** 2026-12-21 item 2: the input's containing block is confirmed here. */
+	public static boolean confirmedSourceMissing(TransactionOutPoint op, BlockStoreInterface store) {
+		if (op == null || op.getBlockHash() == null || store == null) {
+			return false;
+		}
+		try {
+			return store.isBlockConfirmed(op.getBlockHash());
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"input source confirmation is not readable for " + op.getBlockHash(), e);
+		}
+	}
+
 	private static boolean isTransientFailure(Throwable t) {
 		for (Throwable c = t; c != null; c = c.getCause()) {
 			if (c instanceof TransientCheckException || c instanceof BlockStoreException
@@ -492,6 +505,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		for (TransactionOutPoint op : allInputTx) {
 			UTXO prevOut = batchFetched.get(op);
 			if (prevOut == null) {
+				// 2026-12-21 review item 2 (verifier half): an output absent from
+				// a block this node has CONFIRMED is a fabricated spend, not a
+				// missing dependency. Deferring it let the proposer name the same
+				// unvalidatable reference every slot and freeze the head.
+				if (confirmedSourceMissing(op, store)) {
+					if (throwExceptions)
+						throw new InvalidTransactionException(
+								"Input output is absent from confirmed block " + op.getBlockHash());
+					return SolidityState.getFailState();
+				}
 				return SolidityState.from(op, true);
 			}
 			utxoCache.put(op.getBlockHash() + ":" + op.getTxHash() + ":" + op.getIndex(), prevOut);

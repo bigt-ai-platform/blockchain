@@ -257,7 +257,15 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				int count = 0;
 				List<Transaction> batch = new ArrayList<>();
 				while (dis.available() > 0) {
+					if (dis.available() < 4) {
+						throw new IllegalArgumentException("truncated transaction batch length");
+					}
 					int len = dis.readInt();
+					// 2026-12-21 review item 27: never allocate a length the body
+					// cannot contain (a huge/negative int could OOM the node).
+					if (len < 0 || len > dis.available()) {
+						throw new IllegalArgumentException("invalid transaction length " + len);
+					}
 					byte[] txBytes = new byte[len];
 					dis.readFully(txBytes);
 					batch.add(networkParameters.getDefaultSerializer().makeTransaction(txBytes));

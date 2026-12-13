@@ -2429,7 +2429,12 @@ public class SyncBlockService {
 		}
 		// The quorum is below the maximum. Only an obviously inflated top value
 		// may be excluded; a small spread stays unfiltered so honest peers ahead
-		// are not excluded downward.
+		// are not excluded downward. 2026-12-21 item 25: a tiny quorum (e.g. two
+		// peers at 0 while the rest are near N) must not cap the target at 0 —
+		// that excluded every honest peer.
+		if (quorum < median / 2) {
+			return -1L;
+		}
 		return max > quorum * 2 ? quorum : -1L;
 	}
 

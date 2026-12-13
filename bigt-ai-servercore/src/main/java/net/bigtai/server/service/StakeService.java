@@ -3430,6 +3430,13 @@ public class StakeService {
 
         byte[] pubkey = att1.getValidatorPubkey();
         StakeRecord stake = store.getStakeDeposit(pubkey);
+        if (stake == null) {
+            // 2026-12-21 review item 21: a missing row is missing chain state.
+            // Returning wrote no applied marker and no retry, so this node kept
+            // a different validator set from its peers.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake row for slashing evidence is not available: " + Utils.HEX.encode(pubkey));
+        }
         long slotsPerEpoch = Math.max(1L, networkParameters.getSlotsPerEpoch());
         long offenceEpoch = Math.min(networkParameters.getEpochForSlot(att1.getSlot()),
                 networkParameters.getEpochForSlot(att2.getSlot()));
