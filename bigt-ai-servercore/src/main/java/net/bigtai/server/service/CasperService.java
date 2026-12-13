@@ -2344,11 +2344,13 @@ public class CasperService {
 
     /**
      * Upper bound on attestations a proposer embeds in one beacon. Bounds beacon
-     * size (each attestation is a signed JSON payload); with one vote per validator per slot it only binds above ~1k
-     * validators. Selection is deterministic (newest slots first, pubkey
+     * size (each attestation is a signed JSON payload of roughly 4.6 KB). 2026-12-22
+     * review item 8: the old 1024 could exceed the 1 MiB transaction cap once
+     * ~220 validators had un-embedded votes, making every honest beacon Invalid.
+     * 180 keeps the SlotData transaction below the cap. Selection is deterministic (newest slots first, pubkey
      * tie-break) so the commitment root always matches the embedded set.
      */
-    public static final int MAX_ATTESTATIONS_PER_BEACON = 1024;
+    public static final int MAX_ATTESTATIONS_PER_BEACON = 180;
 
     /** The newest {@link #MAX_ATTESTATIONS_PER_BEACON} attestations, deterministically selected. */
     static List<AttestationData> capAttestations(List<AttestationData> attestations) {

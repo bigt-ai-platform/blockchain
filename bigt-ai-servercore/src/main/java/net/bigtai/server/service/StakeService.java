@@ -3462,9 +3462,33 @@ public class StakeService {
         byte[] pubkey = att1.getValidatorPubkey();
         StakeRecord stake = store.getStakeDeposit(pubkey);
         if (stake == null) {
-            // 2026-12-21 review item 21: a missing row is missing chain state.
-            // Returning wrote no applied marker and no retry, so this node kept
-            // a different validator set from its peers.
+            // 2026-12-22 review item 1: a validator that exited and withdrew
+            // after the offence has no row, but the bond generation is already
+            // released on the confirming ancestry. The slash is then a
+            // deterministic no-op WITH an applied marker; throwing here halted
+            // every node forever. Keep the transient only when no release can be
+            // derived.
+            long anchorChainlength = -1L;
+            if (confirmingAnchor != null) {
+                try {
+                    anchorChainlength = store.getRewardChainLength(confirmingAnchor);
+                } catch (Exception e) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "slashing anchor position is not readable", e);
+                }
+            }
+            boolean released = confirmingAnchor != null
+                    && isExitedOnAncestry(pubkey, confirmingAnchor, anchorChainlength, store);
+            if (released) {
+                if (evidence != null) {
+                    store.savePosState(SLASH_EVIDENCE_SERVICE,
+                            EVIDENCE_APPLIED_PREFIX + Utils.HEX.encode(evidence.getBytes()),
+                            block.getHash().getBytes());
+                }
+                log.info("SLASHING evidence for already-withdrawn validator {} is a no-op",
+                        Utils.HEX.encode(pubkey));
+                return;
+            }
             throw new net.bigtai.server.data.TransientCheckException(
                     "stake row for slashing evidence is not available: " + Utils.HEX.encode(pubkey));
         }

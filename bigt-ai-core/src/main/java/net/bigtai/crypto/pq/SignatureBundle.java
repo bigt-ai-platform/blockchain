@@ -102,9 +102,27 @@ public final class SignatureBundle {
             offset += length;
             entries.add(new Entry(algorithm, sig));
         }
-        if (version > PQConstants.BUNDLE_VERSION)
+        // 2026-12-22 review item 2: the beacon proposer signature is malleable
+        // when the bundle parser accepts trailing bytes, a duplicate algorithm
+        // entry or an older version. The commitment zeroes the signature, so an
+        // edited copy kept verifying. Require the exact canonical encoding.
+        if (offset != bytes.length) {
+            throw new IllegalArgumentException("trailing bytes after signature bundle");
+        }
+        if (version != PQConstants.BUNDLE_VERSION) {
             throw new IllegalArgumentException("unsupported bundle version: " + version);
-        return new SignatureBundle(version, entries);
+        }
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        for (Entry entry : entries) {
+            if (!seen.add(entry.algorithm)) {
+                throw new IllegalArgumentException("duplicate signature algorithm " + entry.algorithm);
+            }
+        }
+        SignatureBundle bundle = new SignatureBundle(version, entries);
+        if (!java.util.Arrays.equals(bundle.serialize(), bytes)) {
+            throw new IllegalArgumentException("non-canonical signature bundle");
+        }
+        return bundle;
     }
 
     @Override

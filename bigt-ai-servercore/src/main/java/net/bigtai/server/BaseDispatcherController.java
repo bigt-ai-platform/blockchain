@@ -516,6 +516,13 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
 				long cutoffHeight = Long.parseLong(
 						request.get("cutoffHeight") == null ? "1" : (String) request.get("cutoffHeight"));
+				// 2026-12-22 review item 5: the unpaged non-chain form had no
+				// limit clamp; a hostile limit loaded the chain into heap.
+				if (request.get("limit") != null) {
+					int requested = Integer.parseInt((String) request.get("limit"));
+					request.put("limit", Integer.toString(Math.max(1,
+							Math.min(requested, 2000))));
+				}
 				long maxHeight = Long.parseLong(
 						request.get("maxHeight") == null ? String.valueOf(Long.MAX_VALUE)
 								: (String) request.get("maxHeight"));
