@@ -874,7 +874,7 @@ public class StakeService {
      * (guarded by {@code newBond}).
      */
     /** H6: byte equality that treats two absent credential sets as equal. */
-    private static boolean sameCredentials(byte[] a, byte[] b) {
+    public static boolean sameCredentials(byte[] a, byte[] b) {
         if (a == null || b == null) {
             return a == b;
         }

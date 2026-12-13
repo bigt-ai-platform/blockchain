@@ -2459,6 +2459,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				throw new BlockStoreException("STAKE proof of possession is malformed", e);
 			return SolidityState.getFailState();
 		}
+		if (store != null) {
+			// 2026-12-21 review item 34: apply silently drops a STAKE for a
+			// slashed/exiting key or one that changes the withdrawal credentials.
+			// The verifier must match, or the block confirms with no effect.
+			net.bigtai.core.StakeRecord existing = store.getStakeDeposit(declaredPubkey);
+			if (stakeLifecycleRejects(existing, depositParts[1])) {
+				if (throwExceptions)
+					throw new BlockStoreException(
+							"STAKE deposit is for a retired key or changes its withdrawal credentials");
+				return SolidityState.getFailState();
+			}
+		}
 		boolean foundBondedOutput = false;
 		for (TransactionOutput out : tx.getOutputs()) {
 			if (!out.getValue().isBIG()) {
@@ -2491,6 +2503,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 		}
 		return SolidityState.getSuccessState();
+	}
+
+	/** 2026-12-21 item 34: the same lifecycle rule applyStakeBlock enforces. */
+	static boolean stakeLifecycleRejects(net.bigtai.core.StakeRecord existing, byte[] credentials) {
+		if (existing == null) {
+			return false;
+		}
+		if (existing.isSlashed() || existing.isExiting()) {
+			return true;
+		}
+		return !net.bigtai.server.service.StakeService.isGenesisSeed(existing)
+				&& !net.bigtai.server.service.StakeService.sameCredentials(
+						existing.getWithdrawalCredentials(), credentials);
 	}
 
 	public SolidityState checkFullRewardSolidity(Block block, BlockWrap storedPrev, BlockWrap storedPrevBranch,
@@ -3222,6 +3247,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						&& currentToken.getToken().getTokenindex() == 0)) {
 			if (throwExceptions)
 				throw new MissingDependencyException(block.toString());
+			return SolidityState.getFailState();
+		}
+
+		// 2026-12-21 review item 39: a DOMAIN token's (name, domain predecessor)
+		// is unique too. The old DOMAINISSUANCE arm was dead, so two blocks could
+		// create the same domain identity.
+		if (currentToken.getToken().isTokenDomainname()
+				&& domainIssuanceReplay(store, currentToken.getToken().getTokenname(),
+						currentToken.getToken().getDomainNameBlockHash(),
+						currentToken.getToken().getTokenindex(), block.getHash())) {
+			if (throwExceptions)
+				throw new InvalidTransactionDataException("Domain token is already confirmed");
 			return SolidityState.getFailState();
 		}
 
@@ -4094,6 +4131,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * index-0 issuance has no UTXO conflict point. Re-validating the issuing
 	 * block itself stays idempotent.
 	 */
+	public static boolean domainIssuanceReplay(BlockStoreInterface store, String tokenName,
+			String domainPred, long index, Sha256Hash candidate) throws BlockStoreException {
+		if (store == null || tokenName == null || tokenName.isEmpty()
+				|| domainPred == null || domainPred.isEmpty()) {
+			return false;
+		}
+		BlockWrap existing = store.getDomainIssuingConfirmedBlock(tokenName, domainPred, index);
+		return existing != null && duplicateInitialIssuance(existing.getBlockHash(), candidate);
+	}
+
 	static boolean duplicateInitialIssuance(Sha256Hash confirmedIssuer, Sha256Hash candidate) {
 		return confirmedIssuer != null && candidate != null && !confirmedIssuer.equals(candidate);
 	}
