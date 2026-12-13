@@ -1045,15 +1045,30 @@ public class StakeService {
                                 Long.toString(activation)
                                         .getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     }
-                } catch (Exception e) {
-                    // Best effort: apply writes the fact on nodes that apply it.
-                    log.debug("stake activation window failed for {}: {}",
+                } catch (net.bigtai.server.data.TransientCheckException e) {
+                    throw e;
+                } catch (UnsupportedOperationException e) {
+                    // A deliberately partial test/proxy store: no chain view, so
+                    // there is nothing to derive. Production stores never throw
+                    // this.
+                    log.debug("stake activation window unsupported for {}: {}",
                             stakeBlock.getHashAsString(), e.getMessage());
+                } catch (Exception e) {
+                    // 2026-12-21 review item 19: a failed chain read is missing
+                    // state, not "no fact". A silent fallback made this node use
+                    // apply's activation while peers used the confirmation fact.
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "stake activation window failed for " + stakeBlock.getHashAsString(), e);
                 }
             }
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("stake confirmation ledger write failed for {}: {}",
-                    stakeBlock.getHashAsString(), e.getMessage());
+            // 2026-12-21 review item 19: the confirmation ledger/fact is
+            // consensus state. A swallowed write failure made this node fall
+            // back to a different activation than its peers.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake confirmation ledger write failed for " + stakeBlock.getHashAsString(), e);
         }
     }
 

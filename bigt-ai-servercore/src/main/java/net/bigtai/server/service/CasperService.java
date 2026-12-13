@@ -1633,7 +1633,11 @@ public class CasperService {
         // the target-floor/stale rejection. A late conflicting vote must still
         // be slashed.
         if (slashIfConflicting(att, vkey, store)) {
-            return false;
+            // 2026-12-21 review item 26: the vote is slashable, not invalid. It
+            // is valid evidence and must still be cached/relayed, or a peer's
+            // honest relay of the same signed vote is re-processed (and the
+            // slashing proof may never reach other nodes).
+            return true;
         }
 
         // Reject votes targeting checkpoints BELOW the justified checkpoint:
@@ -1663,9 +1667,11 @@ public class CasperService {
         }
 
         // Ignore stale/duplicate votes; the latest vote is the highest slot seen.
+        // A duplicate is ACCEPTED (known), not rejected: returning false made the
+        // relay un-cache it and re-process every re-delivery at full ML-DSA cost.
         Long lastSlot = latestVotes.get(vkey);
         if (lastSlot != null && att.getSlot() <= lastSlot) {
-            return false;
+            return true;
         }
 
         latestVotes.put(vkey, att.getSlot());
@@ -4048,8 +4054,13 @@ public class CasperService {
             store.savePosState(LEAK_SERVICE, leakFinalityKey(epoch, boundaryBeacon, store),
                     value.getBytes(StandardCharsets.UTF_8));
             store.savePosState(LEAK_SERVICE, "cover_" + epoch, new byte[] { 1 });
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("Failed to persist chain-anchored leak finality for epoch {}", epoch, e);
+            // 2026-12-21 review item 20: a swallowed write left this node on
+            // pending_<e> forever while peers applied a different weight.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "chain-anchored leak finality could not be persisted for epoch " + epoch, e);
         }
     }
 
@@ -4078,8 +4089,13 @@ public class CasperService {
             }
             return new LeakFinality(Long.parseLong(parts[3]), Boolean.parseBoolean(parts[1]),
                     Boolean.parseBoolean(parts[2]), hash);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return null;
+            // 2026-12-21 review item 20: an unreadable row is missing chain
+            // state; returning null silently deferred the epoch forever.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "chain-anchored leak finality is not readable for epoch " + epoch, e);
         }
     }
 

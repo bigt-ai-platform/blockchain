@@ -1468,7 +1468,9 @@ public class Script {
                 // signing work to be done inside LocalTransactionSigner.signInputs. An empty signature is part of
                 // that dry run: decodeFromBitcoin allocates byte[bytes.length - 1] and throws
                 // NegativeArraySizeException, so do not log it as a verification failure.
-                if (sigBytes.length > 0 && !e1.getMessage().contains("Reached past end of ASN.1 stream"))
+                String message = e1.getMessage();
+                if (sigBytes.length > 0
+                        && (message == null || !message.contains("Reached past end of ASN.1 stream")))
                     log.warn("Signature checking failed!", e1);
             }
         }

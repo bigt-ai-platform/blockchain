@@ -939,6 +939,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				throw e;
 			return SolidityState.getFailState();
 		} catch (Exception e) {
+			// 2026-12-21 review item 22: a store read failure is missing chain
+			// state, not a permanent Invalid verdict (which made this node alone
+			// reject the beacon).
+			if (isTransientFailure(e)) {
+				return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+			}
 			if (throwExceptions)
 				throw new BlockStoreException("EXIT request data is malformed", e);
 			return SolidityState.getFailState();
@@ -3034,6 +3040,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				throw e;
 			return SolidityState.getFailState();
 		} catch (Exception e) {
+			// 2026-12-21 review item 30: a store failure is missing chain state,
+			// not a permanent Invalid reward verdict.
+			if (isTransientFailure(e)) {
+				return SolidityState.fromMissingCalculation(block.getPrevBlockHash());
+			}
 			if (throwExceptions)
 				throw new InvalidTransactionException("Epoch reward cannot be recomputed", e);
 			return SolidityState.getFailState();
