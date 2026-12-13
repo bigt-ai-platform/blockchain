@@ -650,19 +650,19 @@ New harness cases, required before Phase B is called done:
 | 5 clamp non-chain page limit | `8a9a8c535` | controller clamp |
 | 1 released-bond slash no-op | `8a9a8c535` | applied-marker no-op path |
 | 8 byte-capped embedded votes (180) | `8a9a8c535` | `AttestationByteCapTest` |
+| 4/11/12 paged sync hardening | `bd183f814` | `SyncDenseChainlengthPagingTest`, `SyncTargetSelectionTest` |
+| 7 leak needs a justified source | `bd183f814`, `52eca2342` | `LeakVoterWindowTest`, `ValueRealLeakExitTest`, `PoSTest` |
 
 ### Gate
 
 - `mvn -B verify` passes; layer guard OK.
-- `layer0-server:review-2026-12-22a`: `run-tests.sh` all passed;
+- `layer0-server:review-2026-12-22a` and `…22b`: `run-tests.sh` all passed;
   `fault-drill-5.sh` passed (5-node resume/convergence).
 
 ### Still open from this record
 
-- Critical: 3 (anchor conflict on the confirming ancestry), 4 (hostile sync
-  peer: typed dense error, page validation, byte/block caps, fallback), 6
-  (pre-confirm veto must run inside the accepted set).
-- High: 7 (leak online requires a canonical justified source), 9 (v1 order
-  escrow), 10 (RANDAO enforcement design), 11 (encoded page budget/off-by-one),
-  12 (advert cap proof), 13 (unbounded HTTP surfaces).
+- Critical: 3 (anchor conflict on the confirming ancestry), 6 (pre-confirm veto
+  must run inside the accepted set). (4 is fixed.)
+- High: 9 (v1 order escrow), 10 (RANDAO enforcement design), 13 (unbounded
+  HTTP surfaces). (7, 11 and 12 are fixed.)
 - Medium 14–31 and the earlier open list.
