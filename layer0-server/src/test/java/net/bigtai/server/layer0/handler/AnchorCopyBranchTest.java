@@ -76,12 +76,14 @@ public class AnchorCopyBranchTest {
     public void aCopyOnTheSiblingBranchIsNotAConflict() throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         store.put(genesis);
-        Block a1 = beacon(genesis, 1L);
-        Block b1 = beacon(genesis, 1L);
+        Block a1 = beacon(genesis, 1L, java.util.Set.of());
+        Block b1 = beacon(genesis, 1L, java.util.Set.of());
         store.put(a1);
         store.put(b1);
         Block anchorA = anchorBlock(a1);
         store.put(anchorA);
+        Block refA = beacon(a1, 2L, java.util.Set.of(anchorA.getHash()));
+        store.put(refA);
 
         AnchorRecord recorded = new AnchorRecord("L1", Sha256Hash.of("head".getBytes()), HEIGHT,
                 Sha256Hash.of("root".getBytes()), "sig", anchorA.getHash(), true);
@@ -95,31 +97,34 @@ public class AnchorCopyBranchTest {
     public void aCopyOnTheSameBranchIsAConflict() throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         store.put(genesis);
-        Block a1 = beacon(genesis, 1L);
+        Block a1 = beacon(genesis, 1L, java.util.Set.of());
         store.put(a1);
         Block anchorA = anchorBlock(a1);
         store.put(anchorA);
+        Block refA = beacon(a1, 2L, java.util.Set.of(anchorA.getHash()));
+        store.put(refA);
         AnchorRecord recorded = new AnchorRecord("L1", Sha256Hash.of("head".getBytes()), HEIGHT,
                 Sha256Hash.of("root".getBytes()), "sig", anchorA.getHash(), true);
 
-        Block sameParent = anchorBlock(a1);
-        assertTrue(L0AnchorHandler.anchorCopyOnSameBranch(sameParent, List.of(recorded), store));
+        Block sameBeacon = anchorBlock(refA);
+        assertTrue(L0AnchorHandler.anchorCopyOnSameBranch(sameBeacon, List.of(recorded), store),
+                "the confirmed anchor is on this beacon's ancestry");
 
-        Block a2 = beacon(a1, 2L);
-        store.put(a2);
-        Block descendant = anchorBlock(a2);
+        Block a3 = beacon(refA, 3L, java.util.Set.of());
+        store.put(a3);
+        Block descendant = anchorBlock(a3);
         assertTrue(L0AnchorHandler.anchorCopyOnSameBranch(descendant, List.of(recorded), store),
-                "an anchor block building on the recorded branch is a copy too");
+                "a descendant of the confirming beacon is on the same branch");
     }
 
     private long beaconNonce;
 
-    private Block beacon(Block parent, long chainlength) {
+    private Block beacon(Block parent, long chainlength, java.util.Set<Sha256Hash> referenced) {
         Block block = Block.setBlock7(params, parent.getHash(), parent.getHash(),
                 BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
         block.setTime(block.getTimeSeconds() + (++beaconNonce));
         Transaction tx = new Transaction(params);
-        tx.setData(new RewardInfo(parent.getHash(), new HashSet<>(), chainlength).toByteArray());
+        tx.setData(new RewardInfo(parent.getHash(), new HashSet<>(referenced), chainlength).toByteArray());
         block.addTransaction(tx);
         return block;
     }

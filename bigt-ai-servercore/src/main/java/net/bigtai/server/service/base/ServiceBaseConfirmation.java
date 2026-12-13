@@ -655,8 +655,29 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 */
 	protected SolidityState checkReferencedBlockForSweep(Block block, BlockStoreInterface store)
 			throws BlockStoreException {
-		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
-				.checkReferencedBlockSolidity(block, store);
+		SolidityState state = new ServiceBaseCheck(serverConfiguration, networkParameters,
+				cacheBlockService, jsonmapper).checkReferencedBlockSolidity(block, store);
+		if (state.notSuccessState()) {
+			return state;
+		}
+		// 2026-12-22 item 6: do not name a block its type handler will veto at
+		// pre-confirm; the fee of a vetoed block is not part of the reward pool.
+		if (handlerFor(block.getBlockType()).isPresent()) {
+			SolidityContext ctx = SolidityContext.builder().block(block).store(store)
+					.blockHash(block.getHash()).height(block.getHeight()).confirmation(false)
+					.base(this).build();
+			try {
+				if (!handlerFor(block.getBlockType()).get().checkPreConfirm(ctx)) {
+					return SolidityState.getFailState();
+				}
+			} catch (net.bigtai.server.data.TransientCheckException e) {
+				throw e;
+			} catch (Exception e) {
+				throw new net.bigtai.server.data.TransientCheckException(
+						"pre-confirm veto is not derivable for " + block.getHashAsString(), e);
+			}
+		}
+		return state;
 	}
 
 	/**

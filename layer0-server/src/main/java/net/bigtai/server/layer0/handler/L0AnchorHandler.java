@@ -10,6 +10,7 @@ import net.bigtai.bridge.AnchorService;
 import net.bigtai.bridge.BridgeService;
 import net.bigtai.bridge.LayerAnchor;
 import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Sha256Hash;
@@ -216,13 +217,14 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 continue;
             }
             Block recorded = store.get(record.getBlockHash());
-            if (recorded == null || recorded.getPrevBlockHash() == null) {
+            if (recorded == null) {
                 continue; // cannot prove the branch; do not block a reorg to it
             }
-            Sha256Hash recordedParent = recorded.getPrevBlockHash();
-            if (recordedParent.equals(newParent)
-                    || net.bigtai.server.service.CasperService.descendsFrom(newParent,
-                            recordedParent, store)) {
+            // 2026-12-22 review item 3: resolve the branch on the CONFIRMING
+            // beacon's reward ancestry, never the block's submitter-chosen DAG
+            // parent. The recorded anchor is on this branch when an ancestor
+            // beacon of the candidate names it in its reference set.
+            if (anchorOnConfirmingAncestry(store, newParent, record.getBlockHash())) {
                 return true;
             }
         }
@@ -233,6 +235,46 @@ public class L0AnchorHandler implements BlockTypeHandler {
     private static final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Integer> ANCHOR_CONFIRM_FAILURES =
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final int MAX_ANCHOR_CONFIRM_RETRIES = 5;
+
+    /**
+     * True when the reward ancestry rooted at {@code startBeacon} (the
+     * candidate's parent) contains {@code anchorBlockHash} in some beacon's
+     * reference set. Bounded walk; a missing intermediate block defers.
+     */
+    private static boolean anchorOnConfirmingAncestry(BlockStoreInterface store, Sha256Hash startBeacon,
+            Sha256Hash anchorBlockHash) throws BlockStoreException {
+        Sha256Hash cursor = startBeacon;
+        java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
+        int steps = 0;
+        while (cursor != null && visited.add(cursor) && steps++ < 4096) {
+            if (cursor.equals(anchorBlockHash)) {
+                return true;
+            }
+            Block b = store.get(cursor);
+            if (b == null) {
+                if (steps == 1) {
+                    return false;
+                }
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "anchor ancestry block is unavailable: " + cursor);
+            }
+            if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return false;
+            }
+            net.bigtai.core.RewardInfo ri;
+            try {
+                ri = new net.bigtai.core.RewardInfo().parseChecked(b.getTransactions().get(0).getData());
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "anchor ancestry reward header is unreadable at " + cursor, e);
+            }
+            if (ri.getBlocks() != null && ri.getBlocks().contains(anchorBlockHash)) {
+                return true;
+            }
+            cursor = ri.getPrevRewardHash();
+        }
+        return false;
+    }
 
     @Override
     public void confirm(SolidityContext ctx) throws BlockStoreException {

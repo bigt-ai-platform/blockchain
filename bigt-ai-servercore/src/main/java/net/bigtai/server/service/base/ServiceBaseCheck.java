@@ -161,6 +161,30 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * have historically swallowed store exceptions; walking the cause chain
 	 * keeps both the wrapped and the direct form retryable.
 	 */
+	/** 2026-12-22 item 6: the same pre-confirm predicate the confirm path runs. */
+	private boolean preConfirmAllows(Block referenced, net.bigtai.core.BlockEvaluation evaluation,
+			BlockStoreInterface store) throws BlockStoreException {
+		java.util.Optional<net.bigtai.server.service.base.handler.BlockTypeHandler> handler =
+				handlerFor(referenced.getBlockType());
+		if (!handler.isPresent()) {
+			return true;
+		}
+		net.bigtai.server.service.base.handler.SolidityContext ctx =
+				net.bigtai.server.service.base.handler.SolidityContext.builder()
+						.block(referenced).store(store).blockHash(referenced.getHash())
+						.height(referenced.getHeight())
+						.chainlength(evaluation == null ? -1L : evaluation.getChainlength())
+						.confirmation(false).base(this).build();
+		try {
+			return handler.get().checkPreConfirm(ctx);
+		} catch (BlockStoreException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"pre-confirm veto is not derivable for " + referenced.getHashAsString(), e);
+		}
+	}
+
 	/** 2026-12-21 item 2: the input's containing block is confirmed here. */
 	public static boolean confirmedSourceMissing(TransactionOutPoint op, BlockStoreInterface store) {
 		if (op == null || op.getBlockHash() == null || store == null) {
@@ -3036,6 +3060,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							throw new InvalidTransactionException(
 									"Epoch reward beacon references a block at or above its own height");
 						}
+					// 2026-12-22 review item 6: a block its type handler VETOES
+					// at pre-confirm must not contribute fee to the epoch pool.
+					// The mint used to count it while the later veto left its
+					// inputs unspent.
+					if (!preConfirmAllows(referenced, be, store)) {
+						continue;
+					}
 					try {
 						expectedFromBlocks = expectedFromBlocks.add(
 								net.bigtai.server.service.SlotService.computeFeeSurplus(referenced, store, networkParameters));
