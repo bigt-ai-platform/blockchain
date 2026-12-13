@@ -631,6 +631,8 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 | 11 vault shape | `ae2976428` | `VaultSpendFeeExemptionTest` (no PegInInfo) |
 | 13/14 paging bounds | `7b1178215` | `SyncDenseChainlengthPagingTest` (short pages), `ChainlengthCursorPagingDbTest` |
 | 16 SOCIAL proposer rotation | `7b4df811f` | `SingleProposerRotationTest` |
+| 19/20/22/30/31 transient verdicts | `1b4d47633` | activation/leak/exit/reward/script suites |
+| 26 relay known/slashable votes | `1b4d47633` | `P2PRelayVoteKeyTest`, `CasperVoteFloodTest` |
 
 ### Still open
 
@@ -643,11 +645,10 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
   moving the commitment one block earlier.
 - **15 verification cost:** executed-sigop counting, consensus tx-size cap,
   per-type block caps, size-proportional fee.
-- **19–32 (local/medium):** activation-fact write best effort, node-local leak
-  state, slashing-apply local row, exit store errors as Invalid, anchor retry
-  forever, bounded ancestry walk, fabricated sync progress, relay semantics,
-  HTTP/P2P bounds, skipped PoS transition, proposer reference set, reward
-  catch-all, checksig NPE, RANDAO key-format.
+- **21, 23–25, 27–29, 32 (local/medium):** slashing-apply local row, anchor
+  retry forever, bounded ancestry walk, fabricated sync progress, HTTP/P2P
+  bounds, skipped PoS transition, proposer reference set, RANDAO key-format.
+  (19, 20, 22, 26, 30, 31 are fixed in `1b4d47633`.)
 - **33–39 (rule):** EXIT replay, silent STAKE drop at apply, ECDSA
   malleability, seed fallback, evidence seed, cross-branch F6, L1 token
   uniqueness.
@@ -673,8 +674,8 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 
 - `mvn -B verify -Dsurefire.excludes='**/benchmark/**'` passes.
 - `helper/check-layer-deps.sh` reports OK.
-- `layer0-server:review-2026-12-21b`:
-  - `run-tests.sh`: all tests passed.
-  - `fault-drill-5.sh`: passed — pre-outage cl=98 epoch=1; 2/5 down kept the
-    three live nodes advancing 104→106 with no rival finality; restart resumed
-    epoch 1→4 and all five agree on `84a3d1ca82f890ba…`.
+- `layer0-server:review-2026-12-21b` and `…21c`:
+  - `run-tests.sh`: all tests passed on both.
+  - `fault-drill-5.sh`: passed on both — `21c`: 2/5 down kept the live nodes
+    advancing 105→106 with no rival finality; restart resumed epoch 1→4 and all
+    five agree on `07364ddbf731f26b…`.
