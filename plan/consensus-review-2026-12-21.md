@@ -638,6 +638,7 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 | 32 RANDAO key material | `00896b7b5` | `RandaoKeyMaterialStabilityTest` |
 | 33 EXIT replay | `072219026` | `ExitNonceReplayDbTest` |
 | 34 STAKE lifecycle / 39 domain identity | `8aeb22d20` | `StakeLifecycleRejectionTest`, `DomainIssuanceReplayDbTest` |
+| 15 tx-size / executed sigops | `54387a85f` | `TransactionSizeCapTest` |
 
 ### Still open
 
@@ -679,10 +680,10 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 
 - `mvn -B verify -Dsurefire.excludes='**/benchmark/**'` passes.
 - `helper/check-layer-deps.sh` reports OK.
-- `layer0-server:review-2026-12-21b` … `…21g`:
+- `layer0-server:review-2026-12-21b` … `…21h`:
   - `run-tests.sh`: all tests passed on both.
   - `fault-drill-5.sh`: passed on both — `21c`: 2/5 down kept the live nodes
     advancing 105→106 with no rival finality; restart resumed epoch 1→4 and all
     five agree on `07364ddbf731f26b…`; `21d`: harness passed and the drill
-    passed (`run-tests.sh` + `fault-drill-5.sh`); `21e`, `21f` and `21g`:
-    harness and drill passed again.
+    passed (`run-tests.sh` + `fault-drill-5.sh`); `21e`, `21f`, `21g` and
+    `21h`: harness and drill passed again.
