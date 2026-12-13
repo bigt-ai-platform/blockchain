@@ -636,6 +636,7 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 | 2 verifier / 21 / 25 / 27 | `1dce8a1bf` | `ConfirmedSourceMissingDbTest`, `SyncTargetSelectionTest` |
 | 23 anchor quarantine | `00896b7b5` | `AnchorConfirmQuarantineTest` |
 | 32 RANDAO key material | `00896b7b5` | `RandaoKeyMaterialStabilityTest` |
+| 33 EXIT replay | `072219026` | `ExitNonceReplayDbTest` |
 
 ### Still open
 
@@ -652,9 +653,10 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 - **28** already records a durable pending transition; the divergence is
   eventually reconciled by the drain. **29** (proposer reference set) remains.
 - Remaining local/medium: 29 only. Everything else in 19–32 is fixed.
-- **33–39 (rule):** EXIT replay, silent STAKE drop at apply, ECDSA
-  malleability, seed fallback, evidence seed, cross-branch F6, L1 token
-  uniqueness.
+- **33** (EXIT replay) is fixed in `072219026`.
+- **34, 36, 37, 39 (rule):** silent STAKE drop at apply, seed fallback,
+  evidence seed, L1 token uniqueness. (33 is fixed; 35 is already closed:
+  `ALL_VERIFY_FLAGS` includes LOW_S/DERSIG.)
 - **Bridge 20–22:** unchanged from the 12-20 record (5-of-5 signers, single-key
   vault, no burn/peg-out path).
 
@@ -677,10 +679,10 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 
 - `mvn -B verify -Dsurefire.excludes='**/benchmark/**'` passes.
 - `helper/check-layer-deps.sh` reports OK.
-- `layer0-server:review-2026-12-21b`, `…21c`, `…21d` and `…21e`:
+- `layer0-server:review-2026-12-21b` … `…21f`:
   - `run-tests.sh`: all tests passed on both.
   - `fault-drill-5.sh`: passed on both — `21c`: 2/5 down kept the live nodes
     advancing 105→106 with no rival finality; restart resumed epoch 1→4 and all
     five agree on `07364ddbf731f26b…`; `21d`: harness passed and the drill
-    passed (`run-tests.sh` + `fault-drill-5.sh`); `21e`: harness and drill
-    passed again.
+    passed (`run-tests.sh` + `fault-drill-5.sh`); `21e` and `21f`: harness and
+    drill passed again.
