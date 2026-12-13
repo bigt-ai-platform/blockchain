@@ -1881,9 +1881,13 @@ public class PoSTest extends AbstractIntegrationTest {
     // ========= Inactivity leak =========
 
     private void registerValidator(PQKey key) throws Exception {
+        registerValidatorAt(key, 0L);
+    }
+
+    private void registerValidatorAt(PQKey key, long epoch) throws Exception {
         store.saveStakeDeposit(new StakeRecord(key.getPubKey(), StakeService.MIN_STAKE,
                 key.getPubKeyHash()));
-        stakeService.activateValidator(key.getPubKey(), 0, store);
+        stakeService.activateValidator(key.getPubKey(), epoch, store);
     }
 
     private AttestationData signedVoteFor(PQKey key, long slot, long sourceEpoch, long targetEpoch,
@@ -2002,9 +2006,12 @@ public class PoSTest extends AbstractIntegrationTest {
         assertTrue(casperService.isCheckpointFinalized(1),
                 "checkpoint 1 must finalize — the leak needs a live finalized anchor");
 
-        // The remaining validators join AFTER the anchor exists.
+        // The remaining validators join AFTER the anchor exists. Activate them
+        // after the finalized epochs so the chain fold justifies epochs 1/2
+        // (2026-12-22 item 7 requires a canonical JUSTIFIED source for an
+        // online vote).
         for (PQKey k : List.of(v2, v3, v4)) {
-            registerValidator(k);
+            registerValidatorAt(k, 3L);
         }
 
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint(store);
