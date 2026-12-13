@@ -409,6 +409,14 @@ public abstract class NetworkParameters {
 	 * Start at: 262144
 	 */
 	public static int MAX_DEFAULT_BLOCK_SIZE = 20 * 1024 * 1024; // 5MB, adjustable for testing
+	/**
+	 * 2026-12-21 review item 15: consensus per-transaction size ceiling. Every
+	 * type allowed 20 MB, and each executed signature re-hashes the whole tx.
+	 * 1 MiB keeps legitimate payloads (token/anchor data) and bounds the cost.
+	 */
+	public static final int MAX_TX_BYTES = 1024 * 1024;
+	/** 2026-12-21 review item 15: executed previous-output sigops per block. */
+	public static final long MAX_EXECUTED_SIGOPS = 200_000L;
 
 	/**
 	 * A "sigop" is a signature verification operation. Because they're expensive we

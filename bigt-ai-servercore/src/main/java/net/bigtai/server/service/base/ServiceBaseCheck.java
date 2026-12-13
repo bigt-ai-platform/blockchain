@@ -369,6 +369,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	private SolidityState checkFullTransactionalSolidity(Block block, long height, boolean throwExceptions,
 			BlockStoreInterface store, boolean batch) throws BlockStoreException {
 
+		// 2026-12-21 review item 15: bound the per-transaction bytes on EVERY
+		// path (batch included). A single 20 MB tx makes each OP_CHECKSIG
+		// re-serialize and double-hash the whole payload.
+		for (Transaction sized : block.getTransactions()) {
+			if (transactionTooLarge(sized)) {
+				if (throwExceptions)
+					throw new InvalidTransactionException(
+							"transaction exceeds the consensus size limit: " + sized.getMessageSize());
+				return SolidityState.getFailState();
+			}
+		}
+
 		// C-5 (partial): batch blocks still take the producer shortcut for the
 		// expensive UTXO/script pass (intra-batch ordering needs it), but they
 		// are structurally validated and a coinbase outside TOKEN_CREATION tx 0
@@ -502,6 +514,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// of one query per input — a 5000-tx block would otherwise issue 5000
 		// sequential reads and dominate the beacon-connect (confirm) path.
 		java.util.Map<TransactionOutPoint, UTXO> batchFetched = store.getTransactionOutputs(allInputTx);
+		long executedSigOps = 0L;
 		for (TransactionOutPoint op : allInputTx) {
 			UTXO prevOut = batchFetched.get(op);
 			if (prevOut == null) {
@@ -518,6 +531,22 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return SolidityState.from(op, true);
 			}
 			utxoCache.put(op.getBlockHash() + ":" + op.getTxHash() + ":" + op.getIndex(), prevOut);
+			// 2026-12-21 review item 15: count the sigops actually EXECUTED in
+			// the previous-output scripts, not only the block's own scripts.
+			try {
+				if (prevOut.getScript() != null) {
+					executedSigOps += net.bigtai.script.Script.getSigOpCount(
+							prevOut.getScript().getProgram());
+				}
+			} catch (Exception ignore) {
+				// A malformed previous script fails its own spend; do not add cost.
+			}
+			if (executedSigOps > NetworkParameters.MAX_EXECUTED_SIGOPS) {
+				if (throwExceptions)
+					throw new InvalidTransactionException(
+							"block exceeds the executed sigop limit: " + executedSigOps);
+				return SolidityState.getFailState();
+			}
 		}
 
 		// Transaction validation
@@ -2503,6 +2532,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 		}
 		return SolidityState.getSuccessState();
+	}
+
+	/** 2026-12-21 item 15: the consensus per-transaction size ceiling. */
+	public static boolean transactionTooLarge(Transaction tx) {
+		if (tx == null) {
+			return false;
+		}
+		// A constructed tx may not have computed its length yet; serialization
+		// does, and the size check runs before any signature work.
+		return tx.bitcoinSerialize().length > NetworkParameters.MAX_TX_BYTES;
 	}
 
 	/** 2026-12-21 item 34: the same lifecycle rule applyStakeBlock enforces. */
