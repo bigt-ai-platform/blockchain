@@ -138,7 +138,7 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	protected final String SELECT_BLOCKS_CHAINLENGTH_SQL = "SELECT block, height FROM blocks WHERE height "
 			+ " >= (select min(height) from blocks where  chainlength >= ? and  chainlength <=?)"
 			+ " and height <= (select max(height) from blocks where  chainlength >= ? and  chainlength <=?) "
-			+ " order by height asc ";
+			+ " order by height asc LIMIT 2001";
 
 	protected final String SELECT_NOT_INVALID_APPROVER_BLOCKS_SQL = "SELECT " + SELECT_BLOCKS_TEMPLATE
 			+ "  FROM blocks WHERE (prevblockhash = ? or prevbranchblockhash = ?) AND solid >= 0 ";
@@ -1093,6 +1093,7 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 					"chainlength range " + start + ".." + end + " exceeds " + MAX_CHAINLENGTH_RANGE));
 		}
 		List<byte[]> re = new ArrayList<>();
+		long pageBytes = 0L;
 		try (PreparedStatement s = getConnection().prepareStatement(SELECT_BLOCKS_CHAINLENGTH_SQL)) {
 			s.setLong(1, start);
 			s.setLong(2, end);
@@ -1102,6 +1103,11 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			while (results.next()) {
 				byte[] raw = results.getBytes("block");
 				if (!isPrunedBytes(raw)) {
+					pageBytes += raw.length;
+					if (pageBytes > MAX_PAGE_BYTES) {
+						throw new BlockStoreException(new IllegalStateException(
+								"chainlength page exceeds the byte budget"));
+					}
 					re.add(raw);
 				}
 				if (re.size() > MAX_CHAINLENGTH_RANGE) {

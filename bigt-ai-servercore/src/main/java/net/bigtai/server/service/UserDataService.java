@@ -75,16 +75,22 @@ public class UserDataService {
 
     }
 
-    public void addStatistcs(String reqCmd, String remoteAddr) {
+    public synchronized void addStatistcs(String reqCmd, String remoteAddr) {
+        // 2026-12-22 review item 13c: bound the map, the per-address list and
+        // the stored command string; the old HashMap was unbounded and
+        // unsynchronised.
         List<ApiCall> l = staticsticCalls.get(remoteAddr);
         if (l == null) {
+            if (staticsticCalls.size() >= 10_000) {
+                staticsticCalls.clear();
+            }
             l = new ArrayList<>();
-            l.add(new ApiCall(remoteAddr, reqCmd, System.currentTimeMillis()));
             staticsticCalls.put(remoteAddr, l);
-        } else {
-            l.add(new ApiCall(remoteAddr, reqCmd, System.currentTimeMillis()));
         }
-
+        if (l.size() < 256) {
+            String cmd = reqCmd == null ? "" : (reqCmd.length() > 128 ? reqCmd.substring(0, 128) : reqCmd);
+            l.add(new ApiCall(remoteAddr, cmd, System.currentTimeMillis()));
+        }
     }
 
     Map<String, List<ApiCall>> staticsticCalls = new HashMap<>();

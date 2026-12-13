@@ -303,11 +303,21 @@ public class BlockService {
 		if (hashHexs == null) {
 			return GetBlockListResponse.create(blocks);
 		}
+		// 2026-12-22 review item 13: the hash list and the response are bounded.
+		if (hashHexs.size() > 2000) {
+			throw new BlockStoreException("too many block hashes requested: " + hashHexs.size());
+		}
+		long totalBytes = 0L;
 		Set<Sha256Hash> absent = new HashSet<>();
 		for (String hex : hashHexs) {
 			Block block = getBlock(Sha256Hash.wrap(hex), store);
 			if (block != null) {
-				blocks.add(block.bitcoinSerialize());
+				byte[] raw = block.bitcoinSerialize();
+				totalBytes += raw.length;
+				if (totalBytes > net.bigtai.store.DatabaseFullBlockStoreBase.MAX_PAGE_BYTES) {
+					throw new BlockStoreException("block hash response exceeds the byte budget");
+				}
+				blocks.add(raw);
 			} else {
 				absent.add(Sha256Hash.wrap(hex));
 			}

@@ -1272,7 +1272,7 @@ public class SlotService {
             // self-fund by opening and cancelling orders. BlockSaveService
             // already splits it out of its fee accumulator; the reward pool must
             // use the same rule.
-            s = s.subtract(declaredBigEscrow(tx, store, params));
+            s = s.subtract(declaredBigEscrow(tx, store, params, s));
             if (s.signum() > 0) {
                 surplus = surplus.add(s);
             }
@@ -1290,7 +1290,7 @@ public class SlotService {
      * split is not active (the historical whole-burn fee result is kept).
      */
     private static java.math.BigInteger declaredBigEscrow(Transaction tx, BlockStoreInterface store,
-            NetworkParameters params) {
+            NetworkParameters params, java.math.BigInteger netBurn) {
         if (tx == null || tx.getData() == null || params == null || !params.orderSettlementChain()) {
             return java.math.BigInteger.ZERO;
         }
@@ -1311,6 +1311,14 @@ public class SlotService {
             if ("OrderOpen".equals(className)) {
                 net.bigtai.core.OrderOpenInfo info = new net.bigtai.core.OrderOpenInfo()
                         .parseChecked(tx.getData());
+                if (info.getVersion() == 1) {
+                    // 2026-12-22 review item 9: a v1 payload has no offer field.
+                    // The wallet attached the native fee to a BIG burn, so the
+                    // escrow is the net burn minus that fee; otherwise the whole
+                    // burn is booked as escrow and the fee pool must not count it.
+                    java.math.BigInteger fee = java.math.BigInteger.valueOf(params.getDefaultFee());
+                    return netBurn.subtract(fee).max(java.math.BigInteger.ZERO);
+                }
                 if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(info.getOfferTokenid())
                         && info.getOfferValue() != null && info.getOfferValue().signum() > 0) {
                     return info.getOfferValue();

@@ -474,7 +474,7 @@ public class BlockSaveService {
 			java.math.BigInteger surplus = txIn.subtract(txOut);
 			// A BIG-denominated contract event deposits its declared offer as
 			// contract collateral; only the remainder is fee revenue.
-			surplus = surplus.subtract(declaredBigOffer(tx, store));
+			surplus = surplus.subtract(declaredBigOffer(tx, store, surplus));
 			if (surplus.compareTo(java.math.BigInteger.ZERO) > 0) {
 				feeSurplus = feeSurplus.add(surplus);
 			}
@@ -490,7 +490,8 @@ public class BlockSaveService {
 		store.savePosState("fee", chainId, updated.toByteArray());
 	}
 
-	private java.math.BigInteger declaredBigOffer(Transaction tx, BlockStoreInterface store) {
+	private java.math.BigInteger declaredBigOffer(Transaction tx, BlockStoreInterface store,
+			java.math.BigInteger netBurn) {
 		// Only the L1 order chain treats a declared offer as escrow rather than
 		// fee. L0's fee accounting (and its settlement results) must not change.
 		if (!networkParameters.orderSettlementChain() || tx.getData() == null) {
@@ -523,6 +524,12 @@ public class BlockSaveService {
 				}
 				net.bigtai.core.OrderOpenInfo info = new net.bigtai.core.OrderOpenInfo()
 						.parseChecked(tx.getData());
+				if (info.getVersion() == 1) {
+					// 2026-12-22 item 9: v1 has no offer field; escrow is the
+					// net burn minus the attached fee.
+					return netBurn.subtract(java.math.BigInteger.valueOf(
+							networkParameters.getDefaultFee())).max(java.math.BigInteger.ZERO);
+				}
 				if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(info.getOfferTokenid())
 						&& info.getOfferValue() != null && info.getOfferValue().signum() > 0) {
 					return info.getOfferValue();
