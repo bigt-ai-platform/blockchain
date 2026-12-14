@@ -767,6 +767,24 @@ Plus the 5-node `helper/fulltest/run-tests.sh` and `fault-drill-5.sh`, the
 Phase 0 adversarial cases as harness cases, and a mesh run on production
 `Layer0Params` (not only `Layer0TestParams`).
 
+## Implementation status — first pass
+
+Local hardening (Phase A subset), `ea9cc4bce`:
+
+| Item | Fix | Test |
+|---|---|---|
+| 2 | vote byte bounds + proposer transaction budget | `AttestationByteBoundsTest` |
+| 6 | slashing mint value refreshed on re-apply | `SlashingMintValueDbTest` |
+| 12 | no peer exclusion on advertisement count alone | code path |
+| 13 | typed `DensePageException` / `DENSE_PAGE` code | `DensePageTypedErrorTest`, `SyncDensePageStepTest` |
+| 17 | filter embedded votes before the cap, oldest first | code path |
+| 20 | missing seed ancestry defers | `RandaoMissingCommitRevealFallbackTest` |
+
+Gate: `mvn -B verify` and `helper/check-layer-deps.sh` pass.
+
+Still open: Critical 1, 3, 4, 5, 7, 8, 9, 10; High 11, 14, 15; Medium
+16, 18, 19, 21–25; the earlier-record items.
+
 ## Not covered
 
 - Fork-choice internals: `executeGhost`, `latestEmbeddedVotes`, `forkPointOf`,
