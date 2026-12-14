@@ -88,8 +88,15 @@ public abstract class BaseDispatcherController implements DisposableBean {
 
 	private static final Logger logger = LoggerFactory.getLogger(BaseDispatcherController.class);
 
-	private ExecutorService requestExecutor = Executors.newFixedThreadPool(
-			Math.max(32, Runtime.getRuntime().availableProcessors() * 8));
+	/** 2026-12-23 review item 15: bound the request queue and the body. */
+	private static final int REQUEST_QUEUE_CAPACITY = Integer.getInteger("server.requestQueueCapacity", 1024);
+	private static final int MAX_REQUEST_BODY_BYTES = Integer.getInteger("server.maxRequestBodyBytes",
+			4 * 1024 * 1024);
+	private final ExecutorService requestExecutor = new java.util.concurrent.ThreadPoolExecutor(
+			Math.max(32, Runtime.getRuntime().availableProcessors() * 8),
+			Math.max(32, Runtime.getRuntime().availableProcessors() * 8), 60L, TimeUnit.SECONDS,
+			new java.util.concurrent.ArrayBlockingQueue<>(REQUEST_QUEUE_CAPACITY),
+			new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
 
 	@Autowired
 	protected NetworkParameters networkParameters;
@@ -144,16 +151,30 @@ public abstract class BaseDispatcherController implements DisposableBean {
 	public void process(@PathVariable("reqCmd") String reqCmd, @RequestBody byte[] contentBytes,
 			HttpServletResponse httpServletResponse, HttpServletRequest httprequest) throws Exception {
 		userDataService.addStatistcs(reqCmd, remoteAddr(httprequest));
+		if (contentBytes != null && contentBytes.length > MAX_REQUEST_BODY_BYTES) {
+			AbstractResponse resp = ErrorResponse.create(100);
+			resp.setMessage("request body too large: " + contentBytes.length);
+			writeJsonResponse(httpServletResponse, resp, reqCmd);
+			return;
+		}
 		if (!userDataService.ipCheck(reqCmd, contentBytes, httprequest)) {
 			Stopwatch watch = Stopwatch.createStarted();
 			errorLimit(httpServletResponse, watch);
 			return;
 		}
 		@SuppressWarnings("rawtypes")
-		final Future<String> handler = requestExecutor.submit((Callable) () -> {
-			processDo(reqCmd, contentBytes, httpServletResponse, httprequest);
-			return "";
-		});
+		final Future<String> handler;
+		try {
+			handler = requestExecutor.submit((Callable) () -> {
+				processDo(reqCmd, contentBytes, httpServletResponse, httprequest);
+				return "";
+			});
+		} catch (java.util.concurrent.RejectedExecutionException e) {
+			AbstractResponse resp = ErrorResponse.create(100);
+			resp.setMessage("request queue is full");
+			writeJsonResponse(httpServletResponse, resp, reqCmd);
+			return;
+		}
 		try {
 			handler.get(serverConfiguration.getTimeoutMinute(), TimeUnit.MINUTES);
 		} catch (TimeoutException e) {

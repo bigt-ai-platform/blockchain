@@ -1171,9 +1171,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// save the block
 		try {
 			store.beginDatabaseBatchWrite();
+			// 2026-12-23 review item 7: queue order is by LOCAL receive time, not
+			// a submitter-declared timestamp. A block time of 0 otherwise won
+			// the window ordering for an attacker's junk at tip+1.
 			ChainBlockQueue chainBlockQueue = new ChainBlockQueue(block.getHash().getBytes(),
 					block.unsafeBitcoinSerialize(), block.getLastMiningRewardBlock(), orphan,
-					block.getTimeSeconds());
+					System.currentTimeMillis() / 1000L);
 			store.insertChainBlockQueue(chainBlockQueue);
 			store.commitDatabaseBatchWrite();
 		} catch (Exception e) {

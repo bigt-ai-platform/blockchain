@@ -327,7 +327,12 @@ public class BlockService {
 				for (net.bigtai.server.data.ChainBlockQueue cb : store.selectChainblockqueue(false, 10_000)) {
 					Sha256Hash queued = Sha256Hash.wrap(cb.getHash());
 					if (absent.remove(queued)) {
-						blocks.add(cb.getBlock());
+						byte[] raw = cb.getBlock();
+						totalBytes += raw.length;
+						if (totalBytes > net.bigtai.store.DatabaseFullBlockStoreBase.MAX_PAGE_BYTES) {
+							break; // 2026-12-23 item 15: byte accounting on the queue fallback too
+						}
+						blocks.add(raw);
 						if (absent.isEmpty()) {
 							break;
 						}
