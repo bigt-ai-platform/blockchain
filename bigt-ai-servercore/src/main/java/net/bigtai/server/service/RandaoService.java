@@ -553,9 +553,9 @@ public class RandaoService {
         if (!preBoundaryAncestryComplete(anchor, boundaryEpoch, slotsPerEpoch, store)) {
             return null;
         }
-        Map<String, AttestationData> included;
+        CommitRevealVotes votes;
         try {
-            included = CasperService.includedAttestationsFrom(anchor.getHash(), store, slotsPerEpoch);
+            votes = collectCommitRevealVotes(anchor, boundaryEpoch, slotsPerEpoch, store);
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {
@@ -563,45 +563,15 @@ public class RandaoService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "commit/reveal inclusion walk failed", e);
         }
-        if (included == null || included.isEmpty()) {
+        if (votes == null || votes.commitments.isEmpty()) {
             return null;
         }
-
-        Map<String, byte[]> commitments = new HashMap<>();
-        Map<String, Long> commitmentSlots = new HashMap<>();
-        Map<String, byte[]> reveals = new HashMap<>();
-        Map<String, Long> revealSlots = new HashMap<>();
+        Map<String, byte[]> commitments = votes.commitments;
+        Map<String, byte[]> reveals = votes.reveals;
         // Validators with an INCLUDED attestation targeting the boundary epoch.
         // Only these can be withholding: absence of a boundary vote is the
         // censorship/offline case and must never become evidence.
-        java.util.Set<String> boundaryVoters = new java.util.HashSet<>();
-        for (AttestationData att : included.values()) {
-            if (att == null || att.getValidatorPubkey() == null || att.getValidatorPubkey().length == 0) {
-                continue;
-            }
-            String pk = Utils.HEX.encode(att.getValidatorPubkey());
-            if (att.getTargetEpoch() == boundaryEpoch - 1) {
-                byte[] commitment = att.getRandaoCommitment();
-                if (commitment != null && commitment.length > 0
-                        && preferAttestation(att.getSlot(), commitment, commitmentSlots.get(pk),
-                                commitments.get(pk))) {
-                    commitments.put(pk, commitment);
-                    commitmentSlots.put(pk, att.getSlot());
-                }
-            } else if (att.getTargetEpoch() == boundaryEpoch) {
-                boundaryVoters.add(pk);
-                byte[] reveal = att.getRandaoReveal();
-                if (reveal != null && reveal.length > 0
-                        && preferAttestation(att.getSlot(), reveal, revealSlots.get(pk),
-                                reveals.get(pk))) {
-                    reveals.put(pk, reveal);
-                    revealSlots.put(pk, att.getSlot());
-                }
-            }
-        }
-        if (commitments.isEmpty()) {
-            return null;
-        }
+        java.util.Set<String> boundaryVoters = votes.boundaryVoters;
 
         // The checkpoint term is derived from the pre-boundary ancestry. Prefer
         // the canonical epoch-B boundary (the last block of B-1); fall back to the
@@ -656,6 +626,130 @@ public class RandaoService {
         } catch (IOException e) {
             return null;
         }
+    }
+
+    /**
+     * 2026-12-22 review item 10: collect the commit/reveal set for
+     * {@code boundaryEpoch} with the embedding position available.
+     *
+     * <p>A commitment for {@code B} is carried by an attestation targeting
+     * {@code B-1}. It only enters the seed when it was embedded below
+     * {@code B*S} (the shared {@link CasperService#commitmentEmbeddingAllowed} predicate):
+     * otherwise the proposer of the boundary's parent could withhold its
+     * commitment, wait for other reveals, and then back-date a vote that grinds
+     * the seed. Late commitments are IGNORED here, never rejected in block
+     * validation — rejecting the honest boundary vote stalled finality.
+     *
+     * <p>The first accepted commitment per validator/epoch wins (earliest
+     * embedding, then earliest slot, then byte tie-break), so a later copy
+     * cannot replace an earlier one.
+     * Reveals keep the latest-slot rule; they are preimages of the commitment
+     * and carry no choice.
+     */
+    static CommitRevealVotes collectCommitRevealVotes(net.bigtai.core.Block anchor,
+            long boundaryEpoch, long slotsPerEpoch, BlockStoreInterface store) {
+        CommitRevealVotes votes = new CommitRevealVotes();
+        Sha256Hash cursor = anchor.getHash();
+        java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
+        long steps = 0;
+        long limit = (long) CasperService.ATTESTATION_LOOKBACK_EPOCHS * Math.max(1L, slotsPerEpoch);
+        while (cursor != null && visited.add(cursor) && steps < limit) {
+            steps++;
+            net.bigtai.core.Block b;
+            try {
+                b = store.get(cursor);
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "commit/reveal walk read failed at " + cursor, e);
+            }
+            if (b == null) {
+                boolean pruned;
+                try {
+                    pruned = store.isBlockPruned(cursor);
+                } catch (Exception e) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "commit/reveal walk pruned-state read failed at " + cursor, e);
+                }
+                if (pruned || steps == 1) {
+                    break;
+                }
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "commit/reveal walk is missing confirmed block " + cursor);
+            }
+            if (b.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
+                break;
+            }
+            long embeddingChainlength = rewardChainlength(b, store);
+            if (embeddingChainlength < 0) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "commit/reveal embedding chainlength is unreadable at " + cursor);
+            }
+            for (AttestationData att : CasperService.embeddedAttestationsOf(b)) {
+                if (att == null || att.getValidatorPubkey() == null
+                        || att.getValidatorPubkey().length == 0) {
+                    continue;
+                }
+                String pk = Utils.HEX.encode(att.getValidatorPubkey());
+                if (att.getTargetEpoch() == boundaryEpoch - 1) {
+                    byte[] commitment = att.getRandaoCommitment();
+                    if (commitment == null || commitment.length == 0) {
+                        continue;
+                    }
+                    if (!CasperService.commitmentEmbeddingAllowed(embeddingChainlength,
+                            att.getTargetEpoch(), true, slotsPerEpoch)) {
+                        continue; // late: withheld until the seed inputs were public
+                    }
+                    if (preferFirst(embeddingChainlength, att.getSlot(), commitment,
+                            votes.commitmentEmbeddings.get(pk), votes.commitmentSlots.get(pk),
+                            votes.commitments.get(pk))) {
+                        votes.commitments.put(pk, commitment);
+                        votes.commitmentSlots.put(pk, att.getSlot());
+                        votes.commitmentEmbeddings.put(pk, embeddingChainlength);
+                    }
+                } else if (att.getTargetEpoch() == boundaryEpoch) {
+                    votes.boundaryVoters.add(pk);
+                    byte[] reveal = att.getRandaoReveal();
+                    if (reveal != null && reveal.length > 0
+                            && preferAttestation(att.getSlot(), reveal, votes.revealSlots.get(pk),
+                                    votes.reveals.get(pk))) {
+                        votes.reveals.put(pk, reveal);
+                        votes.revealSlots.put(pk, att.getSlot());
+                    }
+                }
+            }
+            net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                    .parseChecked(b.getTransactions().get(0).getData());
+            cursor = ri.getPrevRewardHash();
+        }
+        return votes;
+    }
+
+    /** Per-boundary commit/reveal set, with the ordering fields used to pick one copy. */
+    static final class CommitRevealVotes {
+        final Map<String, byte[]> commitments = new HashMap<>();
+        final Map<String, Long> commitmentSlots = new HashMap<>();
+        final Map<String, Long> commitmentEmbeddings = new HashMap<>();
+        final Map<String, byte[]> reveals = new HashMap<>();
+        final Map<String, Long> revealSlots = new HashMap<>();
+        final java.util.Set<String> boundaryVoters = new java.util.HashSet<>();
+    }
+
+    /**
+     * Earliest embedding wins (a replayed vote cannot replace the first copy),
+     * then earliest slot, then the smaller field bytes.
+     */
+    private static boolean preferFirst(long embeddingChainlength, long slot, byte[] value,
+            Long currentEmbedding, Long currentSlot, byte[] currentValue) {
+        if (currentValue == null) {
+            return true;
+        }
+        if (embeddingChainlength != currentEmbedding) {
+            return embeddingChainlength < currentEmbedding;
+        }
+        if (slot != currentSlot) {
+            return slot < currentSlot;
+        }
+        return compareBytes(value, currentValue) < 0;
     }
 
     /** Latest slot wins; equal slots break ties on the smaller field bytes. */
