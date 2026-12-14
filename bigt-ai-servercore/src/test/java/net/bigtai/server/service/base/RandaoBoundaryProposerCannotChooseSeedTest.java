@@ -70,4 +70,34 @@ class RandaoBoundaryProposerCannotChooseSeedTest {
         assertNotEquals(competingBoundaryHash.toString(), Sha256Hash.wrap(competingSeed).toString(),
                 "H11: the competing boundary hash must not be the seed either");
     }
+
+    /**
+     * 2026-12-22 review item 36: with no commit/reveal set the seed used to be
+     * the boundary block hash, so the boundary proposer could grind its own
+     * block bytes. The fallback is now mixed from the PRE-boundary anchor,
+     * which two competing boundary blocks share.
+     */
+    @Test
+    void withoutACommitmentSetTheBoundaryBytesCannotChooseTheSeed() throws Exception {
+        // No validators => no votes => no commit/reveal set on the ancestry.
+        Block tip = support.chainWithRandao(6);
+        long slot = 6 * support.spe + 1;
+
+        Block sharedParent = support.blockAtSlot(4 * support.spe + support.spe - 2);
+        assertNotNull(sharedParent, "precondition: the boundary parent is in the fixture");
+        long boundaryChainlength = 4 * support.spe + support.spe - 1;
+        Block competingBoundary = support.beacon(sharedParent, 4 * support.spe + support.spe - 1,
+                boundaryChainlength, 93_001);
+        Block competingAnchor = support.beacon(competingBoundary, 5 * support.spe,
+                boundaryChainlength + 1, 93_002);
+
+        byte[] canonicalSeed = RandaoService.seedForAncestry(tip, slot, support.spe, store);
+        byte[] competingSeed = RandaoService.seedForAncestry(competingAnchor, slot, support.spe, store);
+
+        assertArrayEquals(canonicalSeed, competingSeed,
+                "item 36: the no-commitment fallback must not commit to the boundary block bytes");
+        assertNotEquals(RandaoService.boundaryHashForAncestry(tip, slot, support.spe, store).toString(),
+                Sha256Hash.wrap(canonicalSeed).toString(),
+                "item 36: the fallback is no longer the boundary hash");
+    }
 }

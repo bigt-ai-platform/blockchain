@@ -1254,8 +1254,12 @@ public class PoSTest extends AbstractIntegrationTest {
                 validatorKey.getPubKeyHash()));
         stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
 
-        Sha256Hash headA = Sha256Hash.of("headA".getBytes());
-        Sha256Hash headB = Sha256Hash.of("headB".getBytes());
+        // Unique per execution: the fork-choice vote map is JVM-wide, so a
+        // deterministic "headA" can already carry a vote left by another test
+        // (observed as an order-dependent failure in the full suite).
+        String run = Long.toHexString(System.nanoTime());
+        Sha256Hash headA = Sha256Hash.of(("headA-" + run).getBytes());
+        Sha256Hash headB = Sha256Hash.of(("headB-" + run).getBytes());
         long stake = StakeService.MIN_STAKE.longValue();
 
         // The confirmed head is commonly unchanged between slots: re-votes for

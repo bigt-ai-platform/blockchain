@@ -43,7 +43,7 @@ class EvidenceSeedFromContainerTest {
         NetworkParameters params = TestParams.get();
         long slotsPerEpoch = params.getSlotsPerEpoch();
         RecordingStore store = new RecordingStore(params);
-        long slot = 64; // epoch 2: seed boundary is epoch 0
+        long slot = 4 * slotsPerEpoch; // epoch 4: seed boundary is epoch 2
 
         byte[] mixFromContainer = RandaoService.seedForAncestry(store.container, slot, slotsPerEpoch,
                 store.proxy());
@@ -86,14 +86,24 @@ class EvidenceSeedFromContainerTest {
         RecordingStore(NetworkParameters params) throws Exception {
             Block genesis = UtilGeneseBlock.createGenesis(params);
             blocks.put(genesis.getHash(), genesis);
-            // Two sibling epoch-0 beacons with different hashes.
-            Block a0 = beacon(params, genesis, 0, 0);
-            Block b0 = beacon(params, genesis, 1, 0);
-            blocks.put(a0.getHash(), a0);
-            blocks.put(b0.getHash(), b0);
-            localTip = a0;
-            container = b0;
-            tip = new TXReward(a0.getHash(), true, false, genesis.getHash(), null, 1L);
+            // Two branches that diverge BEFORE the seed boundary (epoch 2), so
+            // their pre-boundary hashes differ. Sibling boundary blocks that
+            // share a parent now yield the same fallback seed (2026-12-22
+            // item 36), so the branches must diverge earlier to test the seed
+            // source.
+            long s = params.getSlotsPerEpoch();
+            Block a1 = beacon(params, genesis, 0, 0);
+            Block a2 = beacon(params, a1, 0, s);
+            Block a3 = beacon(params, a2, 0, 2 * s);
+            Block b1 = beacon(params, genesis, 1, 0);
+            Block b2 = beacon(params, b1, 1, s);
+            Block b3 = beacon(params, b2, 1, 2 * s);
+            for (Block b : List.of(a1, a2, a3, b1, b2, b3)) {
+                blocks.put(b.getHash(), b);
+            }
+            localTip = a3;
+            container = b3;
+            tip = new TXReward(a3.getHash(), true, false, genesis.getHash(), null, 1L);
             validators.add(new StakeRecord(new byte[] { 1, 1 }, BigInteger.TEN, null));
             validators.add(new StakeRecord(new byte[] { 2, 2 }, BigInteger.TEN, null));
         }
@@ -104,12 +114,13 @@ class EvidenceSeedFromContainerTest {
             b.setBlockType(BlockType.BLOCKTYPE_BEACON);
             Transaction rtx = new Transaction(params);
             RewardInfo ri = new RewardInfo();
-            ri.setChainlength(1L);
+            ri.setChainlength(slot);
             ri.setPrevRewardHash(parent.getHash());
             ri.setBlocks(new HashSet<>());
             rtx.setData(ri.toByteArray());
             b.addTransaction(rtx);
-            SlotData sd = new SlotData(slot, 0, proposerIndex, parent.getHash());
+            SlotData sd = new SlotData(slot, slot / params.getSlotsPerEpoch(), proposerIndex,
+                    parent.getHash());
             b.addTransaction(SlotDataCodec.toTransaction(params, sd));
             b.setTime(parent.getTimeSeconds() + 1 + proposerIndex);
             return b;

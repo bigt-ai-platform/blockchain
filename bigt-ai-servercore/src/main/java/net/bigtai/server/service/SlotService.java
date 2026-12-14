@@ -1345,8 +1345,14 @@ public class SlotService {
      * referenced/confirmed by a mid-epoch beacon is NOT yet rewarded and remains
      * eligible for this epoch's payout.
      */
-    private java.util.Set<Sha256Hash> previousEpochRewarded(Sha256Hash prevRewardHash, BlockStoreInterface store)
-            throws BlockStoreException {
+    /**
+     * 2026-12-22 review item 29: a re-reward is a permanent verifier rejection,
+     * so an unreadable predecessor must FAIL CLOSED (the caller then proposes
+     * with no references) instead of silently returning a partial set that
+     * re-rewards a block. A PRUNED predecessor is the normal end of the walk.
+     */
+    static java.util.Set<Sha256Hash> previousEpochRewarded(Sha256Hash prevRewardHash,
+            BlockStoreInterface store, long slotsPerEpoch) throws BlockStoreException {
         java.util.Set<Sha256Hash> rewarded = new java.util.HashSet<>();
         Sha256Hash cursor = prevRewardHash;
         java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
@@ -1354,25 +1360,57 @@ public class SlotService {
         while (cursor != null && visited.add(cursor)
                 && walkCount < net.bigtai.params.NetworkParameters.CHAINLENGTH_CUTOFF) {
             walkCount++;
+            if (Sha256Hash.ZERO_HASH.equals(cursor)) {
+                break;
+            }
             Block prevBeacon = store.get(cursor);
-            if (prevBeacon == null || prevBeacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                break;
-            }
-            try {
-                RewardInfo prevRi = new RewardInfo().parseChecked(prevBeacon.getTransactions().get(0).getData());
-                if (prevRi != null) {
-                    if (prevRi.getBlocks() != null && isEpochStartBeacon(prevBeacon, prevRi, slotsPerEpoch())) {
-                        rewarded.addAll(prevRi.getBlocks());
-                    }
-                    cursor = prevRi.getPrevRewardHash();
-                } else {
-                    break;
+            if (prevBeacon == null) {
+                if (store.isBlockPruned(cursor)) {
+                    break; // a pruned node cannot prove the older set
                 }
-            } catch (Exception e) {
+                throw new BlockStoreException(
+                        "previous epoch reward beacon is unavailable: " + cursor);
+            }
+            if (prevBeacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                 break;
             }
+            RewardInfo prevRi;
+            try {
+                prevRi = new RewardInfo().parseChecked(prevBeacon.getTransactions().get(0).getData());
+            } catch (Exception e) {
+                throw new BlockStoreException(
+                        "previous epoch reward header is unreadable: " + cursor, e);
+            }
+            if (prevRi == null) {
+                throw new BlockStoreException(
+                        "previous epoch reward header is empty: " + cursor);
+            }
+            if (prevRi.getBlocks() != null && isEpochStartBeacon(prevBeacon, prevRi, slotsPerEpoch)) {
+                rewarded.addAll(prevRi.getBlocks());
+            }
+            cursor = prevRi.getPrevRewardHash();
         }
         return rewarded;
+    }
+
+    /**
+     * 2026-12-22 review item 29: keep only references this node can PROVE. The
+     * verifier defers a reference whose block or evaluation row is missing, so
+     * a proposer that includes one builds a beacon every peer defers.
+     */
+    static List<Sha256Hash> resolvableReferences(List<Sha256Hash> selected, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (selected == null || selected.isEmpty()) {
+            return List.of();
+        }
+        List<Sha256Hash> out = new java.util.ArrayList<>(selected.size());
+        for (Sha256Hash hash : selected) {
+            if (store.get(hash) == null || store.getBlockEvaluationsByhashs(hash) == null) {
+                continue;
+            }
+            out.add(hash);
+        }
+        return out;
     }
 
     public Block proposeBeaconBlock(long slot, PQKey proposerKey, BlockStoreInterface store) throws Exception {
@@ -1598,7 +1636,8 @@ public class SlotService {
                     .publishLatestSweep(conflictCacheToken, net.bigtai.server.service.base.ServiceBaseConfirmation
                             .snapshotConflictCache());
             if (epochStart) {
-                java.util.Set<Sha256Hash> prevRewarded = previousEpochRewarded(prevRewardHash, store);
+                java.util.Set<Sha256Hash> prevRewarded = previousEpochRewarded(prevRewardHash, store,
+                        slotsPerEpoch());
                 blocks.removeIf(bw -> prevRewarded.contains(bw.getBlock().getHash()));
             }
             // K2 (2026-12-04 review): the beacon must carry the SAME bounded,
@@ -1626,6 +1665,7 @@ public class SlotService {
                         .sorted().limit(SettlementReferences.MAX_PER_CYCLE)
                         .map(Sha256Hash::wrap).collect(java.util.stream.Collectors.toList());
             }
+            selectedRefs = resolvableReferences(selectedRefs, store);
             rewardInfo.setBlocks(new java.util.HashSet<>(selectedRefs));
             lastBeaconRefs = new java.util.HashSet<>(rewardInfo.getBlocks());
         } catch (Exception e) {

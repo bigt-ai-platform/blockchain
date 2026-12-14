@@ -48,6 +48,13 @@ public class RandaoService {
     static final byte[] RANDAO_SECRET_DOMAIN = "randao-secret".getBytes(StandardCharsets.US_ASCII);
     /** Domain separator for a validator's commitment to an epoch secret. */
     static final byte[] RANDAO_COMMIT_DOMAIN = "randao-commit".getBytes(StandardCharsets.US_ASCII);
+    /**
+     * 2026-12-22 review item 36: domain separator for the no-commitment seed
+     * fallback. The seed is mixed from the PRE-boundary reward anchor, never
+     * the boundary block hash: the boundary proposer can grind its own block
+     * bytes, but not a parent that was fixed before it.
+     */
+    static final byte[] RANDAO_FALLBACK_DOMAIN = "randao-fallback".getBytes(StandardCharsets.US_ASCII);
 
     /**
      * Invalid reveals observed while deriving a seed (reveal present but not the
@@ -489,7 +496,47 @@ public class RandaoService {
                     "election seed boundary chainlength is not derivable", e);
         }
         byte[] mixed = commitRevealSeedAtBoundary(commitRevealEpoch, boundary, slotsPerEpoch, store);
-        return mixed != null ? mixed : boundary.getBytes();
+        if (mixed != null) {
+            return mixed;
+        }
+        // 2026-12-22 review item 36: do NOT fall back to the boundary block
+        // hash. Its proposer can vary the block's own bytes until the hash
+        // elects a favourable proposer. The pre-boundary reward anchor is
+        // fixed before the boundary, so it is not the boundary proposer's
+        // choice.
+        net.bigtai.core.Block boundaryBlock;
+        try {
+            boundaryBlock = store.get(boundary);
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "election-seed fallback boundary read failed", e);
+        }
+        // The boundary block COMMITS to its reward parent, so every node that
+        // has the boundary derives the same fallback even when the parent block
+        // itself is not stored yet (a node-local dependency would split the
+        // seed). A non-canonical parent cannot survive the verifier.
+        Sha256Hash preBoundary = null;
+        if (boundaryBlock != null && boundaryBlock.getTransactions() != null
+                && !boundaryBlock.getTransactions().isEmpty()) {
+            try {
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(boundaryBlock.getTransactions().get(0).getData());
+                preBoundary = ri == null ? null : ri.getPrevRewardHash();
+            } catch (Exception e) {
+                preBoundary = null; // a malformed boundary: keep the hash fallback
+            }
+        }
+        if (preBoundary != null && !boundary.equals(preBoundary)
+                && !Sha256Hash.ZERO_HASH.equals(preBoundary)) {
+            byte[] preimage = new byte[RANDAO_FALLBACK_DOMAIN.length + 32 + 8];
+            System.arraycopy(RANDAO_FALLBACK_DOMAIN, 0, preimage, 0, RANDAO_FALLBACK_DOMAIN.length);
+            System.arraycopy(preBoundary.getBytes(), 0, preimage,
+                    RANDAO_FALLBACK_DOMAIN.length, 32);
+            java.nio.ByteBuffer.wrap(preimage, RANDAO_FALLBACK_DOMAIN.length + 32, 8)
+                    .putLong(commitRevealEpoch);
+            return Sha256Hash.of(preimage).getBytes();
+        }
+        return boundary.getBytes();
     }
 
     /**

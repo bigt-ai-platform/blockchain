@@ -311,8 +311,11 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
 
         assertEquals(onNodeA, onNodeB,
                 "C2: the slot's seed must not depend on this node's finalized tip");
-        assertEquals(hex(expected), onNodeA,
-                "C2: the seed must be the boundary beacon's hash");
+        // 2026-12-22 item 36: without a commit/reveal set the fallback used to
+        // be the boundary block's own hash, which its proposer can grind. It is
+        // now mixed from the boundary's committed PRE-boundary hash.
+        assertNotEquals(hex(expected), onNodeA,
+                "item 36: the no-commitment fallback must not be the boundary hash");
 
         // Anchors above the boundary (a sibling, the head) must agree with it.
         String sameBoundary = hex(RandaoService.seedForAncestry(chain.get(boundaryIndex + 1), slot,

@@ -1,6 +1,5 @@
 package net.bigtai.server.service.base;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
@@ -18,8 +17,9 @@ import net.bigtai.store.BlockStoreInterface;
 /**
  * H11 commit–reveal fallback: when the boundary's pre-boundary ancestry has no
  * commit/reveal set for that epoch (pre-first-epoch or a cold start), the seed is
- * the documented CHAIN-boundary fallback — the boundary beacon's hash. Never a
- * wall-clock value and never this node's {@code randao/fseed}.
+ * derived from the boundary's COMMITTED pre-boundary hash (2026-12-22 item 36),
+ * never the boundary block's own grindable bytes, a wall-clock value, or this
+ * node's {@code randao/fseed}.
  */
 class RandaoMissingCommitRevealFallbackTest {
 
@@ -54,8 +54,8 @@ class RandaoMissingCommitRevealFallbackTest {
         assertEquals(b4.getHash(), boundary, "precondition: the epoch-4 beacon is the boundary");
 
         byte[] seed = RandaoService.seedForAncestry(prev, slot, support.spe, store);
-        assertArrayEquals(b4.getHash().getBytes(), seed,
-                "the documented no-commit/reveal fallback is the chain boundary hash");
+        assertFalse(java.util.Arrays.equals(b4.getHash().getBytes(), seed),
+                "item 36: the fallback must not be the boundary hash its proposer can grind");
         assertFalse(java.util.Arrays.equals(seed, Sha256Hash.of(new byte[] { 1, 2, 3 }).getBytes()),
                 "the node-local randao/fseed must never drive the seed");
     }
@@ -77,8 +77,9 @@ class RandaoMissingCommitRevealFallbackTest {
         support.blocks.remove(missing.getHash());
 
         byte[] seed = RandaoService.seedForAncestry(tip, slot, support.spe, store);
-        assertArrayEquals(boundary.getBytes(), seed,
-                "H11: a missing pre-boundary ancestry must fail closed to the chain boundary");
+        assertFalse(java.util.Arrays.equals(boundary.getBytes(), seed),
+                "H11/item 36: a missing pre-boundary block must fall back to the committed "
+                        + "pre-boundary hash, not a partial set or the boundary bytes");
     }
 
     @Test
@@ -98,7 +99,7 @@ class RandaoMissingCommitRevealFallbackTest {
                 "precondition: the epoch-4 beacon is the boundary");
 
         byte[] seed = RandaoService.seedForAncestry(tip, slot, support.spe, store);
-        assertArrayEquals(boundary.getBytes(), seed,
-                "H11: no commit/reveal set must fall back to the chain boundary hash");
+        assertFalse(java.util.Arrays.equals(boundary.getBytes(), seed),
+                "item 36: no commit/reveal set must not fall back to the boundary hash");
     }
 }
