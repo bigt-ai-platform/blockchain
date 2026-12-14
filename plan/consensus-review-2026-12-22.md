@@ -654,16 +654,25 @@ New harness cases, required before Phase B is called done:
 | 7 leak needs a justified source | `bd183f814`, `52eca2342` | `LeakVoterWindowTest`, `ValueRealLeakExitTest`, `PoSTest` |
 | 3 anchor copy on confirming ancestry | `696b67d09` | `AnchorCopyBranchTest` |
 | 6 pre-confirm veto in accepted set | `696b67d09` | reward/sweep predicates |
+| 9 v1 order escrow | `87bc87449` | `OrderEscrowFeeSurplusTest` |
+| 13 HTTP surface bounds | `87bc87449` | paging/hash-list/stats bounds |
+| 10 RANDAO late commitment ignored | `cd695279d` | `RandaoLateCommitmentIgnoredTest` |
 
 ### Gate
 
 - `mvn -B verify` passes; layer guard OK.
-- `layer0-server:review-2026-12-22a`, `…22b` and `…22c`: `run-tests.sh` all
-  passed; `fault-drill-5.sh` passed (5-node resume/convergence).
+- `layer0-server:review-2026-12-22a`, `…22b`, `…22c`, `…22d` and `…22e`:
+  `run-tests.sh` all passed; `fault-drill-5.sh` passed (5-node
+  resume/convergence).
+- The drill's PostgreSQL healthcheck now probes TCP (`127.0.0.1`), not the
+  unix socket: the socket is briefly up during `initdb`, which let compose
+  release a server into a connection-refused gap.
 
 ### Still open from this record
 
 - Critical: all six are fixed (1–6).
-- High: 9 (v1 order escrow), 10 (RANDAO enforcement design), 13 (unbounded
-  HTTP surfaces). (4, 7, 8, 11 and 12 are fixed.)
+- High: all fixed (7–13). Item 10 closes the grind in the seed fold; the
+  duty-horizon change (committing one epoch earlier so late-slot validators
+  still contribute entropy) is an entropy optimisation and remains a separate
+  consensus-parameter decision.
 - Medium 14–31 and the earlier open list.
