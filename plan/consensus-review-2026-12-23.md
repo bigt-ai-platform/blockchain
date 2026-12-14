@@ -779,6 +779,8 @@ Local hardening (Phase A subset), `ea9cc4bce`:
 | 13 | typed `DensePageException` / `DENSE_PAGE` code | `DensePageTypedErrorTest`, `SyncDensePageStepTest` |
 | 17 | filter embedded votes before the cap, oldest first | code path |
 | 20 | missing seed ancestry defers | `RandaoMissingCommitRevealFallbackTest` |
+| 7 | queue inserttime = local receive time | code path (rest of item 7 open) |
+| 15 | bounded request queue/body, queue byte accounting | code path |
 
 Gate: `mvn -B verify` and `helper/check-layer-deps.sh` pass.
 
@@ -789,7 +791,8 @@ be "first **valid** vote wins" — retain the copies and fall back when the
 first is dropped by the source/canonical filter. That needs the fold to expose
 all copies, so it is a separate design step.
 
-Still open: Critical 1, 3, 4, 5, 7, 8, 9, 10; High 11, 14, 15; Medium
+Still open: Critical 1, 3, 4, 5, 7 (validator check, per-height cap, negative
+cache), 8, 9, 10; High 11, 14; Medium
 16, 18, 19, 21–25; the earlier-record items.
 
 ## Not covered
