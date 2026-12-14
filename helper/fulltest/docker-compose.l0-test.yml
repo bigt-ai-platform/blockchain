@@ -29,7 +29,7 @@ services:
       -c effective_io_concurrency=4
       -c max_connections=200
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U root -d layer0"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U root -d layer0"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -54,7 +54,7 @@ services:
       -c effective_io_concurrency=4
       -c max_connections=200
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U root -d layer0"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U root -d layer0"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -79,7 +79,7 @@ services:
       -c effective_io_concurrency=4
       -c max_connections=200
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U root -d layer0"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U root -d layer0"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -234,7 +234,7 @@ services:
       -c effective_io_concurrency=4
       -c max_connections=200
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U root -d layer0"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U root -d layer0"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -299,7 +299,7 @@ services:
       -c effective_io_concurrency=4
       -c max_connections=200
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U root -d layer0"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U root -d layer0"]
       interval: 5s
       timeout: 3s
       retries: 10
