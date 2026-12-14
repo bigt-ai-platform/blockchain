@@ -782,6 +782,13 @@ Local hardening (Phase A subset), `ea9cc4bce`:
 
 Gate: `mvn -B verify` and `helper/check-layer-deps.sh` pass.
 
+Item 4 was attempted and **reverted**: unconditional "first embedded" wins
+starved the 5-node drill after rejoin (the earlier vote's source was no longer
+the justified checkpoint, and the later valid vote was ignored). The rule must
+be "first **valid** vote wins" — retain the copies and fall back when the
+first is dropped by the source/canonical filter. That needs the fold to expose
+all copies, so it is a separate design step.
+
 Still open: Critical 1, 3, 4, 5, 7, 8, 9, 10; High 11, 14, 15; Medium
 16, 18, 19, 21–25; the earlier-record items.
 
