@@ -639,6 +639,8 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 | 33 EXIT replay | `072219026` | `ExitNonceReplayDbTest` |
 | 34 STAKE lifecycle / 39 domain identity | `8aeb22d20` | `StakeLifecycleRejectionTest`, `DomainIssuanceReplayDbTest` |
 | 15 tx-size / executed sigops | `54387a85f` | `TransactionSizeCapTest` |
+| 29 proposer provable references | `f574e6446` | `SlotReferenceResolvabilityTest` |
+| 36 pre-boundary seed fallback | `f574e6446` | `RandaoMissingCommitRevealFallbackTest`, `RandaoBoundaryProposerCannotChooseSeedTest`, `ConsensusPhase0HarnessIT` |
 
 ### Still open
 
@@ -653,11 +655,19 @@ Implemented on `main`, each with a test that was seen to fail before the fix:
 - **24** is closed by the item-5 confirming-epoch change (the walk is now
   bounded to the last two epochs, not genesis).
 - **28** already records a durable pending transition; the divergence is
-  eventually reconciled by the drain. **29** (proposer reference set) remains.
-- Remaining local/medium: 29 only. Everything else in 19–32 is fixed.
+  eventually reconciled by the drain. **29** is fixed in `f574e6446`: the
+  proposer drops a reference whose block or evaluation row it cannot read, and
+  the previous-reward walk fails closed instead of returning a partial set.
+- Remaining local/medium: none; everything in 19–32 is fixed.
 - **33** (EXIT replay) is fixed in `072219026`.
-- **36, 37 (rule):** seed fallback, evidence seed. (33, 34, 35 and 39 are
-  fixed; 35 was already closed by `ALL_VERIFY_FLAGS`.)
+- **36** is fixed in `f574e6446`: without a commit/reveal set the seed is mixed
+  from the boundary's COMMITTED pre-boundary hash, not the boundary hash its
+  proposer can grind. **37:** the ACCEPTANCE path already recomputes the
+  proposer from the evidence container's ancestry
+  (`expectedProposerPubkeyForEvidence`); the legacy tip-seeded method only
+  gates local evidence submission, so a peer cannot authenticate a different
+  proposer from the submitter's choice. (33, 34, 35 and 39 are fixed; 35 was
+  already closed by `ALL_VERIFY_FLAGS`.)
 - **Bridge 20–22:** unchanged from the 12-20 record (5-of-5 signers, single-key
   vault, no burn/peg-out path).
 

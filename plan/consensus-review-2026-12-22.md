@@ -661,9 +661,10 @@ New harness cases, required before Phase B is called done:
 ### Gate
 
 - `mvn -B verify` passes; layer guard OK.
-- `layer0-server:review-2026-12-22a`, `…22b`, `…22c`, `…22d` and `…22e`:
-  `run-tests.sh` all passed; `fault-drill-5.sh` passed (5-node
-  resume/convergence).
+- `layer0-server:review-2026-12-22a`, `…22b`, `…22c`, `…22d`, `…22e` and
+  `…22f`: `run-tests.sh` all passed; `fault-drill-5.sh` passed (5-node
+  resume/convergence). `…22f` carries the item 29/36 Medium batch; the drill
+  resumed epoch 1→2 and all five agree on `309f50e6…`.
 - The drill's PostgreSQL healthcheck now probes TCP (`127.0.0.1`), not the
   unix socket: the socket is briefly up during `initdb`, which let compose
   release a server into a connection-refused gap.
@@ -675,4 +676,8 @@ New harness cases, required before Phase B is called done:
   duty-horizon change (committing one epoch earlier so late-slot validators
   still contribute entropy) is an entropy optimisation and remains a separate
   consensus-parameter decision.
-- Medium 14–31 and the earlier open list.
+- Medium: 17–32 fixed; 29 (proposer reference set) and 36 (pre-boundary seed
+  fallback) fixed in `f574e6446`. Item 15 (verification cost) remains an
+  economic decision; item 37's acceptance path already uses the evidence
+  container's ancestry, and the legacy tip-seeded method only gates local
+  evidence submission.
