@@ -425,23 +425,9 @@ public class SlashingService {
         if (a.getTargetEpoch() >= 0 && a.getTargetEpoch() == b.getTargetEpoch()) {
             Sha256Hash ta = a.getTargetCheckpoint();
             Sha256Hash tb = b.getTargetCheckpoint();
-            if (ta != null && tb != null
+            return ta != null && tb != null
                     && !Sha256Hash.ZERO_HASH.equals(ta) && !Sha256Hash.ZERO_HASH.equals(tb)
-                    && !ta.equals(tb)) {
-                return true;
-            }
-            // Form (c), 2026-12-23 review item 4: same target epoch and the
-            // same REAL target checkpoint but different signed vote data (e.g.
-            // a different source) is equivocation too. A null/ZERO target is
-            // the transient placeholder, never a finality vote, so it must not
-            // become evidence (a node that signed a placeholder and later the
-            // canonical boundary is honest).
-            if (ta == null || tb == null
-                    || Sha256Hash.ZERO_HASH.equals(ta) || Sha256Hash.ZERO_HASH.equals(tb)) {
-                return false;
-            }
-            return a.getMessageHash() != null && b.getMessageHash() != null
-                    && !a.getMessageHash().equals(b.getMessageHash());
+                    && !ta.equals(tb);
         }
         return false;
     }

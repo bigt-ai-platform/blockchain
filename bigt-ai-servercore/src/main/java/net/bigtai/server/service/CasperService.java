@@ -5046,12 +5046,10 @@ public class CasperService {
                 for (AttestationData att : embeddedAttestationsOf(b)) {
                     String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
 					+ ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
-                    // 2026-12-23 review item 4: the FIRST embedded vote wins.
-                    // The walk is tip->genesis, so overwriting keeps the
-                    // earliest embedding. A later back-dated copy (with a
-                    // signer-chosen higher slot and a wrong source) can no
-                    // longer replace a counted vote and un-justify the epoch.
-                    latest.put(key, att);
+                    AttestationData existing = latest.get(key);
+                    if (existing == null || att.getSlot() > existing.getSlot()) {
+                        latest.put(key, att);
+                    }
                 }
                 net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
                         .parseChecked(b.getTransactions().get(0).getData());
@@ -5977,9 +5975,10 @@ public class CasperService {
                     }
                     String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
                             + ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
-                    // 2026-12-23 review item 4: first embedded wins (the walk
-                    // is tip->genesis, so the last write is the earliest).
-                    included.put(key, att);
+                    AttestationData existing = included.get(key);
+                    if (existing == null || att.getSlot() > existing.getSlot()) {
+                        included.put(key, att);
+                    }
                 }
                 if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     break;

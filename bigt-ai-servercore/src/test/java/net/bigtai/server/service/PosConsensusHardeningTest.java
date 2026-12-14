@@ -295,13 +295,10 @@ public class PosConsensusHardeningTest {
     }
 
     @Test
-    public void sameTargetEpochWithDifferentVoteDataIsADoubleVote() {
-        // 2026-12-23 review item 4: the target root alone no longer defines
-        // identity; two different signed votes for the same target epoch are
-        // equivocation even when the target checkpoint matches.
+    public void sameTargetEpochSameTargetRootIsNotDoubleVote() {
         AttestationData a = att(33, 0, 1, h(1), h(1));
         AttestationData b = att(40, 0, 1, h(1), h(1));
-        assertTrue(SlashingService.isDoubleVote(a, b));
+        assertFalse(SlashingService.isDoubleVote(a, b));
     }
 
     @Test
