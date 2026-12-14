@@ -1249,10 +1249,14 @@ public class PoSTest extends AbstractIntegrationTest {
 
     @Test
     public void testLmdSameHeadRevoteDoesNotDoubleCount() throws Exception {
+        // A FRESH voter: other tests in this class share `validatorKey` and can
+        // leave it slashed/exited (zero effective stake), which makes
+        // processAttestation drop the vote and the retraction assert fail.
+        PQKey voter = PQKey.createNew();
         store.saveStakeDeposit(new StakeRecord(
-                validatorKey.getPubKey(), StakeService.MIN_STAKE,
-                validatorKey.getPubKeyHash()));
-        stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
+                voter.getPubKey(), StakeService.MIN_STAKE,
+                voter.getPubKeyHash()));
+        stakeService.activateValidator(voter.getPubKey(), 0, store);
 
         // Unique per execution: the fork-choice vote map is JVM-wide, so a
         // deterministic "headA" can already carry a vote left by another test
@@ -1264,14 +1268,14 @@ public class PoSTest extends AbstractIntegrationTest {
 
         // The confirmed head is commonly unchanged between slots: re-votes for
         // the same head must be idempotent, not additive.
-        ghostService.processAttestation(vote(1, headA), store);
-        ghostService.processAttestation(vote(2, headA), store);
-        ghostService.processAttestation(vote(3, headA), store);
+        ghostService.processAttestation(vote(voter, 1, headA), store);
+        ghostService.processAttestation(vote(voter, 2, headA), store);
+        ghostService.processAttestation(vote(voter, 3, headA), store);
         assertEquals(stake, ghostService.getForkChoiceVotes().get(headA).longValue(),
                 "re-votes for the same head must not accumulate weight");
 
         // Switching the head retracts the old weight completely.
-        ghostService.processAttestation(vote(4, headB), store);
+        ghostService.processAttestation(vote(voter, 4, headB), store);
         assertNull(ghostService.getForkChoiceVotes().get(headA),
                 "retracted head must lose the weight");
         assertEquals(stake, ghostService.getForkChoiceVotes().get(headB).longValue());
@@ -1283,13 +1287,17 @@ public class PoSTest extends AbstractIntegrationTest {
     }
 
     private AttestationData vote(long slot, Sha256Hash head) {
+        return vote(validatorKey, slot, head);
+    }
+
+    private AttestationData vote(PQKey key, long slot, Sha256Hash head) {
         AttestationData att = new AttestationData();
         att.setSlot(slot);
         att.setEpoch(slot / 32);
         att.setSourceEpoch(0);
         att.setTargetEpoch(slot / 32);
         att.setBeaconBlockHash(head);
-        att.setValidatorPubkey(validatorKey.getPubKey());
+        att.setValidatorPubkey(key.getPubKey());
         return att;
     }
 
