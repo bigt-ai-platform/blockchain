@@ -58,8 +58,9 @@ class SyncPeerRuntimeErrorFallbackTest {
         SyncBlockService service = new SyncBlockService() {
             @Override
             List<Block> fetchChainRange(long start, long end, String peer) {
-                throw new RuntimeException("Server:" + peer
-                        + " Server Error: chainlength window has too many blocks");
+                throw new net.bigtai.exception.ServerErrorException(
+                        net.bigtai.response.ErrorResponse.DENSE_PAGE, peer,
+                        "chainlength window has too many blocks");
             }
         };
         RequesterSeedDiscovery discovery = mock(RequesterSeedDiscovery.class);

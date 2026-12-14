@@ -76,10 +76,12 @@ class RandaoMissingCommitRevealFallbackTest {
         Block missing = support.blockAtSlot(4 * support.spe + 10);
         support.blocks.remove(missing.getHash());
 
-        byte[] seed = RandaoService.seedForAncestry(tip, slot, support.spe, store);
-        assertFalse(java.util.Arrays.equals(boundary.getBytes(), seed),
-                "H11/item 36: a missing pre-boundary block must fall back to the committed "
-                        + "pre-boundary hash, not a partial set or the boundary bytes");
+        // 2026-12-23 review item 20: a missing pre-boundary block is missing
+        // chain state, not "no commit/reveal set". Defer instead of electing a
+        // different proposer on this node only.
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> RandaoService.seedForAncestry(tip, slot, support.spe, store));
     }
 
     @Test

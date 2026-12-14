@@ -1518,7 +1518,15 @@ public class CasperService {
     }
 
     public boolean processVote(AttestationData att, BlockStoreInterface store) throws Exception {
-        if (att.getValidatorPubkey() == null) {
+        if (att == null || att.getValidatorPubkey() == null) {
+            return false;
+        }
+        // 2026-12-23 review item 2: never store or relay a vote the consensus
+        // byte bounds reject; otherwise one padded vote wedges every honest
+        // proposer that embeds it.
+        if (!att.withinByteBounds()) {
+            log.warn("Rejecting oversized attestation from pubkey={} ({} bytes)",
+                    Utils.HEX.encode(att.getValidatorPubkey()), att.serializedSize());
             return false;
         }
         String vkey = Utils.HEX.encode(att.getValidatorPubkey());

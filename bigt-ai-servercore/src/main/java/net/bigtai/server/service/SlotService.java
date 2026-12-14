@@ -1734,14 +1734,34 @@ public class SlotService {
         List<StakeRecord> attestationElectionSet = attestationParent != null
                 ? selectionValidators(epoch - 2, slot, attestationParent, store, slotsPerEpoch())
                 : new java.util.ArrayList<>();
-        List<AttestationData> embeddable = CasperService.embeddableAttestations(
-                casperService.getAttestationsForSlot(slot, store), slot,
-                beaconBlock.getLastMiningRewardBlock(), attestationChainEpoch,
+        // 2026-12-23 review item 17: filter the already-embedded votes BEFORE
+        // the 180 cap. The old order let a backlog of newest votes fill the cap
+        // every beacon while older, still-unembedded votes expired. The
+        // survivors are ordered oldest-first so the cap cannot starve them.
+        java.util.List<AttestationData> notEmbedded = casperService.notYetEmbedded(
+                casperService.getAttestationsForSlot(slot, store), prevRewardHash, store);
+        notEmbedded.sort(java.util.Comparator.comparingLong(AttestationData::getSlot));
+        List<AttestationData> includedAttestations = CasperService.embeddableAttestations(
+                notEmbedded, slot, beaconBlock.getLastMiningRewardBlock(), attestationChainEpoch,
                 attestationElectionSet, networkParameters);
-        List<AttestationData> includedAttestations = casperService.notYetEmbedded(
-                embeddable, prevRewardHash, store);
-        slotData.setAttestationRoot(casperService.computeAttestationRoot(includedAttestations));
+        // 2026-12-23 review item 2: the proposer must respect the same
+        // transaction byte cap the verifier enforces. Drop the newest votes
+        // (the list is oldest-first) until the SlotData transaction fits, with
+        // room for the proposer signature added below.
         slotData.setAttestations(includedAttestations);
+        while (true) {
+            slotData.setAttestationRoot(casperService.computeAttestationRoot(slotData.getAttestations()));
+            Transaction probe = net.bigtai.core.SlotDataCodec.toTransaction(networkParameters, slotData);
+            if (probe.bitcoinSerialize().length
+                    <= Math.max(0, net.bigtai.params.NetworkParameters.MAX_TX_BYTES - 16_384)
+                    || slotData.getAttestations().isEmpty()) {
+                break;
+            }
+            List<AttestationData> trimmed = new java.util.ArrayList<>(slotData.getAttestations());
+            trimmed.remove(trimmed.size() - 1);
+            slotData.setAttestations(trimmed);
+        }
+        includedAttestations = slotData.getAttestations();
         if (getSlotInEpoch(slot) == 0) {
             // Snapshot the fee pool that funded the reward outputs so validators
             // can recompute the exact expected payout deterministically.

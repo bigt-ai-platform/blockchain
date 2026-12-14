@@ -155,6 +155,17 @@ public interface BlockStoreInterface {
 	void addUnspentTransactionOutput(List<UTXO> utxos) throws BlockStoreException;
 
 	/**
+	 * 2026-12-23 review item 6: re-apply of a slashing block after a reorg must
+	 * refresh the minted refund/reporter value. {@code addUnspentTransactionOutput}
+	 * is idempotent and skips an existing row, so the consensus-visible coin
+	 * value would otherwise keep the first branch's penalty.
+	 */
+	default void updateTransactionOutputValue(Sha256Hash blockHash, Sha256Hash txHash, long index,
+			java.math.BigInteger value) throws BlockStoreException {
+		// Non-DB stores (tests, relays) have no persistent row to refresh.
+	}
+
+	/**
 	 * <p>
 	 * Begins/Commits/Aborts a database transaction.
 	 * </p>

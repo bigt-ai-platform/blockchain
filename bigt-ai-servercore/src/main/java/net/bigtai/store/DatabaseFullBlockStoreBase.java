@@ -1040,8 +1040,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		// the caller's range and limit exactly like the unpaged form; otherwise
 		// one request (start=0, huge end, limit=MAX_INT) loads the chain.
 		if (end - start > MAX_CHAINLENGTH_RANGE) {
-			throw new BlockStoreException(new IllegalArgumentException(
-					"chainlength range " + start + ".." + end + " exceeds " + MAX_CHAINLENGTH_RANGE));
+			throw new net.bigtai.exception.DensePageException(
+					"chainlength range " + start + ".." + end + " exceeds " + MAX_CHAINLENGTH_RANGE);
 		}
 		if (limit <= 0) {
 			throw new BlockStoreException(new IllegalArgumentException("invalid page limit " + limit));
@@ -1089,8 +1089,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 					"invalid chainlength range " + start + ".." + end));
 		}
 		if (end - start > MAX_CHAINLENGTH_RANGE) {
-			throw new BlockStoreException(new IllegalArgumentException(
-					"chainlength range " + start + ".." + end + " exceeds " + MAX_CHAINLENGTH_RANGE));
+			throw new net.bigtai.exception.DensePageException(
+					"chainlength range " + start + ".." + end + " exceeds " + MAX_CHAINLENGTH_RANGE);
 		}
 		List<byte[]> re = new ArrayList<>();
 		long pageBytes = 0L;
@@ -1105,14 +1105,14 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 				if (!isPrunedBytes(raw)) {
 					pageBytes += raw.length;
 					if (pageBytes > MAX_PAGE_BYTES) {
-						throw new BlockStoreException(new IllegalStateException(
-								"chainlength page exceeds the byte budget"));
+						throw new net.bigtai.exception.DensePageException(
+								"chainlength page exceeds the byte budget");
 					}
 					re.add(raw);
 				}
 				if (re.size() > MAX_CHAINLENGTH_RANGE) {
-					throw new BlockStoreException(new IllegalStateException(
-							"chainlength range " + start + ".." + end + " returned too many blocks"));
+					throw new net.bigtai.exception.DensePageException(
+							"chainlength range " + start + ".." + end + " returned too many blocks");
 				}
 			}
 			return re;
@@ -2660,6 +2660,21 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 
 				}
 			}
+		}
+	}
+
+	@Override
+	public void updateTransactionOutputValue(Sha256Hash blockHash, Sha256Hash txHash, long index,
+			java.math.BigInteger value) throws BlockStoreException {
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"UPDATE outputs SET coinvalue = ? WHERE hash = ? AND outputindex = ? AND blockhash = ?")) {
+			s.setBytes(1, value.toByteArray());
+			s.setBytes(2, txHash.getBytes());
+			s.setLong(3, index);
+			s.setBytes(4, blockHash.getBytes());
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
 		}
 	}
 

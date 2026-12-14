@@ -1774,6 +1774,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (a == null || a.getValidatorPubkey() == null || a.getMessageHash() == null) {
 					return false;
 				}
+				// 2026-12-23 review item 2: a vote whose signed fields are not
+				// within the consensus byte bounds is invalid, not merely
+				// expensive. Without this one padded vote makes every honest
+				// beacon exceed the transaction cap.
+				if (!a.withinByteBounds()) {
+					return false;
+				}
 				// C6 (2026-12-05 review): a vote cannot be cast at a slot AFTER
 				// the beacon that carries it. The observe path already dropped
 				// these; the validation rule must too, or an old beacon can

@@ -4607,6 +4607,11 @@ public class StakeService {
                 Utils.HEX.decode(bonded[0]), bonded[1], store);
         if (utxo != null) {
             store.addUnspentTransactionOutput(List.of(utxo));
+            // 2026-12-23 review item 6: a re-apply after a reorg computes a
+            // different penalty; the insert above skips the existing row, so
+            // refresh its consensus-visible value.
+            store.updateTransactionOutputValue(utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex(),
+                    utxo.getValue().getValue());
             // The refund lock is part of the forced-exit schedule, so it is
             // gated with it: a slashing block PRECEDATING the activation epoch
             // must reproduce the legacy behaviour byte-for-byte (refund minted,
@@ -4721,6 +4726,8 @@ public class StakeService {
                 reporterScript.getProgram(), reporterAddress, store);
         if (utxo != null) {
             store.addUnspentTransactionOutput(List.of(utxo));
+            store.updateTransactionOutputValue(utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex(),
+                    utxo.getValue().getValue());
             log.info("Whistleblower reward of {} minted to reporter (block {})",
                     reward, block.getHashAsString());
         }

@@ -717,11 +717,12 @@ public class RandaoService {
                     throw new net.bigtai.server.data.TransientCheckException(
                             "commit/reveal walk pruned-state read failed at " + cursor, e);
                 }
-                if (pruned || steps == 1) {
+                if (steps == 1) {
                     break;
                 }
                 throw new net.bigtai.server.data.TransientCheckException(
-                        "commit/reveal walk is missing confirmed block " + cursor);
+                        "commit/reveal walk is missing confirmed block " + cursor
+                                + (pruned ? " (pruned)" : ""));
             }
             if (b.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
                 break;
@@ -843,6 +844,9 @@ public class RandaoService {
                         "commit/reveal ancestry attester key is not indexed at "
                                 + cursor.getHashAsString(), e);
             } catch (Exception e) {
+                // A non-beacon ancestor (genesis coinbase, a reward block) is
+                // not a missing dependency; it simply means this ancestry has
+                // no commit/reveal carrier to read.
                 return false;
             }
             if (sd == null) {
@@ -863,7 +867,9 @@ public class RandaoService {
             }
             Sha256Hash prev = rewardPrevHash(cursor);
             if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
-                return false;
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "commit/reveal ancestry ends before the boundary at "
+                                + cursor.getHashAsString());
             }
             try {
                 cursor = store.get(prev);
@@ -874,7 +880,8 @@ public class RandaoService {
                         "commit/reveal ancestry walk failed at " + prev, e);
             }
         }
-        return false;
+        throw new net.bigtai.server.data.TransientCheckException(
+                "commit/reveal ancestry walk did not reach the boundary epoch");
     }
 
     private static long rewardChainlength(net.bigtai.core.Block block, BlockStoreInterface store) {

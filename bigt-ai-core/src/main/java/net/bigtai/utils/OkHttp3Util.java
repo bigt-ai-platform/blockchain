@@ -222,12 +222,10 @@ public class OkHttp3Util {
         if (result2.get("errorcode") != null) {
             int error = (Integer) result2.get("errorcode");
             if (error > 0) {
-                if (result2.get("message") == null) {
-                    throw new RuntimeException("Server:" + url + " Server Error: " + error);
-                } else {
-
-                    throw new RuntimeException("Server:" + url + " Server Error: " + result2.get("message"));
-                }
+                // 2026-12-23 review item 13: keep the code. Callers must not
+                // match text: this message embeds the request URL.
+                throw new net.bigtai.exception.ServerErrorException(error, url,
+                        result2.get("message") == null ? null : String.valueOf(result2.get("message")));
             }
         }
     }

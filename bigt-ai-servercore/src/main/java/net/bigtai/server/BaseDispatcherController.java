@@ -759,6 +759,12 @@ public abstract class BaseDispatcherController implements DisposableBean {
 						ErrorResponse.create(100), watch, reqCmd);
 				break;
 			}
+		} catch (net.bigtai.exception.DensePageException e) {
+			// 2026-12-23 review item 13: a typed "smaller page" verdict. The
+			// sync client branches on the code instead of matching the message.
+			AbstractResponse resp = ErrorResponse.create(ErrorResponse.DENSE_PAGE);
+			resp.setMessage(e.getLocalizedMessage());
+			this.outPrintJSONString(httpServletResponse, resp, watch, reqCmd);
 		} catch (BlockStoreException e) {
 			logger.error("reqCmd : {} from {}, size : {}, started.", reqCmd, httprequest.getRemoteAddr(),
 					bodyByte.length, e);

@@ -6,6 +6,16 @@ import java.io.IOException;
 
 public class AttestationData {
 
+    /**
+     * 2026-12-23 review item 2: consensus field bounds. The RANDAO secret and
+     * commitment are 32-byte hashes; the whole attestation (pubkey + signature
+     * + fields) is bounded so a padded vote cannot make every honest beacon
+     * exceed the transaction cap. Both bounds are chain rules, so every node
+     * agrees.
+     */
+    public static final int MAX_RANDAO_FIELD_BYTES = 32;
+    public static final int MAX_SERIALIZED_BYTES = 8 * 1024;
+
     private long slot;
     private long epoch;
     private long sourceEpoch = -1;
@@ -85,6 +95,24 @@ public class AttestationData {
      * exclusion manufactured from honest behaviour. {@link #getMessageHash()}
      * stays the attestation's identity (dedup, evidence, ordering).
      */
+    /** Framed size of this attestation, mirroring the SlotData encoding. */
+    public int serializedSize() {
+        int size = 8 * 4 + 32 * 3;
+        size += 4 + (validatorPubkey == null ? 0 : validatorPubkey.length);
+        size += 4 + (randaoCommitment == null ? 0 : randaoCommitment.length);
+        size += 4 + (randaoReveal == null ? 0 : randaoReveal.length);
+        size += 4 + (signature == null ? 0 : signature.length);
+        return size;
+    }
+
+    /** True when the RANDAO fields and the whole attestation are within bounds. */
+    public boolean withinByteBounds() {
+        boolean commitmentOk = randaoCommitment == null
+                || randaoCommitment.length <= MAX_RANDAO_FIELD_BYTES;
+        boolean revealOk = randaoReveal == null || randaoReveal.length <= MAX_RANDAO_FIELD_BYTES;
+        return commitmentOk && revealOk && serializedSize() <= MAX_SERIALIZED_BYTES;
+    }
+
     public Sha256Hash signingHash(net.bigtai.params.NetworkParameters params) {
         if (params == null) {
             throw new IllegalArgumentException("attestation signing needs the chain parameters");

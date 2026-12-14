@@ -1606,13 +1606,11 @@ public class SyncBlockService {
 			String s = (String) entry[0];
 			GetTXRewardResponse aTXRewardResponse = (GetTXRewardResponse) entry[1];
 			TXReward aTXReward = aTXRewardResponse.getTxReward();
-			if (supported >= 0 && aTXReward.getChainLength() > supported) {
-				// A peer ahead of the quorum is not followed this cycle: one
-				// inflated advertisement must not set the download target.
-				log.debug("skip sync from {}: chainlength {} is above the quorum-supported {}",
-						s, aTXReward.getChainLength(), supported);
-				continue;
-			}
+			// 2026-12-23 review item 12: do NOT exclude a peer on its advertised
+			// count alone. Two colluding low adverts could otherwise cap the
+			// target below every honest peer. The peer is ranked by its local
+			// fork-choice weight/hash below; an inflated or foreign advert
+			// carries no weight and its pages still fail validation.
 			try {
 				long remoteWeight = remoteForkChoiceWeight(aTXReward.getBlockHash(), store);
 				if (aMaxConfirmedReward.aTXReward == null) {
@@ -2547,17 +2545,13 @@ public class SyncBlockService {
 	static boolean isDensePageFailure(Throwable error) {
 		Throwable cursor = error;
 		for (int depth = 0; cursor != null && depth < 8; depth++) {
-			String message = cursor.getMessage();
-			if (message != null) {
-				String lower = message.toLowerCase(java.util.Locale.ROOT);
-				// 2026-12-22 review item 4: match the DENSE condition only. Every
-				// OkHttp error embeds the request URL, so the old
-				// "blocksfromchainlength" match classified every error as dense
-				// and disabled fallback/quarantine.
-				if (lower.contains("chainlength")
-						&& (lower.contains("too many") || lower.contains("exceeds"))) {
-					return true;
-				}
+			// 2026-12-23 review item 13: typed. The message embeds the request
+			// URL, so the old text match treated every error from the
+			// chain-length endpoint as a dense page.
+			if (cursor instanceof net.bigtai.exception.ServerErrorException
+					&& ((net.bigtai.exception.ServerErrorException) cursor).getCode()
+							== net.bigtai.response.ErrorResponse.DENSE_PAGE) {
+				return true;
 			}
 			cursor = cursor.getCause();
 		}

@@ -15,10 +15,13 @@ class SyncDensePageStepTest {
 
     @Test
     void aDensePageErrorIsRecognisedFromTheServerEnvelope() {
-        assertTrue(SyncBlockService.isDensePageFailure(new RuntimeException(
+        // 2026-12-23 review item 13: only the typed code is dense. The old
+        // text match fired on every error whose message embedded the URL.
+        assertTrue(SyncBlockService.isDensePageFailure(new net.bigtai.exception.ServerErrorException(
+                net.bigtai.response.ErrorResponse.DENSE_PAGE, "http://peer:8082",
+                "chainlength range 10..1010 returned too many blocks")));
+        assertFalse(SyncBlockService.isDensePageFailure(new RuntimeException(
                 "Server:http://peer:8082 Server Error: chainlength range 10..1010 returned too many blocks")));
-        assertTrue(SyncBlockService.isDensePageFailure(new IllegalStateException(
-                "chainlength range 10..1010 exceeds 2000")));
     }
 
     @Test
